@@ -152,6 +152,15 @@ pub const FATAL_PUSH: Printed = Printed {
     oracle: "Destroy target creature if it has mana value 2 or less.\nRevolt — Destroy that creature if it has mana value 4 or less instead if a permanent left the battlefield under your control this turn.",
 };
 
+pub const FEAST_OF_WORMS: Printed = Printed {
+    name: "Feast of Worms",
+    cost: "{3}{G}{G}",
+    type_line: "Sorcery — Arcane",
+    pt: None,
+    keywords: &[],
+    oracle: "Destroy target land. If that land was legendary, its controller sacrifices another land of their choice.",
+};
+
 pub const GLORIOUS_GALE: Printed = Printed {
     name: "Glorious Gale",
     cost: "{1}{U}",
@@ -177,6 +186,15 @@ pub const HERALD_OF_ILHARG: Printed = Printed {
     pt: Some((3, 3)),
     keywords: &["Trample"],
     oracle: "Trample\nWhenever you cast a creature spell, put two +1/+1 counters on this creature. If that spell has mana value 5 or greater, this creature deals damage equal to the number of counters on it to each opponent.",
+};
+
+pub const ICEQUAKE: Printed = Printed {
+    name: "Icequake",
+    cost: "{1}{B}{B}",
+    type_line: "Sorcery",
+    pt: None,
+    keywords: &[],
+    oracle: "Destroy target land. If that land was a snow land, Icequake deals 1 damage to that land's controller.",
 };
 
 pub const LIGHTNING_BOLT: Printed = Printed {
@@ -324,6 +342,15 @@ pub const TAINTED_TREATS: Printed = Printed {
     oracle: "Destroy target artifact or creature. If its mana value was 4 or less, create a Food token. (It's an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")",
 };
 
+pub const THERMOKARST: Printed = Printed {
+    name: "Thermokarst",
+    cost: "{1}{G}{G}",
+    type_line: "Sorcery",
+    pt: None,
+    keywords: &[],
+    oracle: "Destroy target land. If that land was a snow land, you gain 1 life.",
+};
+
 pub const TRIBUTE_TO_THE_WORLD_TREE: Printed = Printed {
     name: "Tribute to the World Tree",
     cost: "{G}{G}{G}",
@@ -386,9 +413,11 @@ pub const ALL: &[&Printed] = &[
     &EXTINGUISH_THE_LIGHT,
     &FADING_HOPE,
     &FATAL_PUSH,
+    &FEAST_OF_WORMS,
     &GLORIOUS_GALE,
     &HARMONIZE,
     &HERALD_OF_ILHARG,
+    &ICEQUAKE,
     &LIGHTNING_BOLT,
     &MOLTEN_RAIN,
     &OVERRUN,
@@ -405,6 +434,7 @@ pub const ALL: &[&Printed] = &[
     &STATUTE_OF_DENIAL,
     &STROKE_OF_GENIUS,
     &TAINTED_TREATS,
+    &THERMOKARST,
     &TRIBUTE_TO_THE_WORLD_TREE,
     &TWINCAST,
     &VINDICTIVE_TRIUMPH,

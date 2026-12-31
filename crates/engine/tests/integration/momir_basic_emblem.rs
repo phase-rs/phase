@@ -9,6 +9,7 @@
 use engine::game::deck_loading::{
     load_and_hydrate_decks, momir_emblem_ability, DeckPayload, MOMIR_SNOW_BASICS,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::GameRunner;
 use engine::types::ability::{
     CardSelectionMode, Comparator, Effect, PtValue, QuantityExpr, ResolvedAbility, TargetFilter,
@@ -17,9 +18,11 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType, Supertype};
+use engine::types::events::GameEvent;
 use engine::types::format::{DeckSizeRule, FormatConfig};
 use engine::types::game_state::{GameState, PayCostKind, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
+use engine::types::log::LogSegment;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::match_config::{DeckCardCount, MatchType};
 use engine::types::phase::Phase;
@@ -749,7 +752,7 @@ fn momir_emblem_copying_tribute_creature_runs_entry_chain_and_enters() {
     );
     assert_eq!(
         tokens[0]
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .copied(),
         Some(2),
@@ -844,7 +847,7 @@ fn momir_emblem_creates_token_in_game_two_of_bo3() {
             })
             .expect("resubmitting the fixed Momir deck must be accepted");
     }
-    runner
+    let restart = runner
         .act(GameAction::ChoosePlayDraw { play_first: true })
         .expect("choosing play/draw starts game two");
     assert_eq!(runner.state().game_number, 2);
@@ -863,6 +866,21 @@ fn momir_emblem_creates_token_in_game_two_of_bo3() {
         .iter()
         .find(|id| state.objects[*id].is_emblem && state.objects[*id].controller == P0)
         .expect("game two grants P0 a fresh Momir emblem");
+    assert!(
+        !restart
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::EmblemCreated { .. })),
+        "Momir's setup emblem is not an in-game emblem creation"
+    );
+    assert!(
+        !restart.log_entries.iter().any(|row| {
+            row.segments.iter().any(|segment| {
+                matches!(segment, LogSegment::Text(text) if text.contains(" gets an emblem"))
+            })
+        }),
+        "Momir's setup emblem must not produce a grant log row"
+    );
     state.phase = Phase::PreCombatMain;
     state.turn_number = 2;
     state.active_player = P0;
@@ -882,4 +900,57 @@ fn momir_emblem_creates_token_in_game_two_of_bo3() {
         token_count, 1,
         "game two's emblem must create a creature token"
     );
+}
+
+/// Adaptive Armorer — "Vigilance\nWhen this creature enters, draft a card from Adaptive
+/// Armorer's spellbook and put it onto the battlefield. When an Equipment enters this way, attach
+/// it to target creature you control." A token of it drafts, and the drafted card is a real one
+/// although no card of either deck names it.
+#[test]
+fn a_momir_token_with_a_spellbook_drafts_a_card_with_its_characteristics() {
+    let shared = crate::support::shared_card_db().expect("the integration card database");
+    let armorer = shared.get_face_by_name("Adaptive Armorer").unwrap();
+    let book = armorer.metadata.spellbook.clone();
+    let names = book
+        .iter()
+        .chain([&armorer.name])
+        .filter(|name| shared.get_face_by_name(name).is_some())
+        .cloned()
+        .collect();
+    let db =
+        engine::database::CardDatabase::from_json_str(&shared.export_subset_json(&names)).unwrap();
+
+    let (mut state, emblem_id) = momir_state(&[]);
+    engine::game::install_card_db(&mut state, std::sync::Arc::new(db));
+    let discard = fund_and_card(&mut state, 4);
+    let mut runner = activate_emblem(state, emblem_id, 4, discard);
+    let WaitingFor::SpellbookDraft { options, .. } = &runner.state().waiting_for else {
+        panic!(
+            "the token's trigger drafts: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(options.iter().all(|card| book.contains(card)));
+    // The test database has about half of the list.
+    let pick = options
+        .iter()
+        .find(|card| shared.get_face_by_name(card).is_some())
+        .expect("this seed offers a card that the test database has")
+        .clone();
+    runner
+        .act(GameAction::SubmitSpellbookDraft { card: pick.clone() })
+        .unwrap();
+    let drafted = runner
+        .state()
+        .objects
+        .values()
+        .find(|object| object.name == pick)
+        .unwrap();
+    assert_eq!(drafted.zone, Zone::Battlefield);
+    assert!(drafted
+        .card_types
+        .subtypes
+        .iter()
+        .any(|name| name == "Equipment"));
+    assert!(drafted.printed_ref.is_some());
 }

@@ -1,6 +1,7 @@
 //! CR 700.9 + CR 603.10a: Single-permanent deaths and returns to hand use
 //! counters and qualifying attachments captured on departure.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -81,7 +82,7 @@ fn spirits_after_murder(counter_count: u32) -> usize {
     assert_attached(runner.state(), kami, host);
     assert_eq!(
         runner.state().objects[&victim]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -214,7 +215,10 @@ fn guardian_manifests_after_murder(victim_controller: PlayerId) -> bool {
     if card.zone == Zone::Battlefield {
         // CR 701.40a: Manifest puts the top card onto the battlefield as a face-down 2/2.
         assert!(card.face_down);
-        assert_eq!((card.power, card.toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (card.power(Reader::Outside), card.toughness(Reader::Outside)),
+            (Some(2), Some(2))
+        );
         true
     } else {
         assert_eq!(card.zone, Zone::Library);

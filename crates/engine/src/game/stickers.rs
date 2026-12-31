@@ -7,7 +7,7 @@ use serde::Deserialize;
 use crate::database::synthesis::{
     merge_extracted_keywords, parse_oracle_with_cleave_brackets, synthesize_all,
 };
-use crate::game::game_object::GameObject;
+use crate::game::game_object::{GameObject, KeywordGrantSource};
 use crate::types::ability::{
     ContinuousModification, FilterProp, TargetFilter, TypeFilter, TypedFilter,
 };
@@ -162,7 +162,7 @@ pub fn rebuild_public_zone_stickers(obj: &mut GameObject) {
 
 /// CR 702.33h + CR 123.6b + CR 123.7: a sticker put on a spell modifies the
 /// spell as it is. A spell carries state fixed as it was cast — its prototype
-/// form (CR 718.3b) and cast-bound effects such as Cavern of Souls' "that
+/// form (CR 719.3b) and cast-bound effects such as Cavern of Souls' "that
 /// spell can't be countered" — that no printed baseline records, so the spell
 /// is never reverted: only the new sticker's name words and abilities are
 /// added. Its P/T sticker is applied by the ordered layer pass (CR 613.4b).
@@ -215,20 +215,22 @@ pub(crate) fn remove_stickers_from_copy(copy: &mut GameObject) {
     }
 }
 
-/// CR 718.3b: an object's own P/T baseline, which a P/T sticker's layer-7b
+/// CR 719.3b: an object's own P/T baseline, which a P/T sticker's layer-7b
 /// setter writes over — its prototype values for a prototyped spell, else its
 /// printed P/T.
 pub(crate) fn reset_pt_to_object_baseline(obj: &mut GameObject) {
-    let (power, toughness) = obj
+    // CR 208.4b: a perpetual bonus is in the live values, not in the base.
+    obj.reset_pt_to_base();
+    if let Some((power, toughness)) = obj
         .prototype_form
         .as_ref()
-        .map_or((obj.base_power, obj.base_toughness), |form| {
-            (Some(form.power), Some(form.toughness))
-        });
-    obj.power = power;
-    obj.toughness = toughness;
-    obj.layer_base_power = power;
-    obj.layer_base_toughness = toughness;
+        .map(|form| (form.power, form.toughness))
+    {
+        obj.set_power_with_perpetual_bonus(power);
+        obj.set_toughness_with_perpetual_bonus(toughness);
+        obj.set_layer_base_power(Some(power));
+        obj.set_layer_base_toughness(Some(toughness));
+    }
 }
 
 /// The inverse of [`insert_name_sticker_words`] (CR 123.6b + CR 123.6c): the
@@ -313,22 +315,13 @@ pub(crate) fn ability_sticker_keywords(obj: &GameObject) -> Vec<Keyword> {
         .collect()
 }
 
-pub fn apply_battlefield_name_and_ability_stickers(
-    state: &mut GameState,
-    battlefield: &[ObjectId],
-) -> bool {
-    let mut has_ability_sticker = false;
-    for &id in battlefield {
-        let Some(obj) = state.objects.get_mut(&id) else {
-            continue;
-        };
-        has_ability_sticker |= obj
-            .stickers
-            .iter()
-            .any(|sticker| matches!(sticker, AppliedSticker::Ability { .. }));
-        apply_name_stickers_from_current(obj);
-        apply_ability_stickers(obj);
-    }
+pub(super) fn apply_name_and_ability_stickers(obj: &mut GameObject) -> bool {
+    let has_ability_sticker = obj
+        .stickers
+        .iter()
+        .any(|sticker| matches!(sticker, AppliedSticker::Ability { .. }));
+    apply_name_stickers_from_current(obj);
+    apply_ability_stickers(obj);
     has_ability_sticker
 }
 
@@ -418,6 +411,7 @@ pub fn append_public_zone_pt_sticker_effects(
                 granter: None,
                 bound_actor: None,
                 protection_rider: None,
+                fixed_affected_set: None,
             });
             bucket.push(ActiveContinuousEffect {
                 source_id: id,
@@ -437,6 +431,7 @@ pub fn append_public_zone_pt_sticker_effects(
                 granter: None,
                 bound_actor: None,
                 protection_rider: None,
+                fixed_affected_set: None,
             });
         }
     }
@@ -768,7 +763,11 @@ fn insert_name_sticker_words(words: &mut Vec<String>, text: &str, position: u8) 
     }
 }
 
-fn apply_ability_stickers(obj: &mut GameObject) {
+/// CR 123.5 + CR 123.7: apply every ability sticker the object retains,
+/// granting its keywords, abilities, triggers, replacements and static
+/// definitions. Shared by the public-zone rebuild and the Layer-6 remote
+/// baseline reset so retained stickers outlive a pass that touches the object.
+pub(crate) fn apply_ability_stickers(obj: &mut GameObject) {
     let texts: Vec<String> = obj
         .stickers
         .iter()
@@ -788,7 +787,7 @@ fn apply_ability_stickers(obj: &mut GameObject) {
 fn grant_ability_sticker(obj: &mut GameObject, text: &str) {
     let parsed = parse_sticker_ability_face(text);
     for keyword in parsed.keywords {
-        obj.keywords.push(keyword);
+        obj.push_granted_keyword(keyword, KeywordGrantSource::Unnamed);
     }
     Arc::make_mut(&mut obj.abilities).extend(parsed.abilities);
     for trigger in parsed.triggers {

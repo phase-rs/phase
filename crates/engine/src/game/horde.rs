@@ -37,6 +37,7 @@
 
 use crate::game::effects::change_zone::{execute_zone_move, ZoneMoveResult};
 use crate::game::effects::token::apply_create_token_after_replacement;
+use crate::game::object_reads::Reader;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     CardPlayMode, CastFromZoneDriver, Effect, ResolvedAbility, TargetFilter, TargetRef,
@@ -253,7 +254,7 @@ pub(crate) fn mill_from_loss(
         // Fully prevented: the redirect changed nothing. Settled.
         ReplacementResult::Prevented => MillFromLossOutcome::Settled,
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             MillFromLossOutcome::Paused
         }
     }
@@ -342,7 +343,7 @@ pub(crate) fn complete_advanced_mill_from_loss(
     state: &mut GameState,
     player_id: PlayerId,
     milled: Vec<ObjectId>,
-    legendary_cohort: Vec<ObjectId>,
+    mut legendary_cohort: Vec<ObjectId>,
     events: &mut Vec<GameEvent>,
 ) -> crate::game::zone_pipeline::BatchMoveResult {
     // Ordinary mill event publication: the same per-card `Milled` events an
@@ -357,17 +358,14 @@ pub(crate) fn complete_advanced_mill_from_loss(
     );
     // Synchronous cohort phase-out (CR 702.26). A `Moved` replacement (Rest
     // in Peace class) could still have diverted a cohort member, so only
-    // phase out what actually entered.
-    for id in legendary_cohort {
-        if state.battlefield.contains(&id) {
-            crate::game::phasing::phase_out_object(
-                state,
-                id,
-                crate::game::game_object::PhaseOutCause::Directly,
-                events,
-            );
-        }
-    }
+    // phase out what actually entered. The cohort phases out as one event.
+    legendary_cohort.retain(|id| state.battlefield.contains(id));
+    crate::game::phasing::phase_out_objects(
+        state,
+        &legendary_cohort,
+        crate::game::game_object::PhaseOutCause::Directly,
+        events,
+    );
     result
 }
 
@@ -834,7 +832,7 @@ fn reveal_and_resolve_top_card(
                     revealed_rarity,
                 },
             ));
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             return RevealOutcome::Pause(Box::new(state.waiting_for.clone()));
         }
         // Non-battlefield destination: no Aura attachment choice can arise.
@@ -999,7 +997,7 @@ fn resolve_revealed_event(
                     fired: fired.clone(),
                 },
             ));
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             return crate::game::boss::HeroEventProgress::Prompted;
         }
         // Non-battlefield destination: no Aura attachment choice can arise.
@@ -1125,9 +1123,9 @@ fn reveal_library_token(
     let revealed_name = obj.name.clone();
     let characteristics = TokenCharacteristics {
         display_name: obj.name.clone(),
-        power: obj.power,
-        toughness: obj.toughness,
-        loyalty: obj.loyalty,
+        power: obj.power(Reader::Bookkeeping),
+        toughness: obj.toughness(Reader::Bookkeeping),
+        loyalty: obj.loyalty(Reader::Bookkeeping),
         core_types: obj.card_types.core_types.clone(),
         subtypes: obj.card_types.subtypes.clone(),
         supertypes: obj.card_types.supertypes.clone(),
@@ -1135,6 +1133,7 @@ fn reveal_library_token(
         keywords: obj.keywords.clone(),
     };
     let spec = TokenSpec {
+        required_attack: None,
         characteristics,
         script_name: obj.name.clone(),
         static_abilities: Vec::new(),
@@ -1153,6 +1152,8 @@ fn reveal_library_token(
         attach_to: TokenHostRequest::NotRequested,
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
+        copied_face: None,
+        blocking_choice: Default::default(),
     };
     let proposed = ProposedEvent::CreateToken {
         redirected_to: None,
@@ -1225,7 +1226,7 @@ fn reveal_library_token(
                     revealed_name,
                 },
             ));
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             RevealOutcome::Pause(Box::new(state.waiting_for.clone()))
         }
     }
@@ -1772,10 +1773,10 @@ mod tests {
                 o.card_types.supertypes.push(Supertype::Legendary);
                 o.card_types.core_types.push(CoreType::Creature);
                 o.base_card_types = o.card_types.clone();
-                o.power = Some(2);
-                o.toughness = Some(2);
-                o.base_power = Some(2);
-                o.base_toughness = Some(2);
+                o.set_power(Some(2));
+                o.set_toughness(Some(2));
+                o.set_copiable_base_power(Some(2));
+                o.set_copiable_base_toughness(Some(2));
             }
             bosses.push((n, boss));
         }
@@ -2437,8 +2438,8 @@ mod tests {
         for &id in &[grunt, wall] {
             let o = state.objects.get_mut(&id).unwrap();
             o.card_types.core_types.push(CoreType::Creature);
-            o.power = Some(2);
-            o.toughness = Some(2);
+            o.set_power(Some(2));
+            o.set_toughness(Some(2));
             o.summoning_sick = false;
         }
         {
@@ -2460,8 +2461,8 @@ mod tests {
         {
             let o = state.objects.get_mut(&attacker).unwrap();
             o.card_types.core_types.push(CoreType::Creature);
-            o.power = Some(2);
-            o.toughness = Some(2);
+            o.set_power(Some(2));
+            o.set_toughness(Some(2));
             o.summoning_sick = false;
         }
         state.combat = Some(crate::game::combat::CombatState {
@@ -2516,8 +2517,8 @@ mod tests {
         {
             let o = state.objects.get_mut(&grunt).unwrap();
             o.card_types.core_types.push(CoreType::Creature);
-            o.power = Some(2);
-            o.toughness = Some(2);
+            o.set_power(Some(2));
+            o.set_toughness(Some(2));
             o.summoning_sick = false;
         }
         crate::game::layers::flush_layers(&mut state);
@@ -2532,8 +2533,8 @@ mod tests {
         {
             let o = state.objects.get_mut(&attacker).unwrap();
             o.card_types.core_types.push(CoreType::Creature);
-            o.power = Some(2);
-            o.toughness = Some(2);
+            o.set_power(Some(2));
+            o.set_toughness(Some(2));
             o.summoning_sick = false;
         }
         state.combat = Some(crate::game::combat::CombatState {
@@ -2767,7 +2768,7 @@ mod tests {
         assert_eq!(first.len(), 1, "one Orc Army entered");
         assert_eq!(
             state.objects[&first[0]]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -2796,7 +2797,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&second[0]]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -2908,10 +2909,10 @@ mod tests {
             shards: vec![],
             generic: 2,
         };
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         id
     }
 
@@ -3364,10 +3365,10 @@ mod tests {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         id
     }
 

@@ -64,7 +64,6 @@ describe("workspace projection", () => {
     expect(projectWorkspaceSubmission(state, pool)).toEqual({
       mainDeck: ["Walking Corpse", "Forest", "Forest"],
       mainCopySelection: ["foil", "forest", null],
-      sideboard: ["Walking Corpse"],
     });
   });
 

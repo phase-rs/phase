@@ -21,6 +21,7 @@
 //!   accepting player only in a direct operand chosen on resolution; anaphors
 //!   anywhere else keep their unseeded reading.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::database::card_db::CardDatabase;
@@ -255,7 +256,7 @@ fn desecration_demon_accepted_sacrifice_taps_and_grows_the_demon() {
     assert!(state.objects[&demon].tapped, "the Demon is tapped");
     assert_eq!(
         state.objects[&demon]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -271,7 +272,7 @@ fn desecration_demon_declined_sacrifice_changes_nothing() {
     let state = runner.state();
     assert!(state.battlefield.contains(&p1_bear));
     assert!(!state.objects[&demon].tapped);
-    assert!(state.objects[&demon].counters.is_empty());
+    assert!(state.objects[&demon].counters(Reader::Outside).is_empty());
 }
 
 /// The players prompted and the selection pools offered while the stack settles.
@@ -319,7 +320,7 @@ fn settle_sacrifice_offers(
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -608,7 +609,7 @@ fn temporal_distortion_removes_counters_from_the_upkeep_players_permanents() {
     let mut runner = scenario.build();
     let counters = |runner: &GameRunner, id| {
         runner.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&hourglass())
             .copied()
             .unwrap_or(0)
@@ -660,7 +661,7 @@ fn temporal_distortion_on_its_controllers_upkeep_spares_the_opponent() {
     }
     let counters = |runner: &GameRunner, id| {
         runner.state().objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&hourglass())
             .copied()
             .unwrap_or(0)
@@ -893,8 +894,15 @@ fn assert_untouched(runner: &GameRunner, id: ObjectId, label: &str) {
         Zone::Battlefield,
         "{label} stays on the battlefield"
     );
-    assert!(object.counters.is_empty(), "{label} gets no counters");
-    assert_eq!(object.damage_marked, 0, "{label} is dealt no damage");
+    assert!(
+        object.counters(Reader::Outside).is_empty(),
+        "{label} gets no counters"
+    );
+    assert_eq!(
+        object.damage_marked(Reader::Outside),
+        0,
+        "{label} is dealt no damage"
+    );
 }
 
 /// CR 115.1 + CR 608.2c: Anathemancer's "that player" is the target player, so
@@ -1171,10 +1179,10 @@ fn psychic_allergy_where_x_chosen_colour_count_stays_an_honest_gap() {
     );
 }
 
-/// CR 109.4 + CR 608.2c: Alpha Brawl's "that player" is the controller of the
-/// target creature, so its other creatures are dealt damage and the caster's
-/// are not. (Clause 2, "each of those creatures deals damage … to that
-/// creature", is issue #9749 and is not asserted.)
+/// CR 109.4 + CR 608.2c + CR 704.3: Alpha Brawl's "that player" is the
+/// controller of the target creature, so its other creatures are dealt damage
+/// and then each of those creatures (even B after lethal Clause 1 damage)
+/// deals damage equal to its power back to A, killing A.
 #[test]
 fn alpha_brawl_damages_the_target_creatures_controllers_other_creatures() {
     let mut scenario = main_phase_scenario(2);
@@ -1189,6 +1197,11 @@ fn alpha_brawl_damages_the_target_creatures_controllers_other_creatures() {
 
     let outcome = runner.cast(spell).target_object(a).resolve();
 
+    assert_eq!(
+        outcome.zone_of(a),
+        Zone::Graveyard,
+        "B (2) + C (4) = 6 damage back to A (3/3) kills A"
+    );
     assert_eq!(
         outcome.zone_of(b),
         Zone::Graveyard,
@@ -1393,7 +1406,7 @@ fn shadrix_silverquill_counter_mode_reads_its_own_target_player() {
         let state = runner.state();
         let plus_one = |id: ObjectId| {
             state.objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)

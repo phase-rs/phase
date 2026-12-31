@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "SkipLowUseWindows now also passes an opponent's empty upkeep, draw and end step, and DerivedViews publishes auto_pass_refusal (ShortenedShortcut, NoDecision). A peer on the earlier version would apply or display the preference under the other scope, so full-game and P2P peers must match."
+}

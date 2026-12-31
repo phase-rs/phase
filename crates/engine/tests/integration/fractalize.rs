@@ -1,6 +1,7 @@
 //! Fractalize: numeric animation base power/toughness expressions.
 
 use engine::game::casting::can_cast_object_now;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zones::{add_to_zone, remove_from_zone};
 use engine::parser::oracle::parse_oracle_text;
@@ -79,16 +80,19 @@ fn fractalize_x_plus_one_changes_target_characteristics() {
         .card_types
         .core_types
         .contains(&CoreType::Artifact));
-    assert_eq!(state.objects[&unrelated].power, Some(7));
-    assert_eq!(state.objects[&unrelated].toughness, Some(8));
+    assert_eq!(state.objects[&unrelated].power(Reader::Outside), Some(7));
+    assert_eq!(
+        state.objects[&unrelated].toughness(Reader::Outside),
+        Some(8)
+    );
 
     assert_eq!(
-        transformed.power,
+        transformed.power(Reader::Outside),
         Some(4),
         "CR 107.3a: announced X=3 plus one must set base power to 4"
     );
     assert_eq!(
-        transformed.toughness,
+        transformed.toughness(Reader::Outside),
         Some(4),
         "CR 107.3a: announced X=3 plus one must set base toughness to 4"
     );
@@ -113,8 +117,8 @@ fn fractalize_zero_x_sets_one_one() {
         .iter()
         .any(|s| s == "Fractal"));
     assert_eq!(outcome.state().objects[&spell].zone, Zone::Graveyard);
-    assert_eq!(transformed.power, Some(1));
-    assert_eq!(transformed.toughness, Some(1));
+    assert_eq!(transformed.power(Reader::Outside), Some(1));
+    assert_eq!(transformed.toughness(Reader::Outside), Some(1));
 }
 
 const X_MINUS_ONE_ANIMATION: &str = "Until end of turn, target creature becomes a green Fractal with base power and toughness each equal to X minus 1.";
@@ -150,8 +154,8 @@ fn x_minus_one_animation_preserves_negative_base_pt_before_counters() {
         zero_outcome.state().objects[&zero_spell].zone,
         Zone::Graveyard
     );
-    assert_eq!(zero_result.power, Some(1));
-    assert_eq!(zero_result.toughness, Some(1));
+    assert_eq!(zero_result.power(Reader::Outside), Some(1));
+    assert_eq!(zero_result.toughness(Reader::Outside), Some(1));
 }
 
 #[test]
@@ -175,8 +179,8 @@ fn x_minus_one_animation_positive_x_still_sets_pt() {
         positive_outcome.state().objects[&positive_spell].zone,
         Zone::Graveyard
     );
-    assert_eq!(positive_result.power, Some(3));
-    assert_eq!(positive_result.toughness, Some(3));
+    assert_eq!(positive_result.power(Reader::Outside), Some(3));
+    assert_eq!(positive_result.toughness(Reader::Outside), Some(3));
 }
 
 #[test]
@@ -195,26 +199,56 @@ fn fractalize_snapshots_each_spell_announced_x_independently() {
         .x(2)
         .target_object(first_target)
         .resolve();
-    assert_eq!(runner.state().objects[&first_target].power, Some(3));
-    assert_eq!(runner.state().objects[&first_target].toughness, Some(3));
+    assert_eq!(
+        runner.state().objects[&first_target].power(Reader::Outside),
+        Some(3)
+    );
+    assert_eq!(
+        runner.state().objects[&first_target].toughness(Reader::Outside),
+        Some(3)
+    );
 
     runner
         .cast(second_spell)
         .x(5)
         .target_object(second_target)
         .resolve();
-    assert_eq!(runner.state().objects[&first_target].power, Some(3));
-    assert_eq!(runner.state().objects[&first_target].toughness, Some(3));
-    assert_eq!(runner.state().objects[&second_target].power, Some(6));
-    assert_eq!(runner.state().objects[&second_target].toughness, Some(6));
+    assert_eq!(
+        runner.state().objects[&first_target].power(Reader::Outside),
+        Some(3)
+    );
+    assert_eq!(
+        runner.state().objects[&first_target].toughness(Reader::Outside),
+        Some(3)
+    );
+    assert_eq!(
+        runner.state().objects[&second_target].power(Reader::Outside),
+        Some(6)
+    );
+    assert_eq!(
+        runner.state().objects[&second_target].toughness(Reader::Outside),
+        Some(6)
+    );
 
     // CR 514.2: the continuous animation expires in the cleanup step.
     runner.advance_to_phase(Phase::End);
     runner.advance_to_phase(Phase::Upkeep);
-    assert_eq!(runner.state().objects[&first_target].power, Some(9));
-    assert_eq!(runner.state().objects[&first_target].toughness, Some(1));
-    assert_eq!(runner.state().objects[&second_target].power, Some(1));
-    assert_eq!(runner.state().objects[&second_target].toughness, Some(9));
+    assert_eq!(
+        runner.state().objects[&first_target].power(Reader::Outside),
+        Some(9)
+    );
+    assert_eq!(
+        runner.state().objects[&first_target].toughness(Reader::Outside),
+        Some(1)
+    );
+    assert_eq!(
+        runner.state().objects[&second_target].power(Reader::Outside),
+        Some(1)
+    );
+    assert_eq!(
+        runner.state().objects[&second_target].toughness(Reader::Outside),
+        Some(9)
+    );
 }
 
 const KARNS_TOUCH: &str = "Target noncreature artifact becomes an artifact creature with power and toughness each equal to its mana value until end of turn. (It retains its abilities.)";
@@ -245,8 +279,8 @@ fn karns_touch_keeps_recipient_mana_value_animation_path() {
     assert_eq!(outcome.state().objects[&spell].zone, Zone::Graveyard);
     assert!(animated.card_types.core_types.contains(&CoreType::Artifact));
     assert!(animated.card_types.core_types.contains(&CoreType::Creature));
-    assert_eq!(animated.power, Some(5));
-    assert_eq!(animated.toughness, Some(5));
+    assert_eq!(animated.power(Reader::Outside), Some(5));
+    assert_eq!(animated.toughness(Reader::Outside), Some(5));
 }
 
 #[test]
@@ -276,8 +310,14 @@ fn fractalize_rejects_no_target_and_skips_an_illegal_target_at_resolution() {
     let outcome = committed.resolve();
     assert_eq!(outcome.state().objects[&victim].zone, Zone::Exile);
     assert_eq!(outcome.state().objects[&spell].zone, Zone::Graveyard);
-    assert_eq!(outcome.state().objects[&untouched].power, Some(7));
-    assert_eq!(outcome.state().objects[&untouched].toughness, Some(8));
+    assert_eq!(
+        outcome.state().objects[&untouched].power(Reader::Outside),
+        Some(7)
+    );
+    assert_eq!(
+        outcome.state().objects[&untouched].toughness(Reader::Outside),
+        Some(8)
+    );
 }
 
 #[test]

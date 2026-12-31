@@ -174,6 +174,7 @@ fn natural_balance_moved_replacement_resumes_one_sacrifice_trigger() {
                 GameEvent::PermanentSacrificed {
                     object_id,
                     player_id: P0,
+                    ..
                 } if *object_id == sacrificed
             ))
             .count(),
@@ -380,7 +381,7 @@ fn natural_balance_collects_two_local_x_searches_before_one_shuffle_each() {
     else {
         panic!("expected CollectSelections")
     };
-    assert_eq!(p2_selections[0].1[0].object_id, ObjectId(0));
+    assert!(p2_selections[0].1.is_empty());
     assert!(matches!(
         p2_view.waiting_for,
         WaitingFor::SearchChoice { cards, .. }
@@ -398,10 +399,10 @@ fn natural_balance_collects_two_local_x_searches_before_one_shuffle_each() {
     else {
         panic!("expected CollectSelections")
     };
-    assert_eq!(p0_selections[0].1[0].object_id, ObjectId(0));
+    assert!(p0_selections[0].1.is_empty());
     assert!(matches!(
         p0_view.waiting_for,
-        WaitingFor::SearchChoice { cards, .. } if cards == vec![ObjectId(0), ObjectId(0)]
+        WaitingFor::SearchChoice { cards, count: 0, .. } if cards.is_empty()
     ));
 
     let p2_selection = runner

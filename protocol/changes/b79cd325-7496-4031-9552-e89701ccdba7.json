@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Admit declared-player controllers in property aggregates and preserve declared player groups in parked resolution payloads"
+}

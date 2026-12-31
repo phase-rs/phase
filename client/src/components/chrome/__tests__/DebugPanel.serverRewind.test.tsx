@@ -69,10 +69,17 @@ vi.mock("../../../stores/uiStore", () => ({
   ),
 }));
 
-vi.mock("../../../hooks/usePlayerId", () => ({
-  usePlayerId: () => 0,
-  usePerspectivePlayerId: () => 0,
-}));
+vi.mock("../../../hooks/usePlayerId", async (importOriginal) => {
+  // Spread the real module so pure helpers added later (e.g.
+  // resolveDeclareAttackersOwner, consumed by the attacker controls) keep
+  // working; only the seat reads stay mocked.
+  const actual = await importOriginal<typeof import("../../../hooks/usePlayerId")>();
+  return {
+    ...actual,
+    usePlayerId: () => 0,
+    usePerspectivePlayerId: () => 0,
+  };
+});
 vi.mock("../../../hooks/useGameDispatch", () => ({ useGameDispatch: () => vi.fn() }));
 vi.mock("../../../game/dispatch", () => ({ restoreGameState: vi.fn(async () => null) }));
 vi.mock("../../../audio/AudioManager", () => ({
@@ -160,7 +167,7 @@ describe("DebugPanel — server-published turn rewind", () => {
     storeState.gameMode = "ai";
     storeState.adapter = rewindIncapableAdapter();
     storeState.turnCheckpoints = [
-      { turn_number: 4, active_player: 0, seat_order: [0, 1] },
+      { state: { turn_number: 4, active_player: 0, seat_order: [0, 1] }, scope: "local-test-scope" },
     ];
 
     render(<DebugPanel />);

@@ -43,6 +43,7 @@
 //! abilities."
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -64,7 +65,7 @@ fn refresh(runner: &mut GameRunner) {
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -83,7 +84,7 @@ fn mark_lethal(runner: &mut GameRunner, victim: ObjectId) {
         .objects
         .get_mut(&victim)
         .expect("victim present");
-    obj.damage_marked = obj.toughness.unwrap_or(1).max(1) as u32;
+    obj.set_damage_marked(obj.toughness(Reader::Outside).unwrap_or(1).max(1) as u32);
 }
 
 #[test]
@@ -136,11 +137,13 @@ fn idol_of_false_gods_animates_at_eight_counters_and_keeps_annihilator() {
         );
         // CR 208.3: a noncreature permanent has no power or toughness at all.
         assert_eq!(
-            obj.power, None,
+            obj.power(Reader::Outside),
+            None,
             "CR 208.3: a noncreature permanent has no power"
         );
         assert_eq!(
-            obj.toughness, None,
+            obj.toughness(Reader::Outside),
+            None,
             "CR 208.3: a noncreature permanent has no toughness"
         );
     }
@@ -210,12 +213,12 @@ fn idol_of_false_gods_animates_at_eight_counters_and_keeps_annihilator() {
     // parser tests. It is asserted here because the ON state should be stated in
     // full, not because it discriminates.
     assert_eq!(
-        obj.power,
+        obj.power(Reader::Outside),
         Some(8),
         "CR 613.4b then CR 613.4c: base 0 set at 7b, +8 from counters at 7c"
     );
     assert_eq!(
-        obj.toughness,
+        obj.toughness(Reader::Outside),
         Some(8),
         "CR 613.4b then CR 613.4c: base 0 set at 7b, +8 from counters at 7c"
     );

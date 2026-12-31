@@ -23,6 +23,7 @@
 
 use engine::game::keywords::has_keyword;
 use engine::game::morph::apply_face_down_creature_characteristics;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{FaceDownProfile, TargetRef};
@@ -35,7 +36,7 @@ use engine::types::phase::Phase;
 use engine::types::ObjectId;
 
 /// Verbatim MTGJSON Oracle text. The reminder line is part of the printed text
-/// and carries the CR 714.3a lore-counter entry behavior the parser keys on.
+/// and carries the CR 715.3a lore-counter entry behavior the parser keys on.
 const FOLLY: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI, II — Choose target nontoken creature you control that doesn't have the same name as a token you control. Create a token that's a copy of it, except it isn't legendary, is a Reflection in addition to its other types, and has haste.\nIII — Sacrifice all Reflections you control.";
 
 fn lore_count(runner: &GameRunner, saga_id: ObjectId) -> u32 {
@@ -43,12 +44,16 @@ fn lore_count(runner: &GameRunner, saga_id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&saga_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Lore).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Lore)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
 /// Parks the runner at the beginning of P0's own turn so the driver below reaches
-/// P0's precombat main — the phase whose CR 714.3c turn-based action puts the
+/// P0's precombat main — the phase whose CR 715.3c turn-based action puts the
 /// Saga's lore counter on it.
 ///
 /// `issue_5978_roar_chapter_ii_creature_mana.rs` parks at `Phase::End` instead,
@@ -57,7 +62,7 @@ fn lore_count(runner: &GameRunner, saga_id: ObjectId) -> u32 {
 /// lands on P1's precombat main (measured: `phase=PreCombatMain active=P1`,
 /// lore 0) and cannot observe P0's first counter. Parking at the same turn's
 /// Untap keeps the driver inside P0's turn and reaches the identical
-/// CR 714.3c milestone without crossing another player's turn. Self-contained
+/// CR 715.3c milestone without crossing another player's turn. Self-contained
 /// because every Saga helper in that file is module-private.
 fn park_at_p0_untap(runner: &mut GameRunner) {
     let state = runner.state_mut();
@@ -81,7 +86,7 @@ fn token_count_named(
         .count()
 }
 
-/// Drives CR 714.3c (add a lore counter as P0's precombat main phase begins) and
+/// Drives CR 715.3c (add a lore counter as P0's precombat main phase begins) and
 /// the chapter's `CounterAdded` trigger to the chapter's target prompt, then
 /// returns the legal targets of the announced slot.
 ///
@@ -102,11 +107,11 @@ fn reach_chapter_target_selection(runner: &mut GameRunner, saga_id: ObjectId) ->
                 selection,
                 ..
             } => {
-                // CR 714.3c reach-guard: the prompt can only exist because the
+                // CR 715.3c reach-guard: the prompt can only exist because the
                 // precombat main added a lore counter.
                 assert!(
                     lore_count(runner, saga_id) >= 1,
-                    "the chapter trigger must come from an added lore counter (CR 714.3c)"
+                    "the chapter trigger must come from an added lore counter (CR 715.3c)"
                 );
                 return target_slots
                     .get(selection.current_slot)
@@ -169,14 +174,14 @@ fn apprentices_folly_chapter_target_excludes_only_your_token_names() {
             .unwrap()
             .is_token = true;
         // The scenario builder seeds objects directly and never runs the ETB
-        // replacement, so the CR 714.3a entry counter is not present: start from
-        // zero and let CR 714.3c add the Saga's first lore counter below, which
+        // replacement, so the CR 715.3a entry counter is not present: start from
+        // zero and let CR 715.3c add the Saga's first lore counter below, which
         // is what fires chapter I.
         state
             .objects
             .get_mut(&saga)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 0);
     }
 
@@ -302,7 +307,7 @@ fn apprentices_folly_chapter_target_accepts_a_nameless_face_down_creature() {
             .objects
             .get_mut(&saga)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, 0);
     }
     assert_eq!(

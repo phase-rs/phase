@@ -23,6 +23,7 @@
 
 use super::rules::damage_ability;
 use engine::game::effects::deal_damage;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -54,7 +55,11 @@ fn counters(runner: &GameRunner, id: engine::types::identifiers::ObjectId) -> u3
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -317,7 +322,7 @@ fn heroic_sacrifice_redirects_every_event_to_the_chosen_creature_until_end_of_tu
         "damage aimed at you must be redirected, not dealt"
     );
     assert_eq!(
-        runner.state().objects[&protector].damage_marked,
+        runner.state().objects[&protector].damage_marked(Reader::Outside),
         3,
         "the chosen creature takes it instead"
     );
@@ -332,12 +337,12 @@ fn heroic_sacrifice_redirects_every_event_to_the_chosen_creature_until_end_of_tu
     )
     .expect("damage to another creature you control resolves");
     assert_eq!(
-        runner.state().objects[&bystander].damage_marked,
+        runner.state().objects[&bystander].damage_marked(Reader::Outside),
         0,
         "the \"and creatures you control\" leg must be protected too"
     );
     assert_eq!(
-        runner.state().objects[&protector].damage_marked,
+        runner.state().objects[&protector].damage_marked(Reader::Outside),
         7,
         "a continuous redirection re-fires for every damage event this turn"
     );
@@ -350,9 +355,12 @@ fn heroic_sacrifice_redirects_every_event_to_the_chosen_creature_until_end_of_tu
         &mut events,
     )
     .expect("damage to an opponent's creature resolves");
-    assert_eq!(runner.state().objects[&enemy].damage_marked, 5);
     assert_eq!(
-        runner.state().objects[&protector].damage_marked,
+        runner.state().objects[&enemy].damage_marked(Reader::Outside),
+        5
+    );
+    assert_eq!(
+        runner.state().objects[&protector].damage_marked(Reader::Outside),
         7,
         "an opponent's creature must not be redirected onto the chosen creature"
     );
@@ -395,7 +403,10 @@ fn heroic_sacrifice_redirect_expires_at_end_of_turn() {
         &mut events,
     )
     .expect("this-turn damage resolves");
-    assert_eq!(runner.state().objects[&protector].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&protector].damage_marked(Reader::Outside),
+        3
+    );
 
     // CR 514.2: cleanup prunes the shield; the next turn is unprotected.
     runner.advance_to_phase(Phase::Upkeep);
@@ -416,7 +427,7 @@ fn heroic_sacrifice_redirect_expires_at_end_of_turn() {
     // so the chosen creature is back to 0 — and must stay there, proving the
     // next-turn event was NOT redirected onto it.
     assert_eq!(
-        runner.state().objects[&protector].damage_marked,
+        runner.state().objects[&protector].damage_marked(Reader::Outside),
         0,
         "the chosen creature takes nothing more after the window closes"
     );
@@ -454,9 +465,12 @@ fn gideons_sacrifice_untyped_permanent_leg_redirects_onto_the_chosen_permanent()
     )
     .expect("damage to a noncreature permanent you control resolves");
     assert_eq!(
-        runner.state().objects[&artifact].damage_marked,
+        runner.state().objects[&artifact].damage_marked(Reader::Outside),
         0,
         "an untyped permanent leg must cover noncreature permanents"
     );
-    assert_eq!(runner.state().objects[&protector].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&protector].damage_marked(Reader::Outside),
+        3
+    );
 }

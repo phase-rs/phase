@@ -3,7 +3,7 @@
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{PayCostKind, WaitingFor};
+use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -131,25 +131,13 @@ fn bloodthorn_flail_equip_pays_discard_branch_without_mana_and_attaches() {
         })
         .expect("choosing the discard branch is accepted");
 
-    match &runner.state().waiting_for {
-        WaitingFor::PayCost {
-            kind: PayCostKind::Discard,
-            choices,
-            ..
-        } => {
-            assert!(
-                choices.contains(&discard_card),
-                "discardable hand card must be eligible: {choices:?}"
-            );
-        }
-        other => panic!("expected PayCost Discard prompt, got {other:?}"),
-    }
-
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![discard_card],
-        })
-        .expect("discarding a card pays the equip cost");
+    // CR 701.9b + CR 400.2 (#11684): the one card is the whole discardable hand,
+    // so the discard branch is paid without a prompt.
+    assert!(
+        !matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }),
+        "a forced discard surfaces no prompt, got {:?}",
+        runner.state().waiting_for
+    );
 
     runner.advance_until_stack_empty();
 
@@ -258,25 +246,13 @@ fn bloodthorn_flail_from_card_db_equip_accepts_discard_without_mana() {
         })
         .expect("discard branch selection accepted");
 
-    match &runner.state().waiting_for {
-        WaitingFor::PayCost {
-            kind: PayCostKind::Discard,
-            choices,
-            ..
-        } => {
-            assert!(
-                choices.contains(&discard_card),
-                "discardable hand card must be eligible: {choices:?}"
-            );
-        }
-        other => panic!("expected PayCost Discard prompt, got {other:?}"),
-    }
-
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![discard_card],
-        })
-        .expect("discarding a card pays the card-db equip cost");
+    // CR 701.9b + CR 400.2 (#11684): the one card is the whole discardable hand,
+    // so the discard branch is paid without a prompt.
+    assert!(
+        !matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }),
+        "a forced discard surfaces no prompt, got {:?}",
+        runner.state().waiting_for
+    );
 
     runner.advance_until_stack_empty();
 

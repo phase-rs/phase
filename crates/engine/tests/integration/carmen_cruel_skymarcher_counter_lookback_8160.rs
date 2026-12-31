@@ -34,6 +34,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def_with_targets;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::stack;
 use engine::game::triggers::process_triggers;
@@ -116,7 +117,7 @@ fn carmen_does_not_gain_counter_for_sacrifice_before_her_own_return() {
     );
 
     let counters = outcome.state().objects[&carmen]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
@@ -168,7 +169,7 @@ fn carmen_gains_counter_for_sacrifice_while_on_battlefield() {
     );
 
     let counters = outcome.state().objects[&carmen]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
@@ -188,7 +189,7 @@ const SAGA_LORE_ORACLE: &str =
 ///
 /// Root cause (maintainer-cited evidence): `token_copy.rs`'s
 /// `finish_non_liminal_copy_token_entry` journals a copy token's intrinsic
-/// "enters with counters" replacement (CR 614.1c — here, a Saga's CR 714.3a
+/// "enters with counters" replacement (CR 614.1c — here, a Saga's CR 715.3a
 /// lore counter, `token_copy.rs:1030`) as a `CounterAdded` event BEFORE it
 /// emits the token's own `ZoneChanged { from: None, to: Battlefield }` entry
 /// pair (`token_copy.rs:1109`). `battlefield_entry_index`
@@ -307,12 +308,12 @@ fn saga_token_entry_counter_and_carmen_pre_entry_gate_share_one_batch() {
     // own `ZoneChanged` entry pair — must still fire its chapter I trigger.
     assert_eq!(
         runner.state().objects[&token]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Lore)
             .copied()
             .unwrap_or(0),
         1,
-        "the token enters with exactly one intrinsic lore counter (CR 714.3a)"
+        "the token enters with exactly one intrinsic lore counter (CR 715.3a)"
     );
     assert_eq!(
         runner.state().players[0].life - life_before,
@@ -325,7 +326,7 @@ fn saga_token_entry_counter_and_carmen_pre_entry_gate_share_one_batch() {
     // (2) Carmen — a REUSED identity returning later in the SAME batch — must
     // still be excluded from the EARLIER, unrelated Bears sacrifice.
     let counters = runner.state().objects[&carmen]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);

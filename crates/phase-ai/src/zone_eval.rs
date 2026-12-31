@@ -389,8 +389,8 @@ mod tests {
         );
         let dork_obj = state.objects.get_mut(&dork_id).unwrap();
         dork_obj.card_types.core_types.push(CoreType::Creature);
-        dork_obj.power = Some(1);
-        dork_obj.toughness = Some(1);
+        dork_obj.set_power(Some(1));
+        dork_obj.set_toughness(Some(1));
         // Played on a previous turn — no summoning sickness.
         dork_obj.entered_battlefield_turn = Some(0);
         let mut mana_ability = AbilityDefinition::new(

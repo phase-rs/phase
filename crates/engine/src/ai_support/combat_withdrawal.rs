@@ -9,7 +9,7 @@ use std::ops::ControlFlow;
 
 use crate::game::combat_damage::{assess_combat_impact, CombatImpact};
 use crate::game::game_object::ObjectIncarnationRefExt;
-use crate::types::ability::{Effect, ResolvedAbility, TargetRef};
+use crate::types::ability::{Effect, EffectScope, ResolvedAbility, TargetRef};
 use crate::types::ability_visit::visit_ability_def;
 use crate::types::actions::GameAction;
 use crate::types::game_state::{
@@ -52,7 +52,7 @@ pub enum CombatWithdrawalFact {
 ///
 /// The facade accepts only a single unconditioned target slot whose resolved
 /// ability is either a direct `RemoveFromCombat` or a single target-producing
-/// parent followed immediately by `RemoveFromCombat { target: ParentTarget }`.
+/// parent followed immediately by `RemoveFromCombat { target: ParentTarget, .. }`.
 /// This avoids guessing across sibling effects, conditional branches, or target
 /// slots that are not semantically bound to the removal instruction.
 pub fn combat_withdrawal_fact_for_current_target(
@@ -226,9 +226,10 @@ fn is_exact_combat_withdrawal_path(ability: &ResolvedAbility) -> bool {
     }
 
     match &ability.effect {
-        Effect::RemoveFromCombat { target } => {
-            !target.is_context_ref() && ability.sub_ability.is_none()
-        }
+        Effect::RemoveFromCombat {
+            target,
+            scope: EffectScope::Single,
+        } => !target.is_context_ref() && ability.sub_ability.is_none(),
         _ => {
             let Some(parent_target) = ability.effect.target_filter() else {
                 return false;
@@ -246,6 +247,7 @@ fn is_exact_combat_withdrawal_path(ability: &ResolvedAbility) -> bool {
                 && matches!(
                     removal.effect,
                     Effect::RemoveFromCombat {
+                        scope: EffectScope::Single,
                         target: crate::types::ability::TargetFilter::ParentTarget
                     }
                 )
@@ -306,8 +308,8 @@ mod tests {
             .get_mut(&object_id)
             .expect("created object exists");
         object.card_types.core_types.push(CoreType::Creature);
-        object.power = Some(power);
-        object.toughness = Some(toughness);
+        object.set_power(Some(power));
+        object.set_toughness(Some(toughness));
         object_id
     }
 
@@ -362,12 +364,50 @@ mod tests {
     fn direct_removal(source: ObjectId) -> ResolvedAbility {
         ResolvedAbility::new(
             Effect::RemoveFromCombat {
+                scope: EffectScope::Single,
                 target: TargetFilter::Typed(TypedFilter::creature()),
             },
             Vec::new(),
             source,
             ACTOR,
         )
+    }
+
+    #[test]
+    fn exact_withdrawal_requires_single_scope_on_both_paths() {
+        let source = ObjectId(1);
+        for scope in [EffectScope::Single, EffectScope::All] {
+            let mut direct = direct_removal(source);
+            direct.effect = Effect::RemoveFromCombat {
+                target: TargetFilter::Typed(TypedFilter::creature()),
+                scope,
+            };
+            let mut parent = ResolvedAbility::new(
+                Effect::Pump {
+                    power: PtValue::Fixed(0),
+                    toughness: PtValue::Fixed(0),
+                    target: TargetFilter::Typed(TypedFilter::creature()),
+                },
+                Vec::new(),
+                source,
+                ACTOR,
+            );
+            parent.sub_ability = Some(Box::new(ResolvedAbility::new(
+                Effect::RemoveFromCombat {
+                    target: TargetFilter::ParentTarget,
+                    scope,
+                },
+                Vec::new(),
+                source,
+                ACTOR,
+            )));
+            for ability in [direct, parent] {
+                assert_eq!(
+                    is_exact_combat_withdrawal_path(&ability),
+                    scope == EffectScope::Single
+                );
+            }
+        }
     }
 
     #[test]
@@ -429,6 +469,7 @@ mod tests {
         );
         ability.sub_ability = Some(Box::new(ResolvedAbility::new(
             Effect::RemoveFromCombat {
+                scope: EffectScope::Single,
                 target: TargetFilter::ParentTarget,
             },
             Vec::new(),
@@ -605,6 +646,7 @@ mod tests {
         Arc::make_mut(&mut source_object.abilities).push(AbilityDefinition::new(
             AbilityKind::Activated,
             Effect::RemoveFromCombat {
+                scope: EffectScope::Single,
                 target: TargetFilter::Typed(TypedFilter::creature()),
             },
         ));
@@ -652,6 +694,7 @@ mod tests {
     /// A direct remove-from-combat effect on a typed creature target.
     fn removal_effect() -> Effect {
         Effect::RemoveFromCombat {
+            scope: EffectScope::Single,
             target: TargetFilter::Typed(TypedFilter::creature()),
         }
     }
@@ -714,6 +757,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Activated,
                 Effect::RemoveFromCombat {
+                    scope: EffectScope::Single,
                     target: TargetFilter::ParentTarget,
                 },
             ),

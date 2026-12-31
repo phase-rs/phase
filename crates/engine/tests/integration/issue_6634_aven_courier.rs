@@ -8,6 +8,7 @@
 //! - CR 608.2b all-targets-illegal path → no resolution choice or placement.
 
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::{create_object, move_to_zone};
 use engine::types::ability::{
@@ -170,7 +171,7 @@ fn resolve_to_counter_kind_choice(
 
 fn stun_count(runner: &GameRunner, target: ObjectId) -> u32 {
     runner.state().objects[&target]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Stun)
         .copied()
         .unwrap_or(0)
@@ -301,7 +302,7 @@ fn filtered_tracked_set_complement_drives_one_production_repeat_iteration() {
         object.card_types.core_types.push(CoreType::Creature);
         object.base_card_types = object.card_types.clone();
         object.color = vec![color];
-        object.counters.insert(counter_type, 1);
+        object.counters_mut(Reader::Outside).insert(counter_type, 1);
         id
     };
     let excluded_red = add_member(
@@ -391,7 +392,7 @@ fn filtered_tracked_set_complement_drives_one_production_repeat_iteration() {
 
     assert_eq!(
         runner.state().objects[&source]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

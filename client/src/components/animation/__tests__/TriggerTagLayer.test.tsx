@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent, GameObject, GameState, ObjectId } from "../../../adapter/types.ts";
@@ -146,7 +146,9 @@ describe("TriggerTagLayer", () => {
     expect(document.querySelector('[data-trigger-tag="80"]')?.textContent).toBe(TEXT);
   });
 
-  it("shows the same description StackEntry shows", () => {
+  // A stack ability's description shows in its bubble beside the panel (the card itself keeps
+  // only its art), so the tag matches the bubble's words.
+  it("shows the same description StackEntry's ability bubble shows", () => {
     const entry = triggerEntry();
     const stack = render(
       <StackEntry
@@ -158,10 +160,13 @@ describe("TriggerTagLayer", () => {
         }}
         index={0}
         isTop
+        calloutOpen
         cardSize={{ width: 120, height: 168 }}
       />,
     );
-    expect(screen.getAllByText(TEXT).length).toBeGreaterThan(0);
+    act(() => { vi.advanceTimersByTime(100); });
+    const bubble = screen.getByTestId("stack-callout");
+    expect(within(bubble).getAllByText(TEXT).length).toBeGreaterThan(0);
     stack.unmount();
 
     const state = stateWith(entry);

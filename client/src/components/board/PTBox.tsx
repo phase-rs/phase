@@ -26,10 +26,13 @@ const COLOR_CLASSES: Record<PTColor, string> = {
 };
 
 const ptBoxStyle = {
-  fontSize: "clamp(8px, calc(var(--card-h, 88px) * 0.095), 12px)",
-  paddingInline: "clamp(3px, calc(var(--card-w, 63px) * 0.055), 6px)",
-  paddingBlock: "clamp(1px, calc(var(--card-h, 88px) * 0.012), 2px)",
+  fontSize: "clamp(8px, calc(var(--card-h, 88px) * 0.095), calc(12px * var(--screen-scale)))",
+  paddingInline: "clamp(3px, calc(var(--card-w, 63px) * 0.055), calc(6px * var(--screen-scale)))",
+  paddingBlock: "clamp(1px, calc(var(--card-h, 88px) * 0.012), calc(2px * var(--screen-scale)))",
 } as CSSProperties;
+
+// One line at line-height 1 plus the symmetric block padding.
+export const FULL_CARD_PT_INSET = `calc(${ptBoxStyle.fontSize} + 2 * ${ptBoxStyle.paddingBlock})`;
 
 function formatTooltip(
   ptDisplay: PTDisplay,
@@ -61,7 +64,9 @@ export function PTBox({
       : undefined;
   return (
     <div
-      className={`absolute bottom-0 z-20 flex items-center gap-px bg-black/80 font-bold leading-none ${position === "left" ? "left-0 rounded-tr" : "right-0 rounded-tl"}`}
+      data-card-label="power"
+      data-permanent-pt=""
+      className={`permanent-pt-anchor absolute bottom-0 z-20 flex items-center gap-px bg-black/80 font-bold leading-none ${position === "left" ? "left-0 rounded-tr" : "right-0 rounded-tl"}`}
       title={title}
       style={ptBoxStyle}
     >

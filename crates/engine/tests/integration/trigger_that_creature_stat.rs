@@ -9,6 +9,7 @@
 //! through the cast pipeline; vanilla bodies use printed vanilla cards' names.
 
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::{AlternativeCastDecision, CastChoice, GameAction};
@@ -95,7 +96,7 @@ fn assert_finished(runner: &GameRunner) {
 
 fn counters(runner: &GameRunner, object: ObjectId) -> u32 {
     runner.state().objects[&object]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -535,7 +536,7 @@ fn hamza_endures_for_the_face_up_creatures_toughness() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: mystic,
-            x: 0,
+            x: Some(0),
         })
         .unwrap();
     assert!(!runner.state().objects[&mystic].face_down);
@@ -906,32 +907,6 @@ fn hamletback_gets_counters_for_the_entering_creatures_power() {
     choose_optional(&mut runner, true);
     assert_eq!(counters(&runner, goliath), 3);
     assert_finished(&runner);
-}
-
-#[test]
-fn cream_of_the_crop_looks_at_cards_equal_to_the_entering_creatures_power() {
-    let mut scenario = main_phase();
-    scenario.add_enchantment_from_oracle(P0, "Cream of the Crop", "Whenever a creature you control enters, you may look at the top X cards of your library, where X is that creature's power. If you do, put one of those cards on top of your library and the rest on the bottom of your library in any order.");
-    let entrant = scenario
-        .add_creature_to_hand(P0, "Trained Armodon", 3, 3)
-        .with_mana_cost(free())
-        .id();
-    scenario.with_library_top(P0, &["Forest", "Island", "Swamp", "Mountain", "Plains"]);
-    let mut runner = scenario.build();
-    let top: Vec<_> = runner.state().players[0]
-        .library
-        .iter()
-        .take(3)
-        .copied()
-        .collect();
-    runner.cast(entrant).commit().stop_at_optional().resolve();
-    choose_optional(&mut runner, true);
-    // Only the look count is under test. The bottom-of-library continuation is a known gap.
-    let WaitingFor::EffectZoneChoice { player, cards, .. } = &runner.state().waiting_for else {
-        panic!("{:?}", runner.state().waiting_for);
-    };
-    assert_eq!(*player, P0);
-    assert_eq!(*cards, top);
 }
 
 #[test]

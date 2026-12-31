@@ -1,11 +1,11 @@
 import { motion } from "framer-motion";
-import { useEffect, useRef } from "react";
 
 import { batchGapMs, type BatchTiming } from "../../animation/batchTiming.ts";
 import {
   ResolvedAnimationImage,
   type AnimationImageSnapshot,
 } from "./ResolvedAnimationImage.tsx";
+import { useRevealCompletion } from "./useRevealCompletion.ts";
 
 export interface MillCard {
   objectId: number;
@@ -163,7 +163,6 @@ export function MillRevealAnimation({
   timeScale = 1,
   onComplete,
 }: MillRevealAnimationProps) {
-  const completedRef = useRef(false);
   const displayedCards = cards;
   // One gap, compressed so this batch's last card still leaves inside the
   // step's first half; the rule itself lives in batchTiming.
@@ -186,23 +185,9 @@ export function MillRevealAnimation({
   const last = movementOf(lastIndex);
   const expectedMs = last.delayMs + last.flightMs + 500;
 
-  // Safety timeout: if onAnimationComplete never fires, clean up after expected duration + buffer
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      if (!completedRef.current) {
-        completedRef.current = true;
-        onComplete();
-      }
-    }, expectedMs);
-    return () => clearTimeout(timer);
-  }, [onComplete, expectedMs]);
-
-  const handleComplete = () => {
-    if (!completedRef.current) {
-      completedRef.current = true;
-      onComplete();
-    }
-  };
+  // Keep the safety deadline even when no paint completes the last card; at
+  // speed 0 the fan is over before its first frame, so finish at once.
+  const handleComplete = useRevealCompletion(expectedMs, onComplete, timeScale <= 0);
 
   return (
     <>

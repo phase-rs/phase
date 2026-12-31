@@ -19,7 +19,8 @@ import {
   buildLegalActionsResult,
   buildPriorityWaitingFor,
 } from "../../test/factories/gameStateFactory";
-import { useGameStore } from "../gameStore";
+import { mockLocalPosition } from "../../test/factories/engineAdapterFactory";
+import { type EngineDelivery, useGameStore } from "../gameStore";
 
 const PRIORITY = buildPriorityWaitingFor({ data: { player: 0 } });
 
@@ -34,8 +35,10 @@ function snapshotOf(
   actions: { type: string }[],
   seq: number = nextSnapshotSeq(),
 ): EngineSnapshot {
+  const state = buildGameState({ waiting_for: waitingFor });
   return {
-    state: buildGameState({ waiting_for: waitingFor }),
+    state,
+    localPosition: mockLocalPosition(state),
     legalResult: buildLegalActionsResult({ actions: actions as never }),
     seq,
   };
@@ -116,6 +119,45 @@ describe("gameStore commitEngineSnapshot — revision gate", () => {
     expect(useGameStore.getState().lastCommittedSeq).toBe(snapshot.seq);
   });
 
+  describe("deliveries", () => {
+    const delivery = (): EngineDelivery => ({
+      events: [{ type: "SpellCast", data: { card_id: 1, controller: 0, object_id: 1 } }],
+      logEntries: [logEntry("cast")],
+    });
+    const commit = (seq: number, deliveries: EngineDelivery[], localResume?: never) =>
+      useGameStore.getState().commitEngineSnapshot(snapshotOf(PRIORITY, [], seq), { deliveries, localResume });
+    const recorded = () => {
+      const { eventHistory, logHistory } = useGameStore.getState();
+      return [eventHistory.length, logHistory.length];
+    };
+
+    it("records one delivery once, and an equal one from another message as well", () => {
+      const first = delivery();
+      commit(nextSnapshotSeq(), [first]);
+      commit(nextSnapshotSeq(), [{ ...first }, delivery()]);
+      expect(recorded()).toEqual([2, 2]);
+    });
+
+    it("leaves a delivery to the other route when the commit is refused", () => {
+      const refused = delivery();
+      const unclaimedResume = { claim: {} } as never;
+      expect(commit(nextSnapshotSeq(), [refused], unclaimedResume)).toBe(false);
+      expect(recorded()).toEqual([0, 0]);
+      commit(nextSnapshotSeq(), [refused]);
+      expect(recorded()).toEqual([1, 1]);
+    });
+
+    it("records a delivery whose pair is dropped as stale", () => {
+      const older = nextSnapshotSeq();
+      const late = delivery();
+      commit(nextSnapshotSeq(), []);
+      expect(commit(older, [late])).toBe(false);
+      expect(recorded()).toEqual([1, 1]);
+      commit(nextSnapshotSeq(), [late]);
+      expect(recorded()).toEqual([1, 1]);
+    });
+  });
+
   it("drops a leftover cross-match commit (Bo3 game-2 case)", () => {
     // Game 1's dispatch queue captured a snapshot, then the match ended and a new
     // adapter was built for game 2. Because the seq counter is module-GLOBAL (not
@@ -147,7 +189,7 @@ describe("gameStore commitEngineSnapshot — revision gate", () => {
     const accepted = useGameStore.getState().commitEngineSnapshot(stale, {
       events,
       logEntries: [logEntry("stale-but-real")],
-      undoCheckpoint: checkpoint,
+      undoCheckpoint: { state: checkpoint, scope: stale.localPosition!.scope! },
     });
 
     const store = useGameStore.getState();
@@ -160,7 +202,7 @@ describe("gameStore commitEngineSnapshot — revision gate", () => {
     // A checkpoint is a PRE-action state — valid whichever pair wins. Dropping it
     // would silently lose an undo step. Its log position is where this
     // commit's own entries begin.
-    expect(store.stateHistory).toEqual([{ state: checkpoint, logSeq: 0 }]);
+    expect(store.stateHistory).toEqual([{ state: checkpoint, scope: stale.localPosition!.scope!, logSeq: 0 }]);
     // …but the pair itself is still the newer one.
     expect(store.waitingFor).toEqual(OPTIONAL_EFFECT_CHOICE);
   });
@@ -191,5 +233,56 @@ describe("gameStore commitEngineSnapshot — revision gate", () => {
     useGameStore.getState().reset();
 
     expect(useGameStore.getState().lastCommittedSeq).toBe(0);
+  });
+});
+
+describe("local match checkpoint admission", () => {
+  it("retires both rings before admitting the finishing action's pre-action history", () => {
+    useGameStore.getState().reset();
+    const before = snapshotOf(PRIORITY, []);
+    const old = { state: { state: before.state }, scope: before.localPosition!.scope! };
+    useGameStore.getState().commitEngineSnapshot(before);
+    useGameStore.setState({
+      stateHistory: [{ ...old, logSeq: 0 }],
+      turnCheckpoints: [old],
+    });
+
+    const next = snapshotOf(PRIORITY, []);
+    next.state.game_number = 2;
+    next.state.match_phase = "BetweenGames";
+    next.localPosition = mockLocalPosition(next.state);
+    useGameStore.getState().commitEngineSnapshot(next, {
+      undoCheckpoint: old,
+      turnCheckpoint: { kind: "captured", context: before.localPosition!, state: old.state },
+    });
+
+    expect(useGameStore.getState().gameState?.game_number).toBe(2);
+    expect(useGameStore.getState().stateHistory).toEqual([]);
+    expect(useGameStore.getState().turnCheckpoints).toEqual([]);
+  });
+
+  it("keeps current-game history when dropping a late game-one completion", () => {
+    useGameStore.getState().reset();
+    const old = snapshotOf(PRIORITY, []);
+    const current = snapshotOf(PRIORITY, []);
+    current.state.game_number = 2;
+    current.localPosition = mockLocalPosition(current.state);
+    const live = { state: { state: current.state }, scope: current.localPosition.scope! };
+    useGameStore.getState().commitEngineSnapshot(current, {
+      undoCheckpoint: live,
+      turnCheckpoint: { kind: "captured", context: current.localPosition, state: live.state },
+    });
+
+    expect(useGameStore.getState().commitEngineSnapshot(old, {
+      undoCheckpoint: { state: old.state, scope: old.localPosition!.scope! },
+      turnCheckpoint: { kind: "captured", context: old.localPosition!, state: old.state },
+      logEntries: [logEntry("late game-one log")],
+    })).toBe(false);
+
+    const store = useGameStore.getState();
+    expect(store.gameState).toBe(current.state);
+    expect(store.stateHistory).toEqual([{ ...live, logSeq: 0 }]);
+    expect(store.turnCheckpoints).toEqual([live]);
+    expect(store.logHistory).toHaveLength(1);
   });
 });

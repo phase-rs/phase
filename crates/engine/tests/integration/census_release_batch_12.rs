@@ -37,6 +37,7 @@
 //! controls are standalone controls set alongside positive witnesses: the
 //! unactivated Bo exiles nothing.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -95,7 +96,7 @@ fn zone(r: &GameRunner, id: ObjectId) -> Zone {
 }
 
 fn damage_marked(r: &GameRunner, id: ObjectId) -> u32 {
-    r.state().objects[&id].damage_marked
+    r.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 // Pass priority until the requested player can act.

@@ -2,6 +2,7 @@
 //! York's Vehicle animation, the exact-two "other target" untap/tap cards, and
 //! Mojave Desert's per-player shuffle.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -65,7 +66,13 @@ fn new_new_york_makes_noncreature_artifacts_vehicles_that_become_creatures_only_
         object.card_types.subtypes.iter().any(|s| s == "Vehicle"),
         "the Treasure became a Vehicle"
     );
-    assert_eq!((object.power, object.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
     assert!(object.has_keyword(&Keyword::Flying));
     assert!(object.has_keyword(&Keyword::Haste));
     assert!(
@@ -449,7 +456,7 @@ fn genesis_ultimatum_exiles_itself_and_leaves_the_dug_permanent() {
 // Oracle text from the repo's card data export.
 const CLOUDSHIFT: &str = "Exile target creature you control, then return that card to the battlefield under your control.";
 
-/// CR 730.3c + CR 400.7e: "Exile target creature you control, then return that
+/// CR 731.3c + CR 400.7e: "Exile target creature you control, then return that
 /// card to the battlefield" finds the new objects a merged permanent became when
 /// it left the battlefield, so the same return is taken on each of them: both
 /// cards of the merged permanent come back, as separate permanents. Passes at the

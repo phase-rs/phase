@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { expectPaymentView, paymentDerived } from "../../adapter/__tests__/entryPaymentFixture";
+import { expectPonderView, ponderDerived } from "../../adapter/__tests__/ponderChoiceFixture";
 
 const { ChannelMock, channelConstructMock, emitChannelEvent, invokeMock, isDesktopTauriMock, resetChannelMock } = vi.hoisted(() => {
   let listener: ((event: unknown) => void) | undefined;
@@ -31,7 +33,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("../platform", () => ({ isDesktopTauri: isDesktopTauriMock }));
 
-import { NativeEngineSocket } from "../nativeEngineSocket";
+import { MAX_REASSEMBLED_MESSAGE_LENGTH, NativeEngineSocket } from "../nativeEngineSocket";
 import { openPhaseSocket } from "../openPhaseSocket";
 
 type Deferred<T> = {
@@ -141,6 +143,73 @@ describe("NativeEngineSocket", () => {
     emitChannelEvent({ type: "fragment", text: "2" });
     emitChannelEvent({ type: "message", text: "}}}" });
     expect(messages).toEqual([head + "0}}}", head + "2}}}"]);
+
+    for (const viewer of [0, 1]) {
+      const frame = JSON.stringify({ type: "StateUpdate", data: { derived: ponderDerived(viewer, 0) } });
+      const middle = Math.floor(frame.length / 2);
+      emitChannelEvent({ type: "fragment", text: frame.slice(0, middle) });
+      emitChannelEvent({ type: "message", text: frame.slice(middle) });
+      const delivered = JSON.parse(messages[2 + viewer]);
+      expect(delivered.type).toBe("StateUpdate");
+      expectPonderView(delivered.data, viewer === 0);
+    }
+    for (const viewer of [0, 1]) {
+      const frame = JSON.stringify({ type: "StateUpdate", data: { derived: paymentDerived(viewer, 0) } });
+      const middle = Math.floor(frame.length / 2);
+      emitChannelEvent({ type: "fragment", text: frame.slice(0, middle) });
+      emitChannelEvent({ type: "message", text: frame.slice(middle) });
+      const delivered = JSON.parse(messages[4 + viewer]);
+      expect(delivered.type).toBe("StateUpdate");
+      expectPaymentView(delivered.data, viewer === 0);
+    }
+  });
+
+  it("dispatches one message per server text reassembled from marked chunks", async () => {
+    invokeMock.mockResolvedValue(7);
+    const socket = new NativeEngineSocket();
+    const messages: string[] = [];
+    socket.onmessage = (event) => messages.push(event.data);
+    await vi.waitFor(() => expect(socket.readyState).toBe(NativeEngineSocket.OPEN));
+
+    const chunk = "\u001e";
+    emitChannelEvent({ type: "message", text: `${chunk}{"type":"StateUpdate",` });
+    emitChannelEvent({ type: "message", text: `${chunk}"data":{"state":` });
+    expect(messages).toEqual([]);
+    emitChannelEvent({ type: "message", text: "{}}}" });
+    expect(messages).toEqual(['{"type":"StateUpdate","data":{"state":{}}}']);
+
+    emitChannelEvent({ type: "fragment", text: `${chunk}{"type":` });
+    emitChannelEvent({ type: "message", text: '"Pong",' });
+    emitChannelEvent({ type: "fragment", text: '"data":{"timestamp"' });
+    emitChannelEvent({ type: "message", text: ":7}}" });
+    expect(messages[1]).toBe('{"type":"Pong","data":{"timestamp":7}}');
+
+    emitChannelEvent({ type: "message", text: '{"type":"Pong","data":{"timestamp":8}}' });
+    expect(messages).toHaveLength(3);
+    expect(messages[2]).toBe('{"type":"Pong","data":{"timestamp":8}}');
+  });
+
+  it("releases marked chunks past the reassembly limit and closes instead of dispatching", async () => {
+    invokeMock.mockResolvedValue(7);
+    const socket = new NativeEngineSocket();
+    const messages: string[] = [];
+    const events: string[] = [];
+    socket.onmessage = (event) => messages.push(event.data);
+    socket.onerror = () => events.push("error");
+    socket.onclose = (event) => events.push(`close ${event.code}`);
+    await vi.waitFor(() => expect(socket.readyState).toBe(NativeEngineSocket.OPEN));
+
+    const half = "x".repeat(MAX_REASSEMBLED_MESSAGE_LENGTH / 2);
+    emitChannelEvent({ type: "message", text: `\u001e${half}` });
+    expect(events).toEqual([]);
+    emitChannelEvent({ type: "message", text: `\u001e${half}` });
+    emitChannelEvent({ type: "message", text: "{}" });
+
+    expect(messages).toEqual([]);
+    expect(events).toEqual(["error", "close 1006"]);
+    expect(socket.readyState).toBe(NativeEngineSocket.CLOSED);
+    expect((socket as unknown as { pendingMessage: string }).pendingMessage).toBe("");
+    expect(invokeMock).toHaveBeenCalledWith("native_engine_bridge_close", { id: 7 });
   });
 
   it("finishes closing after a connection that was closed while connecting settles", async () => {

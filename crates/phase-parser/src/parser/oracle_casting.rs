@@ -2,7 +2,7 @@ use crate::parser::oracle_nom::bridge::nom_on_lower;
 use crate::parser::oracle_nom::error::{OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_until};
-use nom::combinator::{all_consuming, map, opt, peek, rest, value, verify};
+use nom::combinator::{all_consuming, map, opt, peek, recognize, rest, value, verify};
 use nom::multi::separated_list1;
 use nom::sequence::{preceded, separated_pair, terminated};
 use nom::Parser;
@@ -40,7 +40,7 @@ const THIS_SPELL_ADDITIONAL_COST_PREFIX: &str = "as an additional cost to cast t
 /// line, or `None` when the line is not one. A label before a cost on this
 /// spell is read past only when it is an ability word or flavor word
 /// (CR 207.2c, CR 207.2d): `label_names_rules_term` finds no keyword term in
-/// it, and the line is not a Saga chapter line (CR 714.2b).
+/// it, and the line is not a Saga chapter line (CR 715.2b).
 /// The label is not word-capped: the remainder is re-validated by the
 /// additional-cost opener itself, which is what tells a label from an
 /// ordinary em-dash sentence (see `FLAVOR_WORD_COST_LABEL_MAX_WORDS`).
@@ -53,7 +53,7 @@ pub fn additional_cost_line_text(line: &str) -> Option<&str> {
     // CR 118.8: after a label, only a cost on this spell is read; a labeled line that imposes a
     // cost on other spells is left to the later line parsers.
     // CR 207.2c + CR 207.2d: only an ability word or flavor word is read past. A label that
-    // names a rules term, or a Saga chapter (CR 714.2b), keeps the line on its own route.
+    // names a rules term, or a Saga chapter (CR 715.2b), keeps the line on its own route.
     (lower_starts_with(&rest.to_lowercase(), THIS_SPELL_ADDITIONAL_COST_PREFIX)
         && !is_saga_chapter(line)
         && !label_names_rules_term(&label.to_lowercase()))
@@ -238,7 +238,7 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     // damage clause references a chosen object no cost ever produces. Surface an
     // honest unimplemented cost so coverage stays red. Scoped to exactly this
     // prefix shape so ordinary "X or Y" alternative costs are unaffected.
-    if is_choose_behold_prefix(body_lower) {
+    if is_spelled_out_behold_prefix(body_lower) {
         return Some(AdditionalCost::Required(AbilityCost::Unimplemented {
             description: body_raw.to_string(),
         }));
@@ -249,6 +249,15 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
         let opt_raw = &body_raw[body_raw.len() - opt_lower.len()..];
         let cost =
             super::oracle_cost::parse_single_cost_in(opt_raw, CostChannel::SpellAdditionalCost);
+        if is_spelled_out_behold_prefix(opt_lower) && !matches!(cost, AbilityCost::Behold { .. }) {
+            return Some(AdditionalCost::Optional {
+                cost: AbilityCost::Unimplemented {
+                    description: opt_raw.to_string(),
+                },
+                printed_additional_cost_ordinal: None,
+                repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
+            });
+        }
         if !matches!(cost, AbilityCost::Unimplemented { .. })
             || (names_this_spell
                 && preceded(
@@ -430,8 +439,8 @@ fn parse_additional_cost_alternatives(body: &str) -> Option<Vec<AbilityCost>> {
     None
 }
 
-/// CR 701.4a: Detect the *opening* of a spelled-out choose-behold cost —
-/// "choose a/an <type> you control or " — on an already-lowercase body slice.
+/// CR 701.4a: Detect the opening of a spelled-out Behold disjunction in
+/// either leg order on an already-lowercase body slice.
 ///
 /// `parse_choose_or_reveal_behold_cost` (oracle_cost.rs) recognizes the FULL
 /// shape "choose a/an <type> you control or reveal a/an <type> card from your
@@ -440,17 +449,25 @@ fn parse_additional_cost_alternatives(body: &str) -> Option<Vec<AbilityCost>> {
 /// Encounter's "a warped creature card you own in exile"), the line is
 /// unambiguously a choose-behold cost the engine cannot model. This guard lets
 /// the caller surface an honest unimplemented cost instead of misparsing the
-/// fragment. The bare `take_until` for the type phrase keeps the prefix as
-/// narrow as possible — any line lacking " you control or " falls through.
-fn is_choose_behold_prefix(body_lower: &str) -> bool {
-    fn parse(i: &str) -> nom::IResult<&str, (), OracleError<'_>> {
-        let (i, _) = tag("choose ").parse(i)?;
-        let (i, _) = alt((tag("a "), tag("an "))).parse(i)?;
-        let (i, _) = take_until(" you control or ").parse(i)?;
-        let (i, _) = tag(" you control or ").parse(i)?;
-        Ok((i, ()))
-    }
-    parse(body_lower).is_ok()
+/// fragment. The guard anchors the first leg to its zone qualifier and the
+/// alternative boundary so it leaves standalone reveal and choose costs alone.
+fn is_spelled_out_behold_prefix(body_lower: &str) -> bool {
+    alt((
+        recognize((
+            tag::<_, _, OracleError<'_>>("choose "),
+            alt((tag("a "), tag("an "))),
+            take_until(" you control or "),
+            tag(" you control or "),
+        )),
+        recognize((
+            tag("reveal "),
+            alt((tag("a "), tag("an "))),
+            take_until(" card from your hand or choose "),
+            tag(" card from your hand or choose "),
+        )),
+    ))
+    .parse(body_lower)
+    .is_ok()
 }
 
 /// A conditional payment to cast this spell replaces its mana cost (CR 118.9).
@@ -1005,7 +1022,7 @@ fn parse_negative_self_casting_restriction(text: &str) -> Option<CastingRestrict
 
     // "you can't cast ~ during your first[, second, ...] turn[s] of the game"
     // CR 601.3a: The prohibition window is the caster's own first N turns.
-    // Uses TurnsTaken (per-player, CR 500) — NOT turn_number (global), which
+    // Uses TurnsTaken (the caster's or their team's, CR 500 + CR 805.4) — NOT turn_number (global), which
     // would incorrectly count opponent turns toward the threshold.
     if let Some(condition) = parse_during_your_nth_turns_of_game_condition(after_prefix) {
         return Some(CastingRestriction::RequiresCondition {
@@ -1056,7 +1073,7 @@ fn parse_negative_self_casting_restriction(text: &str) -> Option<CastingRestrict
 /// (where `text` is everything after `"you can't cast "`) and return a condition that
 /// is **false** (i.e., blocks casting) while the caster's `turns_taken` ≤ max ordinal.
 ///
-/// CR 500 + CR 601.3a: uses `TurnsTaken` (per-player) — NOT `turn_number` (global),
+/// CR 500 + CR 601.3a: uses `TurnsTaken` (the caster's or, under CR 805.4, their team's) — NOT `turn_number` (global),
 /// which would incorrectly count opponent turns toward the threshold.
 ///
 /// Returns `None` if the phrase doesn't match so the caller falls through to
@@ -1898,6 +1915,25 @@ Trample";
             }
             other => panic!("Expected Required(Behold creature ChooseOrReveal), got {other:?}"),
         }
+    }
+
+    #[test]
+    fn additional_cost_instead_declines_mismatched_reveal_or_choose() {
+        // Synthetic: every printed choose-or-reveal cost names the same quality in
+        // both legs (nearest: Dragon's Fire). A mismatched Goblin leg tests that
+        // the grammar rejects different filters instead of dropping one leg.
+        let raw = "As an additional cost to cast this spell, you may reveal a Dragon card from your hand or choose a Goblin you control.";
+        let cost = parse_additional_cost_line(&raw.to_ascii_lowercase(), raw);
+        assert!(
+            matches!(
+                cost,
+                Some(AdditionalCost::Optional {
+                    cost: AbilityCost::Unimplemented { .. },
+                    ..
+                })
+            ),
+            "{cost:?}"
+        );
     }
 
     /// CR 701.4a + CR 601.2b/f (coverage honesty): a choose-behold cost whose
@@ -2844,6 +2880,7 @@ Trample";
                     Some(AbilityCost::TapCreatures {
                         ref requirement,
                         ref filter,
+                        ..
                     }),
                 condition: None,
             } => {

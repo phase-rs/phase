@@ -13,6 +13,7 @@ use super::planechase::{
 };
 use super::triggers::process_triggers;
 use crate::database::synthesis::synthesize_planechase;
+use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityDefinition, AbilityKind, Duration, Effect, PlayerScope, QuantityExpr, ResolvedAbility,
     RestrictionExpiry, StaticDefinition, TargetFilter, TriggerDefinition,
@@ -160,7 +161,7 @@ fn coretype_plane_phenomenon_roundtrip() {
 #[test]
 fn planar_die_legality_uses_semantic_priority_seat_under_turn_control() {
     // CR 901.9 / CR 116.2i: the active player may roll the planar die as a
-    // special action while they have priority. CR 723 turn-control effects can
+    // special action while they have priority. CR 724 turn-control effects can
     // route the authorized submitter through another player, but the rules
     // legality remains attached to the controlled active seat.
     let mut state = GameState::new_two_player(7);
@@ -334,6 +335,7 @@ fn delayed_phase_in_fires_only_on_planeswalk() {
         AbilityKind::Spell,
         Effect::PhaseIn {
             target: TargetFilter::ParentTarget,
+            scope: crate::types::ability::EffectScope::Single,
         },
     );
     let create = ResolvedAbility::new(
@@ -654,6 +656,7 @@ fn phenomenon_encounter_then_sba_planeswalk() {
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -1229,10 +1232,10 @@ fn two_streams_anchor_statics_apply_from_command_zone() {
         Zone::Battlefield,
     );
     creature.card_types.core_types.push(CoreType::Creature);
-    creature.base_power = Some(1);
-    creature.base_toughness = Some(1);
-    creature.power = Some(1);
-    creature.toughness = Some(1);
+    creature.set_copiable_base_power(Some(1));
+    creature.set_copiable_base_toughness(Some(1));
+    creature.set_power(Some(1));
+    creature.set_toughness(Some(1));
     state.objects.insert(creature_id, creature);
     state.battlefield.push_back(creature_id);
 
@@ -1252,7 +1255,11 @@ fn two_streams_anchor_statics_apply_from_command_zone() {
 
     // Anthem: the P1 (red-waterfall) creature is +2/+0 with haste.
     let bear = state.objects.get(&creature_id).unwrap();
-    assert_eq!(bear.power, Some(3), "red-waterfall creature must get +2/+0");
+    assert_eq!(
+        bear.power(Reader::Outside),
+        Some(3),
+        "red-waterfall creature must get +2/+0"
+    );
     assert!(
         bear.has_keyword(&Keyword::Haste),
         "red-waterfall creature must gain haste"

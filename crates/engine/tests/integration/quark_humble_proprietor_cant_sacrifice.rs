@@ -14,6 +14,7 @@ use engine::ai_support::legal_actions_full;
 use engine::game::combat::AttackTarget;
 use engine::game::coverage::card_face_gaps;
 use engine::game::mana_abilities::can_activate_mana_ability_now;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityDefinition, Effect};
@@ -466,7 +467,7 @@ fn ward_sacrifice_never_offers_the_quark_controllers_treasure() {
     );
     assert!(!on_battlefield(&runner, quark) && !on_battlefield(&runner, island));
     assert_eq!(
-        runner.state().objects[&ulamog].damage_marked,
+        runner.state().objects[&ulamog].damage_marked(Reader::Outside),
         3,
         "the Ward was paid, so Lightning Bolt resolves"
     );
@@ -751,7 +752,7 @@ fn drive_forage_trigger(runner: &mut GameRunner) -> bool {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&engine::types::counter::CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

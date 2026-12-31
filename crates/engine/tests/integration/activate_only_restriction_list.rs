@@ -11,11 +11,15 @@
 //!
 //! Sawback Manticore exercises a separate source-state gate: the source
 //! itself must be attacking or blocking, independent of its target or cadence.
+//!
+//! Flywheel Racer, Chronatog Totem and Second Little Pig print a gate on the
+//! source's own type ("only if this permanent is a creature").
 
 use engine::ai_support::legal_actions;
-use engine::game::casting::can_activate_ability_now;
+use engine::game::casting::{can_activate_ability_now, can_cast_object_now};
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::restrictions::ability_usage_key;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
@@ -24,7 +28,9 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{CastPaymentMode, GameState, StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, GameState, ManaChoice, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
@@ -373,7 +379,10 @@ fn grizzled_wolverine_pumps_when_blocked_in_declare_blockers_step() {
         outcome.final_waiting_for()
     );
     assert!(runner.state().stack.is_empty());
-    assert_eq!(runner.state().objects[&wolverine].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&wolverine].power(Reader::Outside),
+        Some(4)
+    );
     assert_eq!(runner.state().phase, Phase::DeclareBlockers);
     // CR 602.5b: only once each turn.
     assert!(
@@ -406,7 +415,10 @@ fn grizzled_wolverine_refused_when_unblocked() {
             "an unblocked Wolverine must refuse the activation"
         );
         refuse_activation(&mut runner, wolverine, idx);
-        assert_eq!(runner.state().objects[&wolverine].power, Some(2));
+        assert_eq!(
+            runner.state().objects[&wolverine].power(Reader::Outside),
+            Some(2)
+        );
     }
 }
 
@@ -485,7 +497,7 @@ fn rampaging_cyclops_weakened_by_two_blockers() {
             .collect();
         let mut runner = scenario.build();
         assert_eq!(
-            runner.state().objects[&cyclops].power,
+            runner.state().objects[&cyclops].power(Reader::Outside),
             Some(4),
             "unblocked outside combat"
         );
@@ -496,7 +508,7 @@ fn rampaging_cyclops_weakened_by_two_blockers() {
         let blocks: Vec<(ObjectId, ObjectId)> = walls.iter().map(|&w| (w, cyclops)).collect();
         advance_to_declare_blockers_priority(&mut runner, &blocks);
         assert_eq!(
-            runner.state().objects[&cyclops].power,
+            runner.state().objects[&cyclops].power(Reader::Outside),
             Some(expected_power),
             "{blockers} blocker(s)"
         );
@@ -531,7 +543,10 @@ fn assert_printed_creature(
     assert_eq!(card.card_types.core_types, [CoreType::Creature]);
     assert_eq!(card.card_types.subtypes, [subtype]);
     assert!(card.card_types.supertypes.is_empty());
-    assert_eq!((card.power, card.toughness), (Some(stats.0), Some(stats.1)));
+    assert_eq!(
+        (card.power(Reader::Outside), card.toughness(Reader::Outside)),
+        (Some(stats.0), Some(stats.1))
+    );
     assert_eq!(card.mana_cost, parse_mtgjson_mana_cost(cost));
 }
 
@@ -583,7 +598,10 @@ fn tap_blue_sources(runner: &mut GameRunner, lands: &[ObjectId]) {
         assert!(card.card_types.core_types.contains(&CoreType::Artifact));
         assert!(card.card_types.core_types.contains(&CoreType::Land));
         assert!(card.card_types.supertypes.is_empty() && card.card_types.subtypes.is_empty());
-        assert_eq!((card.power, card.toughness), (None, None));
+        assert_eq!(
+            (card.power(Reader::Outside), card.toughness(Reader::Outside)),
+            (None, None)
+        );
         runner
             .act(activation_action(land, 0))
             .expect("tap printed mana source");
@@ -710,8 +728,14 @@ fn activate_manticore_damage(
         WaitingFor::Priority { player: _ }
     ));
     assert!(runner.state().stack.is_empty());
-    assert_eq!(runner.state().objects[&target].damage_marked, 2);
-    assert_eq!(runner.state().objects[&other_target].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        2
+    );
+    assert_eq!(
+        runner.state().objects[&other_target].damage_marked(Reader::Outside),
+        0
+    );
     let after = activation_snapshot(runner, player, source, index);
     assert_eq!(after, (before.0 - 1, 1, 1, before.3 + 1, 0, false));
     println!(
@@ -813,7 +837,10 @@ fn manticore_removed_from_combat_loses_permission_immediately() {
     let card = &runner.state().objects[&enchantment];
     assert_eq!(card.card_types.core_types, [CoreType::Enchantment]);
     assert!(card.card_types.supertypes.is_empty() && card.card_types.subtypes.is_empty());
-    assert_eq!((card.power, card.toughness), (None, None));
+    assert_eq!(
+        (card.power(Reader::Outside), card.toughness(Reader::Outside)),
+        (None, None)
+    );
     assert_eq!(card.mana_cost, parse_mtgjson_mana_cost("{W}"));
     attack(&mut runner, &[source, targets[0], targets[1]]);
     tap_blue_sources(&mut runner, &lands);
@@ -920,7 +947,13 @@ fn manticore_gained_damage_checks_quicksilver_not_opposing_donor() {
         let spell = &runner.state().objects[&unsummon];
         assert_eq!(spell.card_types.core_types, [CoreType::Instant]);
         assert!(spell.card_types.supertypes.is_empty() && spell.card_types.subtypes.is_empty());
-        assert_eq!((spell.power, spell.toughness), (None, None));
+        assert_eq!(
+            (
+                spell.power(Reader::Outside),
+                spell.toughness(Reader::Outside)
+            ),
+            (None, None)
+        );
         assert_eq!(spell.mana_cost, parse_mtgjson_mana_cost("{U}"));
         let mut attackers = vec![blocked, target];
         if !source_blocks {
@@ -934,15 +967,7 @@ fn manticore_gained_damage_checks_quicksilver_not_opposing_donor() {
         runner.act(GameAction::PassPriority).unwrap();
         tap_blue_sources(&mut runner, &lands);
         let gain = ability_index(runner.state(), source, |effect| {
-            matches!(
-                effect,
-                Effect::GainActivatedAbilitiesOfTarget {
-                    target: _,
-                    recipient: _,
-                    scope: _,
-                    duration: _,
-                }
-            )
+            matches!(effect, Effect::GainActivatedAbilitiesOfTarget { .. })
         });
         runner.activate(source, gain).target_object(donor).resolve();
         if matches!(
@@ -967,4 +992,228 @@ fn manticore_gained_damage_checks_quicksilver_not_opposing_donor() {
             refuse_manticore_damage(&mut runner, P1, source, "SourceIsAttackingOrBlocking");
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Flywheel Racer / Chronatog Totem / Second Little Pig (the source's own type)
+// ---------------------------------------------------------------------------
+
+// Verbatim Scryfall Oracle.
+const FLYWHEEL_RACER: &str = "Vigilance\n{T}: Add one mana of any color. Activate only if this permanent is a creature.\nCrew 1 (Tap any number of creatures you control with total power 1 or more: This Vehicle becomes an artifact creature until end of turn.)";
+const CHRONATOG_TOTEM: &str = "{T}: Add {U}.\n{1}{U}: This artifact becomes a 1/2 blue Atog artifact creature until end of turn.\n{0}: This creature gets +3/+3 until end of turn. You skip your next turn. Activate only once each turn and only if this permanent is a creature.";
+const SECOND_LITTLE_PIG: &str = "{2}{W/B}{W/B}: This creature perpetually becomes a Boar Spirit with base power and toughness 4/4 and gains flying. Activate only if this creature isn't a Spirit.";
+
+/// "This permanent is a [type]".
+fn source_is(type_filter: TypeFilter) -> ParsedCondition {
+    ParsedCondition::SourceMatchesFilter {
+        filter: TargetFilter::Typed(TypedFilter::new(type_filter)),
+    }
+}
+
+/// Reach-guard: nothing of the ability stays Unimplemented and these are all its
+/// restrictions, so a refusal below cannot pass on an empty list.
+fn assert_restrictions(
+    state: &GameState,
+    source: ObjectId,
+    idx: usize,
+    expected: &[ActivationRestriction],
+) {
+    let ability = &state.objects[&source].abilities[idx];
+    assert!(
+        !has_unimplemented(ability),
+        "the restriction sentence must not stay Unimplemented: {ability:#?}"
+    );
+    // CR 602.1b: activation instructions are not part of the effect.
+    assert!(ability.condition.is_none());
+    assert_eq!(ability.activation_restrictions, expected);
+}
+
+fn is_creature(runner: &GameRunner, id: ObjectId) -> bool {
+    runner.state().objects[&id]
+        .card_types
+        .core_types
+        .contains(&CoreType::Creature)
+}
+
+fn power_toughness(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
+    let object = &runner.state().objects[&id];
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
+}
+
+/// CR 702.122a: crew `vehicle` with `crewer` and let the ability resolve.
+fn crew(runner: &mut GameRunner, vehicle: ObjectId, crewer: ObjectId) {
+    for creature_ids in [vec![], vec![crewer]] {
+        runner
+            .act(GameAction::CrewVehicle {
+                vehicle_id: vehicle,
+                creature_ids,
+            })
+            .expect("crew the Vehicle");
+    }
+    runner.advance_until_stack_empty();
+    assert!(
+        is_creature(runner, vehicle),
+        "the crewed Vehicle is a creature"
+    );
+}
+
+/// CR 602.5 + CR 702.122a: an uncrewed Racer is no creature, so its mana ability
+/// is neither offered, nor accepted, nor counted on to pay for a spell. Crewed,
+/// the same ability adds its mana.
+#[test]
+fn flywheel_racer_taps_for_mana_only_while_a_creature() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let racer = scenario
+        .add_creature(P0, "Flywheel Racer", 3, 2)
+        .as_artifact()
+        .with_subtypes(vec!["Vehicle"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}"))
+        .from_oracle_text(FLYWHEEL_RACER)
+        .id();
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let elves = scenario
+        .add_creature_to_hand(P0, "Llanowar Elves", 1, 1)
+        .with_mana_cost(parse_mtgjson_mana_cost("{G}"))
+        .id();
+    let mut runner = scenario.build();
+    let idx = ability_index(runner.state(), racer, |effect| {
+        matches!(effect, Effect::Mana { .. })
+    });
+    assert_restrictions(
+        runner.state(),
+        racer,
+        idx,
+        &[ActivationRestriction::RequiresCondition {
+            condition: Some(source_is(TypeFilter::Creature)),
+        }],
+    );
+
+    assert!(!is_creature(&runner, racer));
+    assert!(
+        !can_activate_ability_now(runner.state(), P0, racer, idx),
+        "not offered"
+    );
+    assert!(
+        !can_cast_object_now(runner.state(), P0, elves),
+        "an uncrewed Racer pays for nothing"
+    );
+    refuse_activation(&mut runner, racer, idx);
+    assert!(!runner.state().objects[&racer].tapped);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+
+    crew(&mut runner, racer, bears);
+    assert!(can_activate_ability_now(runner.state(), P0, racer, idx));
+    assert!(can_cast_object_now(runner.state(), P0, elves));
+    runner
+        .act(activation_action(racer, idx))
+        .expect("a crewed Racer taps for mana");
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Green),
+            count: 1,
+        })
+        .expect("choose the color");
+    assert!(runner.state().objects[&racer].tapped);
+    let pool = &runner.state().players[0].mana_pool;
+    assert_eq!((pool.count_color(ManaType::Green), pool.total()), (1, 1));
+}
+
+/// CR 602.5 + CR 602.5b: both halves of "only once each turn and only if this
+/// permanent is a creature" hold on their own: the first refusal is of the
+/// noncreature Totem's first use, the second of the creature's second use.
+#[test]
+fn chronatog_totem_pumps_once_each_turn_only_while_a_creature() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let totem = scenario
+        .add_artifact_from_oracle(P0, "Chronatog Totem", CHRONATOG_TOTEM)
+        .with_mana_cost(parse_mtgjson_mana_cost("{3}"))
+        .id();
+    let mut runner = scenario.build();
+    add_mana(&mut runner, ManaType::Colorless, 1);
+    add_mana(&mut runner, ManaType::Blue, 1);
+    let animate = ability_index(runner.state(), totem, |effect| {
+        matches!(effect, Effect::GenericEffect { .. })
+    });
+    let pump = ability_index(runner.state(), totem, |effect| {
+        matches!(effect, Effect::Pump { .. })
+    });
+    assert_restrictions(
+        runner.state(),
+        totem,
+        pump,
+        &[
+            ActivationRestriction::RequiresCondition {
+                condition: Some(source_is(TypeFilter::Creature)),
+            },
+            ActivationRestriction::OnlyOnceEachTurn,
+        ],
+    );
+
+    assert!(!is_creature(&runner, totem));
+    assert!(!can_activate_ability_now(runner.state(), P0, totem, pump));
+    refuse_activation(&mut runner, totem, pump);
+    assert!(runner.state().stack.is_empty());
+
+    runner.activate(totem, animate).resolve();
+    assert!(is_creature(&runner, totem));
+    assert_eq!(power_toughness(&runner, totem), (Some(1), Some(2)));
+
+    assert!(can_activate_ability_now(runner.state(), P0, totem, pump));
+    runner.activate(totem, pump).resolve();
+    assert_eq!(power_toughness(&runner, totem), (Some(4), Some(5)));
+
+    assert!(is_creature(&runner, totem));
+    assert!(!can_activate_ability_now(runner.state(), P0, totem, pump));
+    refuse_activation(&mut runner, totem, pump);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(power_toughness(&runner, totem), (Some(4), Some(5)));
+}
+
+/// CR 602.5: the negated gate reads the source's subtypes live. The Pig may
+/// become a Boar Spirit; as a Spirit it may not do so again, though the mana for
+/// it is there.
+#[test]
+fn second_little_pig_transforms_only_while_not_a_spirit() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pig = scenario
+        .add_creature(P0, "Second Little Pig", 2, 3)
+        .with_subtypes(vec!["Boar"])
+        .with_mana_cost(parse_mtgjson_mana_cost("{1}{W/B}"))
+        .from_oracle_text(SECOND_LITTLE_PIG)
+        .id();
+    let mut runner = scenario.build();
+    // Two activations' worth: the second refusal is not for lack of mana.
+    add_mana(&mut runner, ManaType::Black, 8);
+    let idx = ability_index(runner.state(), pig, |effect| {
+        matches!(effect, Effect::ApplyPerpetual { .. })
+    });
+    assert_restrictions(
+        runner.state(),
+        pig,
+        idx,
+        &[ActivationRestriction::RequiresCondition {
+            condition: Some(ParsedCondition::Not {
+                condition: Box::new(source_is(TypeFilter::Subtype("Spirit".to_string()))),
+            }),
+        }],
+    );
+
+    assert!(can_activate_ability_now(runner.state(), P0, pig, idx));
+    runner.activate(pig, idx).resolve();
+    let object = &runner.state().objects[&pig];
+    assert!(object.card_types.subtypes.iter().any(|s| s == "Spirit"));
+    assert!(object.has_keyword(&Keyword::Flying));
+    assert_eq!(power_toughness(&runner, pig), (Some(4), Some(4)));
+    assert_eq!(runner.state().players[0].mana_pool.total(), 4);
+
+    assert!(!can_activate_ability_now(runner.state(), P0, pig, idx));
+    refuse_activation(&mut runner, pig, idx);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().players[0].mana_pool.total(), 4);
 }

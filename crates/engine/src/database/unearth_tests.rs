@@ -160,8 +160,8 @@ fn synthesize_unearth_builds_graveyard_activated_sorcery_chain() {
             target,
         } => {
             assert_eq!(
-                *target,
-                TargetFilter::SelfRef,
+                target.filter(),
+                Some(&TargetFilter::SelfRef),
                 "install on the returned card"
             );
             assert_eq!(replacement.event, ReplacementEvent::Moved);
@@ -224,10 +224,10 @@ fn setup_graveyard_creature(state: &mut GameState) -> ObjectId {
     );
     {
         let obj = state.objects.get_mut(&source).unwrap();
-        obj.power = Some(3);
-        obj.base_power = Some(3);
-        obj.toughness = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(3));
+        obj.set_copiable_base_power(Some(3));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types.core_types.push(CoreType::Creature);
     }

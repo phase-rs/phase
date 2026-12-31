@@ -11,6 +11,7 @@ use nom::Parser;
 use super::super::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::quantity as nom_quantity;
+use super::super::oracle_static::{is_all_creature_types_phrase, split_type_retention_clause};
 use super::super::oracle_util::{parse_count_expr_combinator, split_around};
 use super::token::{
     map_token_keyword, push_unique_string, split_token_keyword_list, title_case_word,
@@ -20,6 +21,7 @@ use crate::parser::oracle_ir::context::ParseContext;
 use crate::parser::oracle_nom::bridge::nom_on_lower;
 use crate::types::ability::{ContinuousModification, PtValue, QuantityExpr, QuantityRef};
 use crate::types::card_type::{noncreature_subtype_set, CoreType, Supertype};
+#[cfg(test)]
 use crate::types::keywords::Keyword;
 use crate::types::mana::ManaColor;
 
@@ -108,10 +110,10 @@ pub(crate) fn parse_animation_spec(text: &str, _ctx: &mut ParseContext) -> Optio
         }
     }
 
-    if let Some((descriptor, power, toughness, keywords)) = split_animation_base_pt_clause(rest) {
+    if let Some((descriptor, power, toughness, grants)) = split_animation_base_pt_clause(rest) {
         spec.power = Some(power);
         spec.toughness = Some(toughness);
-        spec.keywords.extend(keywords);
+        spec.grants.extend(grants);
         rest = descriptor;
     }
 
@@ -126,14 +128,18 @@ pub(crate) fn parse_animation_spec(text: &str, _ctx: &mut ParseContext) -> Optio
         }
     }
 
-    let (descriptor, keywords) = split_animation_keyword_clause(rest);
-    spec.keywords.extend(keywords);
+    let (descriptor, grants) = split_animation_keyword_clause(rest);
+    spec.grants.extend(grants);
     rest = descriptor;
 
     if let Some((colors, after_colors)) = parse_animation_color_prefix(rest) {
         spec.colors = Some(colors);
         rest = after_colors;
     }
+
+    // Read the statement from the whole text: a retention clause can sit in a
+    // part that the steps above cut off the descriptor.
+    spec.card_types = card_type_statement(text, rest);
 
     let (parsed_supertypes, types) = parse_animation_type_parts(
         rest,
@@ -154,7 +160,7 @@ pub(crate) fn parse_animation_spec(text: &str, _ctx: &mut ParseContext) -> Optio
         && spec.dynamic_power.is_none()
         && spec.dynamic_toughness.is_none()
         && spec.colors.is_none()
-        && spec.keywords.is_empty()
+        && spec.grants.is_empty()
         && spec.types.is_empty()
         && spec.supertypes.is_empty()
         && !spec.remove_all_abilities
@@ -162,6 +168,35 @@ pub(crate) fn parse_animation_spec(text: &str, _ctx: &mut ParseContext) -> Optio
         None
     } else {
         Some(spec)
+    }
+}
+
+/// CR 205.1a + CR 205.1b: whether the animation replaces the permanent's card
+/// types or adds to them. Only card types written in `descriptor` count, so a
+/// `Creature` inferred from a P/T states nothing. Quoted abilities in `text`
+/// are granted text and are not read.
+fn card_type_statement(text: &str, descriptor: &str) -> CardTypeStatement {
+    let written: Vec<CoreType> = parse_animation_type_parts(descriptor, false)
+        .1
+        .iter()
+        .filter_map(|name| CoreType::from_str(name).ok())
+        .collect();
+    if written.is_empty() {
+        return CardTypeStatement::Unstated;
+    }
+
+    let lower = text.to_lowercase();
+    let own_text = nom_primitives::mask_double_quoted_spans_preserving_len(&lower);
+    // CR 205.1b: an "artifact creature" keeps its prior card types.
+    let artifact_creature =
+        written.contains(&CoreType::Artifact) && written.contains(&CoreType::Creature);
+    if artifact_creature
+        || has_in_addition_to_other_types(&own_text)
+        || split_type_retention_clause(&own_text).is_some()
+    {
+        CardTypeStatement::Retained
+    } else {
+        CardTypeStatement::Replaced
     }
 }
 
@@ -227,11 +262,9 @@ pub(crate) fn animation_modifications(
             supertype: *supertype,
         });
     }
-    for keyword in &spec.keywords {
-        modifications.push(ContinuousModification::AddKeyword {
-            keyword: keyword.clone(),
-        });
-    }
+    let (type_grants, ability_grants): (Vec<_>, Vec<_>) =
+        spec.grants.iter().partition(|grant| grant.is_type_change());
+    modifications.extend(ability_grants.into_iter().map(AnimationGrant::modification));
     for type_name in &spec.types {
         if let Ok(core_type) = CoreType::from_str(type_name) {
             modifications.push(ContinuousModification::AddType { core_type });
@@ -241,6 +274,11 @@ pub(crate) fn animation_modifications(
             });
         }
     }
+    // CR 205.3d: an object can't gain a subtype that doesn't correspond to one
+    // of its types, so a creature-type grant follows the `AddType Creature` it
+    // needs. The resolved effect receives one timestamp (CR 613.7b), and the
+    // engine applies that effect's modifications in vector order.
+    modifications.extend(type_grants.into_iter().map(AnimationGrant::modification));
 
     modifications
 }
@@ -274,6 +312,23 @@ pub(in crate::parser) fn replace_added_card_types(
     modifications
 }
 
+/// CR 205.1b: the inverse of [`replace_added_card_types`], for a retention
+/// stated after the animation, or an as-enters choice (CR 613.2a). Each set card type becomes an additive grant in
+/// the same position. Only card types are restored: prior creature types are
+/// still dropped.
+pub(in crate::parser) fn restore_added_card_types(modifications: &mut Vec<ContinuousModification>) {
+    *modifications = std::mem::take(modifications)
+        .into_iter()
+        .flat_map(|modification| match modification {
+            ContinuousModification::SetCardTypes { core_types } => core_types
+                .into_iter()
+                .map(|core_type| ContinuousModification::AddType { core_type })
+                .collect(),
+            other => vec![other],
+        })
+        .collect();
+}
+
 /// CR 205.1a + CR 613.1d (Layer 4): Build the layer-4 modifications for a
 /// "[subject] becomes a [type]" animation, applying SUBTYPE **replacement** (not
 /// addition) unless the effect is "in addition to its other types".
@@ -286,9 +341,9 @@ pub(in crate::parser) fn replace_added_card_types(
 /// `RemoveAllSubtypes` for each affected subtype set before its first
 /// `AddSubtype`.
 ///
-/// CR 205.1a: A nonadditive grant of Artifact as the sole core type together
-/// with an artifact subtype replaces the permanent's card types with Artifact.
-/// Other core-type grants in this wrapper use `AddType`.
+/// CR 205.1a: When the animation's text names a card type and retains nothing
+/// (`CardTypeStatement::Replaced`), the named types replace the permanent's card
+/// types. An unwritten or retained card type uses `AddType`.
 pub(crate) fn animation_modifications_with_replacement(
     spec: &AnimationSpec,
     is_additive: bool,
@@ -300,11 +355,7 @@ pub(crate) fn animation_modifications_with_replacement(
         return base;
     }
 
-    let replaces_card_types = added_card_types(&base).eq([CoreType::Artifact])
-        && base.iter().any(|modification| {
-            matches!(modification, ContinuousModification::AddSubtype { subtype }
-                if noncreature_subtype_set(subtype) == Some(SubtypeSet::Artifact))
-        });
+    let replaces_card_types = spec.card_types == CardTypeStatement::Replaced;
 
     let mut out = Vec::with_capacity(base.len() + 1);
     let mut removed_sets: Vec<SubtypeSet> = Vec::new();
@@ -320,10 +371,10 @@ pub(crate) fn animation_modifications_with_replacement(
         }
         out.push(modification);
     }
-    let artifact_slot = out
+    let first_type_slot = out
         .iter()
         .position(|modification| matches!(modification, ContinuousModification::AddType { .. }));
-    match artifact_slot {
+    match first_type_slot {
         Some(index) if replaces_card_types => replace_added_card_types(out, index),
         _ => out,
     }
@@ -426,15 +477,17 @@ fn parse_cost_x_become_pt_prefix(text: &str) -> Option<&str> {
 /// CR 613.1d/f/g: animation clauses can simultaneously change types, grant
 /// keyword abilities, and set base P/T. Keep those written components together
 /// so later lowering emits Layer 4, Layer 6, and Layer 7 modifications.
-fn split_animation_base_pt_clause(text: &str) -> Option<(&str, i32, i32, Vec<Keyword>)> {
+fn split_animation_base_pt_clause(text: &str) -> Option<(&str, i32, i32, Vec<AnimationGrant>)> {
     let lower = text.to_lowercase();
-    let (_, (descriptor_lower, power, toughness, keywords)) =
+    let (_, (descriptor_lower, power, toughness, grants)) =
         parse_animation_base_pt_clause(&lower).ok()?;
     let descriptor = text[..descriptor_lower.len()].trim_end_matches(',').trim();
-    Some((descriptor, power, toughness, keywords))
+    Some((descriptor, power, toughness, grants))
 }
 
-fn parse_animation_base_pt_clause(input: &str) -> OracleResult<'_, (&str, i32, i32, Vec<Keyword>)> {
+fn parse_animation_base_pt_clause(
+    input: &str,
+) -> OracleResult<'_, (&str, i32, i32, Vec<AnimationGrant>)> {
     let (rest, descriptor) = take_until(" with base power and toughness ").parse(input)?;
     let (rest, _) = tag(" with base power and toughness ").parse(rest)?;
     let (rest, (power, toughness)) = nom_primitives::parse_pt_value.parse(rest)?;
@@ -442,10 +495,10 @@ fn parse_animation_base_pt_clause(input: &str) -> OracleResult<'_, (&str, i32, i
         (PtValue::Fixed(power), PtValue::Fixed(toughness)) => (power, toughness),
         _ => return Err(oracle_err(rest)),
     };
-    let (rest, keywords) = opt(parse_base_pt_trailing_keywords).parse(rest)?;
+    let (rest, grants) = opt(parse_base_pt_trailing_grants).parse(rest)?;
     Ok((
         rest,
-        (descriptor, power, toughness, keywords.unwrap_or_default()),
+        (descriptor, power, toughness, grants.unwrap_or_default()),
     ))
 }
 
@@ -462,20 +515,19 @@ fn parse_base_pt_trailing_keyword_intro(input: &str) -> OracleResult<'_, ()> {
     Ok((rest, ()))
 }
 
-fn parse_base_pt_trailing_keywords(input: &str) -> OracleResult<'_, Vec<Keyword>> {
+fn parse_base_pt_trailing_grants(input: &str) -> OracleResult<'_, Vec<AnimationGrant>> {
     let (rest, _) = parse_base_pt_trailing_keyword_intro(input)?;
     let (rest, raw_clause) = take_till(|c| c == '"' || c == '.').parse(rest)?;
-    let keywords = split_token_keyword_list(raw_clause.trim())
+    let grants = split_token_keyword_list(raw_clause.trim())
         .into_iter()
-        .filter_map(map_token_keyword)
+        .filter_map(classify_animation_grant)
         .collect();
-    Ok((rest, keywords))
+    Ok((rest, grants))
 }
 
-fn parse_dynamic_pt_clause(input: &str) -> OracleResult<'_, (&str, QuantityExpr)> {
-    let (rest, descriptor) = alt((take_until(" with "), take_until(" and has "))).parse(input)?;
-    let (rest, _) = alt((tag(" with "), tag(" and has "))).parse(rest)?;
-    let (rest, _) = alt((
+/// The words that introduce a power and toughness read from a quantity.
+fn parse_dynamic_pt_intro(input: &str) -> OracleResult<'_, &str> {
+    alt((
         tag("power and toughness each equal to "),
         tag("power and toughness are each equal to "),
         tag("base power and base toughness each equal to "),
@@ -483,7 +535,13 @@ fn parse_dynamic_pt_clause(input: &str) -> OracleResult<'_, (&str, QuantityExpr)
         tag("base power and toughness each equal to "),
         tag("base power and toughness are each equal to "),
     ))
-    .parse(rest)?;
+    .parse(input)
+}
+
+fn parse_dynamic_pt_clause(input: &str) -> OracleResult<'_, (&str, QuantityExpr)> {
+    let (rest, descriptor) = alt((take_until(" with "), take_until(" and has "))).parse(input)?;
+    let (rest, _) = alt((tag(" with "), tag(" and has "))).parse(rest)?;
+    let (rest, _) = parse_dynamic_pt_intro(rest)?;
     let (rest, qty) = alt((
         nom::combinator::map(nom_quantity::parse_quantity_ref, |qty| QuantityExpr::Ref {
             qty,
@@ -952,7 +1010,21 @@ fn parse_animation_type_parts(text: &str, infer_creature: bool) -> (Vec<Supertyp
     (supertypes, types)
 }
 
-fn split_animation_keyword_clause(text: &str) -> (&str, Vec<Keyword>) {
+/// Classify one member of an animation grant list: "all creature types" is
+/// the layer-4 type grant (CR 205.3m + CR 613.1d), and any other member must be
+/// a keyword (CR 613.1f). Every animation grant list ("with …", "with base
+/// power and toughness N/N and has …", "and it gains …", "base power and
+/// toughness become N/N and gain …") splits its members and classifies each
+/// one here, so no list position can drop the type grant or read it as the
+/// Changeling keyword.
+pub(crate) fn classify_animation_grant(text: &str) -> Option<AnimationGrant> {
+    if is_all_creature_types_phrase(text) {
+        return Some(AnimationGrant::AllCreatureTypes);
+    }
+    map_token_keyword(text).map(AnimationGrant::Keyword)
+}
+
+fn split_animation_keyword_clause(text: &str) -> (&str, Vec<AnimationGrant>) {
     const NEEDLE: &str = " with ";
     let lower = text.to_lowercase();
     let Some((before, _)) = split_around(&lower, NEEDLE) else {
@@ -981,11 +1053,11 @@ fn split_animation_keyword_clause(text: &str) -> (&str, Vec<Keyword>) {
     // "indestructible that's still a planeswalker") and is dropped by
     // `map_token_keyword`.
     let keyword_text = strip_still_a_type_rider(keyword_text);
-    let keywords = split_token_keyword_list(keyword_text)
+    let grants = split_token_keyword_list(keyword_text)
         .into_iter()
-        .filter_map(map_token_keyword)
+        .filter_map(classify_animation_grant)
         .collect();
-    (prefix, keywords)
+    (prefix, grants)
 }
 
 /// Cut a trailing "that's/that is/it's/they're still a[n] <type>" rider off a
@@ -1087,10 +1159,10 @@ pub(crate) fn split_animation_conjunct_clause(text: &str) -> Option<(&str, &str)
 /// * the tail yields no tokens at all;
 /// * any token fails to map, which would leave a partial grant behind.
 ///
-/// Reuses the same `split_token_keyword_list` + `map_token_keyword` pair that
-/// [`split_animation_keyword_clause`] uses for the `" with "` tail — the two
-/// clause shapes are grammatical siblings and must not drift apart.
-pub(crate) fn parse_animation_conjunct_keywords(tail: &str) -> Option<Vec<Keyword>> {
+/// Reuses the same `split_token_keyword_list` + [`classify_animation_grant`]
+/// pair that [`split_animation_keyword_clause`] uses for the `" with "` tail —
+/// the two clause shapes are grammatical siblings and must not drift apart.
+pub(crate) fn parse_animation_conjunct_keywords(tail: &str) -> Option<Vec<ContinuousModification>> {
     if peek(tag::<_, _, OracleError<'_>>("\"")).parse(tail).is_ok() {
         return None;
     }
@@ -1103,12 +1175,11 @@ pub(crate) fn parse_animation_conjunct_keywords(tail: &str) -> Option<Vec<Keywor
     if tokens.is_empty() {
         return None;
     }
-    let keywords: Vec<Keyword> = tokens
+    // Every fragment must classify, or the whole tail declines.
+    tokens
         .iter()
-        .copied()
-        .filter_map(map_token_keyword)
-        .collect();
-    (keywords.len() == tokens.len()).then_some(keywords)
+        .map(|token| classify_animation_grant(token).map(|grant| grant.modification()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -1279,11 +1350,11 @@ mod test_den_bugbear {
             "a 0/0 Elemental creature with vigilance and haste that's still a land",
         );
         assert!(
-            keywords.contains(&Keyword::Vigilance),
+            keywords.contains(&AnimationGrant::Keyword(Keyword::Vigilance)),
             "expected Vigilance, got {keywords:?}"
         );
         assert!(
-            keywords.contains(&Keyword::Haste),
+            keywords.contains(&AnimationGrant::Keyword(Keyword::Haste)),
             "expected Haste (must not be dropped by the rider), got {keywords:?}"
         );
     }
@@ -1631,8 +1702,12 @@ mod test_den_bugbear {
             vec!["Creature".to_string(), "Dragon".to_string()]
         );
         assert_eq!(
-            spec.keywords,
-            vec![Keyword::Flying, Keyword::Indestructible, Keyword::Haste]
+            spec.grants,
+            vec![
+                AnimationGrant::Keyword(Keyword::Flying),
+                AnimationGrant::Keyword(Keyword::Indestructible),
+                AnimationGrant::Keyword(Keyword::Haste),
+            ]
         );
 
         let mods = animation_modifications(&spec);
@@ -1913,10 +1988,11 @@ mod test_den_bugbear {
         .expect("Cactus Preserve animation phrase must parse");
 
         assert!(
-            // allow-raw-authority: test asserts the parser-output AnimationSpec.keywords vec; no GameState/live object exists at parse time
-            spec.keywords.contains(&Keyword::Reach),
+            // allow-raw-authority: test asserts the parser-output AnimationSpec.grants vec; no GameState/live object exists at parse time
+            spec.grants
+                .contains(&AnimationGrant::Keyword(Keyword::Reach)),
             "must include Reach keyword, got: {:?}",
-            spec.keywords
+            spec.grants
         );
         assert!(
             spec.types.iter().any(|t| t == "Creature"),
@@ -1961,8 +2037,10 @@ mod test_den_bugbear {
         assert_eq!((spec.power, spec.toughness), (None, None));
         assert!(spec.types.contains(&"Creature".into()));
         assert!(spec.types.contains(&"Citizen".into()));
-        // allow-raw-authority: parser-output keyword vector, with no live GameState
-        assert!(spec.keywords.contains(&Keyword::Haste));
+        // allow-raw-authority: parser-output grant vector, with no live GameState
+        assert!(spec
+            .grants
+            .contains(&AnimationGrant::Keyword(Keyword::Haste)));
 
         // Robustness inputs, not invented Oracle: an explicit empty/broken
         // binder must not be reinterpreted as announced mana X.
@@ -2055,6 +2133,7 @@ mod test_den_bugbear {
         let expected_qty = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         assert_eq!(
@@ -2090,6 +2169,7 @@ mod test_den_bugbear {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     }
                 }
             }),
@@ -2100,10 +2180,304 @@ mod test_den_bugbear {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     }
                 }
             }),
             "must include SetToughnessDynamic(SourcePower)"
         );
+    }
+}
+
+#[cfg(test)]
+mod test_all_creature_types_grant {
+    use super::*;
+    use crate::types::ability::ContinuousModification;
+
+    fn spec(text: &str) -> AnimationSpec {
+        parse_animation_spec(text, &mut ParseContext::default()).expect("animation spec")
+    }
+
+    /// CR 205.3m + CR 613.1d: the member classifier is the one place an
+    /// animation grant list decides between the layer-4 type grant and a
+    /// layer-6 keyword. "loses all creature types" is a removal, never a grant
+    /// member, and no member maps to the Changeling keyword.
+    #[test]
+    fn grant_member_classifier_separates_type_grant_from_keywords() {
+        assert_eq!(
+            classify_animation_grant("all creature types"),
+            Some(AnimationGrant::AllCreatureTypes)
+        );
+        assert_eq!(
+            classify_animation_grant("vigilance"),
+            Some(AnimationGrant::Keyword(Keyword::Vigilance))
+        );
+        assert_eq!(classify_animation_grant("loses all creature types"), None);
+        assert_eq!(
+            classify_animation_grant("changeling"),
+            Some(AnimationGrant::Keyword(Keyword::Changeling)),
+            "the printed keyword still maps"
+        );
+    }
+
+    /// Every printed animation grant list lowers the same way: the type grant
+    /// follows the `AddType Creature` it needs (CR 205.3d), and Changeling never
+    /// appears. Each body is the printed "becomes …" object phrase, verbatim, with
+    /// its duration removed. No printed animation puts the type grant before a
+    /// keyword; Wings of Velis Vel's interior conjunct ("has base power and
+    /// toughness 4/4, gains all creature types, and gains flying") is a
+    /// coordinated predicate, not an animation, and is covered verbatim by
+    /// `oracle_static::tests::all_creature_types_grant_conjunct_in_every_position`.
+    #[test]
+    fn every_animation_list_position_lowers_the_type_grant() {
+        for (text, keyword, source) in [
+            // "This land becomes a 2/2 creature with all creature types until
+            // end of turn." The sole member.
+            ("a 2/2 creature with all creature types", None, "Mutavault"),
+            // "This land becomes a 4/3 creature with vigilance and all creature
+            // types until end of turn." The last member after a keyword.
+            (
+                "a 4/3 creature with vigilance and all creature types",
+                Some(Keyword::Vigilance),
+                "Faceless Haven",
+            ),
+            // "This land becomes a 3/3 creature with vigilance and all creature
+            // types."
+            (
+                "a 3/3 creature with vigilance and all creature types",
+                Some(Keyword::Vigilance),
+                "Soulstone Sanctuary",
+            ),
+        ] {
+            let spec = spec(text);
+            assert!(
+                spec.grants.contains(&AnimationGrant::AllCreatureTypes),
+                "{source} ({text}): {:?}",
+                spec.grants
+            );
+            let mods = animation_modifications(&spec);
+            let creature = mods
+                .iter()
+                .position(|m| {
+                    *m == ContinuousModification::AddType {
+                        core_type: CoreType::Creature,
+                    }
+                })
+                .unwrap_or_else(|| panic!("{source} ({text}): no AddType Creature in {mods:?}"));
+            let grant = mods
+                .iter()
+                .position(|m| *m == ContinuousModification::AddAllCreatureTypes)
+                .unwrap_or_else(|| panic!("{source} ({text}): no type grant in {mods:?}"));
+            assert!(creature < grant, "{source} ({text}): {mods:?}");
+            assert!(
+                !mods.contains(&ContinuousModification::AddKeyword {
+                    keyword: Keyword::Changeling
+                }),
+                "{source} ({text}): {mods:?}"
+            );
+            if let Some(keyword) = keyword {
+                assert!(
+                    mods.contains(&ContinuousModification::AddKeyword { keyword }),
+                    "{source} ({text}): {mods:?}"
+                );
+            }
+        }
+    }
+
+    /// The "and it gains …" conjunct tail classifies with the same helper. The
+    /// member list is Faceless Haven's and Soulstone Sanctuary's printed "with
+    /// vigilance and all creature types".
+    #[test]
+    fn conjunct_tail_classifies_the_type_grant() {
+        assert_eq!(
+            parse_animation_conjunct_keywords("vigilance and all creature types"),
+            Some(vec![
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Vigilance
+                },
+                ContinuousModification::AddAllCreatureTypes,
+            ])
+        );
+    }
+}
+
+#[cfg(test)]
+mod test_card_type_statement {
+    use super::*;
+    use crate::parser::oracle::parse_oracle_text;
+
+    /// Every `modifications` list in the parse of a card, in print order.
+    fn lists(name: &str, types: &[&str], text: &str) -> Vec<Vec<ContinuousModification>> {
+        fn walk(value: &serde_json::Value, out: &mut Vec<Vec<ContinuousModification>>) {
+            match value {
+                serde_json::Value::Object(map) => {
+                    for (key, inner) in map {
+                        if key == "modifications" {
+                            out.push(serde_json::from_value(inner.clone()).unwrap());
+                        }
+                        walk(inner, out);
+                    }
+                }
+                serde_json::Value::Array(items) => {
+                    items.iter().for_each(|item| walk(item, out));
+                }
+                _ => {}
+            }
+        }
+        let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
+        let parsed = parse_oracle_text(text, name, &[], &types, &[]);
+        let mut out = Vec::new();
+        walk(&serde_json::to_value(&parsed).unwrap(), &mut out);
+        out
+    }
+
+    fn set_lists(lists: &[Vec<ContinuousModification>]) -> Vec<Vec<CoreType>> {
+        lists
+            .iter()
+            .flatten()
+            .filter_map(|m| match m {
+                ContinuousModification::SetCardTypes { core_types } => Some(core_types.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn added(lists: &[Vec<ContinuousModification>]) -> Vec<CoreType> {
+        lists
+            .iter()
+            .flat_map(|list| added_card_types(list))
+            .collect()
+    }
+
+    /// CR 205.1a: a written card type with no retention replaces the types.
+    #[test]
+    fn a_written_card_type_replaces_the_card_types() {
+        use CoreType::{Creature, Enchantment, Land};
+        let cases: [(&str, &str, &str, Vec<CoreType>); 10] = [
+            ("Opal Guardian", "Enchantment", "When an opponent casts a creature spell, if this permanent is an enchantment, this enchantment becomes a 3/4 Gargoyle creature with flying and protection from red.", vec![Creature]),
+            ("Lurking Evil", "Enchantment", "Pay half your life, rounded up: This enchantment becomes a 4/4 Phyrexian Horror creature with flying.", vec![Creature]),
+            ("Opal Acrolith", "Enchantment", "Whenever an opponent casts a creature spell, if this permanent is an enchantment, it becomes a 2/4 Soldier creature.\n{0}: This permanent becomes an enchantment.", vec![Creature, Enchantment]),
+            ("Hidden Stag", "Enchantment", "Whenever an opponent plays a land, if this permanent is an enchantment, it becomes a 3/2 Elk Beast creature.\nWhenever you play a land, if this permanent is a creature, it becomes an enchantment.", vec![Creature, Enchantment]),
+            ("Soul Sculptor", "Creature", "{1}{W}, {T}: Target creature becomes an enchantment and loses all abilities until a player casts a creature spell.", vec![Enchantment]),
+            ("Hydro-Man, Fluid Felon", "Creature", "Whenever you cast a blue spell, if Hydro-Man is a creature, he gets +1/+1 until end of turn.\nAt the beginning of your end step, untap Hydro-Man. Until your next turn, he becomes a land and gains \"{T}: Add {U}.\" (He's not a creature during that time.)", vec![Land]),
+            ("Arlinn, the Moon's Fury", "Planeswalker", "[+2]: Add {R}{G}.\n[0]: Until end of turn, Arlinn becomes a 5/5 Werewolf creature with trample, indestructible, and haste.", vec![Creature]),
+            ("Sarkhan, the Dragonspeaker", "Planeswalker", "[+1]: Until end of turn, Sarkhan becomes a legendary 4/4 red Dragon creature with flying, indestructible, and haste. (He doesn't lose loyalty while he's not a planeswalker.)", vec![Creature]),
+            ("Sarkhan the Masterless", "Planeswalker", "[+1]: Until end of turn, each planeswalker you control becomes a 4/4 red Dragon creature and gains flying.", vec![Creature]),
+            ("The Multifaceted Phyrexian", "Creature", "Pay 1 life, Sacrifice another creature: Target creature an opponent controls becomes a 3/3 green Elk creature. (This effect lasts indefinitely.)", vec![Creature]),
+        ];
+        for (name, card_type, text, expected) in cases {
+            let lists = lists(name, &[card_type], text);
+            let set: Vec<CoreType> = set_lists(&lists).into_iter().flatten().collect();
+            let mut set_sorted = set.clone();
+            set_sorted.sort_by_key(|t| format!("{t:?}"));
+            let mut expected = expected;
+            expected.sort_by_key(|t| format!("{t:?}"));
+            assert_eq!(set_sorted, expected, "{name}: {lists:?}");
+            assert!(added(&lists).is_empty(), "{name}: {lists:?}");
+        }
+        let lists = lists(
+            "Sarkhan, the Dragonspeaker",
+            &["Planeswalker"],
+            "[+1]: Until end of turn, Sarkhan becomes a legendary 4/4 red Dragon creature with flying, indestructible, and haste.",
+        );
+        assert!(lists.iter().flatten().any(|m| matches!(
+            m,
+            ContinuousModification::AddSupertype {
+                supertype: Supertype::Legendary
+            }
+        )));
+    }
+
+    /// CR 613.2a: an as-enters choice that sets power and toughness is copiable,
+    /// so its modes add the card type and leave other type effects in place.
+    #[test]
+    fn an_as_enters_choice_adds_its_card_type() {
+        for (name, text) in [
+            ("Primal Plasma", "As this creature enters, it becomes your choice of a 3/3 creature, a 2/2 creature with flying, or a 1/6 creature with defender."),
+            ("Corrupted Shapeshifter", "Devoid (This card has no color.)\nAs this creature enters, it becomes your choice of a 3/3 creature with flying, a 2/5 creature with vigilance, or a 0/12 creature with defender."),
+        ] {
+            let lists = lists(name, &["Creature"], text);
+            assert!(set_lists(&lists).is_empty(), "{name}: {lists:?}");
+            assert_eq!(added(&lists), vec![CoreType::Creature; 3], "{name}: {lists:?}");
+        }
+    }
+
+    /// CR 205.1b: every retention wording keeps `AddType`.
+    #[test]
+    fn a_retained_card_type_stays_additive() {
+        use CoreType::{Creature, Enchantment, Land, Planeswalker};
+        let cases: [(&str, &str, &str, Vec<CoreType>); 7] = [
+            ("Treetop Village", "Land", "{1}{G}: This land becomes a 3/3 green Ape creature with trample until end of turn. It's still a land.", vec![Creature, Land]),
+            ("Cavernous Maw", "Land", "{2}: This land becomes a 3/3 Elemental creature until end of turn. It's still a Cave land.", vec![Creature, Land]),
+            ("Cacophony Unleashed", "Enchantment", "Whenever this enchantment or another enchantment you control enters, until end of turn, this enchantment becomes a legendary 6/6 Nightmare God creature with menace and deathtouch. It's still an enchantment.", vec![Creature, Enchantment]),
+            ("Gideon, Champion of Justice", "Planeswalker", "[0]: Until end of turn, Gideon becomes a Human Soldier creature with power and toughness each equal to the number of loyalty counters on him and gains indestructible. He's still a planeswalker.", vec![Creature, Planeswalker]),
+            ("Raging Ravine", "Land", "{2}{R}{G}: Until end of turn, this land becomes a 3/3 red and green Elemental creature with \"Whenever this creature attacks, put a +1/+1 counter on it.\" It's still a land.", vec![Creature]),
+            ("Rude Awakening", "Sorcery", "Until end of turn, lands you control become 2/2 creatures that are still lands.", vec![Creature]),
+            ("Animate Land", "Instant", "Until end of turn, target land becomes a 3/3 creature that's still a land.", vec![Creature]),
+        ];
+        for (name, card_type, text, expected) in cases {
+            let lists = lists(name, &[card_type], text);
+            assert!(set_lists(&lists).is_empty(), "{name}: {lists:?}");
+            assert_eq!(added(&lists), expected, "{name}: {lists:?}");
+            // Reach: the animation itself lowered.
+            assert!(
+                lists.iter().flatten().any(|m| matches!(
+                    m,
+                    ContinuousModification::SetPower { .. }
+                        | ContinuousModification::AddSubtype { .. }
+                )),
+                "{name}: {lists:?}"
+            );
+        }
+    }
+
+    /// CR 205.1: an animation that writes no card type sets none.
+    #[test]
+    fn an_unwritten_card_type_sets_nothing() {
+        for (name, card_type, text) in [
+            ("Figure of Destiny", "Creature", "{R/W}: This creature becomes a Kithkin Spirit with base power and toughness 2/2."),
+            ("Dance of the Skywise", "Instant", "Until end of turn, target creature you control becomes a blue Dragon Illusion with base power and toughness 4/4, loses all abilities, and gains flying."),
+            ("Tenth District Hero", "Creature", "{1}{W}, Collect evidence 2: This creature becomes a Human Detective with base power and toughness 4/4 and gains vigilance."),
+        ] {
+            let lists = lists(name, &[card_type], text);
+            assert!(set_lists(&lists).is_empty(), "{name}: {lists:?}");
+            assert!(
+                lists
+                    .iter()
+                    .flatten()
+                    .any(|m| matches!(m, ContinuousModification::AddSubtype { .. })),
+                "{name}: {lists:?}"
+            );
+        }
+    }
+
+    /// CR 205.1b: artifact creatures and "in addition" retain; a granted
+    /// ability's text says nothing about the animation itself.
+    #[test]
+    fn artifact_creature_retains_and_quoted_text_is_not_read() {
+        use CoreType::{Artifact, Creature};
+        for (name, text) in [
+            ("Karn's Touch", "Target noncreature artifact becomes an artifact creature with power and toughness each equal to its mana value until end of turn. (It retains its abilities.)"),
+            ("Skilled Animator", "When this creature enters, target artifact you control becomes an artifact creature with base power and toughness 5/5 for as long as this creature remains on the battlefield."),
+        ] {
+            let lists = lists(name, &["Instant"], text);
+            assert!(set_lists(&lists).is_empty(), "{name}: {lists:?}");
+            assert_eq!(added(&lists), vec![Artifact, Creature], "{name}");
+        }
+
+        let statement = |text: &str| {
+            parse_animation_spec(text, &mut ParseContext::default())
+                .expect("animation spec")
+                .card_types
+        };
+        assert_eq!(
+            statement("a 3/3 Beast creature with \"If it's still a creature, draw a card.\""),
+            CardTypeStatement::Replaced
+        );
+        assert_eq!(
+            statement("a Zombie creature in addition to its other types"),
+            CardTypeStatement::Retained
+        );
+        assert_eq!(statement("a green Frog"), CardTypeStatement::Unstated);
     }
 }

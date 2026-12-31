@@ -15,6 +15,7 @@
 //! These tests drive the real parser output into a scenario, so they exercise
 //! parser -> keyword extraction -> casting-variant selection -> cost payment.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::TargetRef;
@@ -96,6 +97,9 @@ fn sabin_graveyard_blitz_charges_blitz_cost_and_discards() {
         .with_keyword(kw)
         .id();
     scenario.add_card_to_hand(P0, "Filler Card");
+    // Two cards keep the discard a choice the payer makes at a prompt; a
+    // one-card hand would be discarded without one (CR 701.9b).
+    scenario.add_card_to_hand(P0, "Second Filler Card");
     let mut runner = scenario.build();
     fill_mana(&mut runner, ManaType::Red);
 
@@ -147,7 +151,11 @@ fn sabin_graveyard_blitz_charges_blitz_cost_and_discards() {
     );
     assert_eq!(
         runner.state().players[0].hand.len(),
-        0,
+        1,
+        "the discarded card must leave hand"
+    );
+    assert!(
+        !runner.state().players[0].hand.contains(&filler),
         "the discarded card must leave hand"
     );
     assert_eq!(
@@ -560,11 +568,14 @@ fn blitz_from_graveyard_keeps_the_permissions_enters_with_counter_rider() {
     let entered = &runner.state().objects[&blitzer];
     assert_eq!(entered.zone, Zone::Battlefield);
     assert_eq!(
-        entered.counters.get(&CounterType::Finality).copied(),
+        entered
+            .counters(Reader::Outside)
+            .get(&CounterType::Finality)
+            .copied(),
         Some(1),
         "Leonardo's finality-counter rider must apply to a blitz cast it admits, \
          counters: {:?}",
-        entered.counters
+        entered.counters(Reader::Outside)
     );
 }
 
@@ -768,7 +779,7 @@ const EXPLORATION_BROODSHIP: &str = "Station (Tap another creature you control: 
 pub(crate) const ENCROACHING_MYCOSYNTH: &str = "Nonland permanents you control are artifacts in addition to their other types. The same is true for permanent spells you control and nonland permanent cards you own that aren't on the battlefield.";
 
 /// Put Exploration Broodship on P0's battlefield as the Spacecraft it is, with
-/// `charge` charge counters. CR 721.2a: its graveyard permission is printed in
+/// `charge` charge counters. CR 722.2a: its graveyard permission is printed in
 /// the 8+ striation, so it functions only with 8 or more charge counters. The
 /// subtype must be set before the Oracle text is parsed, so the parser sees a
 /// Spacecraft and gates the striation. Flush layers after `build()`.
@@ -1591,7 +1602,7 @@ fn counters_after_casting_under_a_transient_permission(
             runner.resolve_top();
             let entered = &runner.state().objects[&bears];
             assert_eq!(entered.zone, Zone::Battlefield, "the creature must resolve");
-            entered.counters.clone()
+            entered.counters(Reader::Outside).clone()
         })
         .expect("spawn 256MB test thread")
         .join()
@@ -1697,17 +1708,20 @@ fn sabin_in_graveyard_with(red: usize) -> (GameRunner, ObjectId) {
 #[test]
 fn graveyard_blitz_affordable_only_for_its_blitz_cost_is_a_legal_action() {
     let (mut runner, sabin) = sabin_in_graveyard_with(4);
+    let filler = runner.state().players[0].hand[0];
     let action = offered_cast(&runner, sabin)
         .expect("the graveyard blitz cast must be offered with exactly its blitz mana");
-    runner
+    // CR 701.9b + CR 400.2: the filler is the whole hand, so blitz's discard
+    // is paid without a prompt.
+    let accepted = runner
         .act(action)
         .expect("the offered graveyard blitz cast must be accepted");
-    let filler = runner.state().players[0].hand[0];
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![filler],
-        })
-        .expect("paying the blitz discard must succeed");
+    assert!(
+        !matches!(accepted.waiting_for, WaitingFor::PayCost { .. }),
+        "a one-card hand is discarded without a prompt, got {:?}",
+        accepted.waiting_for
+    );
+    assert_eq!(runner.state().objects[&filler].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&sabin].zone, Zone::Stack);
     assert_eq!(
         runner.state().players[0].mana_pool.total(),
@@ -2014,7 +2028,7 @@ fn graveyard_printed_cost_is_admitted_by_an_unconstrained_permission() {
     assert_eq!(runner.state().objects[&brokkos].zone, Zone::Stack);
     assert_eq!(runner.state().players[0].mana_pool.total(), 0);
 }
-/// CR 721.2a: Exploration Broodship's graveyard permission is printed in its 8+
+/// CR 722.2a: Exploration Broodship's graveyard permission is printed in its 8+
 /// striation, so with seven charge counters it grants nothing, and Caldaia
 /// Guardian (no permission of its own) can't be cast from the graveyard.
 #[test]
@@ -2336,6 +2350,10 @@ fn a_printed_option_through_a_blitz_only_permission_is_refused() {
         },
         additional_cost: None,
         authority: None,
+        library_permission: None,
+        casting_permission_index: None,
+        casting_permission_source: None,
+        casting_permission_source_name: None,
     });
     let stale = options.len() - 1;
     runner.state_mut().waiting_for = WaitingFor::CastingVariantChoice {
@@ -2584,7 +2602,7 @@ fn bestow_onto_terror_with_a_defiler_is_not_offered_when_its_total_life_is_unpay
 /// Targeting Terror instead commits its 3-life tax. CR 119.4: the Defiler's 2
 /// can't be paid alongside it from 4, so the Defiler isn't offered, and the {R}
 /// can't be paid without it: CR 601.2h refuses the payment, and cancelling
-/// returns the game to before the cast was proposed (CR 601.2 + CR 733), with
+/// returns the game to before the cast was proposed (CR 601.2 + CR 734), with
 /// no life paid and no evidence exiled.
 #[test]
 fn bestow_with_a_tax_free_target_is_offered_and_enchanting_terror_is_refused_at_payment() {
@@ -2619,21 +2637,32 @@ fn bestow_with_a_tax_free_target_is_offered_and_enchanting_terror_is_refused_at_
         })
         .expect("Terror is a legal creature to enchant");
     assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::CollectEvidenceChoice { .. }
-        ),
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
         "no Defiler alongside Terror's tax at 4 life, got {:?}",
         runner.state().waiting_for
     );
+    let mut cancelled = GameRunner::from_state(runner.state().clone());
+    cancelled
+        .act(GameAction::CancelCast)
+        .expect("cancel before committing the unfunded cost");
+    assert_eq!(cancelled.state().objects[&phoenix].zone, Zone::Graveyard);
+    assert_eq!(cancelled.life(P0), 4);
+    for id in &evidence {
+        assert_eq!(cancelled.state().objects[id].zone, Zone::Graveyard);
+    }
+    // CR 601.2g: a short pool keeps the mana window, as for any other spell.
+    let refused = runner
+        .act(GameAction::PassPriority)
+        .expect_err("the unfunded pass is refused");
     assert!(
-        runner
-            .act(GameAction::SelectCards {
-                cards: evidence.clone(),
-            })
-            .is_err(),
-        "the {{R}} can't be paid without the Defiler"
+        format!("{refused:?}").contains("Cannot pay mana cost"),
+        "{refused:?}"
     );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    assert!(runner.state().pending_cast.is_some());
     runner
         .act(GameAction::CancelCast)
         .expect("the refused cast is cancelled");

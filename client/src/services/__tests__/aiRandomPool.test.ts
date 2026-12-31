@@ -29,7 +29,16 @@ interface FakeCandidate extends BracketTaggedCandidate {
   id: string;
 }
 
-function candidate(id: string, bracket: CommanderBracket | null): FakeCandidate {
+function candidate(
+  id: string,
+  bracket: CommanderBracket | null,
+  declaredBracket: CommanderBracket | null = bracket,
+): FakeCandidate {
+  return { id, bracket, declaredBracket };
+}
+
+/** A lighter fake from before the declared tag existed: no `declaredBracket` key at all. */
+function fieldlessCandidate(id: string, bracket: CommanderBracket | null): FakeCandidate {
   return { id, bracket };
 }
 
@@ -69,7 +78,7 @@ describe("restrictAiPoolByBracket", () => {
     ).toEqual(["b1", "b2", "b3"]);
   });
 
-  it("cEDH mode restricts to bracket 5 even over a manual selection", () => {
+  it("cEDH mode restricts to declared bracket 5 even over a manual selection", () => {
     expect(
       ids(restrictAiPoolByBracket(MIXED_POOL, {
         bracketFilter: [1, 2, 3],
@@ -77,6 +86,39 @@ describe("restrictAiPoolByBracket", () => {
         selectedFormat: "Commander",
       })),
     ).toEqual(["cedh"]);
+  });
+
+  it("cEDH mode seats only declared bracket-5 decks, never estimated ones", () => {
+    // The launch gate refuses any seat whose submitted tier is not Cedh, and
+    // seats submit the declared tag — so an estimated-B5 deck (bracket 5,
+    // declared null) must not enter the cEDH pool even though the ordinary
+    // B5 filter still includes it.
+    const pool: FakeCandidate[] = [
+      candidate("declared", 5, 5),
+      candidate("estimated", 5, null),
+      fieldlessCandidate("fieldless", 5),
+    ];
+    expect(
+      ids(restrictAiPoolByBracket(pool, {
+        bracketFilter: [],
+        cedhMode: true,
+        selectedFormat: "Commander",
+      })),
+    ).toEqual(["declared"]);
+  });
+
+  it("the ordinary bracket-5 filter still includes estimated decks", () => {
+    const pool: FakeCandidate[] = [
+      candidate("declared", 5, 5),
+      candidate("estimated", 5, null),
+    ];
+    expect(
+      ids(restrictAiPoolByBracket(pool, {
+        bracketFilter: [5],
+        cedhMode: false,
+        selectedFormat: "Commander",
+      })),
+    ).toEqual(["declared", "estimated"]);
   });
 
   it("applies no constraint outside the Commander family", () => {
@@ -235,6 +277,19 @@ describe("pickAiSeatDecks", () => {
     expect(
       pick(catalog, [AI_DECK_RANDOM, "b2"], { cedhMode: true, selectedFormat: "Commander" }),
     ).toEqual(["cedh", "b2"]);
+  });
+
+  it("draws cEDH Random seats from declared bracket-5 decks, never estimated ones", () => {
+    const catalog = [
+      deck("estimated", { bracket: 5, declaredBracket: null }),
+      deck("declared", { bracket: 5, declaredBracket: 5 }),
+    ];
+    for (const roll of [0, 0.5, 0.99]) {
+      vi.spyOn(Math, "random").mockReturnValue(roll);
+      expect(
+        pick(catalog, [AI_DECK_RANDOM], { cedhMode: true, selectedFormat: "Commander" }),
+      ).toEqual(["declared"]);
+    }
   });
 
   it("treats an unknown pinned id as Random", () => {
@@ -466,6 +521,17 @@ describe("cedhSeatProblem", () => {
     const catalog = [...noBracketFive, deck("cedh", { bracket: 5 })];
     expect(problem(catalog, ["cedh"])).toBeNull();
     expect(problem(catalog, ["cedh", AI_DECK_RANDOM])).toBeNull();
+  });
+
+  it("judges cEDH seats by the declared tag, not the estimate", () => {
+    // An estimated-B5 deck submits a null tier, which the launch gate
+    // refuses — so for setup purposes it is not a bracket-5 deck.
+    const estimated = deck("estimated", { bracket: 5, declaredBracket: null });
+    const declared = deck("declared", { bracket: 5, declaredBracket: 5 });
+    expect(problem([estimated], ["estimated"])).toBe("PinnedDeckNotCedh");
+    expect(problem([estimated], [AI_DECK_RANDOM])).toBe("NoCedhDeckForRandom");
+    expect(problem([estimated, declared], [AI_DECK_RANDOM])).toBeNull();
+    expect(problem([estimated, declared], ["declared"])).toBeNull();
   });
 
   it("is null when the bracket-5 pool is non-empty", () => {

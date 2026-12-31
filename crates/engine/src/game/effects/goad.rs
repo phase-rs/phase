@@ -62,6 +62,8 @@ pub(crate) fn goad_targets(state: &GameState, ability: &ResolvedAbility) -> Vec<
     if let Effect::GoadAll { target } = &ability.effect {
         let effective_filter = crate::game::effects::resolved_object_filter(state, ability, target);
         let ctx = FilterContext::from_ability(ability);
+        let last_created = crate::game::filter::scan_last_created(state, &effective_filter, &ctx);
+        let ctx = ctx.scoped_to_last_created(&last_created);
         return state
             .battlefield_phased_in_ids()
             .into_iter()
@@ -183,6 +185,7 @@ mod tests {
                 affected_recipient: Some(recipient),
                 duration_subject: None,
                 granting_object: None,
+                fixed_affected_set: None,
             },
         );
         assert!(

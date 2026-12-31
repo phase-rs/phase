@@ -123,7 +123,7 @@ fn sefris_ventures_when_tortured_existence_discards_creature_cost() {
                 )
                 .into_iter()
                 .find(|action| {
-                    matches!(action, GameAction::TapLandForMana { selection }
+                    matches!(action, GameAction::TapLandForMana { selection, .. }
                         if selection.source.object_id == black_mana_source)
                 })
                 .expect("Swamp must expose semantic mana action");

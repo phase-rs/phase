@@ -16,6 +16,7 @@
 
 use engine::game::game_object::PhaseOutCause;
 use engine::game::layers::{evaluate_layers, flush_layers, prune_end_of_turn_effects};
+use engine::game::object_reads::Reader;
 use engine::game::phasing::{phase_in_object, phase_out_object};
 use engine::game::zones::create_object;
 use engine::types::ability::{
@@ -41,10 +42,10 @@ fn setup_land(state: &mut GameState, name: &str, controller: PlayerId) -> Object
     if let Some(obj) = state.objects.get_mut(&id) {
         obj.card_types.core_types = vec![CoreType::Land];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
     }
     id
 }
@@ -168,7 +169,7 @@ fn aura_continuous_effect_reapplies_after_phase_in() {
         "Aura adds the Insect creature type"
     );
     assert_eq!(
-        state.objects[&land].toughness,
+        state.objects[&land].toughness(Reader::Outside),
         Some(1),
         "Aura sets base toughness to 1"
     );
@@ -204,7 +205,7 @@ fn aura_continuous_effect_reapplies_after_phase_in() {
         "CR 613: Aura's Insect type-change re-applies after phase-in"
     );
     assert_eq!(
-        state.objects[&land].toughness,
+        state.objects[&land].toughness(Reader::Outside),
         Some(1),
         "CR 613.4: Aura's base-toughness=1 re-applies after phase-in"
     );
@@ -214,7 +215,7 @@ fn aura_continuous_effect_reapplies_after_phase_in() {
     // power 1. Asserting power==0 proves the Aura re-applied and the stale
     // until-EOT animation did NOT linger (CR 702.26f).
     assert_eq!(
-        state.objects[&land].power,
+        state.objects[&land].power(Reader::Outside),
         Some(0),
         "CR 613.4 + CR 702.26f: Aura's base-power=0 re-applies, not the expired animation's 1"
     );
@@ -245,10 +246,10 @@ fn equipment_buff_reapplies_after_phase_in() {
     if let Some(obj) = state.objects.get_mut(&creature) {
         obj.card_types.core_types = vec![CoreType::Creature];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
 
     // A +2/+2 Equipment attached to it.
@@ -286,7 +287,7 @@ fn equipment_buff_reapplies_after_phase_in() {
 
     evaluate_layers(&mut state);
     assert_eq!(
-        state.objects[&creature].power,
+        state.objects[&creature].power(Reader::Outside),
         Some(4),
         "equipped: 2 base + 2"
     );
@@ -300,7 +301,7 @@ fn equipment_buff_reapplies_after_phase_in() {
     flush_layers(&mut state);
 
     assert_eq!(
-        state.objects[&creature].power,
+        state.objects[&creature].power(Reader::Outside),
         Some(4),
         "CR 611.2 + CR 613: Equipment +2/+2 re-applies after the equipped creature phases in"
     );
@@ -321,10 +322,10 @@ fn plain_permanent_phasing_unaffected() {
     if let Some(obj) = state.objects.get_mut(&creature) {
         obj.card_types.core_types = vec![CoreType::Creature];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
     evaluate_layers(&mut state);
 
@@ -336,6 +337,6 @@ fn plain_permanent_phasing_unaffected() {
     flush_layers(&mut state);
 
     assert!(is_creature(&state, creature));
-    assert_eq!(state.objects[&creature].power, Some(2));
-    assert_eq!(state.objects[&creature].toughness, Some(2));
+    assert_eq!(state.objects[&creature].power(Reader::Outside), Some(2));
+    assert_eq!(state.objects[&creature].toughness(Reader::Outside), Some(2));
 }

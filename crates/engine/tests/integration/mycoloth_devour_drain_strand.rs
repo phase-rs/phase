@@ -45,6 +45,16 @@
 //! `end_steps_started_this_turn` keys must be rewritten to
 //! `steps_started_this_turn` (`{"BeginCombat": n, "End": m}`, zeros dropped,
 //! placed at the first old key).
+//! The pre-0.129 `QuantityRef` tag must also be renamed
+//! (`"type":"SpellsCastThisTurn"` → `"type":"SpellsCast"`), which the decoder
+//! no longer accepts (the removed `LEGACY_SPELLS_CAST_LAST_TURN_2026Q4` shim in
+//! `docs/LEGACY-COMPAT.md`); that rename was applied in place after the digests
+//! above were recorded.
+//! Necron Overlord's activated tap X cost must also be rewritten
+//! (`"requirement":{"count":4294967295,"requirement":"count"}` →
+//! `"requirement":{"requirement":"announced_x"}`), which the decoder no longer
+//! accepts (the removed `LEGACY_TAP_COUNT_X_2026Q4` shim); that rewrite was
+//! applied in place to the turn-20 fixture after the digests above were recorded.
 //!
 //! # What these fixtures do and do not prove
 //!
@@ -96,6 +106,7 @@
 //!   action the engine rejects.
 
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, Effect, PostReplacementContinuation, QuantityExpr, TargetFilter,
@@ -610,7 +621,7 @@ fn p1p1(state: &GameState, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .expect("object present")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

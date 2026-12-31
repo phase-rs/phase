@@ -43,7 +43,8 @@
     "packs": "补充包数",
     "seats": "座位数",
     "startCubeDraft": "开始 Cube 轮抽",
-    "startError": "开始 Cube 轮抽失败"
+    "startError": "开始 Cube 轮抽失败",
+    "wholeNumbersRequired": "座位数、补充包数、单包张数和最小套牌张数必须为整数。"
   },
   "deckAutosave": {
     "deckName": "[自动保存] {{format}}",
@@ -168,6 +169,8 @@
     "eyebrow": "轮抽",
     "guestPodInProgress": "已加入的轮抽桌可以重新连接",
     "guestPodLabel": "轮抽桌",
+    "serverPodInProgress": "服务器轮抽进行中",
+    "serverPodLabel": "服务器轮抽桌",
     "podDraft": {
       "description": "开设或加入最多 8 人的轮抽桌，一起实时轮抽，然后进行瑞士轮或淘汰制比赛。",
       "title": "牌桌轮抽"
@@ -200,11 +203,33 @@
     }
   },
   "limitedDeck": {
+    "list": {
+      "creatures": "生物",
+      "spells": "非生物咒语",
+      "lands": "地"
+    },
+    "clearDeck": "清空套牌",
+    "undoClear": "撤销",
+    "basicLandsCount_one": "基本地（{{count}}）",
+    "returnedToPool_one": "已将 {{count}} 张牌移回牌池",
+    "removedAdditions_one": "已移除 {{count}} 张额外加入的牌",
+    "basicLandsCount_few": "基本地（{{count}}）",
+    "returnedToPool_few": "已将 {{count}} 张牌移回牌池",
+    "removedAdditions_few": "已移除 {{count}} 张额外加入的牌",
+    "basicLandsCount_many": "基本地（{{count}}）",
+    "returnedToPool_many": "已将 {{count}} 张牌移回牌池",
+    "removedAdditions_many": "已移除 {{count}} 张额外加入的牌",
+    "basicLandsCount_other": "基本地（{{count}}）",
+    "returnedToPool_other": "已将 {{count}} 张牌移回牌池",
+    "removedAdditions_other": "已移除 {{count}} 张额外加入的牌",
     "addCard": "添加 {{name}}",
     "addLands": "添加地牌",
     "addableCards": "可添加的牌",
     "allAdded": "所有牌都已加入套牌。",
     "autoLands": "自动添加地牌",
+    "pips": "法术力符号",
+    "inDeck": "套牌中",
+    "done": "完成",
     "averageManaCost": "平均法术力费用",
     "basicLand": "基本地",
     "cardCount": "/ {{min}} 张牌",
@@ -215,8 +240,18 @@
     "setCompanion": "设为行侣",
     "compatibilityPending": "正在检查套牌兼容性…",
     "compatibilityUnavailable": "套牌兼容性当前不可用 — 请在提交前重试。",
+    "statisticsPending": "正在读取套牌统计…",
+    "statisticsUnavailable": "套牌统计暂时不可用 — 部分卡牌无法识别。",
+    "addCards": "添加卡牌",
+    "cards": "卡牌",
+    "addCardRefused": "无法添加该张牌。",
+    "cardDetailsPending": "正在加载卡牌信息——暂时将覆雪基本地与其他卡牌一起列出。",
+    "cardDataUnavailable": "无法加载卡牌信息，因此套牌统计和清空不可用。",
+    "retryCardData": "重试",
     "count": "数量",
     "countInCost": "费用中的数量",
+    "manaSources": "法术力源",
+    "manaSourcesNote": "“法术力源”按地牌自身写明的颜色计数，包括你可以选择的任何颜色，以及需要满足条件的颜色（例如 River of Tears）。触发式异能产生的法术力（例如 Crumbling Vestige），以及由其他牌、指挥官或对局状况决定的颜色（例如 Reflecting Pool、Command Tower）不计入。",
     "deckStats": "套牌统计",
     "emptyDeckHint": "点击牌池中的牌，将其加入你的套牌。",
     "filterUnavailable": "筛选功能当前不可用 — 显示全部牌。",
@@ -244,6 +279,7 @@
     "submitDeck": "提交套牌",
     "submitFailed": "无法提交套牌",
     "suggestDeck": "推荐套牌",
+    "deckSuggested": "已推荐套牌",
     "textBasedBuilder": "文本构筑",
     "textBuilder": "文本输入",
     "total": "合计",
@@ -264,6 +300,13 @@
     "clickToCopy": "点击复制",
     "copyRoomCodeTitle": "点击复制房间代码",
     "draftKind": "{{kind}}轮抽",
+    "chaosSets": "混沌（{{sets}}）",
+    "packCount_one": "{{count, number}} 个补充包",
+    "packCount_few": "{{count, number}} 个补充包",
+    "packCount_many": "{{count, number}} 个补充包",
+    "packCount_other": "{{count, number}} 个补充包",
+    "pickClockTimed": "选牌限时",
+    "pickClockUntimed": "选牌不限时",
     "fillWithBots": "用机器人补足空座位",
     "hostBadge": "主持人",
     "kick": "移出",
@@ -278,7 +321,8 @@
   },
   "manaCurve": {
     "bucketLabel": "法术力值 {{bucket}}",
-    "title": "法术力曲线"
+    "title": "法术力曲线",
+    "bucketPreviewValue": "{{count}}（预览 {{delta}}）"
   },
   "offline": {
     "startUnavailable": "离线时无法开始多人轮抽。请重新连接或关闭离线模式以继续。",
@@ -297,7 +341,7 @@
     "draftEffects": "轮抽效应：",
     "label": "轮抽补充包",
     "pickToDeck": "将 {{card}} 选入套牌",
-    "pickToSideboard": "将 {{card}} 选入备牌",
+    "pickToSideboard": "将 {{card}} 选入牌池",
     "picking": "选牌中…",
     "queuedPacks_few": "队列中有 {{count}} 个补充包",
     "queuedPacks_many": "队列中有 {{count}} 个补充包",
@@ -326,6 +370,7 @@
   },
   "pickTimer": {
     "label": "选牌计时",
+    "review": "回顾计时",
     "seconds": "{{count}} 秒"
   },
   "podComplete": {
@@ -345,6 +390,9 @@
     "incompatible": "此轮抽与你的协议版本不兼容。",
     "kicked": "你已被移出轮抽桌",
     "recoverySave": "无法保存轮抽的恢复信息",
+    "selectSetFirst": "请先选择一个系列。",
+    "displayNameRequired": "请输入显示名称。",
+    "roomCodeRequired": "请输入房间代码。",
     "retry": "尝试重新连接",
     "unreadable": "无法读取此已保存的轮抽，因此无法继续。"
   },
@@ -544,6 +592,8 @@
     "buildDeck": "构筑套牌",
     "nextPack": "下一个补充包",
     "openAllPacks": "开启全部补充包",
+    "skipToBuilder": "直接前往构筑套牌",
+    "flipCard": "显示{{card}}的另一面",
     "openPack": "开启补充包",
     "openPackArt": "打开补充包插画",
     "packProgress": "第 {{current}} / {{total}} 个补充包",
@@ -576,7 +626,12 @@
     "passingLeft": "→ 向左传递 →",
     "passingRight": "← 向右传递 ←"
   },
+  "cardSupport": {
+    "unsupported": "引擎尚未完全支持此牌。",
+    "unknown": "引擎中没有此牌的规则数据。"
+  },
   "setSelector": {
+    "supportNotice": "部分卡牌尚未完全支持，在补充包和牌池中以 ! 标记。",
     "addCandidate": "将 {{name}} 添加为候选",
     "addCandidateSet": "添加候选系列",
     "addPackFromSet": "添加补充包",
@@ -621,6 +676,18 @@
     "packsFull": "补充包列表已满",
     "removePack": "移除补充包 {{number}}",
     "setIconAlt": "{{name}} 系列图标",
+    "searchPlaceholder": "按系列名称或代码搜索",
+    "filterLabel": "筛选系列",
+    "noMatches": "没有匹配的系列。",
+    "categories": {
+      "all": "全部",
+      "recent": "最新",
+      "standard": "标准",
+      "masters": "大师",
+      "remastered": "重制"
+    },
+    "fillTile": "填满 {{count}} 包",
+    "fillOpenPacks": "用 {{name}} 填满 {{count}} 个空缺补充包",
     "startDraft": "开始轮抽",
     "startSealed": "开始现开"
   },
@@ -705,7 +772,9 @@
     "yourTurn": "轮到你 — 牌堆 {{index}}"
   },
   "workspace": {
+    "deckBar": "套牌（{{count}}）",
     "announcement": {
+      "movedToSurface": "已将 {{card}} 移到 {{zone}}（{{surface}}）。",
       "columnRemoved": "已移除列 {{column}} 并重建牌板。",
       "moved": "已将 {{card}} 移到 {{zone}}，列 {{column}}，位置 {{position}}。"
     },
@@ -720,17 +789,17 @@
       "removeHeader": "移除列 {{column}}"
     },
     "compact": {
-      "sideboardRegion": "紧凑备牌区"
+      "sideboardRegion": "紧凑牌池区"
     },
     "count": {
       "deck_few": "套牌（{{count}} 张牌）",
       "deck_many": "套牌（{{count}} 张牌）",
       "deck_one": "套牌（{{count}} 张牌）",
       "deck_other": "套牌（{{count}} 张牌）",
-      "sideboard_few": "备牌（{{count}} 张牌）",
-      "sideboard_many": "备牌（{{count}} 张牌）",
-      "sideboard_one": "备牌（{{count}} 张牌）",
-      "sideboard_other": "备牌（{{count}} 张牌）"
+      "sideboard_few": "牌池（{{count}} 张牌）",
+      "sideboard_many": "牌池（{{count}} 张牌）",
+      "sideboard_one": "牌池（{{count}} 张牌）",
+      "sideboard_other": "牌池（{{count}} 张牌）"
     },
     "drag": {
       "cancelled": "已取消选牌。",
@@ -747,7 +816,7 @@
       "zone": "拖放到此区域"
     },
     "empty": {
-      "sideboard": "备牌中没有牌"
+      "sideboard": "牌池中没有牌"
     },
     "headers": {
       "accessible_few": "列 {{column}}：{{labels}}，{{count}} 张牌",
@@ -765,7 +834,48 @@
       "decreaseMaxPerRow": "减少每行最大列数",
       "increaseMaxPerRow": "增加每行最大列数",
       "label": "布局",
-      "maxPerRow": "每行最大列数"
+      "maxPerRow": "每行最大列数",
+      "sort": "排序"
+    },
+    "builderLayout": {
+      "label": "布局",
+      "rail": "套牌侧栏",
+      "boards": "面板",
+      "columns": "列",
+      "stacks": "牌堆",
+      "list": "列表",
+      "inspector": "检视",
+      "settings": "布局设置"
+    },
+    "inspector": {
+      "rail": "卡牌与套牌",
+      "stats": "统计",
+      "empty": "悬停或聚焦一张牌以查看。"
+    },
+    "phoneLayout": {
+      "tabs": "标签页",
+      "drawer": "抽屉"
+    },
+    "drawer": {
+      "label": "套牌",
+      "view": "查看套牌",
+      "done": "完成"
+    },
+    "picks": {
+      "label": "你的选牌",
+      "pending": "正在读取你的选牌…",
+      "unavailable": "选牌统计不可用。",
+      "averageManaValue": "均费",
+      "averageManaValueLabel": "平均法术力值：{{value}}",
+      "averageManaValuePreview": "平均法术力值：{{value}}（预览 {{next}}）",
+      "stats": "统计",
+      "statsLabel": "选牌统计",
+      "previewHeading": "含 {{names}} 的预览",
+      "colorPreview": "{{color}}：{{count}}（预览 {{delta}}）"
+    },
+    "stacks": {
+      "rail": "套牌概览",
+      "otherLands": "其他地"
     },
     "locked": "选牌进行中。",
     "pool": {
@@ -779,10 +889,10 @@
         "deck_many": "套牌（{{count}}）",
         "deck_one": "套牌（{{count}}）",
         "deck_other": "套牌（{{count}}）",
-        "sideboard_few": "备牌（{{count}}）",
-        "sideboard_many": "备牌（{{count}}）",
-        "sideboard_one": "备牌（{{count}}）",
-        "sideboard_other": "备牌（{{count}}）"
+        "sideboard_few": "牌池（{{count}}）",
+        "sideboard_many": "牌池（{{count}}）",
+        "sideboard_one": "牌池（{{count}}）",
+        "sideboard_other": "牌池（{{count}}）"
       },
       "filterLabel": "牌池区域筛选",
       "label": "牌池",
@@ -811,13 +921,29 @@
       "title": "构筑你的套牌"
     },
     "sideboard": {
-      "collapse": "隐藏备牌",
-      "expand_few": "显示备牌（{{count}} 张牌）",
-      "expand_many": "显示备牌（{{count}} 张牌）",
-      "expand_one": "显示备牌（{{count}} 张牌）",
-      "expand_other": "显示备牌（{{count}} 张牌）"
+      "collapse": "隐藏牌池",
+      "expand_few": "显示牌池（{{count}} 张牌）",
+      "expand_many": "显示牌池（{{count}} 张牌）",
+      "expand_one": "显示牌池（{{count}} 张牌）",
+      "expand_other": "显示牌池（{{count}} 张牌）"
+    },
+    "filters": {
+      "label": "筛选",
+      "search": "搜索卡牌名称",
+      "colors": "颜色",
+      "types": "类别",
+      "rarities": "稀有度",
+      "min": "最低法术力值",
+      "max": "最高法术力值",
+      "showing": "显示 {{shown}} / {{total}}",
+      "reset": "重置",
+      "sevenPlus": "7+"
     },
     "sort": {
+      "thenOrderBy": "然后排序依据",
+      "swap": "交换分组和排序",
+      "name": "名称",
+      "none": "无",
       "cmc": "法术力值",
       "color": "颜色",
       "group": "分组方式",
@@ -835,7 +961,32 @@
     },
     "zone": {
       "deck": "套牌",
-      "sideboard": "备牌"
+      "sideboard": "牌池"
     }
+  },
+  "draftLog": {
+    "openButton": "轮抽记录",
+    "title": "轮抽记录",
+    "close": "关闭",
+    "seatLabel": "座位",
+    "seatFallback": "座位 {{index}}",
+    "botBadge": "机器人",
+    "otherSeatsHidden": "其他座位的抓牌记录将在轮抽结束后解锁。",
+    "otherSeatsHiddenOutsideDraft": "由于轮抽后的对局在此会话之外进行，其他座位的抓牌记录将保持隐藏。",
+    "packTab": "第 {{pack}} 包",
+    "packPickHeading": "第 {{pack}} 包，第 {{pick}} 抓",
+    "stepProgress": "第 {{current}} / {{total}} 抓",
+    "pickPill": "P{{pack}}P{{pick}}",
+    "previousPick": "上一抓",
+    "nextPick": "下一抓",
+    "pickedBadge": "已选",
+    "pickedSummary": "已选：{{cards}}",
+    "packCardsCount_one": "补充包内 {{count}} 张牌",
+    "packCardsCount_few": "补充包内 {{count}} 张牌",
+    "packCardsCount_many": "补充包内 {{count}} 张牌",
+    "packCardsCount_other": "补充包内 {{count}} 张牌",
+    "unknownCard": "未知卡牌（{{id}}）",
+    "empty": "此轮抽暂无抓牌记录。",
+    "keyboardHint": "使用 ← 和 → 方向键切换抓牌步骤"
   }
 }

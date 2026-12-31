@@ -10,6 +10,7 @@
 //! document. CR 608.2c requires the instructions to be followed in order, and
 //! CR 611.2a makes both continuous effects last until end of turn.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::Effect;
 use engine::types::ability_visit::ability_tree_any;
@@ -136,8 +137,14 @@ fn ability_contains_unimplemented(def: &engine::types::ability::AbilityDefinitio
 fn break_of_day_grants_both_effects_at_fateful_hour_threshold() {
     let (runner, creature, opponent) = cast_break_of_day(5);
 
-    assert_eq!(runner.state().objects[&creature].power, Some(3));
-    assert_eq!(runner.state().objects[&creature].toughness, Some(3));
+    assert_eq!(
+        runner.state().objects[&creature].power(Reader::Outside),
+        Some(3)
+    );
+    assert_eq!(
+        runner.state().objects[&creature].toughness(Reader::Outside),
+        Some(3)
+    );
     assert!(runner.state().objects[&creature].has_keyword(&Keyword::Indestructible));
     assert!(!runner.state().objects[&opponent].has_keyword(&Keyword::Indestructible));
 }
@@ -149,8 +156,14 @@ fn break_of_day_grants_both_effects_at_fateful_hour_threshold() {
 fn break_of_day_omits_rider_above_fateful_hour_threshold() {
     let (runner, creature, opponent) = cast_break_of_day(6);
 
-    assert_eq!(runner.state().objects[&creature].power, Some(3));
-    assert_eq!(runner.state().objects[&creature].toughness, Some(3));
+    assert_eq!(
+        runner.state().objects[&creature].power(Reader::Outside),
+        Some(3)
+    );
+    assert_eq!(
+        runner.state().objects[&creature].toughness(Reader::Outside),
+        Some(3)
+    );
     assert!(!runner.state().objects[&creature].has_keyword(&Keyword::Indestructible));
     assert!(!runner.state().objects[&opponent].has_keyword(&Keyword::Indestructible));
 }
@@ -163,14 +176,17 @@ fn unbreakable_formation_addendum_uses_first_grant_population() {
     let (runner, first, second, opponent) = cast_unbreakable_formation(Phase::PreCombatMain);
     for creature in [first, second] {
         let object = &runner.state().objects[&creature];
-        assert_eq!(object.counters[&CounterType::Plus1Plus1], 1);
+        assert_eq!(
+            object.counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            1
+        );
         assert!(object.has_keyword(&Keyword::Indestructible));
         assert!(object.has_keyword(&Keyword::Vigilance));
     }
     let opponent = &runner.state().objects[&opponent];
     assert_eq!(
         opponent
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or_default(),
@@ -189,7 +205,7 @@ fn unbreakable_formation_addendum_omits_main_phase_rider_outside_main_phase() {
         let object = &runner.state().objects[&creature];
         assert_eq!(
             object
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or_default(),

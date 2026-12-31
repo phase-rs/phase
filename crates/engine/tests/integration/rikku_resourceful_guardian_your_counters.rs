@@ -8,6 +8,7 @@ use engine::game::combat::{
     collect_blocker_allowed_statics, collect_blocker_restriction_statics, AttackTarget,
 };
 use engine::game::functioning_abilities::static_kind_present;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{ChoiceType, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
@@ -178,7 +179,7 @@ fn complete(runner: &mut GameRunner) {
 
 fn counters(runner: &GameRunner, creature: ObjectId) -> u32 {
     runner.state().objects[&creature]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or_default()
@@ -281,6 +282,19 @@ fn combat_fork(
     runner
         .declare_attackers(&[(featured, target), (board.alternative, target)])
         .unwrap();
+    // CR 805.10b: a partial share re-prompts the teammates, so keep staging
+    // empty shares until the merged declaration commits.
+    for _ in 0..16 {
+        if !matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            break;
+        }
+        runner
+            .declare_attackers(&[])
+            .expect("teammate stages an empty share");
+    }
     check_block_declaration(runner, board, featured, defender, accepts, at_prompt)
 }
 

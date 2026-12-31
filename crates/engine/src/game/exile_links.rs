@@ -9,9 +9,11 @@ use crate::types::game_state::{
     LinkedExileLki, LinkedExileSnapshot, LookGrant, RepeatUntilStopWitness, StackEntry,
     StackEntryKind,
 };
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
+use crate::util::Deadline;
+use std::collections::HashMap;
 
 const LINKED_EXILE_CONSUMER_TAGS: &[&str] = &[
     "ExiledBySource",
@@ -89,7 +91,7 @@ pub(crate) fn tracked_link_kind(state: &GameState, source_id: ObjectId) -> Exile
     }
 }
 
-/// CR 400.7 + CR 733.1: End `source_id`'s cast-cost links. The single authority
+/// CR 400.7 + CR 734.1: End `source_id`'s cast-cost links. The single authority
 /// for ending a `CastCost` link: the object the cost was paid for no longer
 /// exists, or its cast was undone.
 pub(crate) fn end_cast_cost_links(state: &mut GameState, source_id: ObjectId) {
@@ -198,8 +200,9 @@ pub(crate) fn link_search_look(
     );
 }
 
-/// Test-support count of flat link-store scans (`links_for_reader`, the one funnel behind both
-/// the live-link read and the trigger-bound pile read). Thread-local so parallel tests cannot
+/// Test-support count of flat link-store scans (`scanned_links`, the one funnel behind
+/// `links_for_reader` — the live-link read and the trigger-bound pile read — and
+/// `hideaway_counts`). Thread-local so parallel tests cannot
 /// charge one another; a test reads only its own thread's work.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -243,38 +246,85 @@ pub(crate) fn links_for_reader(
     source_id: ObjectId,
     reader: Option<u64>,
 ) -> impl Iterator<Item = &ExileLink> {
+    let live = state.objects.get(&source_id).map(|obj| obj.incarnation);
+    scanned_links(state)
+        .filter(move |link| link.source_id == source_id && admits_reader(&link.kind, reader, live))
+}
+
+fn scanned_links(state: &GameState) -> impl Iterator<Item = &ExileLink> {
     #[cfg(any(test, feature = "test-support"))]
     LINK_STORE_WORK.with(|work| {
         work.set(LinkStoreWork {
             scans: work.get().scans + 1,
         })
     });
-    let live = state.objects.get(&source_id).map(|obj| obj.incarnation);
-    state.exile_links.iter().filter(move |link| {
-        link.source_id == source_id
-            && match &link.kind {
-                // CR 400.7 + CR 607.2a: a look link's card belongs to the
-                // incarnation that made it.
-                ExileLinkKind::HideawayLookable {
-                    source_incarnation, ..
-                } => reader == Some(*source_incarnation),
-                // CR 400.7 + CR 607.2a: a tracked link belongs to the object that
-                // now holds it (kept for its in-exile successor, Mechtitan Core);
-                // an older incarnation's ability reads its own pile from the
-                // linked-exile LKI. CR 607.2q: a cast-cost link belongs to the
-                // spell and the permanent it became, the live object while the
-                // link exists.
-                ExileLinkKind::TrackedBySource | ExileLinkKind::CastCost => reader == live,
-                // CR 400.7d + CR 400.7j: the object these links were made for may
-                // be a later incarnation of the one that made them.
-                ExileLinkKind::UntilSourceLeaves { .. }
-                | ExileLinkKind::UntilOpponentBecomesMonarch { .. }
-                | ExileLinkKind::ParadigmSource { .. }
-                | ExileLinkKind::Cipher
-                | ExileLinkKind::Haunt
-                | ExileLinkKind::CraftMaterial => true,
-            }
-    })
+    state.exile_links.iter()
+}
+
+fn admits_reader(kind: &ExileLinkKind, reader: Option<u64>, live: Option<u64>) -> bool {
+    match kind {
+        // CR 400.7 + CR 607.2a: a look link's card belongs to the
+        // incarnation that made it.
+        ExileLinkKind::HideawayLookable {
+            source_incarnation, ..
+        } => reader == Some(*source_incarnation),
+        // CR 400.7 + CR 607.2a: a tracked link belongs to the object that
+        // now holds it (kept for its in-exile successor, Mechtitan Core);
+        // an older incarnation's ability reads its own pile from the
+        // linked-exile LKI. CR 607.2q: a cast-cost link belongs to the
+        // spell and the permanent it became, the live object while the
+        // link exists.
+        ExileLinkKind::TrackedBySource | ExileLinkKind::CastCost => reader == live,
+        // CR 400.7d + CR 400.7j: the object these links were made for may
+        // be a later incarnation of the one that made them.
+        ExileLinkKind::UntilSourceLeaves { .. }
+        | ExileLinkKind::UntilOpponentBecomesMonarch { .. }
+        | ExileLinkKind::ParadigmSource { .. }
+        | ExileLinkKind::Cipher
+        | ExileLinkKind::Haunt
+        | ExileLinkKind::CraftMaterial => true,
+    }
+}
+
+/// CR 406.3 + CR 406.6 + CR 702.75a: count only current controller grants,
+/// without examining any face-down characteristics or materializing snapshots.
+pub(crate) fn hideaway_counts(
+    state: &GameState,
+    sources: impl Iterator<Item = ObjectIncarnationRef>,
+    deadline: Deadline,
+) -> Option<HashMap<ObjectIncarnationRef, usize>> {
+    let mut counts: HashMap<_, _> = sources.map(|source| (source, 0)).collect();
+    for link in scanned_links(state) {
+        if deadline.expired() {
+            return None;
+        }
+        let ExileLinkKind::HideawayLookable {
+            grant,
+            source_incarnation,
+            ..
+        } = &link.kind
+        else {
+            continue;
+        };
+        let source = ObjectIncarnationRef {
+            object_id: link.source_id,
+            incarnation: *source_incarnation,
+        };
+        let Some(count) = counts.get_mut(&source) else {
+            continue;
+        };
+        let live = state.objects.get(&link.source_id).map(|o| o.incarnation);
+        if admits_reader(&link.kind, live, live)
+            && look_grant_admits(state, link.source_id, *grant, *source_incarnation).is_some()
+            && state
+                .objects
+                .get(&link.exiled_id)
+                .is_some_and(|o| o.zone == Zone::Exile)
+        {
+            *count += 1;
+        }
+    }
+    Some(counts)
 }
 
 /// CR 607.2a + CR 607.2b + CR 113.7a + CR 400.7: The linked-exile LKI piles the
@@ -539,7 +589,6 @@ fn record_departed_linked_exile(
     let Some(snapshot) = exiled_card_snapshot(state, exiled_id, supplier) else {
         return false;
     };
-    let entries = state.linked_exile_lki.entry(source_id).or_default();
     // CR 400.7 + CR 607.2a: a printed producer writes to its own departure
     // even when a previous departure record also admits it as a successor.
     let exact = matches!(
@@ -549,36 +598,38 @@ fn record_departed_linked_exile(
             ..
         }))
     );
-    match entries.iter_mut().find(|lki| {
-        if exact {
-            lki.departed == creator
-        } else {
-            lki.admits(creator)
+    crate::game::triggers::rewrite_linked_exile_lki(state, source_id, |entries| {
+        match entries.iter_mut().find(|lki| {
+            if exact {
+                lki.departed == creator
+            } else {
+                lki.admits(creator)
+            }
+        }) {
+            // CR 400.7: a card exiled again is a new object, so it is recorded even
+            // when an earlier incarnation of it is already in the pile (readers drop
+            // that stale entry).
+            Some(lki)
+                if lki.snapshot.iter().any(|snap| {
+                    snap.exiled_id == snapshot.exiled_id && snap.incarnation == snapshot.incarnation
+                }) =>
+            {
+                false
+            }
+            Some(lki) => {
+                lki.snapshot.push(snapshot);
+                true
+            }
+            None => {
+                entries.push(LinkedExileLki {
+                    departed: creator,
+                    successor: creator,
+                    snapshot: vec![snapshot],
+                });
+                true
+            }
         }
-    }) {
-        // CR 400.7: a card exiled again is a new object, so it is recorded even
-        // when an earlier incarnation of it is already in the pile (readers drop
-        // that stale entry).
-        Some(lki)
-            if lki.snapshot.iter().any(|snap| {
-                snap.exiled_id == snapshot.exiled_id && snap.incarnation == snapshot.incarnation
-            }) =>
-        {
-            false
-        }
-        Some(lki) => {
-            lki.snapshot.push(snapshot);
-            true
-        }
-        None => {
-            entries.push(LinkedExileLki {
-                departed: creator,
-                successor: creator,
-                snapshot: vec![snapshot],
-            });
-            true
-        }
-    }
+    })
 }
 
 /// The dedupe/upgrade body of [`push_with_kind`]. Returns `true` only when a
@@ -861,14 +912,9 @@ pub(crate) fn record_exiling_player(state: &mut GameState, exiled_id: ObjectId, 
 fn expire_until_source_exiles_another_card_durations(state: &mut GameState, source_id: ObjectId) {
     expire_source_exile_linked_casting_permissions(state, source_id);
 
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|effect| {
-        !(effect.duration == Duration::UntilSourceExilesAnotherCard
-            && effect.source_id == source_id)
+    state.retire_and_journal_continuous_effects(|_, effect| {
+        effect.duration == Duration::UntilSourceExilesAnotherCard && effect.source_id == source_id
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 }
 
 /// Removes every casting permission whose duration lasts until `source_id`
@@ -1157,6 +1203,7 @@ mod tests {
         let play_grant = exiled(
             "Play grant",
             CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilSourceExilesAnotherCard,
@@ -1164,6 +1211,7 @@ mod tests {
                 frequency: CastFrequency::Unlimited,
                 source_id: Some(source),
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: Some(PlayerId(0)),
                 mana_spend_permission: None,
                 card_filter: None,
@@ -1173,6 +1221,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: EtbTapState::Unspecified,
+                play_window: None,
             },
         );
         let alt_ability_cost = exiled(
@@ -1338,12 +1387,14 @@ mod tests {
 
     fn play_from_exile_permission(duration: Duration, source_id: ObjectId) -> CastingPermission {
         CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration,
             granted_to: PlayerId(0),
             frequency: CastFrequency::Unlimited,
             source_id: Some(source_id),
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -1354,6 +1405,7 @@ mod tests {
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
             invalidation: None,
+            play_window: None,
         }
     }
 
@@ -1536,6 +1588,7 @@ mod tests {
     fn player_scope_counts_as_linked_exile_consumer() {
         let mut ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Illusion".to_string(),
                 power: crate::types::ability::PtValue::Quantity(QuantityExpr::Ref {
@@ -2165,6 +2218,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -2616,7 +2670,15 @@ mod tests {
             4,
             Some(ExileSupplier::Paired(supplier))
         ));
-        assert!(state.linked_exile_lki[&source][0].snapshot.is_empty());
+        // CR 607.2a + CR 400.7: the predecessor's empty record holds no card still in exile, so
+        // the rewrite drops it; the card is kept only under its exact producer.
+        assert_eq!(
+            state.linked_exile_lki[&source]
+                .iter()
+                .map(|lki| (lki.departed, lki.snapshot.len()))
+                .collect::<Vec<_>>(),
+            [(4, 1)]
+        );
         let pile = crate::game::players::linked_exile_cards_for_supplier(&state, supplier);
         assert_eq!(pile.len(), 1);
         assert_eq!(pile[0].exiled_id, card);
@@ -3038,6 +3100,7 @@ mod object_sweep_sharing_tests {
     /// A "play from exile" permission with the given lifetime and source.
     fn play_from_exile(duration: Duration, source_id: ObjectId) -> CastingPermission {
         CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration,
@@ -3045,6 +3108,7 @@ mod object_sweep_sharing_tests {
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id: Some(source_id),
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -3054,6 +3118,7 @@ mod object_sweep_sharing_tests {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         }
     }
 

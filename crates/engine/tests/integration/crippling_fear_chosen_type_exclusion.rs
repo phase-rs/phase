@@ -13,6 +13,7 @@
 //! Every negative assertion (the chosen type is untouched) is paired with a
 //! positive reach-guard in the same test (a creature outside the type shrank).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -88,7 +89,7 @@ fn resolve_crippling_fear(chosen: &str) -> Board {
 
 fn pt(board: &Board, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let obj = &board.runner.state().objects[&id];
-    (obj.power, obj.toughness)
+    (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
 }
 
 fn zone(board: &Board, id: ObjectId) -> Zone {

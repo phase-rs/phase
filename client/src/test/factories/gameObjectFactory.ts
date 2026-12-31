@@ -91,6 +91,18 @@ export class GameObjectFactory extends Factory<GameObject> {
     return this.params({ tapped: true });
   }
 
+  asToken() {
+    return this.params({ is_token: true });
+  }
+
+  withCounters(counters: GameObject["counters"]) {
+    return this.params({ counters });
+  }
+
+  withCurrentStats(power: number, toughness: number) {
+    return this.params({ power, toughness });
+  }
+
   named(name: string) {
     return this.params({ name });
   }
@@ -109,6 +121,12 @@ export class GameObjectFactory extends Factory<GameObject> {
 
   withCost(shards: string[], generic = 0) {
     return this.params({ mana_cost: { type: "Cost", shards, generic } });
+  }
+
+  /** CR 702.143a: Foretell with the given foretell cost, current and printed. */
+  foretell(shards: string[], generic = 0) {
+    const keyword = { Foretell: { type: "Cost", shards, generic } };
+    return this.params({ keywords: [keyword], base_keywords: [keyword] });
   }
 
   commander() {

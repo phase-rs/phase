@@ -1,5 +1,6 @@
 //! Augment runtime support for Unstable Host creatures.
 
+use crate::game::object_reads::Reader;
 use std::sync::Arc;
 
 use crate::game::merge::{install_merge_layer_effect, remove_merge_layer_effect};
@@ -82,7 +83,7 @@ pub fn resolve_combine_host(
             };
             state
                 .park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
-            state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
                 prior_choices: Default::default(),
                 player: ability.controller,
                 cards: hosts,
@@ -91,7 +92,7 @@ pub fn resolve_combine_host(
                 constraint: None,
                 source_id: ability.source_id,
                 reciprocal_role: None,
-            };
+            });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::CombineHost,
                 source_id: ability.source_id,
@@ -150,7 +151,7 @@ pub fn resolve_choose_augment_and_combine(
             };
             state
                 .park_ability_continuation(PendingContinuation::new(Box::new(continuation), state));
-            state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
                 prior_choices: Default::default(),
                 player: ability.controller,
                 cards: candidates,
@@ -159,7 +160,7 @@ pub fn resolve_choose_augment_and_combine(
                 constraint: None,
                 source_id: ability.source_id,
                 reciprocal_role: None,
-            };
+            });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::ChooseAugmentAndCombineWithHost,
                 source_id: ability.source_id,
@@ -296,7 +297,8 @@ fn combine_card_with_host(
             .get(&augment_id)
             .map(|obj| zones::capture_attachment_snapshot(state, obj))
             .unwrap_or_default();
-        zones::apply_zone_exit_cleanup(state, augment_id, zone, Zone::Battlefield, attachments);
+        zones::apply_raw_zone_exit_cleanup(state, augment_id, zone, Zone::Battlefield, attachments);
+        zones::finish_object_departure(state, augment_id, zone, Zone::Battlefield);
         zones::absorb_component(state, augment_id, Some(zone));
     }
 
@@ -366,8 +368,36 @@ fn merged_copiable_values(
         mana_cost: host_values.mana_cost,
         color,
         card_types,
-        power: Some(host_values.power.unwrap_or(0) + augment.base_power.unwrap_or(0)),
-        toughness: Some(host_values.toughness.unwrap_or(0) + augment.base_toughness.unwrap_or(0)),
+        power: Some(
+            host_values.power.unwrap_or(0)
+                + augment
+                    .copiable_base_power(Reader::Bookkeeping)
+                    .unwrap_or(0),
+        ),
+        toughness: Some(
+            host_values.toughness.unwrap_or(0)
+                + augment
+                    .copiable_base_toughness(Reader::Bookkeeping)
+                    .unwrap_or(0),
+        ),
+        // CR 208.4b: the same sum without the perpetual bonuses.
+        perpetual_base_pt: (host_values.perpetual_base_pt.is_some()
+            || augment.shown_perpetual_base().is_some())
+        .then(|| {
+            let host_base = host_values.perpetual_base_pt.unwrap_or((
+                host_values.power.unwrap_or(0),
+                host_values.toughness.unwrap_or(0),
+            ));
+            let augment_base = augment.shown_perpetual_base().unwrap_or((
+                augment
+                    .copiable_base_power(Reader::Bookkeeping)
+                    .unwrap_or(0),
+                augment
+                    .copiable_base_toughness(Reader::Bookkeeping)
+                    .unwrap_or(0),
+            ));
+            (host_base.0 + augment_base.0, host_base.1 + augment_base.1)
+        }),
         loyalty: host_values.loyalty,
         // CR 707.2: The merged object's copiable loyalty characteristic follows its host.
         printed_loyalty: host_values.printed_loyalty,
@@ -380,9 +410,10 @@ fn merged_copiable_values(
         // An augment merge is a Host+Augment creature, never a Room — augment
         // is an Un-set mechanic with no Comprehensive Rules entry to cite.
         room_halves: None,
-        // CR 722.2b: the merged object's prepare spell, if any, follows its
+        // CR 723.2b: the merged object's prepare spell, if any, follows its
         // host's copiable values, as the loyalty characteristic does above.
         prepare_face: host_values.prepare_face.clone(),
+        solve_condition: host_values.solve_condition,
         name_origin: Default::default(),
     };
 

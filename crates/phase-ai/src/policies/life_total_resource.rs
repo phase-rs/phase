@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::players;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -113,8 +114,8 @@ fn score_defensive_play(
     let mut score = 0.0;
 
     if obj.card_types.core_types.contains(&CoreType::Creature) {
-        let power = obj.power.unwrap_or(0);
-        let toughness = obj.toughness.unwrap_or(0);
+        let power = obj.power(Reader::Outside).unwrap_or(0);
+        let toughness = obj.toughness(Reader::Outside).unwrap_or(0);
 
         if toughness >= power {
             // Defensive body — can block effectively
@@ -208,8 +209,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&opp).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(5);
-        obj.toughness = Some(5);
+        obj.set_power(Some(5));
+        obj.set_toughness(Some(5));
 
         // AI casting a defensive creature (1/3)
         let spell = create_object(
@@ -221,8 +222,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&spell).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(3);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(3));
         Arc::make_mut(&mut obj.abilities).push(AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Draw {
@@ -281,8 +282,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&spell).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         Arc::make_mut(&mut obj.abilities).push(AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Draw {

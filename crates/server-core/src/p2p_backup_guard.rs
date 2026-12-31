@@ -94,8 +94,12 @@ const P2P_BACKUP_SECRET_KEYS: &[&str] = &[
     "kickedTokens",
     "booster_pack_pool",
     "deckSubmissionReceipts",
+    "acceptedDeckOwners",
     "perSeatWorkspaceSnapshots",
     "launchDigests",
+    "matchBindings",
+    "settlementOutbox",
+    "settlementReceipts",
 ];
 
 /// Host snapshot field carrying a serialized [`draft_core::types::DraftSession`].
@@ -137,11 +141,12 @@ const NESTED_DRAFT_SECRET_KEYS: &[&str] = &[
     "current_pack",
     "booster_pack_pool",
     "submitted_decks",
+    "pick_log",
+    "removed_pick_log_cards",
 ];
 
-/// Launch-descriptor keys that hold a seat's deck (`DraftMatchDeckPayload` for
-/// host/bot launches, `DraftDeckPayload` for a guest launch).
-const LAUNCH_DECK_KEYS: &[&str] = &["deckPayload", "localDeck"];
+/// Private deck and authority fields on both launch descriptor shapes.
+const PRIVATE_LAUNCH_KEYS: &[&str] = &["deckPayload", "localDeck", "roomAdmission", "binding"];
 
 /// Deck contents carried by a held `SubmitSideboard` intergame command payload.
 const COMMAND_PAYLOAD_DECK_KEYS: &[&str] = &["main", "sideboard"];
@@ -256,7 +261,7 @@ fn redact_match_launch_pools(snapshot: &mut Map<String, Value>) {
 /// A launch descriptor's decks are another seat's private contents: drop the
 /// whole deck payload (which also carries the booster pool), not only the pool.
 fn remove_launch_decks(launch: &mut Map<String, Value>) {
-    for key in LAUNCH_DECK_KEYS {
+    for key in PRIVATE_LAUNCH_KEYS {
         launch.remove(*key);
     }
 }
@@ -285,6 +290,7 @@ fn redact_intergame_command_launch_pools(snapshot: &mut Map<String, Value>) {
         }
         command.remove("launchDigest");
         command.remove("payloadDigest");
+        command.remove("receiptId");
     }
 }
 
@@ -416,6 +422,56 @@ mod tests {
         assert!(parsed.get("kickedTokens").is_none());
         assert_eq!(parsed["draftCode"], "ABC123");
         assert_eq!(parsed["draftStarted"], true);
+    }
+
+    #[test]
+    fn private_launch_recovery_keeps_credentials_and_decks_out_of_backup() {
+        let registration = serde_json::json!({
+            "main": [{ "name": "Typhoid Rats", "printing": {
+                "set_code": "isd", "collector_number": "120", "finish": { "foil": "standard" }
+            }}]
+        });
+        let binding = serde_json::json!({ "lease": "private-lease", "nonce": "private-nonce" });
+        let host = serde_json::json!({
+            "type": "HumanHost", "matchId": "m1", "binding": binding,
+            "roomAdmission": { "guestVerifier": "private-verifier", "registrations": [registration, registration] },
+            "deckPayload": { "player": { "main_deck": ["Typhoid Rats"] },
+                "opponent": { "main_deck": ["Ambush Viper"] } }
+        });
+        let guest = serde_json::json!({
+            "type": "HumanGuest", "matchId": "m1", "binding": binding,
+            "roomAdmission": { "credential": "private-credential" },
+            "localDeck": { "main_deck": ["Ambush Viper"] }
+        });
+        let raw = serde_json::json!({
+            "draftStarted": true,
+            "matchBindings": [binding],
+            "settlementOutbox": [{ "binding": binding }],
+            "settlementReceipts": [{ "receiptId": "private-receipt" }],
+            "acceptedDeckOwners": [{ "mainDeck": ["Typhoid Rats"] }],
+            "deckSubmissionReceipts": [{ "payloadFingerprint": "private-intent" }],
+            "matchLaunches": [{ "launch": host }, { "launch": guest }],
+            "intergameCommands": [{
+                "status": "Receipted",
+                "launchPayload": guest,
+                "receiptId": "private-intergame-receipt"
+            }]
+        });
+        let redacted = redact_p2p_backup_snapshot_secrets(&raw.to_string()).unwrap();
+        let public: Value = serde_json::from_str(&redacted).unwrap();
+        assert_eq!(
+            public,
+            serde_json::json!({
+                "draftStarted": true,
+                "matchLaunches": [
+                    { "launch": { "type": "HumanHost", "matchId": "m1" } },
+                    { "launch": { "type": "HumanGuest", "matchId": "m1" } }
+                ],
+                "intergameCommands": [{
+                    "status": "Receipted", "launchPayload": { "type": "HumanGuest", "matchId": "m1" }
+                }]
+            })
+        );
     }
 
     #[test]
@@ -700,6 +756,39 @@ mod tests {
             assert!(!redacted.contains("direct-array-private-cube-sentinel"));
             assert_eq!(public["public_note"], "retain this outer field", "{shape}");
         }
+    }
+
+    #[test]
+    fn redact_p2p_backup_snapshot_secrets_strips_pick_log_and_removed_cards() {
+        let nested = serde_json::json!({
+            "draft_code": "ABC123",
+            "config": { "rng_seed": 42, "pod_size": 8 },
+            "status": "Drafting",
+            "pick_log": [[{
+                "pack_number": 0,
+                "pick_number": 0,
+                "pack_instance_ids": ["secret-card-1"],
+                "picked_instance_ids": ["secret-card-1"]
+            }]],
+            "removed_pick_log_cards": [{
+                "instance_id": "burned-secret-card",
+                "name": "Black Lotus",
+                "set_code": "LEA",
+                "collector_number": "232",
+                "rarity": "rare"
+            }]
+        });
+        let raw = serde_json::json!({
+            "draftSessionJson": nested.to_string()
+        });
+        let redacted = redact_p2p_backup_snapshot_secrets(&raw.to_string()).unwrap();
+        assert!(!redacted.contains("secret-card-1"));
+        assert!(!redacted.contains("burned-secret-card"));
+        let outer: Value = serde_json::from_str(&redacted).unwrap();
+        let inner: Value =
+            serde_json::from_str(outer["draftSessionJson"].as_str().unwrap()).unwrap();
+        assert!(inner.get("pick_log").is_none());
+        assert!(inner.get("removed_pick_log_cards").is_none());
     }
 
     #[test]

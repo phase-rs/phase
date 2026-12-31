@@ -41,10 +41,11 @@
 //!   - CR 603.2 / CR 603.2c: the trigger fires once per matching attacker.
 //!   - CR 603.4: the intervening-if is checked at fire time AND again as the
 //!     ability resolves (Test 3).
-//!   - CR 725.1: the monarch is a single-player designation.
+//!   - CR 726.1: the monarch is a single-player designation.
 //!   - CR 702.19a: trample.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -106,7 +107,10 @@ fn board_at(phase: Phase, monarch: Option<PlayerId>) -> Board {
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let object = runner.state().objects.get(&id).expect("object must exist");
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 fn has_trample(runner: &GameRunner, id: ObjectId) -> bool {
@@ -159,7 +163,7 @@ fn crown_via_end_step(runner: &mut GameRunner, choice: PlayerId) -> Vec<TargetRe
     legal
 }
 
-/// **The row that proves the fix.** CR 115.1 + CR 725.1: "target opponent
+/// **The row that proves the fix.** CR 115.1 + CR 726.1: "target opponent
 /// becomes the monarch" crowns the DECLARED TARGET.
 ///
 /// Revert-failing: restore `Effect::BecomeMonarch` as a unit variant whose
@@ -306,7 +310,7 @@ fn mbaku_buffs_only_the_creature_attacking_the_monarch() {
     );
 }
 
-/// CR 725.1: attacking a non-monarch opponent grants nothing.
+/// CR 726.1: attacking a non-monarch opponent grants nothing.
 ///
 /// Reach-guarded: the same declaration against the monarch DOES buff, so a
 /// parse failure cannot make this negative pass vacuously.

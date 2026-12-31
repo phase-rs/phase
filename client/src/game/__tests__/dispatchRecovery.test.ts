@@ -5,7 +5,7 @@ import { AdapterError, AdapterErrorCode } from "../../adapter/types";
 import { useGameStore } from "../../stores/gameStore";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
 import { buildGameState } from "../../test/factories/gameStateFactory";
-import { dispatchAction, isDispatchIdle } from "../dispatch";
+import { dispatchAction, isDispatchIdle, replaysAfterRecovery } from "../dispatch";
 
 const attemptStateRehydrate = vi.fn<(fence?: () => void) => Promise<boolean>>();
 const notifyEngineLost = vi.fn();
@@ -60,5 +60,17 @@ describe("dispatch after a lost engine", () => {
 
     expect(getSnapshot).toHaveBeenCalledOnce();
     expect(adapter.submitAction).toHaveBeenCalledOnce();
+  });
+});
+
+describe("which actions a recovery sends again on the restored board", () => {
+  it("never sends a one-shot priority-mode pick again, since a newer pick may have replaced it", () => {
+    for (const mode of ["Standard", "SkipLowUseWindows", "AutoPass", "FullControl"] as const) {
+      expect(replaysAfterRecovery({ type: "SetPriorityPassingMode", data: { mode } })).toBe(false);
+    }
+  });
+
+  it("still sends an ordinary action again", () => {
+    expect(replaysAfterRecovery(pass)).toBe(true);
   });
 });

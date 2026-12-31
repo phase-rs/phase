@@ -36,6 +36,7 @@
 //! CR 707.2: a copy uses the copiable values (incl. abilities) of the copied
 //! object.
 
+use engine::game::object_reads::Reader;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -283,7 +284,7 @@ fn advance_to_turn(runner: &mut GameRunner, target_turn: u32) {
 }
 
 fn power_of(runner: &GameRunner, obj: ObjectId) -> Option<i32> {
-    runner.state().objects[&obj].power
+    runner.state().objects[&obj].power(Reader::Outside)
 }
 
 /// BUG B — CROSS-TURN CREEP TEST (transform token, two real turns).

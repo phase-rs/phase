@@ -23,6 +23,7 @@
 //! fails it closed as `Unimplemented`, so first strike is never granted, the
 //! Grove never transforms, and the Bloomsage never becomes prepared.
 
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::snapshot_object_face;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -160,7 +161,7 @@ fn adds_power(modification: &ContinuousModification) -> bool {
 }
 
 fn power(runner: &GameRunner, id: ObjectId) -> Option<i32> {
-    runner.state().objects[&id].power
+    runner.state().objects[&id].power(Reader::Outside)
 }
 
 /// Strider on P0's battlefield, a Forest in P0's hand, and the extra creatures
@@ -310,7 +311,7 @@ fn dormant_grove_combat(power: i32, toughness: i32) -> (GameRunner, ObjectId, Ob
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -328,7 +329,7 @@ fn dormant_grove_toughness_six_transforms() {
         "reach guard: the counter landed on the declared creature"
     );
     assert_eq!(
-        runner.state().objects[&creature].toughness,
+        runner.state().objects[&creature].toughness(Reader::Outside),
         Some(6),
         "reach guard: the declared creature has toughness 6"
     );
@@ -353,7 +354,7 @@ fn dormant_grove_toughness_five_does_not_transform() {
         "reach guard: the counter landed on the declared creature"
     );
     assert_eq!(
-        runner.state().objects[&creature].toughness,
+        runner.state().objects[&creature].toughness(Reader::Outside),
         Some(5),
         "reach guard: the declared creature has toughness 5"
     );
@@ -371,8 +372,8 @@ fn is_prepared(runner: &GameRunner, id: ObjectId) -> bool {
 
 /// Yavimaya Bloomsage on P0's battlefield beside a P0 recipient of the given
 /// size and a P0 power-7 bystander. All three carry the Channel prepare spell
-/// as a `LayoutKind::Prepare` back face (CR 722.2a), so each is eligible to
-/// become prepared (CR 722.3a) and only the gate's resolution decides which one
+/// as a `LayoutKind::Prepare` back face (CR 723.2a), so each is eligible to
+/// become prepared (CR 723.3a) and only the gate's resolution decides which one
 /// does. Advances to P0's end step, declares the recipient for the counter
 /// trigger, and drives it to resolution. Returns `(runner, bloomsage,
 /// recipient, bystander)`.
@@ -426,7 +427,7 @@ fn bloomsage_end_step(power: i32, toughness: i32) -> (GameRunner, ObjectId, Obje
     (runner, bloomsage, recipient, bystander)
 }
 
-/// CR 608.2c + CR 608.2h + CR 722.3a: a 6/6 recipient that receives the +1/+1
+/// CR 608.2c + CR 608.2h + CR 723.3a: a 6/6 recipient that receives the +1/+1
 /// counter has power 7 as the rider resolves, so "this creature" — the
 /// Bloomsage, the trigger's source — becomes prepared. The recipient and the
 /// bystander, though both have prepare spells, do not.
@@ -446,7 +447,7 @@ fn bloomsage_power_seven_prepares_the_source() {
     );
     assert!(
         is_prepared(&runner, bloomsage),
-        "CR 722.3a: power 7 meets the gate, so the Bloomsage becomes prepared"
+        "CR 723.3a: power 7 meets the gate, so the Bloomsage becomes prepared"
     );
     assert!(
         !is_prepared(&runner, recipient),

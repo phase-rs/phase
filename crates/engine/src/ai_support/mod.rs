@@ -1,9 +1,15 @@
+// AI search scores answer no game rule's greatest or least.
+#![allow(clippy::disallowed_methods)]
+
+mod bestow;
 mod candidates;
 mod combat_withdrawal;
 mod context;
 mod copy;
 mod evoke;
 pub mod filter;
+mod land_development;
+mod land_return;
 mod payment_continuation;
 mod payment_surplus;
 mod prospective_mana;
@@ -45,19 +51,24 @@ use crate::types::zones::Zone;
 /// beside the other copy accessors so AI policies ask that single authority
 /// instead of re-deriving a battlefield scan.
 pub use crate::game::engine_replacement::find_copy_targets;
+pub use crate::game::period_confirm::{DefuseBudget, Performability, PeriodVerdict};
+pub use bestow::{bestow_prompt_facts, BestowPromptFacts};
 pub(crate) use candidates::power_threshold_witness;
 pub(crate) use candidates::retarget_response_exists;
 pub use candidates::{
     balanced_pile_partition, candidate_actions, candidate_actions_broad, candidate_actions_exact,
-    candidate_actions_with_probe, retarget_actions, ActionMetadata, CandidateAction, TacticalClass,
+    candidate_actions_with_probe, preview_announced_division_score, retarget_actions,
+    ActionMetadata, CandidateAction, TacticalClass, DISTINCT_NAME_CANDIDATE_CAP,
+    MAX_DIVISION_OFFERS, MAX_DIVISION_SHARES,
 };
 pub use combat_withdrawal::{
     activation_may_yield_combat_withdrawal, combat_withdrawal_fact_for_current_target,
     CombatWithdrawalFact, CombatWithdrawalTargetRole,
 };
 pub use context::{
-    apply_ai_action_proposal, build_decision_context, build_decision_context_for_semantic_owner,
-    AiDecisionContext, AiDecisionContract, AiProposalApplication,
+    ai_decision_state, apply_ai_action_proposal, build_decision_context,
+    build_decision_context_for_semantic_owner, AiDecisionContext, AiDecisionContract,
+    AiProposalApplication,
 };
 pub use copy::{
     copy_effect_adds_flying, copy_target_filter, copy_target_mana_value_ceiling,
@@ -69,14 +80,20 @@ pub use evoke::{
 pub use filter::{
     BasicLegalityFilter, CandidateFilter, FilterCost, FilterPipeline, SimulationFilter,
 };
+#[cfg(feature = "test-support")]
+pub use land_development::analyze_land_plays_with_work;
+pub use land_development::{
+    analyze_land_plays, LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandPlayFacts,
+};
+pub use land_return::{mandatory_land_return_prompt, LandReturnOption, LandReturnPrompt};
 pub use payment_continuation::{
-    classify_payment_continuation, finalizes_in_one_step, witness_payment_continuation,
-    witness_payment_continuations, witness_targeted_cast_offer, AcceptedPaymentSuccessor,
-    PaymentContinuationBatch, PaymentContinuationBatchStatus, PaymentContinuationIndeterminate,
-    PaymentContinuationRoot, PaymentContinuationState, PaymentContinuationStep,
-    PaymentContinuationUnsupported, TargetedCastVerdict, TargetedCastWitness, WitnessedStepTrace,
-    PAYMENT_CONTINUATION_MAX_REDUCER_ATTEMPTS, PAYMENT_CONTINUATION_MAX_ROOTS,
-    TARGETED_CAST_OFFER_MAX_REDUCER_ATTEMPTS,
+    classify_payment_continuation, finalizes_in_one_step, settling_spell_costs,
+    witness_payment_continuation, witness_payment_continuations, witness_targeted_cast_offer,
+    AcceptedPaymentSuccessor, PaymentContinuationBatch, PaymentContinuationBatchStatus,
+    PaymentContinuationIndeterminate, PaymentContinuationRoot, PaymentContinuationState,
+    PaymentContinuationStep, PaymentContinuationUnsupported, TargetedCastVerdict,
+    TargetedCastWitness, WitnessedStepTrace, PAYMENT_CONTINUATION_MAX_REDUCER_ATTEMPTS,
+    PAYMENT_CONTINUATION_MAX_ROOTS, TARGETED_CAST_OFFER_MAX_REDUCER_ATTEMPTS,
 };
 #[cfg(feature = "test-support")]
 pub use payment_continuation::{
@@ -136,13 +153,19 @@ pub fn validated_candidate_actions_for_semantic_owner(
     state: &GameState,
     semantic_owner: PlayerId,
 ) -> Vec<CandidateAction> {
-    let pipeline = FilterPipeline::default_pipeline();
-    let mut actions = pipeline.apply(
-        state,
-        candidates::candidate_actions_for_semantic_owner_with_probe(state, semantic_owner, None),
-    );
-    actions.sort_by(|a, b| a.action.cmp_stable(&b.action));
-    actions
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        let pipeline = FilterPipeline::default_pipeline();
+        let mut actions = pipeline.apply(
+            state,
+            candidates::candidate_actions_for_semantic_owner_with_probe(
+                state,
+                semantic_owner,
+                None,
+            ),
+        );
+        actions.sort_by(|a, b| a.action.cmp_stable(&b.action));
+        actions
+    })
 }
 
 pub fn validated_candidate_actions_with_probe(
@@ -156,19 +179,21 @@ pub fn validated_candidate_actions_with_probe(
     // or per refresh. Exhausting it only defers a candidate to the
     // authoritative simulation, never to a wrong verdict.
     let _window_witness_scope = crate::game::casting::window_witness_snapshot_scope(state);
-    let pipeline = FilterPipeline::default_pipeline();
-    let candidates = {
-        let _phase = crate::game::perf_counters::LegalityClonePhaseGuard::enter(
-            crate::game::perf_counters::LegalityClonePhase::Generation,
-        );
-        candidate_actions_with_probe(state, probe)
-    };
-    let mut actions = pipeline.apply_with_probe(state, candidates, probe);
-    // Issue #4878: candidate enumeration must not depend on HashSet/HashMap
-    // iteration order leaking into AI tie-breaking downstream. Ordered via the
-    // allocation-free `GameAction::cmp_stable` total order (not `Debug` strings).
-    actions.sort_by(|a, b| a.action.cmp_stable(&b.action));
-    actions
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        let pipeline = FilterPipeline::default_pipeline();
+        let candidates = {
+            let _phase = crate::game::perf_counters::LegalityClonePhaseGuard::enter(
+                crate::game::perf_counters::LegalityClonePhase::Generation,
+            );
+            candidate_actions_with_probe(state, probe)
+        };
+        let mut actions = pipeline.apply_with_probe(state, candidates, probe);
+        // Issue #4878: candidate enumeration must not depend on HashSet/HashMap
+        // iteration order leaking into AI tie-breaking downstream. Ordered via the
+        // allocation-free `GameAction::cmp_stable` total order (not `Debug` strings).
+        actions.sort_by(|a, b| a.action.cmp_stable(&b.action));
+        actions
+    })
 }
 
 /// CR 701.23a + CR 608.2c: A `SelectCards` answering a library search is legal
@@ -378,7 +403,7 @@ pub(crate) fn structurally_valid_named_choice_answer(
     }
 }
 
-/// CR 608.2d + CR 614.12a + CR 701.23a + CR 732.2a + CR 732.2b: Whether the pending prompt's
+/// CR 608.2d + CR 614.12a + CR 701.23a + CR 733.2a + CR 733.2b: Whether the pending prompt's
 /// submission guard admits `action`, decided without mutating the game, for a library
 /// search selection ([`structurally_valid_search_selection`]), a named choice from the
 /// prompt's enumerated domain ([`structurally_valid_named_choice_answer`]), or a declaration or answer
@@ -390,7 +415,7 @@ pub(crate) fn structurally_valid_named_choice_answer(
 /// before its clone-and-apply probe, and phase-ai's planner legality gate
 /// consults it outside the filter pipeline, so the verdict reads only the
 /// state and the action — never a candidate's actor or semantic owner, nor a
-/// cast probe. CR 723.5: under player control, or a latched search control,
+/// cast probe. CR 724.5: under player control, or a latched search control,
 /// the controller submits the controlled player's answer; who submits it does
 /// not change whether the guard admits it.
 ///
@@ -408,7 +433,7 @@ pub fn structurally_valid_prompt_answer(state: &GameState, action: &GameAction) 
         || structurally_valid_shortcut_response(state, action)
 }
 
-/// CR 732.2a–c: whether the pending loop-shortcut window admits `action` as the proposer's
+/// CR 733.2a–c: whether the pending loop-shortcut window admits `action` as the proposer's
 /// declaration or a responder's answer, decided without mutating the game; a declaration handed
 /// back is not admitted. Every refusal of a responder's answer is a `Shorten`; `Accept` names no
 /// place, so it passes every pre-take guard.
@@ -432,7 +457,7 @@ pub fn structurally_valid_prompt_answer(state: &GameState, action: &GameAction) 
 /// the hatch performs no repetition and takes nothing. That price is why the hatch exists: the
 /// probe APPLIES the answer, so for the last responder an `Accept` materializes the entire
 /// shortcut, which then materializes again when the real answer is applied (issue #10464). A
-/// `Shorten` naming no different choice (CR 732.2b) is admitted here, since only the take decides
+/// `Shorten` naming no different choice (CR 733.2b) is admitted here, since only the take decides
 /// it, and refused when committed.
 ///
 /// `false` for `WaitingFor::RespondToPrecastCopyShortcut`: that window carries no proposal summary,
@@ -482,7 +507,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
     };
 
     match (&state.waiting_for, action) {
-        // CR 732.2b: the reducer's own refusal of a responder's place.
+        // CR 733.2b: the reducer's own refusal of a responder's place.
         (
             WaitingFor::RespondToShortcut {
                 player, proposal, ..
@@ -514,6 +539,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                         source: crate::types::identifiers::ObjectIncarnationRef { object_id, .. },
                         ..
                     },
+                    ..
             },
         )
         | (
@@ -672,6 +698,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 choices,
                 count,
                 up_to,
+                constraint,
                 ..
             },
             GameAction::ChooseOutsideGameCards { selections },
@@ -684,6 +711,10 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 selections.len() == *count
             };
             let mut sideboard_counts: HashMap<usize, usize> = HashMap::new();
+            let mut limited_basic_counts: HashMap<
+                crate::types::ability::BasicLandType,
+                usize,
+            > = HashMap::new();
             let mut exile_seen: HashSet<ObjectId> = HashSet::new();
             let mut exile_dup = false;
             let mut pack_slots_seen: HashSet<usize> = HashSet::new();
@@ -693,6 +724,9 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 match selection {
                     OutsideGameSelection::Sideboard { sideboard_index } => {
                         *sideboard_counts.entry(*sideboard_index).or_insert(0) += 1;
+                    }
+                    OutsideGameSelection::LimitedBasicLand { land_type } => {
+                        *limited_basic_counts.entry(*land_type).or_insert(0) += 1;
                     }
                     OutsideGameSelection::FaceUpExile { object_id } => {
                         if !exile_seen.insert(*object_id) {
@@ -724,6 +758,18 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                     })
                     .is_none_or(|choice| *count > choice.count as usize)
             });
+            let bad_limited_basic = limited_basic_counts.iter().any(|(land_type, count)| {
+                choices
+                    .iter()
+                    .find(|choice| {
+                        matches!(
+                            &choice.source,
+                            OutsideGameChoiceSource::LimitedBasicLand { land_type: lt, .. }
+                                if lt == land_type
+                        )
+                    })
+                    .is_none_or(|choice| *count > choice.count as usize)
+            });
             let bad_exile =
                 exile_seen.iter().any(|object_id| {
                     !choices.iter().any(|choice| matches!(
@@ -741,9 +787,13 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 || exile_dup
                 || pack_slot_dup
                 || bad_sideboard
+                || bad_limited_basic
                 || bad_exile
                 || bad_pack_slot
                 || bad_companion
+                || !crate::game::effects::search_outside_game::selection_satisfies_constraint(
+                    state, choices, selections, constraint,
+                )
         }
         (WaitingFor::PairChoice { choices, .. }, GameAction::ChoosePair { partner }) => {
             partner.is_some_and(|partner| !choices.contains(&partner))
@@ -1014,13 +1064,14 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
         // advertised comparator — not a fixed cardinality. Evaluates through
         // the same signed total + `satisfied_by` the payment validator
         // (`handle_tap_creatures_for_spell_cost`) uses, so both seams agree
-        // on which subsets are legal. The `Fixed`/`VariableX` forms are
-        // handled by the range arm immediately below.
+        // on which subsets are legal. The `Fixed`/`VariableX`/`AnyNumber`
+        // forms are handled by the range arm immediately below.
         (
             WaitingFor::PayCost {
                 kind:
                     PayCostKind::TapCreatures {
                         mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                        ..
                     },
                 choices,
                 ..
@@ -1031,7 +1082,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 crate::game::casting_costs::tap_creatures_signed_total_power(state, chosen);
             selection_mismatch(chosen, choices, None) || !aggregate.satisfied_by(total)
         }
-        // CR 107.3a + CR 118.3: the Fixed/VariableX tap-creatures forms honor the
+        // CR 107.3a + CR 118.3: the Fixed/VariableX/AnyNumber tap-creatures forms honor the
         // [min_count, count] range exactly like the Sacrifice/ExileFromZone arm
         // above — a fixed (non-X) requirement has min_count == count, so this
         // subsumes the exact-match case unchanged; the X-sentinel form additionally
@@ -1040,7 +1091,11 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
             WaitingFor::PayCost {
                 kind:
                     PayCostKind::TapCreatures {
-                        mode: TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX,
+                        mode:
+                            TapCreaturesSelectionMode::Fixed
+                            | TapCreaturesSelectionMode::VariableX
+                            | TapCreaturesSelectionMode::AnyNumber,
+                        ..
                     },
                 choices,
                 count,
@@ -1074,19 +1129,26 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 ..
             },
             GameAction::SelectCards { cards: chosen },
-        )
-        | (
+        ) => {
+            let exact = if *up_to { None } else { Some(*count) };
+            selection_mismatch(chosen, cards, exact) || (*up_to && chosen.len() > *count)
+        }
+        (
             WaitingFor::DiscardChoice {
                 player: _,
                 cards,
                 count,
                 up_to,
+                min_count,
                 ..
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
+            // An "up to" choice spans `min_count..=count` (0 for "any number", CR 107.1c; 1 for "one or more").
             let exact = if *up_to { None } else { Some(*count) };
-            selection_mismatch(chosen, cards, exact) || (*up_to && chosen.len() > *count)
+            selection_mismatch(chosen, cards, exact)
+                || (*up_to && chosen.len() > *count)
+                || (*up_to && chosen.len() < *min_count)
         }
         // Turtle Team-Up: like DiscardChoice, plus the contribution floor
         // (Krang's minimum) when `up_to`.
@@ -1177,12 +1239,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                     Some(1)
                 },
             ) || min_total_power.is_some_and(|threshold| {
-                chosen
-                    .iter()
-                    .filter_map(|id| state.objects.get(id))
-                    .map(|object| object.power.unwrap_or(0))
-                    .sum::<i32>()
-                    < threshold
+                crate::game::sacrifice::selected_total_power(state, chosen) < threshold
             })
         }
         (
@@ -1368,6 +1425,7 @@ fn activate_mana_action_would_queue_non_mana_trigger(
         if !matching_options.is_empty() {
             return matching_options.iter().any(|option| {
                 let mut probe = state.clone();
+                mana_abilities::follow_mana_tails_on_copy(&mut probe);
                 resolve_mana_option_for_trigger_probe(&mut probe, player, option)
             });
         }
@@ -1377,6 +1435,7 @@ fn activate_mana_action_would_queue_non_mana_trigger(
         return false;
     };
     let mut probe = state.clone();
+    mana_abilities::follow_mana_tails_on_copy(&mut probe);
     let deferred_before = probe.deferred_triggers.len();
     let mut events = Vec::new();
     if mana_abilities::resolve_mana_ability(
@@ -1412,6 +1471,7 @@ fn tap_land_action_would_queue_non_mana_trigger(
     .any(|option| {
         option.penalty.is_meaningful_priority_activation() || {
             let mut probe = state.clone();
+            mana_abilities::follow_mana_tails_on_copy(&mut probe);
             resolve_mana_option_for_trigger_probe(&mut probe, player, option)
         }
     })
@@ -1425,7 +1485,7 @@ fn grouped_mana_requires_priority(state: &GameState, player: PlayerId) -> bool {
     mana_sources::mana_actions_for_player(state, player, ManaActivationPurpose::Explicit)
         .iter()
         .any(|action| match action {
-            GameAction::TapLandForMana { selection } => {
+            GameAction::TapLandForMana { selection, .. } => {
                 tap_land_action_would_queue_non_mana_trigger(
                     state,
                     player,
@@ -1465,7 +1525,7 @@ fn grouped_mana_requires_priority(state: &GameState, player: PlayerId) -> bool {
 /// The flat-list half of [`has_meaningful_priority_action`]: any non-pass,
 /// non-standalone-mana priority action in the caller-supplied `actions` list
 /// (or a sacrifice-for-mana injected into the flat list by a test/probe).
-/// Extracted so the auto-pass gate and the CR 732.5 loop-shortcut firewall
+/// Extracted so the auto-pass gate and the CR 733.5 loop-shortcut firewall
 /// classifier consume the SAME primitive and cannot drift.
 fn flat_actions_have_meaningful_priority(state: &GameState, actions: &[GameAction]) -> bool {
     actions
@@ -1510,7 +1570,7 @@ fn classify_flat_priority_action(action: &GameAction) -> FlatPriorityActionClass
             source_id: *source_id,
             ability_index: *ability_index,
         },
-        // CR 116.2c + CR 732.4 + CR 104.4b: paying to end an effect is
+        // CR 116.2c + CR 733.4 + CR 104.4b: paying to end an effect is
         // optional, so it is meaningful to the loop firewall even though the
         // own-upkeep/draw classifier below deliberately auto-passes it.
         GameAction::EndContinuousEffect { .. } => FlatPriorityActionClass::EndContinuousEffect,
@@ -1589,6 +1649,7 @@ fn classify_flat_priority_action(action: &GameAction) -> FlatPriorityActionClass
         | GameAction::RespondToSpliceOffer { .. }
         | GameAction::DecideOptionalEffectAndRemember { .. }
         | GameAction::PayUnlessCost { .. }
+        | GameAction::SayPhrase { .. }
         | GameAction::ChooseUnlessCostBranch { .. }
         | GameAction::ChooseActivationCostBranch { .. }
         | GameAction::PayCombatTax { .. }
@@ -1623,6 +1684,7 @@ fn classify_flat_priority_action(action: &GameAction) -> FlatPriorityActionClass
         | GameAction::SetReplacementAutoChoice { .. }
         | GameAction::UnAction { .. }
         | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::SetLoopRecordingKey { .. }
         | GameAction::AssignCombatDamage { .. }
         | GameAction::AssignBlockerDamage { .. }
         | GameAction::DistributeAmong { .. }
@@ -1666,7 +1728,7 @@ fn classify_flat_priority_action(action: &GameAction) -> FlatPriorityActionClass
 /// morph flip, and other non-cast special actions) holds the initial
 /// upkeep/draw window open. Kept SEPARATE from
 /// `flat_actions_have_meaningful_priority` because that primitive is wired into
-/// the CR 732.5 loop-detection firewall (`has_meaningful_priority_action`) and
+/// the CR 733.5 loop-detection firewall (`has_meaningful_priority_action`) and
 /// must stay byte-identical. Delegates to the same
 /// `activate_ability_is_meaningful_priority` classifier — the only added logic
 /// is the explicit `CastSpell => false` arm.
@@ -1754,23 +1816,92 @@ pub fn has_meaningful_priority_action(state: &GameState, actions: &[GameAction])
 /// layers flushed, plus that state's flat priority actions. Mirrors
 /// `game::engine`'s `no_living_player_has_meaningful_priority_action` recipe,
 /// scoped to the single polled player.
-pub fn shortcut_probe(
+fn shortcut_probe(
     state: &GameState,
     polled_player: PlayerId,
 ) -> (casting::PriorityCastProbe, Vec<GameAction>) {
     let mut probe_state = state.clone();
     probe_state.auto_pass.clear();
-    probe_state.priority_player = polled_player;
-    probe_state.waiting_for = WaitingFor::Priority {
-        player: polled_player,
-    };
+    // CR 724.5: the polled player holds priority; their controller submits.
+    crate::game::public_state::sync_waiting_for(
+        &mut probe_state,
+        &WaitingFor::Priority {
+            player: polled_player,
+        },
+    );
     layers::flush_layers(&mut probe_state);
     let probe = casting::PriorityCastProbe::from_flushed_state(probe_state, polled_player);
     let actions = flat_priority_actions_with_probe(probe.state(), Some(&probe));
     (probe, actions)
 }
 
-/// CR 732.2c: the priority state `seat` reaches when the reducer takes `shorten` and every later
+/// Which of the actions available at the probed place a Shorten gate counts as "a different
+/// choice" than the proposed pass.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChoiceReading {
+    /// The loop family's reading: only a meaningful priority action counts, so mana-only and
+    /// pass-equivalent activations never make a loop shortenable at every mana tap.
+    LoopFirewall,
+    /// The pre-cast family's reading: every legal action other than the pass counts: the
+    /// meaningful ones, any other validated entry of the flat priority list (a hand- or
+    /// graveyard-zone mana ability such as Elvish Spirit Guide's), and a mana ability on the
+    /// board map.
+    EveryLegalAction,
+}
+
+/// CR 733.2b + CR 733.2c: whether `seat` has a game choice at `at` other than the pass the shortcut
+/// proposed for it (CR 117.3d). The one body both Shorten gates read; `reading` says which actions
+/// count, and nothing else differs between the two readings. `LoopFirewall` is the meaningful-action
+/// test alone, as before; `EveryLegalAction` is a superset of it.
+fn has_different_choice(at: &GameState, seat: PlayerId, reading: ChoiceReading) -> bool {
+    let (probe, actions) = shortcut_probe(at, seat);
+    let meaningful = has_meaningful_priority_action(probe.state(), &actions);
+    match reading {
+        ChoiceReading::LoopFirewall => meaningful,
+        ChoiceReading::EveryLegalAction => {
+            meaningful
+                || flat_list_holds_a_non_pass_action(&actions)
+                || has_activatable_mana_action(probe.state())
+        }
+    }
+}
+
+/// True when the validated flat priority list holds any action other than the pass. The list is
+/// the one the candidate generator built for the probed seat, so this reads the generator's own
+/// authority for off-battlefield mana abilities (hand: CR 605.1a + CR 113.6b, an ability that states
+/// its zone functions only there) instead of a second predicate.
+fn flat_list_holds_a_non_pass_action(actions: &[GameAction]) -> bool {
+    actions
+        .iter()
+        .any(|action| classify_flat_priority_action(action) != FlatPriorityActionClass::Pass)
+}
+
+/// True when the seat at `state`'s priority has an untapped, usable mana ability on the grouped
+/// board map (`activatable_object_mana_actions`, the list the board offers and
+/// `interaction::actor_candidates` adds as explicit mana).
+fn has_activatable_mana_action(state: &GameState) -> bool {
+    matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && !activatable_object_mana_actions(state).is_empty()
+}
+
+/// The loop family's reading of CR 733.2b: a different choice is a meaningful priority action, and
+/// standalone mana does not count. The loop path's `extend_shorten_run` asks this; it is
+/// unchanged by the pre-cast reading below.
+pub fn has_different_priority_choice(at: &GameState, seat: PlayerId) -> bool {
+    has_different_choice(at, seat, ChoiceReading::LoopFirewall)
+}
+
+/// The pre-cast family's reading of CR 733.2b: any validated priority action other than the pass
+/// (including a hand- or graveyard-zone mana ability), or any activatable mana ability on the board
+/// map, is a different game choice (CR 733.1: "either taking an action or passing priority";
+/// CR 605.3a and CR 117.1d: a player may activate a mana ability whenever they have priority).
+/// Undoing a mana tap is a takeback, not counted here. A payable turn-up counts with
+/// or without X: the player can announce X through the offered action (CR 107.3d).
+pub fn has_different_game_choice(at: &GameState, seat: PlayerId) -> bool {
+    has_different_choice(at, seat, ChoiceReading::EveryLegalAction)
+}
+
+/// CR 733.2c: the priority state `seat` reaches when the reducer takes `shorten` and every later
 /// responder accepts, with the divergence latch cleared so a pass stays answerable there; `None`
 /// unless the take latches `seat` at its own priority.
 pub fn shortened_priority_state(
@@ -1804,8 +1935,361 @@ pub fn shortened_priority_state(
     })
 }
 
-/// The place an AI responder shortens at: one repetition, so the proposer sees their loop land
-/// before the AI answers it (a play-style choice, not a rule).
+/// CR 733.2a: the count `window`'s proposer is shown, read from the offer's suggestion; for a
+/// period that draws from the proposer's library, the most repetitions that leave it the cards
+/// the turn structure takes (`draw_buffer`) up to and including its next turn's draw step
+/// (CR 504.1 + CR 704.5b). Draws from other abilities, such as Phyrexian Arena's, are not counted.
+/// `None` for a `WithoutEnd` suggestion, or when no repetition leaves those cards.
+pub(crate) fn proposer_count(window: &GameState) -> Option<u32> {
+    use crate::analysis::decision_template::IterationCount;
+    use crate::analysis::resource::SignatureScope;
+
+    let WaitingFor::LoopShortcut {
+        proposer,
+        predicted_winner,
+        schema,
+        certificate,
+        period,
+        ..
+    } = &window.waiting_for
+    else {
+        return None;
+    };
+    let IterationCount::Fixed(suggestion) = schema.iteration_count else {
+        return None;
+    };
+    let proposer = *proposer;
+    // A take the proposer wins needs no library afterwards (CR 104.2a); every scope's `period`
+    // states its first repetition, so one that leaves the library is outside the draw class.
+    let Some(signature) = certificate.per_cycle.as_ref().filter(|signature| {
+        *predicted_winner != Some(proposer)
+            && signature
+                .period
+                .delta
+                .library_delta
+                .get(&proposer)
+                .is_some_and(|moved| *moved < 0)
+    }) else {
+        return Some(suggestion);
+    };
+    let library = i64::try_from(window.library_of(proposer).len()).unwrap_or(i64::MAX);
+    let buffer = i64::try_from(draw_buffer(window, proposer)).unwrap_or(i64::MAX);
+    (1..=suggestion).rev().find(|&n| match signature.scope {
+        SignatureScope::EveryRepetition | SignatureScope::Unbounded => {
+            let moved = signature
+                .period
+                .total_over(n)
+                .library_delta
+                .get(&proposer)
+                .copied()
+                .unwrap_or(0);
+            library.saturating_add(moved) >= buffer
+        }
+        // The counting replay counted this offer from its frame and recorded each repetition's
+        // library; a repetition past the record keeps nothing.
+        SignatureScope::OneRepetition => period
+            .replayed_library(n)
+            .is_some_and(|cards| i64::from(cards) >= buffer),
+    })
+}
+
+/// The cards `proposer`'s library must hold at `window` for the draws the turn structure makes
+/// it take up to and including its next turn's draw step.
+fn draw_buffer(window: &GameState, proposer: PlayerId) -> usize {
+    use crate::game::{functioning_abilities, players, topology, turns};
+
+    let before_draw = window.phase < Phase::Draw;
+    // CR 504.1: the proposer's next turn's draw step.
+    let mut buffer = 1;
+    // CR 504.1 + CR 805.4a: this turn's draw step is still ahead of every turn player.
+    if before_draw && players::is_turn_player(window, proposer) {
+        buffer += 1;
+    }
+    // CR 102.3: a grant's "each opponent's" condition holds in every draw step counted below, so
+    // the statics are read unconditioned rather than against `window`'s turn.
+    let grants = turns::draw_step_grants(
+        functioning_abilities::game_functioning_statics(window),
+        proposer,
+    );
+    if grants > 0 {
+        // CR 805.4: each team takes turns, so the proposer is compared by its team's turn slot.
+        let me = topology::normalize_shared_turn_recipient(window, proposer);
+        let skipped = window
+            .turns_to_skip
+            .get(usize::from(me.0))
+            .copied()
+            .map_or(0, |turns| turns as usize);
+        // CR 614.10 + CR 500.7: each skipped proposer turn lets a round of opponents' turns
+        // precede its next one, and each queued extra turn adds one; the walk stops at the
+        // proposer's first slot, so a wider cap never over-counts.
+        let max_slots = 1
+            + window.seat_order.len() * (1 + skipped)
+            + window.extra_turns.len()
+            + window.scheduled_turn_controls.len();
+        let this_turn = usize::from(before_draw && players::is_opponents_turn(window, proposer));
+        let ahead = turns::projected_turn_order(window, max_slots)
+            .into_iter()
+            .skip(1)
+            .take_while(|&slot| slot != me)
+            .filter(|&slot| players::is_opponent(window, proposer, slot))
+            .count();
+        buffer += grants * (this_turn + ahead);
+    }
+    buffer
+}
+
+/// CR 733.2b: whether the proposer of the sequence `window`'s responder window offers can still
+/// perform it from `frame`, a priority the proposer holds; `None` unless `window` is a
+/// `RespondToShortcut` window.
+pub fn period_performability(
+    window: &GameState,
+    frame: &GameState,
+    budget: &mut DefuseBudget,
+) -> Option<Performability> {
+    let WaitingFor::RespondToShortcut { proposal, .. } = &window.waiting_for else {
+        return None;
+    };
+    Some(crate::game::period_confirm::performability(
+        window,
+        frame,
+        &proposal.period,
+        proposal.proposer,
+        budget,
+    ))
+}
+
+/// CR 733.2b: a responder's zero place: the shorten that names it, the priority frame it reaches,
+/// the seat that answers there, and who performs the proposed sequence after its answer.
+#[derive(Debug, Clone)]
+pub struct ZeroPlace {
+    pub shorten: GameAction,
+    pub place: GameState,
+    pub seat: PlayerId,
+    pub stop: ZeroPlaceStop,
+}
+
+/// One answer at a zero place: its actions from the place frame, the state where its seat next
+/// holds priority, and the stack entries in that state the place frame did not hold.
+#[derive(Debug, Clone)]
+pub struct ZeroPlaceAnswer {
+    pub actions: Vec<GameAction>,
+    pub end: GameState,
+    pub entries: Vec<ObjectId>,
+}
+
+/// Who performs the proposed sequence, and how far the stack settles before it is judged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZeroPlaceStop {
+    /// CR 733.2a: a recorded period, its plays made above `floor`.
+    Loop { proposer: PlayerId, floor: usize },
+    /// The pre-cast route, performed by resolving the offer's spell.
+    Precast { caster: PlayerId },
+}
+
+impl ZeroPlaceStop {
+    pub fn holder(self) -> PlayerId {
+        match self {
+            ZeroPlaceStop::Loop { proposer, .. } => proposer,
+            ZeroPlaceStop::Precast { caster } => caster,
+        }
+    }
+
+    /// CR 117.3b + CR 117.3d: a priority the holder holds with none of `entries` on the stack, and
+    /// for a period, the stack no higher than its floor (CR 405.5).
+    pub fn settled(self, state: &GameState, entries: &[ObjectId]) -> bool {
+        let floor_ok = match self {
+            ZeroPlaceStop::Loop { floor, .. } => state.stack.len() <= floor,
+            ZeroPlaceStop::Precast { .. } => true,
+        };
+        state.waiting_for
+            == WaitingFor::Priority {
+                player: self.holder(),
+            }
+            && floor_ok
+            && !state.stack.iter().any(|entry| entries.contains(&entry.id))
+    }
+}
+
+/// How many of the seat's prompts an answer may answer after its first action.
+const ANSWER_PROMPT_LIMIT: usize = 8;
+
+/// CR 733.2b: the shorten that names `seat`'s zero place at `window`: place 0 of a loop proposal,
+/// or the breakpoint the live pre-cast offer issued to `seat` (every pre-cast breakpoint precedes
+/// the route). `None` for any other window.
+pub fn zero_place_shorten(
+    window: &GameState,
+    seat: PlayerId,
+) -> Option<(GameAction, ZeroPlaceStop)> {
+    match &window.waiting_for {
+        WaitingFor::RespondToShortcut {
+            player, proposal, ..
+        } if *player == seat && proposal.shortening_places().contains(&0) => Some((
+            GameAction::RespondToShortcut {
+                response: crate::analysis::loop_check::ShortcutResponse::Shorten {
+                    at_iteration: 0,
+                },
+            },
+            ZeroPlaceStop::Loop {
+                proposer: proposal.proposer,
+                floor: proposal.period.floor(),
+            },
+        )),
+        WaitingFor::RespondToPrecastCopyShortcut { player, epoch, .. } if *player == seat => {
+            let offer = window.precast_shortcut_runtime.offer.as_ref()?;
+            let breakpoint = offer.breakpoints.iter().find(|b| b.owner == seat)?;
+            Some((
+                GameAction::PrecastCopyShortcut {
+                    epoch: *epoch,
+                    response: crate::types::actions::PrecastCopyShortcutResponse::Shorten {
+                        breakpoint_id: breakpoint.id,
+                    },
+                },
+                ZeroPlaceStop::Precast {
+                    caster: offer.caster,
+                },
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// CR 733.2b: `seat`'s zero place at `window`: the shorten that names it and the priority frame
+/// it reaches; [`ZeroPlace::first_answer`] searches its answers.
+pub fn zero_place(window: &GameState, seat: PlayerId) -> Option<ZeroPlace> {
+    let (shorten, stop) = zero_place_shorten(window, seat)?;
+    let place = shortened_priority_state(window, seat, &shorten)?;
+    Some(ZeroPlace {
+        shorten,
+        place,
+        seat,
+        stop,
+    })
+}
+
+/// Admits the options of a state the zero-place search expands.
+type AnswerAdmit<'a> = dyn FnMut(&GameState, Vec<CandidateAction>) -> Vec<CandidateAction> + 'a;
+/// Accepts an answer the zero-place search reaches, spending from the search's budget.
+type AnswerProof<'a> = dyn FnMut(&ZeroPlaceAnswer, &mut DefuseBudget) -> bool + 'a;
+
+impl ZeroPlace {
+    /// CR 733.2b + CR 733.2c: the first answer at the place, searched depth first, that `proven`
+    /// accepts: a priority action other than the pass and a mana ability, then each option at each
+    /// of the seat's prompts that follow, up to the seat's next priority (CR 117.3c); `admit`
+    /// filters the options of every state expanded, the place included.
+    /// Each state expanded and each option applied spends one trial of `budget`, which `proven`
+    /// shares; once a trial is refused the search ends with `None`.
+    pub fn first_answer(
+        &self,
+        budget: &mut DefuseBudget,
+        mut admit: impl FnMut(&GameState, Vec<CandidateAction>) -> Vec<CandidateAction>,
+        mut proven: impl FnMut(&ZeroPlaceAnswer, &mut DefuseBudget) -> bool,
+    ) -> Option<ZeroPlaceAnswer> {
+        let _probe = crate::game::engine::SimulationProbeGuard::enter();
+        match self.search(
+            self.place.clone(),
+            Vec::new(),
+            budget,
+            &mut admit,
+            &mut proven,
+        ) {
+            std::ops::ControlFlow::Break(found) => found,
+            std::ops::ControlFlow::Continue(()) => None,
+        }
+    }
+
+    /// Searches on from `state`, which the answer `actions` reached; `Break(None)` once the budget
+    /// refuses a trial. A path reaching another seat's decision is no answer.
+    fn search(
+        &self,
+        state: GameState,
+        actions: Vec<GameAction>,
+        budget: &mut DefuseBudget,
+        admit: &mut AnswerAdmit<'_>,
+        proven: &mut AnswerProof<'_>,
+    ) -> std::ops::ControlFlow<Option<ZeroPlaceAnswer>> {
+        use std::ops::ControlFlow::{Break, Continue};
+        let at_place = actions.is_empty();
+        if !at_place {
+            if state.waiting_for == (WaitingFor::Priority { player: self.seat }) {
+                let entries = (state.stack.iter())
+                    .map(|entry| entry.id)
+                    .filter(|id| !self.place.stack.iter().any(|entry| entry.id == *id))
+                    .collect();
+                let answer = ZeroPlaceAnswer {
+                    actions,
+                    end: state,
+                    entries,
+                };
+                return if proven(&answer, budget) {
+                    Break(Some(answer))
+                } else {
+                    Continue(())
+                };
+            }
+            if actions.len() > ANSWER_PROMPT_LIMIT
+                || state.waiting_for.acting_player() != Some(self.seat)
+            {
+                return Continue(());
+            }
+        }
+        if !budget.spend() {
+            return Break(None);
+        }
+        let options: Vec<CandidateAction> = validated_candidate_actions(&state)
+            .into_iter()
+            .filter(|candidate| {
+                if at_place {
+                    candidate.action != GameAction::PassPriority
+                        && !activates_mana_ability(&state, &candidate.action)
+                } else {
+                    candidate.action != GameAction::CancelCast
+                }
+            })
+            .collect();
+        for option in admit(&state, options).into_iter().map(|c| c.action) {
+            if !budget.spend() {
+                return Break(None);
+            }
+            let mut next = state.clone();
+            if crate::game::engine::apply_as_current_for_simulation(&mut next, option.clone())
+                .is_ok()
+            {
+                let mut longer = actions.clone();
+                longer.push(option);
+                self.search(next, longer, budget, admit, proven)?;
+            }
+        }
+        Continue(())
+    }
+}
+
+/// CR 733.2a: the proposer's recorded answer to the prompt `state` holds, when the prompt admits
+/// it; `None` unless `window` is a `RespondToShortcut` window.
+pub fn recorded_answer(window: &GameState, state: &GameState) -> Option<GameAction> {
+    let WaitingFor::RespondToShortcut { proposal, .. } = &window.waiting_for else {
+        return None;
+    };
+    let legal = legal_actions(state);
+    proposal
+        .period
+        .proposer_answers(proposal.proposer, state)
+        .find(|action| legal.contains(action))
+}
+
+/// Whether, at `frame`, the spell `window` offers has left the stack or its caster has lost the
+/// last matching magecraft observer. Without the observer the spell can still be copied, but the
+/// copies no longer drain. `false` without a live offer.
+pub fn precast_defused(window: &GameState, frame: &GameState) -> bool {
+    let Some(offer) = window.precast_shortcut_runtime.offer.as_ref() else {
+        return false;
+    };
+    !frame.stack.iter().any(|entry| entry.id == offer.spell_id)
+        || !crate::game::precast_copy_shortcut::has_fixed_magecraft_observer(frame, offer.caster)
+}
+
+/// The place an AI responder shortens at when it proves no stop at its zero place: one
+/// repetition, so the proposer sees their loop land before the AI answers it (a play-style
+/// choice, not a rule).
 pub const AI_SHORTEN_PLACE: u32 = 1;
 
 fn auto_passes_initial_priority_by_default(state: &GameState) -> bool {
@@ -1926,7 +2410,7 @@ fn beneficial_mana_tap_trigger_hold(
         // component is trivially satisfied); an `ActivateAbility` may be a
         // non-tap mana ability, so consult the ability's cost.
         let mana_source = match action {
-            GameAction::TapLandForMana { selection } => selection.source.object_id,
+            GameAction::TapLandForMana { selection, .. } => selection.source.object_id,
             GameAction::ActivateAbility {
                 source_id,
                 ability_index,
@@ -2040,22 +2524,17 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
         WaitingFor::Priority { player } => *player,
         _ => return false,
     };
-    // CR 723.5: a player controlling another player makes that player's
+    // CR 724.5: a player controlling another player makes that player's
     // decisions. Preferences belong to the authenticated decision maker, while
     // rules-facing priority checks continue to use the semantic priority seat.
     let mode_owner = crate::game::turn_control::authorized_submitter_for_player(state, player);
 
-    // Lazy, compute-once locals shared across rungs (§C):
-    //  - `cast_probe`: one `PriorityCastProbe` built when the first castability
-    //    rung is reached (rungs 7/8 are mutually exclusive on `on_own_turn` (CR 805.4),
-    //    so it is built at most once), reused so the auto-tap source cache and
-    //    layer flush are not rebuilt per candidate spell.
-    //  - `object_mana_actions`: one activatable mana-action sweep shared by the
-    //    G1 beneficial-tap hold (rung 5) and the rung-9 sac-for-mana check,
-    //    avoiding the PR #5229 double-evaluation.
-    let mut cast_probe: Option<crate::game::casting::PriorityCastProbe> = None;
-    let mut object_mana_actions: Option<Vec<GameAction>> = None;
-    let mut grouped_mana_priority: Option<bool> = None;
+    // CR 117.1 + CR 117.3d: a live fence, a bounded request that is passing this
+    // window, or a standing mode decides the window before the ordinary ladder.
+    // `None` leaves it to the ladder below.
+    if let Some(pass) = crate::game::engine::automatic_pass_authorization(state, player) {
+        return pass;
+    }
 
     // A phase stop on the current phase (empty stack = initial priority window)
     // means the authorized decision maker asked to pause here — never recommend
@@ -2064,12 +2543,12 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
     // CR 117.3d yield short-circuit below, which requires a NON-empty stack
     // (`stack.back()` is `Some`); this branch requires an EMPTY stack.
     //
-    // CR 723.5: while controlling another player, the controller makes the
+    // CR 724.5: while controlling another player, the controller makes the
     // controlled player's choices. Preference ownership therefore follows the
     // same authorized submitter as `PriorityPassingMode`; consulting the
     // controlled seat here would both honor the wrong user's preference and
     // reveal it through the viewer-scoped recommendation bit.
-    if state.stack.is_empty() && state.phase_stop_hit(mode_owner) {
+    if state.stack.is_empty() && state.phase_stop_hit(player) {
         return false;
     }
 
@@ -2099,17 +2578,78 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
     if state.priority_passing_mode(mode_owner) == PriorityPassingMode::SkipLowUseWindows {
         // CR 117.3a + CR 503.1 + CR 504.2 + CR 513.1: the active player gets
         // the ordinary priority window in these steps after turn-based actions
-        // and beginning-of-step triggers have been handled. This opt-in mode is
-        // opt-in pre-commitment to pass these empty-stack windows even when a
-        // meaningful instant-speed action exists. CR 117.3d/117.4 remain
-        // authoritative because the frontend still submits PassPriority.
-        if state.stack.is_empty()
-            && on_own_turn
-            && matches!(state.phase, Phase::Upkeep | Phase::Draw | Phase::End)
+        // and beginning-of-step triggers have been handled. CR 117.3d governs
+        // individual passing. CR 117.6 + CR 805.5b govern shared-team priority.
+        // This opt-in mode is a pre-commitment to pass these empty-stack windows
+        // even when a meaningful instant-speed action exists, on ANY turn: the
+        // seat's own team turn (CR 805.4) and an opponent's turn alike, so an
+        // opponent's end step no longer holds a flash or instant window. The
+        // turn scope is deliberately not read (`on_own_turn` is not consulted).
+        // Everything above this rung still outranks it: phase stops (of every
+        // scope, including `OpponentsTurns`) and the standing Full Control /
+        // yield rungs. A non-empty stack is never skipped by this rung; the
+        // other rungs decide that window.
+        // The ordinary priority pipeline still handles each submitted PassPriority.
+        if state.stack.is_empty() && matches!(state.phase, Phase::Upkeep | Phase::Draw | Phase::End)
         {
             return true;
         }
     }
+
+    ordinary_pass_recommended(state, player, actions, on_own_turn)
+}
+
+/// Whether `owner`, holding priority over the current stack, has a response the
+/// ordinary Standard ladder would keep the window for (a castable spell, a
+/// meaningful activation, a held mana activation).
+///
+/// This is the question a reaction-aware Pass turn asks at an object on top of
+/// the stack. It is asked of a scratch clone with every shortcut and every
+/// priority-passing mode cleared (so it reads as Standard and cannot recurse
+/// into the reaction-aware decision), with the window parked at `owner` and
+/// the priority seat at its authorized submitter (CR 724.5), exactly as
+/// [`viewer_pass_recommendation`] parks another seat. It never reads
+/// `auto_pass_recommended`, which would reach this function again.
+pub(crate) fn priority_response_available(state: &GameState, owner: PlayerId) -> bool {
+    crate::game::perf_counters::record_pass_turn_response_probe();
+    let submitter = crate::game::turn_control::authorized_submitter_for_player(state, owner);
+    let mut scratch = state.clone();
+    crate::game::priority::clear_pass_automation_for_probe(&mut scratch);
+    if scratch.layers_dirty.is_dirty() {
+        layers::flush_layers(&mut scratch);
+    }
+    scratch.waiting_for = WaitingFor::Priority { player: owner };
+    scratch.priority_player = submitter;
+    let actions = flat_priority_actions(&scratch);
+    let on_own_turn = crate::game::restrictions::acts_on_active_turn(&scratch, owner);
+    !ordinary_pass_recommended(&scratch, owner, &actions, on_own_turn)
+}
+
+/// The ordinary ladder from the beneficial-tap hold (rung 5) to the final
+/// meaningful-action hold: what remains once a standing answer, a phase stop
+/// and the opt-in empty-window pass have not decided the window.
+///
+/// `state` has its layers flushed and `on_own_turn` is
+/// `acts_on_active_turn(state, player)` (CR 805.4). Split from
+/// [`auto_pass_recommended`] so the reaction probe for a turn-boundary request
+/// asks exactly this question of a scratch state.
+fn ordinary_pass_recommended(
+    state: &GameState,
+    player: PlayerId,
+    actions: &[GameAction],
+    on_own_turn: bool,
+) -> bool {
+    // Lazy, compute-once locals shared across rungs (§C):
+    //  - `cast_probe`: one `PriorityCastProbe` built when the first castability
+    //    rung is reached (rungs 7/8 are mutually exclusive on `on_own_turn` (CR 805.4),
+    //    so it is built at most once), reused so the auto-tap source cache and
+    //    layer flush are not rebuilt per candidate spell.
+    //  - `object_mana_actions`: one activatable mana-action sweep shared by the
+    //    G1 beneficial-tap hold (rung 5) and the rung-9 sac-for-mana check,
+    //    avoiding the PR #5229 double-evaluation.
+    let mut cast_probe: Option<crate::game::casting::PriorityCastProbe> = None;
+    let mut object_mana_actions: Option<Vec<GameAction>> = None;
+    let mut grouped_mana_priority: Option<bool> = None;
 
     // Rung 5 — G1 (CR 605.1b + CR 603.3): hold priority when tapping one of the
     // player's own currently-activatable mana sources would fire a *beneficial*
@@ -2187,7 +2727,7 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
     //    `auto_passes_initial_upkeep_and_draw_priority_with_instant_speed_actions`
     //    regression). The distinct noncast predicate is used (not
     //    `flat_actions_have_meaningful_priority`) precisely so casts pass while
-    //    the CR 732.5 loop-firewall primitive stays byte-identical.
+    //    the CR 733.5 loop-firewall primitive stays byte-identical.
     if on_own_turn
         && auto_passes_initial_priority_by_default(state)
         && !flat_actions_have_meaningful_noncast_priority(state, actions)
@@ -2230,7 +2770,7 @@ pub fn auto_pass_recommended(state: &GameState, actions: &[GameAction]) -> bool 
 
 /// Viewer-scoped auto-pass recommendation for transport adapters.
 ///
-/// CR 117.1 + CR 723.5: only a viewer authorized to submit the current
+/// CR 117.1 + CR 724.5: only a viewer authorized to submit the current
 /// semantic player's decision may receive a positive recommendation. The
 /// authoritative helper still resolves which player's standing preference
 /// applies, including turn-control redirection.
@@ -2239,8 +2779,80 @@ pub fn auto_pass_recommended_for_viewer(
     viewer: PlayerId,
     actions: &[GameAction],
 ) -> bool {
-    crate::game::turn_control::is_authorized_submitter(state, viewer)
-        && auto_pass_recommended(state, actions)
+    viewer_pass_recommendation(state, viewer, Some(actions))
+}
+
+/// The viewer's pass recommendation over every pending seat they answer for.
+/// `holder_actions` is the priority holder's already-built action list, when
+/// the caller has one.
+pub(crate) fn viewer_pass_recommendation(
+    state: &GameState,
+    viewer: PlayerId,
+    holder_actions: Option<&[GameAction]>,
+) -> bool {
+    viewer_pass_recommendation_with_reason(state, viewer, holder_actions).0
+}
+
+/// [`viewer_pass_recommendation`] plus the stack object a reaction-aware Pass
+/// turn is held for (CR 117.3d): the first seat the viewer answers for whose
+/// armed request stopped because that seat can respond. The reason is read
+/// from the same evaluation as the recommendation, never from a second one,
+/// and a seat that cannot hold such a request is not evaluated again once the
+/// recommendation is already negative.
+pub(crate) fn viewer_pass_recommendation_with_reason(
+    state: &GameState,
+    viewer: PlayerId,
+    holder_actions: Option<&[GameAction]>,
+) -> (bool, Option<ObjectId>) {
+    use crate::game::turn_control;
+
+    let WaitingFor::Priority { player } = state.waiting_for else {
+        return (false, None);
+    };
+
+    // CR 805.5b: the representative's action list and recommendation do not
+    // authorize a teammate's pass. A viewer submitting for several seats must
+    // have a pass for each one their submission would pass.
+    let bindings = turn_control::pending_decision_bindings(state);
+    let mut owned = bindings
+        .iter()
+        .filter(|binding| binding.authorized_actor == viewer);
+    let Some(first) = owned.next() else {
+        return (false, None);
+    };
+    let mut recommended = true;
+    let mut response_to = None;
+    for binding in std::iter::once(first).chain(owned) {
+        let owner = binding.semantic_owner;
+        // Once a seat has refused the pass, only a seat whose armed request is
+        // live (a record the reader honours) can still name a held response, so
+        // every other seat is skipped exactly as the base `all` short-circuit
+        // skipped it.
+        if !recommended && crate::game::priority::pass_turn_shortcut(state, owner).is_none() {
+            continue;
+        }
+        let authorization = crate::game::engine::pass_authorization(state, owner);
+        let pass = if let Some(pass) = authorization.pass {
+            pass
+        } else if owner == player {
+            match holder_actions {
+                Some(actions) => auto_pass_recommended(state, actions),
+                None => auto_pass_recommended(state, &flat_priority_actions(state)),
+            }
+        } else {
+            // Both flat and grouped action queries need this seat's hand,
+            // permanents and costs, never the representative's private list.
+            let mut window = state.clone();
+            window.waiting_for = WaitingFor::Priority { player: owner };
+            window.priority_player = viewer;
+            auto_pass_recommended(&window, &flat_priority_actions(&window))
+        };
+        recommended &= pass;
+        if response_to.is_none() {
+            response_to = authorization.response_to;
+        }
+    }
+    (recommended, response_to)
 }
 
 /// CR 702.24a: whether the open unless-payment prompt continues a repeated
@@ -2251,13 +2863,18 @@ pub fn unless_payment_only_continues(state: &GameState) -> bool {
 
 /// Returns the legal actions for the current game state.
 ///
+/// This is the flat list only: it builds neither the spell-cost map nor the
+/// per-object grouping, and it is identical, in order, to
+/// `legal_actions_full(state).0` because both read it from
+/// `with_flat_legal_actions`.
+///
 /// Mana actions are omitted from the flat list returned by [`legal_actions`].
 /// They are still exposed through `legal_actions_by_object` by
 /// [`legal_actions_full`] so the frontend can render and dispatch
 /// engine-authoritative mana affordances without treating them as meaningful
 /// priority decisions.
 pub fn legal_actions(state: &GameState) -> Vec<GameAction> {
-    legal_actions_with_costs(state).0
+    with_flat_legal_actions(state, |_, actions| actions)
 }
 
 /// Engine-authored, stable-order projection of the live CR 116.2c
@@ -2279,11 +2896,16 @@ pub fn end_continuous_effect_offers(actions: &[GameAction]) -> Vec<GameAction> {
 /// CastSpell action's object_id, reflecting all modifiers (alt costs, commander
 /// tax, battlefield reducers, affinity). Frontends use this to display dynamic
 /// mana cost overlays on cards in hand.
+///
+/// It does not build the per-object grouping that [`legal_actions_full`]
+/// additionally returns.
 pub fn legal_actions_with_costs(
     state: &GameState,
 ) -> (Vec<GameAction>, HashMap<ObjectId, ManaCost>) {
-    let (actions, spell_costs, _grouped) = legal_actions_full(state);
-    (actions, spell_costs)
+    with_flat_legal_actions(state, |state, actions| {
+        let spell_costs = display_spell_costs(state);
+        (actions, spell_costs)
+    })
 }
 
 /// Tuple returned by `legal_actions_full`: flat actions, spell-cost map,
@@ -2387,7 +3009,8 @@ fn target_selection_actions_with_nonterminal_fast_path(
 /// The flat priority-action list: validated candidate actions minus mana
 /// abilities. This is the single authority for the non-target-selection action
 /// body so the auto-pass probe (`priority_player_has_meaningful_action`) and
-/// `legal_actions_full` cannot drift. Auto-pass consumes only this list; it does
+/// `with_flat_legal_actions` (behind `legal_actions` and `legal_actions_full`)
+/// cannot drift. Auto-pass consumes only this list; it does
 /// not need the spell-cost map or the grouped per-object map that
 /// `legal_actions_full` additionally builds.
 pub fn flat_priority_actions(state: &GameState) -> Vec<GameAction> {
@@ -2405,18 +3028,29 @@ pub fn flat_priority_actions_with_probe(
         .collect()
 }
 
-/// Returns legal actions, spell costs, AND a per-permanent action grouping.
+/// The single authority for the flat legal-action list and for the state every
+/// legal-action product is read from.
 ///
-/// `legal_actions_by_object` maps each permanent (or hand-zone card) to the
-/// engine-authoritative actions the frontend may offer for that object. The
-/// grouped map includes mana actions that are intentionally absent from the
-/// flat `actions` list; auto-pass consumes the flat list, while board
-/// interaction consumes the grouped map.
-pub fn legal_actions_full(state: &GameState) -> LegalActionsFull {
-    // CR 601.2g: the manual-activation offers this snapshot enumerates share one
-    // bounded window-search budget. The scope is opened by the one offer
-    // authority (`candidates::priority_actions_with_probe`), not here, so the
-    // flat priority list and the per-seat candidate lists get the same bound.
+/// Prepares the state (payment-shadow projection, then the layer flush, wrapped
+/// in a `PriorityCastProbe` at priority), computes the flat list against it,
+/// and hands both to `finish`. Every public entry point ([`legal_actions`],
+/// [`legal_actions_with_costs`], [`legal_actions_full`]) is a finisher over
+/// this function, so their flat lists cannot drift. `finish` is a function
+/// pointer (only a non-capturing closure coerces to it), not an `impl FnOnce`,
+/// so a finisher cannot capture and read the unprepared state.
+fn with_flat_legal_actions<R>(
+    state: &GameState,
+    finish: fn(&GameState, Vec<GameAction>) -> R,
+) -> R {
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        with_flat_legal_actions_inner(state, finish)
+    })
+}
+
+fn with_flat_legal_actions_inner<R>(
+    state: &GameState,
+    finish: fn(&GameState, Vec<GameAction>) -> R,
+) -> R {
     // CR 601.2h + CR 608.2c: enumerate against the replayed payment shadow so
     // the live choice remains actionable while canonical resources stay staged.
     let payment_projected;
@@ -2443,6 +3077,9 @@ pub fn legal_actions_full(state: &GameState) -> LegalActionsFull {
                 Some(&priority_probe_storage),
             )
         }
+        // These candidates are protocol answers, not actions on the current
+        // board. The admission gate replays its own boundary and needs the live memo.
+        WaitingFor::RespondToPrecastCopyShortcut { .. } => (state, None),
         _ if state.layers_dirty.is_dirty() => {
             flushed_storage = {
                 let mut state = state.clone();
@@ -2466,6 +3103,12 @@ pub fn legal_actions_full(state: &GameState) -> LegalActionsFull {
             target_selection_actions_without_simulation(state)
                 .unwrap_or_else(|| flat_priority_actions_with_probe(state, priority_probe))
         };
+
+    // Withdrawal is a human escape, not a tactical answer: offering it to
+    // search would permit an endless open/cancel cycle at a shortened place.
+    if state.waiting_for.is_turn_face_up_announcement() {
+        actions.push(GameAction::CancelCast);
+    }
 
     // This preference-setting action is intentionally excluded from AI candidate
     // generation: it changes future prompt behavior rather than making a tactical
@@ -2508,6 +3151,33 @@ pub fn legal_actions_full(state: &GameState) -> LegalActionsFull {
         }
     }
 
+    finish(state, actions)
+}
+
+/// Returns legal actions, spell costs, AND a per-permanent action grouping.
+///
+/// `legal_actions_by_object` maps each permanent (or hand-zone card) to the
+/// engine-authoritative actions the frontend may offer for that object. The
+/// grouped map includes mana actions that are intentionally absent from the
+/// flat `actions` list; auto-pass consumes the flat list, while board
+/// interaction consumes the grouped map.
+///
+/// It is the flat list from `with_flat_legal_actions` plus both display
+/// products, read from the same prepared state.
+pub fn legal_actions_full(state: &GameState) -> LegalActionsFull {
+    with_flat_legal_actions(state, |state, actions| {
+        let spell_costs = display_spell_costs(state);
+        let grouped = group_legal_actions_by_object(state, &actions);
+        (actions, spell_costs, grouped)
+    })
+}
+
+/// The engine-effective display cost of every spell in a castable zone that the
+/// priority holder (or, on a shared turn, each teammate) is permitted to cast,
+/// whether or not it is castable or affordable right now, keyed by object. Empty outside
+/// `WaitingFor::Priority`. Reads the state prepared by
+/// `with_flat_legal_actions`.
+fn display_spell_costs(state: &GameState) -> HashMap<ObjectId, ManaCost> {
     // Build spell costs map. The frontend display layer needs the
     // engine-effective cost (after Affinity / ReduceCost / commander tax / etc.)
     // for every spell the player owns in a castable zone — not just spells the
@@ -2518,57 +3188,65 @@ pub fn legal_actions_full(state: &GameState) -> LegalActionsFull {
     // `display_spell_cost` is the single engine-authoritative source for cost
     // display — it suppresses situational restrictions (timing, mana, can't-cast
     // statics) but applies every cost-modifying static the cast pipeline would.
+    let WaitingFor::Priority { player } = &state.waiting_for else {
+        return HashMap::new();
+    };
     let mut spell_costs = HashMap::new();
-    if let WaitingFor::Priority { player } = &state.waiting_for {
-        crate::game::perf_counters::record_legal_actions_spell_cost_sweep();
-        // CR 805.5a: every living teammate may cast when the team has priority,
-        // so costs sweep for each member's castables — not just the holder's.
-        // Objects are overwhelmingly single-owner (hands), so the merge rarely
-        // collides; a shared-permission object both members can cast keeps the
-        // last member's cost (viewer-scoped costs are the follow-up).
-        let cost_owners: Vec<PlayerId> =
-            if crate::game::topology::side_takes_shared_turn(state, *player) {
-                crate::game::topology::team_members(state, *player)
-            } else {
-                vec![*player]
-            };
-        // Zone pre-filter is performance-only: skips the battlefield/stack/library
-        // walk that has no chance of yielding a castable spell. Eligibility
-        // (controller, foreign-cast permissions, zone) is decided centrally by
-        // `display_spell_cost`. Do NOT filter by `obj.controller` here — Etali /
-        // Dire Fleet Daredevil / Light-Paws-style `CastFromZone` permissions let
-        // the active player cast cards owned/controlled by an opponent, and a
-        // controller pre-filter would silently hide those cost displays.
-        for owner in cost_owners {
-            for obj in state.objects.values() {
-                if !matches!(
-                    obj.zone,
-                    crate::types::zones::Zone::Hand
-                        | crate::types::zones::Zone::Command
-                        | crate::types::zones::Zone::Exile
-                        | crate::types::zones::Zone::Graveyard
-                        | crate::types::zones::Zone::Library
-                ) {
-                    continue;
-                }
-                if let Some(cost) = crate::game::casting::display_spell_cost(state, owner, obj.id) {
-                    spell_costs.insert(obj.id, cost);
-                }
+    crate::game::perf_counters::record_legal_actions_spell_cost_sweep();
+    // CR 805.5a: every living teammate may cast when the team has priority,
+    // so costs sweep for each member's castables — not just the holder's.
+    // Objects are overwhelmingly single-owner (hands), so the merge rarely
+    // collides; a shared-permission object both members can cast keeps the
+    // last member's cost (viewer-scoped costs are the follow-up).
+    let cost_owners: Vec<PlayerId> =
+        if crate::game::topology::side_takes_shared_turn(state, *player) {
+            crate::game::topology::team_members(state, *player)
+        } else {
+            vec![*player]
+        };
+    // Zone pre-filter is performance-only: skips the battlefield/stack/library
+    // walk that has no chance of yielding a castable spell. Eligibility
+    // (controller, foreign-cast permissions, zone) is decided centrally by
+    // `display_spell_cost`. Do NOT filter by `obj.controller` here — Etali /
+    // Dire Fleet Daredevil / Light-Paws-style `CastFromZone` permissions let
+    // the active player cast cards owned/controlled by an opponent, and a
+    // controller pre-filter would silently hide those cost displays.
+    for owner in cost_owners {
+        for obj in state.objects.values() {
+            if !matches!(
+                obj.zone,
+                crate::types::zones::Zone::Hand
+                    | crate::types::zones::Zone::Command
+                    | crate::types::zones::Zone::Exile
+                    | crate::types::zones::Zone::Graveyard
+                    | crate::types::zones::Zone::Library
+            ) {
+                continue;
+            }
+            if let Some(cost) = crate::game::casting::display_spell_cost(state, owner, obj.id) {
+                spell_costs.insert(obj.id, cost);
             }
         }
     }
+    spell_costs
+}
 
+/// Groups the flat legal actions plus the activatable object mana actions by
+/// source object (the board map). Reads the state prepared by
+/// `with_flat_legal_actions`.
+fn group_legal_actions_by_object(
+    state: &GameState,
+    actions: &[GameAction],
+) -> HashMap<ObjectId, Vec<GameAction>> {
     // Group by source object using the engine-authoritative classifier.
-    let mut grouped_actions = actions.clone();
     let object_mana_actions = {
         let _phase = crate::game::perf_counters::LegalityClonePhaseGuard::enter(
             crate::game::perf_counters::LegalityClonePhase::GroupedManaReadiness,
         );
         activatable_object_mana_actions(state)
     };
-    grouped_actions.extend(object_mana_actions);
     let mut grouped: HashMap<ObjectId, Vec<GameAction>> = HashMap::new();
-    for action in &grouped_actions {
+    for action in actions.iter().chain(object_mana_actions.iter()) {
         if let Some(id) = action.source_object() {
             // Dedup per object. During WaitingFor::ManaPayment the flat
             // candidate list already contains non-land mana abilities (e.g.
@@ -2585,8 +3263,7 @@ pub fn legal_actions_full(state: &GameState) -> LegalActionsFull {
             }
         }
     }
-
-    (actions, spell_costs, grouped)
+    grouped
 }
 
 /// Engine-authored action sequence for the "tap all lands" mana-payment shortcut.
@@ -2640,10 +3317,10 @@ pub fn legal_actions_for_viewer(state: &GameState, viewer: PlayerId) -> LegalAct
     // legal action set, so guests in a multiplayer mulligan can see and submit
     // their own decisions concurrently.
     //
-    // CR 723.5 + CR 723.8: Under a turn-control effect (Mindslaver, Emrakul,
+    // CR 724.5 + CR 724.8: Under a turn-control effect (Mindslaver, Emrakul,
     // Word of Command, Opposition Agent) the *controller* makes the controlled
     // player's choices while still making their own — but the controlled
-    // player remains the active player (CR 723.3), so `acting_players()`
+    // player remains the active player (CR 724.3), so `acting_players()`
     // reports the controlled seat, not the authorized submitter. Authorize the
     // viewer through `is_authorized_submitter`, which maps every acting seat to
     // its authorized submitter, so the controller receives the controlled
@@ -2813,7 +3490,14 @@ fn collect_activation_block_reasons_for_object(
 /// hand stays private; graveyard and exile sources can authorize another seat.
 ///
 /// Bounded by [`MAX_ACTIVATION_BLOCK_TOTAL`]. Returns a map, never a `Result`.
+/// Runs in one shared untap-witness search budget/memo scope so a display
+/// refresh cannot repeat the bounded BFS per ability outside the legal-action
+/// snapshot's scope.
 pub fn activation_block_reasons(state: &GameState) -> HashMap<ObjectId, Vec<AbilityBlockEntry>> {
+    crate::game::casting::with_untap_witness_search_scope(|| activation_block_reasons_inner(state))
+}
+
+fn activation_block_reasons_inner(state: &GameState) -> HashMap<ObjectId, Vec<AbilityBlockEntry>> {
     // CR 117.1b: only actionable at priority.
     let WaitingFor::Priority { player } = &state.waiting_for else {
         return HashMap::new();
@@ -3036,10 +3720,11 @@ pub fn stuck_decision_diagnostic(state: &GameState) -> Option<StuckDecisionDiagn
         return None;
     }
     // Every authorized submitter resolves to the same global legal-action set
-    // (`legal_actions_for_viewer` returns `legal_actions_full` for any of them),
-    // so compute the emptiness once rather than per submitter. When empty, no
-    // submitter can act and all submitter seats are stuck.
-    if !legal_actions_full(state).0.is_empty() {
+    // (`legal_actions_for_viewer` returns `legal_actions_full`, whose flat list is
+    // `legal_actions`, for any of them), so compute the emptiness once rather
+    // than per submitter. When empty, no submitter can act and all submitter
+    // seats are stuck.
+    if !legal_actions(state).is_empty() {
         return None;
     }
     Some(StuckDecisionDiagnostic {
@@ -3048,7 +3733,12 @@ pub fn stuck_decision_diagnostic(state: &GameState) -> Option<StuckDecisionDiagn
     })
 }
 
-fn mana_action_player(state: &GameState) -> Option<PlayerId> {
+/// CR 117.1d + CR 605.3a: the player who may activate mana abilities at the
+/// live prompt, if any — the single gate for the grouped board map
+/// (`activatable_object_mana_actions`) and the human interaction projection
+/// (`interaction::actor_candidates`); the dispatch arms refuse the same
+/// actions where it answers `None`.
+pub(crate) fn mana_action_player(state: &GameState) -> Option<PlayerId> {
     match &state.waiting_for {
         // CR 605.3a: an unless payment that asks for no mana admits no mana
         // ability, at its offer and at its continuation;
@@ -3057,6 +3747,14 @@ fn mana_action_player(state: &GameState) -> Option<PlayerId> {
             if crate::game::engine_payment_choices::unless_prompt_asks_for_no_mana(state) =>
         {
             None
+        }
+        // CR 605.3a + CR 608.2d: an optional-effect offer admits mana abilities
+        // only when its "may" pays mana; `optional_effect_pays_mana` is the
+        // single predicate, and the dispatch arms refuse the same actions.
+        WaitingFor::OptionalEffectChoice { player, .. }
+            if crate::game::engine_payment_choices::optional_effect_pays_mana(state) =>
+        {
+            Some(*player)
         }
         WaitingFor::Priority { player }
         | WaitingFor::ManaPayment { player, .. }
@@ -3298,7 +3996,7 @@ mod tests {
         assert_eq!(serde_json::to_value(runner.state()).unwrap(), original);
         let (_, _, grouped) = legal_actions_full(runner.state());
         let action = grouped[&forest].iter().find(|action| matches!(action,
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
                 if selection.taps_for_mana.iter().any(|selected|
                     selected.source.object_id == aura
                     && selected.production_override == crate::types::game_state::ProductionOverride::SingleColor(ManaType::Green))))
@@ -3411,7 +4109,7 @@ mod tests {
             assert_eq!(probe.players[0].mana_pool.count_color(ManaType::Green), 2);
             let (_, _, grouped) = legal_actions_full(runner.state());
             let action = grouped[&forest].iter().find(|action| matches!(action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.taps_for_mana.iter().any(|selected|
                         selected.production_override == crate::types::game_state::ProductionOverride::SingleColor(ManaType::Green))))
                 .unwrap().clone();
@@ -3535,7 +4233,7 @@ mod tests {
                 }
                 let (_, _, grouped) = legal_actions_full(runner.state());
                 let action = grouped[&nykthos].iter().find(|action| matches!(action,
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                         if selection.mana_type == ManaType::Green
                         && selection.taps_for_mana.iter().any(|selected|
                             selected.source.object_id == aura
@@ -3662,13 +4360,13 @@ mod tests {
             GameAction::PassPriority,
             GameAction::TurnFaceUp {
                 object_id: ObjectId(999),
-                x: 0,
+                x: Some(0),
             },
         ]
     }
 
     #[test]
-    fn low_use_window_mode_fast_passes_only_own_empty_upkeep_draw_and_end() {
+    fn low_use_window_mode_fast_passes_only_empty_upkeep_draw_and_end_on_any_turn() {
         for phase in [Phase::Upkeep, Phase::Draw, Phase::End] {
             let mut state = setup_priority();
             state.phase = phase;
@@ -3697,12 +4395,30 @@ mod tests {
             &meaningful_priority_actions()
         ));
 
-        let mut opponent_turn = setup_opponent_priority(Phase::End);
-        opponent_turn
+        // CR 117.3d: the same three windows pass on an opponent's turn, with the
+        // meaningful action held by Standard on that turn first (reach guard).
+        for phase in [Phase::Upkeep, Phase::Draw, Phase::End] {
+            let mut opponent_turn = setup_opponent_priority(phase);
+            assert!(
+                !super::auto_pass_recommended(&opponent_turn, &meaningful_priority_actions()),
+                "Standard must hold the meaningful action on an opponent's {phase:?}"
+            );
+            opponent_turn
+                .priority_passing_modes
+                .insert(PlayerId(0), PriorityPassingMode::SkipLowUseWindows);
+            assert!(
+                super::auto_pass_recommended(&opponent_turn, &meaningful_priority_actions()),
+                "the low-use-window mode should pass an opponent's empty {phase:?} window"
+            );
+        }
+
+        // Other phases of an opponent's turn are still held.
+        let mut opponent_main = setup_opponent_priority(Phase::PreCombatMain);
+        opponent_main
             .priority_passing_modes
             .insert(PlayerId(0), PriorityPassingMode::SkipLowUseWindows);
         assert!(!super::auto_pass_recommended(
-            &opponent_turn,
+            &opponent_main,
             &meaningful_priority_actions()
         ));
 
@@ -3802,7 +4518,7 @@ mod tests {
     ) -> bool {
         grouped.get(&object_id).is_some_and(|actions| {
             actions.iter().any(|action| {
-                matches!(action, GameAction::TapLandForMana { selection }
+                matches!(action, GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == object_id)
             })
         })
@@ -3960,7 +4676,7 @@ mod tests {
         );
     }
 
-    /// CR 723.3 + CR 723.5 (issue #2012): under a turn-control effect the
+    /// CR 724.3 + CR 724.5 (issue #2012): under a turn-control effect the
     /// controlled player is still the active/acting seat, but the *controller*
     /// makes their choices. `legal_actions_for_viewer` must authorize the
     /// controller (the authorized submitter), returning the controlled turn's
@@ -3973,7 +4689,7 @@ mod tests {
         let controlled = PlayerId(1);
         let controller = PlayerId(0);
 
-        // CR 723.3: P1 is still the active player while controlled by P0.
+        // CR 724.3: P1 is still the active player while controlled by P0.
         state.active_player = controlled;
         state.turn_decision_controller = Some(controller);
         state.waiting_for = WaitingFor::Priority { player: controlled };
@@ -3987,13 +4703,13 @@ mod tests {
             "the controlled seat is not the authorized submitter"
         );
 
-        // CR 723.5: the controller receives the controlled turn's full set,
+        // CR 724.5: the controller receives the controlled turn's full set,
         // matching the unfiltered engine view.
         let (controller_actions, _, _) = legal_actions_for_viewer(&state, controller);
         let full = legal_actions_full(&state);
         assert_eq!(
             controller_actions, full.0,
-            "CR 723.5: the controller must receive the controlled player's legal actions"
+            "CR 724.5: the controller must receive the controlled player's legal actions"
         );
     }
 
@@ -4096,6 +4812,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(1),
             valid_attacker_ids: Vec::new(),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: Vec::new(),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -4455,19 +5174,19 @@ mod tests {
             "subtype-only basic land fallback must remain tappable"
         );
         assert!(grouped.get(&dual).is_some_and(|actions| actions.iter().any(
-            |action| matches!(action, GameAction::TapLandForMana { selection }
+            |action| matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == dual
                     && selection.ability_index == Some(blue_idx))
         )));
         assert!(grouped.get(&dual).is_some_and(|actions| actions.iter().any(
-            |action| matches!(action, GameAction::TapLandForMana { selection }
+            |action| matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == dual
                     && selection.ability_index == Some(black_idx))
         )));
         assert!(
             !flat
                 .iter()
-                .any(|action| matches!(action, GameAction::TapLandForMana { selection } if selection.source.object_id == forest)),
+                .any(|action| matches!(action, GameAction::TapLandForMana { selection, .. } if selection.source.object_id == forest)),
             "flat legal actions stay free of land mana actions"
         );
         assert!(
@@ -4497,7 +5216,7 @@ mod tests {
         let sources: Vec<_> = shortcut
             .iter()
             .map(|action| match action {
-                GameAction::TapLandForMana { selection } => selection.source.object_id,
+                GameAction::TapLandForMana { selection, .. } => selection.source.object_id,
                 other => panic!("unexpected shortcut action: {other:?}"),
             })
             .collect();
@@ -4621,7 +5340,7 @@ mod tests {
 
         assert!(
             grouped.get(&skycloud).is_some_and(|actions| actions.iter().any(
-                |action| matches!(action, GameAction::TapLandForMana { selection }
+                |action| matches!(action, GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == skycloud
                         && selection.ability_index == Some(0))
             )),
@@ -4751,6 +5470,131 @@ mod tests {
         }
     }
 
+    /// CR 605.3a + CR 608.2d: an optional-effect offer exposes the board's
+    /// mana actions only when its "may" pays mana. `optional_effect_pays_mana`
+    /// is the single predicate; the dispatch arms refuse the same actions.
+    /// The two offer shapes are reached through real cards and the production
+    /// prompt path — Mentor of the Meek's "you may pay {1}" exposes an
+    /// untapped Plains' tap at its offer, Wicked Guardian's manaless may
+    /// offers none — so removing the predicate or the gated arm fails here.
+    #[test]
+    fn legal_actions_by_object_expose_mana_actions_only_at_a_paying_optional_offer() {
+        use crate::game::scenario_db::GameScenarioDbExt;
+
+        // Without a parked offer the predicate fails closed.
+        let mut state = setup_priority();
+        let forest = create_land(&mut state, "Forest", &["Forest"]);
+        state.waiting_for = WaitingFor::OptionalEffectChoice {
+            player: PlayerId(0),
+            decision_subject_id: None,
+            source_id: ObjectId(9_001),
+            source_display_name: Default::default(),
+            description: None,
+            may_trigger_key: None,
+            same_card_may_trigger_choice_available: false,
+        };
+        let (_, _, grouped) = legal_actions_full(&state);
+        assert!(
+            !bucket_has_tap_land(&grouped, forest),
+            "no parked offer, no mana actions"
+        );
+
+        // A real paying offer: Mentor of the Meek's "you may pay {1}" opens
+        // when the cast Grizzly Bears enters. The cast pays {1}{G} from four
+        // Plains and a Forest, so an untapped Plains remains to be offered.
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = crate::game::scenario::GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        scenario.add_real_card(
+            crate::game::scenario::P0,
+            "Mentor of the Meek",
+            Zone::Battlefield,
+            db,
+        );
+        let mut plains = Vec::new();
+        for _ in 0..4 {
+            plains.push(scenario.add_basic_land(crate::game::scenario::P0, ManaColor::White));
+        }
+        scenario.add_basic_land(crate::game::scenario::P0, ManaColor::Green);
+        let bears =
+            scenario.add_real_card(crate::game::scenario::P0, "Grizzly Bears", Zone::Hand, db);
+        let mut runner = scenario.build();
+        crate::game::printed_cards::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+        let card_id = runner.state().objects[&bears].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: bears,
+                card_id,
+                targets: vec![],
+                payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+            })
+            .expect("the cast is offered");
+        pass_until_optional_offer(&mut runner, "Mentor of the Meek");
+        let (_, _, grouped) = legal_actions_full(runner.state());
+        plains
+            .iter()
+            .copied()
+            .find(|&plains_id| {
+                !runner.state().objects[&plains_id].tapped
+                    && bucket_has_tap_land(&grouped, plains_id)
+            })
+            .expect("a mana-paying may exposes an untapped Plains' mana actions");
+
+        // A real manaless may: Wicked Guardian's "you may have it deal 2
+        // damage …" opens with its {3}{B} paid by four of five Swamps, so the
+        // fifth Swamp is untapped and offered nowhere.
+        let mut scenario = crate::game::scenario::GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        scenario.add_vanilla(crate::game::scenario::P0, 2, 2);
+        let mut swamps = Vec::new();
+        for _ in 0..5 {
+            swamps.push(scenario.add_basic_land(crate::game::scenario::P0, ManaColor::Black));
+        }
+        let guardian =
+            scenario.add_real_card(crate::game::scenario::P0, "Wicked Guardian", Zone::Hand, db);
+        let mut runner = scenario.build();
+        crate::game::printed_cards::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+        let card_id = runner.state().objects[&guardian].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: guardian,
+                card_id,
+                targets: vec![],
+                payment_mode: crate::types::game_state::CastPaymentMode::Auto,
+            })
+            .expect("the cast is offered");
+        pass_until_optional_offer(&mut runner, "Wicked Guardian");
+        let (_, _, grouped) = legal_actions_full(runner.state());
+        let held_swamp = swamps
+            .iter()
+            .copied()
+            .find(|&swamp_id| !runner.state().objects[&swamp_id].tapped)
+            .expect("the cast leaves the fifth Swamp untapped");
+        assert!(
+            !bucket_has_tap_land(&grouped, held_swamp),
+            "a manaless may offers no mana actions"
+        );
+    }
+
+    /// Passes priority until an `OptionalEffectChoice` settles, failing if the
+    /// game never opens one.
+    fn pass_until_optional_offer(runner: &mut crate::game::scenario::GameRunner, card: &str) {
+        for _ in 0..12 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("priority pass is accepted");
+                }
+                WaitingFor::OptionalEffectChoice { .. } => return,
+                other => panic!("{card}'s offer never opened, got {other:?}"),
+            }
+        }
+        panic!("priority passing never settled on {card}'s offer");
+    }
+
     #[test]
     fn legal_actions_filter_out_reducer_illegal_priority_candidates() {
         let mut state = GameState::new_two_player(42);
@@ -4759,7 +5603,7 @@ mod tests {
             player: PlayerId(0),
         };
 
-        // CR 723.5: the builder issues no pass the reducer's submitter guard refuses.
+        // CR 724.5: the builder issues no pass the reducer's submitter guard refuses.
         let raw_candidates = candidate_actions(&state);
         assert!(!raw_candidates
             .iter()
@@ -4917,6 +5761,62 @@ mod tests {
         }
     }
 
+    /// An up-to `DiscardChoice` over two cards with floor `min_count`.
+    fn up_to_discard_prompt(min_count: usize, cards: Vec<ObjectId>) -> WaitingFor {
+        WaitingFor::DiscardChoice {
+            player: PlayerId(0),
+            count: 2,
+            cards,
+            source_id: ObjectId(100),
+            effect_kind: EffectKind::Discard,
+            up_to: true,
+            min_count,
+            unless_filter: None,
+            discard_frame: None,
+            occurrence_owner: None,
+            noun: Some(crate::types::game_state::DiscardNoun::Unrestricted),
+        }
+    }
+
+    /// A floored "discard one or more" prompt (a minimum set by the card's own
+    /// text) offers the AI only selections of at least `min_count` cards and
+    /// the cheap validity check rejects the empty answer; the floor-0 control
+    /// ("any number", CR 107.1c) keeps the empty selection.
+    #[test]
+    fn floored_discard_choice_candidates_and_validity_honor_min_count() {
+        let mut state = GameState::new_two_player(42);
+        let a = create_object(&mut state, CardId(1), PlayerId(0), "A".into(), Zone::Hand);
+        let b = create_object(&mut state, CardId(2), PlayerId(0), "B".into(), Zone::Hand);
+        let selections = |state: &GameState| -> Vec<Vec<ObjectId>> {
+            candidate_actions(state)
+                .into_iter()
+                .filter_map(|candidate| match candidate.action {
+                    GameAction::SelectCards { cards } => Some(cards),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        state.waiting_for = up_to_discard_prompt(1, vec![a, b]);
+        let floored = selections(&state);
+        assert!(!floored.is_empty(), "the floored prompt has candidates");
+        assert!(
+            floored.iter().all(|cards| !cards.is_empty()),
+            "no empty selection below the floor: {floored:?}"
+        );
+        assert!(floored.iter().any(|cards| cards.len() == 2));
+        let empty = GameAction::SelectCards { cards: vec![] };
+        assert!(cheap_reject_candidate(&state, &empty));
+        assert!(!cheap_reject_candidate(
+            &state,
+            &GameAction::SelectCards { cards: vec![a] }
+        ));
+
+        state.waiting_for = up_to_discard_prompt(0, vec![a, b]);
+        assert!(selections(&state).iter().any(|cards| cards.is_empty()));
+        assert!(!cheap_reject_candidate(&state, &empty));
+    }
+
     #[test]
     fn search_guards_share_distinct_subset_and_count_boundaries() {
         let mut state = GameState::new_two_player(42);
@@ -5037,6 +5937,7 @@ mod tests {
             player: PlayerId(0),
             kind: PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::VariableX,
+                direction: crate::types::ability::TapStateChange::Tap,
             },
             choices: choices.clone(),
             count: 2,
@@ -5088,6 +5989,7 @@ mod tests {
             player: PlayerId(0),
             kind: PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::Fixed,
+                direction: crate::types::ability::TapStateChange::Tap,
             },
             choices: choices.clone(),
             count: 2,
@@ -5263,14 +6165,16 @@ mod tests {
             "Extracted helper must ignore standalone mana abilities"
         );
 
+        use crate::game::game_object::ObjectIncarnationRefExt;
         use crate::types::ability::KeywordAction;
+        use crate::types::identifiers::ObjectIncarnationRef;
         state.stack.push_back(StackEntry {
             id: ObjectId(100),
             source_id: land,
             controller: PlayerId(0),
             kind: StackEntryKind::KeywordAction {
                 action: KeywordAction::Crew {
-                    vehicle_id: land,
+                    source: ObjectIncarnationRef::from_object(&state.objects[&land]),
                     paid_creature_ids: Vec::new(),
                 },
             },
@@ -5287,7 +6191,7 @@ mod tests {
 
     // Issue #544 (narrowed): Krark-Clan Ironworks ("Sacrifice an artifact: Add
     // {C}{C}") is a mana ability whose cost sacrifices a permanent. It remains a
-    // meaningful priority decision for the CR 732.5 loop firewall (the classifier
+    // meaningful priority decision for the CR 733.5 loop firewall (the classifier
     // `has_meaningful_priority_action` still returns true — the sacrifice is a
     // board change). But with a BARE board (no castable spell, no mana-costed
     // activated ability, no leaves-battlefield trigger) the sacrifice enables no
@@ -5601,6 +6505,35 @@ mod tests {
             !super::auto_pass_recommended(&state, &flat),
             "a non-mana TapsForMana trigger makes tapping the land a meaningful priority action"
         );
+    }
+
+    #[test]
+    fn auto_pass_passes_when_a_land_tap_sets_off_a_mixed_triggered_mana_ability() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        const OVERABUNDANCE: &str = "Whenever a player taps a land for mana, that player adds one mana of any type that land produced, and this enchantment deals 1 damage to the player.";
+        const MANABARBS: &str =
+            "Whenever a player taps a land for mana, this enchantment deals 1 damage to that player.";
+        for (name, oracle, expected) in [
+            ("Overabundance", OVERABUNDANCE, true),
+            ("Manabarbs", MANABARBS, false),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.add_enchantment_from_oracle(P0, name, oracle);
+            scenario.add_basic_land(P1, ManaColor::Red);
+            let mut runner = scenario.build();
+            runner.act(GameAction::PassPriority).unwrap();
+            let state = runner.state();
+            // CR 605.1b + CR 605.4a: Overabundance's tap trigger is a triggered
+            // mana ability that resolves without the stack, so tapping creates
+            // no priority window to hold for; CR 605.5a: Manabarbs's cannot add
+            // mana and uses the stack.
+            assert_eq!(
+                super::auto_pass_recommended(state, &super::flat_priority_actions(state)),
+                expected,
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -6685,6 +7618,7 @@ mod tests {
             .execute(AbilityDefinition::new(
                 AbilityKind::Database,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Spirit".to_string(),
                     power: PtValue::Fixed(1),
@@ -7376,7 +8310,7 @@ mod tests {
         assert!(
             land_actions.iter().any(|action| matches!(
                 action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == land_id
             )),
             "expected TapLandForMana in grouped actions, got {land_actions:?}"
@@ -7402,7 +8336,7 @@ mod tests {
         let tap_action = land_actions
             .iter()
             .find(|action| {
-                matches!(action, GameAction::TapLandForMana { selection }
+                matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == land_id)
             })
             .cloned()
@@ -7432,6 +8366,9 @@ mod tests {
         // A "choose a player" prompt (CR 601.2b) with NO offered options — the
         // engine can produce no legal `ChooseOption`, so no submitter can act.
         state.waiting_for = WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
             player: PlayerId(0),
@@ -8288,6 +9225,7 @@ mod tests {
                 description: None,
                 source_name: "Token".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -8347,6 +9285,7 @@ mod tests {
                     description: None,
                     source_name: "Token".to_string(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -8918,6 +9857,89 @@ mod tests {
         assert!(
             !super::auto_pass_recommended(&state, &actions),
             "G2 on_own_turn: a meaningful action on the OPPONENT's upkeep now HOLDS"
+        );
+    }
+
+    /// VM-9: `cheap_reject_candidate` must reject a duplicate-name outside-game
+    /// selection under `SharesQualities { [Name], DoesNotShare }` and admit a
+    /// distinct-name selection.
+    #[test]
+    fn cheap_reject_candidate_enforces_outside_game_selection_constraint() {
+        use crate::types::ability::{
+            Chooser, SearchSelectionConstraint, SharedQuality, SharedQualityRelation,
+        };
+        use crate::types::actions::OutsideGameSelection;
+        use crate::types::card::CardFace;
+        use crate::types::game_state::{
+            OutsideGameChoiceEntry, OutsideGameChoiceSource, OutsideGameChoiceStage,
+            OutsideGameSelectionMode,
+        };
+
+        let mut state = GameState::new_two_player(42);
+        state.waiting_for = WaitingFor::OutsideGameChoice {
+            player: PlayerId(0),
+            source_id: ObjectId(1),
+            choices: vec![
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 0,
+                        card: CardFace {
+                            name: "Doom Blade".to_string(),
+                            ..Default::default()
+                        },
+                    },
+                    count: 4,
+                    name: "Doom Blade".to_string(),
+                    max_selectable: None,
+                    conflict_keys: Vec::new(),
+                },
+                OutsideGameChoiceEntry {
+                    source: OutsideGameChoiceSource::Sideboard {
+                        sideboard_index: 1,
+                        card: CardFace {
+                            name: "Dark Ritual".to_string(),
+                            ..Default::default()
+                        },
+                    },
+                    count: 1,
+                    name: "Dark Ritual".to_string(),
+                    max_selectable: None,
+                    conflict_keys: Vec::new(),
+                },
+            ],
+            count: 2,
+            reveal: true,
+            up_to: false,
+            destination: Zone::Hand,
+            constraint: SearchSelectionConstraint::SharesQualities {
+                qualities: vec![SharedQuality::Name],
+                relation: SharedQualityRelation::DoesNotShare,
+            },
+            stage: OutsideGameChoiceStage::RevealForSubsetChoice {
+                chooser: Chooser::Opponent,
+                choose_count: 1,
+            },
+            selection_mode: OutsideGameSelectionMode::DifferentNames,
+        };
+        let dup = GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                OutsideGameSelection::Sideboard { sideboard_index: 0 },
+            ],
+        };
+        let distinct = GameAction::ChooseOutsideGameCards {
+            selections: vec![
+                OutsideGameSelection::Sideboard { sideboard_index: 0 },
+                OutsideGameSelection::Sideboard { sideboard_index: 1 },
+            ],
+        };
+        assert!(
+            super::cheap_reject_candidate(&state, &dup),
+            "duplicate-name selection must be rejected by cheap_reject_candidate"
+        );
+        assert!(
+            !super::cheap_reject_candidate(&state, &distinct),
+            "distinct-name selection must be admitted by cheap_reject_candidate"
         );
     }
 }

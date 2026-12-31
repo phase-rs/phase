@@ -49,11 +49,11 @@ pub enum TransformCause {
 enum FaceSwap {
     /// CR 701.27a: it transforms.
     Transform(TransformCause),
-    /// CR 712.14a: it enters the battlefield transformed, which isn't transforming.
+    /// CR 712.11a: it enters the battlefield transformed, which isn't transforming.
     EnterBackFaceUp,
 }
 
-/// CR 701.27 + CR 710.4 + CR 712.4c + CR 702.145b + CR 702.145e: whether a battlefield
+/// CR 701.27 + CR 710.4 + CR 713.1c + CR 702.145b + CR 702.145e: whether a battlefield
 /// permanent can transform rather than silently ignoring an ordinary instruction.
 pub(in crate::game) fn can_transform(state: &GameState, object_id: ObjectId) -> bool {
     let Some(object) = state.objects.get(&object_id) else {
@@ -69,7 +69,7 @@ pub(in crate::game) fn can_transform(state: &GameState, object_id: ObjectId) -> 
 }
 
 /// CR 702.145b + CR 702.145e: daybound and nightbound each say "This permanent can't
-/// transform except due to its" own ability. CR 712.14a: entering transformed isn't a
+/// transform except due to its" own ability. CR 712.11a: entering transformed isn't a
 /// transform, so neither restricts it.
 fn designation_forbids(object: &GameObject, swap: FaceSwap) -> bool {
     match swap {
@@ -82,7 +82,7 @@ fn designation_forbids(object: &GameObject, swap: FaceSwap) -> bool {
     }
 }
 
-/// CR 701.27 + CR 710.4 + CR 712.4c: Whether a transform instruction is a
+/// CR 701.27 + CR 710.4 + CR 713.1c: Whether a transform instruction is a
 /// silent no-op after its subject is known to be a battlefield permanent.
 fn transform_instruction_is_noop(state: &GameState, object_id: ObjectId, swap: FaceSwap) -> bool {
     let object = state
@@ -101,11 +101,11 @@ fn transform_instruction_is_noop(state: &GameState, object_id: ObjectId, swap: F
         || designation_forbids(object, swap)
 }
 
-/// CR 701.27a + CR 701.27c + CR 701.27d: whether `back_face` holds a face this
+/// CR 701.27a + CR 701.27d + CR 701.27e: whether `back_face` holds a face this
 /// permanent can transform into: a physical other face (`is_double_faced_permanent` —
 /// so not a Room copy's layout-less half (CR 709.5b), a single-faced card's
-/// alternative characteristics, a face-down stash (CR 712.15a) or a specialize stash;
-/// a merged permanent by its CR 730.2i reading) that isn't an instant or sorcery
+/// alternative characteristics, a face-down stash (CR 712.12a) or a specialize stash;
+/// a merged permanent by its CR 731.2i reading) that isn't an instant or sorcery
 /// face. An absent `back_face` is left to the callers' own 'no back face' handling
 /// and so is not judged here.
 fn other_face_is_transform_destination(object: &crate::game::game_object::GameObject) -> bool {
@@ -113,12 +113,12 @@ fn other_face_is_transform_destination(object: &crate::game::game_object::GameOb
     let Some(face) = object.back_face.as_ref() else {
         return true;
     };
-    // CR 701.27a + CR 701.27c: only a permanent represented by a double-faced token or a
+    // CR 701.27a + CR 701.27d: only a permanent represented by a double-faced token or a
     // double-faced card has an other face to turn to — the identity authority, which reads
     // the object's own state, so a copy effect can't make a single-faced permanent
     // transformable.
     let physical_other_face = is_double_faced_permanent(object);
-    // CR 701.27d: transforming into an instant or sorcery face does nothing.
+    // CR 701.27e: transforming into an instant or sorcery face does nothing.
     let instant_or_sorcery_face = face
         .card_types
         .core_types
@@ -127,10 +127,10 @@ fn other_face_is_transform_destination(object: &crate::game::game_object::GameOb
     physical_other_face && !instant_or_sorcery_face
 }
 
-/// CR 709 / CR 710 / CR 715 / CR 720 / CR 722: whether a stored face's layout marks a
+/// CR 709 / CR 710 / CR 716 / CR 721 / CR 723: whether a stored face's layout marks a
 /// single-faced card's alternative characteristics (split half, flip half, Adventure, Omen,
 /// prepare spell) kept in the `back_face` slot. Such a card is not double-faced, and a token
-/// copy of it carries those characteristics as copiable values (CR 709.5b, CR 722.2b).
+/// copy of it carries those characteristics as copiable values (CR 709.5b, CR 723.2b).
 fn layout_is_single_faced_alternative(layout: Option<crate::types::card::LayoutKind>) -> bool {
     use crate::types::card::LayoutKind;
     match layout {
@@ -159,11 +159,11 @@ fn layout_is_single_faced_alternative(layout: Option<crate::types::card::LayoutK
 pub(crate) fn stored_double_face(obj: &GameObject) -> Option<&BackFaceData> {
     use crate::game::game_object::MergeKind;
     match obj.merge_kind {
-        // CR 730.2i: a merged permanent is not a double-faced permanent even if it contains
+        // CR 731.2i: a merged permanent is not a double-faced permanent even if it contains
         // double-faced components.
         Some(MergeKind::Mutate | MergeKind::Augment) => None,
-        // CR 712.1 + CR 712.16: meld cards are double-faced cards, and a melded permanent is
-        // a double-faced permanent.
+        // CR 713.1 + CR 713.7: a melded permanent isn't double-faced, but like one it can't be
+        // turned face down, so it keeps its own stored-face reading.
         Some(MergeKind::Meld) | None => own_stored_double_face(obj),
     }
 }
@@ -174,7 +174,7 @@ pub(crate) fn stored_double_face(obj: &GameObject) -> Option<&BackFaceData> {
 fn own_stored_double_face(obj: &GameObject) -> Option<&BackFaceData> {
     use crate::types::card::LayoutKind;
     let face = obj.back_face.as_ref()?;
-    // CR 708.2 + CR 712.15a + CR 730.2e: a face-down component's stored face is
+    // CR 708.2 + CR 712.12a + CR 731.2e: a face-down component's stored face is
     // its face-down stash, even if the topmost component makes the pile face up.
     if obj.is_face_down_component() {
         return None;
@@ -195,9 +195,9 @@ fn own_stored_double_face(obj: &GameObject) -> Option<&BackFaceData> {
     {
         return None;
     }
-    // CR 712.1 + CR 715.2c / CR 720.2c: a `Single` layout names a single-faced card. Its writer
+    // CR 712.1 + CR 716.2c / CR 721.2c: a `Single` layout names a single-faced card. Its writer
     // is `casting::swap_to_alternative_spell_face`: while an Adventure or Omen spell is on the
-    // stack its stored slot holds the card's normal face (CR 715.3b / CR 720.3b), and that card
+    // stack its stored slot holds the card's normal face (CR 716.3b / CR 721.3b), and that card
     // is one single-faced card. The card database stores `None` for a single-faced card
     // (`back_face_for_card_face_with_printed_ref`); that `None` is classified double-faced
     // below, which fails closed, and no oracle id in the current card export reaches that
@@ -258,16 +258,16 @@ pub fn transform_permanent_with_cause(
         return Ok(());
     }
 
-    // CR 613.7g + CR 730.2i: a double-faced permanent receives a new timestamp each time it
+    // CR 613.7g + CR 731.2i: a double-faced permanent receives a new timestamp each time it
     // transforms; a merged permanent is not a double-faced permanent, so it keeps its
-    // timestamp, and its merge effect keeps the time the objects merged (CR 730.2a,
+    // timestamp, and its merge effect keeps the time the objects merged (CR 731.2a,
     // `merge::rederive_merge_layer_effect`). The no-op returns above draw none either.
     if stored_double_face(&state.objects[&object_id]).is_some() {
         let ts = state.next_timestamp();
         state.objects.get_mut(&object_id).unwrap().timestamp = ts;
     }
     let obj = state.objects.get_mut(&object_id).unwrap();
-    // CR 701.27f: Track successful transforms/conversions to ignore stale
+    // CR 701.27g: Track successful transforms/conversions to ignore stale
     // self-transform instructions from abilities already on the stack.
     obj.transformation_count = obj.transformation_count.wrapping_add(1);
 
@@ -277,10 +277,10 @@ pub fn transform_permanent_with_cause(
     Ok(())
 }
 
-/// CR 712.14a + CR 702.145b: Turn a permanent that is entering the battlefield
+/// CR 712.11a + CR 702.145b: Turn a permanent that is entering the battlefield
 /// "transformed" back face up. It enters that way rather than transforming
 /// (CR 701.27a), so it keeps its entry timestamp (CR 613.7d), counts no
-/// CR 701.27f transform, and emits no `GameEvent::Transformed`.
+/// CR 701.27g transform, and emits no `GameEvent::Transformed`.
 pub(crate) fn enter_back_face_up(
     state: &mut GameState,
     object_id: ObjectId,
@@ -326,7 +326,7 @@ fn face_swap_subject(
 /// CR 701.27a + CR 707.2 + CR 613.1: turns `obj` to its other face through
 /// `swap_object_faces`, which stores the face turned away as its copiable values
 /// and keeps the stored slot's layout, so the permanent stays a double-faced
-/// permanent on every face (CR 712.16). Orientation: toggles `transformed`;
+/// permanent on every face (CR 712.15). Orientation: toggles `transformed`;
 /// copying reads the orientation through `face_up`.
 ///
 /// Journals the swap with the object's settled timestamp and transformation count.
@@ -334,7 +334,7 @@ fn swap_displayed_face(state: &mut GameState, object_id: ObjectId) {
     let obj = state.objects.get_mut(&object_id).unwrap();
     swap_object_faces(obj);
     obj.transformed = !obj.transformed;
-    // CR 730.2i + CR 730.2a: the turned component determines new merge values.
+    // CR 731.2i + CR 731.2a: the turned component determines new merge values.
     crate::game::merge::rederive_merge_layer_effect(state, object_id);
     let obj = state.objects.get_mut(&object_id).unwrap();
 
@@ -345,7 +345,7 @@ fn swap_displayed_face(state: &mut GameState, object_id: ObjectId) {
 
     crate::game::layers::mark_layers_full(state);
 
-    // CR 733: journal the settled face swap through its owning family. Every
+    // CR 734: journal the settled face swap through its owning family. Every
     // no-op guard returned before the swap, so only a swap that actually changed
     // the displayed face is recorded.
     let cause = state.current_or_begin_rules_execution_node();
@@ -366,7 +366,7 @@ fn swap_displayed_face(state: &mut GameState, object_id: ObjectId) {
 ///
 /// This installs the recorded face swap, displayed-face flag, transformation count, and
 /// the recorded timestamp: a new one for a double-faced permanent, the unchanged one for a
-/// merged permanent (CR 613.7g + CR 730.2i). It re-runs none of `transform_permanent`'s CR 701.27
+/// merged permanent (CR 613.7g + CR 731.2i). It re-runs none of `transform_permanent`'s CR 701.27
 /// eligibility guards — those decided at resolve time, and a command only
 /// exists because the transform actually happened.
 pub fn apply_resolved_transform(
@@ -405,10 +405,10 @@ pub fn apply_resolved_transform(
     obj.transformed = command.resulting_transformed;
     obj.timestamp = command.resulting_timestamp;
     obj.transformation_count = command.resulting_transformation_count;
-    // CR 730.2i + CR 730.2a: replay derives the same merge values at its timestamp.
+    // CR 731.2i + CR 731.2a: replay derives the same merge values at its timestamp.
     crate::game::merge::rederive_merge_layer_effect(state, command.object.object_id);
 
-    // CR 613.7g + CR 730.2i: install the timestamp execution recorded (new for a
+    // CR 613.7g + CR 731.2i: install the timestamp execution recorded (new for a
     // double-faced permanent, unchanged for a merged one) rather than drawing one,
     // and carry the allocator past it.
     state.adopt_replayed_timestamp(command.resulting_timestamp);
@@ -418,12 +418,12 @@ pub fn apply_resolved_transform(
     Ok(())
 }
 
-/// CR 712.8d/e/f: which face of a double-faced permanent is up — the copy capture's reader of the
+/// CR 712.6c/d/e: which face of a double-faced permanent is up — the copy capture's reader of the
 /// `transformed` / `modal_back_face` pair. `modal_back_face` records a modal card cast or
-/// played back face up (CR 712.11b, CR 712.12), and every transform toggles `transformed`
+/// played back face up (CR 712.8b, CR 712.9), and every transform toggles `transformed`
 /// (`swap_displayed_face`), so a modal card cast as its back face and then transformed —
 /// Valentin, Dean of the Vein cast as Lisette, Dean of the Root, then Moonmist ("Transform
-/// all Humans.", CR 712.9) — shows its front face with both set.
+/// all Humans.", CR 712.7) — shows its front face with both set.
 pub(crate) fn face_up(obj: &GameObject) -> CopiedFaceUp {
     match (obj.transformed, obj.modal_back_face) {
         (false, false) | (true, true) => CopiedFaceUp::Front,
@@ -432,20 +432,20 @@ pub(crate) fn face_up(obj: &GameObject) -> CopiedFaceUp {
     }
 }
 
-/// CR 701.27g: a "transformed permanent" is a double-faced permanent on the battlefield with
+/// CR 701.27h: a "transformed permanent" is a double-faced permanent on the battlefield with
 /// its back face up. It composes the orientation authority ([`face_up`]) with the double-faced
 /// identity authority ([`is_double_faced_permanent`]), so a modal double-faced card cast back
 /// face up — Valentin, Dean of the Vein cast as Lisette, Dean of the Root — is one, and a
 /// permanent with its front face up never is, even after it transformed. Callers check the
 /// battlefield zone themselves (a filter's zone scope); this reads the object's face only.
 pub(crate) fn is_transformed_permanent(obj: &GameObject) -> bool {
-    // CR 701.27g + CR 730.2i: a melded or merged permanent is never a transformed permanent,
+    // CR 701.27h + CR 731.2i: a melded or merged permanent is never a transformed permanent,
     // even if it has components that are back face up.
     if obj.merge_kind.is_some() {
         return false;
     }
     match face_up(obj) {
-        // CR 701.27g: a permanent with its front face up never is, even after transforming.
+        // CR 701.27h: a permanent with its front face up never is, even after transforming.
         CopiedFaceUp::Front => false,
         // CR 701.27a: `transformed` is written only by a transform or entry back face up,
         // which needs a transform destination (`face_swap_subject`), or by a TransformedBack
@@ -458,8 +458,8 @@ pub(crate) fn is_transformed_permanent(obj: &GameObject) -> bool {
     }
 }
 
-/// CR 712.16 + CR 730.2j: True when `obj` is a double-faced permanent
-/// (transform/modal/meld DFC or a double-faced token) or a melded permanent —
+/// CR 712.13 + CR 713.7 + CR 731.2j: True when `obj` is a double-faced permanent
+/// (a transform/modal DFC, a meld card, or a double-faced token) or a melded permanent —
 /// none of which can be turned face down. Used by `effects::turn_face_down` to
 /// enforce the no-op, by mass transform, and by presentation adapters that need
 /// the engine's authoritative "is this permanent double-faced?" answer instead
@@ -476,15 +476,15 @@ pub(crate) fn is_transformed_permanent(obj: &GameObject) -> bool {
 pub fn is_double_faced_permanent(obj: &crate::game::game_object::GameObject) -> bool {
     use crate::game::game_object::MergeKind;
     match obj.merge_kind {
-        // CR 730.2j: a face-up melded permanent contains a double-faced component.
+        // CR 713.7: a melded permanent can't be turned face down.
         Some(MergeKind::Meld) => true,
-        // CR 730.2j: a merged permanent keeps its own reading of a double-faced component.
+        // CR 731.2j: a merged permanent keeps its own reading of a double-faced component.
         Some(MergeKind::Mutate | MergeKind::Augment) => {
-            // CR 730.2e + CR 730.2i + CR 730.2j: the survivor retains its own face identity
+            // CR 731.2e + CR 731.2i + CR 731.2j: the survivor retains its own face identity
             // wherever it sits in the pile; its status is distinct from the topmost's.
             own_stored_double_face(obj).is_some()
         }
-        // CR 712.16 + CR 707.8a + CR 701.27a: the same face identity copying and the
+        // CR 712.13 + CR 707.8a + CR 701.27a: the same face identity copying and the
         // transform stash use, so a permanent stays double-faced on either face, after any
         // number of transforms, and as a token copy.
         None => stored_double_face(obj).is_some(),
@@ -495,6 +495,7 @@ pub fn is_double_faced_permanent(obj: &crate::game::game_object::GameObject) -> 
 mod tests {
     use super::*;
     use crate::game::game_object::BackFaceData;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
     use crate::types::card_type::{CardType, CoreType};
@@ -514,10 +515,10 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(2);
-        obj.toughness = Some(3);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(3);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(3));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(3));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -597,8 +598,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(obj.transformed);
         assert_eq!(obj.name, "Werewolf Back");
-        assert_eq!(obj.power, Some(4));
-        assert_eq!(obj.toughness, Some(4));
+        assert_eq!(obj.power(Reader::Outside), Some(4));
+        assert_eq!(obj.toughness(Reader::Outside), Some(4));
         assert_eq!(obj.keywords, vec![Keyword::Trample]);
         assert_eq!(
             crate::types::ability::effect_variant_name(&obj.abilities[0].effect),
@@ -666,8 +667,8 @@ mod tests {
             // Stand in for an active continuous effect (+1/+1 and a granted
             // keyword): live fields inflated, `base_*` untouched.
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(4);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(4));
             obj.keywords.push(Keyword::Haste);
         }
         let mut events = Vec::new();
@@ -694,8 +695,17 @@ mod tests {
             obj.name, "Werewolf Front",
             "reach-guard: it transformed back"
         );
-        assert_eq!((obj.power, obj.toughness), (Some(2), Some(3)));
-        assert_eq!((obj.base_power, obj.base_toughness), (Some(2), Some(3)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(2), Some(3))
+        );
+        assert_eq!(
+            (
+                obj.copiable_base_power(Reader::Outside),
+                obj.copiable_base_toughness(Reader::Outside)
+            ),
+            (Some(2), Some(3))
+        );
         assert_eq!(obj.keywords, vec![Keyword::Vigilance]);
         assert_eq!(obj.base_keywords, vec![Keyword::Vigilance]);
 
@@ -711,14 +721,14 @@ mod tests {
             let obj = state.objects.get_mut(&fixture).unwrap();
             obj.card_types.core_types.push(CoreType::Artifact);
             obj.card_types.subtypes.push("Incubator".to_string());
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             let mut back = crate::game::printed_cards::snapshot_object_face(obj);
             back.name = "Unseeded Back".to_string();
             obj.back_face = Some(back);
             assert!(
                 !obj.base_characteristics_initialized
-                    && obj.base_power.is_none()
+                    && obj.copiable_base_power(Reader::Outside).is_none()
                     && obj.base_card_types == CardType::default(),
                 "reach-guard: the fixture's base is unseeded"
             );
@@ -798,8 +808,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(!obj.transformed);
         assert_eq!(obj.name, "Werewolf Front");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(3));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(3));
     }
 
     #[test]
@@ -819,7 +829,7 @@ mod tests {
         assert!(events.is_empty());
     }
 
-    /// CR 702.145b + CR 702.145e + CR 712.14a: ordinary instructions are restricted,
+    /// CR 702.145b + CR 702.145e + CR 712.11a: ordinary instructions are restricted,
     /// while designation transforms and entry use their own paths.
     #[test]
     fn transform_cause_restricts_only_ordinary_transforms() {
@@ -1179,7 +1189,7 @@ mod tests {
             rows.push((format!("(k) merged by {kind:?}"), id, expected));
         }
         // (k2) a Mutate pile with the survivor on top storing a face with no layout, as an
-        // Incubator token under Gemrazer does: still not a double-faced permanent (CR 730.2i),
+        // Incubator token under Gemrazer does: still not a double-faced permanent (CR 731.2i),
         // though `is_double_faced_permanent`'s merged arm reads it as containing one.
         let pile = with_face(&mut state, "Incubator", None);
         {
@@ -1189,7 +1199,7 @@ mod tests {
         }
         assert!(
             is_double_faced_permanent(&state.objects[&pile]),
-            "(k2) CR 730.2j: the pile contains a double-faced component"
+            "(k2) CR 731.2j: the pile contains a double-faced component"
         );
         rows.push((
             "(k2) Mutate pile, Incubator face on top".into(),
@@ -1225,7 +1235,7 @@ mod tests {
             "stored_double_face misclassified: {mismatches:#?}"
         );
 
-        // CR 712.16: `is_double_faced_permanent` delegates to `stored_double_face` for every
+        // CR 712.13: `is_double_faced_permanent` delegates to `stored_double_face` for every
         // unmerged permanent. (k) keeps its merged reading and is excluded.
         let disagreements: Vec<&str> = rows
             .iter()
@@ -1242,11 +1252,11 @@ mod tests {
         );
     }
 
-    /// CR 701.27a + CR 701.27c: `can_transform` agrees with the identity authority
+    /// CR 701.27a + CR 701.27d: `can_transform` agrees with the identity authority
     /// (`is_double_faced_permanent`): only a permanent represented by a double-faced token or a
-    /// double-faced card has an other face to turn to. CR 712.15a: a face-down double-faced
-    /// permanent can't transform. CR 730.2i: a merged permanent containing a double-faced
-    /// component can. CR 701.27d: an instant or sorcery face is never a transform destination.
+    /// double-faced card has an other face to turn to. CR 712.12a: a face-down double-faced
+    /// permanent can't transform. CR 731.2i: a merged permanent containing a double-faced
+    /// component can. CR 701.27e: an instant or sorcery face is never a transform destination.
     /// Every row is checked and the mismatches are reported together.
     ///
     /// Printed shapes: (a) Kessig Prowler // Sinuous Predator; (j) a token copy of Mirror
@@ -1254,13 +1264,13 @@ mod tests {
     /// Kessig Prowler that Mirrorweave made a copy of the Room; (h) a card manifested by Soul
     /// Summons; (k) Gemrazer mutated onto Kessig Prowler; (o) Startled Awake // Persistent
     /// Nightmare on the battlefield as Persistent Nightmare, whose other face, the sorcery
-    /// Startled Awake, is never a transform destination (CR 701.27d); (p) Gemrazer mutated
+    /// Startled Awake, is never a transform destination (CR 701.27e); (p) Gemrazer mutated
     /// under Converter Beast's Incubator token animated by Karn's Touch; (q) the
     /// `owner_printing_projection` pile of a face-up creature mutated over a face-down morph.
     ///
     /// Revert-failing: the layout-only check admitted (j) and (h). A merged arm that reads
     /// the stored layout alone refuses (p) and (q2); (q) and (r) show it still refuses
-    /// a face-down component; (o) shows the CR 701.27d
+    /// a face-down component; (o) shows the CR 701.27e
     /// conjunct is kept.
     #[test]
     fn can_transform_requires_a_physical_other_face() {
@@ -1393,6 +1403,46 @@ mod tests {
             false,
         ));
 
+        // CR 701.27a + CR 701.27d: copying characteristics does not
+        // supply a physical reverse to a single-faced permanent.
+        let values =
+            crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&prowler]);
+        for token in [false, true] {
+            let copy = with_face(&mut state, "Copy", Some(LayoutKind::Transform));
+            let object = state.objects.get_mut(&copy).unwrap();
+            object.is_token = token;
+            if !token {
+                object.back_face = None;
+            }
+            crate::game::printed_cards::apply_copiable_values(
+                object,
+                &values,
+                crate::types::ability::CopyEffectInstanceRef {
+                    continuous_effect_id: 1,
+                    modification_index: 0,
+                },
+            );
+            assert_eq!(object.name, values.name);
+            rows.push(("copied face", copy, token));
+        }
+
+        let flip = with_face(&mut state, "Flip", Some(LayoutKind::Flip));
+        rows.push(("flip alternative", flip, false));
+        let meld = with_face(&mut state, "Meld", Some(LayoutKind::Meld));
+        state.objects.get_mut(&meld).unwrap().merge_kind = Some(MergeKind::Meld);
+        rows.push(("melded permanent", meld, false));
+        let instant = with_face(&mut state, "Instant", Some(LayoutKind::Transform));
+        state
+            .objects
+            .get_mut(&instant)
+            .unwrap()
+            .back_face
+            .as_mut()
+            .unwrap()
+            .card_types
+            .core_types = vec![CoreType::Instant];
+        rows.push(("instant destination", instant, false));
+
         // (o) a Transform-layout stored face that is a sorcery.
         let sorcery_face = with_face(&mut state, "Sorcery Face", Some(LayoutKind::Transform));
         state
@@ -1419,7 +1469,7 @@ mod tests {
         );
     }
 
-    /// CR 701.27g: `is_transformed_permanent` across every `(transformed, modal_back_face)`
+    /// CR 701.27h: `is_transformed_permanent` across every `(transformed, modal_back_face)`
     /// pair, a split card's right half and both merge kinds. The constructed objects stand in
     /// for printed cards: `(false, true)` with a modal stash is Valentin, Dean of the Vein cast
     /// as Lisette, Dean of the Root; `(true, true)` is that Lisette after Moonmist ("Transform
@@ -1443,19 +1493,19 @@ mod tests {
             obj.back_face.as_mut().unwrap().layout_kind = Some(LayoutKind::Modal);
         };
 
-        // CR 701.27g: a front-face-up permanent that never transformed.
+        // CR 701.27h: a front-face-up permanent that never transformed.
         assert!(
             !row(false, false, &|_| {}),
             "(false, false) is front face up"
         );
-        // CR 701.27g + CR 712.8e: a transformed nonmodal double-faced permanent.
+        // CR 701.27h + CR 712.6d: a transformed nonmodal double-faced permanent.
         assert!(row(true, false, &|_| {}), "(true, false) is back face up");
-        // CR 701.27g + CR 712.11b: a modal double-faced card cast back face up.
+        // CR 701.27h + CR 712.8b: a modal double-faced card cast back face up.
         assert!(
             row(false, true, &modal_stash),
             "a modal back face up counts"
         );
-        // CR 701.27g: "A permanent with its front face up is never considered a transformed
+        // CR 701.27h: "A permanent with its front face up is never considered a transformed
         // permanent, even if it had its back face up previously."
         assert!(
             !row(true, true, &modal_stash),
@@ -1475,7 +1525,7 @@ mod tests {
             }),
             "a Room's right half is not a transformed permanent"
         );
-        // CR 701.27g + CR 730.2i: a merged permanent is never one, whatever face is up.
+        // CR 701.27h + CR 731.2i: a merged permanent is never one, whatever face is up.
         assert!(
             !row(true, false, &|obj| obj.merge_kind = Some(MergeKind::Mutate)),
             "a mutated pile is never a transformed permanent"

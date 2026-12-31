@@ -3,6 +3,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/3883
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -215,14 +216,14 @@ fn ragavan_can_attack_liliana_and_is_exiled_at_end_of_combat() {
         choose_token_destination(&mut runner, target, &[AttackTarget::Player(P1), target]);
     assert_ragavan_attack(&runner, ragavan, target, P1);
     assert_eq!(
-        runner.state().objects[&liliana].counters[&CounterType::Loyalty],
+        runner.state().objects[&liliana].counters(Reader::Outside)[&CounterType::Loyalty],
         3
     );
 
     let events = runner.combat_damage().events().to_vec();
     assert_eq!(runner.state().phase, Phase::EndCombat);
     assert_eq!(
-        runner.state().objects[&liliana].counters[&CounterType::Loyalty],
+        runner.state().objects[&liliana].counters(Reader::Outside)[&CounterType::Loyalty],
         1
     );
     assert_ragavan_exiled(&mut runner, ragavan, events);
@@ -314,7 +315,7 @@ fn kari_conceding_during_ragavans_entry_only_triggers_shredder_for_kari() {
     // CR 603.6c: Super Shredder sees Kari leave the battlefield.
     assert_eq!(
         runner.state().objects[&shredder]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or_default(),

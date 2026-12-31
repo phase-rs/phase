@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "CastingVariantChoiceOption gains library_permission: top-of-library casts admitted by two or more permissions the caster must choose between now open CastingVariantChoice, which older clients render as indistinguishable Cast Normally options"
+}

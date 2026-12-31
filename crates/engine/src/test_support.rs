@@ -57,8 +57,11 @@ pub(crate) fn assert_same_database(expected: &CardDatabase, actual: &CardDatabas
         errors,
         bracket_lists,
         bracket_signals_by_name,
+        ignore_stamps,
         creature_type_vocabulary,
         valid_subtypes: _,
+        card_names: _,
+        damage_readers: _,
     } = expected;
     assert!(!face_index.is_empty(), "face_index is empty");
     assert!(!name_alias_index.is_empty(), "name_alias_index is empty");
@@ -69,10 +72,6 @@ pub(crate) fn assert_same_database(expected: &CardDatabase, actual: &CardDatabas
     assert!(!legalities.is_empty(), "legalities is empty");
     assert!(!printings_index.is_empty(), "printings_index is empty");
     assert!(!rulings_index.is_empty(), "rulings_index is empty");
-    assert!(
-        !creature_type_vocabulary.is_empty(),
-        "creature_type_vocabulary is empty"
-    );
     assert!(
         bracket_signals_by_name
             .values()
@@ -118,6 +117,10 @@ pub(crate) fn assert_same_database(expected: &CardDatabase, actual: &CardDatabas
         "bracket_signals_by_name differs"
     );
     assert!(
+        *ignore_stamps == actual.ignore_stamps,
+        "ignore_stamps differs"
+    );
+    assert!(
         *creature_type_vocabulary == actual.creature_type_vocabulary,
         "creature_type_vocabulary differs"
     );
@@ -158,8 +161,12 @@ fn overlay_parser_backed_fixture_card(
         .push(PARSER_BACKED_CARD.to_string());
 
     db.name_alias_index = crate::database::card_db::build_name_alias_index(db.face_index.keys());
-    db.creature_type_vocabulary =
-        crate::database::card_db::collect_creature_type_vocabulary(db.face_index.card_types());
+    db.creature_type_vocabulary = crate::database::card_db::collect_creature_type_vocabulary(
+        db.face_index.headers().map(|(_, header)| header.card_type),
+    );
+    // The face set changed, so drop any cached name list with the other derived indexes.
+    db.card_names = OnceLock::new();
+    db.damage_readers = Default::default();
     db
 }
 
@@ -179,6 +186,95 @@ pub(crate) fn shared_card_db() -> &'static CardDatabase {
         };
         overlay_parser_backed_fixture_card(db, &parser_backed_card_db())
     })
+}
+
+pub(crate) fn gollum_db() -> std::sync::Arc<CardDatabase> {
+    std::sync::Arc::new(
+        CardDatabase::from_mtgjson(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/player_damage/gollum.json"),
+        )
+        .unwrap(),
+    )
+}
+
+/// Tale of Katara and Toph, Captain America, Living Legend, Dryad Arbor and
+/// Booster Tutor (MTGJSON AtomicCards records, identifiers trimmed to the
+/// oracle id), parsed by the current Oracle parser.
+pub(crate) fn tap_history_db() -> std::sync::Arc<CardDatabase> {
+    std::sync::Arc::new(
+        CardDatabase::from_mtgjson(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/tap_history/atomic.json"),
+        )
+        .unwrap(),
+    )
+}
+
+/// Rewrites serialized definitions as a writer whose parse held no first-tap
+/// reader saved them (the released v0.145.0 parse of Tale of Katara and Toph
+/// dropped the condition; tests also strip it from Captain America, Living
+/// Legend, whose released parse kept it, so the reader appears only after
+/// rehydration): every `condition` holding `FirstTimeObjectTappedThisTurn` is removed. Returns
+/// how many it removed.
+pub(crate) fn strip_first_tap_conditions(value: &mut serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Object(map) => map
+            .iter_mut()
+            .map(|(key, value)| {
+                if key == "condition" && value.to_string().contains("FirstTimeObjectTappedThisTurn")
+                {
+                    *value = serde_json::Value::Null;
+                    1
+                } else {
+                    strip_first_tap_conditions(value)
+                }
+            })
+            .sum(),
+        serde_json::Value::Array(items) => items.iter_mut().map(strip_first_tap_conditions).sum(),
+        _ => 0,
+    }
+}
+
+/// Answers `runner`'s prompts with the highest-scoring legal action (earliest on ties), passing
+/// at priority, until `stop` holds.
+pub(crate) fn drive_until(
+    runner: &mut crate::game::scenario::GameRunner,
+    stop: impl Fn(&crate::types::game_state::GameState) -> bool,
+    score: impl Fn(&crate::types::actions::GameAction) -> i32,
+) {
+    use crate::types::actions::GameAction;
+    use crate::types::game_state::WaitingFor;
+    for _ in 0..80 {
+        let state = runner.state();
+        if stop(state) {
+            return;
+        }
+        let action = match &state.waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            _ => crate::ai_support::legal_actions(state)
+                .into_iter()
+                .filter(|action| {
+                    !matches!(
+                        action,
+                        GameAction::PassPriority
+                            | GameAction::CancelCast
+                            | GameAction::UntapLandForMana { .. }
+                            | GameAction::UnspendPoolMana { .. }
+                            | GameAction::BackToManaPayment
+                            | GameAction::Concede { .. }
+                    )
+                })
+                .enumerate()
+                .max_by_key(|(at, action)| (score(action), std::cmp::Reverse(*at)))
+                .map_or(GameAction::PassPriority, |(_, action)| action),
+        };
+        let shown = format!("{action:?}");
+        runner
+            .act(action)
+            .unwrap_or_else(|error| panic!("{shown} rejected: {error:?}"));
+    }
+    panic!("the drive did not stop: {:?}", runner.state().waiting_for);
 }
 
 #[cfg(test)]

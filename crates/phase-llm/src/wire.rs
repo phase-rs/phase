@@ -696,6 +696,7 @@ mod tests {
             LlmProvider::OpenAi,
             LlmProvider::DeepSeek,
             LlmProvider::OpenRouter,
+            LlmProvider::Opper,
         ] {
             let spec = build_chat_request(&config(provider), &prompt()).unwrap();
             assert_eq!(spec.redirect, RedirectPolicy::Follow, "{provider:?}");
@@ -1478,6 +1479,7 @@ mod tests {
             LlmProvider::Gemini,
             LlmProvider::Jev,
             LlmProvider::OpenRouter,
+            LlmProvider::Opper,
         ] {
             let config = golden_config(provider, DecisionContext::MessageThread);
             assert!(

@@ -1,9 +1,11 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import i18n from "i18next";
-import { act } from "react";
+import { act, createRef, type RefObject, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import "../../../i18n";
 import type { AttackTarget, GameState, ObjectId, UnblockedAttackPreview } from "../../../adapter/types.ts";
+import german from "../../../i18n/locales/de/game.json";
 import polish from "../../../i18n/locales/pl/game.json";
 import { AttackTargetPicker } from "../AttackTargetPicker.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -14,7 +16,8 @@ import {
   buildObjectMap,
   gameObjectFactory,
 } from "../../../test/factories/gameObjectFactory.ts";
-import { buildFormatConfig, buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
+import { buildFormatConfig, buildGameState, buildPlayers, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 
 const P1: AttackTarget = { type: "Player", data: 1 };
 const P2: AttackTarget = { type: "Player", data: 2 };
@@ -72,6 +75,20 @@ function renderPicker() {
   return { onConfirm, onCancel };
 }
 
+/** Closes on Cancel, the way ActionButton does, so the unmount cleanup runs. */
+function PickerWithCancel({ openerRef }: { openerRef?: RefObject<HTMLButtonElement | null> }) {
+  const [open, setOpen] = useState(true);
+  return open ? (
+    <AttackTargetPicker
+      validTargets={TARGETS}
+      selectedAttackers={ATTACKERS}
+      openerRef={openerRef}
+      onConfirm={vi.fn()}
+      onCancel={() => setOpen(false)}
+    />
+  ) : null;
+}
+
 function enterDistribute() {
   fireEvent.click(screen.getByRole("button", { name: "Distribute" }));
 }
@@ -98,6 +115,98 @@ describe("AttackTargetPicker", () => {
     usePreferencesStore.setState(usePreferencesStore.getInitialState());
   });
 
+  // Its caller sits in the action rail, which a player can drag or resize: a
+  // transformed ancestor would place the `fixed` overlay against the rail.
+  it("mounts on the game board column, outside the rail that renders it", () => {
+    const column = document.body.appendChild(document.createElement("div"));
+    column.setAttribute("data-game-board-column", "");
+    try {
+      const rail = column.appendChild(document.createElement("div"));
+      render(
+        <AttackTargetPicker validTargets={TARGETS} selectedAttackers={ATTACKERS} onConfirm={vi.fn()} onCancel={vi.fn()} />,
+        { container: rail },
+      );
+      const dialog = screen.getByRole("dialog", { name: "Choose Attack Target" });
+      expect(rail.contains(dialog)).toBe(false);
+      expect(column.contains(dialog)).toBe(true);
+    } finally {
+      cleanup();
+      column.remove();
+    }
+  });
+
+  it("takes focus on mount, and Cancel returns it to the opener ref it was never focused on", () => {
+    const opener = document.body.appendChild(document.createElement("button"));
+    try {
+      const openerRef = createRef<HTMLButtonElement>();
+      openerRef.current = opener;
+
+      render(<PickerWithCancel openerRef={openerRef} />);
+      expect(screen.getByRole("dialog", { name: "Choose Attack Target" })).toHaveFocus();
+      expect(opener).not.toHaveFocus();
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(opener).toHaveFocus();
+    } finally {
+      opener.remove();
+    }
+  });
+
+  it("leaves focus where the player moved it when Cancel closes the dialog", () => {
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    try {
+      elsewhere.textContent = "Elsewhere";
+      // A real opener, so there is something that could take focus back.
+      const openerRef = createRef<HTMLButtonElement>();
+      openerRef.current = document.body.appendChild(document.createElement("button"));
+      render(<PickerWithCancel openerRef={openerRef} />);
+      elsewhere.focus();
+      expect(elsewhere).toHaveFocus();
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(elsewhere).toHaveFocus();
+      openerRef.current.remove();
+    } finally {
+      elsewhere.remove();
+    }
+  });
+
+  it("Cancel without an opener ref restores nothing", () => {
+    render(<PickerWithCancel />);
+    expect(screen.getByRole("dialog", { name: "Choose Attack Target" })).toHaveFocus();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(document.body).toHaveFocus();
+  });
+
+  it("keeps focus off the opener when the dialog closes on submit", () => {
+    const opener = document.body.appendChild(document.createElement("button"));
+    try {
+      const openerRef = createRef<HTMLButtonElement>();
+      openerRef.current = opener;
+      // Focused first, so restoring on every unmount would bring focus back here.
+      opener.focus();
+
+      const onConfirm = vi.fn();
+      const { unmount } = render(
+        <AttackTargetPicker
+          validTargets={TARGETS}
+          selectedAttackers={ATTACKERS}
+          openerRef={openerRef}
+          onConfirm={onConfirm}
+          onCancel={vi.fn()}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 3 creatures/ }));
+      expect(onConfirm).toHaveBeenCalled();
+
+      unmount();
+      expect(opener).not.toHaveFocus();
+    } finally {
+      opener.remove();
+    }
+  });
+
   it("keeps Attack All mode working (one click sends every attacker to a target)", () => {
     const { onConfirm } = renderPicker();
     fireEvent.click(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 3 creatures/ }));
@@ -107,6 +216,60 @@ describe("AttackTargetPicker", () => {
       [103, P1],
     ]);
   });
+
+  it("renders the target name in the German singular Attack All label", async () => {
+    const oldLanguage = usePreferencesStore.getState().language;
+    i18n.addResourceBundle("de", "game", german, true, true);
+    try {
+      await act(async () => { usePreferencesStore.getState().setLanguage("de"); });
+      useMultiplayerStore.setState({ playerNames: new Map([[1, "Marlene"]]) });
+      render(
+        <AttackTargetPicker
+          validTargets={TARGETS}
+          selectedAttackers={[ATTACKERS[0]]}
+          onConfirm={vi.fn()}
+          onCancel={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByRole("button", {
+        name: "Marlene (Spieler — 20 Leben) mit 1 Kreatur angreifen",
+      })).toBeInTheDocument();
+    } finally {
+      cleanup();
+      await act(async () => { usePreferencesStore.getState().setLanguage(oldLanguage); });
+      await vi.waitFor(() => expect(i18n.language).toBe(oldLanguage));
+    }
+  });
+
+  it.each(["<b>Ann</b>", "<0>Ann</0>", "a < b", "Tom & Jerry"])(
+    "renders %s literally for both player and card targets in Attack All",
+    (name) => {
+      const attackers = ATTACKERS.map((id) =>
+        gameObjectFactory.creature(1, 1).onBattlefield().ownedBy(0).withId(id).named("Goblin").build(),
+      );
+      const walker = gameObjectFactory.planeswalker().onBattlefield().controlledBy(1).withId(201).named(name).build();
+      setGameStoreForTest({
+        gameState: gameStateFactory.withPlayers(0, 1, 2).withObjects(...attackers, walker).build(),
+      });
+      useMultiplayerStore.setState({ playerNames: new Map([[1, name]]) });
+      render(
+        <AttackTargetPicker
+          validTargets={[P1, { type: "Planeswalker", data: walker.id }]}
+          selectedAttackers={ATTACKERS}
+          onConfirm={vi.fn()}
+          onCancel={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByRole("button", { name: /Attack .* \(Player/ }).textContent).toBe(
+        `Attack ${name} (Player — 20 life) with 3 creatures`,
+      );
+      expect(screen.getByRole("button", { name: /Attack .* \(Planeswalker/ }).textContent).toBe(
+        `Attack ${name} (Planeswalker) with 3 creatures`,
+      );
+    },
+  );
 
   it("updates player names after mount while preserving the live life total", () => {
     const planeswalker = buildGameObjectWithCoreTypes(["Planeswalker"], {
@@ -135,9 +298,11 @@ describe("AttackTargetPicker", () => {
     );
 
     expect(screen.getByRole("button", { name: /Opp 2 \(Player — 37 life\)/ })).toBeInTheDocument();
+    const walkerLabel = screen.getByText("Jace (Planeswalker)");
     act(() => {
       useMultiplayerStore.setState({ activePlayerId: 0, playerNames: new Map([[1, "Jace"]]) });
     });
+    expect(screen.getByText("Jace (Planeswalker)")).toBe(walkerLabel);
     expect(screen.getByRole("button", { name: /Jace \(Player — 37 life\)/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Jace \(Planeswalker\)/ })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Jace \(Battle\)/ })).toBeInTheDocument();
@@ -188,7 +353,7 @@ describe("AttackTargetPicker", () => {
     ]);
   });
 
-  it("renders ∞ for an unbounded-pile attacker stack while a non-pile stack keeps ×N (CR 732.2a)", () => {
+  it("renders ∞ for an unbounded-pile attacker stack while a non-pile stack keeps ×N (CR 733.2a)", () => {
     // Two same-size, distinct-name groups; only pile membership differs, so the
     // badge (∞ vs ×2) is decided solely by derived.unbounded_pile. Dropping the
     // combat.ts thread OR the StackLabel ternary regresses ∞ → ×2 and this fails.
@@ -282,7 +447,7 @@ describe("AttackTargetPicker", () => {
     expect(screen.queryAllByText("stun x2")).toHaveLength(0);
   });
 
-  it("visibly distinguishes two same-named stacks that differ only in counter magnitude (CR 732.2a)", () => {
+  it("visibly distinguishes two same-named stacks that differ only in counter magnitude (CR 733.2a)", () => {
     // The MED regression: `groupKey` splits these two attackers because their engine counter
     // rows differ, but with a raw-map-fed StackLabel both stacks render an IDENTICAL name and
     // an IDENTICAL `charge x1` chip — a split with no visible cause. The counters maps are
@@ -345,7 +510,7 @@ describe("AttackTargetPicker", () => {
     useGameStore.setState({
       gameState: {
         ...state,
-        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 1 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss_by_target: { "Player-1": 1, "Player-2": 1 } }) },
       },
     });
     renderPicker();
@@ -368,7 +533,7 @@ describe("AttackTargetPicker", () => {
         ...state,
         derived: {
           life_magnitude: { 1: "Unbounded" },
-          unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 1 }),
+          unblocked_attack_previews: previewsFor({ damage: 1, life_loss_by_target: { "Player-1": 1, "Player-2": 1 } }),
         },
       },
     });
@@ -390,7 +555,7 @@ describe("AttackTargetPicker", () => {
     useGameStore.setState({
       gameState: {
         ...state,
-        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss: 3 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss_by_target: { "Player-1": 3, "Player-2": 3 } }) },
       },
     });
     renderPicker();
@@ -416,7 +581,7 @@ describe("AttackTargetPicker", () => {
     useGameStore.setState({
       gameState: {
         ...state,
-        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 0 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss_by_target: { "Player-1": 0, "Player-2": 0 } }) },
       },
     });
     renderPicker();
@@ -428,6 +593,27 @@ describe("AttackTargetPicker", () => {
     expect(attackTotals().getByText("1 attacker · 1 damage")).toBeInTheDocument();
     expect(attackTotals().getByText("Opp 2 (Player — 2 life)")).toBeInTheDocument();
     expect(screen.queryAllByText(/→/)).toHaveLength(0);
+  });
+
+  it("uses the engine life-loss projection for each assigned target", () => {
+    const preview = {
+      damage: 3,
+      life_loss_by_target: { "Player-1": 0, "Player-2": 3 },
+    };
+    useGameStore.setState({
+      gameState: {
+        ...makeState(),
+        derived: { unblocked_attack_previews: previewsFor(preview) },
+      },
+    });
+    renderPicker();
+    enterDistribute();
+
+    fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 2/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Assign one to Opp 3/ }));
+
+    expect(attackTotals().getByText("Opp 2 (Player — 20 life)")).toBeInTheDocument();
+    expect(attackTotals().getByText("Opp 3 (Player — 20 → 17)")).toBeInTheDocument();
   });
 
   it("totals planeswalker targets without a life projection", () => {
@@ -443,7 +629,7 @@ describe("AttackTargetPicker", () => {
       gameState: {
         ...state,
         objects: { ...state.objects, 201: planeswalker },
-        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss: 3 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 3, life_loss_by_target: { "Player-1": 3, "Planeswalker-201": 0 } }) },
       },
     });
     render(
@@ -473,7 +659,7 @@ describe("AttackTargetPicker", () => {
     useGameStore.setState({
       gameState: {
         ...state,
-        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss: 1 }) },
+        derived: { unblocked_attack_previews: previewsFor({ damage: 1, life_loss_by_target: { "Player-1": 1, "Player-2": 1 } }) },
       },
     });
     renderPicker();
@@ -728,7 +914,7 @@ describe("AttackTargetPicker — per-attacker legal targets", () => {
       useGameStore.setState({
         gameState: {
           ...state,
-          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss: 2 }) },
+          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss_by_target: { "Player-1": 2, "Player-2": 2 } }) },
         },
       });
       renderPicker();
@@ -762,7 +948,7 @@ describe("AttackTargetPicker — per-attacker legal targets", () => {
       useGameStore.setState({
         gameState: {
           ...state,
-          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss: 2 }) },
+          derived: { unblocked_attack_previews: previewsFor({ damage: 2, life_loss_by_target: { "Player-1": 2, "Player-2": 2 } }) },
         },
       });
       renderPicker();
@@ -794,5 +980,43 @@ describe("AttackTargetPicker — Polish target totals", () => {
       "2 atakujących · obrażenia: 3",
       "5 atakujących · obrażenia: 3",
     ]);
+  });
+});
+
+describe("AttackTargetPicker — Polish Attack All plural forms", () => {
+  afterEach(async () => {
+    cleanup();
+    usePreferencesStore.setState(usePreferencesStore.getInitialState());
+    await vi.waitFor(() => expect(i18n.language).toBe("en"));
+  });
+
+  it.each([
+    { count: 1, buttonName: "Atakuj Michał (Gracz — 20 życia) 1 stworem" },
+    { count: 2, buttonName: "Atakuj 2 stworami — cel: Michał (Gracz — 20 życia)" },
+    { count: 5, buttonName: "Atakuj 5 stworami — cel: Michał (Gracz — 20 życia)" },
+    { count: 22, buttonName: "Atakuj 22 stworami — cel: Michał (Gracz — 20 życia)" },
+  ])("renders the Polish Attack All label for $count creatures", async ({ count, buttonName }) => {
+    await act(async () => { usePreferencesStore.getState().setLanguage("pl"); });
+    await vi.waitFor(() => expect(i18n.language).toBe("pl"));
+    useMultiplayerStore.setState({ activePlayerId: 0, playerNames: new Map([[1, "Michał"]]) });
+    const selectedAttackers: ObjectId[] = Array.from({ length: count }, (_, index) => 101 + index);
+    useGameStore.setState({
+      gameState: buildGameState({
+        players: buildPlayers([0, 1, 2]),
+        seat_order: [0, 1, 2],
+        objects: buildObjectMap(...selectedAttackers.map((id) => makeCreature(id, "Goblin"))),
+      }),
+    });
+
+    render(
+      <AttackTargetPicker
+        validTargets={TARGETS}
+        selectedAttackers={selectedAttackers}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: buttonName })).toBeInTheDocument();
   });
 });

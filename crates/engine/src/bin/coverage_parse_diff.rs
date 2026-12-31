@@ -946,6 +946,9 @@ mod tests {
     /// Build a childless ability item with the given label/details/support.
     fn item(label: &str, details: &[(&str, &str)], supported: bool) -> ParsedItem {
         ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Ability,
             label: label.to_string(),
             source_text: None,
@@ -1251,6 +1254,9 @@ mod tests {
     #[test]
     fn nested_child_change_is_detected() {
         let parent = |child_supported| ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Trigger,
             label: "Attacks".into(),
             source_text: None,
@@ -1269,6 +1275,9 @@ mod tests {
     #[test]
     fn token_static_child_is_reported_as_an_added_parse_item() {
         let token = |with_must_attack: bool| ParsedItem {
+            pawprint_block: None,
+            pawprint_row: None,
+            face_pawprint_block: None,
             category: ParseCategory::Ability,
             label: "Token".into(),
             source_text: Some("create The Void".into()),
@@ -1276,6 +1285,9 @@ mod tests {
             details: vec![],
             children: with_must_attack
                 .then(|| ParsedItem {
+                    pawprint_block: None,
+                    pawprint_row: None,
+                    face_pawprint_block: None,
                     category: ParseCategory::Static,
                     label: "MustAttack".into(),
                     source_text: Some("The Void attacks each combat if able.".into()),

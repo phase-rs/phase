@@ -33,7 +33,7 @@ describe.skipIf(!INPUTS_PRESENT)("canonicalCardNames — over the real engine", 
     const bytes = await readFile(WASM_PATH);
     const module = await WebAssembly.compile(bytes);
     await init({ module_or_path: module });
-    load_card_database(await readFile(CARD_DATA_PATH, "utf8"));
+    load_card_database(await readFile(CARD_DATA_PATH));
     adapterStub.canonicalCardNames.mockImplementation(
       async (names: string[]) => canonicalCardNames(names),
     );

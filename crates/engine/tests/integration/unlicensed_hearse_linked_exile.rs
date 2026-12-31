@@ -17,6 +17,7 @@
 //! CR 604.3: the characteristic-defining ability reads that count.
 //! CR 702.122a + CR 704.5f: crewed, a 0/0 Hearse is put into the graveyard.
 
+use engine::game::object_reads::Reader;
 use engine::game::players::linked_exile_cards_for_source;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
@@ -175,7 +176,10 @@ fn crewed_hearse_counts_the_cards_exiled_with_it() {
     let obj = &runner.state().objects[&hearse];
     assert_eq!(obj.zone, Zone::Battlefield);
     assert!(obj.card_types.core_types.contains(&CoreType::Creature));
-    assert_eq!((obj.power, obj.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(2), Some(2))
+    );
 }
 
 /// CR 113.7a + CR 607.2a + CR 400.7: Hearse's `{T}` ability resolves after

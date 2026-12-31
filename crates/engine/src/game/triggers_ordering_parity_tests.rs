@@ -129,6 +129,9 @@ const CATEGORY_1_ROWS: &[&str] = &[
     // "each creature without a rope counter" census then matches every creature —
     // which creatures are exiled depends on order (CR 603.3b + CR 608.2h).
     "fraying line",
+    // Springheart Nantuko: a copied Champion of the Parish only gets a counter
+    // from the other Nantuko's Human copy if Champion enters first (CR 603.3b + CR 603.6a).
+    "springheart nantuko",
 ];
 
 /// §7 documented-conservative over-prompts: cards whose sweep decision-diff is a
@@ -251,80 +254,13 @@ const DOCUMENTED_OVER_PROMPT: &[&str] = &[
     "elvish soultiller",
     // ---- parse-blocked commutes (underneath the mis-parse, the structure
     // commutes) ----
-    // Event-object-routed "it becomes X" transformation grants: these 16 cards
-    // (17 triggers — hidden stag has two) parse the self-transformation ("it
-    // becomes ...") as a GenericEffect Continuous grant with target null and
-    // nested affected=TriggeringSource (AST measured on all 17 triggers), so
-    // each grant lands on the SHARED event object (the spell/land/entering
-    // creature) instead of the source — an "it"-pronoun mis-target that needs
-    // its own card-fix (see the issue #8500 full-db diagnosis). UNDERNEATH
-    // it, the S2 structure commutes: each copy's SourceMatchesFilter gate
-    // reads its OWN type (disjoint across siblings, and unaffected by grants
-    // that hit the event object rather than either copy), and both copies'
-    // grants are byte-identical modification lists (Set P/T, AddType, ...)
-    // applied to the same object — idempotent under the layer system, with no
-    // counters/piles/choices consumed. The spell-characteristic reads
-    // (veiled sentry's EventSource-MV P/T, opal titan's spell-color
-    // protection) are frozen event reads no sibling writes. The prompt is
-    // conservative: the event-object characteristics+membership write (the
-    // ability_rw.rs GenericEffect arm) defeats the disjointness rows.
-    // Hidden Ancients: SpellCast/Enchantment trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "hidden ancients",
-    // Hidden Herd: LandPlayed/nonbasic-land trigger, Enchantment self-gate —
-    // idempotent shared-land grant, commutes (proof in section banner).
-    "hidden herd",
-    // Hidden Gibbons: SpellCast/Instant trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "hidden gibbons",
-    // Hidden Spider: SpellCast/flying-Creature trigger, Enchantment
-    // self-gate — idempotent shared-spell grant, commutes (banner).
-    "hidden spider",
-    // Hidden Guerrillas: SpellCast/Artifact trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "hidden guerrillas",
-    // Hidden Stag: LandPlayed ×2 triggers (opponent-land/Enchantment-gate +
-    // own-land/Creature-gate) — both carry the shared-land grant shape and
-    // both commute per the banner (hence two diff lines, one ledger row).
-    "hidden stag",
-    // Opal Champion: SpellCast/Creature trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "opal champion",
-    // Opal Titan: SpellCast/Creature trigger, Enchantment self-gate, plus a
-    // frozen spell-color protection read — idempotent grant, commutes.
-    "opal titan",
-    // Opal Gargoyle: SpellCast/Creature trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "opal gargoyle",
-    // Opal Acrolith: SpellCast/Creature trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "opal acrolith",
-    // Opal Caryatid: SpellCast/Creature trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "opal caryatid",
-    // Opal Archangel: SpellCast/Creature trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "opal archangel",
-    // Veiled Sentry: SpellCast(any) trigger, Enchantment self-gate, plus a
-    // frozen EventSource-MV P/T read — idempotent grant, commutes (banner).
+    // Veiled Sentry: SpellCast(any) trigger, Enchantment self-gate. "It becomes
+    // ..." is a GenericEffect Continuous grant with affected=SelfRef, sized by
+    // the cast spell's mana value. Each copy's SourceMatchesFilter gate reads
+    // its own type and each grant writes its own source; the EventSource-MV P/T
+    // is a frozen event read no sibling writes. The structure commutes, so the
+    // prompt is conservative.
     "veiled sentry",
-    // Veiled Apparition: SpellCast(any) trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "veiled apparition",
-    // Veil of Birds: SpellCast(any) trigger, Enchantment self-gate —
-    // idempotent shared-spell grant, commutes (proof in section banner).
-    "veil of birds",
-    // Lurking Skirge: ChangesZone (creature→opponent-graveyard) trigger,
-    // Enchantment self-gate — idempotent grant on the shared dead creature,
-    // commutes (proof in section banner).
-    "lurking skirge",
-    // Romulan Bird-of-Prey: SpellCast(noncreature) + Not(SourceMatchesFilter
-    // Creature) per-source gate + PutCounter charge×2 → TriggeringSource (AST
-    // measured; Oracle "it" = the spacecraft — mistargeted to the cast spell,
-    // separate card-fix). Gates are disjoint per-copy reads; both copies add
-    // 2 charge to the SAME spell — additive (2+2 either order) — and the gate
-    // re-check reads only the copy's own type. Commutes.
-    "romulan bird-of-prey",
     // Tactical Officer: YouAttack + EventTime(PropertyAggregate power GE 8)
     // fire-time gate (evaluated at trigger time; the GE quantity is monotone
     // within the group — each copy's +1/+1 only raises total power, so a
@@ -426,9 +362,9 @@ const DOCUMENTED_OVER_PROMPT: &[&str] = &[
     // folded in here. The `over_prompt_hit members` line printed above the
     // assertion names the consumed set directly, so the next maintainer need not
     // re-derive it.
-    // UPDATE (Nov 2026 full-db reconciliation, issue #8500): those 18 landed
-    // as their own rows in this const (the "event-object-routed
-    // transformation grants" section plus "impending disaster").
+    // UPDATE (Nov 2026 full-db reconciliation, issue #8500): those 18 landed as
+    // their own rows in this const. The "it becomes ..." rows other than
+    // "veiled sentry" were removed once their "it" named the source (#12851).
     "biowaste blob",
     // ---- dynamic P/T read of frozen or per-source objects (CR 603.10a) ----
     // Token P/T = total power of the co-departed batch: a frozen LKI read no sibling's
@@ -1242,6 +1178,7 @@ fn ordering_parity_sweep() {
             "promise of tomorrow",
             "sidequest: hunt the mark",
             "spawn of mayhem",
+            "springheart nantuko",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -1280,6 +1217,7 @@ fn ctx(
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result,
         provenance: None,
     })
@@ -1300,6 +1238,7 @@ fn creature() -> TargetFilter {
 fn power_src() -> QuantityRef {
     QuantityRef::Power {
         scope: ObjectScope::Source,
+        target_slot: crate::types::ability::PowerTargetSlot::Derived,
     }
 }
 fn put_counter_all(count: QuantityExpr) -> Effect {
@@ -1311,6 +1250,7 @@ fn put_counter_all(count: QuantityExpr) -> Effect {
 }
 fn token_power_src() -> Effect {
     Effect::Token {
+        attack_requirement: None,
         enters_blocking: None,
         name: "Elemental".into(),
         power: crate::types::ability::PtValue::Fixed(1),
@@ -1375,6 +1315,7 @@ fn self_departure(id: u64, co: &[u64]) -> Option<GameEvent> {
         from: Some(Zone::Battlefield),
         to: Zone::Graveyard,
         record: Box::new(ZoneChangeRecord {
+            departed_face_down: None,
             co_departed: co.iter().map(|&x| ObjectId(x)).collect(),
             instruction_lead: None,
             ..ZoneChangeRecord::test_minimal(ObjectId(id), Some(Zone::Battlefield), Zone::Graveyard)
@@ -1405,6 +1346,7 @@ fn empty_state() -> GameState {
 fn power_event() -> QuantityRef {
     QuantityRef::Power {
         scope: ObjectScope::EventSource,
+        target_slot: crate::types::ability::PowerTargetSlot::Derived,
     }
 }
 /// R4: write the SHARED event object (`TriggeringSource` ⇒ `writes_event_object`):
@@ -1731,6 +1673,7 @@ fn n_g_dropped_target_legacy_ref_retains_batch_prompt() {
         unless_filter: None,
         filter: None,
         selection: crate::types::ability::CardSelectionMode::Chosen,
+        min_count: 0,
     };
 
     let legacy_group = vec![
@@ -1823,6 +1766,7 @@ fn ctx_c(
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     })
@@ -1867,6 +1811,7 @@ fn sacrifice_self() -> Effect {
 /// `target_player`) → the phantom write earns a `You` chain move-owner fact.
 fn search_own_creatures() -> Effect {
     Effect::SearchLibrary {
+        zone_selection: Default::default(),
         source_zones: vec![Zone::Library],
         filter: creature(),
         count: QuantityExpr::UpTo {
@@ -1918,6 +1863,7 @@ fn discard_hand(count: QuantityExpr, target: TargetFilter) -> Effect {
         unless_filter: None,
         filter: None,
         selection: crate::types::ability::CardSelectionMode::Chosen,
+        min_count: 0,
     }
 }
 fn obj_count_cmp(filter: TargetFilter, cmp: Comparator, rhs: i32) -> TriggerCondition {
@@ -2684,6 +2630,7 @@ fn b5_event_live_read_freeze_placement() {
     let ev_read = || {
         with_count(qref(QuantityRef::Power {
             scope: ObjectScope::EventSource,
+            target_slot: crate::types::ability::PowerTargetSlot::Derived,
         }))
     };
     let neg = vec![

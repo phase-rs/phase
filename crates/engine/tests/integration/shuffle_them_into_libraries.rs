@@ -2,6 +2,7 @@
 //! into the library before the shuffle — never a bare shuffle that leaves them
 //! where they were.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, Effect, LibraryInstructionActor, ReplacementDefinition,
@@ -490,7 +491,7 @@ fn drowner_compound_move_is_one_co_departure_for_dour_port_mage() {
         .objects
         .get_mut(&target)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Stun, 1);
     let hand_before = runner.state().players[P0.0 as usize].hand.len();
 
@@ -552,7 +553,7 @@ fn drowner_destroyed_in_response_still_shuffles_both_owners() {
         .objects
         .get_mut(&target)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Stun, 1);
 
     activate_onto_stack(&mut runner, drowner, 0, target);

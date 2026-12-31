@@ -383,33 +383,17 @@ export function SandboxLifeCorrection() {
       );
     };
 
-    positionPanel();
-    const triggerSlot = triggerSlotRef.current;
-    const flexWidget = triggerSlot?.closest<HTMLElement>("[data-flex-zone]");
-    const resizeObserver = typeof ResizeObserver === "undefined"
-      ? null
-      : new ResizeObserver(positionPanel);
-    if (triggerSlot) resizeObserver?.observe(triggerSlot);
-    if (panelRef.current) resizeObserver?.observe(panelRef.current);
-
-    // DraggableWidget moves the HUD with Framer Motion transforms. Those
-    // coordinates change without scroll/resize events, so follow its inline
-    // motion style updates and keep the body portal attached to the HUD.
-    const anchorObserver = flexWidget && typeof MutationObserver !== "undefined"
-      ? new MutationObserver(positionPanel)
-      : null;
-    if (flexWidget && anchorObserver) {
-      anchorObserver.observe(flexWidget, { attributes: true, attributeFilter: ["style"] });
-    }
-
-    window.addEventListener("resize", positionPanel);
-    window.addEventListener("scroll", positionPanel, true);
-    return () => {
-      resizeObserver?.disconnect();
-      anchorObserver?.disconnect();
-      window.removeEventListener("resize", positionPanel);
-      window.removeEventListener("scroll", positionPanel, true);
+    // The trigger and panel are body portals over the in-HUD slot, which can
+    // move without resizing (a dragged HUD or rail, Undo appearing, the side
+    // buttons changing places). No observer reports that, so follow it every
+    // frame; an unchanged position sets no state.
+    let frame = 0;
+    const follow = () => {
+      positionPanel();
+      frame = requestAnimationFrame(follow);
     };
+    follow();
+    return () => cancelAnimationFrame(frame);
   }, [isEligible, blockingOverlayActive, open, submitting, currentFeedback?.status]);
 
   if (!isEligible || blockingOverlayActive || !gameState) {

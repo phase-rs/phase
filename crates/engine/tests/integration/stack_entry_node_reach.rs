@@ -3,17 +3,18 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::effects::stack_reach::stack_entry_node_reach;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::AttackRelationReading;
 use engine::types::ability::{
-    AbilityCost, AbilityKind, Effect, QuantityExpr, ResolvedAbility, TargetChoiceTiming,
-    TargetFilter, TargetRef, TriggerCondition,
+    AbilityCost, AbilityKind, Effect, QuantityExpr, ResolvedAbility, StackAbilityKind,
+    TargetChoiceTiming, TargetFilter, TargetRef, TriggerCondition,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::events::GameEvent;
+use engine::types::events::{AbilityTargeter, GameEvent, Targeter};
 use engine::types::game_state::{GameState, StackEntry, StackEntryKind, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -552,7 +553,7 @@ fn arc_trail_each_damage_node_acts_on_its_own_target() {
     runner.resolve_top();
     assert_eq!(
         (
-            runner.state().objects[&first].damage_marked,
+            runner.state().objects[&first].damage_marked(Reader::Outside),
             runner.state().objects.get(&second).map(|o| o.zone)
         ),
         (2, Some(Zone::Graveyard)),
@@ -612,8 +613,8 @@ fn creature(state: &mut GameState, owner: PlayerId) -> ObjectId {
     );
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(2);
-    obj.toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
     id
 }
 
@@ -931,6 +932,84 @@ fn every_routed_single_target_effect_acts_on_its_declared_target() {
             reach(&state, entry)[0].2,
             vec![TargetRef::Object(aimed)],
             "{card}"
+        );
+    }
+}
+
+const TALON_GATES_OF_MADARA: &str = "When this land enters, up to one target creature phases out.\n{T}: Add {C}.\n{1}, {T}: Add one mana of any color.\n{4}: Put this card from your hand onto the battlefield.";
+
+/// CR 115.6: "up to one target creature phases out" with no target chosen acts
+/// on nothing; with one chosen, it acts only on that creature.
+#[test]
+fn talon_gates_phase_out_acts_on_nothing_when_its_target_is_declined() {
+    for declined in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mine = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let theirs = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+        let gates = scenario
+            .add_land_to_hand(P0, "Talon Gates of Madara")
+            .from_oracle_text(TALON_GATES_OF_MADARA)
+            .id();
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&gates].card_id;
+        runner
+            .act(GameAction::PlayLand {
+                object_id: gates,
+                card_id,
+            })
+            .expect("play Talon Gates of Madara");
+        let WaitingFor::TriggerTargetSelection { target_slots, .. } = &runner.state().waiting_for
+        else {
+            panic!(
+                "the enters trigger asks for its target, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(target_slots.len(), 1);
+        for id in [mine, theirs] {
+            assert!(
+                target_slots[0]
+                    .legal_targets
+                    .contains(&TargetRef::Object(id)),
+                "hostile fixture: a creature a population read would also name"
+            );
+        }
+        let chosen = (!declined).then_some(TargetRef::Object(theirs));
+        runner
+            .act(GameAction::ChooseTarget {
+                target: chosen.clone(),
+            })
+            .expect("answer the target prompt");
+
+        let phased_out = |runner: &GameRunner| -> Vec<TargetRef> {
+            [mine, theirs]
+                .into_iter()
+                .filter(|id| runner.state().objects[id].is_phased_out())
+                .map(TargetRef::Object)
+                .collect()
+        };
+        let top = runner.state().stack.back().expect("the enters trigger");
+        assert!(
+            top.source_id == gates && matches!(top.kind, StackEntryKind::TriggeredAbility { .. }),
+            "reach guard: the entry is the enters trigger"
+        );
+        assert!(
+            phased_out(&runner).is_empty(),
+            "reach guard: the trigger is still pending"
+        );
+        let nodes = reach(runner.state(), top.id);
+        assert_eq!(nodes.len(), 1, "reach guard: a single node");
+        assert!(matches!(nodes[0].0, Effect::PhaseOut { .. }));
+        let expected = Vec::from_iter(chosen);
+        assert_eq!(nodes[0].2, expected, "declined: {declined}");
+
+        runner.resolve_top();
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(
+            phased_out(&runner),
+            expected,
+            "engine agreement, declined: {declined}"
         );
     }
 }
@@ -1314,6 +1393,7 @@ fn push_trigger(
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -1598,7 +1678,10 @@ fn a_slot_reads_the_root_of_its_own_entry() {
     }
     assert!(runner.state().stack.len() < initial_stack_len);
     assert_eq!(runner.state().objects[&first].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&first].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&first].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(
         runner.state().objects[&second].zone,
         Zone::Graveyard,
@@ -1660,7 +1743,12 @@ fn a_batched_trigger_acts_on_every_subject_of_its_batch() {
     state.priority_player = PlayerId(0);
     let mut runner = GameRunner::from_state(state);
     runner.resolve_top();
-    let counters_on = |id| runner.state().objects[&id].counters.values().sum::<u32>();
+    let counters_on = |id| {
+        runner.state().objects[&id]
+            .counters(Reader::Outside)
+            .values()
+            .sum::<u32>()
+    };
     assert_eq!(
         (counters_on(first), counters_on(second)),
         (1, 1),
@@ -1704,6 +1792,7 @@ fn a_damage_trigger_reads_the_damaged_player_through_its_scoped_player() {
         source,
         scoped_life_loss(),
         Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 2,
@@ -1908,7 +1997,7 @@ fn entropic_battlecruiser_each_opponent_nodes_act_on_nothing() {
     let ship = scenario
         .add_creature_from_oracle(P0, "Entropic Battlecruiser", 3, 10, ENTROPIC_BATTLECRUISER)
         .id();
-    // CR 721.2a: the attack trigger is printed in the 8+ striation.
+    // CR 722.2a: the attack trigger is printed in the 8+ striation.
     scenario.with_counter(ship, CounterType::Generic("charge".to_string()), 8);
     let mut runner = scenario.build();
     runner.pass_both_players();
@@ -2271,7 +2360,11 @@ fn burst_lightning_answers_the_damage_node_its_kicker_selects() {
         assert_eq!(nodes[1].2, instead, "kicked: {kicked}");
         runner.resolve_top();
         assert_eq!(
-            runner.state().objects.get(&big).map(|o| o.damage_marked),
+            runner
+                .state()
+                .objects
+                .get(&big)
+                .map(|o| o.damage_marked(Reader::Outside)),
             Some(if kicked { 4 } else { 2 }),
             "engine agreement, kicked: {kicked}"
         );
@@ -2373,7 +2466,7 @@ fn a_repeated_node_acts_on_nothing() {
     assert!(reach(&state, entry)[0].2.is_empty());
     let runner = resolve_raw(state);
     assert_eq!(
-        runner.state().objects[&aimed].damage_marked,
+        runner.state().objects[&aimed].damage_marked(Reader::Outside),
         0,
         "engine agreement: repeated zero times"
     );
@@ -2717,7 +2810,7 @@ fn a_child_whose_targets_are_set_during_resolution_acts_on_nothing() {
     assert!(reach(&state, entry)[1].2.is_empty(), "each-target sources");
     let runner = resolve_raw(state);
     assert_eq!(
-        runner.state().objects[&recipient].damage_marked,
+        runner.state().objects[&recipient].damage_marked(Reader::Outside),
         0,
         "engine agreement: a source that is not a creature deals nothing"
     );
@@ -2762,7 +2855,10 @@ fn pariah_moves_damage_off_its_controller_so_the_damage_node_acts_on_nothing() {
             "Pariah: {with_pariah}"
         );
         runner.resolve_top();
-        let outcome = (runner.life(P0), runner.state().objects[&host].damage_marked);
+        let outcome = (
+            runner.life(P0),
+            runner.state().objects[&host].damage_marked(Reader::Outside),
+        );
         assert_eq!(
             outcome,
             if with_pariah { (20, 2) } else { (18, 0) },
@@ -2857,14 +2953,14 @@ fn a_ward_counter_never_reports_the_targeting_abilitys_source_as_acted_on() {
     for aimed_by_spell in [false, true] {
         let mut state = GameState::new_two_player(42);
         let warded = creature(&mut state, PlayerId(1));
-        let (aimer, aimed_entry) = if aimed_by_spell {
+        let (aimer, aimed_entry, targeter) = if aimed_by_spell {
             let spell = spell_object(&mut state, PlayerId(0));
             push_spell(
                 &mut state,
                 PlayerId(0),
                 node(Effect::NoOp, vec![TargetRef::Object(warded)], spell),
             );
-            (spell, spell)
+            (spell, spell, None)
         } else {
             let pinger = creature(&mut state, PlayerId(0));
             state.stack.push_back(StackEntry {
@@ -2876,7 +2972,11 @@ fn a_ward_counter_never_reports_the_targeting_abilitys_source_as_acted_on() {
                     ability: Box::new(node(Effect::NoOp, vec![TargetRef::Object(warded)], pinger)),
                 },
             });
-            (pinger, ObjectId(800))
+            let targeter = Targeter::Ability(AbilityTargeter {
+                kind: StackAbilityKind::Activated,
+                stack_entry: Some(ObjectId(800)),
+            });
+            (pinger, ObjectId(800), Some(targeter))
         };
         let ward = push_trigger(
             &mut state,
@@ -2887,18 +2987,15 @@ fn a_ward_counter_never_reports_the_targeting_abilitys_source_as_acted_on() {
                 target: TargetRef::Object(warded),
                 source_id: aimer,
                 source_controller: PlayerId(0),
-                targeter: None,
+                targeter,
             }),
         );
         let acted_on = reach(&state, ward)[0].2.clone();
-        if aimed_by_spell {
-            assert_eq!(acted_on, vec![TargetRef::Object(aimer)]);
-        } else {
-            assert!(
-                !acted_on.contains(&TargetRef::Object(aimer)),
-                "the source permanent is not what ward counters: {acted_on:?}"
-            );
-        }
+        assert_eq!(
+            acted_on,
+            vec![TargetRef::Object(aimed_entry)],
+            "ward counters the entry that targeted, not its source permanent (spell: {aimed_by_spell})"
+        );
         let runner = resolve_raw(state);
         assert!(
             !runner.state().stack.iter().any(|e| e.id == aimed_entry),
@@ -3061,7 +3158,7 @@ fn a_one_sided_fight_without_its_subject_acts_on_nothing() {
         assert!(answer.is_empty());
         let runner = resolve_raw(state);
         assert_eq!(
-            runner.state().objects[&recipient].damage_marked,
+            runner.state().objects[&recipient].damage_marked(Reader::Outside),
             0,
             "engine agreement: with no subject, no damage"
         );
@@ -3326,7 +3423,11 @@ fn source_permanent(state: &mut GameState) -> ObjectId {
 fn an_instead_node_below_the_first_instruction_acts_on_nothing() {
     let mut state = GameState::new_two_player(42);
     let aimed = creature(&mut state, PlayerId(0));
-    state.objects.get_mut(&aimed).unwrap().toughness = Some(9);
+    state
+        .objects
+        .get_mut(&aimed)
+        .unwrap()
+        .set_toughness(Some(9));
     let source = spell_object(&mut state, PlayerId(1));
     let damage = |amount: i32, target: TargetFilter| {
         effect(serde_json::json!({
@@ -3353,7 +3454,7 @@ fn an_instead_node_below_the_first_instruction_acts_on_nothing() {
     assert!(nodes[1].2.is_empty() && nodes[2].2.is_empty());
     let runner = resolve_raw(state);
     assert_eq!(
-        runner.state().objects[&aimed].damage_marked,
+        runner.state().objects[&aimed].damage_marked(Reader::Outside),
         4,
         "engine agreement: the kicked node replaces the base one"
     );
@@ -3485,6 +3586,7 @@ fn a_node_below_a_choice_published_for_a_scoped_player_acts_on_nothing() {
         let aimed = creature(&mut state, PlayerId(0));
         let source = creature(&mut state, PlayerId(1));
         let event = damaged.then_some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(0)),
             amount: 2,
@@ -3881,8 +3983,10 @@ fn a_node_that_chooses_from_the_board_below_a_pump_acts_on_nothing() {
         let mut state = GameState::new_two_player(42);
         let source = creature(&mut state, PlayerId(1));
         let object = state.objects.get_mut(&source).unwrap();
-        (object.power, object.toughness) = (Some(5), Some(5));
-        (object.base_power, object.base_toughness) = (Some(5), Some(5));
+        object.set_power(Some(5));
+        object.set_toughness(Some(5));
+        object.set_copiable_base_power(Some(5));
+        object.set_copiable_base_toughness(Some(5));
         let first = if pumped {
             effect(serde_json::json!({
                 "type": "Pump", "power": {"type": "Fixed", "value": -3},
@@ -3901,8 +4005,12 @@ fn a_node_that_chooses_from_the_board_below_a_pump_acts_on_nothing() {
             Vec::new(),
             source,
         );
-        // Every creature the filter matches, not a target to choose.
-        phase_out.optional_targeting = true;
+        // CR 115.10a: every creature the filter matches, not a target to choose.
+        // `Resolution` is how another phase-out that announces no target,
+        // "Enchanted creature phases out" (Vanishing), is timed. Synthetic: no
+        // printed phase-out selects by power. The nearest card is The City on the
+        // Edge of Forever, "All artifacts and creatures phase out".
+        phase_out.target_choice_timing = TargetChoiceTiming::Resolution;
         let mut root = node(first, Vec::new(), source);
         root.sub_ability = Some(Box::new(phase_out));
         state.stack.push_back(StackEntry {
@@ -3984,7 +4092,8 @@ fn a_group_whose_shared_quality_a_pump_may_change_acts_on_nothing() {
         let second = creature(&mut state, PlayerId(0));
         for id in [first, second] {
             let object = state.objects.get_mut(&id).unwrap();
-            (object.base_power, object.base_toughness) = (Some(2), Some(2));
+            object.set_copiable_base_power(Some(2));
+            object.set_copiable_base_toughness(Some(2));
         }
         let source = spell_object(&mut state, PlayerId(1));
         let root_effect = if pumped {
@@ -4093,7 +4202,7 @@ fn a_damage_node_whose_subject_a_redirect_reads_acts_on_nothing() {
             assert_eq!(
                 (
                     runner.life(P1),
-                    runner.state().objects[&martyrs].damage_marked
+                    runner.state().objects[&martyrs].damage_marked(Reader::Outside)
                 ),
                 if artifact { (20, 3) } else { (17, 0) },
                 "{name}: engine agreement, artifact subject: {artifact}"
@@ -4258,7 +4367,7 @@ fn warstorm_surge_at_p1(artifact: bool) -> (Vec<TargetRef>, (i32, u32)) {
     runner.resolve_top();
     let after = (
         runner.life(P1),
-        runner.state().objects[&martyrs].damage_marked,
+        runner.state().objects[&martyrs].damage_marked(Reader::Outside),
     );
     (acted_on, after)
 }
@@ -4332,7 +4441,7 @@ fn compel_brutality_planeswalker_mode(dawn_elemental: bool) -> (ObjectId, Vec<Ta
     (
         recipient,
         acted_on,
-        runner.state().objects[&recipient].damage_marked,
+        runner.state().objects[&recipient].damage_marked(Reader::Outside),
     )
 }
 
@@ -4348,4 +4457,118 @@ fn compel_brutality_planeswalker_mode_acts_on_a_recipient_that_prevents_its_dama
     let (recipient, acted_on, damage) = compel_brutality_planeswalker_mode(true);
     assert_eq!(acted_on, vec![TargetRef::Object(recipient)]);
     assert_eq!(damage, 0, "the engine's current result");
+}
+
+/// P0 casts a creature spell with two lands left open and `energy` P1 pays
+/// into Aether Spike; returns at P0's unless prompt.
+fn aether_spike_unless_prompt(energy: Option<u32>, generic: u32) -> (GameRunner, ObjectId) {
+    let (mut runner, bear_spell, _) = counter_board(
+        "Aether Spike",
+        AETHER_SPIKE,
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 1,
+        },
+    );
+    for _ in 0..2 {
+        let card_id = CardId(runner.state().next_object_id);
+        let land = create_object(
+            runner.state_mut(),
+            card_id,
+            P0,
+            "Forest".to_string(),
+            Zone::Battlefield,
+        );
+        let object = runner.state_mut().objects.get_mut(&land).expect("land");
+        object.card_types.core_types.push(CoreType::Land);
+        object.card_types.subtypes.push("Forest".to_string());
+        object.base_card_types = object.card_types.clone();
+    }
+    runner.resolve_top();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect {
+            accept: energy.is_some(),
+        })
+        .expect("answer the optional payment");
+    if let Some(amount) = energy {
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::PayAmountChoice { player, max: 2, .. } if player == P1
+            ),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::SubmitPayAmount { amount })
+            .expect("pay energy");
+    }
+    match &runner.state().waiting_for {
+        WaitingFor::UnlessPayment { player, cost, .. } => {
+            assert_eq!(*player, P0);
+            assert_eq!(
+                *cost,
+                AbilityCost::Mana {
+                    cost: ManaCost::generic(generic)
+                }
+            );
+        }
+        other => panic!("expected the unless prompt, got {other:?}"),
+    }
+    (runner, bear_spell)
+}
+
+fn untapped_lands(runner: &GameRunner, player: PlayerId) -> usize {
+    let state = runner.state();
+    state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .filter(|o| {
+            o.controller == player && o.card_types.core_types.contains(&CoreType::Land) && !o.tapped
+        })
+        .count()
+}
+
+#[test]
+fn aether_spike_tax_is_the_energy_paid() {
+    for paid in [2, 1] {
+        let (mut runner, bear_spell) = aether_spike_unless_prompt(Some(paid), paid);
+        runner
+            .act(GameAction::PayUnlessCost { pay: false })
+            .expect("decline the tax");
+        assert_eq!(runner.state().objects[&bear_spell].zone, Zone::Graveyard);
+    }
+}
+
+#[test]
+fn aether_spike_tax_paid_keeps_the_spell() {
+    let (mut runner, bear_spell) = aether_spike_unless_prompt(Some(2), 2);
+    let before = untapped_lands(&runner, P0);
+    runner
+        .act(GameAction::PayUnlessCost { pay: true })
+        .expect("pay the tax");
+    assert_eq!(runner.state().objects[&bear_spell].zone, Zone::Stack);
+    assert_eq!(before - untapped_lands(&runner, P0), 2);
+}
+
+/// CR 118.5: a {0} tax, whether zero energy was paid or the payment declined.
+#[test]
+fn aether_spike_without_energy_paid_asks_for_zero() {
+    for energy in [Some(0), None] {
+        let (mut runner, bear_spell) = aether_spike_unless_prompt(energy, 0);
+        runner
+            .act(GameAction::PayUnlessCost { pay: true })
+            .expect("pay {0}");
+        assert_eq!(runner.state().objects[&bear_spell].zone, Zone::Stack);
+        assert_eq!(runner.state().players[P1.0 as usize].energy, 2);
+    }
 }

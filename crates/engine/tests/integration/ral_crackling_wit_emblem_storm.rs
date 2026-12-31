@@ -6,6 +6,7 @@
 //! noncreature spell" trigger sees the cast spell and not its copies.
 
 use crate::support::shared_card_db;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -121,7 +122,7 @@ fn resolve_stack(runner: &mut GameRunner) -> usize {
 }
 
 fn loyalty(runner: &GameRunner, ral: ObjectId) -> Option<u32> {
-    runner.state().objects[&ral].loyalty
+    runner.state().objects[&ral].loyalty(Reader::Outside)
 }
 
 fn p1_life(runner: &GameRunner) -> i32 {
@@ -188,7 +189,10 @@ fn cast_two_spells_then_ultimate(board: &mut Board) {
         .sub_ability
         .as_ref()
         .map(|sub| sub.effect.as_ref());
-    let Some(Effect::CreateEmblem { statics, triggers }) = emblem_effect else {
+    let Some(Effect::CreateEmblem {
+        statics, triggers, ..
+    }) = emblem_effect
+    else {
         panic!("Ral's −10 creates an emblem after drawing, got {emblem_effect:?}");
     };
     assert!(triggers.is_empty());

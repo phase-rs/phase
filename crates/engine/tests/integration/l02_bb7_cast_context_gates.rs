@@ -26,6 +26,7 @@
 
 use engine::game::casting::can_cast_object_now;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::restrictions::{record_card_discarded, record_discard};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
@@ -362,7 +363,10 @@ fn cast_and_resolve(runner: &mut GameRunner, spell: ObjectId) -> CastingVariant 
 
 fn pt(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let o = &runner.state().objects[&id];
-    (o.power.unwrap_or(0), o.toughness.unwrap_or(0))
+    (
+        o.power(Reader::Outside).unwrap_or(0),
+        o.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 /// S1 — mayhem cast → OPPONENTS ONLY. Cast Sandman from the graveyard via its

@@ -13,6 +13,7 @@
 //! then carried into the replacement effect it creates.
 
 use engine::game::casting::activated_ability_definitions;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -217,7 +218,10 @@ fn words_of_war_still_replaces_draw_when_target_left() {
         p1_life,
         "the damage is not redirected anywhere else"
     );
-    assert_eq!(runner.state().objects[&bear].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 /// CR 400.7 + CR 614.6: the stored substitute keeps the announced target's
@@ -265,7 +269,7 @@ fn words_of_war_does_not_damage_a_target_that_left_and_returned() {
     assert!(!in_hand(&runner, library_top), "the draw remains replaced");
     assert_eq!(runner.state().objects[&bear].zone, Zone::Battlefield);
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         0,
         "the new incarnation must not receive the old target's damage"
     );

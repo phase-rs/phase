@@ -9,7 +9,7 @@
 
 use serde::Serialize;
 
-use crate::provider::{DecisionContext, LlmProvider};
+use crate::provider::{DecisionContext, LlmProvider, WireProtocol};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,6 +30,9 @@ pub struct ProviderCatalogEntry {
     pub display_name: &'static str,
     pub default_base_url: Option<&'static str>,
     pub default_model: &'static str,
+    /// Omitted for protocols that cannot carry an output token limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_max_output_tokens: Option<u32>,
     pub requires_api_key: bool,
     /// Where a player goes to create a key. Rendered as a link beside the key
     /// field; empty for the generic compatible endpoint, which has no vendor.
@@ -173,6 +176,29 @@ const OPENROUTER_MODELS: &[ModelOption] = &[
     },
 ];
 
+// Opper model ids are bare pool names: a pool is every vendor serving that
+// model, and Opper picks the route per request. `provider/model` pins one
+// route. The ids are a shortlist; other ids Opper serves through its Chat
+// Completions endpoint are reachable through the free-text field.
+const OPPER_MODELS: &[ModelOption] = &[
+    ModelOption {
+        id: "claude-sonnet-5",
+        label: "Claude Sonnet 5",
+    },
+    ModelOption {
+        id: "claude-opus-5",
+        label: "Claude Opus 5",
+    },
+    ModelOption {
+        id: "gemini-2.5-pro",
+        label: "Gemini 2.5 Pro",
+    },
+    ModelOption {
+        id: "deepseek-v4-pro",
+        label: "DeepSeek V4 Pro",
+    },
+];
+
 // Jev ships as an alias that always names TypeSafe's current flagship, so there
 // is nothing to pin.
 const JEV_MODELS: &[ModelOption] = &[ModelOption {
@@ -184,6 +210,15 @@ const JEV_MODELS: &[ModelOption] = &[ModelOption {
 /// loaded. The UI shows the free-text field alone for this provider.
 const COMPATIBLE_MODELS: &[ModelOption] = &[];
 
+const fn default_max_output_tokens(wire: WireProtocol) -> Option<u32> {
+    match wire {
+        WireProtocol::SystemOneRelay => None,
+        WireProtocol::OpenAiChat
+        | WireProtocol::AnthropicMessages
+        | WireProtocol::GeminiGenerateContent => Some(crate::wire::DEFAULT_MAX_OUTPUT_TOKENS),
+    }
+}
+
 const CATALOG: &[ProviderCatalogEntry] = &[
     ProviderCatalogEntry {
         provider: LlmProvider::OpenAi,
@@ -194,6 +229,7 @@ const CATALOG: &[ProviderCatalogEntry] = &[
         requires_api_key: true,
         api_key_url: "https://platform.openai.com/api-keys",
         models: OPENAI_MODELS,
+        default_max_output_tokens: default_max_output_tokens(LlmProvider::OpenAi.wire()),
         decision_contexts: LlmProvider::OpenAi.wire().decision_contexts(),
     },
     ProviderCatalogEntry {
@@ -205,6 +241,7 @@ const CATALOG: &[ProviderCatalogEntry] = &[
         requires_api_key: true,
         api_key_url: "https://console.anthropic.com/settings/keys",
         models: ANTHROPIC_MODELS,
+        default_max_output_tokens: default_max_output_tokens(LlmProvider::Anthropic.wire()),
         decision_contexts: LlmProvider::Anthropic.wire().decision_contexts(),
     },
     ProviderCatalogEntry {
@@ -216,6 +253,7 @@ const CATALOG: &[ProviderCatalogEntry] = &[
         requires_api_key: true,
         api_key_url: "https://aistudio.google.com/apikey",
         models: GEMINI_MODELS,
+        default_max_output_tokens: default_max_output_tokens(LlmProvider::Gemini.wire()),
         decision_contexts: LlmProvider::Gemini.wire().decision_contexts(),
     },
     ProviderCatalogEntry {
@@ -227,6 +265,7 @@ const CATALOG: &[ProviderCatalogEntry] = &[
         requires_api_key: true,
         api_key_url: "https://platform.deepseek.com/api_keys",
         models: DEEPSEEK_MODELS,
+        default_max_output_tokens: default_max_output_tokens(LlmProvider::DeepSeek.wire()),
         decision_contexts: LlmProvider::DeepSeek.wire().decision_contexts(),
     },
     ProviderCatalogEntry {
@@ -238,7 +277,20 @@ const CATALOG: &[ProviderCatalogEntry] = &[
         requires_api_key: true,
         api_key_url: "https://openrouter.ai/keys",
         models: OPENROUTER_MODELS,
+        default_max_output_tokens: default_max_output_tokens(LlmProvider::OpenRouter.wire()),
         decision_contexts: LlmProvider::OpenRouter.wire().decision_contexts(),
+    },
+    ProviderCatalogEntry {
+        provider: LlmProvider::Opper,
+        value: "Opper",
+        display_name: "Opper",
+        default_base_url: Some("https://api.opper.ai/v3/compat"),
+        default_model: "claude-sonnet-5",
+        requires_api_key: true,
+        api_key_url: "https://platform.opper.ai",
+        models: OPPER_MODELS,
+        default_max_output_tokens: default_max_output_tokens(LlmProvider::Opper.wire()),
+        decision_contexts: LlmProvider::Opper.wire().decision_contexts(),
     },
     ProviderCatalogEntry {
         provider: LlmProvider::OpenAiCompatible,
@@ -249,6 +301,7 @@ const CATALOG: &[ProviderCatalogEntry] = &[
         requires_api_key: false,
         api_key_url: "",
         models: COMPATIBLE_MODELS,
+        default_max_output_tokens: default_max_output_tokens(LlmProvider::OpenAiCompatible.wire()),
         decision_contexts: LlmProvider::OpenAiCompatible.wire().decision_contexts(),
     },
     ProviderCatalogEntry {
@@ -260,6 +313,7 @@ const CATALOG: &[ProviderCatalogEntry] = &[
         requires_api_key: true,
         api_key_url: "https://docs.typesafe.ai/api",
         models: JEV_MODELS,
+        default_max_output_tokens: default_max_output_tokens(LlmProvider::Jev.wire()),
         decision_contexts: LlmProvider::Jev.wire().decision_contexts(),
     },
 ];
@@ -307,6 +361,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn publishes_the_default_output_limit_except_for_jev() {
+        assert_eq!(crate::wire::DEFAULT_MAX_OUTPUT_TOKENS, 1024);
+        let default = serde_json::json!(crate::wire::DEFAULT_MAX_OUTPUT_TOKENS);
+        for entry in provider_catalog() {
+            let row = serde_json::to_value(entry).unwrap();
+            assert_eq!(row["value"], entry.provider.label());
+            let expected = (entry.provider != LlmProvider::Jev).then_some(&default);
+            assert_eq!(
+                row.get("defaultMaxOutputTokens"),
+                expected,
+                "{}",
+                entry.value
+            );
+        }
+    }
+
     /// The settings UI offers the message-thread setting from this list, so
     /// it must name exactly the providers the engine threads, in the
     /// `DecisionContext` spelling the client mirrors.
@@ -320,6 +391,7 @@ mod tests {
                 | LlmProvider::Gemini
                 | LlmProvider::DeepSeek
                 | LlmProvider::OpenRouter
+                | LlmProvider::Opper
                 | LlmProvider::OpenAiCompatible
                 | LlmProvider::Jev => serde_json::json!(["selfContained"]),
             };

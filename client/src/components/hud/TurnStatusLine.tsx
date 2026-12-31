@@ -9,6 +9,11 @@ import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 
+// A self-closing Trans slot with children gets a fresh wrapper type on every render.
+function WaitingPlayer({ name, color }: { name: string; color: string }) {
+  return <span style={{ color }}>{name}</span>;
+}
+
 /**
  * Persistent one-line "who has priority / why" narration. Fills the gap where
  * the action rail goes quiet because the local player is waiting on someone
@@ -22,7 +27,7 @@ import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
  * `compact` (short landscape screens) shows only a colored dot and the name of
  * whoever holds the decision, so the action rail fits beside the player HUD.
  */
-export function TurnStatusLine({ compact = false }: { compact?: boolean } = {}) {
+export function TurnStatusLine({ compact = false, className = "" }: { compact?: boolean; className?: string } = {}) {
   const { t } = useTranslation("game");
   const { waitingSeatId, canIActNow, reason } = useTurnStatus();
   // Hook must run unconditionally (before the early return). Resolves NEUTRAL
@@ -65,22 +70,24 @@ export function TurnStatusLine({ compact = false }: { compact?: boolean } = {}) 
     ? "border-emerald-300/50 bg-emerald-400 text-emerald-950"
     : "border-white/20 bg-slate-900/95";
 
+  // Keep the name out of the markup parsed by Trans.
+  const seatName = canIActNow ? t("player.you") : getOpponentDisplayName(waitingSeatId);
+  const waitingComponents = canIActNow ? undefined : {
+    player: <WaitingPlayer name={seatName} color={waitingSeatColor} />,
+  };
   const statusSentence = canIActNow ? (
-    t("status.yourPriority")
+    // Declaring attackers is a decision of its own, not a priority window.
+    t(reason?.id === "declareAttackers" ? "status.chooseAttackers" : "status.yourPriority")
   ) : (
-    <Trans
-      t={t}
-      i18nKey="status.waitingFor"
-      values={{ player: getOpponentDisplayName(waitingSeatId) }}
-      components={{ player: <span style={{ color: waitingSeatColor }} /> }}
-    />
+    <Trans t={t} i18nKey="status.waitingFor" components={waitingComponents} />
   );
 
   return (
     <div
       role="status"
+      data-testid="turn-status-line"
       aria-live="polite"
-      className={`group relative flex max-w-[min(22rem,calc(100vw-1.25rem))] items-center rounded-[8px] border px-2.5 py-1 text-[11px] font-medium tracking-wide shadow-[0_8px_20px_rgba(15,23,42,0.38)] ${compact ? "gap-1" : ""} ${tone} ${turnBorderClass} ${attentionClass} [@media(max-height:500px)]:px-2 [@media(max-height:500px)]:py-0.5 [@media(max-height:500px)]:text-[10px]`}
+      className={`group relative flex max-w-[min(22rem,calc(100vw-1.25rem))] items-center rounded-[8px] border px-2.5 py-1 text-[11px] font-medium tracking-wide shadow-[0_8px_20px_rgba(15,23,42,0.38)] ${compact ? "gap-1" : ""} ${tone} ${turnBorderClass} ${attentionClass} [@media(max-height:500px)]:px-2 [@media(max-height:500px)]:py-0.5 [@media(max-height:500px)]:text-[10px] ${className}`}
     >
       {compact ? (
         // The dot and the name replace the corner badge and the sentence on
@@ -93,7 +100,7 @@ export function TurnStatusLine({ compact = false }: { compact?: boolean } = {}) 
             style={canIActNow ? undefined : { backgroundColor: waitingSeatColor }}
           />
           <span aria-hidden className="truncate">
-            {canIActNow ? t("player.you") : getOpponentDisplayName(waitingSeatId)}
+            {seatName}
           </span>
           <span className="sr-only">{statusSentence}</span>
         </>
@@ -117,8 +124,8 @@ export function TurnStatusLine({ compact = false }: { compact?: boolean } = {}) 
             <Trans
               t={t}
               i18nKey="status.waitingForReason"
-              values={{ player: getOpponentDisplayName(waitingSeatId), reason: reasonText }}
-              components={{ player: <span style={{ color: waitingSeatColor }} /> }}
+              values={{ reason: reasonText }}
+              components={waitingComponents}
             />
           )}
         </GameplayTooltip>

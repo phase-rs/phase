@@ -36,10 +36,11 @@
 //!   this Siege enters, search your library for up to two basic land cards, put them onto
 //!   the battlefield tapped, then shuffle." // Awakened Skyclave: "Vigilance, haste\nAs
 //!   long as this creature is on the battlefield, it's a land in addition to its other
-//!   types.\n{T}: Add one mana of any color." (cast transformed, CR 712.8c + CR 712.13)
+//!   types.\n{T}: Add one mana of any color." (cast transformed, CR 712.6b + CR 712.10)
 //! - Lightning Bolt: "Lightning Bolt deals 3 damage to any target."
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::own_triggers_on_entry;
@@ -515,7 +516,7 @@ fn e9_the_intervening_if_exclusion_is_per_definition() {
 #[test]
 fn e10_a_spell_cast_transformed_is_read_back_face_up() {
     // CR 310.12b + CR 120.3h: Lightning Bolt removes the Siege's last defense counter,
-    // and P0 casts it transformed. CR 712.8c + CR 712.13: it enters as Awakened
+    // and P0 casts it transformed. CR 712.6b + CR 712.10: it enters as Awakened
     // Skyclave, which has no triggered ability, so the front face's enters trigger
     // does not trigger.
     let db = db();
@@ -531,12 +532,16 @@ fn e10_a_spell_cast_transformed_is_read_back_face_up() {
         // Setup only: its as-enters choice named P1; it has its printed defense.
         let obj = runner.state_mut().objects.get_mut(&siege).unwrap();
         obj.chosen_attributes.push(ChosenAttribute::Player(P1));
-        obj.counters.insert(CounterType::Defense, 3);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Defense, 3);
     }
     {
         let state = runner.state();
         assert_eq!(state.objects[&siege].protector(), Some(P1));
-        assert_eq!(state.objects[&siege].counters[&CounterType::Defense], 3);
+        assert_eq!(
+            state.objects[&siege].counters(Reader::Outside)[&CounterType::Defense],
+            3
+        );
         assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
     }
     runner.cast(bolt).target_object(siege).commit();

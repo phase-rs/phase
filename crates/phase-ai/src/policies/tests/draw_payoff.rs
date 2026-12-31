@@ -11,8 +11,8 @@ use engine::game::zones::create_object;
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, CastVariantPaid, DrawReplacementScope, Effect, ModalChoice,
     QuantityExpr, QuantityModification, QuantityRef, ReplacementCondition, ReplacementDefinition,
-    ReplacementMode, StaticDefinition, TargetFilter, TriggerCondition, TriggerConstraint,
-    TriggerDefinition, TriggerLimitSpend,
+    ReplacementMode, SharedQualityRelation, StaticDefinition, TargetFilter, TriggerCondition,
+    TriggerConstraint, TriggerDefinition, TriggerLimitSpend,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -848,11 +848,11 @@ fn activated_non_draw_ability_is_neutral() {
     assert_eq!(delta, 0.0);
 }
 
-// ─── source-sensitive constraint: AtClassLevel (CR 716) ──────────────────────
+// ─── source-sensitive constraint: AtClassLevel (CR 717) ──────────────────────
 
 /// A Class-enchantment engine at `class_level` whose level-gated
 /// "whenever you draw" payoff fires only while the Class is at `required_level`
-/// (CR 716). The engine authority reads the level from the source context.
+/// (CR 717). The engine authority reads the level from the source context.
 fn class_engine(state: &mut GameState, class_level: u8, required_level: u8) -> ObjectId {
     let card_id = CardId(state.next_object_id);
     let id = create_object(
@@ -874,7 +874,7 @@ fn class_engine(state: &mut GameState, class_level: u8, required_level: u8) -> O
     id
 }
 
-/// CR 716: an `AtClassLevel` payoff at the required level is live — the shared
+/// CR 717: an `AtClassLevel` payoff at the required level is live — the shared
 /// hypothetical authority passes the source context, so the class level is read
 /// correctly rather than treated as absent.
 #[test]
@@ -1716,7 +1716,9 @@ fn constrained_two_target_engine(state: &mut GameState) -> ObjectId {
             target_b: creature_filter(),
         },
     );
-    execute.target_constraints = vec![TargetSelectionConstraint::DifferentObjectControllers];
+    execute.target_constraints = vec![TargetSelectionConstraint::ObjectControllers {
+        relation: SharedQualityRelation::DoesNotShare,
+    }];
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Enchantment);
     obj.trigger_definitions

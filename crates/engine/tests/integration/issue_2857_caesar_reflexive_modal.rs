@@ -29,6 +29,7 @@
 //! CR 508.4: tokens that enter tapped and attacking. CR 120.1: damage.
 //! CR 603.12: reflexive `When you do`. CR 700.2b: modal choice.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -239,8 +240,16 @@ fn caesar_attack_with_sacrifice_prompts_modal_and_makes_tokens() {
     for &t in &tokens {
         let obj = runner.state().objects.get(&t).expect("token exists");
         assert!(obj.tapped, "Soldier tokens enter tapped (CR 508.4)");
-        assert_eq!(obj.power, Some(1), "Soldier tokens are 1/1");
-        assert_eq!(obj.toughness, Some(1), "Soldier tokens are 1/1");
+        assert_eq!(
+            obj.power(Reader::Outside),
+            Some(1),
+            "Soldier tokens are 1/1"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
+            Some(1),
+            "Soldier tokens are 1/1"
+        );
     }
     // Real combat state: both tokens are registered as attackers (CR 508.4).
     let attacking: Vec<ObjectId> = runner

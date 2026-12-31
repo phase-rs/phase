@@ -11,6 +11,7 @@
 //! - the replacement tests pin the #5443 behavior (exile + counter) that
 //!   #6517 reports as invisible, separating engine truth from display.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -32,7 +33,7 @@ fn void_counters(runner: &GameRunner, object: ObjectId) -> u32 {
         .objects
         .get(&object)
         .and_then(|card| {
-            card.counters
+            card.counters(Reader::Outside)
                 .get(&CounterType::Generic("void".to_string()))
                 .copied()
         })

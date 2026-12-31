@@ -187,10 +187,10 @@ fn set_core_types(runner: &mut GameRunner, id: ObjectId, core_types: &[CoreType]
     obj.card_types.core_types = core_types.to_vec();
     obj.base_card_types = obj.card_types.clone();
     if !core_types.contains(&CoreType::Creature) {
-        obj.power = None;
-        obj.toughness = None;
-        obj.base_power = None;
-        obj.base_toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
+        obj.set_copiable_base_power(None);
+        obj.set_copiable_base_toughness(None);
     }
 }
 

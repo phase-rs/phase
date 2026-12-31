@@ -51,6 +51,7 @@ use engine::ai_support::legal_actions;
 use engine::game::combat::{creature_cant_attack, AttackTarget};
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
@@ -1125,7 +1126,7 @@ fn leading_duration_merge_cards_unchanged() {
         Row { name: "Stolen Strategy", text: "At the beginning of your upkeep, exile the top card of each opponent's library. Until end of turn, you may cast spells from among those exiled cards, and you may spend mana as though it were mana of any color to cast those spells.", types: &["Enchantment"], subtypes: &[], keywords: &[], unimplemented: 0, links: 2, mods: 0 },
         Row { name: "Titanic Ultimatum", text: "Until end of turn, creatures you control get +5/+5 and gain first strike, trample, and lifelink.", types: &["Sorcery"], subtypes: &[], keywords: &[], unimplemented: 0, links: 1, mods: 5 },
         Row { name: "Embiggen", text: "Until end of turn, target non-Brushwagg creature gets +1/+1 for each supertype, card type, and subtype it has.", types: &["Instant"], subtypes: &[], keywords: &[], unimplemented: 0, links: 1, mods: 0 },
-        Row { name: "Sylvan Awakening", text: "Until your next turn, all lands you control become 2/2 Elemental creatures with reach, indestructible, and haste. They're still lands.", types: &["Sorcery"], subtypes: &[], keywords: &["Indestructible"], unimplemented: 0, links: 2, mods: 9 },
+        Row { name: "Sylvan Awakening", text: "Until your next turn, all lands you control become 2/2 Elemental creatures with reach, indestructible, and haste. They're still lands.", types: &["Sorcery"], subtypes: &[], keywords: &["Indestructible"], unimplemented: 0, links: 1, mods: 9 },
         Row { name: "Kitesail Larcenist", text: "Flying, ward {1}\nWhen this creature enters, for each player, choose up to one other target artifact or creature that player controls. For as long as this creature remains on the battlefield, the chosen permanents become Treasure artifacts with \"{T}, Sacrifice this artifact: Add one mana of any color\" and lose all other abilities.", types: &["Creature"], subtypes: &["Human", "Pirate"], keywords: &["Flying", "Ward"], unimplemented: 0, links: 2, mods: 5 },
         Row { name: "Dominaria's Judgment", text: "Until end of turn, creatures you control gain protection from white if you control a Plains, from blue if you control an Island, from black if you control a Swamp, from red if you control a Mountain, and from green if you control a Forest.", types: &["Instant"], subtypes: &[], keywords: &[], unimplemented: 0, links: 1, mods: 5 },
         Row { name: "Arm the Cathars", text: "Until end of turn, target creature gets +3/+3, up to one other target creature gets +2/+2, and up to one other target creature gets +1/+1. Those creatures gain vigilance until end of turn.", types: &["Sorcery"], subtypes: &[], keywords: &[], unimplemented: 0, links: 4, mods: 1 },
@@ -1505,7 +1506,7 @@ fn revenge_of_the_hunted_recovers_lure_conjunct() {
     );
     let obj = &after.objects[&bear];
     assert_eq!(
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(2), Some(2)),
         "CR 514.2: the +6/+6 expires too — all three end together"
     );
@@ -2061,7 +2062,7 @@ fn xanathar_casts_tibalt_from_the_opponents_library() {
         matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == valki)
     }));
 
-    // CR 712.11b: The public cast pipeline must prompt for Tibalt's face.
+    // CR 712.8b: The public cast pipeline must prompt for Tibalt's face.
     let cast = runner.cast(valki).modal_back_face(true).commit();
     let spell = cast.state().stack.back().expect("Tibalt on the stack");
     assert_eq!(
@@ -2088,7 +2089,7 @@ fn xanathar_casts_the_adventure_from_the_opponents_library_during_upkeep() {
         matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == giant)
     }));
 
-    // CR 715.3a: The instant is castable here even though its normal face isn't.
+    // CR 716.3a: The instant is castable here even though its normal face isn't.
     let cast = runner
         .cast(giant)
         .adventure_face(false)

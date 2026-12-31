@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Resolution state wire version 32: PostReplacementDrain.interrupted_draw; a replacement's instructions wait above the draw it interrupted"
+}

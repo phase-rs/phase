@@ -3,6 +3,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/3869
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -29,7 +30,7 @@ fn pentad_prism_remove_charge_counter_adds_mana() {
 
     {
         let obj = runner.state_mut().objects.get_mut(&prism).unwrap();
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 2);
     }
 
@@ -68,7 +69,9 @@ fn pentad_prism_remove_charge_counter_adds_mana() {
             .state()
             .objects
             .get(&prism)
-            .and_then(|o| o.counters.get(&CounterType::Generic("charge".to_string())))
+            .and_then(|o| o
+                .counters(Reader::Outside)
+                .get(&CounterType::Generic("charge".to_string())))
             .copied()
             .unwrap_or(0),
         1,

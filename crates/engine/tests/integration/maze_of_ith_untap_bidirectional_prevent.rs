@@ -24,13 +24,14 @@
 
 use super::rules::{GameScenario, Phase, P0, P1};
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 
 const MAZE_OF_ITH: &str = "{T}: Untap target attacking creature. Prevent all combat damage that would be dealt to and dealt by that creature this turn.";
 
 fn damage_marked(runner: &engine::game::scenario::GameRunner, obj: ObjectId) -> u32 {
-    runner.state().objects[&obj].damage_marked
+    runner.state().objects[&obj].damage_marked(Reader::Outside)
 }
 
 /// CR 615 + CR 608.2c + CR 701.26a/b (issue #1094): activating Maze of Ith on a

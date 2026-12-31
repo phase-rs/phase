@@ -8,6 +8,7 @@
 //! re-interprets game state. Anything the engine does not supply is recorded in
 //! [`unsupported_protocol_capabilities`] rather than inferred here.
 
+use engine::game::object_reads::Reader;
 use std::collections::{BTreeMap, HashMap};
 
 use engine::ai_support::legal_actions_for_viewer;
@@ -25,7 +26,7 @@ use engine::types::casting_costs::{CostReductionEntry, CostReductionOutcome};
 use engine::types::format::SharedZones;
 use engine::types::game_state::{
     GameState, ManaChoice, ManaChoicePrompt, MulliganDecisionPhase, PendingMulliganAction,
-    ShardChoice, StackEntryKind, WaitingFor,
+    ShardChoice, StackEntryKind, UnavailableMode, WaitingFor,
 };
 use engine::types::interaction::{
     InteractionChoice, InteractionIntentCode, InteractionOpportunity,
@@ -693,7 +694,7 @@ pub fn unsupported_protocol_capabilities() -> &'static [UnsupportedCapability] {
 /// `upstream.` = the protocol has no primitive for something the engine can do.
 /// `local.` = the protocol has the primitive but this engine cannot source it,
 /// or a documented adapter-local extension is intentionally in use.
-static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 97] = [
+static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "upstream.object-selection-missing",
         area: "prompts",
@@ -773,6 +774,12 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 97] = [
         suggested_protocol_extension: "Generalize combat damage assignment around damageSourceId, assigneeIds, assignmentControllerId, and reason.",
     },
     UnsupportedCapability {
+        code: "local.trample-damage-split-unsupported",
+        area: "combat",
+        reason: "ChooseCombatDamageAssignment has no assignee for the attacked player/planeswalker or a planeswalker's controller, so a trample split (CR 702.19b/c) cannot be expressed; with no blockers every legal answer needs one.",
+        suggested_protocol_extension: "Add attack-target and planeswalker-controller assignees (or the generalized assigneeIds shape already proposed for banding).",
+    },
+    UnsupportedCapability {
         code: "local.pass-until-unsupported",
         area: "responses",
         reason: "Phase can pass current priority through this adapter but does not yet map Manabrew pass-until stops to engine auto-pass settings.",
@@ -842,13 +849,13 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 97] = [
     UnsupportedCapability {
         code: "local.back-face-land-mode-unproducible",
         area: "actions",
-        reason: "PlayCardMode::BackFaceLand cannot be produced: GameAction::PlayLand carries no face field, and the MDFC front/back decision is a separate later action (ChooseModalFace, CR 712.12). Inferring the face from card data would be game logic in a serialization boundary, so every land play is advertised as Normal.",
+        reason: "PlayCardMode::BackFaceLand cannot be produced: GameAction::PlayLand carries no face field, and the MDFC front/back decision is a separate later action (ChooseModalFace, CR 712.9). Inferring the face from card data would be game logic in a serialization boundary, so every land play is advertised as Normal.",
         suggested_protocol_extension: "Clarify whether backFaceLand is meant to be decided at advertisement time; if so, the engine would need to resolve the face before offering the play.",
     },
     UnsupportedCapability {
         code: "local.mdfc-face-choice-unsupported",
         area: "prompts",
-        reason: "Advertising PlayLand (previously suppressed, making every land play invisible) opens a path to WaitingFor::ModalFaceChoice, for which no prompt family exists — CR 712.12's front/back choice has no counterpart in the nineteen PromptInput families.",
+        reason: "Advertising PlayLand (previously suppressed, making every land play invisible) opens a path to WaitingFor::ModalFaceChoice, for which no prompt family exists — CR 712.9's front/back choice has no counterpart in the nineteen PromptInput families.",
         suggested_protocol_extension: "Add a modal-face choice prompt carrying the two candidate faces.",
     },
     UnsupportedCapability {
@@ -1076,13 +1083,13 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 97] = [
     UnsupportedCapability {
         code: "local.coin-flip-unsupported",
         area: "prompts",
-        reason: "CR 705: Phase models coin flips and the re-flip/keep decision (GameAction::SelectCoinFlips, WaitingFor::CoinFlipKeepChoice). Choosing which flips to keep is a bounded subset selection over abstract items — ChooseFromSelection's shape — but its options carry only a label, so the flips would be distinguished by prose alone. That is the general prompt-discriminator problem noted under upstream.display-sequencing-missing rather than a coin-specific gap.",
-        suggested_protocol_extension: "None needed upstream — ChooseFromSelection fits. Adapter work.",
+        reason: "CR 705: Phase models coin flips and the re-flip/keep decision (GameAction::SelectCoinFlips, WaitingFor::CoinFlipKeepChoice). One prompt holds one set of coins per flip of the instruction, and the player keeps exactly one coin of each. With a single flip that is ChooseFromSelection's shape. With several it is one choice per set, which a single min_total/max_total bound over a flat option list cannot express: it would advertise two coins of one flip as legal, which the engine rejects. Its options also carry only a label, so the flips would be distinguished by prose alone — the general prompt-discriminator problem noted under upstream.display-sequencing-missing.",
+        suggested_protocol_extension: "None for a single flip — ChooseFromSelection fits. For several, option groups with a per-group bound on ChooseFromSelectionInput.",
     },
     UnsupportedCapability {
         code: "local.die-roll-unsupported",
         area: "prompts",
-        reason: "CR 706.6 + CR 614.1a: Phase models the die-roll ignore decision (GameAction::SelectDieRolls, WaitingFor::DieKeepChoice { results, ignorable_indices, ignore_count }). It looks like the coin-flip sibling above — a bounded subset selection over abstract items — and it shares that entry's label-only discriminator problem, since results are bare u8 naturals that a client could only tell apart by prose. But it does NOT reduce to ChooseFromSelection, and the difference is legality rather than presentation. CR 706.6's second sentence lets the player choose only among the rolls TIED for the lowest natural result, so `ignorable_indices` is a strict subset of `results`, engine-computed (roll_die.rs sets it from DieRollIgnoreOutcome::tied) and engine-enforced: engine_resolution_choices.rs rejects any submitted index outside it with EngineError::InvalidAction. ChooseFromSelectionInput carries only `options: Vec<SelectionOption>` plus `min_total`/`max_total`, and SelectionOption is { label, weight, can_repeat } — there is no per-option selectable/disabled flag. Emitting every roll under a count bound would therefore advertise as legal a selection the engine rejects (ignoring a non-lowest roll), which is the same advertise-illegal-as-legal failure refused under local.aggregate-selection-constraint-unmapped. The engine already draws this line internally: CoinFlipProjection::selectable_indices is None for CR 705.1 flips and Some(set) for CR 706.6 rolls. Coin flips need no such field and are genuinely just unwritten adapter work; die rolls are not.",
+        reason: "CR 706.6 + CR 614.1a: Phase models the die-roll ignore decision (GameAction::SelectDieRolls, WaitingFor::DieKeepChoice { results, ignorable_indices, ignore_count }). It looks like the coin-flip sibling above — a bounded subset selection over abstract items — and it shares that entry's label-only discriminator problem, since results are bare u8 naturals that a client could only tell apart by prose. But it does NOT reduce to ChooseFromSelection, and the difference is legality rather than presentation. CR 706.6's second sentence lets the player choose only among the rolls TIED for the lowest natural result, so `ignorable_indices` is a strict subset of `results`, engine-computed (roll_die.rs sets it from DieRollIgnoreOutcome::tied) and engine-enforced: engine_resolution_choices.rs rejects any submitted index outside it with EngineError::InvalidAction. ChooseFromSelectionInput carries only `options: Vec<SelectionOption>` plus `min_total`/`max_total`, and SelectionOption is { label, weight, can_repeat } — there is no per-option selectable/disabled flag. Emitting every roll under a count bound would therefore advertise as legal a selection the engine rejects (ignoring a non-lowest roll), which is the same advertise-illegal-as-legal failure refused under local.aggregate-selection-constraint-unmapped. The engine already draws this line internally: DieIgnoreProjection::selectable_indices lists the rolls the player may pick, while every coin of a CR 705.1 flip is a legal keep.",
         suggested_protocol_extension: "Give SelectionOption an optional `selectable: bool` (or ChooseFromSelectionInput an optional legal-index set), so a prompt can offer an option for display while marking it unpickable. That is the minimum needed here, and it generalizes: any prompt whose legal picks are a computed subset of what the player must SEE to understand the choice needs it — the roller has to see every roll to grasp why only the tied ones may be ignored. The label-only discriminator half remains adapter work under upstream.display-sequencing-missing.",
     },
     UnsupportedCapability {
@@ -1118,13 +1125,13 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 97] = [
     UnsupportedCapability {
         code: "local.cast-choice-unsupported",
         area: "prompts",
-        reason: "Five cast-time sub-decisions share this code: ChooseAdventureFace, ChooseModalFace (CR 712.12), ChooseAlternativeCast, ChooseCastingVariant, ChoosePermanentTypeSlot. All are pick-one-of-a-few, so ChooseFromSelection fits every one on shape. They are grouped with local.mdfc-face-choice-unsupported, which records the same hole from the prompt side for the modal-face case specifically.",
+        reason: "Five cast-time sub-decisions share this code: ChooseAdventureFace, ChooseModalFace (CR 712.9), ChooseAlternativeCast, ChooseCastingVariant, ChoosePermanentTypeSlot. All are pick-one-of-a-few, so ChooseFromSelection fits every one on shape. They are grouped with local.mdfc-face-choice-unsupported, which records the same hole from the prompt side for the modal-face case specifically.",
         suggested_protocol_extension: "None needed upstream — ChooseFromSelection covers all five; a namespaced prompt `kind` discriminator (see the crate docs' one upstream ask) would let a programmatic client tell them apart without parsing prose.",
     },
     UnsupportedCapability {
         code: "local.retarget-unsupported",
         area: "prompts",
-        reason: "CR 707.10c / CR 722.3c: a copied spell's controller may change its targets. Phase models both the keep-all shortcut (GameAction::KeepAllCopyTargets) and the per-slot change (GameAction::RetargetSpell). ChooseBoardTargets is the family for the change, and ChooseBoolean for the shortcut; the pair is unmapped, not unrepresentable.",
+        reason: "CR 707.10c / CR 723.3c: a copied spell's controller may change its targets. Phase models both the keep-all shortcut (GameAction::KeepAllCopyTargets) and the per-slot change (GameAction::RetargetSpell). ChooseBoardTargets is the family for the change, and ChooseBoolean for the shortcut; the pair is unmapped, not unrepresentable.",
         suggested_protocol_extension: "None needed upstream — adapter work.",
     },
     UnsupportedCapability {
@@ -1214,7 +1221,7 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 97] = [
     UnsupportedCapability {
         code: "local.autopass-settings-unsupported",
         area: "responses",
-        reason: "Deliberate and permanent, not a coverage gap. SetAutoPass, CancelAutoPass, SetPhaseStops, SetPriorityPassingMode, SetPriorityYield, SetMayTriggerAutoChoice, and SetTriggerOrderTemplate are client PREFERENCES that happen to travel as GameActions in Phase; none of them changes game state or answers a rules decision. Advertising them as protocol actions would invite a client to treat UI configuration as a play. The related protocol-side intents (pass.until, pass.exhaustStack) have their own entries.",
+        reason: "Deliberate and permanent, not a coverage gap. SetAutoPass, CancelAutoPass, SetPhaseStops, SetPriorityPassingMode, SetPriorityYield, SetMayTriggerAutoChoice, SetTriggerOrderTemplate, and SetLoopRecordingKey are client PREFERENCES that happen to travel as GameActions in Phase; none of them changes game state or answers a rules decision. Advertising them as protocol actions would invite a client to treat UI configuration as a play. The related protocol-side intents (pass.until, pass.exhaustStack) have their own entries.",
         suggested_protocol_extension: "None wanted upstream — see local.pass-until-unsupported and local.exhaust-stack-pass-unsupported for the two intents that DO need a contract decision.",
     },
     UnsupportedCapability {
@@ -1268,8 +1275,8 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 97] = [
     UnsupportedCapability {
         code: "local.loop-shortcut-unsupported",
         area: "responses",
-        reason: "CR 732: the interactive loop-shortcut protocol (DeclareShortcut, RespondToShortcut, DeclineShortcut, PrecastCopyShortcut) is opt-in behind Phase's LoopDetectionMode::Interactive, which a ManaBrew client never sets — so these actions are not reachable through this adapter rather than being unmappable. Left unsupported deliberately: mapping a shortcut negotiation a client cannot opt into would advertise a play it can never legally make.",
-        suggested_protocol_extension: "None needed upstream until a client can opt into interactive loop detection; CR 732.1 shortcuts are a table convention the protocol has no reason to model first.",
+        reason: "CR 733: the interactive loop-shortcut protocol (DeclareShortcut, RespondToShortcut, DeclineShortcut, PrecastCopyShortcut) is opt-in behind Phase's LoopDetectionMode::Interactive, which a ManaBrew client never sets — so these actions are not reachable through this adapter rather than being unmappable. Left unsupported deliberately: mapping a shortcut negotiation a client cannot opt into would advertise a play it can never legally make.",
+        suggested_protocol_extension: "None needed upstream until a client can opt into interactive loop detection; CR 733.1 shortcuts are a table convention the protocol has no reason to model first.",
     },
     UnsupportedCapability {
         code: "local.serum-powder-mulligan-vendor-extension",
@@ -1347,7 +1354,7 @@ pub fn build_game_view(
         winner_id,
         monarch_id: state.monarch.map(encode_player_id),
         initiative_holder_id: state.initiative.map(encode_player_id),
-        // CR 731.1: "The game starts with neither designation", so `None` is
+        // CR 732.1: "The game starts with neither designation", so `None` is
         // `Neither` rather than a missing value.
         day_time: match state.day_night {
             None => DayTime::Neither,
@@ -1454,6 +1461,9 @@ fn build_prompt_input(
         WaitingFor::DeclareAttackers {
             player: _,
             valid_attacker_ids,
+            declarer_valid_attacker_ids: _,
+            valid_attacker_ids_by_owner: _,
+            reopened_reason: _,
             valid_attack_targets,
             valid_attack_targets_by_attacker,
             attacker_constraints,
@@ -1591,7 +1601,7 @@ fn build_prompt_input(
                 .into_iter()
                 .enumerate()
                 .map(|(index, label)| {
-                    if unavailable_modes.contains(&index) {
+                    if UnavailableMode::contains_index(unavailable_modes, index) {
                         format!("{label} (unavailable)")
                     } else {
                         label
@@ -1621,6 +1631,13 @@ fn build_prompt_input(
         }
         WaitingFor::NamedChoice { .. } | WaitingFor::CostTypeChoice { .. } => {
             unsupported_prompt(waiting_for, "local.named-choice-unsupported")
+        }
+        WaitingFor::AssignCombatDamage {
+            blockers,
+            trample: Some(_),
+            ..
+        } if blockers.is_empty() => {
+            unsupported_prompt(waiting_for, "local.trample-damage-split-unsupported")
         }
         WaitingFor::AssignCombatDamage {
             attacker_id,
@@ -1666,20 +1683,23 @@ fn build_prompt_input(
         }
         WaitingFor::DigChoice { .. } => unsupported_prompt(waiting_for, "local.dig-unsupported"),
         // CR 701.9a: Discard N cards from hand — a bounded selection over a
-        // known card set, which is exactly `ChooseCardsInput`. `up_to` (CR
-        // 701.9b "discard up to N") lowers the floor to zero rather than
-        // needing a distinct prompt family.
+        // known card set, which is exactly `ChooseCardsInput`. CR 701.9b: the
+        // discarding player chooses the cards. `up_to` lowers the floor to the
+        // prompt's `min_count` rather than needing a distinct prompt family:
+        // 0 for "up to N" / "any number" (CR 107.1c: "any number" includes
+        // zero), 1 for the card's own "one or more" wording.
         WaitingFor::DiscardChoice {
             count,
             cards,
             up_to,
+            min_count,
             ..
         } => {
             let ctx = CardBuildContext { card_lookup };
             Ok(PromptInput::ChooseCards(ChooseCardsInput {
                 presentation: presentation("Discard"),
                 cards: object_vec_from_slice(&prepared.state, cards, &ctx)?,
-                min: if *up_to { 0 } else { *count },
+                min: if *up_to { *min_count } else { *count },
                 max: *count,
             }))
         }
@@ -1735,14 +1755,16 @@ fn build_prompt_input(
         // happen — a yes/no. `UnlessPaymentChooseCost` is deliberately NOT
         // folded in: it picks *among several costs*, which is a selection, not
         // a boolean, and mapping it here would misreport the question.
-        // CR 702.24a: a repeated payment that was accepted and paused at a
-        // work slice is not offered again; continuing is its only answer, so
-        // it is served as the engine's one-of list rather than as a yes/no
-        // whose "Decline" the engine would refuse.
-        WaitingFor::UnlessPayment { .. }
-            if !prepared
-                .actions
-                .contains(&GameAction::PayUnlessCost { pay: false }) =>
+        // Un-card (no CR entry): a TIMED spoken payment (Toy Boat) is not a
+        // yes/no — its "pay" answer is a stream of host-stamped sayings, which a
+        // relay client cannot author. The engine's exact candidates for it are
+        // the decline alone, so it rides the generic projection rather than
+        // advertising a "Pay" the engine would judge unpaid.
+        WaitingFor::UnlessPayment { cost, .. }
+            if engine::game::un_actions::is_timed_saying(cost)
+                || !prepared
+                    .actions
+                    .contains(&GameAction::PayUnlessCost { pay: false }) =>
         {
             interaction_prompt(prepared, card_lookup)
         }
@@ -2654,7 +2676,11 @@ pub fn translate_response(
                 // CR 701.43d: pay or decline the exert cost.
                 WaitingFor::ExertChoice { .. } => Ok(GameAction::ChooseExert { exert: value }),
                 // CR 118.12: pay the unless-cost or let the effect happen.
-                WaitingFor::UnlessPayment { .. } => Ok(GameAction::PayUnlessCost { pay: value }),
+                WaitingFor::UnlessPayment { cost, .. }
+                    if !engine::game::un_actions::is_timed_saying(cost) =>
+                {
+                    Ok(GameAction::PayUnlessCost { pay: value })
+                }
                 _ => Err(AdapterError::IllegalResponseForPrompt {
                     response_kind: "chooseBoolean",
                 }),
@@ -2797,7 +2823,8 @@ pub fn convert_available_action(
                 produced_mana: None,
             }),
         }),
-        GameAction::TapLandForMana { selection } | GameAction::ActivateManaSource { selection } => {
+        GameAction::TapLandForMana { selection, .. }
+        | GameAction::ActivateManaSource { selection } => {
             AvailableActionConversion::Available(AvailableAction {
                 id,
                 kind: AvailableActionKind::ActivateAbility(ActivatableAbilityInfo {
@@ -3005,6 +3032,11 @@ pub fn convert_available_action(
         }
         // Answered through the ChooseBoolean prompt for `WaitingFor::UnlessPayment`.
         GameAction::PayUnlessCost { .. } => AvailableActionConversion::Skip,
+        // Un-card (no CR entry): a host-stamped observation of a timed spoken
+        // unless-payment (Toy Boat). It answers `WaitingFor::UnlessPayment`, is
+        // never a priority action, and carries a host instant no relay client
+        // can author — same contract as `PayUnlessCost`.
+        GameAction::SayPhrase { .. } => AvailableActionConversion::Skip,
         // Still unmapped: picking among several sub-costs is a selection, not a
         // boolean (CR 118.12a), so it does not share the UnlessPayment prompt.
         GameAction::ChooseUnlessCostBranch { .. } => {
@@ -3081,7 +3113,8 @@ pub fn convert_available_action(
         | GameAction::SetMayTriggerAutoChoice { .. }
         | GameAction::SetReplacementAutoChoice { .. }
         | GameAction::UnAction { .. }
-        | GameAction::SetTriggerOrderTemplate { .. } => {
+        | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::SetLoopRecordingKey { .. } => {
             AvailableActionConversion::Unsupported("local.autopass-settings-unsupported")
         }
         GameAction::AssignCombatDamage { .. } => AvailableActionConversion::Skip,
@@ -3123,7 +3156,7 @@ pub fn convert_available_action(
         | GameAction::RevokeDebugPermission { .. } => {
             AvailableActionConversion::Unsupported("local.debug-action-unsupported")
         }
-        // CR 732.2a/b/c: the interactive loop-shortcut protocol is opt-in
+        // CR 733.2a/b/c: the interactive loop-shortcut protocol is opt-in
         // (`LoopDetectionMode::Interactive`) and never reached on the legacy manabrew
         // protocol — a legacy client never sets that mode.
         GameAction::DeclareShortcut { .. }
@@ -3497,14 +3530,20 @@ fn build_card_dto<L: CardTextLookup>(
             Vec::new()
         },
         power: board_state_visible
-            .then(|| object.power.map(|value| value.to_string()))
+            .then(|| object.power(Reader::Outside).map(|value| value.to_string()))
             .flatten(),
         toughness: board_state_visible
-            .then(|| object.toughness.map(|value| value.to_string()))
+            .then(|| {
+                object
+                    .toughness(Reader::Outside)
+                    .map(|value| value.to_string())
+            })
             .flatten(),
-        base_power: board_state_visible.then_some(object.base_power).flatten(),
+        base_power: board_state_visible
+            .then_some(object.copiable_base_power(Reader::Outside))
+            .flatten(),
         base_toughness: board_state_visible
-            .then_some(object.base_toughness)
+            .then_some(object.copiable_base_toughness(Reader::Outside))
             .flatten(),
         // The engine derives this from the Saga's own trigger definitions.
         final_chapter: identity_visible
@@ -3534,7 +3573,7 @@ fn build_card_dto<L: CardTextLookup>(
         },
         counters: if board_state_visible {
             object
-                .counters
+                .counters(Reader::Outside)
                 .iter()
                 .map(|(kind, count)| (kind.as_str().into_owned(), *count))
                 .collect()
@@ -3542,7 +3581,7 @@ fn build_card_dto<L: CardTextLookup>(
             BTreeMap::new()
         },
         damage: if board_state_visible {
-            object.damage_marked as i32
+            object.damage_marked(Reader::Outside) as i32
         } else {
             0
         },
@@ -3577,7 +3616,7 @@ fn build_card_dto<L: CardTextLookup>(
         } else {
             Vec::new()
         },
-        // CR 712.4a / CR 730.2: mutate and meld piles.
+        // CR 713.1a / CR 731.2: mutate and meld piles.
         merged_card_ids: if board_state_visible {
             object
                 .merged_components
@@ -4077,7 +4116,7 @@ pub fn convert_payment_action(action: &GameAction, id: String) -> PaymentActionC
                 })
             }
         }
-        GameAction::TapLandForMana { selection } => {
+        GameAction::TapLandForMana { selection, .. } => {
             PaymentActionConversion::Available(PaymentAction {
                 id,
                 kind: PaymentActionKind::ActivateManaAbility(ActivatableAbilityInfo {
@@ -4350,14 +4389,17 @@ fn output_family_matches_upstream(
             waiting_for,
             WaitingFor::ScryChoice { .. } | WaitingFor::SurveilChoice { .. }
         ),
-        UpstreamPromptOutput::ChooseBoolean(_) => matches!(
-            waiting_for,
+        UpstreamPromptOutput::ChooseBoolean(_) => match waiting_for {
             WaitingFor::OptionalEffectChoice { .. }
-                | WaitingFor::OpponentMayChoice { .. }
-                | WaitingFor::MiracleReveal { .. }
-                | WaitingFor::ExertChoice { .. }
-                | WaitingFor::UnlessPayment { .. }
-        ),
+            | WaitingFor::OpponentMayChoice { .. }
+            | WaitingFor::MiracleReveal { .. }
+            | WaitingFor::ExertChoice { .. } => true,
+            // A timed spoken payment is offered only as a selection.
+            WaitingFor::UnlessPayment { cost, .. } => {
+                !engine::game::un_actions::is_timed_saying(cost)
+            }
+            _ => false,
+        },
         // Reachable both bespoke (discard, CR 701.9b) and generically, so the
         // bespoke match stays primary and the open-prompt check carries the rest
         // rather than a list that would rot as the engine reclassifies states.
@@ -4979,25 +5021,28 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
+    use engine::game::combat::TrampleKind;
     use engine::game::conspiracy::{pending_agenda_choice, start_with_conspiracy};
     use engine::game::engine::apply_as_current;
     use engine::game::game_object::BackFaceData;
     use engine::game::interaction::bind_interaction_authority;
     use engine::game::zones::create_object;
     use engine::types::ability::{
-        CounterTriggerFilter, Effect, EffectKind, ResolvedAbility, TargetFilter, TriggerDefinition,
+        AbilityCost, CounterTriggerFilter, Effect, EffectKind, ResolvedAbility, TargetFilter,
+        TriggerDefinition,
     };
     use engine::types::card::LayoutKind;
     use engine::types::card_type::CoreType;
     use engine::types::counter::CounterType;
     use engine::types::game_state::{
-        MulliganDecisionEntry, MulliganDecisionPhase, OutsideGameChoiceEntry,
+        DamageSlot, MulliganDecisionEntry, MulliganDecisionPhase, OutsideGameChoiceEntry,
         OutsideGameChoiceSource, PayableResource, PendingCast, PendingMulliganAction, PtDirection,
         StackEntry, TargetEffectDetail, TargetSelectionProgress, TargetSelectionSlot,
     };
     use engine::types::identifiers::CardId;
     use engine::types::interaction::InteractionSessionId;
     use engine::types::triggers::TriggerMode;
+    use engine::types::un_actions::{PhrasePace, SayPhrasePayment, SayPhraseReport};
     use pretty_assertions::assert_eq;
 
     fn lookup(_: &GameObject) -> Option<String> {
@@ -5542,8 +5587,10 @@ mod tests {
             let object = state.objects.get_mut(&id).unwrap();
             object.face_down = true;
             object.tapped = true;
-            object.damage_marked = 2;
-            object.counters.insert(CounterType::Plus1Plus1, 3);
+            object.set_damage_marked(2);
+            object
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 3);
         }
 
         let view = zones_of(&state, PlayerId(0));
@@ -5621,7 +5668,7 @@ mod tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         let view = zones_of(&state, PlayerId(0));
@@ -5938,7 +5985,7 @@ mod tests {
     }
 
     /// Sibling of the above. `ChooseBoardTargets` is built from two engine
-    /// states, and only one of them can be cancelled: CR 733.1 rollback
+    /// states, and only one of them can be cancelled: CR 734.1 rollback
     /// withdraws a pending *cast*, and a triggered ability has none
     /// (`WaitingFor::TriggerTargetSelection` carries no `PendingCast`, so
     /// `allows_cancel_cast` is false and no `CancelCast` candidate is
@@ -6132,7 +6179,9 @@ mod tests {
     fn a_signed_pump_resolves_to_its_actual_direction() {
         let buff = board_target_prompt_detailed(
             EffectKind::Pump,
-            TargetEffectDetail::Modification(PtDirection::Increase),
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Increase,
+            },
         );
         assert_eq!(buff["input"]["intent"], "buff");
         assert_eq!(
@@ -6142,7 +6191,9 @@ mod tests {
 
         let debuff = board_target_prompt_detailed(
             EffectKind::Pump,
-            TargetEffectDetail::Modification(PtDirection::Decrease),
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Decrease,
+            },
         );
         assert_eq!(debuff["input"]["intent"], "debuff");
         assert_eq!(debuff["input"]["hostile"], true);
@@ -6226,6 +6277,7 @@ mod tests {
         let prepared = prepared_for(WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: ObjectId(1),
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: Some("Draw a card?".to_string()),
             may_trigger_key: None,
@@ -6337,6 +6389,9 @@ mod tests {
                 WaitingFor::DeclareAttackers {
                     player: PlayerId(0),
                     valid_attacker_ids: vec![ObjectId(1)],
+                    declarer_valid_attacker_ids: vec![],
+                    valid_attacker_ids_by_owner: Default::default(),
+                    reopened_reason: None,
                     valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
                     valid_attack_targets_by_attacker: None,
                     attacker_constraints: Default::default(),
@@ -6352,6 +6407,7 @@ mod tests {
                     blocker_constraints: Default::default(),
                     must_be_blocked_targets: Default::default(),
                     block_capacities: Default::default(),
+                    block_draft_rooms: Default::default(),
                 },
             ),
             (
@@ -6399,6 +6455,9 @@ mod tests {
         let some_map = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![ObjectId(1), ObjectId(2)],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
                 AttackTarget::Player(PlayerId(2)),
@@ -6427,6 +6486,9 @@ mod tests {
         let none_map = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: vec![ObjectId(1)],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(PlayerId(1)),
                 AttackTarget::Player(PlayerId(2)),
@@ -6490,6 +6552,44 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    /// CR 702.19c + CR 702.19d: an attacker with trample over planeswalkers and
+    /// no creature blocking it splits damage between the attacked planeswalker
+    /// and its controller. `ChooseCombatDamageAssignment` has no assignee for
+    /// either, so the prompt fails closed instead of opening one no answer can
+    /// satisfy. A trample prompt that has blockers keeps its existing mapping.
+    #[test]
+    fn unblocked_trample_damage_split_prompt_is_explicitly_unsupported() {
+        let assign = |blockers: Vec<DamageSlot>| WaitingFor::AssignCombatDamage {
+            player: PlayerId(0),
+            attacker_id: ObjectId(1),
+            total_damage: 7,
+            blockers,
+            assignment_modes: vec![],
+            trample: Some(TrampleKind::OverPlaneswalkers),
+            defending_player: PlayerId(1),
+            attack_target: AttackTarget::Planeswalker(ObjectId(2)),
+            pw_loyalty: Some(3),
+            pw_controller: Some(PlayerId(1)),
+        };
+
+        let result = build_prompt(&prepared_for(assign(vec![])), &lookup);
+        assert!(matches!(
+            result,
+            Err(AdapterError::UnsupportedPrompt {
+                code: "local.trample-damage-split-unsupported",
+                ..
+            })
+        ));
+
+        let blocked = assign(vec![DamageSlot {
+            blocker_id: ObjectId(3),
+            lethal_minimum: 2,
+        }]);
+        let json =
+            serde_json::to_value(build_prompt(&prepared_for(blocked), &lookup).unwrap()).unwrap();
+        assert_eq!(json["input"]["type"], "chooseCombatDamageAssignment");
     }
 
     const AGENDA_CARD_NAMES: [&str; 3] = ["Grizzly Bears", "Lightning Bolt", "Opt"];
@@ -6562,7 +6662,7 @@ mod tests {
             .objects
             .get_mut(&vortex)
             .expect("Psychic Vortex exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Age, 1_024);
         runner.auto_advance_to_main_phase();
         runner.advance_until_stack_empty();
@@ -6866,6 +6966,177 @@ mod tests {
         );
     }
 
+    /// An up-to discard keeps its floor as the prompt's minimum: 1 for
+    /// "discard one or more" (a minimum set by the card's own text); floor 0
+    /// keeps the empty answer ("any number", CR 107.1c).
+    #[test]
+    fn an_up_to_discard_prompt_carries_its_floor() {
+        for (min_count, expected_min) in [(1, 1), (0, 0)] {
+            let mut state = GameState::new_two_player(7);
+            let cards = ["Land A", "Land B"]
+                .into_iter()
+                .map(|name| {
+                    create_object(
+                        &mut state,
+                        CardId(1),
+                        PlayerId(0),
+                        name.to_string(),
+                        Zone::Hand,
+                    )
+                })
+                .collect::<Vec<_>>();
+            state.waiting_for = WaitingFor::DiscardChoice {
+                player: PlayerId(0),
+                count: 2,
+                cards,
+                source_id: ObjectId(100),
+                effect_kind: engine::types::ability::EffectKind::Discard,
+                up_to: true,
+                min_count,
+                unless_filter: None,
+                discard_frame: None,
+                occurrence_owner: None,
+                noun: Some(engine::types::game_state::DiscardNoun::Unrestricted),
+            };
+            bind_interaction_authority(&mut state, InteractionSessionId("floor".to_string()))
+                .expect("valid interaction authority binding");
+            let prepared =
+                prepare_snapshot_with_prompt_id(&state, PlayerId(0), "game-a", 42).unwrap();
+            let prompt = build_prompt_input(&prepared, &lookup).expect("discard prompt");
+            let PromptInput::Upstream(UpstreamPromptInput::ChooseCards(input)) = prompt else {
+                panic!("a discard is a card selection, got {prompt:?}");
+            };
+            assert_eq!(
+                (input.min, input.max),
+                (expected_min, 2),
+                "min_count={min_count}"
+            );
+        }
+    }
+
+    /// Un-card (no CR entry): a TIMED spoken payment (Toy Boat) is not a
+    /// yes/no. Its "pay" is a stream of host-stamped sayings no relay client
+    /// can author, so it must not ride the `ChooseBoolean` unless prompt —
+    /// whose "Pay" the engine would judge unpaid. The projection serves the
+    /// engine's exact candidates, which are the decline alone.
+    #[test]
+    fn a_timed_spoken_payment_offers_only_the_decline() {
+        let mut state = GameState::new_two_player(7);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Toy Boat".to_string(),
+            Zone::Battlefield,
+        );
+        state.un_actions.set_enabled(PlayerId(0), true);
+        // Manually arm the say_payment so the engine has a payment ID and
+        // repetition count. The AI candidate generator reads this to author
+        // SayPhrase with the correct payment ID and sequence.
+        state.say_payment = Some(Box::new(SayPhrasePayment::new(42, 2)));
+        state.waiting_for = WaitingFor::UnlessPayment {
+            player: PlayerId(0),
+            cost: AbilityCost::SayPhrase {
+                phrase: "Toy Boat".to_string(),
+                pace: PhrasePace::quickly(),
+                repetitions: 2,
+            },
+            pending_effect: Box::new(ResolvedAbility::new(
+                Effect::TargetOnly {
+                    target: TargetFilter::Any,
+                },
+                vec![],
+                source,
+                PlayerId(0),
+            ))
+            .into(),
+            trigger_event: None,
+            effect_description: Some("Sacrifice Toy Boat".to_string()),
+            remaining: Vec::new(),
+            affected_object: None,
+            repeat: None,
+        };
+        bind_interaction_authority(&mut state, InteractionSessionId("timed-say".to_string()))
+            .expect("valid interaction authority binding");
+
+        let prepared = prepare_snapshot_with_prompt_id(&state, PlayerId(0), "game-a", 42).unwrap();
+        let prompt = build_prompt_input(&prepared, &lookup)
+            .expect("the timed spoken payment is served by the projection");
+        let PromptInput::Upstream(UpstreamPromptInput::ChooseFromSelection(input)) = prompt else {
+            panic!("a timed spoken payment is not a ChooseBoolean, got {prompt:?}");
+        };
+        // Timed spoken payments now offer both the saying (SayPhrase) and the explicit decline.
+        // The engine-authored SayPhrase candidate includes the payment ID, next sequence, and a
+        // current timestamp; the host stamps the observation when relaying.
+        // The interaction projection sorts candidates via GameAction::cmp_stable, which orders
+        // PayUnlessCost before SayPhrase (by GameActionKind discriminant), so index 0 is
+        // the explicit decline and index 1 is the saying.
+        assert_eq!(input.options.len(), 2, "say phrase and decline are offered");
+
+        // Index 0: Explicit decline (PayUnlessCost { pay: false }) — stable sort puts this first.
+        let action_decline = translate_response(
+            42,
+            PromptOutput::ChooseFromSelection(ChooseFromSelectionOutput::SelectionDecision {
+                chosen_indices: vec![0],
+            }),
+            &prepared.prompt_context(),
+            &state,
+        )
+        .expect("decline resolves back through the engine");
+        assert_eq!(action_decline, GameAction::PayUnlessCost { pay: false });
+
+        // Index 1: Say the phrase (AI can use this; relay clients submit SayPhrase through the
+        // generic interaction which the host then stamps with its clock).
+        let action_say = translate_response(
+            42,
+            PromptOutput::ChooseFromSelection(ChooseFromSelectionOutput::SelectionDecision {
+                chosen_indices: vec![1],
+            }),
+            &prepared.prompt_context(),
+            &state,
+        )
+        .expect("saying resolves back through the engine");
+        match action_say {
+            GameAction::SayPhrase {
+                payment,
+                seq,
+                at_ms: _,
+                report,
+            } => {
+                assert_eq!(payment, 42); // the engine-minted payment ID
+                assert_eq!(seq, 1); // first saying
+                assert_eq!(report, SayPhraseReport::Saying);
+            }
+            other => panic!("expected SayPhrase, got {other:?}"),
+        }
+
+        // ChooseBoolean is not accepted for timed payments (the pace window requires
+        // host-stamped observations).
+        let err_true = translate_response(
+            42,
+            PromptOutput::ChooseBoolean(ChooseBooleanOutput::Decision { value: true }),
+            &prepared.prompt_context(),
+            &state,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err_true, AdapterError::IllegalResponseForPrompt { .. }),
+            "expected IllegalResponseForPrompt, got {err_true:?}"
+        );
+
+        let err_false = translate_response(
+            42,
+            PromptOutput::ChooseBoolean(ChooseBooleanOutput::Decision { value: false }),
+            &prepared.prompt_context(),
+            &state,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err_false, AdapterError::IllegalResponseForPrompt { .. }),
+            "expected IllegalResponseForPrompt, got {err_false:?}"
+        );
+    }
+
     /// The `Select` half of the generic path: a subset choice, not a one-of.
     ///
     /// `DiscardToHandSize` (CR 514.1) is the clearest case — discard exactly
@@ -7146,11 +7417,16 @@ mod tests {
                 source: OutsideGameChoiceSource::FaceUpExile { object_id: exiled },
                 count: 1,
                 name: "Lesson Card".to_string(),
+                max_selectable: None,
+                conflict_keys: Vec::new(),
             }],
             count: 1,
             reveal: false,
             up_to: true,
             destination: Zone::Hand,
+            constraint: Default::default(),
+            stage: Default::default(),
+            selection_mode: Default::default(),
         };
         bind_interaction_authority(&mut state, InteractionSessionId("outside-game".to_string()))
             .expect("valid interaction authority binding");
@@ -7837,7 +8113,7 @@ mod tests {
         state.objects.get_mut(&class_id).unwrap().class_level = Some(2);
         let saga = state.objects.get_mut(&saga_id).unwrap();
         saga.card_types.subtypes.push("Saga".to_string());
-        // CR 714.2: `saga_chapter` is the chapter-symbol provenance that marks a
+        // CR 715.2: `saga_chapter` is the chapter-symbol provenance that marks a
         // trigger as a chapter ability; a bare lore threshold is not one, so
         // `final_chapter_number` would report `None` without it.
         saga.trigger_definitions = vec![
@@ -7853,7 +8129,7 @@ mod tests {
                     threshold: Some(3),
                 })
                 .saga_chapter(3),
-            // CR 714.2: a lore threshold WITHOUT chapter-symbol provenance is not
+            // CR 715.2: a lore threshold WITHOUT chapter-symbol provenance is not
             // a chapter ability. Its threshold is deliberately higher than the
             // real final chapter, so this fixture fails if `final_chapter_number`
             // ever regresses to inferring chapters from thresholds.
@@ -9268,15 +9544,15 @@ mod tests {
     #[test]
     fn unsupported_capability_registry_is_well_formed() {
         let capabilities = unsupported_protocol_capabilities();
-        // 97: + `local.library-arrangement-unsupported` (the ordered top and bottom
-        // piles of `GameAction::ArrangeLibraryTop` have no ManaBrew action kind).
-        assert_eq!(capabilities.len(), 97);
+        // 98: + `local.trample-damage-split-unsupported` (an unblocked trample
+        // split has no assignee for the attacked planeswalker or its controller).
+        assert_eq!(capabilities.len(), 98);
 
         let codes: HashSet<_> = capabilities
             .iter()
             .map(|capability| capability.code)
             .collect();
-        assert_eq!(codes.len(), 97, "capability codes must be unique");
+        assert_eq!(codes.len(), 98, "capability codes must be unique");
 
         for capability in capabilities {
             assert!(

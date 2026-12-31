@@ -19,6 +19,7 @@
 //! milled trigger fires as a consequence. No synthetic `GameEvent` is injected.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, TargetRef};
@@ -805,7 +806,7 @@ fn p1p1_counters(runner: &engine::game::scenario::GameRunner, id: ObjectId) -> u
         .objects
         .get(&id)
         .expect("object still present")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

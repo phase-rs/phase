@@ -10,6 +10,9 @@ vi.mock("framer-motion", async (importOriginal) => ({
 
 import { TurnBanner } from "../TurnBanner";
 import { useUiStore } from "../../../stores/uiStore";
+import { useGameStore } from "../../../stores/gameStore";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore";
+import type { WaitingFor } from "../../../adapter/types";
 import { stubBannerTitleLayout, type TitleWidths } from "../../../test/helpers/bannerTitleLayout";
 
 /** `turnBannerText`'s headline for an opponent named "Alphinaud Leveilleur" (#11117). */
@@ -41,6 +44,8 @@ describe("TurnBanner", () => {
   let layout: ReturnType<typeof stubBannerTitleLayout>;
 
   beforeEach(() => {
+    useGameStore.setState({ waitingFor: null });
+    useUiStore.setState({ diceRoll: null });
     // A phone's 388px line; the title's widths at its 48px size class.
     widths = { line: 388, oneLine: 300, longestRun: 160 };
     layout = stubBannerTitleLayout(widths);
@@ -58,6 +63,8 @@ describe("TurnBanner", () => {
       turnBannerNumber: null,
       turnBannerIsYours: false,
     });
+    useGameStore.setState({ waitingFor: null });
+    useUiStore.setState({ diceRoll: null });
   });
 
   it("centres a long name inside the side gutters, at the floor size where it has to wrap", () => {
@@ -119,5 +126,78 @@ describe("TurnBanner", () => {
     // 600px at 48px fits the 386px the title may fill at 48 × 386 / 600.
     expect(parseFloat(title.style.fontSize)).toBeCloseTo((48 * 386) / 600);
     expect(title.parentElement).toHaveClass("w-full", SIDE_GUTTERS);
+  });
+
+  describe.each([false, true])("opening screens (reduced motion: %s)", (reduced) => {
+    const prompts: (WaitingFor & { label: string })[] = [
+      {
+        label: "Declare",
+        type: "MulliganDecision",
+        data: { pending: [{ player: 2, mulligan_count: 0, phase: { type: "Declare" } }], free_first_mulligan: false },
+      },
+      {
+        label: "BottomCards",
+        type: "MulliganDecision",
+        data: { pending: [{ player: 2, mulligan_count: 1, phase: { type: "BottomCards", count: 1, then: { type: "Keep" } } }], free_first_mulligan: false },
+      },
+      {
+        label: "OpeningHandBottomCards",
+        type: "OpeningHandBottomCards",
+        data: { pending: [{ player: 2, count: 1 }], reason: { type: "TinyLeadersMultiCommander" } },
+      },
+    ];
+
+    it("leaves the viewer's companion reveal without a banner or backdrop", () => {
+      motionState.reduced = reduced;
+      const gameMode = useGameStore.getState().gameMode;
+      const activePlayerId = useMultiplayerStore.getState().activePlayerId;
+      try {
+        useGameStore.setState({ gameMode: "online" });
+        useMultiplayerStore.setState({ activePlayerId: 1 });
+        showBanner("YOUR TURN");
+        const { container } = render(<TurnBanner />);
+        expect(screen.queryByRole("status")).not.toBeNull();
+        act(() => useGameStore.setState({
+          waitingFor: { type: "CompanionReveal", data: { player: 1, eligible_companions: [] } },
+        }));
+        expect(screen.queryByRole("status")).toBeNull();
+        expect(container.childElementCount).toBe(0);
+        act(() => useGameStore.setState({
+          waitingFor: { type: "CompanionReveal", data: { player: 0, eligible_companions: [] } },
+        }));
+        expect(screen.queryByRole("status")).not.toBeNull();
+      } finally {
+        useGameStore.setState({ gameMode });
+        useMultiplayerStore.setState({ activePlayerId });
+      }
+    });
+
+    it.each(prompts)("leaves $label unobscured even for another seat", ({ label: _label, ...waitingFor }) => {
+      motionState.reduced = reduced;
+      useGameStore.setState({ waitingFor });
+      showBanner("YOUR TURN");
+      render(<TurnBanner />);
+      expect(screen.queryByRole("status")).toBeNull();
+      expect(screen.queryByText("YOUR TURN")).toBeNull();
+    });
+
+    it("removes a visible banner immediately when the starting roll appears", () => {
+      motionState.reduced = reduced;
+      showBanner("YOUR TURN");
+      render(<TurnBanner />);
+      expect(screen.queryByRole("status")).not.toBeNull();
+      act(() => useUiStore.setState({
+        diceRoll: { kind: "die", context: "startingPlayer", sides: 20, winner: 2, rolls: [{ playerId: 2, value: 17 }] },
+      }));
+      expect(screen.queryByRole("status")).toBeNull();
+    });
+
+    it("keeps ordinary ability rolls from suppressing the turn banner", () => {
+      motionState.reduced = reduced;
+      useUiStore.setState({ diceRoll: { kind: "coin", context: "ability", playerId: 2, won: true } });
+      showBanner("YOUR TURN");
+      render(<TurnBanner />);
+      expect(screen.queryByRole("status")).not.toBeNull();
+    });
   });
 });

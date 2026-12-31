@@ -13,6 +13,7 @@
 
 use engine::game::effects::attach::attach_to;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::restrictions::ability_usage_key;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
@@ -126,13 +127,13 @@ fn marvin_redonated_hankyu_damage_pays_from_hankyu() {
     activate(&mut b, host, put);
     assert_eq!(
         b.runner.state().objects[&b.hankyu]
-            .counters
+            .counters(Reader::Outside)
             .get(&counter("aim")),
         Some(&2)
     );
     assert_eq!(
         b.runner.state().objects[&b.host]
-            .counters
+            .counters(Reader::Outside)
             .get(&counter("aim")),
         Some(&1)
     );
@@ -151,8 +152,18 @@ fn marvin_redonated_hankyu_damage_pays_from_hankyu() {
     );
     assert!(st.stack.is_empty());
     // The cost came off Hankyu (bound), not the carrier (head).
-    assert_eq!(st.objects[&b.hankyu].counters.get(&counter("aim")), None);
-    assert_eq!(st.objects[&b.host].counters.get(&counter("aim")), Some(&1));
+    assert_eq!(
+        st.objects[&b.hankyu]
+            .counters(Reader::Outside)
+            .get(&counter("aim")),
+        None
+    );
+    assert_eq!(
+        st.objects[&b.host]
+            .counters(Reader::Outside)
+            .get(&counter("aim")),
+        Some(&1)
+    );
     // Composite cost paid atomically: Marvin tapped, damage equals the two
     // counters removed from Hankyu.
     assert!(st.objects[&b.marvin].tapped);
@@ -165,7 +176,7 @@ fn marvin_redonated_hankyu_damage_pays_from_hankyu() {
 /// activation resolves. Zero damage is then not dealt at all, so life is
 /// unchanged. Every assertion below is resolution evidence an
 /// abandon-after-tap defect cannot satisfy: the activation must reach target
-/// selection (CR 601.2c — a reversed payment per CR 602.2b + CR 733.1 never
+/// selection (CR 601.2c — a reversed payment per CR 602.2b + CR 734.1 never
 /// gets there), sit on the stack as Marvin's ability (CR 602.2a), and record
 /// its turn tally before the stack drains.
 #[test]
@@ -177,14 +188,14 @@ fn marvin_redonated_hankyu_damage_resolves_with_zero_counters() {
         .expect("reach: Marvin carries the re-donated Hankyu damage ability");
     assert_eq!(
         b.runner.state().objects[&b.hankyu]
-            .counters
+            .counters(Reader::Outside)
             .get(&counter("aim")),
         None
     );
 
     // Announcement + payment complete: the composite cost ({T} plus remove
     // zero) pays, so the engine asks for the damage target. A payment failure
-    // would reverse the whole action (CR 602.2b + CR 733.1) and return to
+    // would reverse the whole action (CR 602.2b + CR 734.1) and return to
     // Priority with no target prompt.
     let marvin = b.marvin;
     b.runner
@@ -246,7 +257,17 @@ fn marvin_redonated_hankyu_damage_resolves_with_zero_counters() {
     assert!(st.objects[&marvin].tapped);
     // Zero removed from Hankyu (the bound granter), nothing from the carrier,
     // and no damage: a source that would deal 0 damage deals none (CR 120.8).
-    assert_eq!(st.objects[&b.hankyu].counters.get(&counter("aim")), None);
-    assert_eq!(st.objects[&b.host].counters.get(&counter("aim")), Some(&1));
+    assert_eq!(
+        st.objects[&b.hankyu]
+            .counters(Reader::Outside)
+            .get(&counter("aim")),
+        None
+    );
+    assert_eq!(
+        st.objects[&b.host]
+            .counters(Reader::Outside)
+            .get(&counter("aim")),
+        Some(&1)
+    );
     assert_eq!(st.players[1].life, 20);
 }

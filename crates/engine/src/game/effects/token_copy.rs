@@ -1,10 +1,15 @@
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::game_object::{
-    BackFaceData, DisplayIdentity, DisplaySource, GameObject, MergeKind,
+    BackFaceData, DisplayIdentity, DisplaySource, GameObject, LinkedColor, MergeKind,
 };
-use crate::game::layers::{compute_current_copiable_values, remove_core_type, remove_subtype_set};
+use crate::game::layers::{
+    compute_current_copiable_values, remove_core_type, remove_subtype_set,
+    subtype_matches_core_types,
+};
+use crate::game::object_reads::Reader;
 use crate::game::quantity::resolve_quantity;
+use crate::game::targeting::HostProvenance;
 use crate::game::{targeting, zones};
 use crate::types::ability::{
     ChosenAttribute, ContinuousModification, CopiableValues, Duration, Effect, EffectError,
@@ -12,25 +17,30 @@ use crate::types::ability::{
     TriggerCondition, TriggerDefinition,
 };
 use crate::types::card::{LayoutKind, PrintedLoyalty};
+use crate::types::card_type::CardType;
 #[cfg(test)]
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    CopyTokenEntryTail, GameState, LiminalEntry, OfferedBatchCustody, PendingCopyTokenBatch,
-    PendingCopyTokenResolution, PendingCounterPostAction, PendingLiminalEntryResume, WaitingFor,
+    battlefield_departure_source_context_from_record, BattlefieldDepartureSourceContext, ChainStep,
+    CopyTokenEntryTail, DepartedCopySource, GameState, LiminalEntry, OfferedBatchCustody,
+    PendingCopyTokenBatch, PendingCopyTokenResolution, PendingCounterPostAction,
+    PendingLiminalEntryResume, TriggerSourceContext, WaitingFor, ZoneChangeRecord,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{
-    CopiedDoubleFaces, CopyTokenSpec, CounterCause, EtbTapState, ProposedEvent, TokenAttackRequest,
-    TokenCharacteristics, TokenSpec,
+    CopiedDoubleFaces, CopiedFaceUp, CopyTokenSpec, CounterCause, EtbTapState, ProposedEvent,
+    TokenAttackRequest, TokenBlockingChoice, TokenCharacteristics, TokenSpec,
 };
 use crate::types::resolution::ChildStackDepth;
 use crate::types::resolved_commands::{
-    ResolvedCopyBodyModifications, ResolvedTokenBody, ResolvedTokenCreationCommand,
+    ResolvedContinuousEffectEdit, ResolvedCopyBodyModifications, ResolvedRulesCommand,
+    ResolvedTokenBody, ResolvedTokenCreationCommand,
 };
 use crate::types::zones::Zone;
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -132,9 +142,9 @@ pub(crate) fn resolve_copy_token_specs(
     // object refs and the resolver creates one copy per target.
     //
     // Zone-eligibility: unlike `Bounce` / `ChangeZone`, a copy source other
-    // than the ability's own source is read live through `copy_source`
-    // (`compute_current_copiable_values`, which is zone-agnostic) — so such
-    // a source in the graveyard is fine.
+    // than the ability's own source is read through `copy_source`: an
+    // incarnation the trigger event names by its last-known copiable values
+    // once it has left (CR 608.2h), any other referent live.
     //
     // CR 109.4 + CR 115.1: `CopyTokenOf` may carry a *player* target in
     // `ability.targets` — the `owner` slot for "target opponent creates a
@@ -143,41 +153,39 @@ pub(crate) fn resolve_copy_token_specs(
     // otherwise see the owner player as a non-empty `ability.targets` and
     // fail to fall back to the source object. Resolve against an
     // object-only view so the two axes never cross-contaminate.
-    let object_only_ability;
-    let resolution_ability = if ability
-        .targets
-        .iter()
-        .any(|t| matches!(t, TargetRef::Player(_)))
-    {
-        let mut narrowed = ability.clone();
-        // An occurrence projection: object occurrences keep their pins.
-        let objects: Vec<usize> = narrowed
-            .targets
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| matches!(t, TargetRef::Object(_)))
-            .map(|(position, _)| position)
-            .collect();
-        narrowed.project_target_occurrences(&objects);
-        object_only_ability = narrowed;
-        &object_only_ability
-    } else {
-        ability
-    };
+    let resolution_ability = object_only_view(ability);
+    let resolution_ability = resolution_ability.as_ref();
 
-    // CR 608.2h + CR 707.2: "a copy of this creature" (`SelfRef`) reads its own
-    // source through `copy_source`, which supplies the source's last-known
-    // copiable values once it has left the zone the ability identified it in.
-    // An inferred own-source "copy of it" (`ParentTarget` / `None` with no
-    // propagated targets) reads the source the same way, so a departed source
-    // still supplies its last-known copiable values (Nacatl War-Pride ruling).
-    let reads_own_source = copies_own_source(&ability.effect)
-        || (source_filter.is_none()
-            && targeting::infers_own_source(state, resolution_ability, target_filter));
+    let reads_own_source = reads_own_copy_source(
+        state,
+        resolution_ability,
+        state.current_trigger_event.as_ref(),
+        &state.current_trigger_events,
+    );
+    let attached_sources = if copies_attachment_host(&ability.effect) {
+        // CR 400.7 + CR 608.2h: name the host of the captured source incarnation.
+        match targeting::source_attachment_host_provenance(state, ability) {
+            HostProvenance::Live(host) => Some(
+                CopySource::live(state, host.object_id)
+                    .into_iter()
+                    .collect(),
+            ),
+            HostProvenance::Departed { host, record } => Some(
+                CopySource::departed_attachment_host(state, host, record)
+                    .into_iter()
+                    .collect(),
+            ),
+            HostProvenance::Unknown => Some(Vec::new()),
+        }
+    } else {
+        None
+    };
     let copy_sources: Vec<CopySource> = if reads_own_source {
         copy_source(state, ability, CopySourceReferent::OwnSource)
             .into_iter()
             .collect()
+    } else if let Some(sources) = attached_sources {
+        sources
     } else {
         let copy_source_ids: Vec<ObjectId> = if let Some(source_filter) = source_filter {
             let zones = {
@@ -291,8 +299,17 @@ pub(crate) fn resolve_copy_token_specs(
         copy_source_ids
             .into_iter()
             .map(|id| {
-                copy_source(state, ability, CopySourceReferent::Object(id))
-                    .ok_or(EffectError::ObjectNotFound(id))
+                let referent = state
+                    .current_trigger_event
+                    .as_ref()
+                    .and_then(|event| {
+                        targeting::event_context_incarnation(target_filter, event, id)
+                    })
+                    .map_or(
+                        CopySourceReferent::Object(id),
+                        CopySourceReferent::Incarnation,
+                    );
+                copy_source(state, ability, referent).ok_or(EffectError::ObjectNotFound(id))
             })
             .collect::<Result<_, _>>()?
     };
@@ -323,7 +340,9 @@ pub(crate) fn resolve_copy_token_specs(
         // CR 707.8a: read before `source.values` moves into the spec.
         let double_faced = copied_double_faces(state, &source);
         specs.push(CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(source.values),
             // Created copy-tokens derive their descriptor from their
             // own base at injection (copy exceptions included), so the
@@ -363,6 +382,110 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    let Some(batches) = collect_copy_batches(state, ability, None, events)? else {
+        return Ok(());
+    };
+    finish_copy_token_batches(state, ability, batches, events)
+}
+
+/// CR 509.4 + CR 614.1a + CR 614.6: resolve one Mirror Match instruction whose
+/// per-attacker copies enter blocking the attacker they copy. Each request is a
+/// `CopyTokenOf` ability for one attacker plus the live attacker incarnation
+/// pin; all requests' batches are proposed through one `CreateToken` event so a
+/// replacement pause parks one owner for every attacker and resumes them
+/// together. The pin rides each [`CopyTokenSpec::blocking_attacker`] so token
+/// entry places the block even after a replacement pause.
+pub(crate) fn resolve_blocking_attackers(
+    state: &mut GameState,
+    requests: Vec<(ResolvedAbility, ObjectIncarnationRef)>,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let mut batches: Vec<PendingCopyTokenBatch> = Vec::new();
+    let mut effect_kind = EffectKind::CopyTokenOf;
+    let mut source_id = ObjectId(0);
+    for (index, (ability, blocking_attacker)) in requests.into_iter().enumerate() {
+        if index == 0 {
+            effect_kind = EffectKind::from(&ability.effect);
+            source_id = ability.source_id;
+        }
+        // `resolve_token_owner` reads the same owner filter for every request;
+        // if the creator has left, `no_token` already emitted the applicable
+        // EffectResolved and cleared the ledger.
+        let Some(mut request_batches) =
+            collect_copy_batches(state, &ability, Some(blocking_attacker), events)?
+        else {
+            return Ok(());
+        };
+        batches.append(&mut request_batches);
+    }
+    if batches.is_empty() {
+        state.last_created_token_ids.clear();
+        events.push(GameEvent::EffectResolved {
+            kind: effect_kind,
+            source_id,
+            subject: None,
+        });
+        return Ok(());
+    }
+    drive_copy_token_batches(
+        state,
+        VecDeque::from(batches),
+        effect_kind,
+        source_id,
+        events,
+    );
+    Ok(())
+}
+
+fn finish_copy_token_batches(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    batches: Vec<PendingCopyTokenBatch>,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    if batches.is_empty() {
+        // CR 609.3 + CR 101.3: "Do as much as possible" — when the copy source
+        // resolves empty, `CopyTokenOf` is a clean zero-token no-op rather than an
+        // error. This is required for an unattached Springheart Nantuko: its
+        // `target: AttachedTo` host resolves empty when the card is not bestowed
+        // onto a creature, so the copy makes nothing and the chained
+        // `Not(IfYouDo)` Insect-token fallback can still fire. `EffectResolved` is
+        // still emitted so the chain treats the effect as resolved.
+        //
+        // No tokens created — clear the per-resolution token-id ledger so a
+        // downstream "the token created this way" anaphor does not pick up a
+        // stale id from an earlier resolution. Engine bookkeeping, not a
+        // CR-specified rule.
+        state.last_created_token_ids = Vec::new();
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::from(&ability.effect),
+            source_id: ability.source_id,
+            subject: None,
+        });
+        return Ok(());
+    }
+
+    // CR 707.2 + CR 115.1d: Create `count` independent copy-tokens per copy
+    // source. All source values were read in Step 1, before the first creation,
+    // so later SBAs (e.g., legendary rule) see identical copies. The drain can
+    // pause and resume when the `CreateToken` replacement pipeline requires a
+    // CR 616.1 choice.
+    drive_copy_token_batches(
+        state,
+        VecDeque::from(batches),
+        EffectKind::from(&ability.effect),
+        ability.source_id,
+        events,
+    );
+    Ok(())
+}
+
+fn collect_copy_batches(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    blocking_attacker: Option<ObjectIncarnationRef>,
+    events: &mut Vec<GameEvent>,
+) -> Result<Option<Vec<PendingCopyTokenBatch>>, EffectError> {
     // Extract the owner filter from the effect; the entry state (and the
     // per-source count) resolves through the shared `CopyEntryState::resolve`
     // so an in-event substitute reads the same values.
@@ -382,57 +505,29 @@ pub fn resolve(
     let Some(token_owner) =
         crate::game::effects::token::resolve_token_owner(state, ability, owner_filter)
     else {
-        return crate::game::effects::token::no_token(state, ability, events);
+        crate::game::effects::token::no_token(state, ability, events)?;
+        return Ok(None);
     };
 
     // Steps 1–2 (copy-source resolution + spec build) are the shared
     // `resolve_copy_token_specs`, also read by the in-event token substitutes.
-    let specs = resolve_copy_token_specs(state, ability, entry)?;
-
-    // CR 609.3 + CR 101.3: "Do as much as possible" — when the copy source
-    // resolves empty, `CopyTokenOf` is a clean zero-token no-op rather than an
-    // error. This is required for an unattached Springheart Nantuko: its
-    // `target: AttachedTo` host resolves empty when the card is not bestowed
-    // onto a creature, so the copy makes nothing and the chained
-    // `Not(IfYouDo)` Insect-token fallback can still fire. `EffectResolved` is
-    // still emitted so the chain treats the effect as resolved.
-    if specs.is_empty() {
-        // No tokens created — clear the per-resolution token-id ledger so a
-        // downstream "the token created this way" anaphor does not pick up a
-        // stale id from an earlier resolution. Engine bookkeeping, not a
-        // CR-specified rule.
-        state.last_created_token_ids = Vec::new();
-        events.push(GameEvent::EffectResolved {
-            kind: EffectKind::from(&ability.effect),
-            source_id: ability.source_id,
-            subject: None,
-        });
-        return Ok(());
+    let mut specs = resolve_copy_token_specs(state, ability, entry)?;
+    if let Some(attacker) = blocking_attacker {
+        for spec in &mut specs {
+            spec.set_blocking_attacker_ref(Some(attacker));
+        }
     }
 
-    // CR 707.2 + CR 115.1d: Create `count` independent copy-tokens per copy
-    // source. All source values were read in Step 1, before the first creation,
-    // so later SBAs (e.g., legendary rule) see identical copies. The drain can
-    // pause and resume when the `CreateToken` replacement pipeline requires a
-    // CR 616.1 choice.
-    let mut remaining = VecDeque::with_capacity(specs.len());
-    for spec in specs {
-        remaining.push_back(PendingCopyTokenBatch {
-            owner: token_owner,
-            count,
-            copy: Box::new(spec),
-        });
-    }
-
-    drive_copy_token_batches(
-        state,
-        remaining,
-        EffectKind::from(&ability.effect),
-        ability.source_id,
-        events,
-    );
-
-    Ok(())
+    Ok(Some(
+        specs
+            .into_iter()
+            .map(|spec| PendingCopyTokenBatch {
+                owner: token_owner,
+                count,
+                copy: Box::new(spec),
+            })
+            .collect(),
+    ))
 }
 
 /// CR 707.2 + CR 608.2h: which copy source a copy effect reads.
@@ -442,6 +537,331 @@ pub(crate) enum CopySourceReferent {
     OwnSource,
     /// An object the effect's route identified at resolution.
     Object(ObjectId),
+    /// An exact incarnation a triggering event named.
+    Incarnation(ObjectIncarnationRef),
+}
+
+fn copies_attachment_host(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::CopyTokenOf {
+            target: TargetFilter::AttachedTo,
+            source_filter: None,
+            ..
+        }
+    )
+}
+
+fn departed_attachment_host_record(
+    state: &GameState,
+    host: ObjectId,
+    index: usize,
+) -> Option<(&ZoneChangeRecord, &TriggerSourceContext)> {
+    let record = state
+        .zone_changes_this_turn
+        .get(index)
+        .filter(|record| record.object_id == host)?;
+    let BattlefieldDepartureSourceContext::Present(context) =
+        battlefield_departure_source_context_from_record(record)
+    else {
+        return None;
+    };
+    Some((record, context))
+}
+
+/// CR 400.7: relate the exact departure to the physical card's immediate arrival.
+/// Its new incarnation cannot supply the departing permanent's copiable values.
+fn immediate_printed_arrival<'a>(
+    state: &'a GameState,
+    record: &ZoneChangeRecord,
+    context: &TriggerSourceContext,
+    index: usize,
+) -> Option<&'a GameObject> {
+    let departed = context.identity.reference;
+    let printing = context
+        .printed_ref
+        .as_ref()
+        .filter(|printing| !printing.oracle_id.is_empty() && !printing.face_name.is_empty())?;
+    if record.recorded_turn_number != state.turn_number
+        || !record.departure.is_moved()
+        || context.is_token
+        || state
+            .zone_changes_this_turn
+            .iter()
+            .skip(index + 1)
+            .any(|row| row.object_id == departed.object_id)
+    {
+        return None;
+    }
+
+    state.objects.get(&departed.object_id).filter(|card| {
+        card.id == departed.object_id
+            && card.zone == record.to_zone
+            && departed.incarnation.checked_add(1) == Some(card.incarnation)
+            && card.owner == record.arrival.owner
+            && card.card_id == context.card_id
+            && card.printed_ref.as_ref() == Some(printing)
+            && !card.is_token
+    })
+}
+
+pub(crate) fn last_known_copiable_values(
+    state: &GameState,
+    incarnation: ObjectIncarnationRef,
+) -> Option<&CopiableValues> {
+    state
+        .lki_copiable_values_by_incarnation
+        .get(&incarnation.object_id)?
+        .get(&incarnation.incarnation)
+}
+
+/// CR 400.7 + CR 608.2h: prove the journal covers the departing incarnation's
+/// battlefield lifetime. CR 707.8a + CR 613.2: an install for that lifetime
+/// can change the other face even when the retained front matches print.
+fn has_copy_free_graveyard_history(
+    state: &GameState,
+    departure: &ZoneChangeRecord,
+    index: usize,
+    donor: ObjectIncarnationRef,
+    arrival: &GameObject,
+) -> bool {
+    let journal = &state.resolved_rules_journal;
+    if departure.turn_zone_change_index != index
+        || !state.incarnation_entry_record(donor).is_some_and(|entry| {
+            entry.recorded_turn_number == state.turn_number && entry.turn_zone_change_index < index
+        })
+        || journal.entries().len() as u64 != journal.next_command_ordinal().0
+    {
+        return false;
+    }
+
+    // A default empty journal has no missing ordinals. Require the exact
+    // ordinary move as positive evidence that the departure was recorded.
+    let recorded_departure = journal.entries().iter().any(|entry| {
+        matches!(entry.command.as_ref(), Some(ResolvedRulesCommand::ZoneChange(command))
+            if command.object == donor
+                && command.from == Zone::Battlefield
+                && command.to == Zone::Graveyard
+                && command.turn_zone_change_index == index
+                && command.zone_change_record.recorded_turn_number == departure.recorded_turn_number
+                && command.zone_change_record.turn_zone_change_index == index
+                && command.resulting_incarnation == arrival.incarnation
+                && command.owner == arrival.owner)
+    });
+    recorded_departure
+        && !journal.entries().iter().any(|entry| {
+            let Some(ResolvedRulesCommand::ContinuousEffect(edit)) = entry.command.as_ref() else {
+                return false;
+            };
+            let ResolvedContinuousEffectEdit::Install(install) = edit.as_ref() else {
+                return false;
+            };
+            let effect = &install.effect;
+            let can_affect_donor = match effect.affected_recipient {
+                Some(recipient) => recipient == donor,
+                None => match &effect.affected {
+                    TargetFilter::SpecificObject { id } => *id == donor.object_id,
+                    _ => true,
+                },
+            };
+            can_affect_donor
+                && effect.modifications.iter().any(|modification| {
+                    matches!(modification, ContinuousModification::CopyValues { .. })
+                })
+        })
+}
+
+/// The verified printed arrival can supply the display identity. An other
+/// face also needs evidence that the donor's copy layer left it as printed.
+fn can_supplement_graveyard_front(
+    state: &GameState,
+    record: &ZoneChangeRecord,
+    index: usize,
+    context: &TriggerSourceContext,
+    card: &GameObject,
+    values: &CopiableValues,
+) -> bool {
+    !context.face_down
+        && !context.transformed
+        && !context.transformed_permanent
+        && state.graveyard_of(card.owner).contains(&card.id)
+        && card.name == context.lki.name
+        && card.layer1_copy_effect.is_none()
+        && crate::game::transform::face_up(card) == CopiedFaceUp::Front
+        && &crate::game::printed_cards::intrinsic_copiable_values(card) == values
+        && (stored_copyable_other_face(card).is_none()
+            || has_copy_free_graveyard_history(
+                state,
+                record,
+                index,
+                context.identity.reference,
+                card,
+            ))
+}
+
+/// CR 707.8a: what a battlefield departure with no observed copy source still
+/// establishes about the departed permanent's other face.
+enum UnobservedFaces {
+    /// Face down, or a verified single-faced card: the last-known values are the whole copy.
+    ValuesOnly,
+    /// A front-up double-faced card in the public graveyard whose other face is proven as printed.
+    PrintedFront,
+    /// Nothing establishes the departed permanent's other face.
+    Unestablished,
+}
+
+fn unobserved_departure_faces(
+    state: &GameState,
+    record: &ZoneChangeRecord,
+    index: usize,
+    context: &TriggerSourceContext,
+) -> UnobservedFaces {
+    if context.face_down {
+        return UnobservedFaces::ValuesOnly;
+    }
+    if context.transformed_permanent {
+        return UnobservedFaces::Unestablished;
+    }
+
+    // Outside the public graveyard the arrival proves shape only. A stash
+    // or an overridden body cannot distinguish a single face from missing data.
+    let Some(card) = immediate_printed_arrival(state, record, context, index).filter(|card| {
+        crate::game::transform::face_up(card) == CopiedFaceUp::Front
+            && !card.is_face_down_component()
+            && !card.flipped
+            && card.specialized_color.is_none()
+            && card.merge_kind.is_none()
+            && card.merged_components.is_empty()
+            && card.layer1_copy_effect.is_none()
+    }) else {
+        return UnobservedFaces::Unestablished;
+    };
+    if stored_copyable_other_face(card).is_none() {
+        return UnobservedFaces::ValuesOnly;
+    }
+    if record.to_zone == Zone::Graveyard
+        && last_known_copiable_values(state, context.identity.reference).is_some_and(|values| {
+            can_supplement_graveyard_front(state, record, index, context, card, values)
+        })
+    {
+        UnobservedFaces::PrintedFront
+    } else {
+        UnobservedFaces::Unestablished
+    }
+}
+
+/// CR 608.2h + CR 707.8a: a pending token copy of a permanent that left the battlefield
+/// needs both of its faces, which an older save may not have recorded. `bound`
+/// is as in [`reads_unobserved_double_face`].
+pub(crate) fn lacks_departed_copy_observation(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    bound: Option<&ResolvedAbility>,
+    event: Option<&GameEvent>,
+    batch: &[GameEvent],
+) -> bool {
+    lacks_attachment_host_observation(state, ability)
+        || reads_unobserved_double_face(state, ability, bound, event, batch)
+}
+
+/// `CopySource::departed_attachment_host` supplements a printed front and
+/// reads an empty observation as no copy, so only an absent one is incomplete.
+fn lacks_attachment_host_observation(state: &GameState, ability: &ResolvedAbility) -> bool {
+    if !copies_attachment_host(&ability.effect) {
+        return false;
+    }
+    let HostProvenance::Departed {
+        host,
+        record: index,
+    } = targeting::source_attachment_host_provenance(state, ability)
+    else {
+        return false;
+    };
+    let Some((record, context)) = departed_attachment_host_record(state, host, index) else {
+        return false;
+    };
+    record.departure_copy.is_none()
+        && matches!(
+            unobserved_departure_faces(state, record, index, context),
+            UnobservedFaces::Unestablished
+        )
+}
+
+/// CR 707.8a + CR 707.8: the guard's face-read key: only an effect that creates a
+/// token copy reads a departed donor's other face; an object that becomes a copy
+/// takes the face that's up.
+fn creates_copy_token(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::CopyTokenOf { .. } | Effect::Myriad | Effect::Encore
+    )
+}
+
+/// `CopySource::last_known` reads a departed own-source or event-named donor
+/// without supplementing it, so only a verified single face is complete
+/// without an observed source.
+/// `bound` is `node` holding the targets it resolves with, `None` where an
+/// earlier instruction produces them during the resolution; the own-source
+/// donor is what the resolver binds for it.
+fn reads_unobserved_double_face(
+    state: &GameState,
+    node: &ResolvedAbility,
+    bound: Option<&ResolvedAbility>,
+    event: Option<&GameEvent>,
+    batch: &[GameEvent],
+) -> bool {
+    let own = (creates_copy_token(&node.effect)
+        && match bound {
+            Some(bound) => reads_own_copy_source(state, bound, event, batch),
+            // CR 608.2c: "it" names what the earlier instruction produces, not the ability's source.
+            None => copies_own_source(&node.effect),
+        })
+    .then(|| captured_own_source(node))
+    .flatten();
+    let named = match (&node.effect, event) {
+        (Effect::CopyTokenOf { target, .. }, Some(event))
+            if !copies_attachment_host(&node.effect) =>
+        {
+            Some((target, event))
+        }
+        _ => None,
+    };
+    let reads_donor = |donor: ObjectIncarnationRef| {
+        own == Some(donor)
+            || named.is_some_and(|(target, event)| {
+                targeting::event_context_incarnation(target, event, donor.object_id) == Some(donor)
+            })
+    };
+    let unobserved = (own.is_some() || named.is_some())
+        && state
+            .zone_changes_this_turn
+            .iter()
+            .enumerate()
+            .any(|(index, record)| {
+                record.from_zone == Some(Zone::Battlefield)
+                    && record
+                        .departure_copy
+                        .as_ref()
+                        .is_none_or(|observation| observation.source.is_none())
+                    && record.trigger_source_context().is_some_and(|context| {
+                        reads_donor(context.identity.reference)
+                            && !matches!(
+                                unobserved_departure_faces(state, record, index, context),
+                                UnobservedFaces::ValuesOnly
+                            )
+                    })
+            });
+    let parent = bound.unwrap_or(node);
+    unobserved
+        || node.child_links().any(|(step, child)| {
+            let handed = match step {
+                ChainStep::SubAbility => super::stack_reach::handed_child(parent, child),
+                ChainStep::ElseAbility | ChainStep::CoinFlipBranch { .. } => {
+                    Some(Cow::Borrowed(child))
+                }
+            };
+            reads_unobserved_double_face(state, child, handed.as_deref(), event, batch)
+        })
 }
 
 /// CR 707.2: one copy source as a copy effect reads it: the incarnation it
@@ -451,9 +871,24 @@ pub(crate) struct CopySource {
     pub(crate) incarnation: ObjectIncarnationRef,
     pub(crate) values: CopiableValues,
     pub(crate) display: DisplayIdentity,
+    departure_faces: Option<CopiedDoubleFaces>,
 }
 
 impl CopySource {
+    /// CR 614.12a + CR 707.2: reconstruct a copy source from pre-event copiable
+    /// values captured before an earlier co-entrant moved zones.
+    pub(crate) fn from_departed(
+        incarnation: ObjectIncarnationRef,
+        departed: DepartedCopySource,
+    ) -> Self {
+        Self {
+            incarnation,
+            values: departed.values,
+            display: departed.display,
+            departure_faces: departed.double_faces,
+        }
+    }
+
     /// CR 707.2: the current copiable values of an object that is still the
     /// copy source.
     fn live(state: &GameState, id: ObjectId) -> Option<Self> {
@@ -463,19 +898,43 @@ impl CopySource {
             incarnation: ObjectIncarnationRef::from_object(source),
             values,
             display: source.display_identity(),
+            departure_faces: None,
         })
     }
 
-    /// CR 608.2h + CR 707.2: the last-known copiable values of the exact
-    /// incarnation `incarnation`, recorded as it left a public zone. The
-    /// display routing is derived as the departed-source reader in
+    /// CR 608.2h + CR 707.2 + CR 707.8a: the exact incarnation `incarnation`
+    /// as it left a public zone. A battlefield departure reads its departure
+    /// observation whole; a stack departure reads its last-known copiable
+    /// values with the faces and display of its last stack object. Otherwise
+    /// the copy has only the last-known values, and the display routing is
+    /// derived as the departed-source reader in
     /// `replacement::create_entry_copy_spec_for_replacement` derives it.
     fn last_known(state: &GameState, incarnation: ObjectIncarnationRef) -> Option<Self> {
-        let values = state
-            .lki_copiable_values_by_incarnation
-            .get(&incarnation.object_id)?
-            .get(&incarnation.incarnation)?
-            .clone();
+        if let Some(donor) = state
+            .incarnation_departure_record(incarnation)
+            .and_then(|record| record.departure_copy.as_ref())
+            .and_then(|observation| observation.source.as_deref())
+        {
+            return Some(Self {
+                incarnation,
+                values: donor.values.clone(),
+                display: donor.display.clone(),
+                departure_faces: donor.double_faces.clone(),
+            });
+        }
+        let values = last_known_copiable_values(state, incarnation)?.clone();
+        if let Some(spell) = state
+            .departed_stack_spells
+            .get(&incarnation.object_id)
+            .and_then(|history| history.get(&incarnation.incarnation))
+        {
+            return Some(Self {
+                incarnation,
+                departure_faces: double_faces_of(&spell.object, &values),
+                display: spell.object.display_identity(),
+                values,
+            });
+        }
         let token_image_ref = state
             .lki_by_incarnation
             .get(&incarnation.object_id)
@@ -484,6 +943,7 @@ impl CopySource {
         Some(Self {
             incarnation,
             values,
+            departure_faces: None,
             display: DisplayIdentity {
                 display_source: if token_image_ref.is_some() {
                     DisplaySource::Token
@@ -496,6 +956,57 @@ impl CopySource {
             },
         })
     }
+
+    fn departed_attachment_host(state: &GameState, host: ObjectId, index: usize) -> Option<Self> {
+        let (record, context) = departed_attachment_host_record(state, host, index)?;
+        let incarnation = context.identity.reference;
+        if let Some(observation) = &record.departure_copy {
+            let donor = observation.source.as_deref()?;
+            return Some(Self {
+                incarnation,
+                values: donor.values.clone(),
+                display: donor.display.clone(),
+                departure_faces: donor.double_faces.clone(),
+            });
+        }
+
+        let mut donor = Self::last_known(state, incarnation)?;
+        // Old saves only captured copiable values of the face that was up.
+        // A verified, immediate public graveyard arrival can supplement a
+        // front-up donor whose historical other face is established.
+        if record.to_zone == Zone::Graveyard {
+            if let Some(card) =
+                immediate_printed_arrival(state, record, context, index).filter(|card| {
+                    can_supplement_graveyard_front(
+                        state,
+                        record,
+                        index,
+                        context,
+                        card,
+                        &donor.values,
+                    )
+                })
+            {
+                donor.departure_faces = double_faces_of(card, &donor.values);
+                donor.display = card.display_identity();
+            }
+        }
+        Some(donor)
+    }
+}
+
+/// CR 608.2h + CR 707.8a: observe both faces before moving the copy donor.
+pub(crate) fn capture_departed_copy_source(
+    state: &GameState,
+    object: &GameObject,
+) -> Option<DepartedCopySource> {
+    let source = CopySource::live(state, object.id)?;
+    let double_faces = double_faces_of(object, &source.values);
+    Some(DepartedCopySource {
+        values: source.values,
+        display: source.display,
+        double_faces,
+    })
 }
 
 /// CR 608.2h + CR 707.2 + CR 400.7: the single authority for what a copy
@@ -515,6 +1026,12 @@ pub(crate) fn copy_source(
 ) -> Option<CopySource> {
     match referent {
         CopySourceReferent::Object(id) => CopySource::live(state, id),
+        // CR 400.7 + CR 608.2h: once the named incarnation has left, the copy
+        // reads its last-known copiable values, never its new object.
+        CopySourceReferent::Incarnation(pin) if pin.is_current(state) => {
+            CopySource::live(state, pin.object_id)
+        }
+        CopySourceReferent::Incarnation(pin) => CopySource::last_known(state, pin),
         CopySourceReferent::OwnSource if ability.source_is_current(state) => {
             CopySource::live(state, ability.source_id)
         }
@@ -527,8 +1044,8 @@ pub(crate) fn copy_source(
 /// CR 707.8a: the faces a token copy of `source` gets. `None` unless the copy
 /// source is a live double-faced permanent or double-faced card whose faces the
 /// token can carry; the token is then single-faced, with the copiable values of
-/// the face that's up (CR 707.8). A departed donor read through last-known
-/// information also gives `None`, a known gap rather than the CR 707.8a answer.
+/// the face that's up (CR 707.8). A departed donor carries the faces
+/// it had as it left.
 ///
 /// [`transform::stored_double_face`](crate::game::transform::stored_double_face)
 /// answers whether the donor is double-faced. The checks here are the copy's own:
@@ -539,49 +1056,54 @@ pub(crate) fn copied_double_faces(
     state: &GameState,
     source: &CopySource,
 ) -> Option<CopiedDoubleFaces> {
-    // CR 400.7: the faces are read only from the object the copy read its values
-    // from, never from a later object under the same id. A departed donor read
-    // through last-known information therefore gives none, and its token is
-    // single-faced. That is a known gap, not the CR 707.8a answer, which would
-    // make that token double-faced too. Examples: Blade of Selves ("Equipped
-    // creature has myriad.") after the attacker has left; Saw in Half.
-    // Last-known information records no other face. The gap predates this change.
+    // CR 400.7: read the live faces only from the bound incarnation. An
+    // own-source copy without departure face data still has only its LKI values.
+    if let Some(faces) = &source.departure_faces {
+        return Some(faces.clone());
+    }
     let obj = state
         .objects
         .get(&source.incarnation.object_id)
         .filter(|obj| ObjectIncarnationRef::from_object(obj) == source.incarnation)?;
+    double_faces_of(obj, &source.values)
+}
+
+fn stored_copyable_other_face(obj: &GameObject) -> Option<&BackFaceData> {
     // CR 712.1 + CR 111.10i: only a double-faced card or double-faced token has an
     // other face. `stored_double_face` refuses a face-down stash (CR 708.2), a
-    // merged permanent (CR 730.2i), a Room and every single-faced alternative.
+    // merged permanent (CR 731.2i), a Room and every single-faced alternative.
     let stored = crate::game::transform::stored_double_face(obj)?;
-    // Meld is refused. CR 712.4b: a meld card's back face determines
-    // characteristics only as half of a melded permanent; CR 712.4c: meld cards
-    // can't transform. `Mutate | Augment` were already refused above (CR 730.2i).
+    // Meld is refused. CR 713.1b: a meld card's back face determines
+    // characteristics only as half of a melded permanent; CR 713.1c: meld cards
+    // can't transform. `Mutate | Augment` were already refused above (CR 731.2i).
     match obj.merge_kind {
         Some(MergeKind::Meld) => return None,
         Some(MergeKind::Mutate | MergeKind::Augment) | None => {}
     }
-    if stored.layout_kind == Some(LayoutKind::Meld) {
-        return None;
-    }
-    // CR 712.8d/e/f: the token is up on the face its source showed.
+    (stored.layout_kind != Some(LayoutKind::Meld)).then_some(stored)
+}
+
+fn double_faces_of(obj: &GameObject, values: &CopiableValues) -> Option<CopiedDoubleFaces> {
+    let stored = stored_copyable_other_face(obj)?;
+    // CR 712.6c/d/e: the token is up on the face its source showed.
     let up = crate::game::transform::face_up(obj);
-    let hidden = if obj.layer1_copy_effect.is_some() {
+    let (hidden, hidden_perpetual_base_pt) = if obj.layer1_copy_effect.is_some() {
         // CR 707.8a + CR 613.2: each face is the copied object's face "as modified
         // by any other copy effects that apply to that object", so under a Layer-1
         // copy effect the other face takes the copied values, as the face up does.
         let mut scratch = scratch_face_object();
-        crate::game::printed_cards::install_copiable_values_as_base(&mut scratch, &source.values);
+        crate::game::printed_cards::install_copiable_values_as_base(&mut scratch, values);
         let mut face = crate::game::printed_cards::snapshot_object_base_face(&scratch);
         face.layout_kind = stored.layout_kind;
         face.is_swap_snapshot = stored.is_swap_snapshot;
-        face
+        (face, values.perpetual_base_pt)
     } else {
         // CR 707.2: the stored face is that face's copiable values.
-        stored.clone()
+        (stored.clone(), obj.stored_perpetual_base())
     };
     Some(CopiedDoubleFaces {
         hidden: Box::new(hidden),
+        hidden_perpetual_base_pt,
         up,
     })
 }
@@ -599,31 +1121,38 @@ pub(crate) fn copied_double_faces(
 /// override (CR 707.9d), `extra_keywords` are granted (CR 707.9a) and `stamped`
 /// are stamped through the one copy-exception folder (CR 707.9b). Every one of
 /// them writes the face's base, so the exceptions survive the token's own
-/// transforms. Returns the face unchanged when all three are empty.
+/// transforms. Returns the face unchanged when all three are empty. `perpetual_base`,
+/// the face's power and toughness without a perpetual bonus (CR 208.4b), goes with it.
 pub(crate) fn fold_copy_exceptions_into_face(
     face: &BackFaceData,
+    perpetual_base: Option<(i32, i32)>,
     cda_overriding: &[ContinuousModification],
     extra_keywords: &[Keyword],
     stamped: &[ContinuousModification],
     all_creature_types: &[String],
-) -> BackFaceData {
+) -> (BackFaceData, Option<(i32, i32)>) {
     if cda_overriding.is_empty() && extra_keywords.is_empty() && stamped.is_empty() {
-        return face.clone();
+        return (face.clone(), perpetual_base);
     }
     let mut scratch = scratch_face_object();
     crate::game::printed_cards::apply_back_face_to_object(&mut scratch, face.clone());
+    scratch.set_shown_perpetual_base(perpetual_base);
     let pruned = super::copy_exception::prune_copy_exception_overridden_cdas(
         &scratch.base_static_definitions,
+        &mut scratch.base_keywords,
         cda_overriding,
     );
+    pruned.restore_mana_cost_colors(&mut scratch.base_color, &scratch.base_mana_cost);
+    scratch.color = scratch.base_color.clone();
     scratch.base_static_definitions = Arc::new(pruned.definitions.clone());
     scratch.static_definitions = Arc::new(pruned.definitions).into();
+    scratch.replace_keywords(scratch.base_keywords.clone());
     super::token::grant_copy_extra_keywords(&mut scratch, extra_keywords);
     apply_immediate_copy_token_modifications_to_object(&mut scratch, stamped, all_creature_types);
     let mut folded = crate::game::printed_cards::snapshot_object_base_face(&scratch);
     folded.layout_kind = face.layout_kind;
     folded.is_swap_snapshot = face.is_swap_snapshot;
-    folded
+    (folded, scratch.shown_perpetual_base())
 }
 
 /// A detached object a stored face is installed on to be read back as a face. It
@@ -636,6 +1165,46 @@ fn scratch_face_object() -> GameObject {
         String::new(),
         Zone::Battlefield,
     )
+}
+
+/// CR 115.1 + CR 707.2: `ability` without its player targets, the view the copy
+/// source axis reads. The original ability keeps them for the token's recipient.
+fn object_only_view(ability: &ResolvedAbility) -> Cow<'_, ResolvedAbility> {
+    if !ability
+        .targets
+        .iter()
+        .any(|t| matches!(t, TargetRef::Player(_)))
+    {
+        return Cow::Borrowed(ability);
+    }
+    let mut narrowed = ability.clone();
+    // An occurrence projection: object occurrences keep their pins.
+    let objects: Vec<usize> = narrowed
+        .targets
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| matches!(t, TargetRef::Object(_)))
+        .map(|(position, _)| position)
+        .collect();
+    narrowed.project_target_occurrences(&objects);
+    Cow::Owned(narrowed)
+}
+
+/// CR 608.2h + CR 707.2: whether the copy instruction `ability`, holding the
+/// targets it resolves with under trigger `event` and `batch`, reads its
+/// ability's own source (Nacatl War-Pride ruling).
+fn reads_own_copy_source(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    event: Option<&GameEvent>,
+    batch: &[GameEvent],
+) -> bool {
+    copies_own_source(&ability.effect)
+        || matches!(
+            &ability.effect,
+            Effect::CopyTokenOf { target, source_filter: None, .. }
+                if targeting::infers_own_source(state, &object_only_view(ability), target, event, batch)
+        )
 }
 
 /// CR 707.2: whether `effect` copies its ability's own source: "a copy of
@@ -713,31 +1282,36 @@ pub(crate) fn collect_own_copy_sources(
     }
 }
 
-/// CR 707.2 + CR 614.1a: Route a queue of `PendingCopyTokenBatch`es through the
-/// `CreateToken` replacement pipeline and apply path. Single authority shared by
-/// `CopyTokenOf` (battlefield-sourced copies) and `CreateTokenCopyFromPool`
-/// (format-pool-sourced copies) so the replacement + apply path is never
-/// duplicated. The drain can pause and resume when a CR 616.1 replacement choice
-/// is required.
+/// CR 608.2f + CR 614.1a: propose all the copy batches of a new instruction
+/// as one CreateToken event, before any of its entrants are on the battlefield.
+/// The event keeps the batches through replacement choices and delivery pauses.
 pub(crate) fn drive_copy_token_batches(
     state: &mut GameState,
-    remaining: VecDeque<PendingCopyTokenBatch>,
+    batches: VecDeque<PendingCopyTokenBatch>,
     effect_kind: EffectKind,
     source_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) {
-    drain_copy_token_resolution(
-        state,
-        PendingCopyTokenResolution {
-            created_ids: Vec::new(),
-            remaining,
-            effect_kind,
-            source_id,
-            referent_set: None,
-            offered_batch: OfferedBatchCustody::Settled,
-        },
-        events,
-    );
+    crate::game::pre_entry_view::with_copy_owner_board(state, |state| {
+        let views = batches
+            .into_iter()
+            .filter(|batch| batch.count != 0)
+            .map(|batch| propose_copy_batch(state, batch))
+            .collect();
+        drain_copy_token_resolution(
+            state,
+            PendingCopyTokenResolution {
+                created_ids: Vec::new(),
+                remaining: VecDeque::new(),
+                effect_kind,
+                source_id,
+                referent_set: None,
+                offered_batch: OfferedBatchCustody::Settled,
+            },
+            ProposedEvent::from_token_batch_views(views),
+            events,
+        );
+    });
 }
 
 pub(crate) fn drain_pending_copy_token_resolution(
@@ -774,7 +1348,9 @@ pub(crate) fn drain_pending_copy_token_resolution(
     else {
         return;
     };
-    drain_copy_token_resolution(state, pending, events);
+    crate::game::pre_entry_view::with_copy_owner_board(state, |state| {
+        drain_copy_token_resolution(state, pending, None, events);
+    });
     // CR 608.2c + CR 117.3b: a continuation left directly beneath the consumed
     // owner resumes now, before any player receives priority.
     if matches!(
@@ -788,17 +1364,8 @@ pub(crate) fn drain_pending_copy_token_resolution(
 
 fn drain_copy_token_resolution(
     state: &mut GameState,
-    pending: PendingCopyTokenResolution,
-    events: &mut Vec<GameEvent>,
-) {
-    crate::game::pre_entry_view::with_copy_owner_board(state, |state| {
-        drain_copy_token_resolution_on_board(state, pending, events);
-    });
-}
-
-fn drain_copy_token_resolution_on_board(
-    state: &mut GameState,
     mut pending: PendingCopyTokenResolution,
+    mut initial_proposal: Option<ProposedEvent>,
     events: &mut Vec<GameEvent>,
 ) {
     // CR 614.6 + CR 608.2c: the batch this owner offered was answered, and no delivery handed
@@ -813,54 +1380,16 @@ fn drain_copy_token_resolution_on_board(
             .created_ids
             .extend(state.last_created_token_ids.clone());
     }
-    while let Some(mut batch) = pending.remaining.pop_front() {
-        if batch.count == 0 {
-            continue;
-        }
-        // CR 707.9b + CR 608.2h: settle donor-dependent exceptions up front for
-        // the liminal entry consult. Keep a copied roll with a dynamic exception
-        // on the placed-token route: that route records the unsupported roll
-        // and still applies the donor-dependent values.
-        if let Some(donor) = batch.copy.donor.filter(|_| {
-            !batch.copy.additional_modifications.is_empty()
-                && !crate::game::replacement::copy_entrant_has_own_entry_roll(&batch.copy.values)
-        }) {
-            for modification in &mut batch.copy.additional_modifications {
-                if matches!(
-                    modification,
-                    ContinuousModification::SetPowerDynamic { .. }
-                        | ContinuousModification::SetToughnessDynamic { .. }
-                ) {
-                    *modification = resolve_copy_token_modification(
-                        state,
-                        modification,
-                        batch.owner,
-                        donor.object_id,
-                    );
-                }
-            }
-        }
+    // Saved resolutions may contain batches from a formerly serial drain.
+    // Resume those at their original event boundaries.
+    pending.remaining.retain(|batch| batch.count != 0);
+    while let Some(proposed) = initial_proposal.take().or_else(|| {
+        pending
+            .remaining
+            .pop_front()
+            .map(|batch| propose_copy_batch(state, batch))
+    }) {
         let stack_depth_before_batch = state.resolution_stack.capture_child_boundary();
-        let mut spec = copy_entry_probe_spec(&batch.copy, &state.all_creature_types);
-        spec.tapped = batch.copy.tapped;
-        spec.enters_attacking = batch.copy.enters_attacking;
-        spec.set_blocking_attacker_ref(batch.copy.blocking_attacker);
-        let enter_tapped = EtbTapState::from_seeded_tapped(batch.copy.tapped);
-        let proposed = ProposedEvent::CreateToken {
-            redirected_to: None,
-            owner: batch.owner,
-            spec: Box::new(spec),
-            copy: Some(batch.copy),
-            enter_tapped,
-            count: batch.count,
-            // CR 614.6 + CR 616.1: a copy-token batch proposes with an empty
-            // applied set. A token substitute's copies (Moonlit Meditation,
-            // Esix) are rewritten into the event they modify, so they never
-            // re-enter their own replacement here.
-            appended: Vec::new(),
-            applied: HashSet::new(),
-        };
-
         // CR 614.6 + CR 608.2c: this offered batch owns only its creation's
         // ledger. Its earlier batches are already in `pending.created_ids`.
         // Reset before replacements run so prevention publishes nothing, while
@@ -933,8 +1462,9 @@ fn drain_copy_token_resolution_on_board(
                 // creation, adopted from that creation when this owner resumes.
                 pending.offered_batch = OfferedBatchCustody::AtReplacementPrompt;
                 park_copy_token_after_current_batch(state, pending, stack_depth_before_batch);
-                state.waiting_for =
-                    crate::game::replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                    player, state,
+                ));
                 // CR 603.6a + CR 603.3b: the new batch has no entries yet;
                 // collect the completed batches held by the re-parked owner.
                 let copy_owner = state.active_copy_token().cloned();
@@ -972,6 +1502,51 @@ fn drain_copy_token_resolution_on_board(
         source_id: pending.source_id,
         subject: None,
     });
+}
+
+fn propose_copy_batch(state: &mut GameState, mut batch: PendingCopyTokenBatch) -> ProposedEvent {
+    // CR 707.9b + CR 608.2h: settle donor-dependent exceptions up front for
+    // the liminal entry consult. Keep a copied roll with a dynamic exception
+    // on the placed-token route: that route records the unsupported roll
+    // and still applies the donor-dependent values.
+    if let Some(donor) = batch.copy.donor.filter(|_| {
+        !batch.copy.additional_modifications.is_empty()
+            && !crate::game::replacement::copy_entrant_has_own_entry_roll(&batch.copy.values)
+    }) {
+        for modification in &mut batch.copy.additional_modifications {
+            if matches!(
+                modification,
+                ContinuousModification::SetPowerDynamic { .. }
+                    | ContinuousModification::SetToughnessDynamic { .. }
+            ) {
+                *modification = resolve_copy_token_modification(
+                    state,
+                    modification,
+                    batch.owner,
+                    donor.object_id,
+                );
+            }
+        }
+    }
+    let mut spec = copy_entry_probe_spec(&batch.copy, &state.all_creature_types);
+    spec.tapped = batch.copy.tapped;
+    spec.enters_attacking = batch.copy.enters_attacking;
+    spec.set_blocking_intent(batch.copy.blocking_choice, batch.copy.blocking_attacker);
+    let enter_tapped = EtbTapState::from_seeded_tapped(batch.copy.tapped);
+    ProposedEvent::CreateToken {
+        redirected_to: None,
+        owner: batch.owner,
+        spec: Box::new(spec),
+        copy: Some(batch.copy),
+        enter_tapped,
+        count: batch.count,
+        // CR 614.6 + CR 616.1: a copy-token batch proposes with an empty
+        // applied set. A token substitute's copies (Moonlit Meditation,
+        // Esix) are rewritten into the event they modify, so they never
+        // re-enter their own replacement here.
+        appended: Vec::new(),
+        applied: HashSet::new(),
+    }
 }
 
 /// What one copy batch's CreateToken event did inside its publication window; the owner is
@@ -1143,10 +1718,9 @@ fn is_cast_payment_gated_trigger(trig: &TriggerDefinition) -> bool {
 fn strip_spell_casting_copiable_characteristics(obj: &mut GameObject) {
     obj.keywords.retain(|kw| !kw.is_spell_casting_only());
     obj.base_keywords.retain(|kw| !kw.is_spell_casting_only());
-    obj.trigger_definitions
-        .retain(|entry| !is_cast_payment_gated_trigger(entry.definition()));
-    Arc::make_mut(&mut obj.base_trigger_definitions)
-        .retain(|trig| !is_cast_payment_gated_trigger(trig));
+    // Only the token's own slots need this. A granted offspring (Zinnia, Valley's Voice) installs its
+    // paid trigger among the resolving permanent's own base slots, so a copy carries it there too.
+    obj.retain_trigger_base_definitions(|trig| !is_cast_payment_gated_trigger(trig));
 }
 
 /// CR 111.10 + CR 702.175a: When a card-related token preset exists (Offspring,
@@ -1164,8 +1738,8 @@ fn resolve_predefined_token_display(
         };
         TokenCharacteristics {
             display_name: token.name.clone(),
-            power: token.power,
-            toughness: token.toughness,
+            power: token.power(Reader::Outside),
+            toughness: token.toughness(Reader::Outside),
             loyalty: None,
             core_types: token.card_types.core_types.clone(),
             subtypes: token.card_types.subtypes.clone(),
@@ -1395,6 +1969,7 @@ fn apply_copy_token_batch_on_board(
         );
     }
     let CopyTokenSpec {
+        required_attack,
         mut values,
         display,
         extra_keywords,
@@ -1403,6 +1978,7 @@ fn apply_copy_token_batch_on_board(
         enters_attacking,
         attack_request,
         blocking_attacker,
+        blocking_choice,
         sacrifice_at,
         source_id,
         controller,
@@ -1511,6 +2087,7 @@ fn apply_copy_token_batch_on_board(
             let entry_timestamp = state.next_timestamp();
 
             let copy_spec = Box::new(CopyTokenSpec {
+                required_attack: required_attack.clone(),
                 values: values.clone(),
                 display: display.clone(),
                 extra_keywords: extra_keywords.clone(),
@@ -1519,6 +2096,7 @@ fn apply_copy_token_batch_on_board(
                 enters_attacking,
                 attack_request: attack_request.clone(),
                 blocking_attacker,
+                blocking_choice,
                 sacrifice_at: sacrifice_at.clone(),
                 source_id,
                 controller,
@@ -1527,7 +2105,7 @@ fn apply_copy_token_batch_on_board(
             });
             // CR 707.9b/9c: this seam only runs when every exception is
             // stampable onto copiable values before entry, so the body is
-            // complete here and the CR 733 record can replay it exactly.
+            // complete here and the CR 734 record can replay it exactly.
             let body_modifications = if additional_modifications.is_empty() {
                 ResolvedCopyBodyModifications::NoExceptions
             } else {
@@ -1547,6 +2125,7 @@ fn apply_copy_token_batch_on_board(
             state.liminal_entries.insert(
                 token_id,
                 LiminalEntry {
+                    required_attack: required_attack.clone(),
                     copy_settlement: None,
                     // CR 111.1: the projection this entry will create is a
                     // token, carried as the witness the `TokenEntry` seam acts
@@ -1621,8 +2200,9 @@ fn apply_copy_token_batch_on_board(
                     state.liminal_entries.remove(&token_id);
                 }
                 crate::game::replacement::ReplacementResult::NeedsChoice(player) => {
-                    state.waiting_for =
-                        crate::game::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(
+                        crate::game::replacement::replacement_choice_waiting_for(player, state),
+                    );
                     state.last_created_token_ids = created_ids.clone();
                     return CopyTokenApplyStatus {
                         created_ids,
@@ -1646,6 +2226,7 @@ fn apply_copy_token_batch_on_board(
         let entry_timestamp = state.next_timestamp();
 
         let copy_spec = Box::new(CopyTokenSpec {
+            required_attack: required_attack.clone(),
             values: values.clone(),
             display: display.clone(),
             extra_keywords: extra_keywords.clone(),
@@ -1654,6 +2235,7 @@ fn apply_copy_token_batch_on_board(
             enters_attacking,
             attack_request: attack_request.clone(),
             blocking_attacker,
+            blocking_choice,
             sacrifice_at: sacrifice_at.clone(),
             source_id,
             controller,
@@ -1691,13 +2273,16 @@ fn apply_copy_token_batch_on_board(
             // path's pause points.
             if copy_spec.double_faced.is_some() && !copy_spec.additional_modifications.is_empty() {
                 if let Some(face) = token.back_face.take() {
-                    token.back_face = Some(fold_copy_exceptions_into_face(
+                    let (face, perpetual_base) = fold_copy_exceptions_into_face(
                         &face,
+                        token.stored_perpetual_base(),
                         &[],
                         &[],
                         &copy_spec.additional_modifications,
                         &all_creature_types,
-                    ));
+                    );
+                    token.back_face = Some(face);
+                    token.set_stored_perpetual_base(perpetual_base);
                 }
             }
             ObjectIncarnationRef::from_object(token)
@@ -1710,6 +2295,19 @@ fn apply_copy_token_batch_on_board(
         // (`engine_replacement.rs:2927`).
         crate::game::layers::mark_layers_full(state);
         crate::game::layers::flush_layers(state);
+
+        // CR 607.2d: this seam does not ask for a copied "as this enters, choose a
+        // color" yet (CR 614.12a), so a token that owes the choice is marked apart
+        // from one that made none (CR 607.5a).
+        let owes_color = {
+            let board = crate::game::replacement::copy_entry_board(state, token_id);
+            crate::game::replacement::current_self_enter_color_choice(&board, token_id).is_some()
+        };
+        if owes_color {
+            if let Some(token) = state.objects.get_mut(&token_id) {
+                token.linked_color = LinkedColor::Legacy;
+            }
+        }
 
         // CR 707.9b/9c + CR 614.12: the entrant as it will exist AFTER the copy
         // exceptions, not the bare copied body. Both CR 614.12 readings below —
@@ -1834,7 +2432,7 @@ fn apply_copy_token_batch_on_board(
 
         // CR 614.12a + CR 707.2: a copied as-enters life payment (Saw in Half
         // copying Minion of the Wastes / Nameless Race) is a choice that
-        // precedes the entry it modifies, so surface it BEFORE the CR 733
+        // precedes the entry it modifies, so surface it BEFORE the CR 734
         // birth is journaled — the birth record carries the answered amount
         // (`entry_choices`). `None` (non-payer, or determined-0 already
         // latched inline) continues untouched; `Some` means the funnel parked
@@ -1864,7 +2462,7 @@ fn apply_copy_token_batch_on_board(
             };
         }
 
-        // CR 303.4f + CR 303.4g: decide the entering Aura's host BEFORE the CR 733
+        // CR 303.4f + CR 303.4g: decide the entering Aura's host BEFORE the CR 734
         // birth is journaled (append-only, no retraction) and BEFORE the attach is
         // applied, so the CR 303.4g "if the Aura is a token, it isn't created" arm
         // can withhold the birth and the attach can never take a lower journal
@@ -1873,10 +2471,15 @@ fn apply_copy_token_batch_on_board(
         // It reads `entrant_body`, built above, which predates an inline
         // determined-0 payment latch; that latch writes only a
         // `ChosenAttribute::Number`, which host legality doesn't read.
+        // CR 303.4f + CR 614.12: the tokens entering in the same event are never
+        // hosts.
         let hosts = match entrant_body.as_ref() {
-            Some(entrant) => {
-                crate::game::zone_pipeline::entering_aura_hosts_projected(state, token_id, entrant)
-            }
+            Some(entrant) => crate::game::zone_pipeline::entering_aura_hosts_projected(
+                state,
+                token_id,
+                entrant,
+                &copy_token_co_entrants(state, token_id, &created_ids),
+            ),
             None => crate::game::zone_pipeline::EnteringAuraHosts::NotApplicable,
         };
         if matches!(
@@ -1892,7 +2495,7 @@ fn apply_copy_token_batch_on_board(
             continue;
         }
 
-        // CR 733: journal the settled copy birth, after the body borrow ends and
+        // CR 734: journal the settled copy birth, after the body borrow ends and
         // after CR 303.4g has settled that there IS a birth to journal.
         if let Some(object) = created_reference {
             let cause = state.current_or_begin_rules_execution_node();
@@ -1960,7 +2563,7 @@ fn apply_copy_token_batch_on_board(
                         }],
                     ),
                 );
-                state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+                state.set_waiting_for(WaitingFor::ReturnAsAuraTarget {
                     player: chooser,
                     source_id,
                     returned_id: token_id,
@@ -1979,7 +2582,7 @@ fn apply_copy_token_batch_on_board(
                         source_id,
                         chooser,
                     )),
-                };
+                });
                 return CopyTokenApplyStatus {
                     created_ids,
                     completion: CopyTokenApplyCompletion::Paused,
@@ -2008,9 +2611,9 @@ fn apply_copy_token_batch_on_board(
         // set the created-token id ledger and emit the batch's final
         // EffectResolved through the pending drain, exactly as the former
         // continue_liminal_copy_token_batch None / remaining==0 arm did.
-        state.waiting_for = crate::types::game_state::WaitingFor::Priority {
+        state.set_waiting_for(crate::types::game_state::WaitingFor::Priority {
             player: state.active_player,
-        };
+        });
         super::token::record_copy_batch_ledger_on_active_copy_token(state);
         if state.active_copy_token().is_some() {
             drain_pending_copy_token_resolution(state, events);
@@ -2064,10 +2667,15 @@ pub(crate) enum CopyTokenApplyCompletion {
 }
 
 struct CopyTokenFinalization {
+    required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
     name: String,
     enters_attacking: bool,
     attack_destination: EntryAttackDestination,
     blocking_attacker: Option<ObjectIncarnationRef>,
+    blocking_choice: TokenBlockingChoice,
+    /// CR 508.4: the entrant's attack destination is its controller's choice
+    /// (asked before any blocking choice, CR 509.4).
+    choose_defender: bool,
     source_id: ObjectId,
     controller: crate::types::player::PlayerId,
     /// CR 608.2h + CR 707.9b: donor incarnation donor-referential exceptions
@@ -2112,7 +2720,7 @@ impl CopyBatchIdSink<'_> {
 }
 
 /// CR 707.2 + CR 614.1c + CR 400.7: finish ONE non-liminal copy-token entry whose
-/// body is already materialized and whose CR 733 birth is already journaled.
+/// body is already materialized and whose CR 734 birth is already journaled.
 ///
 /// Applies the copy exceptions (CR 707.9), the entry counters (CR 306.5b copied
 /// loyalty + CR 614.1c self-replacements + the creating effect's own), the
@@ -2142,12 +2750,16 @@ fn finish_non_liminal_copy_token_entry(
     let controller = copy_spec.controller;
     let additional_modifications = copy_spec.additional_modifications.clone();
     let name = copy_spec.values.name.clone();
+    let blocking_choice = tail.copy.blocking_choice;
 
     let finalization = CopyTokenFinalization {
+        required_attack: copy_spec.required_attack.clone(),
         name: name.clone(),
         enters_attacking,
         attack_destination: attack_destination.clone(),
         blocking_attacker: tail.copy.blocking_attacker,
+        blocking_choice,
+        choose_defender,
         source_id,
         controller,
         donor: copy_spec.donor,
@@ -2181,8 +2793,18 @@ fn finish_non_liminal_copy_token_entry(
     // on the accepted CreateToken spec, even for copy tokens whose full
     // CR 707 payload lives in `CopyTokenSpec`.
     let attack_paused = choose_defender && super::token::choose_token_entry_attack(state, token_id);
+    // CR 509.4: an appended token whose blocking attacker is its controller's
+    // choice settles at entry (sole legal attacker forced, several prompt).
+    // CR 508.4: when an attack choice is open, ask it first and defer the
+    // blocking choice to the SettleEntryBlocking continuation.
+    let blocking_now = !attack_paused && blocking_choice == TokenBlockingChoice::ControllerChooses;
+    let blocking_paused = blocking_now
+        && super::token::choose_token_entry_blocking(state, token_id, controller, events);
+    let deferred_blocking =
+        attack_paused && blocking_choice == TokenBlockingChoice::ControllerChooses;
     let mut counters = etb_counters.iter().filter(|(_, count)| *count > 0);
     if attack_paused
+        || blocking_paused
         || counters.by_ref().any(|(counter_type, count)| {
             !super::counters::add_counter_with_replacement(
                 state,
@@ -2206,33 +2828,42 @@ fn finish_non_liminal_copy_token_entry(
                     // CR 614.16: entering-with-counters placements are
                     // replacement-driven entry modifications.
                     cause: CounterCause::ReplacementOrPrevention,
+                    ability_tag: None,
                 }
             })
             .collect();
+        let mut post_actions = Vec::new();
+        if deferred_blocking {
+            post_actions.push(PendingCounterPostAction::SettleEntryBlocking {
+                object_id: token_id,
+                controller,
+            });
+        }
+        post_actions.push(PendingCounterPostAction::FinalizeCopyTokenEntry {
+            required_attack: finalization.required_attack.clone(),
+            object_id: token_id,
+            name: name.clone(),
+            enters_attacking,
+            attack_destination: attack_destination.clone(),
+            blocking_attacker: finalization.blocking_attacker,
+            blocking_choice: finalization.blocking_choice,
+            source_id,
+            controller,
+        });
+        post_actions.push(PendingCounterPostAction::ContinueCopyTokenCreation {
+            owner: token_owner,
+            copy: copy_spec.clone(),
+            enter_tapped,
+            enter_with_counters: enter_with_counters.clone(),
+            remaining_count,
+        });
         super::counters::stash_pending_counter_additions(
             state,
             remaining_counters,
             crate::types::game_state::PendingEffectResolved::with_post_actions_without_effect(
                 EffectKind::CopyTokenOf,
                 source_id,
-                vec![
-                    PendingCounterPostAction::FinalizeCopyTokenEntry {
-                        object_id: token_id,
-                        name: name.clone(),
-                        enters_attacking,
-                        attack_destination: attack_destination.clone(),
-                        blocking_attacker: finalization.blocking_attacker,
-                        source_id,
-                        controller,
-                    },
-                    PendingCounterPostAction::ContinueCopyTokenCreation {
-                        owner: token_owner,
-                        copy: copy_spec.clone(),
-                        enter_tapped,
-                        enter_with_counters: enter_with_counters.clone(),
-                        remaining_count,
-                    },
-                ],
+                post_actions,
             ),
         );
         return false;
@@ -2271,7 +2902,12 @@ fn finish_non_liminal_copy_token_entry(
     // CR 608.2i battlefield-entry bookkeeping itself, so the co-located
     // `record_battlefield_entry` call is deleted — keeping it would double-count
     // `battlefield_entries_this_turn`.
-    super::token::place_token_blocking(state, token_id, finalization.blocking_attacker, events);
+    // CR 509.4: a ControllerChooses entrant already had its blocking attacker
+    // settled (forced or answered) before this point; a named pin places here.
+    if finalization.blocking_choice == TokenBlockingChoice::Pinned {
+        super::token::place_token_blocking(state, token_id, finalization.blocking_attacker, events);
+    }
+    super::token::install_required_attack(state, token_id, finalization.required_attack.as_ref());
     super::token::push_committed_token_entry_events(state, token_id, name, source_id, events)
         .expect("token just created");
     sink.publish(state, token_id);
@@ -2351,10 +2987,15 @@ pub(crate) fn continue_copy_token_after_entry_payment(
             );
             projection
         });
+        // CR 303.4f + CR 614.12: the batch ledger the payment pause wrote holds
+        // the tokens entering in the same event, which are never hosts.
         let hosts = match entrant_projection.as_ref() {
-            Some(entrant) => {
-                crate::game::zone_pipeline::entering_aura_hosts_projected(state, token_id, entrant)
-            }
+            Some(entrant) => crate::game::zone_pipeline::entering_aura_hosts_projected(
+                state,
+                token_id,
+                entrant,
+                &copy_token_co_entrants(state, token_id, &state.last_created_token_ids),
+            ),
             None => crate::game::zone_pipeline::EnteringAuraHosts::NotApplicable,
         };
         if matches!(
@@ -2367,7 +3008,7 @@ pub(crate) fn continue_copy_token_after_entry_payment(
             // here is identical.
             super::token::uncreate_unentered_aura_token(state, token_id, tail.owner);
         } else {
-            // CR 733: journal the birth with the answered amount. Timestamp
+            // CR 734: journal the birth with the answered amount. Timestamp
             // and turn are read off the entrant itself (written at
             // materialize, so they match the token exactly); the high-water
             // mark reads the live allocator (nothing allocates between the
@@ -2442,7 +3083,7 @@ pub(crate) fn continue_copy_token_after_entry_payment(
                             }],
                         ),
                     );
-                    state.waiting_for = WaitingFor::ReturnAsAuraTarget {
+                    state.set_waiting_for(WaitingFor::ReturnAsAuraTarget {
                         player: chooser,
                         source_id: tail_source_id,
                         returned_id: token_id,
@@ -2459,7 +3100,7 @@ pub(crate) fn continue_copy_token_after_entry_payment(
                             tail_source_id,
                             chooser,
                         )),
-                    };
+                    });
                     return false;
                 }
             }
@@ -2554,22 +3195,28 @@ pub(crate) fn resume_copy_token_batch_remainder(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_remaining_token_modifications_after_counter_pause(
     state: &mut GameState,
+    required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
     token_id: ObjectId,
     name: String,
     enters_attacking: bool,
     attack_destination: EntryAttackDestination,
     blocking_attacker: Option<ObjectIncarnationRef>,
+    blocking_choice: TokenBlockingChoice,
     source_id: ObjectId,
     controller: crate::types::player::PlayerId,
+    choose_defender: bool,
     remaining_modifications: Vec<ContinuousModification>,
     donor: Option<ObjectIncarnationRef>,
     events: &mut Vec<GameEvent>,
 ) -> bool {
     let finalization = CopyTokenFinalization {
+        required_attack,
         name: name.clone(),
         enters_attacking,
         attack_destination,
         blocking_attacker,
+        blocking_choice,
+        choose_defender,
         source_id,
         controller,
         donor,
@@ -2584,6 +3231,39 @@ pub(crate) fn apply_remaining_token_modifications_after_counter_pause(
         return false;
     }
     finalize_copied_token(state, source_id, token_id);
+    // CR 508.4: a ChooseDefender attack destination is resolved before any
+    // CR 509.4 blocking choice on this resumed copy entry.
+    let attack_paused = choose_defender && super::token::choose_token_entry_attack(state, token_id);
+    let blocking_now = !attack_paused && blocking_choice == TokenBlockingChoice::ControllerChooses;
+    let blocking_paused = blocking_now
+        && super::token::choose_token_entry_blocking(state, token_id, controller, events);
+    if attack_paused || blocking_paused {
+        let mut post_actions = Vec::new();
+        if attack_paused && blocking_choice == TokenBlockingChoice::ControllerChooses {
+            post_actions.push(PendingCounterPostAction::SettleEntryBlocking {
+                object_id: token_id,
+                controller,
+            });
+        }
+        post_actions.push(PendingCounterPostAction::FinalizeCopyTokenEntry {
+            required_attack: finalization.required_attack.clone(),
+            object_id: token_id,
+            name: name.clone(),
+            enters_attacking: false,
+            attack_destination: finalization.attack_destination.clone(),
+            blocking_attacker: finalization.blocking_attacker,
+            blocking_choice,
+            source_id,
+            controller,
+        });
+        super::counters::stash_pending_counter_post_actions(
+            state,
+            EffectKind::CopyTokenOf,
+            source_id,
+            post_actions,
+        );
+        return false;
+    }
     if enters_attacking {
         crate::game::combat::enter_attacking_at_destination(
             state,
@@ -2615,7 +3295,10 @@ pub(crate) fn apply_remaining_token_modifications_after_counter_pause(
     // and this batch's `created_ids`, which `drain_pending_copy_token_resolution` assigns wholesale
     // back onto ledger 3 — because a separate buffer push republished the withheld id and clobbered
     // the guarded list on top of it.
-    super::token::place_token_blocking(state, token_id, blocking_attacker, events);
+    if blocking_choice == TokenBlockingChoice::Pinned {
+        super::token::place_token_blocking(state, token_id, blocking_attacker, events);
+    }
+    super::token::install_required_attack(state, token_id, finalization.required_attack.as_ref());
     super::token::push_committed_token_entry_events(state, token_id, name, source_id, events);
     super::token::record_last_created_copy_batch_token(state, token_id);
     true
@@ -2752,13 +3435,16 @@ fn apply_token_modifications(
                         finalization.source_id,
                         vec![
                             PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
+                                required_attack: finalization.required_attack.clone(),
                                 object_id: token_id,
                                 name: finalization.name.clone(),
                                 enters_attacking: finalization.enters_attacking,
                                 attack_destination: finalization.attack_destination.clone(),
                                 blocking_attacker: finalization.blocking_attacker,
+                                blocking_choice: finalization.blocking_choice,
                                 source_id: finalization.source_id,
                                 controller: finalization.controller,
+                                choose_defender: finalization.choose_defender,
                                 remaining_modifications: modifications[index + 1..].to_vec(),
                                 donor: finalization.donor,
                             },
@@ -2796,12 +3482,9 @@ fn apply_token_modifications(
             }
             ContinuousModification::AddSubtype { subtype } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    if !token.card_types.subtypes.iter().any(|s| s == subtype) {
-                        token.card_types.subtypes.push(subtype.clone());
-                    }
-                    if !token.base_card_types.subtypes.iter().any(|s| s == subtype) {
-                        token.base_card_types.subtypes.push(subtype.clone());
-                    }
+                    let remaining = &modifications[index + 1..];
+                    add_copy_subtype(&mut token.card_types, subtype, remaining);
+                    add_copy_subtype(&mut token.base_card_types, subtype, remaining);
                 }
             }
             ContinuousModification::RemoveSubtype { subtype } => {
@@ -2883,32 +3566,48 @@ fn apply_token_modifications(
             // (CR 702.175a) and Saw in Half.
             ContinuousModification::SetPower { value } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    token.base_power = Some(*value);
-                    token.power = Some(*value);
-                    token.layer_base_power = Some(*value);
+                    token.set_copiable_base_power(Some(*value));
+                    token.set_power(Some(*value));
+                    token.set_layer_base_power(Some(*value));
                 }
             }
             ContinuousModification::SetToughness { value } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    token.base_toughness = Some(*value);
-                    token.toughness = Some(*value);
-                    token.layer_base_toughness = Some(*value);
+                    token.set_copiable_base_toughness(Some(*value));
+                    token.set_toughness(Some(*value));
+                    token.set_layer_base_toughness(Some(*value));
                 }
             }
             // CR 707.9b: fixed additive P/T exceptions are baked into the
             // token's copiable values by updating both base and live P/T.
             ContinuousModification::AddPower { value } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    token.base_power = token.base_power.map(|p| p + *value);
-                    token.power = token.power.map(|p| p + *value);
-                    token.layer_base_power = token.layer_base_power.map(|p| p + *value);
+                    token.set_copiable_base_power(
+                        token
+                            .copiable_base_power(Reader::Bookkeeping)
+                            .map(|p| p + *value),
+                    );
+                    token.set_power(token.power(Reader::Bookkeeping).map(|p| p + *value));
+                    token.set_layer_base_power(
+                        token
+                            .layer_base_power(Reader::Bookkeeping)
+                            .map(|p| p + *value),
+                    );
                 }
             }
             ContinuousModification::AddToughness { value } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    token.base_toughness = token.base_toughness.map(|t| t + *value);
-                    token.toughness = token.toughness.map(|t| t + *value);
-                    token.layer_base_toughness = token.layer_base_toughness.map(|t| t + *value);
+                    token.set_copiable_base_toughness(
+                        token
+                            .copiable_base_toughness(Reader::Bookkeeping)
+                            .map(|t| t + *value),
+                    );
+                    token.set_toughness(token.toughness(Reader::Bookkeeping).map(|t| t + *value));
+                    token.set_layer_base_toughness(
+                        token
+                            .layer_base_toughness(Reader::Bookkeeping)
+                            .map(|t| t + *value),
+                    );
                 }
             }
             // CR 707.9b: "except its base power and toughness are each equal
@@ -2942,7 +3641,7 @@ fn apply_token_modifications(
             ContinuousModification::SetStartingLoyalty { value } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
                     token.base_loyalty = Some(*value);
-                    token.loyalty = Some(*value);
+                    token.set_loyalty(Some(*value));
                     token.base_printed_loyalty = Some(PrintedLoyalty::Fixed(*value));
                     token.printed_loyalty = Some(PrintedLoyalty::Fixed(*value));
                 }
@@ -2956,7 +3655,7 @@ fn apply_token_modifications(
             // as their source.
             ContinuousModification::GrantTrigger { trigger } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    token.push_printed_trigger((**trigger).clone());
+                    token.push_copy_exception_trigger((**trigger).clone());
                 }
             }
             // CR 707.9a: "except it has \"<activated/static ability>\"" — the
@@ -2987,12 +3686,7 @@ fn apply_token_modifications(
             // the copiable keyword set, idempotently, mirroring `extra_keywords`.
             ContinuousModification::AddKeyword { keyword } => {
                 if let Some(token) = state.objects.get_mut(&token_id) {
-                    if !token.keywords.contains(keyword) {
-                        token.keywords.push(keyword.clone());
-                    }
-                    if !token.base_keywords.contains(keyword) {
-                        token.base_keywords.push(keyword.clone());
-                    }
+                    super::token::add_copy_exception_keyword(token, keyword);
                 }
             }
             // Other layered-only modifications (CopyValues, ChangeController,
@@ -3080,6 +3774,7 @@ fn copy_entry_probe_spec(copy: &CopyTokenSpec, all_creature_types: &[String]) ->
         copy.sacrifice_at.clone(),
         &copy.values,
     );
+    spec.required_attack = copy.required_attack.clone();
     if copy.additional_modifications.is_empty() && copy.extra_keywords.is_empty() {
         return spec;
     }
@@ -3104,15 +3799,102 @@ fn copy_entry_probe_spec(copy: &CopyTokenSpec, all_creature_types: &[String]) ->
         copy.tapped,
     );
     let characteristics = &mut spec.characteristics;
+    characteristics.power = probe.power(Reader::Bookkeeping);
+    characteristics.toughness = probe.toughness(Reader::Bookkeeping);
     characteristics.display_name = probe.name;
-    characteristics.power = probe.power;
-    characteristics.toughness = probe.toughness;
     characteristics.core_types = probe.card_types.core_types;
     characteristics.subtypes = probe.card_types.subtypes;
     characteristics.supertypes = probe.card_types.supertypes;
     characteristics.colors = probe.color;
     characteristics.keywords = probe.keywords;
     spec
+}
+
+/// CR 205.3d + CR 707.9b: a subtype needs a corresponding card type.
+/// An explicit type in the same copy exception can follow the subtype in the
+/// modifier list, as in Mishra's "Construct artifact creature" description.
+fn add_copy_subtype(
+    card_types: &mut CardType,
+    subtype: &str,
+    remaining_modifications: &[ContinuousModification],
+) {
+    use ContinuousModification::*;
+
+    let has_matching_type = subtype_matches_core_types(subtype, &card_types.core_types)
+        || remaining_modifications
+            .iter()
+            .any(|modification| match modification {
+                AddType { core_type } => {
+                    subtype_matches_core_types(subtype, std::slice::from_ref(core_type))
+                }
+                SetCardTypes { core_types } => subtype_matches_core_types(subtype, core_types),
+                CopyValues { .. }
+                | CopyChosen
+                | SetName { .. }
+                | SetTextName { .. }
+                | SubstituteTextWord { .. }
+                | AddPower { .. }
+                | AddToughness { .. }
+                | SetPower { .. }
+                | SetToughness { .. }
+                | AddKeyword { .. }
+                | RemoveKeyword { .. }
+                | GrantAbility { .. }
+                | GrantAllActivatedAbilitiesOf { .. }
+                | GrantAllTriggeredAbilitiesOf { .. }
+                | GrantTrigger { .. }
+                | GrantReplacement { .. }
+                | RemoveAllAbilities
+                | RemoveSourceAbility { .. }
+                | RemoveType { .. }
+                | AddSubtype { .. }
+                | RemoveSubtype { .. }
+                | RemoveAllSubtypes { .. }
+                | SetDynamicPower { .. }
+                | SetDynamicToughness { .. }
+                | SetPowerDynamic { .. }
+                | SetToughnessDynamic { .. }
+                | AddDynamicPower { .. }
+                | AddDynamicToughness { .. }
+                | AddDynamicKeyword { .. }
+                | AddKeywordWithDerivedCost { .. }
+                | AddAllCreatureTypes
+                | AddAllBasicLandTypes
+                | AddAllLandTypes
+                | AddChosenSubtype { .. }
+                | AddChosenColor { .. }
+                | RemoveChosenKeyword
+                | AddChosenKeyword
+                | SetColor { .. }
+                | AddColor { .. }
+                | AddStaticMode { .. }
+                | GrantStaticAbility { .. }
+                | SwitchPowerToughness
+                | AssignDamageFrom { .. }
+                | AssignDamageAsThoughUnblocked
+                | AssignNoCombatDamage
+                | ChangeController
+                | ChangeControllerToDesignation { .. }
+                | SetBasicLandType { .. }
+                | SetChosenBasicLandType
+                | SetChosenName
+                | RetainPrintedTriggerFromSource { .. }
+                | RetainPrintedAbilityFromSource { .. }
+                | RetainAllOtherAbilitiesFromSource
+                | AddSupertype { .. }
+                | RemoveSupertype { .. }
+                | AddCounterOnEnter { .. }
+                | SetStartingLoyalty { .. }
+                | RemoveManaCost => false,
+            });
+    if has_matching_type
+        && !card_types
+            .subtypes
+            .iter()
+            .any(|existing| existing == subtype)
+    {
+        card_types.subtypes.push(subtype.to_owned());
+    }
 }
 
 /// CR 707.2 + CR 707.9: apply immediate copy exceptions to a liminal token's
@@ -3125,7 +3907,7 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
     // CR 707.2 + CR 707.9: apply immediate "except" copy modifications to the
     // not-yet-committed token's copiable characteristics so self as-enters
     // replacements consult the final copied shape.
-    for modification in modifications {
+    for (index, modification) in modifications.iter().enumerate() {
         match modification {
             ContinuousModification::RemoveSupertype { supertype } => {
                 token.card_types.supertypes.retain(|s| s != supertype);
@@ -3157,12 +3939,9 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
                 remove_core_type(&mut token.base_card_types, *core_type);
             }
             ContinuousModification::AddSubtype { subtype } => {
-                if !token.card_types.subtypes.iter().any(|s| s == subtype) {
-                    token.card_types.subtypes.push(subtype.clone());
-                }
-                if !token.base_card_types.subtypes.iter().any(|s| s == subtype) {
-                    token.base_card_types.subtypes.push(subtype.clone());
-                }
+                let remaining = &modifications[index + 1..];
+                add_copy_subtype(&mut token.card_types, subtype, remaining);
+                add_copy_subtype(&mut token.base_card_types, subtype, remaining);
             }
             ContinuousModification::RemoveSubtype { subtype } => {
                 token.card_types.subtypes.retain(|s| s != subtype);
@@ -3202,33 +3981,49 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
                 }
             }
             ContinuousModification::SetPower { value } => {
-                token.base_power = Some(*value);
-                token.power = Some(*value);
-                token.layer_base_power = Some(*value);
+                token.set_copiable_base_power(Some(*value));
+                token.set_power(Some(*value));
+                token.set_layer_base_power(Some(*value));
             }
             ContinuousModification::SetToughness { value } => {
-                token.base_toughness = Some(*value);
-                token.toughness = Some(*value);
-                token.layer_base_toughness = Some(*value);
+                token.set_copiable_base_toughness(Some(*value));
+                token.set_toughness(Some(*value));
+                token.set_layer_base_toughness(Some(*value));
             }
             ContinuousModification::AddPower { value } => {
-                token.base_power = token.base_power.map(|p| p + *value);
-                token.power = token.power.map(|p| p + *value);
-                token.layer_base_power = token.layer_base_power.map(|p| p + *value);
+                token.set_copiable_base_power(
+                    token
+                        .copiable_base_power(Reader::Bookkeeping)
+                        .map(|p| p + *value),
+                );
+                token.set_power(token.power(Reader::Bookkeeping).map(|p| p + *value));
+                token.set_layer_base_power(
+                    token
+                        .layer_base_power(Reader::Bookkeeping)
+                        .map(|p| p + *value),
+                );
             }
             ContinuousModification::AddToughness { value } => {
-                token.base_toughness = token.base_toughness.map(|t| t + *value);
-                token.toughness = token.toughness.map(|t| t + *value);
-                token.layer_base_toughness = token.layer_base_toughness.map(|t| t + *value);
+                token.set_copiable_base_toughness(
+                    token
+                        .copiable_base_toughness(Reader::Bookkeeping)
+                        .map(|t| t + *value),
+                );
+                token.set_toughness(token.toughness(Reader::Bookkeeping).map(|t| t + *value));
+                token.set_layer_base_toughness(
+                    token
+                        .layer_base_toughness(Reader::Bookkeeping)
+                        .map(|t| t + *value),
+                );
             }
             ContinuousModification::SetStartingLoyalty { value } => {
                 token.base_loyalty = Some(*value);
-                token.loyalty = Some(*value);
+                token.set_loyalty(Some(*value));
                 token.base_printed_loyalty = Some(PrintedLoyalty::Fixed(*value));
                 token.printed_loyalty = Some(PrintedLoyalty::Fixed(*value));
             }
             ContinuousModification::GrantTrigger { trigger } => {
-                token.push_printed_trigger((**trigger).clone());
+                token.push_copy_exception_trigger((**trigger).clone());
             }
             ContinuousModification::GrantAbility { definition } => {
                 Arc::make_mut(&mut token.abilities).push((**definition).clone());
@@ -3243,12 +4038,7 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
                 token.static_definitions.push(static_def);
             }
             ContinuousModification::AddKeyword { keyword } => {
-                if !token.keywords.contains(keyword) {
-                    token.keywords.push(keyword.clone());
-                }
-                if !token.base_keywords.contains(keyword) {
-                    token.base_keywords.push(keyword.clone());
-                }
+                super::token::add_copy_exception_keyword(token, keyword);
             }
             _ => {}
         }
@@ -3310,10 +4100,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(2);
-            source.base_toughness = Some(2);
-            source.power = Some(2);
-            source.toughness = Some(2);
+            source.set_copiable_base_power(Some(2));
+            source.set_copiable_base_toughness(Some(2));
+            source.set_power(Some(2));
+            source.set_toughness(Some(2));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -3324,7 +4114,9 @@ mod tests {
         let values =
             crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&source_id]);
         let copy = CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(values),
             display: DisplayIdentity {
                 display_source: DisplaySource::Token,
@@ -3419,10 +4211,10 @@ mod tests {
             Zone::Battlefield,
         );
         let source = state.objects.get_mut(&source_id).unwrap();
-        source.base_power = Some(2);
-        source.base_toughness = Some(2);
-        source.power = Some(2);
-        source.toughness = Some(2);
+        source.set_copiable_base_power(Some(2));
+        source.set_copiable_base_toughness(Some(2));
+        source.set_power(Some(2));
+        source.set_toughness(Some(2));
         source.base_card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -3440,7 +4232,9 @@ mod tests {
         use crate::types::proposed_event::TokenAttackRequest;
 
         CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
                 &state.objects[&source_id],
             )),
@@ -3769,10 +4563,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(2);
-            source.base_toughness = Some(1);
-            source.power = Some(2);
-            source.toughness = Some(1);
+            source.set_copiable_base_power(Some(2));
+            source.set_copiable_base_toughness(Some(1));
+            source.set_power(Some(2));
+            source.set_toughness(Some(1));
             source.base_color = vec![ManaColor::White];
             source.color = vec![ManaColor::White];
             source.base_card_types = CardType {
@@ -3821,14 +4615,14 @@ mod tests {
 
         let token_id = ObjectId(state.next_object_id - 1);
         let token = state.objects.get(&token_id).unwrap();
-        assert_eq!(token.power, Some(4));
-        assert_eq!(token.toughness, Some(4));
+        assert_eq!(token.power(Reader::Outside), Some(4));
+        assert_eq!(token.toughness(Reader::Outside), Some(4));
         assert_eq!(token.color, vec![ManaColor::Black]);
         assert!(token.card_types.subtypes.iter().any(|i| i == "Zombie"));
         assert!(!token.card_types.subtypes.iter().any(|i| i == "Human"));
         assert!(!token.card_types.subtypes.iter().any(|i| i == "Soldier"));
-        assert_eq!(token.base_power, Some(4));
-        assert_eq!(token.base_toughness, Some(4));
+        assert_eq!(token.copiable_base_power(Reader::Outside), Some(4));
+        assert_eq!(token.copiable_base_toughness(Reader::Outside), Some(4));
         assert_eq!(token.base_color, vec![ManaColor::Black]);
         assert!(token.base_card_types.subtypes.iter().any(|i| i == "Zombie"));
         assert!(!token.base_card_types.subtypes.iter().any(|i| i == "Human"));
@@ -3860,10 +4654,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(7);
-            source.base_toughness = Some(5);
-            source.power = Some(7);
-            source.toughness = Some(5);
+            source.set_copiable_base_power(Some(7));
+            source.set_copiable_base_toughness(Some(5));
+            source.set_power(Some(7));
+            source.set_toughness(Some(5));
             source.base_card_types = CardType {
                 supertypes: vec![Supertype::Legendary],
                 core_types: vec![CoreType::Artifact, CoreType::Creature],
@@ -4186,10 +4980,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(3);
-            source.base_toughness = Some(1);
-            source.power = Some(3);
-            source.toughness = Some(1);
+            source.set_copiable_base_power(Some(3));
+            source.set_copiable_base_toughness(Some(1));
+            source.set_power(Some(3));
+            source.set_toughness(Some(1));
             source.base_color = vec![ManaColor::Blue];
             source.color = vec![ManaColor::Blue];
             source.base_card_types = CardType {
@@ -4228,8 +5022,8 @@ mod tests {
         let token = state.objects.get(&token_id).unwrap();
 
         assert_eq!(token.name, "Mist-Syndicate Naga");
-        assert_eq!(token.power, Some(3));
-        assert_eq!(token.toughness, Some(1));
+        assert_eq!(token.power(Reader::Outside), Some(3));
+        assert_eq!(token.toughness(Reader::Outside), Some(1));
         assert_eq!(token.color, vec![ManaColor::Blue]);
         assert!(token.card_types.core_types.contains(&CoreType::Creature));
         assert!(token.card_types.subtypes.iter().any(|i| i == "Snake"));
@@ -4265,10 +5059,10 @@ mod tests {
         {
             let source = state.objects.get_mut(&source_id).unwrap();
             source.display_source = DisplaySource::Card;
-            source.base_power = Some(4);
-            source.base_toughness = Some(4);
-            source.power = Some(4);
-            source.toughness = Some(4);
+            source.set_copiable_base_power(Some(4));
+            source.set_copiable_base_toughness(Some(4));
+            source.set_power(Some(4));
+            source.set_toughness(Some(4));
             source.base_color = vec![ManaColor::Black];
             source.color = vec![ManaColor::Black];
             source.base_card_types = CardType {
@@ -4308,8 +5102,8 @@ mod tests {
         let token = state.objects.get(&token_id).unwrap();
         assert!(token.is_token);
         assert_eq!(token.name, "Fanatic of Rhonas");
-        assert_eq!(token.power, Some(4));
-        assert_eq!(token.toughness, Some(4));
+        assert_eq!(token.power(Reader::Outside), Some(4));
+        assert_eq!(token.toughness(Reader::Outside), Some(4));
         assert_eq!(token.color, vec![ManaColor::Black]);
         assert_eq!(token.card_types.core_types, vec![CoreType::Creature]);
         assert_eq!(
@@ -4365,10 +5159,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(3);
-            source.base_toughness = Some(1);
-            source.power = Some(3);
-            source.toughness = Some(1);
+            source.set_copiable_base_power(Some(3));
+            source.set_copiable_base_toughness(Some(1));
+            source.set_power(Some(3));
+            source.set_toughness(Some(1));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -4410,9 +5204,9 @@ mod tests {
             "token-count doubler must double a copy-token's count (issue #1511)"
         );
         // Each doubled copy enters with its own faithful characteristics + ETB.
-        assert!(copies
-            .iter()
-            .all(|t| t.power == Some(3) && t.toughness == Some(1)));
+        assert!(copies.iter().all(
+            |t| t.power(Reader::Outside) == Some(3) && t.toughness(Reader::Outside) == Some(1)
+        ));
         assert!(copies.iter().all(|t| t.zone == Zone::Battlefield));
         assert_eq!(
             state.last_created_token_ids.len(),
@@ -4488,10 +5282,10 @@ mod tests {
             });
             source.base_printed_ref = source.printed_ref.clone();
             source.display_source = DisplaySource::Card;
-            source.base_power = Some(3);
-            source.base_toughness = Some(3);
-            source.power = Some(3);
-            source.toughness = Some(3);
+            source.set_copiable_base_power(Some(3));
+            source.set_copiable_base_toughness(Some(3));
+            source.set_power(Some(3));
+            source.set_toughness(Some(3));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -4568,8 +5362,8 @@ mod tests {
             let token = state.objects.get(token_id).unwrap();
             assert!(token.is_token);
             assert_eq!(token.name, "Glasspool Mimic");
-            assert_eq!(token.power, Some(3));
-            assert_eq!(token.toughness, Some(3));
+            assert_eq!(token.power(Reader::Outside), Some(3));
+            assert_eq!(token.toughness(Reader::Outside), Some(3));
             assert_eq!(token.display_source, DisplaySource::Card);
             assert_eq!(
                 token
@@ -4623,10 +5417,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(2);
-            source.base_toughness = Some(2);
-            source.power = Some(2);
-            source.toughness = Some(2);
+            source.set_copiable_base_power(Some(2));
+            source.set_copiable_base_toughness(Some(2));
+            source.set_power(Some(2));
+            source.set_toughness(Some(2));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -4660,7 +5454,10 @@ mod tests {
         let token = state.objects.get(&token_id).unwrap();
         assert_eq!(token.name, "Runeclaw Bear");
         assert_eq!(
-            token.counters.get(&CounterType::Plus1Plus1).copied(),
+            token
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
             Some(1),
             "copy-token apply must consume accepted TokenSpec enter_with_counters"
         );
@@ -4680,10 +5477,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(2);
-            source.base_toughness = Some(2);
-            source.power = Some(2);
-            source.toughness = Some(2);
+            source.set_copiable_base_power(Some(2));
+            source.set_copiable_base_toughness(Some(2));
+            source.set_power(Some(2));
+            source.set_toughness(Some(2));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -4797,10 +5594,10 @@ mod tests {
         );
         {
             let target = state.objects.get_mut(&target_id).unwrap();
-            target.base_power = Some(2);
-            target.base_toughness = Some(2);
-            target.power = Some(2);
-            target.toughness = Some(2);
+            target.set_copiable_base_power(Some(2));
+            target.set_copiable_base_toughness(Some(2));
+            target.set_power(Some(2));
+            target.set_toughness(Some(2));
         }
 
         let source_id = create_object(
@@ -4835,8 +5632,8 @@ mod tests {
         let token_id = ObjectId(state.next_object_id - 1);
         let token = state.objects.get(&token_id).unwrap();
         assert_eq!(token.name, "Grizzly Bears");
-        assert_eq!(token.power, Some(2));
-        assert_eq!(token.toughness, Some(2));
+        assert_eq!(token.power(Reader::Outside), Some(2));
+        assert_eq!(token.toughness(Reader::Outside), Some(2));
         assert!(token.is_token);
     }
 
@@ -4855,6 +5652,7 @@ mod tests {
         );
         let create_food = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Food".to_string(),
                 power: PtValue::Fixed(0),
@@ -5099,6 +5897,8 @@ mod tests {
         let snapshot = {
             let artifact = state.objects.get(&artifact_id).unwrap();
             CostPaidObjectSnapshot {
+                resolution_read_zone: None,
+                cost_origin: Default::default(),
                 object_id: artifact_id,
                 lki: artifact.snapshot_for_mana_spent(),
                 incarnation: 0,
@@ -5161,10 +5961,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(6);
-            source.base_toughness = Some(6);
-            source.power = Some(6);
-            source.toughness = Some(6);
+            source.set_copiable_base_power(Some(6));
+            source.set_copiable_base_toughness(Some(6));
+            source.set_power(Some(6));
+            source.set_toughness(Some(6));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -5197,8 +5997,8 @@ mod tests {
         let token = state.objects.get(&token_id).unwrap();
         assert!(token.is_token);
         assert_eq!(token.name, "Vaultborn Tyrant");
-        assert_eq!(token.power, Some(6));
-        assert_eq!(token.toughness, Some(6));
+        assert_eq!(token.power(Reader::Outside), Some(6));
+        assert_eq!(token.toughness(Reader::Outside), Some(6));
         // Source remains in graveyard (we only copy it, we don't move it).
         assert_eq!(state.objects[&source_id].zone, Zone::Graveyard);
     }
@@ -5218,10 +6018,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(3);
-            source.base_toughness = Some(3);
-            source.power = Some(3);
-            source.toughness = Some(3);
+            source.set_copiable_base_power(Some(3));
+            source.set_copiable_base_toughness(Some(3));
+            source.set_power(Some(3));
+            source.set_toughness(Some(3));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -5260,8 +6060,8 @@ mod tests {
         assert!(token.is_token);
         assert!(token.tapped);
         assert_eq!(token.name, "Kheru Goldkeeper");
-        assert_eq!(token.power, Some(3));
-        assert_eq!(token.toughness, Some(3));
+        assert_eq!(token.power(Reader::Outside), Some(3));
+        assert_eq!(token.toughness(Reader::Outside), Some(3));
     }
 
     #[test]
@@ -5317,10 +6117,10 @@ mod tests {
         );
         {
             let s = state.objects.get_mut(&source_id).unwrap();
-            s.base_power = Some(2);
-            s.base_toughness = Some(2);
-            s.power = Some(2);
-            s.toughness = Some(2);
+            s.set_copiable_base_power(Some(2));
+            s.set_copiable_base_toughness(Some(2));
+            s.set_power(Some(2));
+            s.set_toughness(Some(2));
             s.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -5378,10 +6178,10 @@ mod tests {
         );
         for id in [bear_a, bear_b] {
             let s = state.objects.get_mut(&id).unwrap();
-            s.base_power = Some(2);
-            s.base_toughness = Some(2);
-            s.power = Some(2);
-            s.toughness = Some(2);
+            s.set_copiable_base_power(Some(2));
+            s.set_copiable_base_toughness(Some(2));
+            s.set_power(Some(2));
+            s.set_toughness(Some(2));
             s.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -5519,10 +6319,10 @@ mod tests {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.is_token = true;
             obj.entered_battlefield_turn = turn;
-            obj.base_power = Some(1);
-            obj.base_toughness = Some(1);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_copiable_base_power(Some(1));
+            obj.set_copiable_base_toughness(Some(1));
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
             obj.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -5578,17 +6378,17 @@ mod tests {
         );
         {
             let obj = state.objects.get_mut(&quest_creature).unwrap();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
                 subtypes: vec!["Assassin".to_string()],
             };
             obj.card_types = obj.base_card_types.clone();
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("quest".to_string()), 1);
         }
         let mut events = Vec::new();
@@ -5679,17 +6479,17 @@ mod tests {
             (wrong_counter, "lore"),
         ] {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
                 subtypes: vec![],
             };
             obj.card_types = obj.base_card_types.clone();
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic(counter.to_string()), 1);
         }
 
@@ -5766,17 +6566,17 @@ mod tests {
         );
         for (id, counter) in [(battlefield_quest, "quest"), (graveyard_lore, "lore")] {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
                 subtypes: vec![],
             };
             obj.card_types = obj.base_card_types.clone();
-            obj.counters
+            obj.counters_mut(Reader::Outside)
                 .insert(CounterType::Generic(counter.to_string()), 1);
         }
         let next_before = state.next_object_id;
@@ -5919,10 +6719,10 @@ mod tests {
         );
         {
             let s = state.objects.get_mut(&source_id).unwrap();
-            s.base_power = Some(7);
-            s.base_toughness = Some(7);
-            s.power = Some(7);
-            s.toughness = Some(7);
+            s.set_copiable_base_power(Some(7));
+            s.set_copiable_base_toughness(Some(7));
+            s.set_power(Some(7));
+            s.set_toughness(Some(7));
             s.base_card_types = CardType {
                 supertypes: vec![Supertype::Legendary],
                 core_types: vec![CoreType::Creature],
@@ -6051,10 +6851,10 @@ mod tests {
         );
         {
             let s = state.objects.get_mut(&source_id).unwrap();
-            s.base_power = Some(7);
-            s.base_toughness = Some(7);
-            s.power = Some(7);
-            s.toughness = Some(7);
+            s.set_copiable_base_power(Some(7));
+            s.set_copiable_base_toughness(Some(7));
+            s.set_power(Some(7));
+            s.set_toughness(Some(7));
             s.base_card_types = CardType {
                 supertypes: vec![Supertype::Legendary],
                 core_types: vec![CoreType::Creature],
@@ -6183,8 +6983,8 @@ mod tests {
         assert_eq!(token.zone, Zone::Battlefield);
         assert_eq!(token.name, "Mishra's Warform");
         assert_eq!(token.base_name, "Mishra's Warform");
-        assert_eq!(token.power, Some(4));
-        assert_eq!(token.toughness, Some(4));
+        assert_eq!(token.power(Reader::Outside), Some(4));
+        assert_eq!(token.toughness(Reader::Outside), Some(4));
         assert!(
             token.card_types.core_types.contains(&CoreType::Artifact),
             "renamed copy token must be an artifact; got {:?}",
@@ -6259,10 +7059,10 @@ mod tests {
                 subtypes: vec!["Myr".to_string()],
             };
             target.card_types = target.base_card_types.clone();
-            target.base_power = Some(1);
-            target.power = Some(1);
-            target.base_toughness = Some(1);
-            target.toughness = Some(1);
+            target.set_copiable_base_power(Some(1));
+            target.set_power(Some(1));
+            target.set_copiable_base_toughness(Some(1));
+            target.set_toughness(Some(1));
         }
 
         let oracle = "create a token that's a copy of target noncreature artifact you control, except its name is ~'s Warform and it's a 4/4 Construct artifact creature in addition to its other types";
@@ -6327,8 +7127,8 @@ mod tests {
             .expect("liminal token should commit after choice");
         assert_eq!(token.name, "Mishra's Warform");
         assert_eq!(token.base_name, "Mishra's Warform");
-        assert_eq!(token.power, Some(4));
-        assert_eq!(token.toughness, Some(4));
+        assert_eq!(token.power(Reader::Outside), Some(4));
+        assert_eq!(token.toughness(Reader::Outside), Some(4));
         assert!(token.card_types.core_types.contains(&CoreType::Artifact));
         assert!(token.card_types.core_types.contains(&CoreType::Creature));
         assert!(token
@@ -6354,10 +7154,10 @@ mod tests {
         );
         {
             let s = state.objects.get_mut(&source_id).unwrap();
-            s.base_power = Some(2);
-            s.base_toughness = Some(2);
-            s.power = Some(2);
-            s.toughness = Some(2);
+            s.set_copiable_base_power(Some(2));
+            s.set_copiable_base_toughness(Some(2));
+            s.set_power(Some(2));
+            s.set_toughness(Some(2));
             s.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -6393,14 +7193,15 @@ mod tests {
         let token_id = ObjectId(state.next_object_id - 1);
         let token = state.objects.get(&token_id).unwrap();
         let p1p1 = token
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
         assert_eq!(
-            p1p1, 1,
+            p1p1,
+            1,
             "token should have one +1/+1 counter; counters={:?}",
-            token.counters
+            token.counters(Reader::Outside)
         );
     }
 
@@ -6433,10 +7234,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(2);
-            source.base_toughness = Some(2);
-            source.power = Some(2);
-            source.toughness = Some(2);
+            source.set_copiable_base_power(Some(2));
+            source.set_copiable_base_toughness(Some(2));
+            source.set_power(Some(2));
+            source.set_toughness(Some(2));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -6555,7 +7356,7 @@ mod tests {
         {
             let s = state.objects.get_mut(&source_id).unwrap();
             s.base_loyalty = Some(3);
-            s.loyalty = Some(3);
+            s.set_loyalty(Some(3));
             s.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Planeswalker],
@@ -6591,14 +7392,15 @@ mod tests {
         let token_id = ObjectId(state.next_object_id - 1);
         let token = state.objects.get(&token_id).unwrap();
         let p1p1 = token
-            .counters
+            .counters(Reader::Outside)
             .get(&crate::types::counter::CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
         assert_eq!(
-            p1p1, 0,
+            p1p1,
+            0,
             "if_type=Creature must skip on a Planeswalker copy; counters={:?}",
-            token.counters
+            token.counters(Reader::Outside)
         );
     }
 
@@ -6624,7 +7426,7 @@ mod tests {
         {
             let s = state.objects.get_mut(&source_id).unwrap();
             s.base_loyalty = Some(5);
-            s.loyalty = Some(5);
+            s.set_loyalty(Some(5));
             s.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Planeswalker],
@@ -6656,7 +7458,7 @@ mod tests {
         let token_id = ObjectId(state.next_object_id - 1);
         assert_eq!(
             state.objects[&token_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty)
                 .copied(),
             Some(5),
@@ -6669,7 +7471,7 @@ mod tests {
         let token = &state.objects[&token_id];
         assert_eq!(token.zone, Zone::Battlefield);
         assert_eq!(
-            token.loyalty,
+            token.loyalty(Reader::Outside),
             Some(5),
             "copied planeswalker loyalty must derive from its seeded counters",
         );
@@ -6695,7 +7497,7 @@ mod tests {
         {
             let source = state.objects.get_mut(&source_id).unwrap();
             source.base_loyalty = Some(5);
-            source.loyalty = Some(5);
+            source.set_loyalty(Some(5));
             source.base_card_types = CardType {
                 supertypes: vec![crate::types::card_type::Supertype::Legendary],
                 core_types: vec![CoreType::Planeswalker],
@@ -6735,7 +7537,10 @@ mod tests {
         assert_eq!(token.printed_loyalty, Some(PrintedLoyalty::Fixed(1)));
         assert_eq!(token.base_printed_loyalty, Some(PrintedLoyalty::Fixed(1)));
         assert_eq!(
-            token.counters.get(&CounterType::Loyalty).copied(),
+            token
+                .counters(Reader::Outside)
+                .get(&CounterType::Loyalty)
+                .copied(),
             Some(1),
             "starting-loyalty exception must seed one loyalty counter"
         );
@@ -6747,7 +7552,7 @@ mod tests {
         evaluate_layers(&mut state);
         let token = &state.objects[&token_id];
         assert_eq!(token.zone, Zone::Battlefield);
-        assert_eq!(token.loyalty, Some(1));
+        assert_eq!(token.loyalty(Reader::Outside), Some(1));
     }
 
     /// Regression: Helm of the Host (DOM, MH3, BLC) — pin the already-shipped
@@ -6786,10 +7591,10 @@ mod tests {
         );
         {
             let s = state.objects.get_mut(&equipped_id).unwrap();
-            s.base_power = Some(7);
-            s.base_toughness = Some(7);
-            s.power = Some(7);
-            s.toughness = Some(7);
+            s.set_copiable_base_power(Some(7));
+            s.set_copiable_base_toughness(Some(7));
+            s.set_power(Some(7));
+            s.set_toughness(Some(7));
             s.base_card_types = CardType {
                 supertypes: vec![Supertype::Legendary],
                 core_types: vec![CoreType::Creature],
@@ -6856,8 +7661,8 @@ mod tests {
         // CR 707.2: token copies the equipped creature's name, P/T, and types.
         assert!(token.is_token);
         assert_eq!(token.name, "Bahamut");
-        assert_eq!(token.power, Some(7));
-        assert_eq!(token.toughness, Some(7));
+        assert_eq!(token.power(Reader::Outside), Some(7));
+        assert_eq!(token.toughness(Reader::Outside), Some(7));
 
         // CR 707.9b + CR 205.4: layered view has Legendary stripped.
         assert!(
@@ -6925,10 +7730,10 @@ mod tests {
         );
         {
             let parent = state.objects.get_mut(&parent_id).unwrap();
-            parent.base_power = Some(3);
-            parent.base_toughness = Some(2);
-            parent.power = Some(3);
-            parent.toughness = Some(2);
+            parent.set_copiable_base_power(Some(3));
+            parent.set_copiable_base_toughness(Some(2));
+            parent.set_power(Some(3));
+            parent.set_toughness(Some(2));
             parent.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -6969,18 +7774,22 @@ mod tests {
 
         // Token must be 1/1, not 3/2.
         assert_eq!(
-            token.base_power,
+            token.copiable_base_power(Reader::Outside),
             Some(1),
             "offspring token base_power must be 1"
         );
         assert_eq!(
-            token.base_toughness,
+            token.copiable_base_toughness(Reader::Outside),
             Some(1),
             "offspring token base_toughness must be 1"
         );
-        assert_eq!(token.power, Some(1), "offspring token power must be 1");
         assert_eq!(
-            token.toughness,
+            token.power(Reader::Outside),
+            Some(1),
+            "offspring token power must be 1"
+        );
+        assert_eq!(
+            token.toughness(Reader::Outside),
             Some(1),
             "offspring token toughness must be 1"
         );
@@ -7023,10 +7832,10 @@ mod tests {
         );
         {
             let parent = state.objects.get_mut(&parent_id).unwrap();
-            parent.base_power = Some(2);
-            parent.base_toughness = Some(2);
-            parent.power = Some(2);
-            parent.toughness = Some(2);
+            parent.set_copiable_base_power(Some(2));
+            parent.set_copiable_base_toughness(Some(2));
+            parent.set_power(Some(2));
+            parent.set_toughness(Some(2));
             parent.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -7117,10 +7926,10 @@ mod tests {
         );
         {
             let source = state.objects.get_mut(&source_id).unwrap();
-            source.base_power = Some(5);
-            source.base_toughness = Some(4);
-            source.power = Some(5);
-            source.toughness = Some(4);
+            source.set_copiable_base_power(Some(5));
+            source.set_copiable_base_toughness(Some(4));
+            source.set_power(Some(5));
+            source.set_toughness(Some(4));
             source.base_card_types = CardType {
                 supertypes: vec![],
                 core_types: vec![CoreType::Creature],
@@ -7147,6 +7956,7 @@ mod tests {
                             inner: Box::new(QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
                                     scope: ObjectScope::Source,
+                                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                                 },
                             }),
                             divisor: 2,
@@ -7175,10 +7985,10 @@ mod tests {
 
         let token_id = ObjectId(state.next_object_id - 1);
         let token = state.objects.get(&token_id).unwrap();
-        assert_eq!(token.base_power, Some(3));
-        assert_eq!(token.power, Some(3));
-        assert_eq!(token.base_toughness, Some(2));
-        assert_eq!(token.toughness, Some(2));
+        assert_eq!(token.copiable_base_power(Reader::Outside), Some(3));
+        assert_eq!(token.power(Reader::Outside), Some(3));
+        assert_eq!(token.copiable_base_toughness(Reader::Outside), Some(2));
+        assert_eq!(token.toughness(Reader::Outside), Some(2));
         assert_eq!(token.name, "Sawed Beast");
         assert!(token.is_token);
     }
@@ -7500,6 +8310,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -7574,6 +8385,7 @@ mod tests {
     fn live_source(state: &GameState, id: ObjectId) -> CopySource {
         let obj = &state.objects[&id];
         CopySource {
+            departure_faces: None,
             incarnation: ObjectIncarnationRef::from_object(obj),
             values: crate::game::printed_cards::intrinsic_copiable_values(obj),
             display: obj.display_identity(),
@@ -7591,7 +8403,7 @@ mod tests {
         copied_double_faces(&state, &source)
     }
 
-    /// CR 707.8a + CR 712.8d/e/f: the capture's up face follows the donor's
+    /// CR 707.8a + CR 712.6c/d/e: the capture's up face follows the donor's
     /// flags, and its hidden face is the donor's stored face, whether that face
     /// has a printed layout (Kessig Prowler) or none (an Incubator token's Phyrexian face, CR 111.10i).
     #[test]
@@ -7639,9 +8451,7 @@ mod tests {
     /// CR 400.7: the faces are read only from the object the copy read its values
     /// from. The live object under the donor's id is a later object (its
     /// incarnation moved on) with a different stored face, and the capture never
-    /// reads that face. This asserts the guard only: whether a departed donor's
-    /// token is single-faced is a known gap, not the CR 707.8a answer, and is not
-    /// asserted here. Nearest printed board: Saw in Half ("Destroy target
+    /// reads that face. This asserts the guard only. Nearest printed board: Saw in Half ("Destroy target
     /// creature. If that creature dies this way, its controller creates two tokens
     /// that are copies of that creature, …") destroying Kessig Prowler.
     #[test]
@@ -7657,7 +8467,7 @@ mod tests {
         );
     }
 
-    /// CR 712.4b: a melded permanent. Nearest printed board: Cackling Counterpart copying Brisela, Voice of Nightmares (Bruna, the Fading Light melded with Gisela, the Broken Blade).
+    /// CR 713.1b: a melded permanent. Nearest printed board: Cackling Counterpart copying Brisela, Voice of Nightmares (Bruna, the Fading Light melded with Gisela, the Broken Blade).
     #[test]
     fn copied_double_faces_refuses_a_melded_permanent() {
         let faces = capture_after(Some(LayoutKind::Transform), |obj, _| {
@@ -7666,7 +8476,7 @@ mod tests {
         assert!(faces.is_none());
     }
 
-    /// CR 712.4b: a meld card's stored back face. Nearest printed board: Cackling Counterpart copying Bruna, the Fading Light ("(Melds with Gisela, the Broken Blade.)").
+    /// CR 713.1b: a meld card's stored back face. Nearest printed board: Cackling Counterpart copying Bruna, the Fading Light ("(Melds with Gisela, the Broken Blade.)").
     #[test]
     fn copied_double_faces_refuses_a_meld_back_face() {
         assert!(capture_after(Some(LayoutKind::Meld), |_, _| {}).is_none());
@@ -7690,9 +8500,9 @@ mod tests {
         assert_eq!(faces.hidden.name, "Sinuous Predator");
     }
 
-    /// CR 722.2b: values copied from a preparation creature. Nearest printed board: Mirrorweave targeting Encouraging Aviator ("Whenever this creature attacks, it becomes prepared. …") makes Kessig Prowler a copy of it, and Cackling Counterpart copies the Prowler.
+    /// CR 723.2b: values copied from a preparation creature. Nearest printed board: Mirrorweave targeting Encouraging Aviator ("Whenever this creature attacks, it becomes prepared. …") makes Kessig Prowler a copy of it, and Cackling Counterpart copies the Prowler.
     /// The token keeps both faces, and stores the prepare spell beside them
-    /// (`GameObject::double_faced_token_alternative`, CR 707.8a + CR 722.2b).
+    /// (`GameObject::double_faced_token_alternative`, CR 707.8a + CR 723.2b).
     #[test]
     fn copied_double_faces_keeps_both_faces_beside_preparation_values() {
         let faces = capture_after(Some(LayoutKind::Transform), |_, source| {
@@ -7702,7 +8512,7 @@ mod tests {
         assert_eq!(faces.hidden.name, "Sinuous Predator");
     }
 
-    /// CR 712.8d + CR 707.8a: both back-face flags set shows the front face
+    /// CR 712.6c + CR 707.8a: both back-face flags set shows the front face
     /// (nearest printed board: Valentin, Dean of the Vein cast as Lisette, Dean
     /// of the Root, then Moonmist), so the copy is front face up with the
     /// donor's stored face hidden.
@@ -7718,9 +8528,9 @@ mod tests {
     }
 
     /// CR 708.2: a face-down donor's `back_face` is its face-down stash, which
-    /// `transform::stored_double_face` refuses. A double-faced card can be face down: CR 712.15
+    /// `transform::stored_double_face` refuses. A double-faced card can be face down: CR 712.12
     /// covers one that enters the battlefield face down, as Soul Summons ("Manifest the top card
-    /// of your library.") can manifest Kessig Prowler; CR 712.16 stops only turning a double-faced
+    /// of your library.") can manifest Kessig Prowler; CR 712.13 stops only turning a double-faced
     /// permanent face down. This stub is synthetic: it marks a Transform-layout face as the stash
     /// where that printed board stores the manifested card's own face. Nearest printed board:
     /// Cackling Counterpart copying a Kessig Prowler manifested by Soul Summons.
@@ -7773,8 +8583,9 @@ mod tests {
             set_power.clone(),
         ];
 
-        let folded = fold_copy_exceptions_into_face(
+        let (folded, _) = fold_copy_exceptions_into_face(
             &face,
+            None,
             std::slice::from_ref(&set_power),
             &[Keyword::Haste],
             &stamped,
@@ -7791,10 +8602,14 @@ mod tests {
         assert!(!folded.is_swap_snapshot);
 
         assert_eq!(
-            fold_copy_exceptions_into_face(&face, &[], &[], &[], &[]),
-            face,
+            fold_copy_exceptions_into_face(&face, Some((2, 2)), &[], &[], &[], &[]),
+            (face.clone(), Some((2, 2))),
             "no exceptions leave the face as it is"
         );
+        // Helm of the Host: "That token gains haste."
+        let (_, base) =
+            fold_copy_exceptions_into_face(&face, Some((2, 2)), &[], &[Keyword::Haste], &[], &[]);
+        assert_eq!(base, Some((2, 2)), "haste leaves the base as it is");
     }
 
     /// CR 608.2c + CR 614.6: declined replacements preserve each batch's tokens
@@ -8000,7 +8815,9 @@ mod tests {
             offered_batch: OfferedBatchCustody::Settled,
         });
         let copy = CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
+            blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
                 &state.objects[&source_id],
             )),
@@ -8455,6 +9272,7 @@ mod tests {
             Zone::Battlefield,
         );
         crate::types::game_state::LiminalEntry {
+            required_attack: None,
             blocking_attacker: None,
             copy_settlement: None,
             object: crate::types::game_state::LiminalEntrant::Token(

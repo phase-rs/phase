@@ -6,6 +6,7 @@
 //! created (at resolution), and "that creature's power" refers to the chosen
 //! target. A 3/3 target therefore becomes 6/6 until end of turn.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -21,7 +22,10 @@ fn power_toughness(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
         .objects
         .get(&id)
         .expect("object still present");
-    (obj.power.unwrap_or(0), obj.toughness.unwrap_or(0))
+    (
+        obj.power(Reader::Outside).unwrap_or(0),
+        obj.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 const XENAGOS: &str = "Indestructible\nAs long as your devotion to red and green is less than seven, Xenagos isn't a creature.\nAt the beginning of combat on your turn, another target creature you control gains haste and gets +X/+X until end of turn, where X is that creature's power.";

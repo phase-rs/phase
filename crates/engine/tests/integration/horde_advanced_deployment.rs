@@ -15,13 +15,16 @@
 //!    mill, so milled triggers (Zellix) fire.
 
 use engine::game::combat::AttackTarget;
+use engine::game::effects::attach::attach_to;
 use engine::game::game_object::PhaseStatus;
 use engine::game::layers::flush_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{DamageKindFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::Supertype;
+use engine::types::events::GameEvent;
 use engine::types::format::{ChallengeDeck, FormatConfig, HordeLegendaryDeath};
 use engine::types::game_state::{ActionResult, CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -368,6 +371,94 @@ fn advanced_deployment_completion_survives_batch_pause() {
             .all(|id| *id != paused_bolt && *id != ugluk),
         "no milled card may strand in the library across the pause"
     );
+}
+
+#[test]
+fn advanced_deployment_reports_earlier_cohort_attachment_as_indirect() {
+    let db = load_db().expect("Horde regression requires the card database");
+    let mut scenario = advanced_horde_scenario();
+    scenario.add_real_card(SURVIVOR, "Rest in Peace", Zone::Battlefield, db);
+    scenario.add_real_card(SURVIVOR, "Leyline of the Void", Zone::Battlefield, db);
+    let equipment = scenario.add_real_card(HORDE, "Blackblade Reforged", Zone::Library, db);
+    let host = scenario.add_real_card(HORDE, "Uglúk of the White Hand", Zone::Library, db);
+    let paused_bolt = scenario.add_real_card(HORDE, "Lightning Bolt", Zone::Library, db);
+    for _ in 0..9 {
+        scenario.add_real_card(HORDE, "Lightning Bolt", Zone::Library, db);
+    }
+    let bolt = scenario.add_real_card(SURVIVOR, "Lightning Bolt", Zone::Hand, db);
+
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    add_red_mana(&mut runner);
+    park_survivor_priority(&mut runner);
+
+    let paused = cast_bolt_stop_at_prompt(&mut runner, bolt);
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &paused.waiting_for
+    else {
+        panic!(
+            "expected a mill replacement choice, got {:?}",
+            paused.waiting_for
+        );
+    };
+    assert_eq!(*player, HORDE, "the Horde must choose its mill replacement");
+    assert_eq!(candidates.len(), 2, "expected exactly two mill redirects");
+    for name in ["Rest in Peace", "Leyline of the Void"] {
+        assert!(
+            candidates
+                .iter()
+                .any(|candidate| candidate.source_name == name),
+            "the mill prompt must offer {name}, got {candidates:?}"
+        );
+    }
+    assert!(
+        runner.state().active_batch_delivery().is_some(),
+        "the deployment batch must be parked at the replacement choice"
+    );
+    for id in [equipment, host] {
+        let obj = &runner.state().objects[&id];
+        assert_eq!(obj.zone, Zone::Battlefield);
+        assert!(obj.is_phased_in(), "both legends enter before completion");
+    }
+
+    // Seed the attachment at the completion boundary. This is fixture setup,
+    // not a claim that a player could equip during the replacement choice.
+    let _ = attach_to(runner.state_mut(), equipment, host);
+    assert_eq!(
+        runner.state().objects[&equipment].attached_to,
+        Some(host.into())
+    );
+
+    let resumed = runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("answer the mill-to-exile replacement choice");
+    assert!(
+        matches!(resumed.waiting_for, WaitingFor::Priority { .. }),
+        "the answered mill replacement must return to priority, got {:?}",
+        resumed.waiting_for
+    );
+    assert!(
+        runner.state().active_batch_delivery().is_none(),
+        "the deployment batch must no longer be parked"
+    );
+    assert_eq!(runner.state().objects[&paused_bolt].zone, Zone::Exile);
+
+    let phase_out: Vec<_> = resumed
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::PermanentPhasedOut {
+                object_id,
+                indirect,
+            } => Some((*object_id, *indirect)),
+            _ => None,
+        })
+        .collect();
+    // CR 702.26g and CR 702.26h: the host's cascade makes the Equipment
+    // indirect even though it is first in the cohort. A per-legend loop
+    // publishes (equipment, false) before it gets to the host.
+    assert_eq!(phase_out, vec![(equipment, true), (host, false)]);
 }
 
 /// R4-#4 — the advanced delivery publishes `Milled` events exactly like
@@ -766,7 +857,11 @@ fn combat_damage_to_mill_preserves_lifelink_and_recording() {
         .objects
         .get(&rhox)
         .expect("Rhox still on the battlefield");
-    assert_eq!(rhox_obj.power, Some(1), "Rhox must hit for exactly 1");
+    assert_eq!(
+        rhox_obj.power(Reader::Outside),
+        Some(1),
+        "Rhox must hit for exactly 1"
+    );
     assert!(
         rhox_obj.keywords.contains(&Keyword::Lifelink),
         "Rhox must have lifelink"
@@ -918,7 +1013,11 @@ fn combat_damage_to_mill_two_attackers_pause_twice() {
         .objects
         .get(&rhox)
         .expect("Rhox still on the battlefield");
-    assert_eq!(rhox_obj.power, Some(1), "Rhox must hit for exactly 1");
+    assert_eq!(
+        rhox_obj.power(Reader::Outside),
+        Some(1),
+        "Rhox must hit for exactly 1"
+    );
     assert!(
         rhox_obj.keywords.contains(&Keyword::Lifelink),
         "Rhox must have lifelink"
@@ -928,7 +1027,11 @@ fn combat_damage_to_mill_two_attackers_pause_twice() {
         .objects
         .get(&elves)
         .expect("Elves still on the battlefield");
-    assert_eq!(elves_obj.power, Some(1), "Elves must hit for exactly 1");
+    assert_eq!(
+        elves_obj.power(Reader::Outside),
+        Some(1),
+        "Elves must hit for exactly 1"
+    );
     assert!(
         !elves_obj.keywords.contains(&Keyword::Lifelink),
         "Elves must not have lifelink, or the gain math below is wrong"

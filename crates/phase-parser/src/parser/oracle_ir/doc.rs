@@ -660,7 +660,7 @@ pub(crate) struct OracleDocBuilder {
     /// line multi-category emissions are common (casting_option+trigger,
     /// static+replacement, `push_same_is_true_*` static+ability, multi-keyword
     /// lines, a Saga ETB replacement on the chapter-1 line, a multi-numeral Saga
-    /// chapter line — CR 714.2c). A per-site counter cannot see cross-category or
+    /// chapter line — CR 715.2c). A per-site counter cannot see cross-category or
     /// cross-stage siblings and would make those collisions a latent parse failure,
     /// so every emitter that holds `&mut self` draws its ordinal from this ONE map
     /// via `next_ordinal_for_line`: pre-loop scans (strive, the Saga ETB
@@ -1124,13 +1124,24 @@ fn stamp_permission_printed_slot(
     }
 }
 
-/// Rewrite the printed slot on the retain modifications for `kind`.
+/// Rewrite the printed slot on the printed-slot modifications for `kind`.
 ///
 /// A trigger item only ever holds `RetainPrintedTriggerFromSource`, an ability
-/// item only `RetainPrintedAbilityFromSource` — `parse_has_this_ability` selects
-/// the variant from whichever `ParseContext` index is set — so the stamp is
+/// item only `RetainPrintedAbilityFromSource` — `parse_this_ability_retain`
+/// (reached from the pronoun arm `parse_has_this_ability` and the has-list
+/// member reader `has_list_modifications`) selects the variant from whichever
+/// `ParseContext` index is set — so the stamp is
 /// keyed on `kind`. The modification-variant match keeps a `_` arm on purpose:
-/// only two of `ContinuousModification`'s many variants carry a printed slot.
+/// only three of `ContinuousModification`'s many variants carry a printed slot.
+///
+/// CR 113.10 + CR 602.1: `RemoveSourceAbility` ("loses this ability") is the
+/// third, and unlike the retains it is emitted by a context-free recognizer
+/// (`oracle_static::parse_continuous_modifications`), so it arrives unbound and
+/// is stamped only on the ABILITY track. A trigger item's "this ability" names
+/// a `base_trigger_definitions` entry (CR 603.1), which this printed activated
+/// ability index cannot address, so it is deliberately left unbound there — a
+/// no-op removal rather than a removal of the wrong slot. No printed card has
+/// that shape today.
 fn stamp_retained_mods(mods: &mut [ContinuousModification], slot: usize, kind: PrintedItemKind) {
     for m in mods.iter_mut() {
         match (kind, m) {
@@ -1146,6 +1157,13 @@ fn stamp_retained_mods(mods: &mut [ContinuousModification], slot: usize, kind: P
                     source_ability_index,
                 },
             ) => *source_ability_index = slot,
+            (
+                PrintedItemKind::Ability,
+                ContinuousModification::RemoveSourceAbility {
+                    ability_index,
+                    ability: _,
+                },
+            ) => *ability_index = Some(slot),
             _ => {}
         }
     }
@@ -1405,7 +1423,9 @@ fn stamp_effect_printed_slot(effect: &mut Effect, slot: usize, kind: PrintedItem
         // `parse_effect_chain` (a `Box<AbilityDefinition>`), and
         // `oracle_replacement::parse_planar_die_planeswalk_replacement` via
         // `parse_effect` (a `Box<Effect>`, `ParseContext::default()`).
-        // `parse_has_this_ability` reads `ctx.current_{trigger,ability}_index`, both
+        // `parse_this_ability_retain` (the sole producer, reached from
+        // `parse_has_this_ability` and `has_list_modifications`) reads
+        // `ctx.current_{trigger,ability}_index`, both
         // `None` there, so it declines and no `RetainPrinted*FromSource` can be
         // produced past this boundary; the `=> {}` is correct, not a missed carrier.
         //

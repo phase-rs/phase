@@ -17,6 +17,8 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use rand::Rng;
 
+use crate::support::only_coin_set;
+
 const P2: PlayerId = PlayerId(2);
 const GAMBLE: &str = "Choose a creature you control and an opponent. Flip a coin. If you lose the flip, that opponent gains control of that creature.";
 const KRARK: &str = "If you would flip a coin, instead flip two coins and ignore one.";
@@ -200,17 +202,13 @@ impl Gamble {
         };
         let state = self.runner.state_mut();
         state.rng_seed = seed;
-        state.rng_word_pos = 0;
         state.rng = GameRng::seed_from_u64(seed);
         self.act(GameAction::ChooseOption {
             choice: opponent.0.to_string(),
         });
         if own_thumb {
-            let WaitingFor::CoinFlipKeepChoice {
-                player,
-                results,
-                keep_count,
-            } = &self.runner.state().waiting_for
+            let WaitingFor::CoinFlipKeepChoice { player, sets, .. } =
+                &self.runner.state().waiting_for
             else {
                 panic!(
                     "required Krark keep choice: {:?}",
@@ -218,7 +216,7 @@ impl Gamble {
                 );
             };
             assert_eq!(*player, P1);
-            assert_eq!(*keep_count, 1);
+            let results = only_coin_set(sets);
             assert_eq!(results.len(), 2);
             assert_ne!(results[0], results[1], "reach: the forced pair is mixed");
             let index = results.iter().position(|&result| result == won).unwrap();
@@ -250,7 +248,7 @@ impl Gamble {
         self.events
             .iter()
             .filter_map(|event| match event {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .collect()

@@ -43,6 +43,7 @@ fn gran_gran_chain(source_id: ObjectId, controller: PlayerId) -> ResolvedAbility
             selection: engine::types::ability::CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         },
         vec![],
         source_id,
@@ -169,6 +170,7 @@ fn gran_gran_taps_trigger_draws_before_discard_choice() {
                     selection: engine::types::ability::CardSelectionMode::Chosen,
                     unless_filter: None,
                     filter: None,
+                    min_count: 0,
                 },
             )),
         )
@@ -193,8 +195,10 @@ fn gran_gran_taps_trigger_draws_before_discard_choice() {
         state,
         &[GameEvent::PermanentTapped {
             object_id: gran_gran,
+            player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         }],
     );
     assert_eq!(state.stack.len(), 1);
@@ -265,6 +269,7 @@ fn abandon_attachments_chain(source_id: ObjectId, controller: PlayerId) -> Resol
             selection: engine::types::ability::CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         },
         vec![],
         source_id,

@@ -62,10 +62,10 @@ fn add_library_creature(state: &mut GameState, owner: PlayerId, name: &str, mv: 
         shards: vec![],
         generic: mv,
     };
-    obj.power = Some(mv as i32);
-    obj.toughness = Some(mv as i32);
-    obj.base_power = Some(mv as i32);
-    obj.base_toughness = Some(mv as i32);
+    obj.set_power(Some(mv as i32));
+    obj.set_toughness(Some(mv as i32));
+    obj.set_copiable_base_power(Some(mv as i32));
+    obj.set_copiable_base_toughness(Some(mv as i32));
     id
 }
 
@@ -203,10 +203,10 @@ fn horde_emblem_grants_haste_and_must_attack_to_horde_creatures_only() {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
 
     flush_layers(&mut state);
@@ -362,10 +362,10 @@ fn horde_emblem_must_attack_does_not_force_survivor_creatures_to_attack() {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         // Clear summoning sickness so `creature_must_attack` reaches the
         // requirement logic — otherwise this test would pass vacuously via the
         // CR 302.6 early-out rather than by correct scoping.
@@ -395,10 +395,10 @@ fn horde_emblem_must_attack_does_not_force_survivor_creatures_to_attack() {
         let obj = horde_turn.objects.get_mut(&forced).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.summoning_sick = false;
     }
     flush_layers(&mut horde_turn);
@@ -426,10 +426,10 @@ fn horde_emblem_respects_forced_attackers_flag() {
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(1);
-        obj.toughness = Some(1);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
     }
     flush_layers(&mut state);
 

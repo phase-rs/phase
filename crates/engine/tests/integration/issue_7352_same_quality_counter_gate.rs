@@ -22,7 +22,7 @@ use engine::types::ability::{
     TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, PayCostKind, StackEntryKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -470,7 +470,8 @@ fn activate_hisoka(board: &mut HisokaBoard) {
 }
 
 /// Activates Hisoka through public actions and stops with its ability on the
-/// stack, the discard paid.
+/// stack, the discard paid. The discarded card is P0's whole hand, so the
+/// discard is paid without a prompt (CR 701.9b + CR 400.2, #11684).
 fn activate_hisoka_and_hold(board: &mut HisokaBoard) {
     let runner = &mut board.runner;
     runner
@@ -480,7 +481,6 @@ fn activate_hisoka_and_hold(board: &mut HisokaBoard) {
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("activate Hisoka");
-    let mut paid_discard = false;
     for _ in 0..8 {
         match &runner.state().waiting_for {
             WaitingFor::TargetSelection { .. } => {
@@ -489,15 +489,6 @@ fn activate_hisoka_and_hold(board: &mut HisokaBoard) {
                         target: Some(TargetRef::Object(board.spell)),
                     })
                     .expect("target the spell");
-            }
-            WaitingFor::PayCost { kind, .. } => {
-                assert_eq!(*kind, PayCostKind::Discard, "the cost is a discard");
-                runner
-                    .act(GameAction::SelectCards {
-                        cards: vec![board.discard],
-                    })
-                    .expect("discard to pay the cost");
-                paid_discard = true;
             }
             WaitingFor::ManaPayment { .. } => {
                 runner
@@ -508,7 +499,6 @@ fn activate_hisoka_and_hold(board: &mut HisokaBoard) {
             other => panic!("unexpected activation prompt {other:?}"),
         }
     }
-    assert!(paid_discard, "reach guard: the discard cost was paid");
     assert_eq!(zone(runner, board.discard), Zone::Graveyard);
     let top = runner
         .state()

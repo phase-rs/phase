@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 interface SplashScreenProps {
@@ -10,6 +10,7 @@ interface SplashScreenProps {
 
 export function SplashScreen({ progress, onComplete, label }: SplashScreenProps) {
   const { t } = useTranslation();
+  const reducedMotion = useReducedMotion();
   useEffect(() => {
     if (progress >= 100) {
       const timer = setTimeout(onComplete, 600);
@@ -25,8 +26,9 @@ export function SplashScreen({ progress, onComplete, label }: SplashScreenProps)
         <motion.div
           key="splash"
           initial={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.5 }}
+          // The app underneath is ready once this fades, so the fade must not take its clicks.
+          exit={{ opacity: 0, pointerEvents: "none" }}
+          transition={{ duration: reducedMotion ? 0 : 0.5 }}
           className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-gray-950"
         >
           <motion.img

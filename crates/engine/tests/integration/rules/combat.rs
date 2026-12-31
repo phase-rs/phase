@@ -1,5 +1,6 @@
 #![allow(unused_imports)]
 use super::*;
+use engine::game::object_reads::Reader;
 use engine::types::ability::{DelayedTriggerCondition, Effect};
 
 fn tap_land_action(runner: &GameRunner, object_id: ObjectId) -> GameAction {
@@ -13,7 +14,7 @@ fn tap_land_action(runner: &GameRunner, object_id: ObjectId) -> GameAction {
     )
     .into_iter()
     .find(|action| {
-        matches!(action, GameAction::TapLandForMana { selection }
+        matches!(action, GameAction::TapLandForMana { selection, .. }
             if selection.source.object_id == object_id)
     })
     .expect("land must expose semantic mana action")
@@ -61,7 +62,8 @@ fn blocked_creature_and_blocker_exchange_damage() {
     // Attacker (3/3) took 2 damage -- survives
     let attacker = &state.objects[&attacker_id];
     assert_eq!(
-        attacker.damage_marked, 2,
+        attacker.damage_marked(Reader::Outside),
+        2,
         "3/3 attacker should have 2 damage marked"
     );
     assert!(
@@ -105,10 +107,16 @@ fn bushido_becomes_blocked_pumps_attacker_not_blocker() {
     runner.resolve_top();
 
     let state = runner.state();
-    assert_eq!(state.objects[&attacker_id].power, Some(4));
-    assert_eq!(state.objects[&attacker_id].toughness, Some(4));
-    assert_eq!(state.objects[&blocker_id].power, Some(2));
-    assert_eq!(state.objects[&blocker_id].toughness, Some(2));
+    assert_eq!(state.objects[&attacker_id].power(Reader::Outside), Some(4));
+    assert_eq!(
+        state.objects[&attacker_id].toughness(Reader::Outside),
+        Some(4)
+    );
+    assert_eq!(state.objects[&blocker_id].power(Reader::Outside), Some(2));
+    assert_eq!(
+        state.objects[&blocker_id].toughness(Reader::Outside),
+        Some(2)
+    );
 }
 
 /// CR 509.3c: "Whenever this creature becomes blocked" triggers ONLY ONCE per
@@ -151,8 +159,11 @@ fn bushido_becomes_blocked_fires_once_when_double_blocked() {
     runner.resolve_top();
 
     let state = runner.state();
-    assert_eq!(state.objects[&attacker_id].power, Some(4));
-    assert_eq!(state.objects[&attacker_id].toughness, Some(4));
+    assert_eq!(state.objects[&attacker_id].power(Reader::Outside), Some(4));
+    assert_eq!(
+        state.objects[&attacker_id].toughness(Reader::Outside),
+        Some(4)
+    );
 }
 
 /// CR 509.3d: "Whenever this creature becomes blocked by a creature" triggers
@@ -204,8 +215,8 @@ fn becomes_blocked_by_creature_fires_for_each_blocker() {
     runner.advance_until_stack_empty();
 
     let state = runner.state();
-    assert_eq!(state.objects[&blocker_a].damage_marked, 2);
-    assert_eq!(state.objects[&blocker_b].damage_marked, 2);
+    assert_eq!(state.objects[&blocker_a].damage_marked(Reader::Outside), 2);
+    assert_eq!(state.objects[&blocker_b].damage_marked(Reader::Outside), 2);
 }
 
 /// CR 509.1h + CR 509.3d + CR 603.7: Venom's "blocks or becomes blocked by a
@@ -576,7 +587,7 @@ fn quagmire_lamprey_puts_minus_counter_on_blocker_not_itself() {
     let state = runner.state();
     assert_eq!(
         state.objects[&blocker]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Minus1Minus1)
             .copied(),
         Some(1),
@@ -584,7 +595,7 @@ fn quagmire_lamprey_puts_minus_counter_on_blocker_not_itself() {
     );
     assert_eq!(
         state.objects[&attacker]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Minus1Minus1)
             .copied(),
         None,
@@ -663,7 +674,8 @@ fn first_strike_kills_before_regular_damage() {
         "Blocker should die to first strike damage before dealing regular damage"
     );
     assert_eq!(
-        state.objects[&attacker_id].damage_marked, 0,
+        state.objects[&attacker_id].damage_marked(Reader::Outside),
+        0,
         "First strike attacker should take 0 damage (blocker died before regular step)"
     );
 
@@ -759,7 +771,8 @@ fn multiple_attackers_mixed_blocking() {
         "2/2 blocker should die to 3/3 attacker"
     );
     assert_eq!(
-        state.objects[&attacker1].damage_marked, 2,
+        state.objects[&attacker1].damage_marked(Reader::Outside),
+        2,
         "3/3 attacker should have 2 damage from blocker"
     );
 
@@ -1078,6 +1091,9 @@ fn build_3p_onakke_oathkeeper_scenario(
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![attacker, second_attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![
             AttackTarget::Player(P1),
             AttackTarget::Planeswalker(protected),
@@ -1206,6 +1222,9 @@ fn onakke_oathkeeper_scales_per_attacker_and_tracks_live_source_controller() {
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(P1), AttackTarget::Planeswalker(other)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -1230,6 +1249,9 @@ fn onakke_oathkeeper_scales_per_attacker_and_tracks_live_source_controller() {
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Planeswalker(other)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -1256,6 +1278,9 @@ fn onakke_oathkeeper_scales_per_attacker_and_tracks_live_source_controller() {
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Planeswalker(other)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -1842,6 +1867,9 @@ fn build_3p_propaganda_scenario(propaganda_owner: PlayerId) -> (GameRunner, Obje
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: P1,
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(P0), AttackTarget::Player(PlayerId(2))],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -1999,6 +2027,9 @@ fn park_3p_declare(runner: &mut GameRunner, attackers: &[ObjectId]) {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: attackers.to_vec(),
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(P1), AttackTarget::Player(P2)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -2439,6 +2470,9 @@ fn valid_attack_targets_by_attacker_absent_is_none_present_empty_is_authoritativ
     let none_wf = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -2463,6 +2497,9 @@ fn valid_attack_targets_by_attacker_absent_is_none_present_empty_is_authoritativ
     let empty_wf = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![],
         valid_attack_targets_by_attacker: Some(HashMap::new()),
         attacker_constraints: Default::default(),
@@ -2601,6 +2638,9 @@ fn multiple_goaders_score_independently() {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![
                 AttackTarget::Player(P1),
                 AttackTarget::Player(P2),
@@ -2687,6 +2727,9 @@ fn wide_goaded_coupled_board_declares_without_blowup() {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: wide.clone(),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(P1), AttackTarget::Player(P2)],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -3050,6 +3093,9 @@ fn two_headed_giant_teammate_creature_can_attack_in_combined_declaration() {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: P0,
             valid_attacker_ids: vec![own, teammate],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(P2), AttackTarget::Player(P3)],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

@@ -1,0 +1,28 @@
+{
+  "autoPass": {
+    "1": {
+      "type": "UntilTurnBoundary",
+      "until": "EndOfCurrentTurn"
+    }
+  },
+  "scenario": "delegated request, controlled seat's view",
+  "viewer": 1,
+  "viewerInteraction": {
+    "attachmentFans": {},
+    "attachmentViews": {},
+    "authorizedSubmitters": [
+      0
+    ],
+    "autoPassRecommended": false,
+    "availability": {
+      "type": "waiting"
+    },
+    "canSubmit": false,
+    "opportunities": [],
+    "waitingForKind": {
+      "code": "choose",
+      "simultaneous": null,
+      "terminal": false
+    }
+  }
+}

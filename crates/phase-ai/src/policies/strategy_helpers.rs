@@ -1,24 +1,41 @@
+use engine::game::object_reads::Reader;
 use std::cmp::Ordering;
 
+use engine::game::combat::tapped_status_bars_block;
 use engine::game::commander::commander_tax;
+use engine::game::could_produce::decided_instead_production;
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
+use engine::game::mana_abilities::is_mana_ability;
 use engine::game::players;
-use engine::types::ability::{Effect, TargetFilter};
+use engine::types::ability::{
+    AbilityDefinition, AbilityKind, CostCategory, Effect, ManaProduction, QuantityExpr,
+    TargetFilter,
+};
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::game_state::GameState;
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::{Keyword, WardCost};
+use engine::types::keywords::{Keyword, KeywordKind, WardCost};
+use engine::types::mana::ManaSourceQuantity;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 
+use crate::ability_chain::collect_chain_effects;
 use crate::cast_facts::cast_facts_for_action;
 use crate::config::PolicyPenalties;
 use crate::eval::{
     evaluate_creature, evaluate_creature_intrinsic, opponent_battlefield_creature_threat_value,
 };
+use crate::features::devotion::mana_production_count;
 
 use super::context::PolicyContext;
+use super::fetch_land_patience::cost_sacrifices_self;
+use super::redundancy_avoidance::object_has_live_regen_shield;
+use super::stack_awareness::{
+    can_be_destroyed, has_pending_removal, removal_step, RemovalStep, StackForecast,
+};
 
 /// Registry score-unit contract (`registry.rs`): `delta = 1.0` is one card of
 /// expected value; drawing one card is worth exactly this. Shared by
@@ -27,7 +44,7 @@ use super::context::PolicyContext;
 pub(crate) const SINGLE_CARD_VALUE: f64 = 1.0;
 
 pub(crate) fn is_own_main_phase(ctx: &PolicyContext<'_>) -> bool {
-    engine::game::turn_control::turn_decision_maker(ctx.state) == ctx.ai_player
+    engine::game::turn_control::decides_turn(ctx.state, ctx.ai_player)
         && ctx.state.stack.is_empty()
         && matches!(
             ctx.state.phase,
@@ -39,8 +56,8 @@ pub(crate) fn board_presence_score(object: &GameObject) -> f64 {
     let mut score = 0.0;
 
     if object.card_types.core_types.contains(&CoreType::Creature) {
-        let power = object.power.unwrap_or(0).max(0) as f64;
-        let toughness = object.toughness.unwrap_or(0).max(0) as f64;
+        let power = object.power(Reader::Outside).unwrap_or(0).max(0) as f64;
+        let toughness = object.toughness(Reader::Outside).unwrap_or(0).max(0) as f64;
         score += ((power + toughness) / 8.0).min(0.45);
         score += keyword_pressure(object) * 0.04;
     } else if object
@@ -48,7 +65,7 @@ pub(crate) fn board_presence_score(object: &GameObject) -> f64 {
         .core_types
         .contains(&CoreType::Planeswalker)
     {
-        score += 0.28 + object.loyalty.unwrap_or(0) as f64 / 20.0;
+        score += 0.28 + object.loyalty(Reader::Outside).unwrap_or(0) as f64 / 20.0;
     } else if object.card_types.core_types.iter().any(|core_type| {
         matches!(
             core_type,
@@ -96,16 +113,16 @@ pub(crate) fn visible_opponent_creature_value(state: &GameState, ai_player: Play
         .fold(0.0, f64::max)
 }
 
-/// Max value among untapped opponent creatures that could actually block.
+/// Max value among opponent creatures whose tapped status doesn't bar blocking.
 /// Use this instead of `visible_opponent_creature_value` when evaluating whether
-/// pre-combat removal "opens combat lanes" — tapped creatures can't block.
+/// pre-combat removal "opens combat lanes" — other tapped creatures can't block.
 pub(crate) fn untapped_opponent_blocker_value(state: &GameState, ai_player: PlayerId) -> f64 {
     state
         .battlefield
         .iter()
         .filter_map(|object_id| {
             let object = state.objects.get(object_id)?;
-            (!object.tapped)
+            (!tapped_status_bars_block(state, object))
                 .then(|| opponent_battlefield_creature_threat_value(state, ai_player, *object_id))
                 .flatten()
         })
@@ -131,6 +148,211 @@ pub(crate) fn targetable_threat_value(
                 .flatten()
         })
         .fold(0.0, f64::max)
+}
+
+/// Whether removing `object_id` is worth one of the AI's own permanents: a
+/// living opponent controls it, and it is a creature worth removing, a nontoken
+/// artifact, enchantment, planeswalker or battle, or a land that does more than
+/// make one mana.
+///
+/// A land's static and triggered abilities are not read, because some are
+/// drawbacks (City of Brass, Glimmervoid). Such a land counts only for its
+/// activated abilities.
+pub(crate) fn removal_target_is_worthwhile(
+    state: &GameState,
+    ai_player: PlayerId,
+    object_id: ObjectId,
+) -> bool {
+    let Some(object) = opponent_permanent(state, ai_player, object_id) else {
+        return false;
+    };
+    let core_types = &object.card_types.core_types;
+    if core_types.contains(&CoreType::Land)
+        && object
+            .abilities
+            .iter()
+            .any(|ability| improves_land(state, object, ability))
+    {
+        return true;
+    }
+    if core_types.contains(&CoreType::Creature) {
+        return opponent_battlefield_creature_threat_value(state, ai_player, object_id)
+            .is_some_and(|value| value > 0.0);
+    }
+    !core_types.contains(&CoreType::Land) && !object.is_token
+}
+
+/// Whether nothing visible stops `removal`, aimed at the legal target
+/// `object_id`, from being what gets rid of it. Ward counts as stopping it,
+/// because the payment isn't checked (CR 702.21a), and so does a pending effect
+/// that already harms the object.
+pub(crate) fn removal_takes_effect(
+    stack: &mut StackForecast<'_>,
+    removal: &Effect,
+    object_id: ObjectId,
+) -> bool {
+    let Some(object) = stack.state().objects.get(&object_id) else {
+        return false;
+    };
+    if removal_step(removal) == Some(RemovalStep::Destroy)
+        // CR 122.1c + CR 701.19a: a shield counter or a regeneration shield
+        // keeps the permanent on the battlefield.
+        && (!can_be_destroyed(object)
+            || object
+                .counters(Reader::Outside)
+                .get(&CounterType::Shield)
+                .is_some_and(|&count| count > 0)
+            || object_has_live_regen_shield(object))
+    {
+        return false;
+    }
+    !object.has_keyword_kind(KeywordKind::Ward) && !has_pending_removal(stack, object_id)
+}
+
+/// Whether `object_id` is an opponent's land that is fully read as doing no more
+/// than make one mana or sacrifice itself: a dual, a tapland, a fetchland.
+/// Anything not read (a trigger, a static ability, a keyword, a counter, an
+/// attachment, a conditional amount of mana, a grant to the spell the mana is
+/// spent on) makes this false.
+pub(crate) fn is_low_value_land(
+    state: &GameState,
+    ai_player: PlayerId,
+    object_id: ObjectId,
+) -> bool {
+    let Some(object) = opponent_permanent(state, ai_player, object_id) else {
+        return false;
+    };
+    let core_types = &object.card_types.core_types;
+    core_types.contains(&CoreType::Land)
+        && !core_types.contains(&CoreType::Creature)
+        && object.trigger_definitions.is_empty()
+        && object.static_definitions.is_empty()
+        && object.keywords.is_empty()
+        && object
+            .counters(Reader::Outside)
+            .values()
+            .all(|&count| count == 0)
+        && object.attachments.is_empty()
+        && !object.abilities.is_empty()
+        && object.abilities.iter().all(|ability| {
+            ability.kind == AbilityKind::Activated
+                && (!activates_on_battlefield(ability)
+                    || cost_sacrifices_self(ability.cost.as_ref())
+                    || makes_exactly_one_mana(ability))
+        })
+}
+
+/// `object_id` if it is a permanent a living opponent of `ai_player` controls.
+fn opponent_permanent(
+    state: &GameState,
+    ai_player: PlayerId,
+    object_id: ObjectId,
+) -> Option<&GameObject> {
+    state.objects.get(&object_id).filter(|object| {
+        object.zone == Zone::Battlefield
+            && players::is_alive(state, object.controller)
+            && players::is_opponent(state, ai_player, object.controller)
+    })
+}
+
+/// CR 602.1: an activated ability usable from the battlefield, which leaves out
+/// a land's cycling or channel.
+fn activates_on_battlefield(ability: &AbilityDefinition) -> bool {
+    ability.kind == AbilityKind::Activated
+        && matches!(ability.activation_zone, None | Some(Zone::Battlefield))
+}
+
+/// Whether `ability` makes `land` better than a basic one: a repeatable
+/// ability other than mana, or repeatably more than one mana. Sacrificing the
+/// land (Crystal Vein) or using up its counters (Peat Bog) is not repeatable. A
+/// fixed amount behind a mana cost is a filter land, which adds nothing; a
+/// variable amount is not (Cabal Coffers, Nykthos). An "instead" amount is read
+/// on the current state (Urza's Tower).
+fn improves_land(state: &GameState, land: &GameObject, ability: &AbilityDefinition) -> bool {
+    if !activates_on_battlefield(ability) || cost_sacrifices_self(ability.cost.as_ref()) {
+        return false;
+    }
+    if !is_mana_ability(ability) {
+        return true;
+    }
+    let Effect::Mana { produced, .. } = &*ability.effect else {
+        return false;
+    };
+    let decided = decided_instead_production(state, land, ability);
+    match mana_yield(decided.as_ref().unwrap_or(produced)) {
+        ManaSourceQuantity::Fixed(amount) => {
+            amount > 1
+                && !ability.cost_categories().iter().any(|category| {
+                    matches!(
+                        category,
+                        CostCategory::ManaOnly | CostCategory::RemovesCounters
+                    )
+                })
+        }
+        ManaSourceQuantity::Variable => true,
+    }
+}
+
+/// CR 605.1a: a mana ability whose only mana instruction adds exactly one mana
+/// and grants nothing to the spell it is spent on (CR 106.6, Cavern of Souls).
+/// A second instruction (Urza's Tower) can raise the amount.
+fn makes_exactly_one_mana(ability: &AbilityDefinition) -> bool {
+    let mut instructions = collect_chain_effects(ability)
+        .into_iter()
+        .filter(|effect| matches!(effect, Effect::Mana { .. }));
+    is_mana_ability(ability)
+        && matches!(
+            (instructions.next(), instructions.next()),
+            (Some(Effect::Mana { produced, grants, .. }), None)
+                if grants.is_empty() && mana_yield(produced) == ManaSourceQuantity::Fixed(1)
+        )
+}
+
+/// The amount of mana one activation adds, when the text fixes it.
+fn mana_yield(produced: &ManaProduction) -> ManaSourceQuantity {
+    if let Some(count) = mana_production_count(produced) {
+        return match count {
+            QuantityExpr::Fixed { value } => ManaSourceQuantity::Fixed((*value).max(0) as u32),
+            QuantityExpr::Ref { .. }
+            | QuantityExpr::DivideRounded { .. }
+            | QuantityExpr::Offset { .. }
+            | QuantityExpr::ClampMin { .. }
+            | QuantityExpr::Multiply { .. }
+            | QuantityExpr::Sum { .. }
+            | QuantityExpr::UpTo { .. }
+            | QuantityExpr::Power { .. }
+            | QuantityExpr::Difference { .. }
+            | QuantityExpr::Max { .. } => ManaSourceQuantity::Variable,
+        };
+    }
+    match produced {
+        ManaProduction::Fixed { colors, .. } => ManaSourceQuantity::Fixed(colors.len() as u32),
+        ManaProduction::Mixed {
+            colorless_count,
+            colors,
+        } => ManaSourceQuantity::Fixed(colorless_count + colors.len() as u32),
+        ManaProduction::ChoiceAmongCombinations { options } => ManaSourceQuantity::Fixed(
+            options
+                .iter()
+                .map(|option| option.len() as u32)
+                .max()
+                .unwrap_or(0),
+        ),
+        ManaProduction::ChoiceAmongExiledColors { .. } | ManaProduction::TriggerEventManaType => {
+            ManaSourceQuantity::Fixed(1)
+        }
+        // The amount depends on the board. Variants with a `count` returned above.
+        ManaProduction::DistinctColorsAmongPermanents { .. }
+        | ManaProduction::Colorless { .. }
+        | ManaProduction::AnyOneColor { .. }
+        | ManaProduction::AnyCombination { .. }
+        | ManaProduction::ChosenColor { .. }
+        | ManaProduction::NotedType { .. }
+        | ManaProduction::AnyCombinationOfObjectColors { .. }
+        | ManaProduction::AnyProduceableBy { .. }
+        | ManaProduction::AnyInCommandersColorIdentity { .. }
+        | ManaProduction::AnyOneColorAmongPermanents { .. } => ManaSourceQuantity::Variable,
+    }
 }
 
 pub(crate) fn battlefield_pressure_delta(state: &GameState, ai_player: PlayerId) -> f64 {
@@ -160,14 +382,14 @@ pub(crate) fn battlefield_pressure_delta(state: &GameState, ai_player: PlayerId)
 pub(crate) fn opponent_lethal_damage(state: &GameState, ai_player: PlayerId) -> i32 {
     let opponents = players::opponents(state, ai_player);
 
-    // Collect AI's untapped creature IDs for blocking checks
+    // Collect the AI's creatures whose tapped status doesn't bar blocking
     let ai_blocker_ids: Vec<ObjectId> = state
         .battlefield
         .iter()
         .filter_map(|&id| {
             let obj = state.objects.get(&id)?;
             (obj.controller == ai_player
-                && !obj.tapped
+                && !tapped_status_bars_block(state, obj)
                 && obj.card_types.core_types.contains(&CoreType::Creature))
             .then_some(id)
         })
@@ -187,7 +409,7 @@ pub(crate) fn opponent_lethal_damage(state: &GameState, ai_player: PlayerId) -> 
         {
             continue;
         }
-        let power = obj.power.unwrap_or(0);
+        let power = obj.power(Reader::Outside).unwrap_or(0);
         let can_be_blocked = ai_blocker_ids
             .iter()
             .any(|&bid| slices.can_block_pair(state, bid, obj_id));
@@ -201,7 +423,7 @@ pub(crate) fn opponent_lethal_damage(state: &GameState, ai_player: PlayerId) -> 
     total
 }
 
-/// Whether any of ai_player's untapped creatures can legally block the given creature.
+/// Whether any of ai_player's creatures can legally block the given creature.
 /// Delegates to the precomputed `can_block_pair` for full blocking restriction checks.
 pub(crate) fn ai_can_block(
     state: &GameState,
@@ -212,7 +434,7 @@ pub(crate) fn ai_can_block(
     state.battlefield.iter().any(|&id| {
         state.objects.get(&id).is_some_and(|obj| {
             obj.controller == ai_player
-                && !obj.tapped
+                && !tapped_status_bars_block(state, obj)
                 && obj.card_types.core_types.contains(&CoreType::Creature)
                 && slices.can_block_pair(state, id, attacker_id)
         })
@@ -809,7 +1031,7 @@ pub(crate) fn can_pay_ward_cost(
         // that would drop it to 0 as unaffordable — it leaves at least 1 life.
         WardCost::PayLife(amount) => ctx.state.players[ctx.ai_player.0 as usize].life > *amount,
         WardCost::PayLifeEqualToPower => {
-            ctx.state.players[ctx.ai_player.0 as usize].life > warded.power.unwrap_or(0).max(0)
+            ctx.state.players[ctx.ai_player.0 as usize].life > warded.power(Reader::Outside).unwrap_or(0).max(0)
         }
         // CR 702.21a + CR 701.9a + CR 118.3: the cost can be paid only if the
         // hand holds `count` cards (other than the spell being cast, which is on
@@ -961,8 +1183,8 @@ mod tests {
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Land);
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         id
     }
 
@@ -1070,8 +1292,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&bear).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         assert_eq!(
@@ -1139,8 +1361,8 @@ mod tests {
             let id = create_object(&mut state, card, AI, "Bear".to_string(), Zone::Battlefield);
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             id
         };
 
@@ -1230,8 +1452,8 @@ mod tests {
         let id = create_object(state, card, AI, "Body".to_string(), Zone::Battlefield);
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.tapped = tapped;
         id
     }
@@ -1539,8 +1761,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&commander).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
-            obj.toughness = Some(4);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
             obj.is_commander = true;
             obj.mana_cost = ManaCost::Cost {
                 shards: vec![ManaCostShard::Red],

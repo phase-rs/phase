@@ -4,6 +4,7 @@
 use engine::game::engine::apply;
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::match_flow::apply_trusted_match_forfeit;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChoiceType, ReplacementDefinition, ReplacementMode};
@@ -47,6 +48,7 @@ fn passing_mode(runner: &mut GameRunner, seat: PlayerId) {
         seat,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .unwrap();
@@ -91,6 +93,9 @@ fn checked(state: &GameState) -> GameState {
 
 fn order_prompt(actor: PlayerId, seats: &[PlayerId]) -> WaitingFor {
     WaitingFor::NamedChoice {
+        substituted_quality: None,
+        purpose: None,
+        prior_quality_choices: vec![],
         player: actor,
         choice_type: ChoiceType::player(),
         options: seats.iter().map(|seat| seat.0.to_string()).collect(),
@@ -831,7 +836,7 @@ fn cleanup_sba_without_a_trigger_opens_priority_with_or_without_discard() {
             }
             let turn = runner.state().turn_number;
             assert_eq!(
-                runner.state().objects[&elves].toughness,
+                runner.state().objects[&elves].toughness(Reader::Outside),
                 Some(if scarred { 3 } else { 4 })
             );
             pass_cycle(runner.state_mut(), &[P0, P1]);
@@ -908,7 +913,10 @@ fn wicked_role_sba_trigger_joins_the_cleanup_batch() {
             .attachments
             .first()
             .expect("Wicked Role attached");
-        assert_eq!(runner.state().objects[&elves].toughness, Some(3));
+        assert_eq!(
+            runner.state().objects[&elves].toughness(Reader::Outside),
+            Some(3)
+        );
         pass_cycle(runner.state_mut(), &[P0, P1]);
         assert_eq!(runner.state().phase, Phase::End);
         pass_cycle(runner.state_mut(), &[P0, P1]);
@@ -1388,6 +1396,61 @@ fn yurlok_mana_loss_triggers_exquisite_blood_in_the_first_cleanup() {
 }
 
 #[test]
+fn the_end_step_pass_destination_is_unknown_while_unspent_mana_can_feed_a_cleanup_trigger() {
+    // Yurlok: "{1}, {T}: Each player adds {B}{R}{G}."
+    // Exquisite Blood: "Whenever an opponent loses life, you gain that much life."
+    // CR 106.4 + CR 500.5 + CR 514.3a: passing from the end step empties the
+    // pools, and the loss can put a trigger on the stack in cleanup. The engine
+    // must not promise "To next turn" there; with nothing to lose it does.
+    use engine::game::derived_views::{derive_views, PassDestination};
+
+    let db = crate::support::shared_card_db().unwrap();
+    let build = |with_mana: bool| {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::End);
+        sc.add_real_card(P0, "Plains", Zone::Battlefield, db);
+        let yurlok = sc.add_real_card(P0, "Yurlok of Scorch Thrash", Zone::Battlefield, db);
+        sc.add_real_card(P0, "Exquisite Blood", Zone::Battlefield, db);
+        let mut runner = full_control(sc.build());
+        if with_mana {
+            tap_plains(&mut runner);
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: yurlok,
+                    ability_index: 0,
+                    payment_mode: Default::default(),
+                })
+                .unwrap();
+        }
+        runner
+    };
+
+    // Nothing to lose: the cleanup is quiet and the engine says so.
+    let quiet = build(false);
+    assert_eq!(quiet.state().players[0].mana_pool.total(), 0);
+    assert_eq!(
+        derive_views(quiet.state(), Some(P0)).pass_destination,
+        Some(PassDestination::NextTurn)
+    );
+
+    // Unspent mana: the projection cannot tell, and the pass does open cleanup priority.
+    let mut loaded = build(true);
+    assert_eq!(loaded.state().players[0].mana_pool.total(), 3);
+    assert_eq!(
+        derive_views(loaded.state(), Some(P0)).pass_destination,
+        Some(PassDestination::Unknown),
+        "unspent mana can cause a cleanup trigger, so the engine does not say NextTurn"
+    );
+    let turn = loaded.state().turn_number;
+    pass_cycle(loaded.state_mut(), &[P0, P1]);
+    assert_eq!(
+        (loaded.state().phase, loaded.state().turn_number),
+        (Phase::Cleanup, turn)
+    );
+    assert_eq!(loaded.state().stack.len(), 1, "the Exquisite Blood trigger");
+}
+
+#[test]
 fn yurlok_without_a_life_loss_observer_does_not_open_cleanup_priority() {
     // Yurlok: "A player losing unspent mana causes that player to lose that much life."
     // CR 106.4 + CR 514.3: life loss alone, without an SBA or waiting trigger, does not
@@ -1506,14 +1569,23 @@ fn damage_removal_and_expiry_are_atomic_and_ordinary_cleanup_has_no_priority() {
         .objects
         .get_mut(&elves)
         .unwrap()
-        .damage_marked = 2;
+        .set_damage_marked(2);
     let turn = runner.state().turn_number;
-    assert_eq!(runner.state().objects[&elves].toughness, Some(4));
+    assert_eq!(
+        runner.state().objects[&elves].toughness(Reader::Outside),
+        Some(4)
+    );
     pass_cycle(runner.state_mut(), &[P0, P1]);
     assert_eq!(runner.state().turn_number, turn + 1);
     assert_eq!(runner.state().objects[&elves].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&elves].damage_marked, 0);
-    assert_eq!(runner.state().objects[&elves].toughness, Some(1));
+    assert_eq!(
+        runner.state().objects[&elves].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&elves].toughness(Reader::Outside),
+        Some(1)
+    );
 }
 
 #[test]
@@ -1651,7 +1723,7 @@ fn legacy_frozen_counts_survive_current_resaves_and_retire_at_delivery() {
             let Err(error) = decode(legacy_prepick(runner.state(), P0, &hand, 8)) else {
                 panic!("an old team prompt with a teammate discard must be refused");
             };
-            assert!(error.contains("teammate's cleanup discard cannot be recovered"));
+            assert!(error.contains("RESTORE_INCOMPATIBLE_CLEANUP_DISCARD: old save: a teammate's cleanup discard cannot be recovered"));
             continue;
         }
         let mut state = decode(legacy_prepick(runner.state(), P0, &hand, 8)).unwrap();
@@ -2042,7 +2114,7 @@ fn live_exact_shape_player_choice_remains_gluntchs_real_continuation() {
         }
         assert_eq!(
             state.objects[&gluntch]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&2)
         );
@@ -2272,7 +2344,7 @@ fn nonterminal_archenemy_departure_prunes_only_the_departed_collection_authority
                 let Err(error) = decode(legacy_prepick(runner.state(), P1, &hands[0], 8)) else {
                     panic!("an old team prompt with teammate discards must be refused");
                 };
-                assert!(error.contains("teammate's cleanup discard cannot be recovered"));
+                assert!(error.contains("RESTORE_INCOMPATIBLE_CLEANUP_DISCARD: old save: a teammate's cleanup discard cannot be recovered"));
                 continue;
             }
             let mut state = checked(runner.state());
@@ -3019,7 +3091,7 @@ fn midnight_oil_equal_to_is_timestamp_ordered_and_remeasured_on_the_next_cleanup
                 .objects
                 .get_mut(&oil)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Generic("hour".into()), 5);
             pass_cycle(runner.state_mut(), &[P0, P1]);
             assert!(matches!(
@@ -3678,7 +3750,7 @@ fn old_team_prompt_whose_teammate_discard_cannot_be_recovered_is_refused() {
         panic!("an unrecoverable teammate discard must refuse the old team save");
     };
     assert!(
-        error.contains("teammate's cleanup discard cannot be recovered"),
+        error.contains("RESTORE_INCOMPATIBLE_CLEANUP_DISCARD: old save: a teammate's cleanup discard cannot be recovered"),
         "{error}"
     );
 }
@@ -4034,7 +4106,7 @@ fn a_draw_stays_a_draw_when_the_cleanup_discard_precedes_the_losses() {
 }
 
 #[test]
-fn legacy_cleanup_prompt_restores_from_v19_through_v21_and_current_is_v22() {
+fn legacy_cleanup_prompt_restores_from_v19_through_v21() {
     // Resolution wire v20 is the report-debt format of the terminal-outcome work and
     // v21 records the first unobserved entry. Both predate the cleanup cohort; v22
     // carries it. A v19, v20 or v21 prompt restores through the explicit cleanup
@@ -4065,10 +4137,13 @@ fn legacy_cleanup_prompt_restores_from_v19_through_v21_and_current_is_v22() {
     let mut current = legacy_prepick(runner.state(), P0, &hand, 8);
     current["state"]["resolution_state_version"] =
         engine::types::resolution::RESOLUTION_STATE_WIRE_VERSION.into();
-    assert_eq!(current["state"]["resolution_state_version"], 22);
+    assert_eq!(
+        current["state"]["resolution_state_version"],
+        engine::types::resolution::RESOLUTION_STATE_WIRE_VERSION
+    );
     assert!(
         decode(current).is_err(),
-        "a v22 prompt without the cleanup cohort carrier is refused"
+        "a current-version prompt without the cleanup cohort carrier is refused"
     );
 }
 
@@ -4155,4 +4230,53 @@ fn revealed_self_replacement_source_does_not_disclose_a_cleanup_pick() {
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 }
     );
+}
+
+#[test]
+fn end_step_destination_predicts_mandatory_discard_not_uneventful_cleanup() {
+    use engine::game::derived_views::{derive_views, PassDestination};
+
+    let db = crate::support::shared_card_db().unwrap();
+    for tower in [false, true] {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::End);
+        let hand: Vec<_> = (0..9)
+            .map(|_| sc.add_real_card(P0, "Island", Zone::Hand, db))
+            .collect();
+        if tower {
+            sc.add_land_from_oracle(P0, "Reliquary Tower", TOWER);
+        }
+        let mut runner = full_control(sc.build());
+        let destination = derive_views(runner.state(), Some(P0)).pass_destination;
+        // CR 514.1 + CR 514.3a: a mandatory discard makes cleanup a visible step; with no
+        // maximum hand size nothing happens there and the pass leads to the next turn.
+        assert_eq!(
+            destination,
+            Some(if tower {
+                PassDestination::NextTurn
+            } else {
+                PassDestination::Step(Phase::Cleanup)
+            })
+        );
+        for seat in [P0, P1] {
+            apply(runner.state_mut(), seat, GameAction::PassPriority).unwrap();
+        }
+        if !tower {
+            check_discard(runner.state(), P0, &hand, 2);
+            runner
+                .act(GameAction::SelectCards {
+                    cards: hand[7..].to_vec(),
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            runner.state().players[0].hand.len(),
+            if tower { 9 } else { 7 }
+        );
+        assert_eq!(runner.state().active_player, P1);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+    }
 }

@@ -110,6 +110,7 @@ mod tests {
             reads_chosen_group: None,
             linked_exile_role: None,
             declares_return_result: None,
+            instruction_card_type: None,
             reads_return_result: None,
             detached_remainder: crate::types::ability::DetachedRemainder::NoProducer,
             effect: Effect::SkipNextStep {
@@ -148,6 +149,7 @@ mod tests {
             context: SpellContext::default(),
             optional_targeting: false,
             optional: false,
+            printed_clause: Default::default(),
             accepted_counter_placement: None,
             optional_player: None,
             optional_for: None,
@@ -165,6 +167,7 @@ mod tests {
             cost_paid_objects: Vec::new(),
             effect_context_object: None,
             amassed_army_object: None,
+            sacrificed_object: None,
             ability_index: None,
             may_trigger_origin: None,
             repeat_for: None,

@@ -28,6 +28,7 @@
 //!   - CR 205.1b: Primal Clay "in addition to its other types" keeps prior types.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::ChoiceType;
 use engine::types::actions::GameAction;
@@ -63,6 +64,9 @@ fn place_and_choose(
 
     let source = crate::support::exact_named_choice_source(runner.state(), obj);
     runner.state_mut().waiting_for = WaitingFor::NamedChoice {
+        substituted_quality: None,
+        purpose: None,
+        prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,
         player: P0,
@@ -124,9 +128,13 @@ fn v1_modal_card_reaches_named_choice() {
 fn v3_primal_plasma_three_three_mode() {
     let (runner, obj) = place_and_choose("Primal Plasma", PLASMA_ORACLE, PLASMA_LABELS, "3/3");
     let o = &runner.state().objects[&obj];
-    assert_eq!(o.power, Some(3), "3/3 mode: gated SetPower yields power 3");
     assert_eq!(
-        o.toughness,
+        o.power(Reader::Outside),
+        Some(3),
+        "3/3 mode: gated SetPower yields power 3"
+    );
+    assert_eq!(
+        o.toughness(Reader::Outside),
         Some(3),
         "3/3 mode: gated SetToughness yields toughness 3"
     );
@@ -142,7 +150,7 @@ fn v3_primal_plasma_three_three_mode() {
         "3/3 mode must not have Defender"
     );
     assert_ne!(
-        o.toughness,
+        o.toughness(Reader::Outside),
         Some(6),
         "3/3 mode toughness must not be the 1/6 mode's 6"
     );
@@ -158,12 +166,12 @@ fn v4_primal_plasma_two_two_flying_gated_setpower() {
         place_and_choose("Primal Plasma", PLASMA_ORACLE, PLASMA_LABELS, "2/2 Flying");
     let o = &runner.state().objects[&obj];
     assert_eq!(
-        o.power,
+        o.power(Reader::Outside),
         Some(2),
         "2/2 Flying mode: base power 2 comes from the gated SetPower, not printed 0/0"
     );
     assert_eq!(
-        o.toughness,
+        o.toughness(Reader::Outside),
         Some(2),
         "2/2 Flying mode: base toughness 2 comes from the gated SetToughness"
     );
@@ -198,8 +206,12 @@ fn v6_primal_clay_additive_wall_defender() {
         "1/6 Artifact Wall Defender",
     );
     let o = &runner.state().objects[&obj];
-    assert_eq!(o.power, Some(1), "1/6 mode: power 1");
-    assert_eq!(o.toughness, Some(6), "1/6 mode: toughness 6");
+    assert_eq!(o.power(Reader::Outside), Some(1), "1/6 mode: power 1");
+    assert_eq!(
+        o.toughness(Reader::Outside),
+        Some(6),
+        "1/6 mode: toughness 6"
+    );
     assert!(
         o.has_keyword(&Keyword::Defender),
         "1/6 mode must have Defender"
@@ -235,8 +247,12 @@ fn v7_corrupted_shapeshifter_zero_twelve_defender() {
         "0/12 Defender",
     );
     let o = &runner.state().objects[&obj];
-    assert_eq!(o.power, Some(0), "0/12 mode: power 0");
-    assert_eq!(o.toughness, Some(12), "0/12 mode: toughness 12");
+    assert_eq!(o.power(Reader::Outside), Some(0), "0/12 mode: power 0");
+    assert_eq!(
+        o.toughness(Reader::Outside),
+        Some(12),
+        "0/12 mode: toughness 12"
+    );
     assert!(
         o.has_keyword(&Keyword::Defender),
         "0/12 mode must have Defender"
@@ -281,8 +297,12 @@ fn v8_aquamorph_five_one_and_face_up_gap() {
 
     let (runner, obj) = place_and_choose("Aquamorph Entity", AQ_ORACLE, AQ_LABELS, "5/1");
     let o = &runner.state().objects[&obj];
-    assert_eq!(o.power, Some(5), "5/1 mode: power 5");
-    assert_eq!(o.toughness, Some(1), "5/1 mode: toughness 1");
+    assert_eq!(o.power(Reader::Outside), Some(5), "5/1 mode: power 5");
+    assert_eq!(
+        o.toughness(Reader::Outside),
+        Some(1),
+        "5/1 mode: toughness 1"
+    );
 
     // Coverage-red honest gap for the face-up arm.
     let parsed = parse_oracle_text(AQ_ORACLE, "~", &[], &["Creature".to_string()], &[]);
@@ -440,11 +460,15 @@ fn production_path_primal_plasma_two_two_flying() {
         "the engine-driven choice must persist as ChosenAttribute::Label"
     );
     assert_eq!(
-        o.power,
+        o.power(Reader::Outside),
         Some(2),
         "2/2 mode: base power 2 from the gated SetPower on the REAL entry, not printed 0/0"
     );
-    assert_eq!(o.toughness, Some(2), "2/2 mode: base toughness 2");
+    assert_eq!(
+        o.toughness(Reader::Outside),
+        Some(2),
+        "2/2 mode: base toughness 2"
+    );
     assert!(
         o.has_keyword(&Keyword::Flying),
         "2/2 Flying mode grants Flying on the real entry path"
@@ -477,8 +501,16 @@ fn production_path_primal_clay_additive_wall_defender() {
         "1/6 Artifact Wall Defender",
     );
     let o = &runner.state().objects[&obj];
-    assert_eq!(o.power, Some(1), "1/6 mode: power 1 on the real entry");
-    assert_eq!(o.toughness, Some(6), "1/6 mode: toughness 6");
+    assert_eq!(
+        o.power(Reader::Outside),
+        Some(1),
+        "1/6 mode: power 1 on the real entry"
+    );
+    assert_eq!(
+        o.toughness(Reader::Outside),
+        Some(6),
+        "1/6 mode: toughness 6"
+    );
     assert!(
         o.has_keyword(&Keyword::Defender),
         "1/6 mode must have Defender on the real entry"

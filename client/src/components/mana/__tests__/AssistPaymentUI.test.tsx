@@ -12,6 +12,12 @@ import {
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { AssistPaymentUI } from "../AssistPaymentUI.tsx";
 
+const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchActionMock,
+}));
+
 function createGameState(overrides: Partial<GameState> = {}): GameState {
   return buildGameState({
     next_object_id: 100,
@@ -99,8 +105,8 @@ describe("AssistPaymentUI", () => {
     expect(screen.getByLabelText("Assist: Pay Generic Mana")).toHaveValue("0");
   });
 
-  // The seat axis for assist: same caster, same bound, different payer. Uses the CR 723.5 +
-  // CR 723.3 control shape (the local seat stays `turn_decision_controller` while the semantic
+  // The seat axis for assist: same caster, same bound, different payer. Uses the CR 724.5 +
+  // CR 724.3 control shape (the local seat stays `turn_decision_controller` while the semantic
   // player moves) so one client renders both prompts in a row — otherwise the panel hides and
   // the row would be vacuous, which is how the shape was pinned.
   it("AP/successor-seat: a same-caster prompt for a different PAYER resets the entry", () => {
@@ -134,12 +140,11 @@ describe("AssistPaymentUI", () => {
   });
 
   it("dispatches CommitAssistPayment with the selected value", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = dispatchActionMock.mockClear();
     const waitingFor = assistPaymentWaitingFor(4);
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: waitingFor }),
       waitingFor,
-      dispatch,
     });
 
     render(<AssistPaymentUI />);
@@ -158,12 +163,11 @@ describe("AssistPaymentUI", () => {
   });
 
   it("commits generic:0 when paying nothing", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = dispatchActionMock.mockClear();
     const waitingFor = assistPaymentWaitingFor(4);
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: waitingFor }),
       waitingFor,
-      dispatch,
     });
 
     render(<AssistPaymentUI />);
@@ -180,12 +184,11 @@ describe("AssistPaymentUI", () => {
   // which `handleCommit`'s null-guard is observable. Matched pair: the negative alone would
   // be satisfied by a component that never dispatches at all.
   it("AP/enter: Enter submits a valid amount and refuses to coerce one above max_generic", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = dispatchActionMock.mockClear();
     const waitingFor = assistPaymentWaitingFor(4);
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: waitingFor }),
       waitingFor,
-      dispatch,
     });
 
     render(<AssistPaymentUI />);
@@ -206,12 +209,11 @@ describe("AssistPaymentUI", () => {
   // The assist domain is 0..max_generic (CR 702.132a), and the engine's own
   // `number_projection` synthesizes `min: 0`. An entry above max must not reach the engine.
   it("AP/above-max: an entry over max_generic cannot be committed", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = dispatchActionMock.mockClear();
     const waitingFor = assistPaymentWaitingFor(4);
     setGameStoreForTest({
       gameState: createGameState({ waiting_for: waitingFor }),
       waitingFor,
-      dispatch,
     });
 
     render(<AssistPaymentUI />);

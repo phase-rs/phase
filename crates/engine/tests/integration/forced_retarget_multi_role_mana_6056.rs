@@ -15,16 +15,18 @@
 //! length 2 with the changed slot updated and the untouched slot preserved in
 //! its original position.
 
+use engine::game::scenario::GameRunner;
 use engine::game::stack::resolve_top;
 use engine::game::zones::create_object;
 use engine::types::ability::{
     Effect, ManaProduction, ManaTargetRole, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
 };
+use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    CastingVariant, GameState, RetargetScope, StackEntry, StackEntryKind,
+    CastingVariant, GameState, RetargetScope, StackEntry, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::CardId;
 use engine::types::player::PlayerId;
@@ -35,8 +37,9 @@ const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
 
 /// CR 115.7a + CR 115.7b + CR 601.2c: forced retarget of a `Both` mana ability
-/// changes the recipient slot to P3 and leaves the count-source slot (P2) in
-/// place. The list must stay length 2.
+/// may change either slot to P3, so the controller is asked which (CR 608.2d).
+/// The answer changes the recipient slot and leaves the count-source slot (P2)
+/// in place. The list must stay length 2.
 ///
 /// Revert-failing assertion: `count_source_slot == P2` AND `targets.len() == 2`.
 /// The pre-fix `stack_ability.targets = vec![new_target]` collapses the list to
@@ -113,7 +116,7 @@ fn forced_retarget_of_both_mana_preserves_untouched_count_source_slot() {
     let retarget_ability = ResolvedAbility::new(
         Effect::ChangeTargets {
             target: TargetFilter::StackSpell,
-            scope: RetargetScope::Single,
+            scope: RetargetScope::OneOf,
             forced_to: Some(TargetFilter::SpecificPlayer { id: P3 }),
         },
         vec![TargetRef::Object(mana_id)],
@@ -135,8 +138,24 @@ fn forced_retarget_of_both_mana_preserves_untouched_count_source_slot() {
     // Drive the REAL resolution of the forced ChangeTargets.
     let mut events: Vec<GameEvent> = Vec::new();
     resolve_top(&mut state, &mut events);
+    match &state.waiting_for {
+        WaitingFor::RetargetChoice {
+            player, slot_pools, ..
+        } => {
+            assert_eq!(*player, PlayerId(0));
+            assert_eq!(*slot_pools, vec![vec![TargetRef::Player(P3)]; 2]);
+        }
+        other => panic!("expected the choice of the slot to change, got {other:?}"),
+    }
+    let mut runner = GameRunner::from_state(state);
+    runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![Some(TargetRef::Player(P3)), None],
+        })
+        .expect("change the recipient");
 
-    let mana_targets = state
+    let mana_targets = runner
+        .state()
         .stack
         .iter()
         .find(|e| e.id == mana_id)
@@ -236,7 +255,7 @@ fn forced_retarget_prefers_the_slot_that_actually_changes() {
     let retarget_ability = ResolvedAbility::new(
         Effect::ChangeTargets {
             target: TargetFilter::StackSpell,
-            scope: RetargetScope::Single,
+            scope: RetargetScope::OneOf,
             // Force to P1 -- a player ALREADY held by slot 0 (the recipient).
             forced_to: Some(TargetFilter::SpecificPlayer { id: P1 }),
         },

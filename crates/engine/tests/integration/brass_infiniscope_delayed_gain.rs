@@ -12,6 +12,7 @@
 //! gains life eagerly (or the gain never fires with the trigger), flipping
 //! the life assertions below.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -113,7 +114,7 @@ fn brass_infiniscope_gain_waits_for_the_x_spell() {
     );
     assert_eq!(
         runner.state().objects[&ballista]
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

@@ -32,7 +32,7 @@ export const MANA_PAYMENT_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> =
  */
 export const HANDLED_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> =
   new Set<WaitingFor["type"]>([
-    // Active priority — passes via PassButton / mana payment / cast.
+    // Active priority — passes via ActionButton / mana payment / cast.
     "Priority",
     // Resolve All's explicit standing-pass authorization. The final Grant
     // materializes the shared engine session directly; there is no client-side
@@ -42,6 +42,9 @@ export const HANDLED_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> =
     "MeldPairChoice",
     "MeldAttackTargetChoice",
     "EntryAttackTargetChoice",
+    // CR 509.4: choose which attacker a token entering blocking blocks
+    // (board pick via TargetingOverlay, answered by ChooseTarget).
+    "EntryBlockingAttackerChoice",
     // Cast / activation chain — ManaPayment + PhyrexianPayment share ManaPaymentUI.
     ...MANA_PAYMENT_WAITING_FOR_TYPES,
     "ManaSourceSelection",
@@ -60,7 +63,7 @@ export const HANDLED_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> =
     "ModalFaceChoice",
     "AlternativeCastChoice",
     "SpliceOffer",
-    // CR 702.140c + CR 730.2a: mutate top/bottom merge choice (MutateMergeChoiceModal).
+    // CR 702.140c + CR 731.2a: mutate top/bottom merge choice (MutateMergeChoiceModal).
     "MutateMergeChoice",
     // CR 702.99a: cipher encode-on-resolve choice (CipherEncodeChoiceModal).
     "CipherEncodeChoice",
@@ -74,7 +77,7 @@ export const HANDLED_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> =
     "CollectEvidenceChoice",
     // Multi-step target / offer choices rendered by CardChoiceModal.
     "MultiTargetSelection", // verified rendered: CardChoiceModal.tsx:216 case → :218 → MultiTargetSelectionModal (:1448)
-    // CR 715.3a + CR 702.94a + CR 702.35a + CR 702.85a + CR 701.57a + CR 702.xxx:
+    // CR 716.3a + CR 702.94a + CR 702.35a + CR 702.85a + CR 701.57a + CR 702.xxx:
     // unified special-cast offer (Adventure / Miracle / Madness / Cascade /
     // Discover / Paradigm); dispatches on `data.kind.type`.
     "CastOffer",
@@ -93,7 +96,7 @@ export const HANDLED_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> =
     "CombatTaxPayment",
     // Triggers / resolution-time choices
     "OrderTriggers",
-    // CR 732.2a/b/c: interactive loop-shortcut declare + accept-or-shorten
+    // CR 733.2a/b/c: interactive loop-shortcut declare + accept-or-shorten
     // (DeclareShortcutModal / RespondToShortcutModal).
     "LoopShortcut",
     "RespondToShortcut",
@@ -182,8 +185,6 @@ export const HANDLED_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> =
     // (Reverse the Sands, The Doctor's Tomb) — rendered by LifeRedistributionModal.
     "RedistributeLifeTotals",
     "MoveCountersDistribution",
-    // CR 107.1c: "remove any number of counters" (Rhys, Tetravus) — rendered by
-    // MoveCountersDistributionModal in no-destination removal mode.
     "RemoveCountersChoice",
     "RetargetChoice",
     "CopyRetarget",

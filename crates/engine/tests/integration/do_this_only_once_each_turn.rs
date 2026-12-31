@@ -14,6 +14,7 @@
 //! Every fixture drives the real pipeline (cast → trigger → `apply`) and uses the
 //! printed Oracle text (verified against MTGJSON).
 
+use engine::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use engine::game::game_object::BackFaceData;
@@ -46,9 +47,9 @@ const GRAHA: &str = "Lifelink\nThrow Wide the Gates \u{2014} Whenever you cast a
 const ROAMING_THRONE: &str = "Ward {2}\nAs this creature enters, choose a creature type.\nThis creature is the chosen type in addition to its other types.\nIf a triggered ability of another creature you control of the chosen type triggers, it triggers an additional time.";
 
 /// Turn Against (an instant), cast by P1 during P0's turn. Donate's targeted
-/// `GiveControl` recipient has no player slot today (see
-/// `gain_control_multi_target_6205.rs`), so the control change uses the working
-/// `GainControl` path instead.
+/// `GiveControl` recipient announces as a player slot since #8057; this test
+/// keeps the working `GainControl` path instead (Turn Against has no donate
+/// shape to exercise).
 const TURN_AGAINST: &str = "Devoid (This card has no color.)\nGain control of target creature until end of turn. Untap that creature. It gains haste until end of turn.";
 
 // ---------------------------------------------------------------------------
@@ -741,7 +742,7 @@ fn graha_unaffordable_life_payment_is_not_offered_and_does_not_spend_the_limit()
     assert_eq!(heroes.len(), 1, "the paid trigger creates a Hero");
     assert_eq!(
         runner.state().objects[&heroes[0]]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -770,7 +771,7 @@ const MACH_1: &str = "Flying\nWhen MACH-1 enters and whenever you gain life, sur
 const THRABEN_GARGOYLE: &str = "Defender\n{6}: Transform this creature.";
 
 /// The activation paragraph of Jill, Shiva's Dominant: a production return of a
-/// double-faced card to the battlefield transformed (CR 712.14a — event "a permanent
+/// double-faced card to the battlefield transformed (CR 712.11a — event "a permanent
 /// you control enters transformed"). Her ETB paragraph is not under test.
 const JILL_RETURN_TRANSFORMED: &str = "{3}{U}{U}, {T}: Exile Jill, then return it to the battlefield transformed under its owner's control. Activate only as a sorcery.";
 
@@ -1224,7 +1225,7 @@ fn mach_1_entering_spends_its_life_gain_half() {
 }
 
 // ---------------------------------------------------------------------------
-// CR 603.2h + CR 601.2i + CR 733.1: a "you may cast …" indicated action is taken
+// CR 603.2h + CR 601.2i + CR 734.1: a "you may cast …" indicated action is taken
 // when the spell becomes cast. Offering the cast is not casting: a declined offer,
 // a rejected election or a cancelled cast is reversed and spends nothing.
 // ---------------------------------------------------------------------------
@@ -1350,7 +1351,7 @@ fn emet_selch_declined_cast_offer_does_not_spend_the_limit() {
     assert_settled_priority(&runner, "after declining the cast offer");
     assert!(
         indicated_actions(&runner).is_empty(),
-        "CR 733.1: an offered cast that is not cast takes no indicated action"
+        "CR 734.1: an offered cast that is not cast takes no indicated action"
     );
     assert_eq!(runner.state().objects[&test_draw].zone, Zone::Graveyard);
 
@@ -1404,7 +1405,7 @@ fn emet_selch_cancelled_cast_spends_nothing_and_a_completed_cast_spends_the_limi
     assert_settled_priority(&runner, "after cancelling the cast");
     assert!(
         indicated_actions(&runner).is_empty(),
-        "CR 733.1: a cancelled cast is reversed and takes no indicated action"
+        "CR 734.1: a cancelled cast is reversed and takes no indicated action"
     );
     assert_eq!(runner.state().objects[&test_draw].zone, Zone::Graveyard);
 
@@ -1937,7 +1938,7 @@ fn planetarium_free_cast_spends_the_limit_when_the_spell_becomes_cast() {
     assert_settled_priority(&runner, "no further Planetarium prompt this turn");
 }
 
-/// P2: a free cast cancelled at its target choice is reversed (CR 733.1): the
+/// P2: a free cast cancelled at its target choice is reversed (CR 734.1): the
 /// looked-at card returns to the library, no action is taken, and the next scry
 /// triggers Planetarium again.
 #[test]
@@ -1971,7 +1972,7 @@ fn planetarium_cancelled_free_cast_does_not_spend_the_limit() {
     assert_settled_priority(&runner, "after cancelling the free cast");
     assert!(
         indicated_actions(&runner).is_empty(),
-        "CR 733.1: a cancelled cast is reversed and takes no indicated action"
+        "CR 734.1: a cancelled cast is reversed and takes no indicated action"
     );
     assert_eq!(
         runner.state().objects[&looked].zone,

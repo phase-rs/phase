@@ -15,6 +15,7 @@
 //! CR 120.1 (an object that deals damage is the source of that damage).
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::{Effect, ResolvedAbility, TargetFilter, TargetRef};
@@ -221,13 +222,13 @@ fn two_simultaneous_attackers_each_reflected_own_power() {
          shield"
     );
     assert_eq!(
-        runner.state().objects[&small].damage_marked,
+        runner.state().objects[&small].damage_marked(Reader::Outside),
         2,
         "the 2-power attacker is reflected exactly its OWN 2 damage (creature source \
          → that creature), not an aggregate of both attackers"
     );
     assert_eq!(
-        runner.state().objects[&big].damage_marked,
+        runner.state().objects[&big].damage_marked(Reader::Outside),
         3,
         "the 3-power attacker is reflected exactly its OWN 3 damage — per-event \
          source attribution survives the N≥2 combat batch"
@@ -257,7 +258,7 @@ fn opponent_creature_damage_to_planeswalker_prevented_and_reflected() {
     {
         let obj = runner.state_mut().objects.get_mut(&pw).unwrap();
         obj.card_types.core_types = vec![CoreType::Planeswalker];
-        obj.counters
+        obj.counters_mut(Reader::Outside)
             .insert(engine::types::counter::CounterType::Loyalty, 4);
     }
     let pw_loyalty_before = loyalty(&runner, pw);
@@ -316,7 +317,7 @@ fn opponent_damage_to_your_creature_not_prevented() {
     // The blocker (P0's creature) took the attacker's 3 combat damage — the shield
     // protects only P0 and P0's planeswalkers, not P0's creatures.
     assert_eq!(
-        runner.state().objects[&blocker].damage_marked,
+        runner.state().objects[&blocker].damage_marked(Reader::Outside),
         3,
         "combat damage to YOUR CREATURE is not prevented (the recipient is \
          restricted to you and planeswalkers you control)"
@@ -324,7 +325,7 @@ fn opponent_damage_to_your_creature_not_prevented() {
     // And because that combat damage was dealt (not prevented), no reflection
     // fired against the attacker.
     assert_eq!(
-        runner.state().objects[&attacker].damage_marked,
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
         0,
         "no reflection fires for creature-recipient damage that was never prevented"
     );
@@ -469,12 +470,12 @@ fn two_separate_prevention_events_reflect_per_event() {
     deal(&mut runner, wolf, 3);
 
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         2,
         "the first event reflects exactly its own 2 damage to its own source"
     );
     assert_eq!(
-        runner.state().objects[&wolf].damage_marked,
+        runner.state().objects[&wolf].damage_marked(Reader::Outside),
         3,
         "the second event reflects exactly its own 3 damage to its own source \
          (per-event amount + source, not an aggregate)"
@@ -483,7 +484,7 @@ fn two_separate_prevention_events_reflect_per_event() {
 
 fn loyalty(runner: &engine::game::scenario::GameRunner, id: ObjectId) -> i32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&engine::types::counter::CounterType::Loyalty)
         .copied()
         .unwrap_or(0) as i32

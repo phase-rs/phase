@@ -1,6 +1,7 @@
 //! Issue #860 — Luminarch Aspirant begin-combat trigger must surface target
 //! selection instead of clobbering `waiting_for` with Priority.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -18,7 +19,7 @@ fn p1p1_counters(runner: &engine::game::scenario::GameRunner, id: ObjectId) -> u
         .objects
         .get(&id)
         .expect("object still present")
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

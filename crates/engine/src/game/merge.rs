@@ -1,42 +1,40 @@
-//! CR 730 (Merging with Permanents) + CR 702.140 (Mutate).
+//! CR 731 (Merging with Permanents) + CR 702.140 (Mutate).
 //!
 //! Phase 1 of the Mutate keyword. A mutating creature spell that resolves with a
 //! legal target does NOT enter the battlefield (CR 702.140c); instead it merges
 //! with the target creature, becoming one object represented by more than one
-//! card or token (CR 730.2). This module owns the merge primitive
-//! ([`merge_object_onto`]), the leave-the-battlefield split (CR 730.3,
+//! card or token (CR 731.2). This module owns the merge primitive
+//! ([`merge_object_onto`]), the leave-the-battlefield split (CR 731.3,
 //! [`split_merged_permanent_on_leave`]), and the top/bottom choice handler
 //! ([`handle_mutate_merge_choice`]).
 //!
 //! Merge identity (BINDING review resolution S4):
 //!   * The surviving battlefield object is ALWAYS the target creature's
-//!     `ObjectId` (CR 730.2c continuity). The merged permanent "is the same
+//!     `ObjectId` (CR 731.2c continuity). The merged permanent "is the same
 //!     object that it was before."
 //!   * Over/under only selects which component supplies copiable characteristics
-//!     (CR 730.2a) — recorded as the topmost element of
+//!     (CR 731.2a) — recorded as the topmost element of
 //!     `GameObject::merged_components` (convention: index `[0]` is topmost).
 //!   * The merged permanent always has the UNION of every component's abilities
 //!     (CR 702.140e); its other characteristics come from the topmost component
-//!     (CR 730.2a).
-//!   * Each component retains its ORIGINAL owner so the CR 730.3 leave-split
+//!     (CR 731.2a).
+//!   * Each component retains its ORIGINAL owner so the CR 731.3 leave-split
 //!     routes each card/token to the correct player's zone.
 //!
-//! Multi-instance stacking (CR 730.2) IS supported: mutating onto an
+//! Multi-instance stacking (CR 731.2) IS supported: mutating onto an
 //! already-merged permanent extends its component stack, and the merged
 //! permanent's layer-1 copy effect is re-derived from the full stack each time.
 //!
-//! Face-down components (partial — CR 730.2e): handled now is the merged
+//! Face-down components (partial — CR 731.2e): handled now is the merged
 //! permanent's status following its topmost component (a face-down topmost keeps
 //! the survivor face down; a face-up topmost over a face-down component does NOT
 //! count as turning it face up, so no `TurnedFaceUp` event), and the suppression
 //! of a non-topmost face-down component's listed characteristics from the
 //! copiable-values union (a cloaked/disguised component's `base_keywords = [Ward]`
-//! is not inherited by a face-up merged permanent — CR 708.2a + CR 730.2e). Still
-//! deferred: CR 730.2f turn-up of a face-down merged permanent; full CR 702.140e
+//! is not inherited by a face-up merged permanent — CR 708.2a + CR 731.2e). Still
+//! deferred: CR 731.2f turn-up of a face-down merged permanent; full CR 702.140e
 //! reveal of a formerly-face-down bottom component's real abilities on a
-//! mutate-over; the split (CR 730.3) of a face-down merge survivor (the survivor's
-//! `base_*` holds the stale 2/2 face-down profile rather than the component's real
-//! card characteristics); and the extreme corner where a sticker placed on a
+//! mutate-over; and the extreme corner where a sticker placed on a
 //! face-down permanent is wiped by the Layer-1b re-seed (rules-correct per CR
 //! 708.2a — a face-down object has only its listed characteristics). Note:
 //! `apply_face_down` does not normalize `base_loyalty`/`base_defense`; that is
@@ -44,19 +42,19 @@
 //! `seed_live_characteristics_from_base` helper.
 //!
 //! Deferred: copy effects targeting a merged permanent, DFC components, full CR
-//! 702.140d downstream reflexive effects, and the CR 730.3a graveyard/library
+//! 702.140d downstream reflexive effects, and the CR 731.3a graveyard/library
 //! arrange-order UI (a deterministic order is used).
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use crate::game::game_object::{DisplayIdentity, GameObject, ObjectIncarnationRefExt};
+use crate::game::game_object::{DisplayIdentity, GameObject, LinkedColor, ObjectIncarnationRefExt};
 use crate::game::printed_cards::intrinsic_copiable_values;
 use crate::game::targeting;
 use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest};
 use crate::types::ability::{
-    ContinuousModification, CopiableValues, Duration, Effect, LibraryPosition, LibraryShuffleMode,
-    ResolvedAbility, TargetFilter, ThisWayCause,
+    CharacteristicSetRef, ContinuousModification, CopiableValues, CopyEffectInstanceRef, Duration,
+    Effect, LibraryPosition, LibraryShuffleMode, ResolvedAbility, TargetFilter, ThisWayCause,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
@@ -65,10 +63,10 @@ use crate::types::player::PlayerId;
 use crate::types::proposed_event::AppliedReplacementKey;
 use crate::types::zones::Zone;
 
-/// CR 702.140c + CR 730.2a: Which side of the target creature the mutating
+/// CR 702.140c + CR 731.2a: Which side of the target creature the mutating
 /// spell is placed on. The choice selects the topmost component (copiable
-/// characteristics, CR 730.2a); it never changes the merged permanent's
-/// `ObjectId` (CR 730.2c). A typed enum rather than a `bool` so call sites are
+/// characteristics, CR 731.2a); it never changes the merged permanent's
+/// `ObjectId` (CR 731.2c). A typed enum rather than a `bool` so call sites are
 /// self-documenting and exhaustively matched.
 ///
 /// Serializes as the plain variant string ("Top" / "Bottom") so the frontend
@@ -86,18 +84,18 @@ pub enum MergeSide {
     Bottom,
 }
 
-/// CR 702.140c + CR 730.2: Merge `merging_id` (the resolving mutate spell's
+/// CR 702.140c + CR 731.2: Merge `merging_id` (the resolving mutate spell's
 /// card/token) onto `target_id` (the surviving battlefield creature) on the
 /// chosen `side`.
 ///
-/// The target keeps its `ObjectId` (CR 730.2c); `side` only sets the topmost
+/// The target keeps its `ObjectId` (CR 731.2c); `side` only sets the topmost
 /// component. The merged permanent gains the union of all components' abilities
-/// (CR 702.140e) and the topmost component's other characteristics (CR 730.2a)
+/// (CR 702.140e) and the topmost component's other characteristics (CR 731.2a)
 /// through the existing layer-1 `CopyValues` machinery. The permanent is NOT
-/// considered to have entered the battlefield (CR 730.2b/c), so no ETB triggers
+/// considered to have entered the battlefield (CR 731.2b/c), so no ETB triggers
 /// fire. Emits `GameEvent::Mutated`.
 ///
-/// CR 730.2 multi-instance stacking: if `target_id` is already a merged
+/// CR 731.2 multi-instance stacking: if `target_id` is already a merged
 /// permanent, `merging_id` extends its component stack (over or under the whole
 /// stack per `side`); the identity is re-derived from the full stack. The
 /// derived copy effect is rebuilt from the component list on each merge.
@@ -131,9 +129,9 @@ pub fn merge_object_onto(
     }
     let controller = merging.controller;
 
-    // CR 730.2 multi-instance stacking: extend the existing stack when
+    // CR 731.2 multi-instance stacking: extend the existing stack when
     // `target_id` is already merged; otherwise start from the survivor itself.
-    // Convention: element [0] is the topmost component (CR 730.2a).
+    // Convention: element [0] is the topmost component (CR 731.2a).
     let existing: Vec<ObjectId> = state
         .objects
         .get(&target_id)
@@ -158,7 +156,7 @@ pub fn merge_object_onto(
         }
     };
     let topmost_id = ordered[0];
-    // CR 730.2b/c: the merging card leaves the stack and becomes part of the
+    // CR 731.2b/c: the merging card leaves the stack and becomes part of the
     // battlefield object identified by `target_id`. It is not itself in any zone
     // list; mark its zone as Battlefield so component queries see a consistent
     // location. The stack entry was already popped in `stack::resolve_top`. The
@@ -166,13 +164,15 @@ pub fn merge_object_onto(
     crate::game::zones::absorb_component(state, merging_id, None);
     if let Some(merging) = state.objects.get_mut(&merging_id) {
         merging.mutate_form = None;
-        // CR 730.2b/c + CR 614.1d: a merged component never enters the
-        // battlefield, so a cast-this-way enters-tapped rider has no entry to
-        // modify; it ends with the spell (it is stack-scoped).
-        merging.cast_permission_enter_tapped = crate::types::zones::EtbTapState::Unspecified;
     }
+    // CR 731.2b/c + CR 614.1d: a merged component never enters the
+    // battlefield, so a cast-this-way enters-tapped rider has no entry to
+    // modify; it ends with the spell (it is stack-scoped).
+    crate::game::zones::stamp_cast(state, merging_id, |stamp| {
+        stamp.cast_permission_enter_tapped = crate::types::zones::EtbTapState::Unspecified;
+    });
 
-    // CR 702.140c + CR 730.2a + CR 730.2e + CR 730.2f: every component of a mutate pile can hide
+    // CR 702.140c + CR 731.2a + CR 731.2e + CR 731.2f: every component of a mutate pile can hide
     // its name from now on (a face-down component under a face-up top, the whole pile once turned
     // face down), so each forgets its printing as it merges, the survivor included.
     for component_id in &ordered {
@@ -180,7 +180,7 @@ pub fn merge_object_onto(
             component.conceal_printing();
         }
     }
-    // CR 730.2e: a merged permanent's face-down status follows its topmost
+    // CR 731.2e: a merged permanent's face-down status follows its topmost
     // component. Read it before anything below changes any object's face-down status or merge
     // structure (the loop above touches printings only), so the survivor adopts the topmost
     // component's face-down status while merged.
@@ -189,6 +189,10 @@ pub fn merge_object_onto(
     // Remove any previous mutate copy effect before deriving the new one, so a
     // re-merge where the survivor remains topmost reads the survivor's intrinsic
     // base values rather than the prior merged form.
+    let previous_merge = state
+        .objects
+        .get(&target_id)
+        .and_then(|survivor| survivor.merge_layer_effect_id);
     remove_merge_layer_effect(state, target_id);
 
     let (values, display) = merged_copiable_values(state, &ordered, topmost_id)
@@ -196,23 +200,23 @@ pub fn merge_object_onto(
 
     if let Some(survivor) = state.objects.get_mut(&target_id) {
         survivor.merged_components = ordered;
-        // CR 730.2: mark this pile as Mutate-built so the CR 712.4c transform
+        // CR 731.2: mark this pile as Mutate-built so the CR 713.1c transform
         // guard can distinguish it from a Meld survivor (a two-creature mutate
         // also has `merged_components.len() == 2`).
         survivor.merge_kind = Some(crate::game::game_object::MergeKind::Mutate);
-        // CR 730.2e: the merged permanent's status follows its topmost component.
+        // CR 731.2e: the merged permanent's status follows its topmost component.
         // When a face-down permanent becomes face up as a result of merging, other
         // effects don't count it as turned face up, so no `GameEvent::TurnedFaceUp`
         // is pushed here.
-        // CR 730.2e: the survivor keeps its own status as a component.
+        // CR 731.2e: the survivor keeps its own status as a component.
         if survivor.component_face_down.is_none() && survivor.face_down != topmost_is_face_down {
             survivor.component_face_down = Some(survivor.face_down);
         }
         survivor.face_down = topmost_is_face_down;
     }
 
-    // CR 730.2d: a merged permanent is a token only if its TOPMOST component is a
-    // token. The survivor keeps its `ObjectId` (CR 730.2c) but adopts the topmost
+    // CR 731.2d: a merged permanent is a token only if its TOPMOST component is a
+    // token. The survivor keeps its `ObjectId` (CR 731.2c) but adopts the topmost
     // component's token-ness while merged. Capture the survivor's intrinsic value
     // once (on the first merge that actually overrides it) so the on-leave split
     // can restore it (CR 111.7 cease-to-exist must fire for a token host that had
@@ -226,8 +230,9 @@ pub fn merge_object_onto(
     }
 
     install_merge_layer_effect(state, target_id, controller, values, display);
+    move_linked_color_to_merge(state, target_id, previous_merge);
 
-    // CR 702.140c-d: the mutation is observable. NO ETB (CR 730.2b/c).
+    // CR 702.140c-d: the mutation is observable. NO ETB (CR 731.2b/c).
     events.push(GameEvent::Mutated {
         merged_id: target_id,
         merging_id,
@@ -236,7 +241,7 @@ pub fn merge_object_onto(
     true
 }
 
-/// CR 730.2a + CR 702.140e: Build the copiable values for a merged permanent:
+/// CR 731.2a + CR 702.140e: Build the copiable values for a merged permanent:
 /// the topmost component's copiable characteristics, with the ability sets
 /// replaced by the union of every component's intrinsic abilities.
 fn merged_copiable_values(
@@ -261,7 +266,7 @@ fn merged_copiable_values_from(
         .base_printed_ref
         .clone()
         .or_else(|| topmost.printed_ref.clone());
-    // CR 730.2a: the merged permanent presents the topmost component's identity,
+    // CR 731.2a: the merged permanent presents the topmost component's identity,
     // so its art routing follows the topmost too (a token-topmost mutate carries
     // the token's `display_source`/`token_image_ref`, not just `printed_ref`).
     let display = DisplayIdentity {
@@ -274,6 +279,7 @@ fn merged_copiable_values_from(
     let mut statics = Vec::new();
     let mut replacements = Vec::new();
     let mut keywords: Vec<crate::types::keywords::Keyword> = Vec::new();
+    let mut solve_condition = None;
 
     type BaseSets = (
         Arc<Vec<crate::types::ability::AbilityDefinition>>,
@@ -287,7 +293,7 @@ fn merged_copiable_values_from(
         let Some(obj) = state.objects.get(&component_id) else {
             continue;
         };
-        // CR 708.2a + CR 730.2e: a non-topmost face-down component carries no card
+        // CR 708.2a + CR 731.2e: a non-topmost face-down component carries no card
         // abilities. Morph zeroes its base abilities/triggers/statics/replacements,
         // but a cloaked/disguised component still holds `base_keywords = [Ward {2}]`;
         // a face-up merged permanent must not inherit a buried face-down component's
@@ -295,6 +301,14 @@ fn merged_copiable_values_from(
         // face-down components entirely from the copiable-values union.
         if component_id != topmost_id && obj.face_down {
             continue;
+        }
+        // CR 702.140e: read the same face-up components as the ability sets,
+        // in top-to-bottom order.
+        if !obj.face_down && solve_condition.is_none() {
+            solve_condition = obj
+                .case_state
+                .as_ref()
+                .and_then(|case| case.solve_condition.clone());
         }
         let (abil, trig, stat, repl, kws): BaseSets = (
             obj.base_abilities.clone(),
@@ -335,10 +349,11 @@ fn merged_copiable_values_from(
     values.static_definitions = Arc::new(statics);
     values.replacement_definitions = Arc::new(replacements);
     values.keywords = keywords;
+    values.solve_condition = solve_condition;
     Some((values, display))
 }
 
-/// CR 730.2i + CR 730.2a + CR 702.140e: a turned component changes the pile's
+/// CR 731.2i + CR 731.2a + CR 702.140e: a turned component changes the pile's
 /// characteristics and ability union. CR 613.2a + CR 613.7: derive at the merge
 /// effect's own layer position, retaining its merge-time timestamp.
 pub(crate) fn rederive_merge_layer_effect(state: &mut GameState, survivor_id: ObjectId) {
@@ -398,13 +413,39 @@ pub(crate) fn remove_merge_layer_effect(state: &mut GameState, target_id: Object
     let Some(effect_id) = effect_id else {
         return;
     };
-    state
-        .transient_continuous_effects
-        .retain(|effect| effect.id != effect_id);
+    state.retire_and_journal_continuous_effects(|_, effect| effect.id == effect_id);
     if let Some(obj) = state.objects.get_mut(&target_id) {
         obj.merge_layer_effect_id = None;
     }
     crate::game::layers::mark_layers_full(state);
+}
+
+/// CR 702.140e + CR 731.2c: the merged permanent keeps the abilities of its
+/// components and is the same object, so the color it chose stays linked to
+/// them. The merge effect is now the set that supplies those abilities. A record
+/// of any other copy effect is not one of the merged components' choices.
+fn move_linked_color_to_merge(
+    state: &mut GameState,
+    survivor_id: ObjectId,
+    previous_merge: Option<u64>,
+) {
+    let merged_set = |continuous_effect_id| {
+        CharacteristicSetRef::Copied(CopyEffectInstanceRef {
+            continuous_effect_id,
+            modification_index: 0,
+        })
+    };
+    let Some(survivor) = state.objects.get_mut(&survivor_id) else {
+        return;
+    };
+    let Some(current_merge) = survivor.merge_layer_effect_id else {
+        return;
+    };
+    if let LinkedColor::Chosen { set, .. } = &mut survivor.linked_color {
+        if *set == CharacteristicSetRef::Own || previous_merge.map(merged_set) == Some(*set) {
+            *set = merged_set(current_merge);
+        }
+    }
 }
 
 pub(crate) fn install_merge_layer_effect(
@@ -431,7 +472,7 @@ pub(crate) fn install_merge_layer_effect(
     crate::game::layers::flush_layers(state);
 }
 
-/// CR 730.3: When a merged permanent leaves the battlefield, one permanent
+/// CR 731.3: When a merged permanent leaves the battlefield, one permanent
 /// leaves and EACH component is put into the appropriate zone. Each component
 /// goes to its OWN owner's `dest` zone (S4: components retain their original
 /// owner). The surviving object (`merged_id`) is moved by the normal
@@ -440,7 +481,7 @@ pub(crate) fn install_merge_layer_effect(
 /// Called from the battlefield-exit seam in `zones::move_to_zone` BEFORE the
 /// surviving object is moved. Returns immediately for non-merged objects.
 ///
-/// CR 730.3d (replacement propagation): this raw primitive is retained only
+/// CR 731.3d (replacement propagation): this raw primitive is retained only
 /// for callers that intentionally bypass the zone pipeline. Normal gameplay
 /// instead enters [`move_merged_permanent_on_leave`], which seeds each component
 /// with the merged event's applied set and lets the shared batch pipeline consult
@@ -448,22 +489,22 @@ pub(crate) fn install_merge_layer_effect(
 /// direction that applying a replacement to the merged object applies it to all
 /// components, without suppressing the CR 903.9b-c commander exception.
 ///
-/// CR 730.3e (card-vs-token scope): a "card"-scoped redirect (one that applies to
+/// CR 731.3e (card-vs-token scope): a "card"-scoped redirect (one that applies to
 /// a card being put into a zone without also including tokens) follows the
 /// survivor's resolved destination through `dest`. When the merged permanent is
 /// NOT a token (its survivor is a card, so a card-scoped redirect matches it and
 /// redirects the leave event), ALL components — token components included — take
-/// `dest` (730.3e first clause: "applies to all components of the merged
+/// `dest` (731.3e first clause: "applies to all components of the merged
 /// permanent if it's not a token, including components that are tokens").
 ///
-/// CR 730.3e SECOND clause (the merged permanent's survivor is itself a TOKEN, so
+/// CR 731.3e SECOND clause (the merged permanent's survivor is itself a TOKEN, so
 /// a card-scoped redirect does NOT match the survivor): the token survivor + its
 /// token components take the pre-replacement default zone (`dest`), while the
 /// CARD components are "moved by the replacement effect". This split is driven by
 /// `state.merged_card_component_route`, which the pipeline
 /// (`zone_pipeline::deliver_replaced_zone_change`) stashes from a SINGLE
 /// component-aware consult (one `replace_event` for the card partition — NOT a
-/// per-component re-consult, which CR 730.3d forbids, and which would re-burn
+/// per-component re-consult, which CR 731.3d forbids, and which would re-burn
 /// CR 616.1 ordering). When that override is present, a card component routes to
 /// its `card_dest`; a token component routes to its `default_dest` (== `dest`).
 /// The override is absent (and every component follows `dest`) for non-token
@@ -476,7 +517,7 @@ pub(crate) fn install_merge_layer_effect(
 /// accepting places that commander component in Command while the other
 /// components receive their appropriate destinations.
 ///
-/// CR 730.3a deferred: the owner's arrange-order choice for graveyard/library
+/// CR 731.3a deferred: the owner's arrange-order choice for graveyard/library
 /// destinations is not modeled — components are placed in their stored
 /// (topmost-first) order.
 pub fn split_merged_permanent_on_leave(
@@ -494,14 +535,14 @@ pub fn split_merged_permanent_on_leave(
     let components = survivor.merged_components.clone();
     let survivor_successor = leave_successor(survivor);
 
-    // CR 730.3e (second clause): a TOKEN merged permanent leaving under a
+    // CR 731.3e (second clause): a TOKEN merged permanent leaving under a
     // card-scoped (`NonToken`) `Moved` redirect routes its CARD components to
     // the redirect destination (`card_dest`) while the token survivor + token
     // components take the pre-replacement default zone (`default_dest`). The
     // pipeline (`deliver_replaced_zone_change`) stashes this from the single
     // component-aware consult; absent it (non-token survivor / no card-scoped
     // divergence — clause 1), every component follows the survivor's `dest`
-    // (CR 730.3d). The override only fires when the survivor itself is a token
+    // (CR 731.3d). The override only fires when the survivor itself is a token
     // (it lands in `default_dest == dest` via `move_to_zone`).
     let card_route = state.merged_card_component_route;
 
@@ -511,7 +552,7 @@ pub fn split_merged_permanent_on_leave(
         if component_id == merged_id {
             continue;
         }
-        // CR 730.3 + S4 / CR 730.3e: route each component to ITS OWN owner's
+        // CR 731.3 + S4 / CR 731.3e: route each component to ITS OWN owner's
         // destination zone as a NEW object that did not independently leave the
         // battlefield. Under the clause-2 override, a CARD component follows the
         // card-scoped redirect (`card_dest`); a token component (and the default
@@ -541,7 +582,7 @@ pub fn split_merged_permanent_on_leave(
     // `reset_for_battlefield_exit` during the subsequent `move_to_zone`.
 }
 
-/// CR 730.3d: "If multiple replacement effects could be applied to the event
+/// CR 731.3d: "If multiple replacement effects could be applied to the event
 /// of a merged permanent leaving the battlefield or being put into the new
 /// zone, applying one of those replacement effects to the object applies it to
 /// all components of the object. If the merged permanent is a commander, it
@@ -561,11 +602,11 @@ pub fn split_merged_permanent_on_leave(
 /// Hand/Library replacement, only that component's request changes to Command;
 /// noncommander components remain routed to their appropriate zones.
 ///
-/// CR 701.24a + CR 730.3: every component inherits the approved library
+/// CR 701.24a + CR 731.3: every component inherits the approved library
 /// position together with the move's shuffle mode. Under a terminal shuffle
 /// the position is transient and the chained `Shuffle` randomizes the library
 /// once. Under an ordinary placement the components arrive at that position
-/// as one group, which their owner arranges (CR 730.3a + CR 401.4) through
+/// as one group, which their owner arranges (CR 731.3a + CR 401.4) through
 /// the staged batch.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
@@ -625,7 +666,7 @@ pub(crate) fn move_merged_permanent_for_parent(
     )
 }
 
-/// CR 730.3d: plan the physical moves without changing the live permanent.
+/// CR 731.3d: plan the physical moves without changing the live permanent.
 pub(crate) fn plan_merged_component_moves(
     state: &GameState,
     merged_id: ObjectId,
@@ -643,7 +684,7 @@ pub(crate) fn plan_merged_component_moves(
         .iter()
         .copied()
         .map(|component_id| {
-            // CR 730.3: every component inherits the final approved destination
+            // CR 731.3: every component inherits the final approved destination
             // and position; its own replacement consult may redirect it again.
             let placement = match (dest, library_placement) {
                 (Zone::Library, Some(position)) => Some(position.clone()),
@@ -651,7 +692,7 @@ pub(crate) fn plan_merged_component_moves(
             };
             ZoneMoveRequest::merged_component(component_id, dest, placement, library_shuffle)
                 .with_replacement_applied(applied.clone())
-                // CR 608.2c + CR 730.3: every component is moved by the
+                // CR 608.2c + CR 731.3: every component is moved by the
                 // player who performed the merged permanent's move, so each card
                 // that reaches exile records that player as its exiler. No
                 // ownership input is carried, as before: a component goes to its
@@ -685,7 +726,7 @@ pub(super) fn detach_merge_for_serial_delivery(state: &mut GameState, merged_id:
     }
 }
 
-/// CR 730.2d + CR 400.7 + CR 111.7: restore the survivor's intrinsic token-ness
+/// CR 731.2d + CR 400.7 + CR 111.7: restore the survivor's intrinsic token-ness
 /// after the leave-event snapshot captures the merged permanent's topmost-derived
 /// token-ness, but before the object lands outside the battlefield. This lets
 /// "creature token dies" filters see the object as it existed immediately before
@@ -698,20 +739,22 @@ pub(crate) fn restore_pre_merge_tokenness_for_leave(state: &mut GameState, merge
     }
 }
 
-/// CR 730.3c: "If an effect can find the new object that a merged permanent
+/// CR 731.3c: "If an effect can find the new object that a merged permanent
 /// becomes as it leaves the battlefield, it finds ALL of those objects. ... the
 /// same actions are taken upon each of them." When an effect references the
 /// object that just left the battlefield (a flicker/blink's "return it") and
 /// that object was a merged permanent's survivor, the absorbed component cards it
-/// split into (CR 730.3) must receive the same action too — otherwise a flicker
+/// split into (CR 731.3) must receive the same action too — otherwise a flicker
 /// returns only the survivor and strands the other components in exile.
 ///
 /// Given the objects a *continuity* reference (`ParentTarget`,
-/// `TriggeringSource`, `ExiledBySource`) resolved to, append each survivor's
-/// co-departed sibling components that are still co-located in the same zone, in
-/// deterministic id order. The caller (the `ChangeZone` return loop, or
+/// `ExiledBySource`) resolved to, append each survivor's co-departed sibling
+/// components that are still co-located in the same zone, in deterministic id
+/// order. A trigger referent (`TriggeringSource`) instead expands from the
+/// trigger's recorded departure, so it finds the components even after the
+/// survivor has left their zone. The caller (the `ChangeZone` return loop, or
 /// `ChangeZoneAll`'s linked-exile return) then applies its move to the whole
-/// pile; the components return as separate, non-merged objects (CR 730.3 —
+/// pile; the components return as separate, non-merged objects (CR 731.3 —
 /// merging is not re-established) and their back-links clear on battlefield
 /// entry.
 ///
@@ -721,7 +764,7 @@ pub(crate) fn restore_pre_merge_tokenness_for_leave(state: &mut GameState, merge
 /// card) carries no departure evidence for that object and must not over-return.
 /// A tracked-set filter expands per resolved referent from the set's recorded
 /// departures ([`expand_tracked_set_referents`]); co-location is not evidence
-/// for a tracked set (CR 730.3c).
+/// for a tracked set (CR 731.3c).
 pub(crate) fn expand_returned_merge_components(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -729,7 +772,7 @@ pub(crate) fn expand_returned_merge_components(
     target_filter: &TargetFilter,
 ) -> Vec<ObjectId> {
     if matches!(target_filter, TargetFilter::SelfRef) {
-        // CR 603.7c + CR 730.3c: a delayed return whose source binding followed
+        // CR 603.7c + CR 731.3c: a delayed return whose source binding followed
         // the source to the object it became when it left ("exile ~. Return it
         // … at the beginning of the next end step") finds every object the
         // merged permanent became.
@@ -742,7 +785,7 @@ pub(crate) fn expand_returned_merge_components(
             }
             return expanded;
         }
-        // CR 701.24a + CR 730.3c: a source's own recorded departure is
+        // CR 701.24a + CR 731.3c: a source's own recorded departure is
         // followed only by the move component of a terminal-shuffle operation
         // ("shuffle it into its owner's library"), whose order is randomized.
         if !is_terminal_shuffle_move(&ability.effect) {
@@ -756,7 +799,7 @@ pub(crate) fn expand_returned_merge_components(
         }
         return expanded;
     }
-    // CR 730.3c + CR 400.7: a tracked-set referent's components come from the
+    // CR 731.3c + CR 400.7: a tracked-set referent's components come from the
     // set's recorded battlefield departures (D2), per resolved referent; never
     // from co-location.
     if matches!(
@@ -765,22 +808,19 @@ pub(crate) fn expand_returned_merge_components(
     ) {
         return expand_tracked_set_referents(state, ability, resolved, target_filter);
     }
-    if let (TargetFilter::TriggeringSource, Some(watched), Some(event)) = (
-        target_filter,
-        ability.context.delayed_watch_incarnation,
-        state.current_trigger_event.as_ref(),
-    ) {
-        if super::triggers::recorded_battlefield_departure_pin(event) == Some(watched) {
-            // CR 400.7e + CR 730.3c + CR 609.3: the pinned watcher's return
-            // follows each component even if the survivor has since moved.
-            let mut expanded = resolved;
-            for component in departed_identity_components(state, event, watched) {
+    if matches!(target_filter, TargetFilter::TriggeringSource) {
+        // CR 400.7e + CR 731.3c + CR 609.3: the trigger's recorded departure
+        // lists every card the merged permanent became, even after its top card
+        // has moved again.
+        let mut expanded = resolved;
+        if let Some(event) = state.current_trigger_event.as_ref() {
+            for component in departure_event_components(state, event) {
                 if !expanded.contains(&component) {
                     expanded.push(component);
                 }
             }
-            return expanded;
         }
+        return expanded;
     }
     let mut expanded = resolved.clone();
     for &survivor_id in &resolved {
@@ -793,7 +833,7 @@ pub(crate) fn expand_returned_merge_components(
     expanded
 }
 
-/// CR 730.3c + CR 400.7 + CR 608.2c: the bound move path over a tracked set.
+/// CR 731.3c + CR 400.7 + CR 608.2c: the bound move path over a tracked set.
 /// Each resolved referent that is a member of the bound set, and whose
 /// battlefield departure the set recorded, expands to the objects split at that
 /// departure: a split object that is itself a member is found as a member; any
@@ -852,7 +892,7 @@ fn expand_tracked_set_referents(
     expanded
 }
 
-/// CR 603.7c + CR 400.7 + CR 730.3c: the component cards of the merged
+/// CR 603.7c + CR 400.7 + CR 731.3c: the component cards of the merged
 /// permanent this delayed ability's (CR 603.7a) source binding found when it
 /// left the battlefield. The binding followed the source to the new object it
 /// became (`delayed_source_context`), so it records that object's
@@ -917,7 +957,7 @@ fn is_terminal_shuffle_move(effect: &Effect) -> bool {
     )
 }
 
-/// CR 730.3c + CR 400.7e + CR 603.7c: Whether this effect found `referent` as
+/// CR 731.3c + CR 400.7e + CR 603.7c: Whether this effect found `referent` as
 /// the object a merged permanent became when it LEFT the battlefield, rather
 /// than an object it merely chose. The filter kind alone cannot answer this: a
 /// fresh `ParentTarget` selection and a flicker continuation carry the same
@@ -929,14 +969,12 @@ fn is_terminal_shuffle_move(effect: &Effect) -> bool {
 ///   is exactly one past the incarnation announced for it (`target_pins`: an
 ///   earlier instruction of this resolution moved it). A pin or result for any
 ///   other object is not evidence for this one.
-/// * `TriggeringSource`: the trigger event is this referent's own departure
-///   from the battlefield.
 /// * `ExiledBySource` is formed by an earlier move in the chain and records a
 ///   departure.
 ///
-/// Tracked-set filters never reach this function:
-/// [`expand_tracked_set_referents`] answers them from the set's recorded
-/// departures.
+/// Tracked-set filters and `TriggeringSource` never reach this function:
+/// [`expand_tracked_set_referents`] and [`departure_event_components`] answer
+/// them from recorded departures.
 ///
 /// `SelfRef` is answered separately by [`recorded_departure_components`],
 /// which requires the trigger's own departure event.
@@ -973,20 +1011,12 @@ fn referent_records_departure(
                 })
         }
         TargetFilter::ExiledBySource => true,
-        TargetFilter::TriggeringSource => matches!(
-            state.current_trigger_event.as_ref(),
-            Some(GameEvent::ZoneChanged {
-                object_id,
-                from: Some(Zone::Battlefield),
-                ..
-            }) if *object_id == referent
-        ),
         _ => false,
     }
 }
 
-/// CR 730.3c: The component cards that the merged permanent identified by
-/// `survivor_id` split into when it left the battlefield (CR 730.3), and that are
+/// CR 731.3c: The component cards that the merged permanent identified by
+/// `survivor_id` split into when it left the battlefield (CR 731.3), and that are
 /// still co-located with the survivor in its current (off-battlefield) zone —
 /// returned in deterministic id order, omitting any id already in `exclude`.
 ///
@@ -1010,7 +1040,7 @@ pub(crate) fn co_split_components(
     let zone = survivor.zone;
     let survivor_ref = ObjectIncarnationRef::from_object(survivor);
     // Split-out components are never independent members of the battlefield
-    // (CR 730.2) — only an off-battlefield survivor can have co-located ones.
+    // (CR 731.2) — only an off-battlefield survivor can have co-located ones.
     if zone == Zone::Battlefield {
         return Vec::new();
     }
@@ -1034,7 +1064,7 @@ fn leave_successor(survivor: &GameObject) -> ObjectIncarnationRef {
     departure_successor(survivor.id, survivor.incarnation)
 }
 
-/// CR 400.7 + CR 730.3: the incarnation a leave move lands on, which is also the
+/// CR 400.7 + CR 731.3: the incarnation a leave move lands on, which is also the
 /// split pin every component of the departed merged permanent carries. The move
 /// bumps the departing object's incarnation exactly once, so the successor of
 /// departure incarnation `k` is `k + 1`.
@@ -1045,7 +1075,7 @@ pub(crate) fn departure_successor(
     ObjectIncarnationRef::of(object_id, departure_incarnation + 1)
 }
 
-/// CR 400.7e + CR 730.3c: the component cards of the merged permanent whose
+/// CR 400.7e + CR 731.3c: the component cards of the merged permanent whose
 /// departure from the battlefield triggered this ability, read once from the
 /// trigger's recorded event: the public zone the source moved to and the
 /// successor incarnation its split components were pinned to. The recorded pin
@@ -1070,7 +1100,7 @@ fn recorded_departure_components(state: &GameState, ability: &ResolvedAbility) -
     departed_identity_components(state, event, source.identity.reference)
 }
 
-/// CR 730.3 + CR 730.3c + CR 400.7e: the component cards a merged permanent split
+/// CR 731.3 + CR 731.3c + CR 400.7e: the component cards a merged permanent split
 /// into when the battlefield departure `event` moved its survivor, read from the
 /// recorded event: the public zone the survivor moved to and the successor
 /// incarnation its split components were pinned to. The pin is a value, so a
@@ -1092,7 +1122,7 @@ pub(crate) fn departure_event_components(state: &GameState, event: &GameEvent) -
     departed_identity_components(state, event, departing)
 }
 
-/// CR 730.3 + CR 730.3c + CR 400.7e: the single scan behind both callers. The
+/// CR 731.3 + CR 731.3c + CR 400.7e: the single scan behind both callers. The
 /// caller supplies the departing identity it holds (`expected`): the ability's
 /// captured source for a source's own departure, or the identity the event
 /// records. The turn ledger entry at the event's index must carry that identity,
@@ -1134,11 +1164,11 @@ fn departed_identity_components(
     components
 }
 
-/// CR 730.3c + CR 400.7: the successor incarnation a tracked-set member's
+/// CR 731.3c + CR 400.7: the successor incarnation a tracked-set member's
 /// battlefield departure landed on, read from the producer's recorded origin.
 /// `Some` only for a member that departed the battlefield: a component can be
 /// found only through a merged permanent's battlefield departure.
-fn member_departure_successor(
+pub(crate) fn member_departure_successor(
     state: &GameState,
     set_id: TrackedSetId,
     member: ObjectId,
@@ -1147,11 +1177,11 @@ fn member_departure_successor(
         .tracked_set_member_origins
         .get(&set_id)?
         .get(&member)
-        .filter(|origin| origin.departed_from == Zone::Battlefield)?;
+        .filter(|origin| origin.departed_from == Some(Zone::Battlefield))?;
     Some(departure_successor(member, origin.departure_incarnation))
 }
 
-/// CR 730.3c: every non-member object split from a member of `set_id` at that
+/// CR 731.3c: every non-member object split from a member of `set_id` at that
 /// member's recorded battlefield departure, as `(component, member)` pairs
 /// sorted by component id. Provenance is NOT applied here (see
 /// [`finding_admitted`]); this is the structural relation alone.
@@ -1462,7 +1492,7 @@ fn is_census_publisher(effect: &Effect) -> bool {
     }
 }
 
-/// CR 608.2c + CR 730.3c: whether a reader may find the components of `set_id`
+/// CR 608.2c + CR 731.3c: whether a reader may find the components of `set_id`
 /// (the D7 gate). A merged permanent's components are found only by a reader
 /// that reads the set as the product of the action that moved the survivor.
 ///
@@ -1526,7 +1556,7 @@ fn finding_admitted(
         .all(|member| stamps.get(member) == Some(&cause))
 }
 
-/// CR 730.3c + CR 608.2c + CR 614.6: D4 — a component inherits its member's
+/// CR 731.3c + CR 608.2c + CR 614.6: D4 — a component inherits its member's
 /// producer-action stamp. With no bound cause every component qualifies.
 fn member_cause_matches(
     state: &GameState,
@@ -1543,7 +1573,7 @@ fn member_cause_matches(
     })
 }
 
-/// CR 730.3c: membership form of "an effect that can find the new object a
+/// CR 731.3c: membership form of "an effect that can find the new object a
 /// merged permanent becomes finds all of its components". Whether the
 /// non-member `object_id` is a component split from a member of `set_id` at that
 /// member's recorded battlefield departure, that the reader may find (the D7
@@ -1576,7 +1606,7 @@ pub(crate) fn tracked_set_finds_component(
         && finding_admitted(state, set_id, reader, caused_by)
 }
 
-/// CR 730.3c: enumeration form of [`tracked_set_finds_component`]. The raw
+/// CR 731.3c: enumeration form of [`tracked_set_finds_component`]. The raw
 /// members of `set_id` in set order (`caused_by` is not applied to them: that
 /// is the zone projection's existing semantics), followed by the found
 /// components sorted by id. The gate is evaluated once, and only when the
@@ -1605,12 +1635,12 @@ pub(crate) fn tracked_set_found_objects(
     found
 }
 
-/// CR 730.3 + CR 712.21: Put a non-surviving merge component into `dest` as a
+/// CR 731.3 + CR 713.8: Put a non-surviving merge component into `dest` as a
 /// NEW object that did NOT independently leave the battlefield.
 ///
-/// A merged permanent is a single permanent (CR 730.2c); when it leaves, only
+/// A merged permanent is a single permanent (CR 731.2c); when it leaves, only
 /// the surviving object's move is a battlefield exit. Each absorbed component is
-/// "put into the appropriate zone" (CR 730.3) as a new object, emitting
+/// "put into the appropriate zone" (CR 731.3) as a new object, emitting
 /// `ZoneChanged { from: None, .. }` — mirroring token creation (CR 111.1), where
 /// an object that appears directly in a zone has no origin zone.
 ///
@@ -1619,7 +1649,7 @@ pub(crate) fn tracked_set_found_objects(
 /// (`from_zone == Some(Battlefield)`) — fire ONLY for the survivor, i.e. once for
 /// the whole pile, while origin-agnostic observers ("whenever a card is put into
 /// a graveyard from anywhere") still fire once per component card. This matches
-/// the CR 712.21 meld worked example: a melded creature dying triggers "a
+/// the CR 713.8 meld worked example: a melded creature dying triggers "a
 /// creature dies" once but "a card is put into a graveyard" once per card.
 ///
 /// Composes `zones::apply_zone_exit_cleanup` (CR 400.7 new-object reset) and
@@ -1647,7 +1677,7 @@ pub(crate) fn put_component_into_zone(
     };
     crate::game::zones::route_component(state, component_id, dest);
 
-    // CR 730.3c: the cleanup clears previous incarnation links. Stamp the
+    // CR 731.3c: the cleanup clears previous incarnation links. Stamp the
     // new link only on arrival so a parked choice cannot expose a split card.
     if let Some(obj) = state.objects.get_mut(&component_id) {
         obj.split_from_merge_survivor = survivor_successor;
@@ -1714,24 +1744,31 @@ pub(super) fn reconcile_mutate_choice(state: &mut GameState, events: &mut Vec<Ga
     };
     match mutate_choice_status(state, pending) {
         MutateChoiceStatus::Choose(player) => {
-            state.waiting_for = crate::types::game_state::WaitingFor::MutateMergeChoice {
+            let (merging_id, target_id) = (pending.merging_id, pending.target_id);
+            let moved = (pending.controller != player).then(|| {
+                crate::types::resolution::PendingMutateMerge {
+                    controller: player,
+                    ..pending.clone()
+                }
+            });
+            state.set_waiting_for(crate::types::game_state::WaitingFor::MutateMergeChoice {
                 player,
-                merging_id: pending.merging_id,
-                target_id: pending.target_id,
-            };
-            state
-                .active_mutate_merge_frame_mut()
-                .expect("active mutate choice")
-                .controller = player;
+                merging_id,
+                target_id,
+            });
+            if let Some(moved) = moved {
+                state
+                    .replace_active_mutate_merge_frame(moved)
+                    .expect("active mutate choice");
+            }
         }
         status => {
             let pending = state
                 .take_active_mutate_merge_frame()
                 .expect("active mutate choice")
                 .expect("active mutate choice");
-            state.waiting_for = crate::types::game_state::WaitingFor::Priority {
-                player: super::engine::living_priority_seat(state),
-            };
+            let player = super::engine::living_priority_seat(state);
+            state.set_waiting_for(crate::types::game_state::WaitingFor::Priority { player });
             if matches!(status, MutateChoiceStatus::EnterNormally) {
                 super::stack::finish_reverted_mutate_spell(state, pending, events);
             }
@@ -1739,7 +1776,7 @@ pub(super) fn reconcile_mutate_choice(state: &mut GameState, events: &mut Vec<Ga
     }
 }
 
-/// CR 702.140c + CR 730.2a: complete the pinned merge only for its current controller.
+/// CR 702.140c + CR 731.2a: complete the pinned merge only for its current controller.
 pub fn handle_mutate_merge_choice(
     state: &mut GameState,
     player: PlayerId,
@@ -1787,6 +1824,7 @@ mod tests {
     use super::*;
     use crate::game::layers::evaluate_layers;
     use crate::game::morph::apply_face_down_creature_characteristics;
+    use crate::game::object_reads::Reader;
     use crate::game::printed_cards::is_runtime_target_die_exile_replacement;
     use crate::game::zones::create_object;
     use crate::parser::oracle::parse_oracle_text;
@@ -1817,15 +1855,15 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.base_name = name.to_string();
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
         obj.base_card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
             subtypes: vec![],
         };
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.card_types = obj.base_card_types.clone();
         id
     }
@@ -1867,7 +1905,7 @@ mod tests {
         Keyword::Ward(WardCost::Mana(ManaCost::generic(2)))
     }
 
-    /// V16 — CR 730.3 + CR 730.3c + CR 400.7e: the components a battlefield
+    /// V16 — CR 731.3 + CR 731.3c + CR 400.7e: the components a battlefield
     /// departure made are read from the recorded event. A co-located component
     /// of a different split group is not one of them, a component that left the
     /// zone since is not listed, and an event that is not a departure lists none.
@@ -1936,7 +1974,7 @@ mod tests {
         );
     }
 
-    /// CR 701.24a + CR 730.3c + CR 400.7e: a source's own terminal-shuffle
+    /// CR 701.24a + CR 731.3c + CR 400.7e: a source's own terminal-shuffle
     /// return answers from the ability's captured identity plus the matching
     /// turn-ledger entry, even when the event copy it reads carries no source
     /// context (the wire format allows it to be absent). The event-only reader
@@ -2012,7 +2050,7 @@ mod tests {
 
     // Plan test 4: a creature mutated UNDER a face-down survivor — the survivor
     // stays a face-down 2/2 with no abilities (topmost is the face-down survivor;
-    // CR 730.2e + CR 708.2a, Layer 1b re-seed).
+    // CR 731.2e + CR 708.2a, Layer 1b re-seed).
     #[test]
     fn mutate_under_face_down_stays_face_down_2_2() {
         let mut state = GameState::new_two_player(42);
@@ -2026,9 +2064,9 @@ mod tests {
         evaluate_layers(&mut state);
 
         let s = &state.objects[&survivor];
-        assert!(s.face_down, "topmost is the face-down survivor (CR 730.2e)");
-        assert_eq!(s.power, Some(2));
-        assert_eq!(s.toughness, Some(2));
+        assert!(s.face_down, "topmost is the face-down survivor (CR 731.2e)");
+        assert_eq!(s.power(Reader::Outside), Some(2));
+        assert_eq!(s.toughness(Reader::Outside), Some(2));
         assert!(
             s.abilities.is_empty(),
             "a face-down permanent has no abilities (CR 708.2a); Layer 1b drops the unioned mutant ability"
@@ -2051,8 +2089,8 @@ mod tests {
     }
 
     // Plan test 5: a creature mutated OVER a cloaked face-down survivor clears the
-    // survivor's face-down status (topmost is face up — CR 730.2e), drops the
-    // buried ward (CR 708.2a + CR 730.2e), and emits NO TurnedFaceUp event.
+    // survivor's face-down status (topmost is face up — CR 731.2e), drops the
+    // buried ward (CR 708.2a + CR 731.2e), and emits NO TurnedFaceUp event.
     #[test]
     fn mutate_over_face_down_clears_face_down_drops_ward() {
         let mut state = GameState::new_two_player(42);
@@ -2068,7 +2106,7 @@ mod tests {
         let s = &state.objects[&survivor];
         assert!(
             !s.face_down,
-            "status follows the face-up topmost component (CR 730.2e)"
+            "status follows the face-up topmost component (CR 731.2e)"
         );
         assert!(
             !s.keywords.contains(&ward_2()), // allow-raw-authority: asserts the exact post-merge keyword snapshot, not an off-zone-aware query
@@ -2078,11 +2116,11 @@ mod tests {
             !events
                 .iter()
                 .any(|e| matches!(e, GameEvent::TurnedFaceUp { .. })),
-            "merging is not 'turned face up' (CR 730.2e) — no TurnedFaceUp event"
+            "merging is not 'turned face up' (CR 731.2e) — no TurnedFaceUp event"
         );
     }
 
-    // CR 730.2b/c + CR 614.1d: a spell cast through Edgar, Master Machinist's
+    // CR 731.2b/c + CR 614.1d: a spell cast through Edgar, Master Machinist's
     // permission carries "that artifact enters tapped" while on the stack. If it
     // merges instead of entering, there is no entry to modify: the absorbed
     // component's rider is cleared, the survivor isn't tapped, and no entry
@@ -2123,7 +2161,7 @@ mod tests {
             !events
                 .iter()
                 .any(|e| matches!(e, GameEvent::ZoneChanged { .. })),
-            "CR 730.2c: the merge isn't an entry"
+            "CR 731.2c: the merge isn't an entry"
         );
     }
 
@@ -2144,7 +2182,7 @@ mod tests {
         assert!(values.keywords.contains(&Keyword::Flying)); // allow-raw-authority: merged_copiable_values snapshot struct, not a GameObject
         assert!(
             !values.keywords.contains(&ward_2()), // allow-raw-authority: merged_copiable_values snapshot struct, not a GameObject
-            "non-topmost face-down component's ward is suppressed (CR 708.2a + CR 730.2e)"
+            "non-topmost face-down component's ward is suppressed (CR 708.2a + CR 731.2e)"
         );
 
         // NEGATIVE: a non-topmost FACE-UP component IS unioned.

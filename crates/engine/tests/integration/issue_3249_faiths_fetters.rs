@@ -39,10 +39,10 @@ fn faiths_fetters_prevents_enchanted_creature_from_attacking() {
         let obj = state.objects.get_mut(&bear_obj).unwrap();
         obj.card_types.core_types = vec![CoreType::Creature];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
 
     let parsed_defs = parse_static_line_multi(FAITHS_FETTERS_STATIC_LINE);
@@ -104,10 +104,10 @@ fn faiths_fetters_prevents_enchanted_creature_from_blocking() {
         let obj = state.objects.get_mut(&bear_obj).unwrap();
         obj.card_types.core_types = vec![CoreType::Creature];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
 
     let attacker = CardId(state.next_object_id);
@@ -122,10 +122,10 @@ fn faiths_fetters_prevents_enchanted_creature_from_blocking() {
         let obj = state.objects.get_mut(&attacker_obj).unwrap();
         obj.card_types.core_types = vec![CoreType::Creature];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(3);
-        obj.toughness = Some(3);
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
+        obj.set_copiable_base_power(Some(3));
+        obj.set_copiable_base_toughness(Some(3));
     }
 
     let parsed_defs = parse_static_line_multi(FAITHS_FETTERS_STATIC_LINE);

@@ -50,7 +50,7 @@ export function UnimplementedMechanicsBadge({
   const label = t("card.unimplemented", { mechanics: mechanics.join(", ") });
   return (
     <span
-      className={`${VARIANT_CLASSES[variant]} bg-amber-500 font-bold text-black`}
+      className={`game-scaled-chrome ${VARIANT_CLASSES[variant]} bg-amber-500 font-bold text-black`}
       title={label}
       aria-label={label}
       data-testid="unimplemented-mechanics-badge"

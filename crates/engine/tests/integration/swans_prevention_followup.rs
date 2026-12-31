@@ -72,13 +72,17 @@ fn swans_followup_draws_for_damage_sources_controller() {
             source: None,
             applied: HashSet::new(),
             event_source: Some(damage_source),
+            event_source_incarnation: None,
             event_target: None,
             event_amount: None,
+            damage_offered: None,
             // CR 109.5: this fixture drives the event-context read directly and
             // installs no replacing object, so "you" falls back to the affected
             // object's controller exactly as before the slot existed.
             controller: None,
+            enclosing_discard_receipt: None,
             parked_entrants: Vec::new(),
+            interrupted_draw: None,
         },
         ResidentDrainPolicy::Replace,
     );

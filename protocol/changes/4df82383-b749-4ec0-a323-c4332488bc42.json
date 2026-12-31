@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Resolution state v27 carries the entry counters card delivery collected before a copied as-enters choice paused it (CopyEntryPendingCounters.delivered_counters, e.g. Renata's +1/+1 on a Clone copying Canker Abomination); older readers must reject saves instead of dropping those counters"
+}

@@ -66,11 +66,11 @@
 //!     broken: her grant carries `target: ParentTarget`, which the promotion's
 //!     `TargetFilter::Typed` gate declines, so she never reaches it. Whether the
 //!     specialize chain binds her sought card was not measured either way.
-//!   * The plural exile-origin grants (Dream Harvest, and Ugin, Eye of the
-//!     Storms) and the cards whose grant clause the resolver never usefully
-//!     reaches — Thranduil's Decree (#7132) and Kheru Spellsnatcher never reach
-//!     it at all, Planeswalker's Mischief reaches it with an empty tracked set —
-//!     are untouched here; they are named in the sibling module.
+//!   * Ugin, Eye of the Storms' plural exile-origin grant and the cards whose
+//!     grant clause the resolver never usefully reaches — Thranduil's Decree
+//!     (#7132) and Kheru Spellsnatcher never reach it at all, Planeswalker's
+//!     Mischief reaches it with an empty tracked set — are untouched here; they
+//!     are named in the sibling module.
 
 use engine::ai_support::legal_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0};

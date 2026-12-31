@@ -1,8 +1,8 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { AbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState, type CSSProperties } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { libraryBack } from "../../services/sleeves.ts";
+import { libraryBack, type BackPresentation } from "../../services/sleeves.ts";
 import { useTranslation } from "react-i18next";
 
 import type { GameObject, ObjectId } from "../../adapter/types.ts";
@@ -11,10 +11,11 @@ import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useCanActForWaitingState, usePlayerId } from "../../hooks/usePlayerId.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
-import { useAnimationStore } from "../../stores/animationStore.ts";
+import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { finishLibraryRiffle, useLibraryRiffleStore } from "../../stores/libraryRiffleStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { CASTABLE_AFFORDANCE_IDLE } from "../../viewmodel/castableAffordance.ts";
+import { LIBRARY_TOP_PLAYABLE, LIBRARY_TOP_REST, TARGET_MARK_GLIDE } from "../../viewmodel/boardAffordance.ts";
 import {
   isPlayOrCastAction,
   resolveSingleActionDispatch,
@@ -37,6 +38,12 @@ interface LibraryPileProps {
    * to its standalone click-to-play behavior.
    */
   onView?: (launcher: HTMLButtonElement) => void;
+  /**
+   * Draw the 44px phone tap area around the pile's face. Only the viewer's own
+   * pile takes it: in a split seat pane the neighbouring Exile pile sits 4px
+   * away, so the area would take Exile's taps.
+   */
+  phoneHitArea?: boolean;
 }
 
 function VisibleTopCard({ object }: { object: GameObject }) {
@@ -55,13 +62,12 @@ function VisibleTopCard({ object }: { object: GameObject }) {
     },
   );
 
-  if (isLoading) {
-    return (
-      <div className="h-full w-full animate-pulse rounded-lg border border-gray-600 bg-gray-700" />
-    );
-  }
   if (!src) {
-    return <CardArtFallback name={object.name} className="h-full w-full rounded-lg" />;
+    return isLoading ? (
+      <div className="h-full w-full animate-pulse rounded-lg border border-gray-600 bg-gray-700" />
+    ) : (
+      <CardArtFallback name={object.name} className="h-full w-full rounded-lg" />
+    );
   }
 
   return (
@@ -78,10 +84,46 @@ function VisibleTopCard({ object }: { object: GameObject }) {
   );
 }
 
-export function LibraryPile({ playerId, size, onView }: LibraryPileProps) {
+function RiffleBacks({ seat, id, age, duration, sleeve, backClass, facing }: {
+  seat: number; id: number; age: number; duration: number;
+  sleeve: BackPresentation | undefined; backClass: string; facing: number;
+}) {
+  // Keep the delay stable across updates to this mount; a new mount resumes by age.
+  const [delay] = useState(() => -age);
+  return (
+    <div
+      data-library-riffle inert aria-hidden="true"
+      className="pointer-events-none absolute inset-0 z-[5]"
+      style={{ "--riffle-length": `${duration}ms`, animationDelay: `${delay}ms` } as CSSProperties}
+      onAnimationEnd={(event) => {
+        if (event.target === event.currentTarget && event.animationName === "library-riffle-bump") {
+          finishLibraryRiffle(seat, id);
+        }
+      }}
+    >
+      {Array.from({ length: 8 }, (_, index) => {
+        const side = index % 2 ? 1 : -1;
+        return (
+          <div key={index} className="absolute inset-0 overflow-hidden rounded-[6px] shadow-[0_1px_4px_rgba(0,0,0,0.6)]"
+            style={{
+              zIndex: index >> 1, "--riffle-drop": (30 + index * 5.5) / 100,
+              "--riffle-x": `${facing * side * 30}%`, "--riffle-y": `${facing * (-4 - index)}%`,
+              "--riffle-angle": `${side * 9}deg`,
+            } as CSSProperties}
+          >
+            <CardBackFallback sleeve={sleeve} className={backClass} />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function LibraryPile({ playerId, size, onView, phoneHitArea = false }: LibraryPileProps) {
   const { t } = useTranslation("game");
   const myId = usePlayerId();
   const pileSeat = useGameStore((s) => resolvePileSeat(s.gameState, "library", playerId));
+  const riffle = useLibraryRiffleStore((s) => s.bySeat.get(pileSeat));
   const sleeve = useGameStore(useShallow((s) => libraryBack(s.gameState, pileSeat)));
   const count = useGameStore(
     (s) => s.gameState?.players[pileSeat]?.library?.length ?? 0,
@@ -95,7 +137,7 @@ export function LibraryPile({ playerId, size, onView }: LibraryPileProps) {
   // A card flight is presenting the top card itself, so the pile shows a back
   // in its place.
   const topInFlight = useAnimationStore(
-    (s) => topObjectId != null && s.flightVeiledObjectIds.has(topObjectId),
+    (s) => topObjectId != null && flightVeilCovers(s, topObjectId, "Library"),
   );
   const isRevealed = useGameStore((s) => {
     if (topObjectId == null) return false;
@@ -152,6 +194,9 @@ export function LibraryPile({ playerId, size, onView }: LibraryPileProps) {
 
   if (count === 0) return null;
 
+  // An eligible shuffle masks the stale committed face left by a library search.
+  const riffleAge = riffle ? performance.now() - riffle.startedAt : Infinity;
+  const showRiffle = riffle && riffleAge < riffle.duration;
   const stackDepth = Math.min(count - 1, 4);
   const isPeeking = topCardName != null;
   // A visible top (public reveal or private look) means there's something to
@@ -169,6 +214,8 @@ export function LibraryPile({ playerId, size, onView }: LibraryPileProps) {
   );
   const w = size?.width ?? "var(--card-w)";
   const h = size?.height ?? "var(--card-h)";
+  const backFacesAway = sleeve != null && sleeve.seat !== myId;
+  const backRotation = backFacesAway ? "rotate-180" : "";
 
   return (
     <div
@@ -209,9 +256,9 @@ export function LibraryPile({ playerId, size, onView }: LibraryPileProps) {
         data-library-top-cast={canPlay ? "true" : "false"}
         data-grouped-ids={isPeeking && topObjectId != null ? String(topObjectId) : undefined}
         {...topHoverProps}
-        className={`relative block h-full w-full overflow-hidden rounded-lg border shadow-md ${
+        className={`${phoneHitArea ? "phone-hit touch-phone:overflow-visible " : ""}relative block h-full w-full overflow-hidden rounded-lg border ${TARGET_MARK_GLIDE} ${canPlay ? LIBRARY_TOP_PLAYABLE : LIBRARY_TOP_REST} ${
           canPlay
-            ? `border-amber-400 ${CASTABLE_AFFORDANCE_IDLE} cursor-pointer`
+            ? "cursor-pointer"
             : isRevealed
               ? `border-amber-500 ${canView ? "cursor-pointer" : "cursor-default"}`
               : isPeeking
@@ -219,20 +266,22 @@ export function LibraryPile({ playerId, size, onView }: LibraryPileProps) {
                 : "border-gray-600 cursor-default"
         }`}
       >
-        {visibleTopObject && !topInFlight ? (
+        {visibleTopObject && !topInFlight && !showRiffle ? (
           <VisibleTopCard object={visibleTopObject} />
         ) : (
           // An opponent's library faces them, so its back reads upside down to the viewer.
-          <CardBackFallback
-            sleeve={sleeve}
-            className={`h-full w-full rounded-lg ${sleeve && sleeve.seat !== myId ? "rotate-180" : ""}`}
-          />
+          <CardBackFallback sleeve={sleeve} className={`h-full w-full rounded-lg ${backRotation}`} />
         )}
       </button>
+      {showRiffle && (
+        <RiffleBacks key={riffle.id} seat={pileSeat} id={riffle.id} age={riffleAge}
+          duration={riffle.duration} sleeve={sleeve} backClass={`h-full w-full ${backRotation}`}
+          facing={backFacesAway ? -1 : 1} />
+      )}
       <AbilityChoiceRing objectId={topObjectId as ObjectId | undefined} />
 
       {/* Count badge */}
-      <div className="absolute -bottom-1 -right-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-gray-900 text-[9px] font-bold text-gray-300 ring-1 ring-gray-600">
+      <div data-pile-count className="game-scaled-chrome pointer-events-none absolute -bottom-1 -right-1 z-10 flex h-5 w-5 items-center justify-center rounded-full bg-gray-900 text-[9px] font-bold text-gray-300 ring-1 ring-gray-600">
         {count}
       </div>
     </div>

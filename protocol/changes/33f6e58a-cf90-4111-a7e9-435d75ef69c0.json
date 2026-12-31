@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "AbilityCondition::EffectOutcome gains the PutAtLibraryPositionArrived signal (Clash of Elements: 'If they didn't put the card on top of their library'), carried in serialized ability definitions inside GameState, and GameState gains last_put_at_library_position_arrived. An older peer rejects the unknown signal. Full-game and P2P move in lockstep; no lobby carrier names it."
+}

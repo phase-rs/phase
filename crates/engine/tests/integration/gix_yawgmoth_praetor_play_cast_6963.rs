@@ -15,6 +15,7 @@
 
 use engine::ai_support::legal_actions;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
@@ -662,7 +663,7 @@ fn gix_window_reopens_after_each_of_two_paused_land_entries() {
     assert_parent_finished(&board.runner, board.gix);
 }
 
-/// CR 701.18b + CR 712.12: a spell//land modal card (Hagra Mauling // Hagra
+/// CR 701.18b + CR 712.9: a spell//land modal card (Hagra Mauling // Hagra
 /// Broodpit) in the batch offers both faces (Gix is a legal target for the
 /// spell face); electing the land face plays it and the window re-opens.
 #[test]
@@ -844,7 +845,7 @@ fn magus_of_the_minds_dated_grant_lets_the_exiled_land_be_played_this_turn() {
 /// The Omenkeel: "Whenever a Vehicle you control deals combat damage to a
 /// player, that player exiles that many cards from the top of their library.
 /// You may play lands from among those cards for as long as they remain
-/// exiled." CR 601.3 + CR 712.11c: a lingering land-only grant authorizes no
+/// exiled." CR 601.3 + CR 712.8c: a lingering land-only grant authorizes no
 /// spell, so Bala Ged Recovery's sorcery front exiled this way is not castable.
 /// A lingering grant does not carry the frozen face policy, so a modal card's
 /// land back is not admitted through it either (the boundary: no modal
@@ -1034,7 +1035,7 @@ fn gix_with_nothing_playable_opens_no_window() {
 }
 
 // ---------------------------------------------------------------------------
-// Land//land modal cards (CR 712.12) and the remaining entry-pause producers
+// Land//land modal cards (CR 712.9) and the remaining entry-pause producers
 // ---------------------------------------------------------------------------
 
 /// Gix exiles Branchloft Pathway // Boulderloft Pathway and Divination, opens
@@ -1067,7 +1068,7 @@ fn gix_at_pathway_face_choice(
             board.runner.state().waiting_for,
             WaitingFor::ModalFaceChoice { player: P0, object_id, .. } if object_id == pathway
         ),
-        "CR 712.12: both land faces are electable, got {:?}",
+        "CR 712.9: both land faces are electable, got {:?}",
         board.runner.state().waiting_for
     );
     let offered = legal_actions(board.runner.state());
@@ -1081,7 +1082,7 @@ fn gix_at_pathway_face_choice(
     (board, pathway, divination)
 }
 
-/// CR 712.12 + CR 305.2a: electing the Pathway's front face plays Branchloft
+/// CR 712.9 + CR 305.2a: electing the Pathway's front face plays Branchloft
 /// Pathway as a land; the window re-opens with Divination, which is cast.
 #[test]
 fn gix_window_plays_a_pathways_front_face() {
@@ -1102,7 +1103,7 @@ fn gix_window_plays_a_pathways_front_face() {
     assert_parent_finished(&board.runner, board.gix);
 }
 
-/// CR 712.12 + CR 305.2a: electing the Pathway's back face plays Boulderloft
+/// CR 712.9 + CR 305.2a: electing the Pathway's back face plays Boulderloft
 /// Pathway as a land; the window re-opens with Divination.
 #[test]
 fn gix_window_plays_a_pathways_back_face() {
@@ -1252,7 +1253,7 @@ fn gix_window_reopens_after_a_delivery_tail_counter_order_choice() {
     assert_eq!(state.objects[&arbor].controller, P0);
     assert_eq!(lands_played(state, P0), 1);
     let counters = state.objects[&arbor]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
@@ -1265,7 +1266,7 @@ fn gix_window_reopens_after_a_delivery_tail_counter_order_choice() {
     assert_eq!(board.runner.state().objects[&divination].zone, Zone::Stack);
     assert_parent_finished(&board.runner, board.gix);
 }
-/// CR 712.12 (the election's land-face-only branch): Gix has shroud, so Hagra
+/// CR 712.9 (the election's land-face-only branch): Gix has shroud, so Hagra
 /// Mauling's spell face has no legal target and its land face is the only
 /// legal face. Choosing it plays Hagra Broodpit with no face prompt, and the
 /// window re-opens with Divination.

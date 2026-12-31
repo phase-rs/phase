@@ -56,6 +56,7 @@
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
@@ -246,7 +247,7 @@ fn swans_prevented_damage_draws_that_many_for_the_sources_controller() {
 
     // ── The damage to Swans really was prevented (CR 615.1). ──
     assert_eq!(
-        runner.state().objects[&swans].damage_marked,
+        runner.state().objects[&swans].damage_marked(Reader::Outside),
         0,
         "Swans must have 0 marked damage: its shield prevents damage dealt to it"
     );
@@ -267,7 +268,7 @@ fn swans_prevented_damage_draws_that_many_for_the_sources_controller() {
          Swans, so no prevention rider fires for the damage Swans deals (#5652)"
     );
     assert_eq!(
-        runner.state().objects[&blocker].damage_marked,
+        runner.state().objects[&blocker].damage_marked(Reader::Outside),
         4,
         "the blocker takes Swans' full 4 combat damage — the self-scoped shield \
          no longer prevents damage Swans deals (#5652)"

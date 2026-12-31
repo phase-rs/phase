@@ -780,6 +780,7 @@ fn heist_full_production_path_grenzo_cast_etb_end_to_end() {
             p,
             CastingPermission::PlayFromExile {
                 mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
+                source_name: None,
                 exiled_by_ability_controller: Some(pid),
                 ..
             } if *pid == P0

@@ -54,7 +54,12 @@ interface Glow {
   readonly step: unknown;
   /** Row index on the card, counted down from the top. */
   readonly slot: number;
+  /** Occurrences that are still live objects. The number lives on while any of them does, wherever it is rendered. */
   readonly occurrences: Set<string>;
+  /** True while a live occurrence is still rendered by `card`; the halo belongs to that element. */
+  onCard(index: CardIndex): boolean;
+  /** Ends the halo only; the number keeps rising in the fixed layer. */
+  releaseHalo(): void;
   retire(): void;
 }
 // A step presents all its readings in one synchronous run, so one document scan serves all of them.
@@ -91,11 +96,11 @@ function validateAll(): void {
   for (const glow of [...glows]) {
     for (const occurrence of [...glow.occurrences]) {
       const [id, incarnation] = occurrence.split(":").map(Number);
-      if (!glow.card.isConnected || !occurrenceIsLive(id, incarnation) || resolve(index, id, incarnation) !== glow.card) {
-        glow.occurrences.delete(occurrence);
-      }
+      // The number is in the fixed layer and needs no card: only the object's own death or phasing ends it.
+      if (!occurrenceIsLive(id, incarnation)) glow.occurrences.delete(occurrence);
     }
     if (glow.occurrences.size === 0) glow.retire();
+    else if (!glow.onCard(index)) glow.releaseHalo();
   }
 }
 function acquireWatch(): void {
@@ -167,7 +172,16 @@ export const presentPowerToughnessChanged: Choreography = (effect, context) => {
   // One local owner for both handles; finishing the halo does not release the float's fences.
   const handles = new Set<Animation>();
   let retired = false;
-  const glow: Glow = { card, label: text, parent, step: context.stepEffects, slot, occurrences: new Set([occurrence]), retire: () => retire() };
+  let halo: Animation | undefined;
+  const glow: Glow = {
+    card, label: text, parent, step: context.stepEffects, slot, occurrences: new Set([occurrence]),
+    onCard: index => card.isConnected && [...glow.occurrences].some(entry => {
+      const [entryId, entryIncarnation] = entry.split(":").map(Number);
+      return resolve(index, entryId, entryIncarnation) === card;
+    }),
+    releaseHalo: () => releaseHalo(),
+    retire: () => retire(),
+  };
   const detach = () => {
     glows.delete(glow);
     const sameCard = byCard.get(card);
@@ -189,6 +203,17 @@ export const presentPowerToughnessChanged: Choreography = (effect, context) => {
     }
     handles.clear();
     detach();
+  };
+  const releaseHalo = () => {
+    if (!halo || !handles.delete(halo)) return;
+    halo.onfinish = null;
+    halo.oncancel = null;
+    halo.cancel();
+    halo = undefined;
+    if (handles.size === 0) {
+      retired = true;
+      detach();
+    }
   };
   const own = (handle: Animation, dispose?: () => void) => {
     handles.add(handle);
@@ -214,9 +239,9 @@ export const presentPowerToughnessChanged: Choreography = (effect, context) => {
   ], { duration: duration * 900 / PT_GLOW_MS, easing: "ease-out", fill: "forwards" }), () => label.remove());
   if (still) {
     const outline = decreases ? "2px solid rgba(100,116,139,.85)" : "2px solid rgba(251,191,36,.85)";
-    own(card.animate([{ outline }, { outline }], { duration }));
+    own(halo = card.animate([{ outline }, { outline }], { duration }));
   } else {
-    own(card.animate([{ boxShadow: CLEAR }, { boxShadow: decreases ? COLD : WARM }, { boxShadow: CLEAR }],
+    own(halo = card.animate([{ boxShadow: CLEAR }, { boxShadow: decreases ? COLD : WARM }, { boxShadow: CLEAR }],
       { duration, easing: "ease-out" }));
   }
   glows.add(glow);

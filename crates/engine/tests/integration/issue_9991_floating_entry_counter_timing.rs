@@ -3,12 +3,13 @@
 //! CR 611.2d + CR 608.2h: resolution-owned quantities are determined once.
 //! CR 614.1c: entering-object quantities remain entry replacement work.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, CastManaObjectScope, CastManaSpentMetric, ChoiceType,
     Comparator, ControllerRef, Effect, EffectScope, ObjectScope, PlayerFilter, PlayerRelation,
-    PlayerScope, QuantityExpr, QuantityRef, TapStateChange, TargetFilter, TargetSelectionMode,
-    TypedFilter,
+    PlayerScope, QuantityExpr, QuantityRef, ReplacementRecipient, TapStateChange, TargetFilter,
+    TargetSelectionMode, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -51,7 +52,7 @@ fn source(scenario: &mut GameScenario, execute: AbilityDefinition) -> ObjectId {
         .expect("Brewing must parse its cast trigger");
     let Effect::AddTargetReplacement {
         replacement,
-        target: TargetFilter::None,
+        target: ReplacementRecipient::Filter(TargetFilter::None),
     } = trigger
         .execute
         .as_mut()
@@ -117,7 +118,7 @@ fn finish(runner: &mut GameRunner, spell: ObjectId, expected: u32) {
     );
     assert_eq!(
         object
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -475,7 +476,7 @@ fn source_arithmetic_is_frozen_before_source_counters_change() {
     runner.cast(response).commit();
     runner.resolve_top();
     assert_eq!(
-        runner.state().objects[&source].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&source].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         6
     );
     // CR 611.2d: preserve signed arithmetic's resolution-time result (4 - 1).
@@ -533,7 +534,7 @@ fn choice_boundary_leaves_post_entry_dynamic_work_unfrozen() {
     assert_eq!(options, &["Dog".to_string(), "Wolf".to_string()]);
     assert_eq!(runner.state().objects[&spell].zone, Zone::Battlefield);
     assert_eq!(
-        runner.state().objects[&spell].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&spell].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         1
     );
     // The prefix applied, but the dynamic tail is not evaluated until the choice.
@@ -569,5 +570,8 @@ fn fixed_counter_types_in_the_modifier_prefix_each_apply_once() {
     install(&mut runner, spell);
     // CR 614.1c: both fixed modifications belong to the same entry event.
     finish(&mut runner, spell, 3);
-    assert_eq!(runner.state().objects[&spell].counters[&charge], 2);
+    assert_eq!(
+        runner.state().objects[&spell].counters(Reader::Outside)[&charge],
+        2
+    );
 }

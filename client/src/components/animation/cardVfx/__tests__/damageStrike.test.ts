@@ -125,6 +125,30 @@ describe("damage strike", () => {
     },
   );
 
+  it.each(["fire", "lightning", "water"] as const)("a %s strike a shield caught lands on time and bursts nothing on the target", (cause) => {
+    const strikeAt = (caught?: "player") => {
+      const effectHost = host();
+      const onImpact = vi.fn();
+      const { strike } = createDamageStrike(effectHost, params({ cause, caught, onImpact }));
+      const group = named(effectHost.scene, "damage-strike")!;
+      strike.update(1000);
+      strike.update(1000 + DAMAGE_CAUSE_IMPACT_MS);
+      strike.update(1000 + DAMAGE_CAUSE_IMPACT_MS + 20);
+      const lit = group.children.filter((child) =>
+        child.visible && child.scale.x > 1 && child.position.x === HUD.x && child.position.y === -HUD.y);
+      const seen = { lit: lit.length, particles: strikeLoad(group).particles, landed: onImpact.mock.calls.length };
+      strike.dispose(false);
+      return seen;
+    };
+    const hits = strikeAt();
+    const caught = strikeAt("player");
+
+    expect([hits.landed, caught.landed]).toEqual([1, 1]);
+    expect(hits.lit).toBeGreaterThan(0);
+    expect(caught.lit).toBe(0);
+    expect(caught.particles).toBeLessThan(hits.particles);
+  });
+
   it("V10-2: the struck card's copy sits on its pose, hidden until the impact, and rocks back to rest", () => {
     const effectHost = host();
     const onDone = vi.fn();
@@ -276,6 +300,23 @@ describe("damage blow", () => {
 
     effect.dispose(false);
     expect(effectHost.scene.children).toHaveLength(0);
+  });
+
+  it("redraws a late contact only while a hit still awaits it, never a slam's", () => {
+    const late = 1000 + 5000;
+    const slam = createDamageBlow(host(), blow());
+    expect(slam.update(late)).toBe(false);
+    const cancelled = createDamageBlow(host(), blow({ from: null, onImpact: vi.fn(), awaited: () => false }));
+    expect(cancelled.update(late)).toBe(false);
+
+    const effectHost = host();
+    const onImpact = vi.fn();
+    const flurry = createDamageBlow(effectHost, blow({ from: null, onImpact, awaited: () => true }));
+    const group = named(effectHost.scene, "damage-blow") as Object3D;
+    const ring = meshes(group).find((mesh) => "RING" in ((mesh.material as ShaderMaterial).defines ?? {}));
+    expect(flurry.update(late)).toBe(true);
+    expect(ring?.visible).toBe(true);
+    expect(onImpact).toHaveBeenCalledOnce();
   });
 
   it("V12-1: a blow runs on the slam's clock, so a late first frame still lands at the slam's impact", () => {

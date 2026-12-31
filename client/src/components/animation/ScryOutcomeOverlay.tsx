@@ -2,6 +2,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
+import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 
@@ -12,11 +13,12 @@ import { useUiStore } from "../../stores/uiStore.ts";
 export function ScryOutcomeOverlay() {
   const outcome = useUiStore((state) => state.scryOutcome);
   const playerId = usePlayerId();
+  const spectating = useSpectatorMode();
   const shouldReduceMotion = useReducedMotion();
   const { t } = useTranslation();
 
   const player = outcome
-    ? outcome.playerId === playerId
+    ? !spectating && outcome.playerId === playerId
       ? t("scryOutcome.you")
       : getOpponentDisplayName(outcome.playerId)
     : "";
@@ -25,7 +27,7 @@ export function ScryOutcomeOverlay() {
     <AnimatePresence>
       {outcome && (
         <motion.div
-          className="pointer-events-none fixed top-[max(env(safe-area-inset-top),0.75rem)] left-1/2 z-[52] -translate-x-1/2"
+          className="pointer-events-none game-board-center-x fixed top-[max(env(safe-area-inset-top),0.75rem)] z-[52] -translate-x-1/2"
           role="status"
           aria-live="polite"
           initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: -12, scale: 0.96 }}

@@ -27,7 +27,9 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::display_only::rules_projection;
-use engine::types::game_state::{GameState, StackEntryKind, TransientContinuousEffect, WaitingFor};
+use engine::types::game_state::{
+    AbilityResolutionKey, GameState, StackEntryKind, TransientContinuousEffect, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::player::PlayerId;
@@ -119,12 +121,6 @@ pub(crate) struct AnimatedBody {
     pub power: i32,
     pub toughness: i32,
     pub keywords: Vec<Keyword>,
-}
-
-impl AnimatedBody {
-    pub(crate) fn has_keyword(&self, keyword: &Keyword) -> bool {
-        self.keywords.contains(keyword)
-    }
 }
 
 fn merge_keyword(list: &mut Vec<Keyword>, keyword: &Keyword) {
@@ -313,7 +309,8 @@ fn modification_only_resets_characteristics(modification: &ContinuousModificatio
         | ContinuousModification::SetColor { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::AddSubtype { .. }
-        | ContinuousModification::RemoveAllSubtypes { .. } => true,
+        | ContinuousModification::RemoveAllSubtypes { .. }
+        | ContinuousModification::AddAllCreatureTypes => true,
         _ => false,
     }
 }
@@ -333,18 +330,13 @@ fn keyword_grant_collapses(keyword: &Keyword) -> bool {
 /// repeat to the stack, resolving it changes the board only by its continuous
 /// effects and the bookkeeping [`left_only_its_effects`] lists, and
 /// [`settles_alike`] holds for the board with the repeat resolved first and
-/// that board with the repeat's continuous effects removed, each [`settle`]d.
+/// that board with the repeat's continuous effects removed, each [`settle_pending`]d.
 pub(crate) fn repeat_gains_nothing(
     state: &GameState,
     activation: &GameAction,
     ability: &AbilityDefinition,
 ) -> bool {
-    let &GameAction::ActivateAbility {
-        source_id,
-        ability_index,
-        ..
-    } = activation
-    else {
+    let &GameAction::ActivateAbility { source_id, .. } = activation else {
         return false;
     };
     let pending: Vec<ObjectId> = state
@@ -385,9 +377,14 @@ pub(crate) fn repeat_gains_nothing(
         return false;
     }
     let repeat_entry = with.stack.back().map(|entry| entry.id);
+    let repeat_key = with
+        .stack
+        .back()
+        .and_then(|entry| entry.ability())
+        .and_then(engine::game::restrictions::ability_resolution_key);
     let mut activated = with.clone();
     activated.stack.pop_back();
-    let Some(with) = settle(with, repeat_entry.as_slice()) else {
+    let Some(with) = settle_pending(with, repeat_entry.as_slice()) else {
         return false;
     };
     let repeat: HashSet<u64> = with
@@ -407,10 +404,13 @@ pub(crate) fn repeat_gains_nothing(
     flush_layers(&mut without);
     // `without` is copied from the board the repeat resolved on, so anything
     // else resolving it did would be in both lines.
-    if !left_only_its_effects(activated, &without, (source_id, ability_index)) {
+    if !left_only_its_effects(activated, &without, repeat_key) {
         return false;
     }
-    match (settle(without, &pending), settle(with, &pending)) {
+    match (
+        settle_pending(without, &pending),
+        settle_pending(with, &pending),
+    ) {
         (Some(without), Some(with)) => settles_alike(without, with, &repeat),
         _ => false,
     }
@@ -423,7 +423,7 @@ pub(crate) fn repeat_gains_nothing(
 fn left_only_its_effects(
     mut activated: GameState,
     without: &GameState,
-    repeat_key: (ObjectId, usize),
+    repeat_key: Option<AbilityResolutionKey>,
 ) -> bool {
     // The counters the repeat's own effects draw their ids and timestamps
     // from.
@@ -436,10 +436,10 @@ fn left_only_its_effects(
     activated.priority_player = without.priority_player;
     activated.waiting_for = without.waiting_for.clone();
     // The repeat's own resolution is counted.
-    if let Some(&count) = without.ability_resolutions_this_turn.get(&repeat_key) {
-        activated
-            .ability_resolutions_this_turn
-            .insert(repeat_key, count);
+    if let Some(key) = repeat_key {
+        if let Some(&count) = without.ability_resolutions_this_turn.get(&key) {
+            activated.ability_resolutions_this_turn.insert(key, count);
+        }
     }
     // Reset before every top-level resolution, so on `activated` they may
     // still hold an earlier resolution's values.
@@ -458,22 +458,43 @@ fn left_only_its_effects(
     )
 }
 
-/// How many passes [`settle`] makes before it gives up.
+/// How many decisions [`settle`] makes before it gives up.
 const SETTLE_PASS_LIMIT: usize = 100;
 
 /// CR 117.4 + CR 405.5: `board` at the first priority, reached by every player
 /// passing in succession, at which none of `pending` is on the stack. `None`
 /// when reaching it takes any decision other than a pass, or once it has made
 /// [`SETTLE_PASS_LIMIT`] passes.
-fn settle(mut board: GameState, pending: &[ObjectId]) -> Option<GameState> {
+fn settle_pending(board: GameState, pending: &[ObjectId]) -> Option<GameState> {
+    settle(
+        board,
+        |board| {
+            matches!(board.waiting_for, WaitingFor::Priority { .. })
+                && !board.stack.iter().any(|entry| pending.contains(&entry.id))
+        },
+        pass_at_priority,
+    )
+}
+
+/// The pass at a priority; no answer to any other decision.
+pub(crate) fn pass_at_priority(board: &GameState) -> Option<GameAction> {
+    matches!(board.waiting_for, WaitingFor::Priority { .. }).then_some(GameAction::PassPriority)
+}
+
+/// `board` at the first state `stop` accepts, each decision on the way made by
+/// `answer`. `None` when `answer` gives no action or the reducer refuses it, or
+/// once it has made [`SETTLE_PASS_LIMIT`] decisions.
+pub(crate) fn settle(
+    mut board: GameState,
+    mut stop: impl FnMut(&GameState) -> bool,
+    mut answer: impl FnMut(&GameState) -> Option<GameAction>,
+) -> Option<GameState> {
     for _ in 0..SETTLE_PASS_LIMIT {
-        if !matches!(board.waiting_for, WaitingFor::Priority { .. }) {
-            return None;
-        }
-        if !board.stack.iter().any(|entry| pending.contains(&entry.id)) {
+        if stop(&board) {
             return Some(board);
         }
-        apply_as_current_for_simulation(&mut board, GameAction::PassPriority).ok()?;
+        let action = answer(&board)?;
+        apply_as_current_for_simulation(&mut board, action).ok()?;
     }
     None
 }

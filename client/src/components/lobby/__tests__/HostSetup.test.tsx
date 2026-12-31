@@ -553,6 +553,27 @@ describe("HostSetup", () => {
     expect(screen.getByRole("button", { name: "Host P2P Game" })).toBeEnabled();
   });
 
+  it("defaults to the anchor over a better-scored server when the anchor runs games", async () => {
+    const user = userEvent.setup();
+    const onHost = vi.fn().mockResolvedValue(false);
+    seedCandidates();
+    const anchor = useMultiplayerStore.getState().hostingServer;
+    useMultiplayerStore.setState({ hostingServer: SLOW });
+    try {
+      render(<HostSetup preparationEpoch={testPreparationEpoch} onHost={onHost} onBack={vi.fn()} connectionMode="server" onConnectionModeChange={vi.fn()} />);
+      // Reach guard: the better-scored server is selectable too, so the
+      // default is a choice between two hostable servers.
+      await user.click(screen.getByRole("button", { name: "Host on" }));
+      expect(screen.getByRole("option", { name: /fast\.example/ })).toBeEnabled();
+      expect(screen.getByRole("option", { name: /slow\.example/ })).toBeEnabled();
+      await user.keyboard("{Escape}");
+      await user.click(screen.getByRole("button", { name: "Host Game" }));
+      expect(onHost).toHaveBeenCalledWith(expect.objectContaining({}), SLOW);
+    } finally {
+      useMultiplayerStore.setState({ hostingServer: anchor });
+    }
+  });
+
   it("uses another connected dedicated server when the selected one drops", async () => {
     const user = userEvent.setup();
     const onHost = vi.fn().mockResolvedValue(false);
@@ -834,6 +855,65 @@ describe("HostSetup", () => {
       expect.objectContaining({ loopDetection: { type: "Interactive" } }),
       expect.any(String),
     );
+  });
+
+  it("submits Tournament loop detection when selected", async () => {
+    const user = userEvent.setup();
+    const onHost = vi.fn();
+
+    render(
+      <HostSetup
+        preparationEpoch={testPreparationEpoch}
+        onHost={onHost}
+        onBack={vi.fn()}
+        connectionMode="server"
+        onConnectionModeChange={vi.fn()}
+      />,
+    );
+
+    const tournament = screen.getByRole("button", { name: "Tournament" });
+    expect(tournament).toHaveAttribute("title", i18n.t("common:comboDetector.tournamentTitle"));
+    await user.click(tournament);
+    await user.click(screen.getByRole("button", { name: "Host Game" }));
+
+    expect(onHost).toHaveBeenCalledWith(
+      expect.objectContaining({ loopDetection: { type: "Tournament" } }),
+      expect.any(String),
+    );
+  });
+
+  it("keeps Tournament selectable with an AI seat in the game", async () => {
+    const user = userEvent.setup();
+    useMultiplayerStore.setState({
+      lastHostConfig: {
+        format: "Standard",
+        formatConfig: FORMAT_DEFAULTS.Standard,
+        savedCustomFormatId: null,
+        playerCount: 2,
+        matchType: "Bo1",
+        loopDetection: { type: "Off" },
+        isPublic: true,
+        startWhenFull: false,
+        ranked: false,
+        aiSeats: [{ seatIndex: 1, difficulty: "Hard", deckName: null }],
+      },
+    });
+
+    render(
+      <HostSetup
+        preparationEpoch={testPreparationEpoch}
+        onHost={vi.fn()}
+        onBack={vi.fn()}
+        connectionMode="server"
+        onConnectionModeChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "AI difficulty" })).toBeInTheDocument();
+    const tournament = screen.getByRole("button", { name: "Tournament" });
+    expect(tournament).toBeEnabled();
+    await user.click(tournament);
+    expect(tournament).toHaveClass("bg-white/10");
   });
 
   it("submits Two-Headed Giant as a four-seat human-only team format", async () => {

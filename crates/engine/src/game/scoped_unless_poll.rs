@@ -158,49 +158,85 @@ fn admits(ability: &ResolvedAbility) -> bool {
         && !chain_reads_payment_outcome(ability)
 }
 
+/// What opening an APNAP unless poll did.
+pub(crate) enum ScopedUnlessOpening {
+    /// The instruction is not one the poll supports; its other route owns it.
+    NotAdmitted,
+    /// The first seat that may pay is being asked.
+    Asked,
+    /// CR 118.12a + CR 614.17b: no seat may choose to pay, so nobody is asked:
+    /// this is the instruction for all of them, without its unless cost.
+    NoneMayPay(Box<ResolvedAbility>),
+}
+
 /// CR 101.4 + CR 118.12a: open the poll for `ability`, whose scope covers
-/// `players` in APNAP order. Returns false — leaving the per-seat route in
-/// charge — when the instruction is not one the poll supports.
+/// `players` in APNAP order.
 pub(crate) fn begin(
     state: &mut GameState,
     ability: &ResolvedAbility,
     players: &[PlayerId],
-) -> bool {
-    if !admits(ability) {
-        return false;
-    }
-    let Some((&first, rest)) = players.split_first() else {
-        return false;
+) -> ScopedUnlessOpening {
+    let Some(&first) = players.first().filter(|_| admits(ability)) else {
+        return ScopedUnlessOpening::NotAdmitted;
     };
-    let poll = Box::new(PendingPlayerScopeUnlessPunishment {
+    let mut poll = Box::new(PendingPlayerScopeUnlessPunishment {
         terminal_report: None,
         ability: Box::new(ability.clone()),
         current_player: first,
-        remaining_players: rest.to_vec(),
+        remaining_players: players.to_vec(),
         declining_players: Vec::new(),
         payments: Vec::new(),
         current_picks: Vec::new(),
         trigger_event: state.current_trigger_event.clone(),
     });
-    state.waiting_for = seat_prompt(state, &poll, first);
+    let Some(prompt) = next_seat_prompt(state, &mut poll) else {
+        return ScopedUnlessOpening::NoneMayPay(instruction_for_decliners(&poll));
+    };
+    state.set_waiting_for(prompt);
     state.pending_player_scope_unless_punishment = Some(poll);
-    true
+    ScopedUnlessOpening::Asked
+}
+
+/// CR 101.4: move the poll to the next seat with a choice to make and build its
+/// prompt; `None` once every seat has answered.
+fn next_seat_prompt(
+    state: &mut GameState,
+    poll: &mut PendingPlayerScopeUnlessPunishment,
+) -> Option<WaitingFor> {
+    while !poll.remaining_players.is_empty() {
+        let next = poll.remaining_players.remove(0);
+        // CR 800.4f: a player who left the game makes no further choice.
+        if !crate::game::players::is_alive(state, next) {
+            continue;
+        }
+        poll.current_player = next;
+        if let Some(prompt) = seat_prompt(state, poll, next) {
+            return Some(prompt);
+        }
+        // CR 614.17b: a seat that can't choose to pay doesn't pay (CR 118.12a).
+        poll.declining_players.push(next);
+    }
+    None
 }
 
 /// CR 118.12a + CR 608.2c: `seat`'s own unless prompt, built by the same
-/// authority the per-seat route uses (a choice among costs first, CR 118.12a).
+/// authority the per-seat route uses (a choice among costs first, CR 118.12a),
+/// or `None` when `seat` may not choose to pay the cost at all (CR 614.17b).
+/// Takes `&mut GameState` because the prompt authority arms the spoken-payment
+/// instance when the prompt surfaces.
 fn seat_prompt(
-    state: &GameState,
+    state: &mut GameState,
     poll: &PendingPlayerScopeUnlessPunishment,
     seat: PlayerId,
-) -> WaitingFor {
+) -> Option<WaitingFor> {
     let bound = effects::bind_scoped_seat(&poll.ability, poll.ability.controller, seat);
     let modifier = bound
         .unless_pay
         .as_ref()
         .expect("an admitted poll keeps its unless cost");
     let (cost, repeat) = effects::resolved_unless_cost(state, &bound, &modifier.cost);
-    effects::unless_payment_prompt(state, &bound, seat, &[], cost, repeat)
+    crate::game::costs::unless_payment_is_choosable(state, seat, &cost, &bound)
+        .then(|| effects::unless_payment_prompt(state, &bound, seat, &[], cost, repeat))
 }
 
 /// Whether `player`'s prompt about `source_id` is the poll's live question.
@@ -258,7 +294,7 @@ pub(crate) fn answer(
         trigger_event.as_ref(),
     )? {
         UnlessSelectionPrep::Prompt(wf) => {
-            state.waiting_for = *wf;
+            state.set_waiting_for(*wf);
             Ok(state.waiting_for.clone())
         }
         UnlessSelectionPrep::ZeroDiscard => {
@@ -299,7 +335,7 @@ pub(crate) fn record_sacrifice_pick(
     push_current_pick(state, chosen);
     if remaining > 1 {
         let eligible = permanents.into_iter().filter(|id| *id != chosen).collect();
-        state.waiting_for = WaitingFor::WardSacrificeChoice {
+        state.set_waiting_for(WaitingFor::WardSacrificeChoice {
             player,
             permanents: eligible,
             pending_effect,
@@ -309,7 +345,7 @@ pub(crate) fn record_sacrifice_pick(
                 .pending_player_scope_unless_punishment
                 .as_deref()
                 .and_then(|poll| poll.trigger_event.clone()),
-        };
+        });
         return Ok(state.waiting_for.clone());
     }
     let picks = take_current_picks(state);
@@ -357,7 +393,7 @@ pub(crate) fn record_discard_pick(
         .into_iter()
         .filter(|id| !picked.contains(id))
         .collect();
-        state.waiting_for = WaitingFor::WardDiscardChoice {
+        state.set_waiting_for(WaitingFor::WardDiscardChoice {
             player,
             cards,
             pending_effect,
@@ -367,7 +403,7 @@ pub(crate) fn record_discard_pick(
                 .as_ref()
                 .and_then(|poll| poll.trigger_event.clone()),
             filter,
-        };
+        });
         return Ok(state.waiting_for.clone());
     }
     let picks = take_current_picks(state);
@@ -416,7 +452,7 @@ fn commit_payment(
     advance(state, poll, events)
 }
 
-/// CR 101.4: ask the next seat still in the game, or settle once every seat
+/// CR 101.4: ask the next seat with a choice to make, or settle once every seat
 /// has answered.
 fn advance(
     state: &mut GameState,
@@ -424,14 +460,8 @@ fn advance(
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     poll.current_picks.clear();
-    while !poll.remaining_players.is_empty() {
-        let next = poll.remaining_players.remove(0);
-        // CR 800.4a: a player who left the game makes no further choice.
-        if !crate::game::players::is_alive(state, next) {
-            continue;
-        }
-        poll.current_player = next;
-        state.waiting_for = seat_prompt(state, &poll, next);
+    if let Some(prompt) = next_seat_prompt(state, &mut poll) {
+        state.set_waiting_for(prompt);
         state.pending_player_scope_unless_punishment = Some(poll);
         return Ok(state.waiting_for.clone());
     }
@@ -601,8 +631,10 @@ fn run_settlement_steps(
             state.pending_cost_move_resume = Some(
                 PendingCostMoveResume::PlayerScopeUnlessSettlement(Box::new(settlement)),
             );
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(choice_player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                choice_player,
+                state,
+            ));
             return Ok(state.waiting_for.clone());
         }
     }

@@ -1,6 +1,7 @@
 //! Vren, the Relentless: the end-step Rat-token trigger counts creatures exiled under
 //! opponents' control this turn (Oracle text in `VREN_ORACLE`).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -135,10 +136,19 @@ fn vren_counts_only_creatures_exiled_under_opponents_control_this_turn() {
     // token): 1/1 + 2 = 3/3.
     for token in tokens {
         let token = &runner.state().objects[&token];
-        assert_eq!((token.power, token.toughness), (Some(3), Some(3)));
+        assert_eq!(
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
+            (Some(3), Some(3))
+        );
     }
     let vren = &runner.state().objects[&vren];
-    assert_eq!((vren.power, vren.toughness), (Some(3), Some(4)));
+    assert_eq!(
+        (vren.power(Reader::Outside), vren.toughness(Reader::Outside)),
+        (Some(3), Some(4))
+    );
 }
 
 #[test]
@@ -180,10 +190,22 @@ fn vren_rat_tokens_get_dynamic_bonus_from_other_rats_not_non_rats() {
     // Vren + 2 tokens are Rats: each token counts the 2 other Rats -> 3/3.
     for token in tokens {
         let token = &runner.state().objects[&token];
-        assert_eq!((token.power, token.toughness), (Some(3), Some(3)));
+        assert_eq!(
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
+            (Some(3), Some(3))
+        );
     }
     let non_rat = &runner.state().objects[&non_rat];
-    assert_eq!((non_rat.power, non_rat.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            non_rat.power(Reader::Outside),
+            non_rat.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
 }
 
 const BEAR_FORCE_PILOT_ORACLE: &str = "When The Bear Force Pilot enters the battlefield, create a 0/0 colorless artifact Vehicle token with flying, \"This creature gets +1/+1 for each Bear you control,\" and crew 2.";

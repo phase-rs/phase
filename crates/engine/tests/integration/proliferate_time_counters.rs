@@ -3,6 +3,7 @@
 //! (CR 122.1), so the Whale's Vanishing counters (CR 702.63a) make it a proliferate choice.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -18,7 +19,7 @@ const KILO: &str = "Haste\nWhenever Kilo becomes tapped, proliferate. (Choose an
 
 fn time_counters(runner: &engine::game::scenario::GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Time)
         .copied()
         .unwrap_or(0)

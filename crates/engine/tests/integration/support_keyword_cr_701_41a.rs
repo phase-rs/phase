@@ -38,6 +38,7 @@
 //!
 //! Every card below is staged from its verbatim Scryfall Oracle text.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -71,7 +72,7 @@ fn grant_priority(runner: &mut GameRunner, player: PlayerId) {
 
 fn counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

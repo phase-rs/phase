@@ -2,15 +2,19 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { onTestFinished, describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import digChoiceFixture from "../../../../fixtures/adapter-contract/waiting_for_dig_choice.json";
 import {
   WasmAdapter,
   createHostSessionOwner,
   getHostAdapter,
   getSharedAdapter,
+  subscribeSharedCardDbReady,
 } from "../wasm-adapter";
 import { EngineWorkerClient } from "../engine-worker-client";
 import type {
+  InteractionChoiceId,
+  InteractionId,
   InteractionPreview,
   InteractionPreviewRequest,
 } from "../generated/interaction";
@@ -19,7 +23,12 @@ import type {
   AiDecisionDiagnosticReceipt,
   EngineAdapter,
   GameEvent,
+  GameState,
+  InteractionSubmission,
+  LocalResumeExecution,
+  LocalResumePreferences,
   SubmitResult,
+  WaitingFor,
 } from "../types";
 import { AdapterError, AdapterErrorCode } from "../types";
 import {
@@ -29,7 +38,9 @@ import {
 } from "../state-codec-runtime";
 import type { EngineModule } from "../engine-queries";
 import { PLAYER_ID } from "../../constants/game";
-import { buildGameState, gameStateFactory } from "../../test/factories/gameStateFactory";
+import { mockLocalPosition } from "../../test/factories/engineAdapterFactory";
+import { buildGameState, buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory";
+import { expectDerivedResult, resultDerivedSequences } from "./resultRecordFixtures";
 
 const ensureWasmInit = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const resumeRestoredGameState = vi.hoisted(() => vi.fn());
@@ -39,13 +50,24 @@ const fallbackWasm = vi.hoisted(() => ({
   init: vi.fn().mockResolvedValue(undefined),
   initializeGame: vi.fn().mockReturnValue({ events: [], log_entries: [] }),
 }));
+const fallbackSubmitInteraction = vi.hoisted(() => vi.fn());
+const fallbackPreviewManaPayment = vi.hoisted(() => vi.fn());
 const initializeMultiplayerHostGameJs = vi.hoisted(() =>
   vi.fn().mockReturnValue({ events: [], log_entries: [] }),
 );
 const getGameStateJs = vi.hoisted(() => vi.fn());
+const localGamePositionJs = vi.hoisted(() => vi.fn().mockReturnValue(null));
+const captureLocalCheckpointJs = vi.hoisted(() => vi.fn());
+const eligibleLocalCheckpointsJs = vi.hoisted(() => vi.fn());
+const restoreGameStateJs = vi.hoisted(() => vi.fn());
+const undoToCheckpointJs = vi.hoisted(() => vi.fn());
+const submitActionJs = vi.hoisted(() => vi.fn());
+const driveContestJs = vi.hoisted(() => vi.fn());
 const getLegalActionsJs = vi.hoisted(() => vi.fn());
 const getLegalActionsForViewerJs = vi.hoisted(() => vi.fn());
 const getViewerTransitionSnapshotJs = vi.hoisted(() => vi.fn());
+const getFilteredGameStateJs = vi.hoisted(() => vi.fn());
+const getViewerSnapshotJs = vi.hoisted(() => vi.fn());
 const setMultiplayerModeJs = vi.hoisted(() => vi.fn());
 const clearGameStateJs = vi.hoisted(() => vi.fn());
 const canonicalCardNamesJs = vi.hoisted(() => vi.fn());
@@ -65,14 +87,25 @@ vi.mock("../main-thread-engine", () => ({
 vi.mock("@wasm/engine", () => ({
   default: fallbackWasm.init,
   initialize_game: fallbackWasm.initializeGame,
+  submit_interaction_js: fallbackSubmitInteraction,
+  preview_mana_payment_js: fallbackPreviewManaPayment,
   resume_restored_game_state: resumeRestoredGameState,
   resume_multiplayer_host_state: resumeMultiplayerHostState,
   preview_interaction_js: previewInteractionJs,
   initialize_multiplayer_host_game: initializeMultiplayerHostGameJs,
   get_game_state: getGameStateJs,
+  local_game_position: localGamePositionJs,
+  capture_local_checkpoint: captureLocalCheckpointJs,
+  eligible_local_checkpoints: eligibleLocalCheckpointsJs,
+  restore_game_state: restoreGameStateJs,
+  undo_to_checkpoint: undoToCheckpointJs,
+  submit_action: submitActionJs,
+  drive_contest_js: driveContestJs,
   get_legal_actions_js: getLegalActionsJs,
   get_legal_actions_for_viewer_js: getLegalActionsForViewerJs,
   get_viewer_transition_snapshot_js: getViewerTransitionSnapshotJs,
+  get_filtered_game_state: getFilteredGameStateJs,
+  get_viewer_snapshot_js: getViewerSnapshotJs,
   set_multiplayer_mode: setMultiplayerModeJs,
   clear_game_state: clearGameStateJs,
   canonicalCardNames: canonicalCardNamesJs,
@@ -133,10 +166,14 @@ const mockWorkerClient = {
   })),
   getLegalActions: vi.fn().mockResolvedValue({ actions: [], autoPassRecommended: false }),
   getSnapshot: vi.fn(),
+  getFilteredState: vi.fn(),
+  getViewerSnapshot: vi.fn(),
   getViewerTransitionSnapshot: vi.fn(),
   exportState: vi.fn().mockResolvedValue("{}"),
   restoreState: vi.fn().mockResolvedValue(undefined),
   resumeRestoredGameState: vi.fn(),
+  resumeLocalGame: vi.fn(),
+  captureLocalCheckpoint: vi.fn(),
   resumeMultiplayerHostState: vi.fn(),
   setMultiplayerMode: vi.fn().mockResolvedValue(undefined),
   resetGame: vi.fn().mockResolvedValue(undefined),
@@ -578,6 +615,106 @@ describe("WasmAdapter", () => {
     });
   });
 
+  describe("cardDbReady notifications", () => {
+    it("notifies shared listeners once when the shared adapter transitions to loaded, after a failed load too", async () => {
+      const ready = vi.fn();
+      const unsub = subscribeSharedCardDbReady(ready);
+      onTestFinished(() => {
+        unsub();
+        getSharedAdapter().dispose();
+      });
+
+      const shared = getSharedAdapter();
+      mockWorkerClient.loadCardDbFromUrl
+        .mockRejectedValueOnce(new Error("transient outage"))
+        .mockResolvedValueOnce(100);
+
+      await expect(shared.checkDeckCompatibility({ main_deck: ["Shock"] })).rejects.toThrow(
+        "transient outage",
+      );
+      expect(ready).not.toHaveBeenCalled();
+
+      await shared.getCardFaceData("Agent of Acquisitions");
+      expect(ready).toHaveBeenCalledTimes(1);
+
+      // Subsequent calls short-circuit on the latch without re-notifying.
+      await shared.getCardFaceData("Shock");
+      expect(ready).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not notify shared listeners if the shared adapter is disposed while the card-DB load is in flight", async () => {
+      const ready = vi.fn();
+      const unsub = subscribeSharedCardDbReady(ready);
+      onTestFinished(() => {
+        unsub();
+        getSharedAdapter().dispose();
+      });
+
+      let resolveLoad!: (count: number) => void;
+      let markLoadStarted!: () => void;
+      const loadStarted = new Promise<void>((resolve) => { markLoadStarted = resolve; });
+      mockWorkerClient.loadCardDbFromUrl.mockImplementationOnce(
+        () => new Promise<number>((resolve) => {
+          resolveLoad = resolve;
+          markLoadStarted();
+        }),
+      );
+
+      const shared = getSharedAdapter();
+      const loading = shared.warmCardDatabase();
+      await loadStarted;
+      shared.dispose();
+      resolveLoad(100);
+
+      await expect(loading).rejects.toThrow("Card database failed to load");
+      expect(shared.cardDbLoaded).toBe(false);
+      expect(ready).not.toHaveBeenCalled();
+    });
+
+    it("notifies shared listeners only for the current shared adapter after disposal and recreation", async () => {
+      const sharedReady = vi.fn();
+      const unsub = subscribeSharedCardDbReady(sharedReady);
+      onTestFinished(() => {
+        unsub();
+        getSharedAdapter().dispose();
+      });
+
+      // A private adapter does not trigger the shared card-DB ready signal.
+      await adapter.warmCardDatabase();
+      expect(sharedReady).not.toHaveBeenCalled();
+
+      // The shared adapter fails first, then succeeds via getCardFaceData.
+      const shared = getSharedAdapter();
+      mockWorkerClient.loadCardDbFromUrl
+        .mockRejectedValueOnce(new Error("db down"))
+        .mockResolvedValueOnce(100);
+      await expect(shared.warmCardDatabase()).rejects.toThrow("db down");
+      expect(sharedReady).not.toHaveBeenCalled();
+
+      await shared.getCardFaceData("Agent of Acquisitions");
+      expect(sharedReady).toHaveBeenCalledTimes(1);
+
+      // After disposing and recreating the shared adapter, loading on the stale prior
+      // instance does not notify; only the current shared adapter reports ready.
+      shared.dispose();
+      const recreated = getSharedAdapter();
+      expect(recreated).not.toBe(shared);
+
+      await shared.warmCardDatabase();
+      expect(shared.cardDbLoaded).toBe(true);
+      expect(sharedReady).toHaveBeenCalledTimes(1);
+      shared.dispose();
+
+      await recreated.getCardFaceData("Agent of Acquisitions");
+      expect(sharedReady).toHaveBeenCalledTimes(2);
+
+      unsub();
+      recreated.dispose();
+      await getSharedAdapter().warmCardDatabase();
+      expect(sharedReady).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe("checkDeckCompatibility", () => {
     it("ensures the DB is loaded then delegates to the worker", async () => {
       const request = { main_deck: ["Forest"], sideboard: [], commander: [] };
@@ -1011,7 +1148,173 @@ describe("WasmAdapter", () => {
     });
   });
 
+  it.each(["worker", "main thread"])("forwards viewer payment projections and submits the chooser’s action on %s", async path => {
+    const { paymentFrame, resolutionCases } = await import("./resolutionPaymentFixture");
+    if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+    await adapter.initialize();
+    const submit = path === "worker" ? mockWorkerClient.submitAction : submitActionJs;
+    if (path !== "worker") {
+      submitActionJs.mockReturnValue({ status: "applied", result: { events: [], log_entries: [] } });
+      onTestFinished(() => { submitActionJs.mockReset(); });
+    }
+    for (const [name, action] of resolutionCases) {
+      const { wait, chooser, viewers } = paymentFrame(name);
+      const envelope = (seat: number) => ({ state: { ...buildGameState(), waiting_for: wait }, derived: viewers[seat] });
+      const transition = { state: envelope(1), events: [], actions: [], autoPassRecommended: false };
+      if (path === "worker") {
+        mockWorkerClient.getState.mockResolvedValueOnce(envelope(0));
+        mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce(transition);
+      } else {
+        getGameStateJs.mockReturnValueOnce(envelope(0));
+        getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
+      }
+      const seats = [await adapter.getState(), (await adapter.getViewerTransitionSnapshot(1, [])).state];
+      for (const [id, state] of seats.entries()) {
+        expect(state.derived?.choice_presentation).toEqual(viewers[id].choice_presentation);
+      }
+      expect(seats[chooser].waiting_for).toEqual(wait);
+      const count = submit.mock.calls.length;
+      await adapter.submitAction(action, chooser);
+      expect(submit.mock.calls.slice(count)).toEqual([[chooser, action]]);
+    }
+  });
+
+  it.each(["worker", "main thread"].flatMap(path => [0, 1, 2].map(index => [path, index] as const)))(
+    "retains optional cost answers and viewer filtering on %s %i", async (path, index) => {
+    const { kickerActions } = await import("./kickerFixture");
+    const { declarationCases, declarationProjection, capturedDeclaration, actionFrames } = await import("./buybackFixture");
+    if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+    await adapter.initialize();
+    const submit = path === "worker" ? mockWorkerClient.submitAction : submitActionJs;
+    if (path !== "worker") {
+      submitActionJs.mockReturnValue({ status: "applied", result: { events: [], log_entries: [] } });
+      onTestFinished(() => { submitActionJs.mockReset(); });
+    }
+    for (const name of declarationCases) {
+      const { deriveChoice, expectChoice, chooser } = declarationProjection(name);
+      const key = actionFrames.find(frame => frame === name);
+      const capture = key && capturedDeclaration(key);
+      const game = () => capture ? { ...buildGameState(), waiting_for: capture.wait } : buildGameState();
+      {
+        const action = kickerActions[index];
+        const envelope = { state: game(), derived: deriveChoice(0) };
+        const transition = { state: { state: game(), derived: deriveChoice(1) },
+          actions: [], autoPassRecommended: false, events: [], viewerInteraction: chooser === 1 ? capture?.interaction : undefined };
+        if (path === "worker") {
+          mockWorkerClient.getState.mockResolvedValueOnce(envelope);
+          mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce(transition);
+        } else {
+          getGameStateJs.mockReturnValueOnce(envelope);
+          getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
+        }
+        const current = await adapter.getState();
+        const snapshot = await adapter.getViewerTransitionSnapshot(1, []);
+        const next = snapshot.state;
+        if (capture?.interaction) {
+          if (chooser === 0) {
+            const legal = { actions: [], autoPassRecommended: false, viewerInteraction: capture.interaction };
+            if (path === "worker") mockWorkerClient.getLegalActions.mockResolvedValueOnce(legal);
+            else getLegalActionsForViewerJs.mockReturnValueOnce(legal);
+            expect((await adapter.getLegalActions()).viewerInteraction).toEqual(capture.interaction);
+          } else expect(snapshot.viewerInteraction).toEqual(capture.interaction);
+        }
+        expectChoice(current, chooser === 0);
+        expectChoice(next, chooser === 1);
+        if (capture) {
+          expect(current.waiting_for).toEqual(capture.wait);
+          expect(next.waiting_for).toEqual(capture.wait);
+          expect((chooser === 0 ? current : next).derived?.choice_presentation).toEqual(capture.view);
+        }
+        const parallel = path === "worker" ? mockWorkerClient.submitInteraction : fallbackSubmitInteraction;
+        const interactions = parallel.mock.calls.length;
+        const before = submit.mock.calls.length;
+        await adapter.submitAction(action, chooser);
+        expect(parallel.mock.calls).toHaveLength(interactions);
+        expect(submit.mock.calls.slice(before), name).toEqual([[chooser, action]]);
+      }
+    }
+  });
+
   describe("getState", () => {
+    it.each(["worker", "main thread"])("retains activation preview text through %s envelopes", async (path) => {
+      const text = {
+        42: { 1: "Equip {2}: Attach ~ to target creature you control. Activate only as a sorcery." },
+        73: { 0: "{T}, Sacrifice ~: Add one mana of any color" },
+      };
+      const envelope = { state: buildGameState(), derived: { activation_preview_text: structuredClone(text) } };
+      const transition = { state: envelope, actions: [], autoPassRecommended: false, events: [] };
+      if (path === "worker") {
+        mockWorkerClient.getState.mockResolvedValueOnce(envelope);
+        mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce(transition);
+      } else {
+        mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+        getGameStateJs.mockReturnValueOnce(envelope);
+        getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
+      }
+      await adapter.initialize();
+      expect((await adapter.getState()).derived?.activation_preview_text).toEqual(text);
+      const snapshot = await adapter.getViewerTransitionSnapshot(1, []);
+      expect(snapshot.state.derived?.activation_preview_text).toEqual(text);
+    });
+
+    // Tauri desktop uses this adapter too (see the `EngineAdapter` doc).
+    const resultReads: {
+      name: string;
+      worker: (envelope: unknown) => void;
+      mainThread: (envelope: unknown) => void;
+      read: () => Promise<GameState>;
+    }[] = [
+      {
+        name: "getState",
+        worker: (envelope) => mockWorkerClient.getState.mockResolvedValueOnce(envelope),
+        mainThread: (envelope) => getGameStateJs.mockReturnValueOnce(envelope),
+        read: () => adapter.getState(),
+      },
+      {
+        name: "getSnapshot",
+        worker: (envelope) => mockWorkerClient.getSnapshot.mockResolvedValueOnce({
+          state: envelope,
+          legalResult: { actions: [], autoPassRecommended: false },
+        }),
+        mainThread: (envelope) => getGameStateJs.mockReturnValueOnce(envelope),
+        read: async () => (await adapter.getSnapshot()).state,
+      },
+      {
+        name: "getFilteredState",
+        worker: (envelope) => mockWorkerClient.getFilteredState.mockResolvedValueOnce(envelope),
+        mainThread: (envelope) => getFilteredGameStateJs.mockReturnValueOnce(envelope),
+        read: () => adapter.getFilteredState(1),
+      },
+      {
+        name: "getViewerSnapshot",
+        worker: (envelope) => mockWorkerClient.getViewerSnapshot.mockResolvedValueOnce({ state: envelope }),
+        mainThread: (envelope) => getViewerSnapshotJs.mockReturnValueOnce({ state: envelope }),
+        read: async () => (await adapter.getViewerSnapshot(1)).state,
+      },
+      {
+        name: "getViewerTransitionSnapshot",
+        worker: (envelope) =>
+          mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce({ state: envelope }),
+        mainThread: (envelope) => getViewerTransitionSnapshotJs.mockReturnValueOnce({ state: envelope }),
+        read: async () => (await adapter.getViewerTransitionSnapshot(1, [])).state,
+      },
+    ];
+    it.each(resultDerivedSequences().flatMap(({ label, frames }) =>
+      resultReads.flatMap(({ name, worker, mainThread, read }) => [
+        { name, label, frames, read, path: "worker", arrange: worker },
+        { name, label, frames, read, path: "main thread", arrange: mainThread },
+      ])))(
+      "$name returns each result in turn from the $path, $label",
+      async ({ frames, read, path, arrange }) => {
+        if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+        await adapter.initialize();
+        for (const [index, frame] of frames.entries()) {
+          arrange({ state: buildGameState(), derived: structuredClone(frame) });
+          expectDerivedResult(await read(), frame, `frame ${index}`);
+        }
+      },
+    );
+
     it("throws if not initialized", async () => {
       await expect(adapter.getState()).rejects.toThrow(AdapterError);
     });
@@ -1036,13 +1339,14 @@ describe("WasmAdapter", () => {
   });
 
   describe("restoreState", () => {
-    it("serializes state to JSON and posts to worker", async () => {
+    it("serializes a DigChoice mode to JSON and posts it to the worker", async () => {
       await adapter.initialize();
 
       const mockState = buildGameState({
         turn_number: 3,
         phase: "PreCombatMain",
         players: [],
+        waiting_for: digChoiceFixture as WaitingFor,
       });
 
       await adapter.restoreState(mockState);
@@ -1073,6 +1377,364 @@ describe("WasmAdapter", () => {
       );
       expect(adapter.cardDbLoaded).toBe(false);
       expect(mockWorkerClient.restoreState).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("local installation and capture", () => {
+    const state = buildGameState({ turn_number: 5 });
+    const localPosition = mockLocalPosition(state);
+    const presentation = { outcome: "noop", automatedResolutionCount: 0, omittedEventCount: 0, logEntries: [] };
+
+    it("decodes a worker capture only once on first state access", async () => {
+      await adapter.initialize();
+      const envelope = { state, precast_shortcut_runtime: { private: true } };
+      const json = JSON.stringify(envelope);
+      mockWorkerClient.captureLocalCheckpoint.mockResolvedValueOnce({ kind: "captured", context: localPosition, json });
+      const parse = vi.spyOn(JSON, "parse");
+      try {
+        const capture = await adapter.captureLocalCheckpoint(localPosition.position);
+        if (capture.kind !== "captured") throw new Error("Missing trusted capture");
+        expect(parse).not.toHaveBeenCalledWith(json);
+        const first = capture.state;
+        expect(first).toEqual(envelope);
+        expect(capture.state).toBe(first);
+        expect(parse.mock.calls.filter(([input]) => input === json)).toHaveLength(1);
+      } finally {
+        parse.mockRestore();
+      }
+    });
+
+    it("checks ownership after the card DB wait before the actual worker post", async () => {
+      await adapter.initialize();
+      let releaseCardDb!: (count: number) => void;
+      mockWorkerClient.loadCardDbFromUrl.mockReturnValueOnce(new Promise((resolve) => { releaseCardDb = resolve; }));
+      mockWorkerClient.resumeLocalGame.mockResolvedValueOnce({
+        snapshot: { state, legalResult: buildLegalActionsResult(), localPosition },
+        presentation, eligible: [], persistence: { kind: "skipped" },
+      });
+      let firstOwns = true;
+      const first = adapter.resumeLocalGame(buildGameState({ turn_number: 4 }), [], () => firstOwns);
+      await vi.waitFor(() => expect(mockWorkerClient.loadCardDbFromUrl).toHaveBeenCalledOnce());
+      firstOwns = false;
+      const second = adapter.resumeLocalGame(state, [], () => true);
+      releaseCardDb(100);
+
+      await expect(first).resolves.toEqual({ kind: "superseded" });
+      await expect(second).resolves.toMatchObject({ kind: "installed", result: { snapshot: { localPosition } } });
+      expect(mockWorkerClient.resumeLocalGame).toHaveBeenCalledExactlyOnceWith(JSON.stringify(state), [], PLAYER_ID);
+    });
+
+    it.each([false, true])("reads preferences only after fallback admission (superseded: %s)", async (superseded) => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      let current: LocalResumePreferences = { priorityPassingMode: "Standard", phaseStops: [] };
+      const latest: LocalResumePreferences = {
+        priorityPassingMode: "FullControl", phaseStops: [{ phase: "Upkeep", scope: "AllTurns" }],
+      };
+      let ownsInstallation = true;
+      const admit = vi.fn(() => ownsInstallation).mockImplementationOnce(() => {
+        queueMicrotask(() => {
+          current = latest;
+          ownsInstallation = !superseded;
+        });
+        return true;
+      });
+      const trace: string[] = [];
+      const readPreferences = vi.fn(() => { trace.push("preferences"); return current; });
+      const after = { ...localPosition, position: "after-settings" };
+      const finalState = { ...state, priority_passing_modes: { [PLAYER_ID]: latest.priorityPassingMode },
+        phase_stops: { [PLAYER_ID]: [...latest.phaseStops] } };
+      const saved = { state: finalState, precast_shortcut_runtime: null };
+      if (!superseded) {
+        restoreGameStateJs.mockImplementationOnce(() => { trace.push("restore"); });
+        getGameStateJs.mockImplementationOnce(() => { trace.push("read"); return { state, derived: {} }; })
+          .mockImplementationOnce(() => { trace.push("pair"); return { state: finalState, derived: {} }; });
+        localGamePositionJs.mockReturnValueOnce(localPosition).mockReturnValueOnce(after);
+        const apply = { status: "applied", result: { events: [], log_entries: [] } };
+        submitActionJs.mockImplementationOnce(() => { trace.push("mode"); return apply; })
+          .mockImplementationOnce(() => { trace.push("stops"); return apply; });
+        resumeRestoredGameState.mockImplementationOnce(() => { trace.push("resume"); return presentation; });
+        eligibleLocalCheckpointsJs.mockImplementationOnce(() => { trace.push("scope"); return [0]; });
+        captureLocalCheckpointJs.mockImplementationOnce(() => {
+          trace.push("capture");
+          return { kind: "captured", context: after, json: JSON.stringify(saved) };
+        });
+      }
+
+      const installed = await adapter.resumeLocalGame(state, [state], admit, undefined, readPreferences);
+
+      if (superseded) {
+        expect(admit).toHaveBeenCalledTimes(3);
+        expect(installed).toEqual({ kind: "superseded" });
+        expect(readPreferences).not.toHaveBeenCalled();
+        expect(restoreGameStateJs).not.toHaveBeenCalled();
+        expect(submitActionJs).not.toHaveBeenCalled();
+        expect(resumeRestoredGameState).not.toHaveBeenCalled();
+        expect(captureLocalCheckpointJs).not.toHaveBeenCalled();
+      } else {
+        expect(trace).toEqual(["preferences", "restore", "read", "mode", "stops", "resume", "pair", "scope", "capture"]);
+        expect(readPreferences).toHaveReturnedWith(latest);
+        expect(submitActionJs.mock.calls).toEqual([
+          [PLAYER_ID, { type: "SetPriorityPassingMode", data: { mode: "FullControl" } }],
+          [PLAYER_ID, { type: "SetPhaseStops", data: { stops: latest.phaseStops } }],
+        ]);
+        expect(captureLocalCheckpointJs).toHaveBeenCalledExactlyOnceWith(after.position);
+        expect(installed).toMatchObject({ kind: "installed", result: {
+          snapshot: { state: finalState, localPosition: after },
+          eligible: [0], persistence: { kind: "captured", captured: saved },
+        } });
+      }
+    });
+
+    it("witnesses admission only when the queued fallback restore runs", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      let owns = true;
+      const admit = vi.fn(() => owns).mockImplementationOnce(() => {
+        queueMicrotask(() => { owns = false; });
+        return true;
+      });
+      const readPreferences = vi.fn((): LocalResumePreferences => ({ priorityPassingMode: "Standard", phaseStops: [] }));
+      const observer = { admitted: vi.fn(), settled: vi.fn() };
+
+      await expect(adapter.resumeLocalGame(state, [], admit, undefined, readPreferences, observer))
+        .resolves.toEqual({ kind: "superseded" });
+      expect(admit).toHaveBeenCalledTimes(3);
+      expect(readPreferences).not.toHaveBeenCalled();
+      expect(observer.admitted).not.toHaveBeenCalled();
+      expect(observer.settled).toHaveBeenCalledExactlyOnceWith({ kind: "unposted" });
+      expect(restoreGameStateJs).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])("witnesses a fallback busy restore even if publication closed: %s", async (cancelled) => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      let owns = true;
+      const trace: string[] = [];
+      const refusal = "restore_game_state refused: undo is disabled in multiplayer sessions";
+      const observer = { admitted: vi.fn(() => { trace.push("admitted"); }), settled: vi.fn() };
+      restoreGameStateJs.mockImplementationOnce(() => {
+        trace.push("restore");
+        owns = !cancelled;
+        throw refusal;
+      });
+
+      const result = adapter.resumeLocalGame(state, [], () => owns, undefined, () => {
+        trace.push("preferences");
+        return { priorityPassingMode: "Standard", phaseStops: [] };
+      }, observer);
+      if (cancelled) await expect(result).resolves.toEqual({ kind: "superseded" });
+      else await expect(result).rejects.toMatchObject({ code: AdapterErrorCode.ENGINE_OCCUPIED, message: refusal });
+      expect(trace).toEqual(["preferences", "admitted", "restore"]);
+      expect(observer.settled).toHaveBeenCalledExactlyOnceWith({ kind: "occupied" });
+      expect(clearGameStateJs).not.toHaveBeenCalled();
+    });
+
+    it("types a fallback refusal of an incompatible save by the engine's code", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      const message = "Failed to restore GameState: RESTORE_INCOMPATIBLE_TAP_HISTORY: made by an earlier version";
+      const coded = () => { throw Object.assign(new Error(message), { code: "RESTORE_INCOMPATIBLE" }); };
+      const refusal = { name: "AdapterError", code: AdapterErrorCode.RESTORE_INCOMPATIBLE, message };
+
+      restoreGameStateJs.mockImplementationOnce(coded);
+      await expect(adapter.resumeLocalGame(state, [], () => true)).rejects.toMatchObject(refusal);
+      restoreGameStateJs.mockImplementationOnce(coded);
+      await expect(adapter.restoreState(state)).rejects.toMatchObject(refusal);
+
+      restoreGameStateJs.mockImplementationOnce(() => { throw message; });
+      await expect(adapter.resumeLocalGame(state, [], () => true)).rejects.not.toHaveProperty("code");
+    });
+
+    it("checks the proven fallback installation in the reset queue before clearing", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      const observer = { admitted: vi.fn(), settled: vi.fn<(execution: LocalResumeExecution) => void>() };
+      getGameStateJs.mockReturnValueOnce(state);
+      localGamePositionJs.mockReturnValueOnce({ ...localPosition, resumable: false });
+      getLegalActionsForViewerJs.mockReturnValueOnce(buildLegalActionsResult());
+      resumeRestoredGameState.mockReturnValueOnce(presentation);
+      eligibleLocalCheckpointsJs.mockReturnValueOnce([]);
+
+      await expect(adapter.resumeLocalGame(state, [], () => true, undefined, undefined, observer))
+        .resolves.toMatchObject({ kind: "installed" });
+      expect(observer.admitted).toHaveBeenCalledOnce();
+      const execution = observer.settled.mock.calls[0]?.[0];
+      if (execution?.kind !== "installed") throw new Error("No installed fallback proof");
+
+      let live = localPosition;
+      localGamePositionJs.mockImplementationOnce(() => live)
+        .mockImplementationOnce(() => { throw new Error("NOT_INITIALIZED: no game state"); })
+        .mockReturnValueOnce(null)
+        .mockReturnValueOnce(localPosition);
+      const staleReset = execution.clearIfCurrent();
+      expect(localGamePositionJs).toHaveBeenCalledOnce();
+      live = { ...localPosition, installation: "successor" };
+      await expect(staleReset).resolves.toBe(false);
+      await expect(execution.clearIfCurrent()).resolves.toBe(false);
+      await expect(execution.clearIfCurrent()).resolves.toBe(false);
+      expect(clearGameStateJs).not.toHaveBeenCalled();
+      await expect(execution.clearIfCurrent()).resolves.toBe(true);
+      expect(clearGameStateJs).toHaveBeenCalledExactlyOnceWith();
+      await expect(adapter.resetGameState()).resolves.toBeUndefined();
+      expect(clearGameStateJs).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(["clears stale", "keeps matching"] as const)("%s non-default preferences during fallback recovery", async (scenario) => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      const clearing = scenario === "clears stale";
+      const savedPreferences: LocalResumePreferences = {
+        priorityPassingMode: "FullControl",
+        phaseStops: [{ phase: "Upkeep", scope: "OwnTurn" }],
+      };
+      const preferences: LocalResumePreferences = clearing
+        ? { priorityPassingMode: "Standard", phaseStops: [] }
+        : savedPreferences;
+      let mode = savedPreferences.priorityPassingMode;
+      let stops = [...savedPreferences.phaseStops];
+      const currentState = () => ({
+        ...state,
+        priority_passing_modes: { [PLAYER_ID]: mode },
+        phase_stops: { [PLAYER_ID]: stops },
+      });
+      const saved = { state: currentState(), precast_shortcut_runtime: null };
+      const restored = { ...localPosition, installation: "restored" };
+      const after = clearing ? { ...restored, position: "cleared-settings" } : restored;
+      const trace: string[] = [];
+      localGamePositionJs.mockImplementationOnce(() => { throw new Error("NOT_INITIALIZED: no state"); })
+        .mockReturnValueOnce(restored).mockReturnValueOnce(after);
+      restoreGameStateJs.mockImplementationOnce(() => { trace.push("restore"); });
+      getGameStateJs.mockImplementationOnce(() => { trace.push("read"); return { state: currentState(), derived: {} }; })
+        .mockImplementationOnce(() => { trace.push("pair"); return { state: currentState(), derived: {} }; });
+      if (clearing) {
+        const applied = { status: "applied", result: { events: [], log_entries: [] } };
+        submitActionJs.mockImplementationOnce(() => {
+          trace.push("mode");
+          mode = preferences.priorityPassingMode;
+          return applied;
+        }).mockImplementationOnce(() => {
+          trace.push("stops");
+          stops = [...preferences.phaseStops];
+          return applied;
+        });
+      }
+      resumeRestoredGameState.mockImplementationOnce(() => {
+        trace.push("resume");
+        expect(mode).toBe(preferences.priorityPassingMode);
+        expect(stops).toEqual(preferences.phaseStops);
+        return presentation;
+      });
+      eligibleLocalCheckpointsJs.mockReturnValueOnce([0]);
+      captureLocalCheckpointJs.mockImplementationOnce(() => ({
+        kind: "captured", context: after, json: JSON.stringify({ ...saved, state: currentState() }),
+      }));
+
+      const installed = await adapter.resumeLocalGame(saved, [saved], () => true,
+        { installation: localPosition.installation }, () => preferences);
+
+      expect(trace).toEqual(["restore", "read", ...(clearing ? ["mode", "stops"] : []), "resume", "pair"]);
+      expect(submitActionJs.mock.calls).toEqual(clearing ? [
+        [PLAYER_ID, { type: "SetPriorityPassingMode", data: { mode: "Standard" } }],
+        [PLAYER_ID, { type: "SetPhaseStops", data: { stops: [] } }],
+      ] : []);
+      expect(captureLocalCheckpointJs).toHaveBeenCalledExactlyOnceWith(after.position);
+      const finalState = currentState();
+      expect(installed).toMatchObject({ kind: "installed", result: {
+        snapshot: { state: { ...finalState, derived: {} }, localPosition: after },
+        eligible: [0], positionUnchanged: !clearing,
+        persistence: { kind: "captured", captured: { ...saved, state: finalState } },
+      } });
+    });
+
+    it("keeps the usable fallback installation visible after the actual export rejects", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      getGameStateJs.mockReturnValueOnce(state);
+      localGamePositionJs.mockReturnValueOnce(localPosition);
+      getLegalActionsForViewerJs.mockReturnValueOnce(buildLegalActionsResult());
+      resumeRestoredGameState.mockReturnValueOnce(presentation);
+      eligibleLocalCheckpointsJs.mockReturnValueOnce([0]);
+      captureLocalCheckpointJs.mockImplementationOnce(() => { throw new Error("serialization refused"); });
+
+      await expect(adapter.resumeLocalGame(state, [state], () => true)).resolves.toMatchObject({
+        kind: "installed",
+        result: { snapshot: { state, localPosition }, eligible: [0], persistence: { kind: "failed", message: "serialization refused" } },
+      });
+      expect(restoreGameStateJs).toHaveBeenCalledExactlyOnceWith(JSON.stringify(state));
+      expect(captureLocalCheckpointJs).toHaveBeenCalledExactlyOnceWith(localPosition.position);
+    });
+
+    it("normalizes the actual disposition of a physically rejected fallback action before delivering its reply", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      const rejection = {
+        code: "invalid_interaction_response",
+        disposition: "invalid",
+        message: "No priority",
+        related_object_ids: [],
+      };
+      const repaired = { ...localPosition, position: "repaired" };
+      submitActionJs.mockReturnValueOnce({ status: "rejected", rejection });
+      localGamePositionJs.mockReturnValueOnce(localPosition).mockReturnValueOnce(repaired);
+      const callbacks = { admit: () => true, posted: vi.fn(), settled: vi.fn(), failed: vi.fn() };
+      const result = await adapter.mutateLocal({
+        command: { kind: "action", actor: 0, action: { type: "PassPriority" } },
+        installation: localPosition.installation,
+        captureBefore: false,
+      }, callbacks);
+      expect(callbacks.posted).toHaveBeenCalledOnce();
+      expect(callbacks.settled).toHaveBeenCalledExactlyOnceWith(result);
+      expect(callbacks.failed).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ kind: "completed", before: localPosition, after: repaired, outcome: { status: "rejected", rejection } });
+      expect(getGameStateJs).not.toHaveBeenCalled();
+    });
+
+    it("keeps a settled fallback contest accepted when its paired presentation cannot be read", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      const after = { ...localPosition, position: "settled" };
+      localGamePositionJs.mockReturnValueOnce(localPosition).mockReturnValueOnce(after);
+      getGameStateJs.mockImplementationOnce(() => { throw new Error("Injected snapshot read failure"); });
+      const settled = { step: "Settled", events: [], log_entries: [], contest: null };
+      driveContestJs.mockReturnValueOnce(settled);
+      const callbacks = { admit: () => true, posted: vi.fn(), settled: vi.fn(), failed: vi.fn() };
+
+      const result = await adapter.mutateLocal({
+        command: { kind: "contest", nowMs: 100, aiPlayers: [], awayPlayers: [], clicks: [] },
+        installation: localPosition.installation,
+        captureBefore: false,
+      }, callbacks);
+      expect(callbacks.posted).toHaveBeenCalledOnce();
+      expect(callbacks.settled).toHaveBeenCalledExactlyOnceWith(result);
+      expect(callbacks.failed).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        kind: "completed", before: localPosition, after, outcome: { status: "contest", result: settled },
+        pair: { kind: "failed", message: "Injected snapshot read failure" },
+      });
+    });
+
+    it("uses the same scoped Undo for the terminal and successful fallback dispositions", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      undoToCheckpointJs.mockReturnValueOnce({ status: "gameEnded" }).mockReturnValueOnce({ status: "restored" });
+      const checkpoint = { state: { state }, scope: localPosition.scope! };
+      await expect(adapter.undoToCheckpoint(checkpoint)).resolves.toEqual({ status: "gameEnded" });
+      await expect(adapter.undoToCheckpoint(checkpoint)).resolves.toEqual({ status: "restored" });
+      expect(undoToCheckpointJs.mock.calls).toEqual([
+        [JSON.stringify(checkpoint.state), checkpoint.scope],
+        [JSON.stringify(checkpoint.state), checkpoint.scope],
+      ]);
+      expect(restoreGameStateJs).not.toHaveBeenCalled();
+    });
+
+    it("classifies loss while capturing separately from a typed stale position", async () => {
+      await adapter.initialize();
+      mockWorkerClient.captureLocalCheckpoint
+        .mockResolvedValueOnce({ kind: "stale" })
+        .mockRejectedValueOnce(new Error("NOT_INITIALIZED: capture_local_checkpoint"));
+      await expect(adapter.captureLocalCheckpoint("old-position")).resolves.toEqual({ kind: "stale" });
+      await expect(adapter.captureLocalCheckpoint("new-position")).rejects.toMatchObject({ code: AdapterErrorCode.STATE_LOST });
     });
   });
 
@@ -1230,14 +1892,14 @@ describe("WasmAdapter", () => {
     });
   });
 
-  describe("main-thread fallback combo loading", () => {
-    async function fallbackAdapter(): Promise<WasmAdapter> {
-      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
-      const fallback = new WasmAdapter();
-      await fallback.initialize();
-      return fallback;
-    }
+  async function fallbackAdapter(): Promise<WasmAdapter> {
+    mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+    const fallback = new WasmAdapter();
+    await fallback.initialize();
+    return fallback;
+  }
 
+  describe("main-thread fallback combo loading", () => {
     it("initializeGame awaits the combo table before calling the engine", async () => {
       let tableLoaded!: (outcome: "loaded") => void;
       ensureComboTable.mockReturnValue(new Promise((resolve) => {
@@ -1280,6 +1942,65 @@ describe("WasmAdapter", () => {
       tableLoaded("loaded");
       await expect(started).resolves.toEqual({ events: [], log_entries: [] });
       expect(initializeMultiplayerHostGameJs).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe("main-thread fallback submissions", () => {
+    it("submitAction unwraps the engine outcome to its events", async () => {
+      const events: GameEvent[] = [{ type: "PriorityPassed", data: { player_id: 0 } } as unknown as GameEvent];
+      submitActionJs.mockReturnValueOnce({
+        status: "applied",
+        result: { events, log_entries: [{ line: "passed" }] },
+      });
+      const fallback = await fallbackAdapter();
+
+      await expect(fallback.submitAction({ type: "PassPriority" }, PLAYER_ID)).resolves.toEqual({
+        events,
+        log_entries: [{ line: "passed" }],
+      });
+      expect(submitActionJs).toHaveBeenCalledWith(PLAYER_ID, { type: "PassPriority" });
+    });
+
+    it("submitInteraction carries the engine's events and is_saying marker", async () => {
+      fallbackSubmitInteraction.mockReturnValue({
+        status: "applied",
+        result: { events: [{ type: "PhraseSaid", phrase: "Toy Boat" }], log_entries: [] },
+        is_saying: true,
+      });
+      const fallback = await fallbackAdapter();
+      const submission: InteractionSubmission = {
+        interactionId: "fallback-saying" as InteractionId,
+        response: { type: "choose", data: { choiceId: "say" as InteractionChoiceId } },
+      };
+
+      await expect(fallback.submitInteraction(submission, PLAYER_ID, 1234)).resolves.toEqual({
+        events: [{ type: "PhraseSaid", phrase: "Toy Boat" }],
+        log_entries: [],
+        is_saying: true,
+      });
+      expect(fallbackSubmitInteraction).toHaveBeenCalledWith(PLAYER_ID, submission, 1234);
+
+      // An ordinary event-bearing choice keeps its events and the engine's
+      // false marker, exactly as the worker route answers it.
+      const declined = [{ type: "ZoneChanged", data: { object_id: 9 } } as unknown as GameEvent];
+      fallbackSubmitInteraction.mockReturnValue({
+        status: "applied",
+        result: { events: declined, log_entries: [] },
+        is_saying: false,
+      });
+      await expect(fallback.submitInteraction(submission, PLAYER_ID, 1300)).resolves.toEqual({
+        events: declined,
+        log_entries: [],
+        is_saying: false,
+      });
+    });
+
+    it("previewManaPayment returns the engine's source list", async () => {
+      fallbackPreviewManaPayment.mockReturnValue({ status: "applied", result: [11, 22] });
+      const fallback = await fallbackAdapter();
+
+      await expect(fallback.previewManaPayment({ type: "PassPriority" }, PLAYER_ID)).resolves.toEqual([11, 22]);
+      expect(fallbackPreviewManaPayment).toHaveBeenCalledWith(PLAYER_ID, { type: "PassPriority" });
     });
   });
 
@@ -1504,7 +2225,11 @@ describe("WasmAdapter.getViewerTransitionSnapshot", () => {
   });
 
   it.each([undefined, 0, 2])("forwards the engine-owned snapshot through the worker boundary (normal total=%s)", async (normalTotal) => {
-    const rawState = buildGameState({ turn_number: 4, phase: "PreCombatMain" });
+    const rawState = buildGameState({
+      turn_number: 4,
+      phase: "PreCombatMain",
+      waiting_for: digChoiceFixture as WaitingFor,
+    });
     const derived = normalTotal === undefined ? {} : { combat_damage_normal_total: normalTotal };
     const snapshot = {
       state: { state: rawState, derived: { ...derived } },
@@ -1545,6 +2270,30 @@ describe("WasmAdapter.getViewerTransitionSnapshot", () => {
     // Characterization: the merge passes whole-object derived payloads, so a
     // populated map survives; the projection itself is proven engine-side.
     expect(result.state.derived?.teammates).toEqual(teammates);
+  });
+
+  it("carries own_touch unchanged through the worker and main-thread boundaries", async () => {
+    const rawState = buildGameState({ turn_number: 6, phase: "PreCombatMain" });
+    const ownTouch = { target: { object_id: 7, incarnation: 0 }, from_revision: 10 };
+    const snapshot = {
+      state: { state: rawState, derived: { state_revision: 11, own_touch: ownTouch } },
+      actions: [],
+      autoPassRecommended: false,
+      events: viewerTransitionEvents,
+    };
+    mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValue(snapshot);
+    const adapter = new WasmAdapter();
+    await adapter.initialize();
+
+    const worker = await adapter.getViewerTransitionSnapshot(0, viewerTransitionEvents);
+    expect(worker.state.derived?.own_touch).toEqual(ownTouch);
+
+    getViewerTransitionSnapshotJs.mockReturnValue(snapshot);
+    mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+    const fallback = new WasmAdapter();
+    await fallback.initialize();
+    const mainThread = await fallback.getViewerTransitionSnapshot(0, viewerTransitionEvents);
+    expect(mainThread.state.derived?.own_touch).toEqual(ownTouch);
   });
 
   it("uses the same typed boundary on the main-thread fallback", async () => {

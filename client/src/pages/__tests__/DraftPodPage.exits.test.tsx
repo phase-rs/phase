@@ -43,45 +43,102 @@ const mocks = vi.hoisted(() => ({
   hosts: [] as Array<{ dispose: ReturnType<typeof vi.fn>; terminateDraft: ReturnType<typeof vi.fn>; id: unknown }>,
 }));
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../network/connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../network/connection")>()),
   hostRoom: mocks.hostRoom,
   joinRoom: mocks.joinRoom,
 }));
 
-vi.mock("../../adapter/p2p-draft-host", () => ({
-  P2PDraftHost: class {
-    readonly dispose = vi.fn(async () => {
-      if (mocks.disposeGate) await mocks.disposeGate;
-    });
-    // As the real host's termination does, it clears the saved session.
-    readonly terminateDraft = vi.fn(async () => {
-      if (mocks.terminateGate) await mocks.terminateGate;
-      if (mocks.clearSavedHost && this.id) await mocks.clearSavedHost(this.id as string);
-    });
-    readonly startDraft = vi.fn(async () => {});
-    readonly onEvent = vi.fn(() => vi.fn());
-    readonly id: unknown;
-    constructor(...args: unknown[]) {
-      this.id = args[9];
-      mocks.hosts.push(this as never);
-    }
-    async initialize() {
-      if (mocks.hostStartGate) await mocks.hostStartGate;
-      if (mocks.hostStartFailure) throw mocks.hostStartFailure;
-    }
-    async restoreFromPersisted() {
-      mocks.restoreCalls += 1;
-      if (mocks.restoreGate) await mocks.restoreGate;
-      if (mocks.restoreRefusal !== null) throw mocks.restoreRefusal;
-      return null;
-    }
-    getHostWorkspaceState() { return null; }
-  },
-}));
+vi.mock("../../adapter/p2p-draft-host", async () => {
+  const persistence = await import("../../services/draftPersistence");
+  return {
+    P2PDraftHost: class {
+      private storageOwner: import("../../services/draftPersistence").DraftHostSessionOwner | null = null;
+      private retired = false;
+      private blocked = false;
+      readonly dispose = vi.fn(async () => {
+        if (mocks.disposeGate) await mocks.disposeGate;
+        if (this.storageOwner) {
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+      });
+      // As the real host's termination does, it clears the saved session.
+      readonly terminateDraft = vi.fn(async () => {
+        if (mocks.terminateGate) await mocks.terminateGate;
+        // As the real host's termination does, a host without storage rights cannot end its draft.
+        if (!this.storageOwner && (this.retired || this.blocked)) throw new Error("Persistent draft host lacks storage rights");
+        if (this.storageOwner) {
+          await persistence.clearOwnedDraftHostSession(this.storageOwner);
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        } else if (mocks.clearSavedHost && this.id) {
+          await mocks.clearSavedHost(this.id as string);
+        }
+      });
+      readonly startDraft = vi.fn(async () => {});
+      readonly onEvent = vi.fn(() => vi.fn());
+      readonly id: unknown;
+      constructor(...args: unknown[]) {
+        this.id = args[9];
+        mocks.hosts.push(this as never);
+      }
+      get installedStorageOwner() { return this.storageOwner; }
+      get storageId() { return typeof this.id === "string" ? this.id : null; }
+      get canResumeInstallation() { return !this.retired && !this.blocked; }
+      get installationBlocked() { return this.retired || this.blocked; }
+      async prepareProcedure() {}
+      async quiesceInstallation() {}
+      async captureInstallation() {}
+      async prepareInstallation(_lease: unknown, _transfer: unknown, session: PersistedDraftHostSession | null) {
+        if (session) {
+          await this.restoreFromPersisted();
+        }
+        await this.initialize();
+        return null;
+      }
+      activateInstallation(owner: import("../../services/draftPersistence").DraftHostSessionOwner | null) {
+        this.storageOwner = owner;
+      }
+      publishInstallation() {}
+      resumeInstallation(owner: import("../../services/draftPersistence").DraftHostSessionOwner | null) {
+        this.storageOwner = owner;
+      }
+      retireInstallation() {
+        this.retired = true;
+        if (this.storageOwner) {
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+      }
+      blockInstallation() {
+        this.blocked = true;
+        if (this.storageOwner) {
+          persistence.releaseDraftHostSession(this.storageOwner);
+          this.storageOwner = null;
+        }
+      }
+      async initialize() {
+        if (mocks.hostStartGate) await mocks.hostStartGate;
+        if (mocks.hostStartFailure) throw mocks.hostStartFailure;
+      }
+      async restoreFromPersisted() {
+        mocks.restoreCalls += 1;
+        if (mocks.restoreGate) await mocks.restoreGate;
+        if (mocks.restoreRefusal !== null) throw mocks.restoreRefusal;
+        return null;
+      }
+      getHostWorkspaceState() { return null; }
+    },
+  };
+});
 
 vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../adapter/draft-adapter")>()),
+  // draft-core's workspace operations: contract-faithful fakes.
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
   DraftAdapter: class {
     draftProcedure = mocks.draftProcedure;
     checkRestorableSession = mocks.checkRestorableSession;
@@ -112,6 +169,7 @@ vi.mock("../../components/chrome/ScreenChrome", () => ({
 }));
 vi.mock("../../components/menu/MenuShell", () => ({
   MenuShell: ({ children }: { children: ReactNode }) => <>{children}</>,
+  MenuPanel: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
 vi.mock("../../components/draft/HostControls", () => {
   const empty: readonly [] = [];
@@ -123,7 +181,7 @@ vi.mock("../../components/draft/HostControls", () => {
 vi.mock("../../components/draft/SetSelector", () => ({ SetSelector: () => null }));
 
 import { DraftPodPage } from "../DraftPodPage";
-import { useDraftPodStore } from "../../stores/draftPodStore";
+import { isDraftPodSessionHeld, useDraftPodStore } from "../../stores/draftPodStore";
 import { DRAFT_RECOVERY_CONNECTION_ERROR, useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 import { useConnectivityStore } from "../../stores/connectivityStore";
 import {
@@ -464,6 +522,25 @@ describe("DraftPodPage exits", () => {
       expect(rejections).toEqual([]);
     });
 
+    it.each([
+      ["the lobby Leave", /Leave/],
+      ["End Draft", /End Draft/],
+    ] as const)("leaves the route of a host whose installation is blocked through %s, without ending its draft", async (_name, button) => {
+      const running = await openRunningHost();
+      (running as unknown as { blockInstallation: () => void }).blockInstallation();
+      window.confirm = () => true;
+      renderApp(["/", "/draft-pod"]);
+      await settle(20);
+
+      await userEvent.setup().click(screen.getAllByRole("button", { name: button })[0]!);
+      await settle(100);
+
+      expect(pathname).toBe("/");
+      expect(running.terminateDraft).not.toHaveBeenCalled();
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null });
+      expect(rejections).toEqual([]);
+    });
+
     it("keeps a host of another pod running, with its published setup", async () => {
       const running = await openRunningHost();
       useDraftPodStore.setState({ config: { ...useDraftPodStore.getState().config, setName: "Pod A", podSize: 6 } });
@@ -625,32 +702,80 @@ describe("DraftPodPage exits", () => {
       await expect(loadDraftHostSession(savedPod.persistenceId)).resolves.toMatchObject({ type: "admitted" });
     });
 
-    it("leaves nothing running after a restore that failed past the handover", async () => {
+    it("keeps a running guest seat held at the exit of a restore failure", async () => {
       await openGuest();
       await seedSavedPod(startedPod);
       mocks.restoreRefusal = "FIFO drafting is not supported by this runtime";
       renderApp(["/", "/draft-pod?entry=host"]);
       expect(await screen.findByRole("button", { name: "Try Reconnecting" })).toBeEnabled();
-      // Reach: the handover retired the guest and the restore ended its successor.
+      // Reach: the transaction entered restore and disposed the failed provisional host.
       expect(mocks.restoreCalls).toBe(1);
-      expect(disposeSpy).toHaveBeenCalledOnce();
       expect(mocks.hosts[0]!.dispose).toHaveBeenCalledOnce();
+      expect(disposeSpy).not.toHaveBeenCalled();
+      expect(isDraftPodSessionHeld(useMultiplayerDraftStore.getState())).toBe(true);
 
       await clickMenu();
 
       expect(pathname).toBe("/");
       expect(leaveSpy).not.toHaveBeenCalled();
-      expect(useMultiplayerDraftStore.getState().role).toBeNull();
+      expect(disposeSpy).not.toHaveBeenCalled();
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", phase: "lobby" });
+      expect(isDraftPodSessionHeld(useMultiplayerDraftStore.getState())).toBe(true);
+      expect(useDraftPodStore.getState().hostRecoveryFailure).toBeNull();
       expect(inspectActiveDraftPod()).toMatchObject({ type: "present", capture: { id: savedPod.persistenceId } });
       await expectSeatKept();
+    });
+
+    it("keeps a running host pod held at the exit of a restore failure", async () => {
+      await expect(useMultiplayerDraftStore.getState().hostDraft({
+        poolInput: savedPod.poolInput,
+        kind: savedPod.kind,
+        podSize: savedPod.podSize,
+        hostDisplayName: "Running Host",
+        tournamentFormat: savedPod.tournamentFormat,
+        podPolicy: savedPod.podPolicy,
+        persistenceId: "running-host-a",
+        preferredRoomCode: "AAAAA",
+      })).resolves.toEqual({ status: "opened" });
+      const running = mocks.hosts[0]!;
+      useDraftPodStore.setState({
+        config: { ...useDraftPodStore.getState().config, setName: "RunningSet" },
+      });
+
+      await seedSavedPod(startedPod);
+      mocks.restoreRefusal = "FIFO drafting is not supported by this runtime";
+      renderApp(["/", "/draft-pod?entry=host"]);
+      expect(await screen.findByRole("button", { name: "Try Reconnecting" })).toBeEnabled();
+      // Reach: the transaction entered restore and disposed the failed provisional host.
+      expect(mocks.restoreCalls).toBe(1);
+      expect(mocks.hosts[1]!.dispose).toHaveBeenCalledOnce();
+      expect(running.dispose).not.toHaveBeenCalled();
+      expect(isDraftPodSessionHeld(useMultiplayerDraftStore.getState())).toBe(true);
+
+      await clickMenu();
+
+      expect(pathname).toBe("/");
+      expect(leaveSpy).not.toHaveBeenCalled();
+      expect(running.dispose).not.toHaveBeenCalled();
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({
+        role: "host",
+        phase: "lobby",
+        hostPersistenceId: "running-host-a",
+      });
+      expect(isDraftPodSessionHeld(useMultiplayerDraftStore.getState())).toBe(true);
+      expect(useDraftPodStore.getState().hostRecoveryFailure).toBeNull();
+      expect(useDraftPodStore.getState().config.setName).toBe("RunningSet");
+      expect(inspectActiveDraftPod()).toMatchObject({ type: "present", capture: { id: savedPod.persistenceId } });
     });
 
     it.each([
       ["draft_kicked", "kicked"],
       ["draft_host_left", "hostLeft"],
-    ] as const)("keeps a guest revoked by %s on its own screen for a later visit", async (type, phase) => {
+    ] as const)("a failed host recovery does not revive a guest revoked by %s", async (type, phase) => {
       await openGuest();
       await act(async () => { await conn().receiveRaw(rawMessage({ type, reason: "gone" })); });
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", phase });
+      expect(disposeSpy).toHaveBeenCalledOnce();
       await seedSavedPod();
       failPeer();
       renderApp(["/", "/draft-pod?entry=host"]);
@@ -659,19 +784,13 @@ describe("DraftPodPage exits", () => {
       await clickMenu();
 
       expect(pathname).toBe("/");
-      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", phase });
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle" });
       expect(useDraftPodStore.getState().hostRecoveryFailure).toBeNull();
       expect(leaveSpy).not.toHaveBeenCalled();
-      expect(disposeSpy).not.toHaveBeenCalled();
+      expect(disposeSpy).toHaveBeenCalledOnce();
 
-      await act(async () => { navigateTo!("/draft-pod"); });
-      await settle(40);
-      expect(screen.queryByRole("button", { name: "Try Reconnecting" })).toBeNull();
-      await clickMenu();
-
-      expect(pathname).toBe("/");
-      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle" });
-      expect(leaveSpy).not.toHaveBeenCalled();
+      await act(async () => { navigateTo!("/draft-pod?entry=guest"); });
+      expect(await screen.findByRole("heading", { name: "Pod Draft" })).toBeInTheDocument();
       expect(inspectActiveDraftGuest().type).toBe("absent");
       expect(rejections).toEqual([]);
     });
@@ -1154,7 +1273,7 @@ describe("DraftPodPage exits", () => {
           },
         },
       } as never;
-      const okResponse = { ok: true, status: 200, text: async () => "{}" };
+      const okResponse = () => new Response("{}", { status: 200 });
       let releaseLoad!: () => void;
       // As the signaling server does, it refuses an id a live peer still holds.
       const live = new Set<string>();
@@ -1173,7 +1292,7 @@ describe("DraftPodPage exits", () => {
           peers.push(peer);
           return peer;
         });
-        vi.stubGlobal("fetch", vi.fn(() => new Promise((resolve) => { releaseLoad = () => resolve(okResponse); })));
+        vi.stubGlobal("fetch", vi.fn(() => new Promise((resolve) => { releaseLoad = () => resolve(okResponse()); })));
         await seedSavedPod(cubePod);
       });
       afterEach(() => { vi.unstubAllGlobals(); });
@@ -1693,8 +1812,8 @@ describe("DraftPodPage exits", () => {
         await userEvent.setup().click(retry);
       }
       await waitFor(() => expect(mocks.restoreCalls).toBe(1));
-      // Reach: the handover has made this host the installed owner.
-      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", hostPersistenceId: savedPod.persistenceId });
+      // Reach: the transaction entered restore while the recovering host is still provisional (not committed yet).
+      expect(useMultiplayerDraftStore.getState().hostPersistenceId).not.toBe(savedPod.persistenceId);
       return release;
     }
     const routeEnd = async () => {
@@ -1702,15 +1821,32 @@ describe("DraftPodPage exits", () => {
       await settle(60);
     };
 
-    it.each(["entry", "retry"] as const)("ends a host recovered by %s with its route when the browser goes offline during the restore", async (path) => {
+    it.each(["entry", "retry"] as const)("compensates a host recovered by %s when the browser goes offline during the restore", async (path) => {
       const release = await holdRestore(path);
-      useConnectivityStore.setState({ browserOnline: false });
-      release();
+      try {
+        await act(async () => {
+          useConnectivityStore.setState({ browserOnline: false });
+        });
+      } finally {
+        release();
+      }
       await settle(60);
-      expect(useMultiplayerDraftStore.getState().role).toBe("host");
-      expect(useDraftPodStore.getState().configError).toBe("offline.startUnavailable");
 
-      await routeEnd();
+      expect(useMultiplayerDraftStore.getState().role).toBeNull();
+      expect(screen.getByRole("button", { name: "Home" })).toBeInTheDocument();
+      expect(mocks.hosts[0]!.dispose).toHaveBeenCalledOnce();
+      expect(mocks.hosts[0]!.terminateDraft).not.toHaveBeenCalled();
+      await expect(loadDraftHostSession(savedPod.persistenceId)).resolves.toMatchObject({ type: "admitted" });
+    });
+
+    it.each(["entry", "retry"] as const)("supersedes a host recovered by %s when the setup changes during the restore", async (path) => {
+      const release = await holdRestore(path);
+      try {
+        useDraftPodStore.getState().setConfig({ tournamentFormat: "SingleElimination" } as never);
+      } finally {
+        release();
+      }
+      await settle(60);
 
       expect(useMultiplayerDraftStore.getState().role).toBeNull();
       expect(mocks.hosts[0]!.dispose).toHaveBeenCalledOnce();
@@ -1718,29 +1854,16 @@ describe("DraftPodPage exits", () => {
       await expect(loadDraftHostSession(savedPod.persistenceId)).resolves.toMatchObject({ type: "admitted" });
     });
 
-    it.each(["entry", "retry"] as const)("ends a host recovered by %s with its route when the setup changes during the restore", async (path) => {
-      const release = await holdRestore(path);
-      useDraftPodStore.getState().setConfig({ tournamentFormat: "SingleElimination" } as never);
-      release();
-      await settle(60);
-      expect(useMultiplayerDraftStore.getState().role).toBe("host");
-
-      await routeEnd();
-
-      expect(useMultiplayerDraftStore.getState().role).toBeNull();
-      expect(mocks.hosts[0]!.dispose).toHaveBeenCalledOnce();
-      expect(mocks.hosts[0]!.terminateDraft).not.toHaveBeenCalled();
-      await expect(loadDraftHostSession(savedPod.persistenceId)).resolves.toMatchObject({ type: "admitted" });
-    });
-
-    it("ends the host when its route ends during the restore, publishing nothing", async () => {
+    it("ends the provisional host when its route ends during the restore, publishing nothing", async () => {
       const release = await holdRestore("entry");
+      try {
+        await routeEnd();
 
-      await routeEnd();
-
-      expect(useMultiplayerDraftStore.getState().role).toBeNull();
-      expect(mocks.hosts[0]!.dispose).toHaveBeenCalledOnce();
-      release();
+        expect(useMultiplayerDraftStore.getState().role).toBeNull();
+        expect(mocks.hosts[0]!.dispose).toHaveBeenCalledOnce();
+      } finally {
+        release();
+      }
       await settle(60);
       expect(useMultiplayerDraftStore.getState().role).toBeNull();
       expect(useDraftPodStore.getState().procedureCacheKey).toBeNull();
@@ -1748,25 +1871,43 @@ describe("DraftPodPage exits", () => {
       await expect(loadDraftHostSession(savedPod.persistenceId)).resolves.toMatchObject({ type: "admitted" });
     });
 
-    it("stays on Back when a join retires the recovered host while its restore holds the teardown", async () => {
+    it("stays on page when a join retires an installed host while a recovery restore holds settlement", async () => {
+      await expect(useMultiplayerDraftStore.getState().hostDraft({
+        poolInput: savedPod.poolInput,
+        kind: savedPod.kind,
+        podSize: savedPod.podSize,
+        hostDisplayName: "Running Host",
+        tournamentFormat: savedPod.tournamentFormat,
+        podPolicy: savedPod.podPolicy,
+        persistenceId: "running-owner-a",
+        preferredRoomCode: "AAAAA",
+      })).resolves.toEqual({ status: "opened" });
+      const runningHost = mocks.hosts[0]!;
+
       const release = await holdRestore("entry");
-      useDraftPodStore.setState({ joinCode: "ABCDE", guestDisplayName: "Alice" });
+      const originalConfirm = window.confirm;
+      window.confirm = vi.fn(() => true);
+      try {
+        useDraftPodStore.setState({ joinCode: "ABCDE", guestDisplayName: "Alice" });
 
-      await userEvent.setup().click(screen.getByRole("button", { name: "Chrome Back" }));
-      await settle(30);
-      // Reach: Back's leave began the recovered host's teardown, which waits for its restore.
-      expect(mocks.hosts[0]!.dispose).toHaveBeenCalledOnce();
-      expect(pathname).toBe("/draft-pod?entry=host");
+        await userEvent.setup().click(screen.getAllByRole("button", { name: "End Draft" })[0]!);
+        await settle(30);
+        // Reach: End Draft's leave waits for the in-flight recovery transaction to settle before disposing runningHost.
+        expect(mocks.hosts[1]!.dispose).toHaveBeenCalledOnce();
+        expect(runningHost.dispose).not.toHaveBeenCalled();
+        expect(pathname).toBe("/draft-pod?entry=host");
 
-      void useDraftPodStore.getState().joinPod();
-      await settle(30);
-      expect(mocks.joinRoom).not.toHaveBeenCalled();
+        void useDraftPodStore.getState().joinPod();
+        await settle(30);
+        expect(mocks.joinRoom).not.toHaveBeenCalled();
 
-      // The join took the tab: Back stays on the page and leaves the pod store to it.
-      expect(pathname).toBe("/draft-pod?entry=host");
-      expect(useDraftPodStore.getState().joinCode).toBe("ABCDE");
-
-      release();
+        // The join took the tab: End Draft stays on the page and leaves the pod store to it.
+        expect(pathname).toBe("/draft-pod?entry=host");
+        expect(useDraftPodStore.getState().joinCode).toBe("ABCDE");
+      } finally {
+        window.confirm = originalConfirm;
+        release();
+      }
       await settle(60);
 
       expect(mocks.joinRoom).toHaveBeenCalledOnce();
@@ -1781,22 +1922,20 @@ describe("DraftPodPage exits", () => {
       ["another pod's", () => { saveActiveDraftPod(savedRecord({ id: "owner-z", updatedAt: Date.now() })); }, "present"],
     ];
     it.each((["entry", "retry"] as const).flatMap((path) => records.map(([name, change, after]) => [path, name, change, after] as const)))(
-      "publishes the setup of a host recovered by %s whose saved record is then %s",
+      "supersedes a host recovered by %s without overwriting when its saved record becomes %s during restore",
       async (path, _name, change, after) => {
         const release = await holdRestore(path);
-        change();
-        release();
+        try {
+          change();
+        } finally {
+          release();
+        }
         await settle(60);
 
-        expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", phase: "lobby", hostPersistenceId: savedPod.persistenceId });
-        expect(useDraftPodStore.getState().config).toMatchObject({ kind: savedPod.kind, podSize: savedPod.podSize, setName: "TST" });
-        expect(useDraftPodStore.getState().hostRecoveryFailure).toBeNull();
-        expect(inspectActiveDraftPod().type).toBe(after);
-
-        await routeEnd();
-
         expect(useMultiplayerDraftStore.getState().role).toBeNull();
+        expect(useDraftPodStore.getState().hostRecoveryFailure).toBeNull();
         expect(mocks.hosts[0]!.dispose).toHaveBeenCalledOnce();
+        expect(inspectActiveDraftPod().type).toBe(after);
       },
     );
   });

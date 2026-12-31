@@ -4,7 +4,7 @@
 //! costs are paid in the announcement. CR 603.2 + CR 603.2c: an ability triggers
 //! once per occurrence of its event; a simultaneous group is one occurrence.
 //! CR 603.3b: every ability that triggered since a player last received priority
-//! is put on the stack in one APNAP batch, ordered once per controller. CR 733.1:
+//! is put on the stack in one APNAP batch, ordered once per controller. CR 734.1:
 //! an undone action triggers nothing.
 //!
 //! An activation whose announcement crosses two event-producing prompts (a
@@ -16,12 +16,14 @@
 //! is a cost shape, not a printed card.
 
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, ControllerRef, DelayedTriggerCondition, Effect,
-    QuantityExpr, ReplacementDefinition, ResolvedAbility, SacrificeCost, TargetFilter, TargetRef,
-    TriggerDefinition, TypeFilter, TypedFilter, WheneverEventExpiry,
+    AbilityCost, AbilityDefinition, AbilityKind, ControllerRef, DelayedTriggerCondition,
+    DelayedTriggerLifetime, Effect, QuantityExpr, ReplacementDefinition, ResolvedAbility,
+    SacrificeCost, TargetFilter, TargetRef, TriggerDefinition, TypeFilter, TypedFilter,
+    WheneverEventExpiry,
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -190,10 +192,11 @@ struct CostBoard {
     grimoire: Option<ObjectId>,
 }
 
-/// P0: the activating creature, a spare creature, Grizzly Bears in hand, Drake
-/// Haven (cycle or discard), Crackdown Construct (activation) and Zulaport
-/// Cutthroat (a creature of yours dies). With `players > 2`, P1 has Geth's
-/// Grimoire (an opponent discards).
+/// P0: the activating creature, a spare creature, two Grizzly Bears in hand (a
+/// second card keeps the discard a real choice that prompts, CR 701.9b),
+/// Drake Haven (cycle or discard), Crackdown Construct (activation) and
+/// Zulaport Cutthroat (a creature of yours dies). With `players > 2`, P1 has
+/// Geth's Grimoire (an opponent discards).
 fn cost_board(text: &str, players: u8) -> CostBoard {
     let db = shared_card_db().expect("card db");
     let mut scenario = board(players);
@@ -203,6 +206,7 @@ fn cost_board(text: &str, players: u8) -> CostBoard {
         .id();
     let fodder = scenario.add_creature(P0, "Fodder", 1, 1).id();
     let card = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
     let zulaport = scenario.add_real_card(P0, "Zulaport Cutthroat", Zone::Battlefield, db);
     let construct = scenario.add_real_card(P0, "Crackdown Construct", Zone::Battlefield, db);
     let haven = scenario.add_real_card(P0, "Drake Haven", Zone::Battlefield, db);
@@ -683,6 +687,9 @@ fn v21b_case(targeted: bool) {
         .id();
     let (first, second, observer) = sacrifice_pair(&mut scenario, true);
     let card = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    // A second hand card keeps the discard a real choice (CR 701.9b), so it is
+    // paid at its own prompt before the sacrifice.
+    scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
     let marker = scenario
         .add_creature(P0, "Marker", 0, 0)
         .as_enchantment()
@@ -692,6 +699,7 @@ fn v21b_case(targeted: bool) {
     r.state_mut().delayed_triggers.push(DelayedTrigger::new(
         DelayedTriggerCondition::WhenDiesOrExiled {
             filter: TargetFilter::SpecificObject { id: first },
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
         Box::new(ResolvedAbility::new(
             Effect::GainLife {
@@ -867,8 +875,10 @@ fn api_sacrifice_board_with(
     let (first, second, observer) = sacrifice_pair(&mut scenario, redirects);
     let (later_first, later_second, _) = sacrifice_pair(&mut scenario, redirects);
     let target = scenario.add_creature(P1, "API target", 4, 4).id();
+    // One card per group plus a spare, so the second group's discard is still a
+    // real choice (CR 701.9b) and is paid at its own prompt.
     let discards = if discard {
-        (0..2)
+        (0..3)
             .map(|_| scenario.add_spell_to_hand(P0, "Discard payment", true).id())
             .collect()
     } else {
@@ -1150,6 +1160,7 @@ fn api_one_shot_delayed_filters_keep_retained_current_and_unmatched_authority() 
                             scenario,
                             DelayedTriggerCondition::WhenDiesOrExiled {
                                 filter: TargetFilter::SpecificObject { id },
+                                lifetime: DelayedTriggerLifetime::Persistent,
                             },
                             0,
                         )
@@ -1159,6 +1170,7 @@ fn api_one_shot_delayed_filters_keep_retained_current_and_unmatched_authority() 
                     scenario,
                     DelayedTriggerCondition::WhenDiesOrExiled {
                         filter: controlled_creatures(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                     0,
                 ));
@@ -1441,66 +1453,78 @@ fn api_delayed_group_claims_do_not_hide_activation_or_later_occurrences() {
 }
 
 // ---------------------------------------------------------------------------
-// V25: a spell keeps its paid discard's trigger when it is cancelled
+// V25: escape leaves a second payment after Thrill's discard.
 // ---------------------------------------------------------------------------
 
-fn thrill_board(swiftspear: bool) -> (GameRunner, ObjectId, ObjectId, ObjectId, Option<ObjectId>) {
-    let db = shared_card_db().expect("card db");
-    let mut scenario = board(2);
-    let thrill = scenario.add_real_card(P0, "Thrill of Possibility", Zone::Hand, db);
-    let fodder = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
-    scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
-    scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
-    let haven = scenario.add_real_card(P0, "Drake Haven", Zone::Battlefield, db);
-    let swiftspear = swiftspear
-        .then(|| scenario.add_real_card(P0, "Monastery Swiftspear", Zone::Battlefield, db));
-    let mut r = build(scenario);
-    add_mana(&mut r, P0, ManaType::Red, 3);
-    (r, thrill, fodder, haven, swiftspear)
-}
-
 /// V25 — Thrill of Possibility ("As an additional cost to cast this spell,
-/// discard a card") with Drake Haven and Monastery Swiftspear. CR 733.1: a
+/// discard a card") with Drake Haven and Monastery Swiftspear. CR 734.1: a
 /// spell's `CancelCast` reverses the whole unfinished cast, so the paid discard
 /// returns to hand and Haven does not trigger ("No abilities trigger and no
 /// effects apply as a result of an undone action").
 #[test]
 fn v25_spell_with_a_paid_discard_across_a_manual_payment_pause() {
-    // Auto leg: the unpaused reference.
-    let (mut r, thrill, fodder, haven, swiftspear) = thrill_board(true);
-    let swiftspear = swiftspear.unwrap();
-    cast(&mut r, thrill, CastPaymentMode::Auto);
-    let wf = select_cards(&mut r, vec![fodder]);
-    let reference = prompt_sources(&wf, P0);
-    assert_eq!(reference, sorted(vec![haven, swiftspear]));
+    for (mode, origin) in [
+        (CastPaymentMode::Auto, Zone::Hand),
+        (CastPaymentMode::Manual, Zone::Graveyard),
+    ] {
+        let db = shared_card_db().unwrap();
+        let mut scenario = board(2);
+        let thrill = scenario.add_real_card(P0, "Thrill of Possibility", origin, db);
+        let fodder = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+        let haven = scenario.add_real_card(P0, "Drake Haven", Zone::Battlefield, db);
+        let swiftspear = scenario.add_real_card(P0, "Monastery Swiftspear", Zone::Battlefield, db);
+        let cards = (origin == Zone::Graveyard).then(|| crate::support::add_breach(&mut scenario));
+        let mut r = build(scenario);
+        add_mana(&mut r, P0, ManaType::Red, 3);
+        cast(&mut r, thrill, mode);
+        if mode == CastPaymentMode::Manual {
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::ManaPayment { player: P0, .. }
+            ));
+            act(&mut r, GameAction::PassPriority);
+        }
+        assert!(
+            matches!(
+                r.state().waiting_for,
+                WaitingFor::PayCost {
+                    player: P0,
+                    count: 1,
+                    ..
+                }
+            ),
+            "{:?}",
+            r.state().waiting_for
+        );
+        let mut wf = select_cards(&mut r, vec![fodder]);
+        assert_eq!(r.state().objects[&fodder].zone, Zone::Graveyard);
+        if let Some(cards) = cards {
+            crate::support::assert_exile_payment(r.state());
+            assert_eq!(stack_triggers_from(&r, haven), 0);
 
-    // Pay leg.
-    let (mut r, thrill, fodder, haven, swiftspear) = thrill_board(true);
-    let swiftspear = swiftspear.unwrap();
-    assert!(matches!(
-        cast(&mut r, thrill, CastPaymentMode::Manual),
-        WaitingFor::PayCost { .. }
-    ));
-    let wf = select_cards(&mut r, vec![fodder]);
-    assert!(matches!(wf, WaitingFor::ManaPayment { .. }), "{wf:?}");
-    assert_eq!(r.state().objects[&fodder].zone, Zone::Graveyard);
-    let wf = act(&mut r, GameAction::PassPriority);
-    assert_eq!(prompt_sources(&wf, P0), reference);
-    order_in_listed_order(&mut r);
-    assert_eq!(stack(&r)[0], (Kind::Spell, thrill, P0));
-    assert_eq!(stack_triggers_from(&r, haven), 1);
-    assert_eq!(stack_triggers_from(&r, swiftspear), 1);
+            let mut cancel = GameRunner::from_state(r.state().clone());
+            let cancelled = act(&mut cancel, GameAction::CancelCast);
+            assert!(
+                matches!(cancelled, WaitingFor::Priority { player: P0 }),
+                "{cancelled:?}"
+            );
+            assert_eq!(cancel.state().objects[&thrill].zone, Zone::Graveyard);
+            assert_eq!(cancel.state().objects[&fodder].zone, Zone::Hand);
+            assert!(stack(&cancel).is_empty());
 
-    // Cancel leg.
-    let (mut r, thrill, fodder, _, _) = thrill_board(true);
-    cast(&mut r, thrill, CastPaymentMode::Manual);
-    select_cards(&mut r, vec![fodder]);
-    assert_eq!(r.state().objects[&fodder].zone, Zone::Graveyard);
-    let wf = act(&mut r, GameAction::CancelCast);
-    assert!(matches!(wf, WaitingFor::Priority { .. }), "{wf:?}");
-    assert_eq!(r.state().objects[&thrill].zone, Zone::Hand);
-    assert_eq!(r.state().objects[&fodder].zone, Zone::Hand);
-    assert_eq!(stack(&r), vec![]);
+            // CR 603.2 + CR 603.3b: the discard and the later cast share one batch.
+            wf = select_cards(&mut r, cards.to_vec());
+            assert!(cards
+                .iter()
+                .all(|id| r.state().objects[id].zone == Zone::Exile));
+        }
+        assert_eq!(prompt_sources(&wf, P0), sorted(vec![haven, swiftspear]));
+        order_in_listed_order(&mut r);
+        assert_eq!(stack(&r)[0], (Kind::Spell, thrill, P0));
+        assert_eq!(stack_triggers_from(&r, haven), 1);
+        assert_eq!(stack_triggers_from(&r, swiftspear), 1);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1590,7 +1614,7 @@ fn guard_mana_ability_sacrifice_is_not_an_announcement() {
 // be activated before costs are paid", so the window comes BEFORE every non-mana
 // cost of a Manual activation — a sacrifice, a discard, a tap of the source —
 // and nothing is paid at it: a cancel there is accepted and leaves nothing
-// behind (CR 733.1). The non-mana costs are paid after the window (CR 601.2h).
+// behind (CR 734.1). The non-mana costs are paid after the window (CR 601.2h).
 
 fn real_activate(r: &mut GameRunner, source: ObjectId, mode: CastPaymentMode) -> WaitingFor {
     let (_, _, grouped) = engine::ai_support::legal_actions_full(r.state());
@@ -1620,11 +1644,17 @@ fn tap_land(r: &mut GameRunner, land: ObjectId) {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the land's mana ability is offered while paying");
-    act(r, GameAction::TapLandForMana { selection });
+    act(
+        r,
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
 }
 
 fn is_tapped(r: &GameRunner, id: ObjectId) -> bool {
@@ -1650,7 +1680,7 @@ fn add_card(scenario: &mut GameScenario, owner: PlayerId, name: &str, zone: Zone
 
 fn valiant_counters(r: &GameRunner, id: ObjectId) -> u32 {
     r.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&engine::types::counter::CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -1770,7 +1800,7 @@ fn m_v5_manual_targeted_sacrifice_window_precedes_the_removal() {
 }
 
 /// M-V5c: nothing is paid at the window, so the cancel is accepted and the
-/// activation, its staged valiant trigger and its triggers vanish (CR 733.1);
+/// activation, its staged valiant trigger and its triggers vanish (CR 734.1);
 /// doing it again fires valiant once, not twice.
 #[test]
 fn m_v5_manual_cancel_at_the_window_is_accepted_and_triggers_nothing() {
@@ -1931,8 +1961,9 @@ fn m_s2_manual_cancel_at_the_window_is_accepted() {
 }
 
 /// Mindless Automaton ("This creature enters with two +1/+1 counters on it.
-/// {1}, Discard a card: Put a +1/+1 counter on this creature."), Grizzly Bears
-/// in hand, two Islands, Drake Haven, Crackdown Construct and Zulaport
+/// {1}, Discard a card: Put a +1/+1 counter on this creature."), two Grizzly
+/// Bears in hand (a second card keeps the discard a real choice that prompts,
+/// CR 701.9b), two Islands, Drake Haven, Crackdown Construct and Zulaport
 /// Cutthroat.
 struct AutomatonBoard {
     r: GameRunner,
@@ -1948,6 +1979,7 @@ fn automaton_board() -> AutomatonBoard {
     let mut scenario = board(2);
     let automaton = add_card(&mut scenario, P0, "Mindless Automaton", Zone::Battlefield);
     let bears = add_card(&mut scenario, P0, "Grizzly Bears", Zone::Hand);
+    add_card(&mut scenario, P0, "Grizzly Bears", Zone::Hand);
     let islands = [
         add_card(&mut scenario, P0, "Island", Zone::Battlefield),
         add_card(&mut scenario, P0, "Island", Zone::Battlefield),
@@ -2034,7 +2066,7 @@ fn m_d1_manual_untargeted_discard_window_comes_first() {
     assert!(!is_tapped(&b.r, b.islands[0]) && is_tapped(&b.r, b.islands[1]));
 }
 
-/// M-D1c (CR 733.1): nothing was paid at the window, so the cancel is accepted:
+/// M-D1c (CR 734.1): nothing was paid at the window, so the cancel is accepted:
 /// the card stays in hand, nothing is on the stack and no trigger is left
 /// behind. Doing it again fires each observer once.
 #[test]
@@ -2076,8 +2108,9 @@ fn m_d1_manual_cancel_at_the_window_is_accepted_and_triggers_nothing() {
 }
 
 /// Deepwood Drummer ("{G}, {T}, Discard a card: Target creature gets +2/+2
-/// until end of turn."), Grizzly Bears in hand, a Forest, Heartfire Hero as the
-/// target, Drake Haven, Crackdown Construct and Zulaport Cutthroat.
+/// until end of turn."), two Grizzly Bears in hand (a second card keeps the
+/// discard a real choice that prompts, CR 701.9b), a Forest, Heartfire Hero as
+/// the target, Drake Haven, Crackdown Construct and Zulaport Cutthroat.
 struct DrummerBoard {
     r: GameRunner,
     drummer: ObjectId,
@@ -2093,6 +2126,7 @@ fn drummer_board() -> DrummerBoard {
     let mut scenario = board(2);
     let drummer = add_card(&mut scenario, P0, "Deepwood Drummer", Zone::Battlefield);
     let bears = add_card(&mut scenario, P0, "Grizzly Bears", Zone::Hand);
+    add_card(&mut scenario, P0, "Grizzly Bears", Zone::Hand);
     let hero = add_card(&mut scenario, P0, "Heartfire Hero", Zone::Battlefield);
     let forest = add_card(&mut scenario, P0, "Forest", Zone::Battlefield);
     let haven = add_card(&mut scenario, P0, "Drake Haven", Zone::Battlefield);
@@ -2184,7 +2218,7 @@ fn m_d2_manual_targeted_discard_window_comes_first() {
     );
 }
 
-/// M-D2c (CR 733.1): the cancel at the window is accepted — the card stays in
+/// M-D2c (CR 734.1): the cancel at the window is accepted — the card stays in
 /// hand, Drummer stays untapped, and the staged valiant trigger goes with the
 /// activation. The redone activation fires valiant once.
 #[test]
@@ -2237,6 +2271,9 @@ fn m_d3_manual_window_funded_by_a_costed_mana_ability_triggers_each_observer_onc
     let mut scenario = board(2);
     let automaton = add_card(&mut scenario, P0, "Mindless Automaton", Zone::Battlefield);
     let card = add_card(&mut scenario, P0, "Grizzly Bears", Zone::Hand);
+    // A second hand card keeps the parent's discard a real choice (CR 701.9b),
+    // so it still prompts after the window.
+    add_card(&mut scenario, P0, "Grizzly Bears", Zone::Hand);
     let fodder = add_card(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield);
     let altar = add_card(&mut scenario, P0, "Ashnod's Altar", Zone::Battlefield);
     let haven = add_card(&mut scenario, P0, "Drake Haven", Zone::Battlefield);

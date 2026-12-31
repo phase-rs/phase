@@ -1,4 +1,107 @@
 {
+  "triggerContext": {
+    "Hidden": "A hidden card",
+    "Unknown": "An object",
+    "source": "A source",
+    "object": "an object",
+    "zone": {
+      "Battlefield": "{{card}} entered the battlefield",
+      "Graveyard": "{{card}} went to the graveyard",
+      "Exile": "{{card}} was exiled",
+      "Hand": "{{card}} went to its owner's hand",
+      "Library": "{{card}} went to the library",
+      "Command": "{{card}} went to the command zone",
+      "Stack": "{{card}} was put on the stack"
+    },
+    "activatedSource": "An ability of {{source}} was activated",
+    "activated": "An ability was activated",
+    "other": {
+      "cast": "{{player}} cast {{spell}}",
+      "castSpell": "{{player}} cast a spell",
+      "reveal": "{{player}} revealed {{card}}",
+      "mill": {
+        "Battlefield": "{{player}} milled a card onto the battlefield",
+        "Graveyard": "{{player}} milled a card",
+        "Exile": "{{player}} milled a card into exile",
+        "Hand": "{{player}} milled a card into its owner's hand",
+        "Library": "{{player}} milled a card into the library",
+        "Command": "{{player}} milled a card into the command zone",
+        "Stack": "{{player}} milled a card onto the stack"
+      },
+      "Combat_one": "{{source}} dealt {{amount}} combat damage to {{recipient}}",
+      "Combat_few": "{{source}} dealt {{amount}} combat damage to {{recipient}}",
+      "Combat_many": "{{source}} dealt {{amount}} combat damage to {{recipient}}",
+      "Combat_other": "{{source}} dealt {{amount}} combat damage to {{recipient}}",
+      "Noncombat_one": "{{source}} dealt {{amount}} damage to {{recipient}}",
+      "Noncombat_few": "{{source}} dealt {{amount}} damage to {{recipient}}",
+      "Noncombat_many": "{{source}} dealt {{amount}} damage to {{recipient}}",
+      "Noncombat_other": "{{source}} dealt {{amount}} damage to {{recipient}}",
+      "revealCards_one": "{{player}} revealed {{count}} card",
+      "revealCards_few": "{{player}} revealed {{count}} cards",
+      "revealCards_many": "{{player}} revealed {{count}} cards",
+      "revealCards_other": "{{player}} revealed {{count}} cards"
+    },
+    "self": {
+      "cast": "You cast {{spell}}",
+      "castSpell": "You cast a spell",
+      "reveal": "You revealed {{card}}",
+      "mill": {
+        "Battlefield": "You milled a card onto the battlefield",
+        "Graveyard": "You milled a card",
+        "Exile": "You milled a card into exile",
+        "Hand": "You milled a card into its owner's hand",
+        "Library": "You milled a card into the library",
+        "Command": "You milled a card into the command zone",
+        "Stack": "You milled a card onto the stack"
+      },
+      "Combat_one": "{{source}} dealt {{amount}} combat damage to you",
+      "Combat_few": "{{source}} dealt {{amount}} combat damage to you",
+      "Combat_many": "{{source}} dealt {{amount}} combat damage to you",
+      "Combat_other": "{{source}} dealt {{amount}} combat damage to you",
+      "Noncombat_one": "{{source}} dealt {{amount}} damage to you",
+      "Noncombat_few": "{{source}} dealt {{amount}} damage to you",
+      "Noncombat_many": "{{source}} dealt {{amount}} damage to you",
+      "Noncombat_other": "{{source}} dealt {{amount}} damage to you",
+      "revealCards_one": "You revealed {{count}} card",
+      "revealCards_few": "You revealed {{count}} cards",
+      "revealCards_many": "You revealed {{count}} cards",
+      "revealCards_other": "You revealed {{count}} cards"
+    },
+    "VehicleCrewed": {
+      "Permanent": "A vehicle was crewed",
+      "CostOnly": "The crew cost was paid",
+      "PermanentBy_one": "A vehicle was crewed by {{count}} creature",
+      "PermanentBy_few": "A vehicle was crewed by {{count}} creatures",
+      "PermanentBy_many": "A vehicle was crewed by {{count}} creatures",
+      "PermanentBy_other": "A vehicle was crewed by {{count}} creatures",
+      "CostOnlyBy_one": "The crew cost was paid by {{count}} creature",
+      "CostOnlyBy_few": "The crew cost was paid by {{count}} creatures",
+      "CostOnlyBy_many": "The crew cost was paid by {{count}} creatures",
+      "CostOnlyBy_other": "The crew cost was paid by {{count}} creatures"
+    },
+    "Saddled": {
+      "Permanent": "A permanent was saddled",
+      "CostOnly": "The saddle cost was paid",
+      "PermanentBy_one": "A permanent was saddled by {{count}} creature",
+      "PermanentBy_few": "A permanent was saddled by {{count}} creatures",
+      "PermanentBy_many": "A permanent was saddled by {{count}} creatures",
+      "PermanentBy_other": "A permanent was saddled by {{count}} creatures",
+      "CostOnlyBy_one": "The saddle cost was paid by {{count}} creature",
+      "CostOnlyBy_few": "The saddle cost was paid by {{count}} creatures",
+      "CostOnlyBy_many": "The saddle cost was paid by {{count}} creatures",
+      "CostOnlyBy_other": "The saddle cost was paid by {{count}} creatures"
+    }
+  },
+  "placementOrder": {
+    "title": "Placement order",
+    "top": "Position 1 ends up on top of the library.",
+    "bottom": "Position 1 ends up on top of this pile. The last card ends up at the bottom of its owner’s library.",
+    "mulliganBottom": "Position 1 ends up on top of this pile. The last card ends up at the bottom of your library."
+  },
+  "animation": {
+    "hiddenCard": "Hidden card",
+    "regenerated": "Regenerated"
+  },
   "priorZoneChoices": {
     "heading": "Previous choices",
     "declined": "Declined",
@@ -35,6 +138,10 @@
     "confirm": "Take the shortcut",
     "accept": "Accept",
     "shorten": "Shorten it",
+    "shortenExplain": "If you shorten it, the place you name becomes the new ending point. If the shortcut ends there, you must make a different game choice than the one proposed; you don't have to choose it now.",
+    "watchSubtitle": "{{proposer}} proposed a loop shortcut. Waiting for {{responder}} to accept it or shorten it.",
+    "shortenedBy": "Shortened by {{player}}.",
+    "inFlight": "Updating the game…",
     "decline": "Decline the shortcut",
     "withoutEnd": "Repeat without end. If every player accepts, the game is a draw.",
     "fixedCount_one": "Repeat at most once.",
@@ -48,7 +155,20 @@
     "previewTitle_other": "Repeating {{count}} times produces:",
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
+    "periodTitle": "One repetition:",
+    "periodTitleSuggested": "One repetition, for the suggested targets:",
+    "periodTitleSuggestedDefender": "One repetition, for the suggested defenders:",
+    "periodNoChange": "No net change.",
+    "periodDamageMarked": "{{name}}: {{amount}} damage marked",
+    "periodCounters_one": "{{name}}: {{count}} {{counter}} counter",
+    "periodCounters_few": "{{name}}: {{count}} {{counter}} counters",
+    "periodCounters_many": "{{name}}: {{count}} {{counter}} counters",
+    "periodCounters_other": "{{name}}: {{count}} {{counter}} counters",
+    "periodRemade": "{{name}} is spent and made again",
+    "periodSources": "Made of:",
+    "manaColor": "Mana color:",
     "allocationTitle": "Split the repetitions across targets:",
+    "allocationTitleDefender": "Split the shortcut's attack declarations across defenders:",
     "allocationAria": "Repetitions for {{subject}}",
     "allocationDecreaseAria": "Decrease repetitions for {{subject}}",
     "allocationIncreaseAria": "Increase repetitions for {{subject}}",
@@ -173,6 +293,7 @@
     "debugId": "ID: {{id}}",
     "engineParse": "Engine Parse",
     "altKey": "Alt",
+    "pageKeys": "PgUp / PgDn",
     "parse": "Parse",
     "rulings": "Rulings",
     "rulingCount_one": "{{count}} ruling",
@@ -182,6 +303,8 @@
     "showMore": "Show {{count}} more",
     "showLess": "Show less",
     "fromSource": "(from {{source}})",
+    "fromCloak": "(from being cloaked)",
+    "fromDisguise": "(from disguise)",
     "basePT": "(base {{power}}/{{toughness}})",
     "damage": "Damage: {{amount}}",
     "activateCost": "Activate — {{cost}}",
@@ -234,12 +357,14 @@
     "endContinuousEffect": "End {{source}}'s effect —",
     "resolve": "Resolve",
     "resolveTooltip": "Pass priority so the top stack item can resolve if every player also passes. Shortcut: Space.",
-    "resolveAll": "Resolve All",
+    "resolveAll": "Resolve all",
     "resolveAllTooltip": "Keep passing priority while the stack resolves. A required choice or stop can interrupt it.",
     "priorityTooltip": "Pass priority. If the stack is empty, this advances through the current priority window. Shortcut: Space.",
-    "pass": "Pass",
-    "passToEndTooltip": "Auto-pass until the end step unless a choice, stop, or Full Control interrupts. Shortcut: Enter.",
-    "autoPassing": "Auto-Passing to End Step...",
+    "endTurn": "End turn",
+    "passAll": "Pass All",
+    "stopPassing": "Stop passing",
+    "passToEndTooltip": "Keep passing priority until this turn ends, unless a choice, a stop or Full Control interrupts. When another player casts a spell or activates an ability other than a mana ability, you get priority; on Fewer stops, only if you can respond to it. Shortcut: Enter.",
+    "passing": "Passing…",
     "resolvingStack": "Resolving Stack..."
   },
   "cardReport": {
@@ -342,6 +467,34 @@
       "off": "Always off"
     }
   },
+  "markers": {
+    "keywords": "Keywords",
+    "statuses": "Statuses",
+    "keywordsOf": "Keywords of {{name}}",
+    "statusesOf": "Statuses of {{name}}",
+    "statusesWithAffected": "Statuses of {{name}}: {{statuses}}",
+    "statusWithAffected": "{{status}}, {{affected}}",
+    "affectedMembers_few": "{{count}} of {{total}}",
+    "affectedMembers_many": "{{count}} of {{total}}",
+    "affectedMembers_one": "{{count}} of {{total}}",
+    "affectedMembers_other": "{{count}} of {{total}}",
+    "close": "Close",
+    "printed": "Printed",
+    "granted": "Granted",
+    "goaded": "Goaded",
+    "goadedBy": "Goaded by {{players}}",
+    "playerAtSeat": "{{name}} (Seat {{seat}})",
+    "suspected": "Suspected",
+    "solved": "Case solved",
+    "unsolved": "Case unsolved",
+    "phasedOut": "Phased out",
+    "ringBearer": "Ring-bearer",
+    "unblockable": "Can't be blocked",
+    "paired": "Paired",
+    "fanMember": "{{name}} #{{position}}",
+    "classLevels": "Class level",
+    "classLevel": "Class level {{level}}"
+  },
   "permanent": {
     "expandGroup": "Expand {{name}} group",
     "collapseGroup": "Collapse {{name}} group",
@@ -391,6 +544,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "-1/-1",
+      "putCounters": "Counter",
       "ringBearer": "Ring",
       "keep": "Keep"
     }
@@ -406,6 +560,7 @@
       "saddle": "Saddle",
       "station": "Station",
       "blight": "Blight",
+      "putCounters": "Put counters",
       "ringBearer": "Choose",
       "keep": "Keep"
     },
@@ -416,6 +571,8 @@
       "protectedObject": "Pay to protect {{object}}",
       "blightCounters_one": "Put a -1/-1 counter on a creature you control",
       "blightCounters_other": "Put {{count}} -1/-1 counters on a creature you control",
+      "putCounters_one": "Put a {{counter}} counter on a permanent you control",
+      "putCounters_other": "Put {{count}} {{counter}} counters on a permanent you control",
       "rangeCount_one": "{{action}} {{min}}-{{count}} permanent",
       "rangeCount_other": "{{action}} {{min}}-{{count}} permanents",
       "upToCount_one": "{{action}} up to {{count}} permanent",
@@ -451,8 +608,10 @@
     "attackAll": "Attack All",
     "splitAttacks": "Split Attacks",
     "confirmSplitAttacks": "Confirm Split Attacks",
-    "attackWith_one": "Attack <name>{{label}}</name> with {{count}} creature",
-    "attackWith_other": "Attack <name>{{label}}</name> with {{count}} creatures",
+    "attackWith_one": "Attack <name/> with {{count}} creature",
+    "attackWith_few": "Attack <name/> with {{count}} creatures",
+    "attackWith_many": "Attack <name/> with {{count}} creatures",
+    "attackWith_other": "Attack <name/> with {{count}} creatures",
     "allTo": "All → <name>{{label}}</name>",
     "creatureFallback": "Creature #{{id}}",
     "planeswalkerFallback": "Planeswalker #{{id}}",
@@ -493,16 +652,6 @@
     "targetTotal_one": "{{count}} attacker · {{damage}} damage",
     "targetTotal_other": "{{count}} attackers · {{damage}} damage"
   },
-  "fullControl": {
-    "label": "Control",
-    "on": "Full Control On",
-    "off": "Full Control Off",
-    "tooltip": "Hold priority windows instead of letting quiet spots auto-pass. Shortcut: F."
-  },
-  "passButton": {
-    "resolve": "Resolve",
-    "done": "Done"
-  },
   "lifeTotal": {
     "playerLabel": "P{{seat}}",
     "sharedTeam": "Shared team life",
@@ -511,11 +660,12 @@
     "creaturesLeft_one": "{{count}} creature left",
     "creaturesLeft_few": "{{count}} creatures left",
     "creaturesLeft_many": "{{count}} creatures left",
-    "creaturesLeft_other": "{{count}} creatures left"
+    "creaturesLeft_other": "{{count}} creatures left",
+    "surplus": "{{life}} life, {{surplus}} above the starting total"
   },
   "phaseStop": {
     "untapLabel": "Untap step",
-    "untapDescription": "Your tapped permanents untap here.",
+    "untapDescription": "Your permanents untap. No player receives priority.",
     "upkeepLabel": "Upkeep step",
     "upkeepDescription": "Upkeep triggers and recurring costs happen here.",
     "drawLabel": "Draw step",
@@ -537,7 +687,7 @@
     "endLabel": "End step",
     "endDescription": "End-step triggers and end-of-turn actions happen here.",
     "cleanupLabel": "Cleanup step",
-    "cleanupDescription": "Damage wears off and maximum hand size is checked.",
+    "cleanupDescription": "Stop only if a trigger or state-based action gives players priority during cleanup.",
     "tooltipStopSet": "Stop set: click to remove this auto-pass stop.",
     "tooltipNoStop": "No stop set: click to pause auto-pass here.",
     "scopeAllTurns": "Stops on every turn.",
@@ -661,10 +811,6 @@
     "pendingCheaper": "Next spell costs {{amount}} less",
     "companion": "Companion",
     "unboundedTooltip": "Unbounded {{resource}} (∞)",
-    "unboundedConditionalTooltip": "Unbounded {{resource}} (∞) — collapse pending; this may stay unbounded",
-    "unboundedConditionalYouTooltip": "Unbounded {{resource}} (∞) — collapse pending; this may stay unbounded, and you'll name the count if it doesn't",
-    "unboundedMixedTooltip": "Unbounded {{resource}} (∞) — part of this group has a pending collapse; part remains unbounded",
-    "unboundedConditionalGlyph": "∞→?",
     "boundedLoopGlyph": "≤{{bound}}×",
     "boundedLoopTooltip": "{{resource}} from a detected loop, bounded at {{bound}} repetitions",
     "unboundedManaPoolMarker": "Unbounded mana (∞)",
@@ -730,6 +876,11 @@
     "signatureSpell": "Signature Spell",
     "signatureSpellTitle": "Signature spell: {{name}}",
     "signatureSpellTitleTax": "Signature spell: {{name}} (Tax: +{{tax}})",
+    "releaseToCast": "Release to cast",
+    "cannotCastNow": "Can't cast right now",
+    "dragUpToCast": "Drag up to cast",
+    "withCommanderTax": "with commander tax",
+    "withCommandTax": "with command tax",
     "castSignatureSpell": "Cast {{name}} — double-click or drag to play",
     "castSignatureSpellTax": "Cast {{name}} (Tax: +{{tax}}) — double-click or drag to play",
     "tax": "Tax: +{{tax}}",
@@ -756,6 +907,9 @@
     "exileLower": "exile",
     "zoneTitle": "{{zone}} ({{count}})",
     "noCardsIn": "No cards in {{zone}}",
+    "noFilterMatches": "No cards match this filter",
+    "organizeGraveyard": "Organize graveyard",
+    "zoneTitleFiltered": "{{zone}} ({{shown}} of {{count}})",
     "castFromZone": "Cast from {{zone}}: {{name}}",
     "activateFromZone": "Activate from {{zone}}: {{name}}",
     "viewCount": "View {{count}}",
@@ -797,15 +951,6 @@
     "resourceMana": "mana",
     "resourceCounters": "counters",
     "resourceSpeed": "speed",
-    "loopCollapseTitleTokens": "Choose how many tokens to create",
-    "loopCollapseTitleCounters": "Choose how many times to add counters",
-    "loopCollapseTitleLife": "Choose how many times to gain life",
-    "loopCollapseTitleMixed": "Choose how many times to repeat the loop",
-    "loopCollapseAmountTokens_one": "Create {{count}} token",
-    "loopCollapseAmountTokens_other": "Create {{count}} tokens",
-    "loopCollapseAmountCounters": "Add counters {{value}}×",
-    "loopCollapseAmountLife": "Gain life {{value}}×",
-    "loopCollapseAmountMixed": "Repeat loop {{value}}×",
     "manualMana": "Manual",
     "manualManaTooltip": "Manual mana — this game only. Tap your own lands and mana to pay.",
     "spendHint": "Click your mana to spend it on this cost",
@@ -814,6 +959,7 @@
     "fillHint": "(shift-click to add all of one source)"
   },
   "hand": {
+    "reorderCard": "Drag {{card}} to reorder",
     "viewFullHand_one": "View full hand ({{count}} card)",
     "viewFullHand_other": "View full hand ({{count}} cards)",
     "handLabel": "Hand {{count}}",
@@ -906,6 +1052,7 @@
     "assignRemainingTo_other": "Assign the remaining {{count}} damage to {{target}}"
   },
   "cardTextReference": {
+    "disclosure": "Official translation",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -919,6 +1066,8 @@
     "collapsePanel": "Collapse stack panel",
     "expandPanelWithCount": "Show the stack ({{count}}), next: {{next}}",
     "allTargets": "All targets",
+    "allTargetsIllegal": "All targets illegal",
+    "allTargetsIllegalAnnouncement": "{{name}}: all targets illegal",
     "moreTargets_one": "+{{count}} more",
     "moreTargets_other": "+{{count}} more",
     "moreTargets_few": "+{{count}} more",
@@ -926,6 +1075,8 @@
     "dockLeft": "Dock stack on the left",
     "dockRight": "Dock stack on the right",
     "casting": "Casting…",
+    "hideAbilityText": "Hide ability text",
+    "showAbilityText": "Show ability text",
     "next": "Next",
     "activated": "Activated",
     "triggered": "Triggered",
@@ -938,7 +1089,11 @@
     "revealedCards": "Revealed: {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} mana",
-    "paidColorsSpent": "{{count}} colors",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
+    "paidColorsSpent_one": "{{count}} color",
+    "paidColorsSpent_few": "{{count}} colors",
+    "paidColorsSpent_many": "{{count}} colors",
+    "paidColorsSpent_other": "{{count}} colors",
     "paidKicked": "kicked",
     "paidKickedTimes": "kicked ×{{count}}",
     "paidAdditionalCost": "extra cost",
@@ -973,6 +1128,8 @@
     "chooseCreatureTokenToPopulate": "Choose a creature token to populate",
     "chooseReturnAsAuraTarget": "Choose a permanent to enchant",
     "chooseTokenHost": "Choose a host for the token",
+    "chooseBlockingAttacker": "Choose which attacker {{name}} blocks",
+    "chooseBlockingAttackerUnnamed": "Choose which attacker it blocks",
     "chooseOneHighlighted": "Choose one of the highlighted options",
     "chooseUpToOneHighlighted": "Choose up to one of the highlighted options",
     "tapUntappedCreatures_one": "Tap {{count}} untapped creature",
@@ -1015,8 +1172,9 @@
     "confirmTap": "Confirm Tap ({{selected}}/{{count}})",
     "confirmSacrifice": "Sacrifice ({{selected}}/{{count}})",
     "skipSacrifice": "Skip Sacrifice",
-    "keepCurrentTargets": "Keep Current Targets",
+    "keepRemainingCopyTargets": "Keep All Remaining Targets",
     "keepCurrentTarget": "Keep This Target",
+    "keepCurrentTargetAndContinue": "Keep This Target and Continue",
     "skip": "Skip",
     "opponentChoice": "(opponent's choice)"
   },
@@ -1312,6 +1470,8 @@
       "continueRun": "Continue Run",
       "backToLobby": "Back to Lobby",
       "rematch": "Rematch",
+      "saveLog": "Save Log",
+      "saveReplay": "Save Replay",
       "viewBoard": "View Board",
       "showResults": "Show Results",
       "reviewBanner": "Game over: reviewing the board",
@@ -1336,6 +1496,8 @@
       "onlyForTypeSpellsOrAbilitiesOfSpellType": "Only for {{spellType}} spells or abilities of {{spellType}}s.",
       "onlyForTypeSpellsOrAbilitiesAny": "Only for {{spellType}} spells or abilities.",
       "onlyForActivation": "Only for activating abilities.",
+      "onlyForActivationOfTypeSources": "Only for activating abilities of {{spellType}} sources.",
+      "forMana": "{{mana}}: {{restrictions}}",
       "onlyForTaggedActivation": "Only for activating {{tag}} abilities.",
       "onlyForXCosts": "Only for costs containing X.",
       "onlyForSpellWithKeywordKind": "Only for spells with {{keyword}}.",
@@ -1357,7 +1519,9 @@
         "commander": "your commander",
         "notOwnedByCaster": "spells you don't own",
         "noAbilities": "spells with no abilities",
-        "withoutXInManaCost": "spells without {X} in their mana cost"
+        "withoutXInManaCost": "spells without {X} in their mana cost",
+        "noncreature": "noncreature spells",
+        "kicked": "kicked spells"
       },
       "impossible": "This mana can't be spent.",
       "convokePayment": "Only for this convoke payment.",
@@ -1462,7 +1626,11 @@
     "toasts": {
       "connectionFailed": "Connection failed. Retry or change server in Settings.",
       "eliminatedSpectating": "You have been eliminated. Now spectating.",
-      "retainedTerminalUnreadable": "Retained terminal delivery could not be read"
+      "retainedTerminalUnreadable": "Retained terminal delivery could not be read",
+      "hostCheckpointMismatch": "The hosted game and its checkpoint do not match. Try reopening the game.",
+      "turnHistoryUnavailable": "Could not read the saved turn history. Try reopening the game.",
+      "concedeDiscardFailed": "Could not discard the conceded game. Try leaving again.",
+      "localSaveFailed": "Could not save the current game."
     },
     "resumeReset": {
       "appUpdated": "The app was updated and your saved game is incompatible with the new version.",
@@ -1608,6 +1776,8 @@
       "labelSkip": "Skip"
     },
     "reorderHint": "Drag to reorder · the top card is drawn first",
+    "moveCardEarlier": "Move {{card}} earlier",
+    "moveCardLater": "Move {{card}} later",
     "scry": {
       "title": "Scry",
       "subtitle_one": "Look at the top {{count}} card of your library",
@@ -1616,14 +1786,20 @@
     "dig": {
       "titleReorder": "Reorder Cards",
       "title": "Choose Cards",
-      "subtitleReorder": "Select all {{count}} cards in top-to-bottom order",
+      "subtitleReorder": "Arrange cards in top-to-bottom order",
       "subtitleExact_one": "Select {{count}} card to put {{destination}}",
       "subtitleExact_other": "Select {{count}} cards to put {{destination}}",
       "subtitleUpTo_one": "Select up to {{count}} card to put {{destination}}",
       "subtitleUpTo_other": "Select up to {{count}} cards to put {{destination}}",
+      "subtitleManaValueUpTo_one": "Select up to {{count}} card with total mana value {{value}} or less to put {{destination}}",
+      "subtitleManaValueUpTo_other": "Select up to {{count}} cards with total mana value {{value}} or less to put {{destination}}",
+      "subtitleMatchUpTo_one": "Choose up to {{count}} card, one for each listed description",
+      "subtitleMatchUpTo_other": "Choose up to {{count}} cards, one for each listed description",
       "destinationTop": "on top of your library",
       "destinationBattlefield": "onto the battlefield",
       "destinationHand": "into your hand",
+      "titleGraveyardOrder": "Order Cards Entering Your Graveyard",
+      "hintGraveyardOrder": "Arrange these cards from bottom to top.",
       "titleSplit": "Split the Remaining Cards",
       "subtitleSplit_one": "Arrange {{count}} card for the top of your library; the other {{remaining}} go on the bottom",
       "subtitleSplit_other": "Arrange these cards: {{count}} go on top of your library, the other {{remaining}} go on the bottom",
@@ -1685,8 +1861,11 @@
     },
     "outsideGame": {
       "title": "Choose From Sideboard",
+      "titleRevealed": "Choose From Revealed Cards",
       "subtitleExact": "Choose {{count}}",
-      "subtitleUpTo": "Choose up to {{count}}"
+      "subtitleUpTo": "Choose up to {{count}}",
+      "subtitleDifferentNames": "Choose {{count}} with different names",
+      "subtitleUpToDifferentNames": "Choose up to {{count}} with different names"
     },
     "chooseFromZone": {
       "title": "Choose Cards",
@@ -1954,18 +2133,24 @@
       "titleConnive_one": "Connive — Discard a card",
       "titleConnive_other": "Connive — Discard {{count}} cards",
       "titleUpTo": "Discard up to {{count}} cards",
+      "titleMin_one": "Discard at least {{count}} card",
+      "titleMin_other": "Discard at least {{count}} cards",
       "titleExact_one": "Discard a card",
       "titleExact_other": "Discard {{count}} cards",
       "titleWard": "Ward — Discard a card",
+      "titleUnless": "Unless — Discard a card",
       "instructionWithReason": "{{reason}}: {{instruction}}",
       "reason": {
         "ward": "Ward",
+        "unless": "Unless",
         "connive": "Connive",
         "additionalCost": "Additional cost",
         "manaAbility": "Mana ability"
       },
       "subtitleUpTo_one": "Choose up to {{count}} card to discard",
       "subtitleUpTo_other": "Choose up to {{count}} cards to discard",
+      "subtitleMin_one": "Choose at least {{count}} card to discard",
+      "subtitleMin_other": "Choose at least {{count}} cards to discard",
       "subtitleUnless": "Choose {{count}} cards or 1 matching card to discard",
       "subtitleExact_one": "Choose {{count}} card to discard",
       "subtitleExact_other": "Choose {{count}} cards to discard",
@@ -2082,8 +2267,8 @@
     },
     "revealUntilBottom": {
       "title": "Order the rest on the bottom",
-      "subtitle_one": "Put {{count}} revealed card on the bottom of your library",
-      "subtitle_other": "Put {{count}} revealed cards on the bottom of your library, in any order",
+      "subtitle_one": "Put {{count}} card on the bottom of your library",
+      "subtitle_other": "Put {{count}} cards on the bottom of your library, in any order",
       "hint": "Drag to reorder · position 1 ends up on top of this pile"
     }
   },
@@ -2228,6 +2413,7 @@
     "additionalCollectEvidence": "+ Collect evidence {{amount}}",
     "additionalDiscard": "+ Discard a card",
     "additionalTapCreatures": "+ Tap creatures",
+    "additionalUntapCreatures": "+ Untap creatures",
     "additionalGeneric": "+ {{type}}"
   },
   "battleProtector": {
@@ -2266,12 +2452,144 @@
     "attachments": "With {{names}}"
   },
   "optionalCost": {
+    "choose": "Choose a cost",
+    "cast": {
+      "mana": "Use the mana cost",
+      "decline": "Decline this cost",
+      "base": "Use the {{cost}} cost",
+      "waive": "Cast without paying its mana cost",
+      "other": "Use the alternative cost",
+      "energy": "Pay {{amount}} energy",
+      "evidence": "Collect evidence {{amount}}",
+      "life_one": "Pay {{count}} life",
+      "life_few": "Pay {{count}} life",
+      "life_many": "Pay {{count}} life",
+      "life_other": "Pay {{count}} life",
+      "color": {
+        "one": {
+          "White": "white",
+          "Blue": "blue",
+          "Black": "black",
+          "Red": "red",
+          "Green": "green"
+        },
+        "two": {
+          "White": "white",
+          "Blue": "blue",
+          "Black": "black",
+          "Red": "red",
+          "Green": "green"
+        }
+      },
+      "you": {
+        "title": "How will you cast {{spell}}?",
+        "one": "Exile a {{color}} card from your hand",
+        "oneLife_one": "Pay {{count}} life and exile a {{color}} card from your hand",
+        "oneLife_few": "Pay {{count}} life and exile a {{color}} card from your hand",
+        "oneLife_many": "Pay {{count}} life and exile a {{color}} card from your hand",
+        "oneLife_other": "Pay {{count}} life and exile a {{color}} card from your hand",
+        "two": "Exile two {{color}} cards from your hand",
+        "twoLife_one": "Pay {{count}} life and exile two {{color}} cards from your hand",
+        "twoLife_few": "Pay {{count}} life and exile two {{color}} cards from your hand",
+        "twoLife_many": "Pay {{count}} life and exile two {{color}} cards from your hand",
+        "twoLife_other": "Pay {{count}} life and exile two {{color}} cards from your hand"
+      },
+      "player": {
+        "title": "How will {{player}} cast {{spell}}?",
+        "one": "Exile a {{color}} card from {{player}}’s hand",
+        "oneLife_one": "Pay {{count}} life and exile a {{color}} card from {{player}}’s hand",
+        "oneLife_few": "Pay {{count}} life and exile a {{color}} card from {{player}}’s hand",
+        "oneLife_many": "Pay {{count}} life and exile a {{color}} card from {{player}}’s hand",
+        "oneLife_other": "Pay {{count}} life and exile a {{color}} card from {{player}}’s hand",
+        "two": "Exile two {{color}} cards from {{player}}’s hand",
+        "twoLife_one": "Pay {{count}} life and exile two {{color}} cards from {{player}}’s hand",
+        "twoLife_few": "Pay {{count}} life and exile two {{color}} cards from {{player}}’s hand",
+        "twoLife_many": "Pay {{count}} life and exile two {{color}} cards from {{player}}’s hand",
+        "twoLife_other": "Pay {{count}} life and exile two {{color}} cards from {{player}}’s hand"
+      }
+    },
+    "tapAnyNumberOfCreatures": "Tap any number of untapped creatures",
+    "offspring": {
+      "question": "Pay offspring {{cost}}?",
+      "pay": "Pay offspring",
+      "without": "Continue without offspring"
+    },
+    "repeat": {
+      "squad": {
+        "question": "Pay squad {{cost}}?",
+        "again": "Pay squad {{cost}} again?",
+        "once": "Pay squad once",
+        "without": "Continue without squad"
+      },
+      "replicate": {
+        "question": "Pay replicate {{cost}}?",
+        "again": "Pay replicate {{cost}} again?",
+        "once": "Pay replicate once",
+        "without": "Continue without replicate"
+      },
+      "more": "Pay once more ({{total}} total)",
+      "stop": "Stop at {{declared}}"
+    },
+    "teamwork": {
+      "question": "Use teamwork {{power}}?",
+      "pay": "Use teamwork {{power}}",
+      "description": "Tap any number of creatures you control with total power {{power}} or more",
+      "without": "Continue without teamwork"
+    },
+    "conspire": {
+      "question": "Conspire?",
+      "pay": "Conspire",
+      "description": "Tap two untapped creatures you control that each share a color with this spell",
+      "without": "Continue without conspiring"
+    },
+    "casualty": {
+      "question": "Pay casualty {{power}}?",
+      "pay": "Pay casualty {{power}}",
+      "description": "Sacrifice a creature with power {{power}} or greater",
+      "without": "Continue without casualty"
+    },
+    "bargain": {
+      "question": "Bargain this spell?",
+      "pay": "Bargain this spell",
+      "description": "Sacrifice an artifact, enchantment, or token",
+      "without": "Continue without bargaining"
+    },
+    "buyback": {
+      "question": "Pay buyback {{cost}}?",
+      "pay": "Pay buyback",
+      "without": "Continue without buyback"
+    },
+    "kicker": {
+      "question": "Pay kicker {{cost}}?",
+      "multi": "Pay multikicker {{cost}}?",
+      "kick": "Kick this spell",
+      "damage_one": "Deal {{count}} damage if it resolves",
+      "damage_few": "Deal {{count}} damage if it resolves",
+      "damage_many": "Deal {{count}} damage if it resolves",
+      "damage_other": "Deal {{count}} damage if it resolves",
+      "without": "Continue without kicking",
+      "choose": "Choose the {{cost}} kicker",
+      "skip": "Skip this kicker",
+      "too": "Choose the {{cost}} kicker too",
+      "keep": "Keep only the {{cost}} kicker",
+      "once": "Kick once",
+      "more_one": "Kick once more ({{count}} total)",
+      "more_few": "Kick once more ({{count}} total)",
+      "more_many": "Kick once more ({{count}} total)",
+      "more_other": "Kick once more ({{count}} total)",
+      "stop_one": "Stop at {{count}}",
+      "stop_few": "Stop at {{count}}",
+      "stop_many": "Stop at {{count}}",
+      "stop_other": "Stop at {{count}}"
+    },
     "replicate": {
       "title": "Pay the replicate cost?",
       "again": "Pay the replicate cost again? (Paid {{times}}×)",
       "decline": "Done",
       "tapSubtype": "Tap an untapped {{subtype}} you control",
+      "untapSubtype": "Untap a tapped {{subtype}} you control",
       "tapCreature": "Tap an untapped creature",
+      "untapCreature": "Untap a tapped creature",
       "payEnergy": "Pay {{amount}} energy"
     },
     "gift": {
@@ -2448,6 +2766,18 @@
     "pay": "Pay",
     "creatureFallback": "Creature {{id}}"
   },
+  "damageReplacement": {
+    "chooseNext": "Choose which effect to apply next.",
+    "redirect": "Redirect {{total}} damage",
+    "destination": "Redirect to {{target}}",
+    "remaining": "Choose which damage to redirect. {{remaining}} remaining.",
+    "object": "{{name}} #{{id}}",
+    "hit": "Hit #{{occurrence}} on {{recipient}}",
+    "amount": "{{incoming}} damage from {{source}} · Max {{max}}",
+    "unknownSource": "an unknown source",
+    "origin": "Original recipient · {{target}}",
+    "via": "Redirected by {{path}}"
+  },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",
     "assignRemainingTo_few": "Assign the remaining {{count}} to {{target}}",
@@ -2524,7 +2854,9 @@
     "confirm": "Confirm ({{selected}}/{{count}})",
     "confirmBudget": "Confirm ({{spent}}/{{budget}} {P})",
     "clear": "Clear",
-    "alreadyChosen": "(already chosen)"
+    "alreadyChosen": "(already chosen)",
+    "noLegalTargets": "(no legal targets)",
+    "unavailable": "(unavailable)"
   },
   "namedChoice": {
     "title": {
@@ -2552,6 +2884,7 @@
     "searchPlaceholder": "Search by name...",
     "noCardsFound": "No cards found",
     "buttonSubtitle": "Select one option",
+    "delegatedSubtitle": "Choose for {{player}}.",
     "numberSubtitle": "Enter a whole number {{min}} or greater",
     "filterPlaceholder": "Filter options...",
     "noOptionsMatch": "No options match"
@@ -2586,6 +2919,138 @@
   },
   "choiceModal": {
     "holdForFullCard": "Hold to see the full card"
+  },
+  "entryPayment": {
+    "payToEnter": "Pay {{amount}} life so {{name}} enters untapped?",
+    "payQuestion": "Pay {{amount}} life?",
+    "discardToEnter": "Discard a land so {{name}} enters?",
+    "discardQuestion": "Discard a land for {{name}}?",
+    "pay": "Pay {{amount}} life",
+    "decline": "Don't pay",
+    "tapped": "{{action}} · enters tapped",
+    "untapped": "{{action}} · enters untapped",
+    "change": "Life: {{before}} → {{after}}",
+    "unchanged": "Life stays {{before}}",
+    "discard": "Discard a land",
+    "graveyard": "Put {{name}} into the graveyard",
+    "keep": "Don't discard a land"
+  },
+  "choicePrompt": {
+    "move": {
+      "hand": "Return {{card}} to your hand",
+      "handQuestion": "Return {{card}} to your hand?",
+      "handPlayer": "Return {{card}} to {{player}}'s hand",
+      "handPlayerQuestion": "Return {{card}} to {{player}}'s hand?",
+      "field": "Return {{card}} to the battlefield",
+      "fieldQuestion": "Return {{card}} to the battlefield?",
+      "fieldPlayer": "Return {{card}} to the battlefield under {{player}}'s control",
+      "fieldPlayerQuestion": "Return {{card}} to the battlefield under {{player}}'s control?",
+      "putYouQuestion": "Put {{card}} onto the battlefield under your control?",
+      "putPlayerQuestion": "Put {{card}} onto the battlefield under {{player}}'s control?",
+      "put": "Put {{card}} onto the battlefield",
+      "leave": "Leave {{card}} in your graveyard",
+      "leavePlayer": "Leave {{card}} in {{player}}'s graveyard"
+    },
+    "payDrawQuestion_one": "Pay {{cost}} to draw a card?",
+    "payDrawQuestion_few": "Pay {{cost}} to draw {{count}} cards?",
+    "payDrawQuestion_many": "Pay {{cost}} to draw {{count}} cards?",
+    "payDrawQuestion_other": "Pay {{cost}} to draw {{count}} cards?",
+    "payDrawPlayerQuestion_one": "Have {{player}} pay {{cost}} to draw a card?",
+    "payDrawPlayerQuestion_few": "Have {{player}} pay {{cost}} to draw {{count}} cards?",
+    "payDrawPlayerQuestion_many": "Have {{player}} pay {{cost}} to draw {{count}} cards?",
+    "payDrawPlayerQuestion_other": "Have {{player}} pay {{cost}} to draw {{count}} cards?",
+    "payDraw_one": "Pay {{cost}} to draw a card",
+    "payDraw_few": "Pay {{cost}} to draw {{count}} cards",
+    "payDraw_many": "Pay {{cost}} to draw {{count}} cards",
+    "payDraw_other": "Pay {{cost}} to draw {{count}} cards",
+    "payDrawPlayer_one": "Have {{player}} pay {{cost}} to draw a card",
+    "payDrawPlayer_few": "Have {{player}} pay {{cost}} to draw {{count}} cards",
+    "payDrawPlayer_many": "Have {{player}} pay {{cost}} to draw {{count}} cards",
+    "payDrawPlayer_other": "Have {{player}} pay {{cost}} to draw {{count}} cards",
+    "payGainQuestion_one": "Pay {{cost}} to gain {{count}} life?",
+    "payGainQuestion_few": "Pay {{cost}} to gain {{count}} life?",
+    "payGainQuestion_many": "Pay {{cost}} to gain {{count}} life?",
+    "payGainQuestion_other": "Pay {{cost}} to gain {{count}} life?",
+    "payGainPlayerQuestion_one": "Have {{player}} pay {{cost}} to gain {{count}} life?",
+    "payGainPlayerQuestion_few": "Have {{player}} pay {{cost}} to gain {{count}} life?",
+    "payGainPlayerQuestion_many": "Have {{player}} pay {{cost}} to gain {{count}} life?",
+    "payGainPlayerQuestion_other": "Have {{player}} pay {{cost}} to gain {{count}} life?",
+    "payGain_one": "Pay {{cost}} to gain {{count}} life",
+    "payGain_few": "Pay {{cost}} to gain {{count}} life",
+    "payGain_many": "Pay {{cost}} to gain {{count}} life",
+    "payGain_other": "Pay {{cost}} to gain {{count}} life",
+    "payGainPlayer_one": "Have {{player}} pay {{cost}} to gain {{count}} life",
+    "payGainPlayer_few": "Have {{player}} pay {{cost}} to gain {{count}} life",
+    "payGainPlayer_many": "Have {{player}} pay {{cost}} to gain {{count}} life",
+    "payGainPlayer_other": "Have {{player}} pay {{cost}} to gain {{count}} life",
+    "payUntapQuestion": "Pay {{cost}} to untap {{source}}?",
+    "payUntapPlayerQuestion": "Have {{player}} pay {{cost}} to untap {{source}}?",
+    "payUntap": "Pay {{cost}} to untap {{source}}",
+    "payUntapPlayer": "Have {{player}} pay {{cost}} to untap {{source}}",
+    "payTransformQuestion": "Pay {{cost}} to transform {{source}}?",
+    "payTransformPlayerQuestion": "Have {{player}} pay {{cost}} to transform {{source}}?",
+    "payTransform": "Pay {{cost}} to transform {{source}}",
+    "payTransformPlayer": "Have {{player}} pay {{cost}} to transform {{source}}",
+    "createTreasure_one": "Create a Treasure token",
+    "createTreasure_few": "Create {{count}} Treasure tokens",
+    "createTreasure_many": "Create {{count}} Treasure tokens",
+    "createTreasure_other": "Create {{count}} Treasure tokens",
+    "letCreateTreasure_one": "Let {{player}} create a Treasure token",
+    "letCreateTreasure_few": "Let {{player}} create {{count}} Treasure tokens",
+    "letCreateTreasure_many": "Let {{player}} create {{count}} Treasure tokens",
+    "letCreateTreasure_other": "Let {{player}} create {{count}} Treasure tokens",
+    "payQuestion": "Pay {{cost}}?",
+    "payPlayerQuestion": "Have {{player}} pay {{cost}}?",
+    "pay": "Pay {{cost}}",
+    "dontPay": "Don't pay",
+    "payPlayer": "Have {{player}} pay {{cost}}",
+    "declinePlayer": "Have {{player}} decline",
+    "step": {
+      "lookAtTop_one": "Look at {{count}}",
+      "lookAtTop_few": "Look at {{count}}",
+      "lookAtTop_many": "Look at {{count}}",
+      "lookAtTop_other": "Look at {{count}}",
+      "lookAtTopPlayer_one": "Look at the top {{count}} of {{player}}'s library",
+      "lookAtTopPlayer_few": "Look at the top {{count}} of {{player}}'s library",
+      "lookAtTopPlayer_many": "Look at the top {{count}} of {{player}}'s library",
+      "lookAtTopPlayer_other": "Look at the top {{count}} of {{player}}'s library"
+    },
+    "shuffleQuestion": "Shuffle your library?",
+    "shufflePlayerQuestion": "Shuffle {{player}}'s library?",
+    "keepOrder": "Keep this order",
+    "shuffle": "Shuffle library",
+    "shufflePlayer": "Shuffle {{player}}'s library",
+    "alwaysShuffle": "Always shuffle",
+    "alwaysShufflePlayer": "Always shuffle {{player}}'s library",
+    "neverShuffle": "Never shuffle",
+    "dontDraw": "Don't draw",
+    "neverDraw": "Never draw",
+    "alwaysAccept": "Always accept",
+    "alwaysDecline": "Always decline",
+    "draw_one": "Draw a card",
+    "drawQuestion_one": "Draw a card?",
+    "draw_few": "Draw {{count}} cards",
+    "drawQuestion_few": "Draw {{count}} cards?",
+    "draw_many": "Draw {{count}} cards",
+    "drawQuestion_many": "Draw {{count}} cards?",
+    "draw_other": "Draw {{count}} cards",
+    "drawQuestion_other": "Draw {{count}} cards?",
+    "drawPlayer_one": "Have {{player}} draw a card",
+    "drawPlayerQuestion_one": "Have {{player}} draw a card?",
+    "drawPlayer_few": "Have {{player}} draw {{count}} cards",
+    "drawPlayerQuestion_few": "Have {{player}} draw {{count}} cards?",
+    "drawPlayer_many": "Have {{player}} draw {{count}} cards",
+    "drawPlayerQuestion_many": "Have {{player}} draw {{count}} cards?",
+    "drawPlayer_other": "Have {{player}} draw {{count}} cards",
+    "drawPlayerQuestion_other": "Have {{player}} draw {{count}} cards?",
+    "alwaysDraw_one": "Always draw",
+    "alwaysDraw_few": "Always draw {{count}} cards",
+    "alwaysDraw_many": "Always draw {{count}} cards",
+    "alwaysDraw_other": "Always draw {{count}} cards",
+    "alwaysDrawPlayer_one": "Always have {{player}} draw a card",
+    "alwaysDrawPlayer_few": "Always have {{player}} draw {{count}} cards",
+    "alwaysDrawPlayer_many": "Always have {{player}} draw {{count}} cards",
+    "alwaysDrawPlayer_other": "Always have {{player}} draw {{count}} cards"
   },
   "optionalEffect": {
     "sourceFallback": "Effect",
@@ -2713,23 +3178,31 @@
     "appliedEarlier": "Applied earlier",
     "appliedLater": "Applied later",
     "composesNote": "Every effect applies — the order changes how they combine.",
-    "moveUpNamed": "Move {{name}} earlier",
-    "moveDownNamed": "Move {{name}} later",
-    "dragHandleNamed": "Drag {{name}} to reorder",
+    "dragHandleAtPosition": "Drag {{card}} at position {{position}} to reorder",
     "positionAnnounce": "Position {{position}} of {{total}}"
   },
   "retargetChoice": {
     "title": "Change Target",
     "scopeSingle": "Choose a new target for the spell",
     "scopeMulti": "Choose new targets for the spell",
+    "scopeNamed": "Choose a target to change to {{target}}",
     "subtitle": "{{scope}}. Current: {{current}}",
     "confirm": "Confirm",
     "badgeNewTarget": "New target",
+    "badgeReplaced": "Changes to {{target}}",
+    "positionLabel": "Target {{index}}",
     "slotLabel": "Target {{index}}: {{current}} → {{chosen}}",
     "unselected": "unchanged",
     "keep": "Keep"
   },
   "separatePiles": {
+    "faceDown": "Face down",
+    "faceUp": "Face up",
+    "chooseFaceDown": "Choose Face Down",
+    "chooseFaceUp": "Choose Face Up",
+    "partitionLibrarySubtitle": "Separate the cards into two piles. {{chooser}} will choose one.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "An opponent",
     "chooserName": "Player {{number}}",
     "partitionTitle": "Separate into Two Piles",
     "partitionSubtitle": "Separate your creatures into two piles. {{chooser}} will choose one.",
@@ -2769,8 +3242,6 @@
     "confirmOrder": "Confirm Order",
     "resolvesLast": "Resolves last (bottom of stack)",
     "resolvesFirst": "Resolves first (top of stack)",
-    "moveUp": "Move up",
-    "moveDown": "Move down",
     "triggerFallback": "Trigger {{number}}"
   },
   "costReductionOrder": {
@@ -2788,8 +3259,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Confirm Order",
     "cancel": "Cancel",
-    "moveUp": "Move up",
-    "moveDown": "Move down",
     "reductionFallback": "Reduction {{number}}",
     "floor": "Can't reduce the cost below {{count}} mana"
   },
@@ -2815,11 +3284,26 @@
   "advance": {
     "resolve": "Resolve",
     "passPriority": "Pass Priority",
-    "toPhase": "To {{phase}}"
+    "toNextTurn": "Go to Next Turn",
+    "goTo": {
+      "Untap": "Go to Untap",
+      "Upkeep": "Go to Upkeep",
+      "Draw": "Go to Draw",
+      "PreCombatMain": "Go to Main Phase 1",
+      "BeginCombat": "Go to Combat",
+      "DeclareAttackers": "Go to Attackers",
+      "DeclareBlockers": "Go to Blockers",
+      "CombatDamage": "Go to Damage",
+      "EndCombat": "Go to End of Combat",
+      "PostCombatMain": "Go to Main Phase 2",
+      "End": "Go to End Step",
+      "Cleanup": "Go to Cleanup"
+    }
   },
   "outsideGame": {
     "fromExile": "From exile",
     "fromCompanion": "From companion",
+    "fromBasicLandSupply": "From basic land supply",
     "fromSideboard": "From sideboard",
     "fromBoosterPack": "From {{setCode}} booster pack",
     "fromCubeBoosterPack": "From a Cube booster pack"
@@ -2865,14 +3349,19 @@
     "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}"
   },
   "counterRemoval": {
-    "title": "Remove {{counter}} counters",
-    "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}",
+    "title": "Remove counters",
+    "remaining": "Remaining: {{remaining}}",
+    "decline": "Decline",
     "removeLabel": "Remove"
   },
   "coinFlip": {
     "keep": {
       "title": "Krark's Thumb",
-      "subtitle": "Flip two coins and ignore one — choose which result to keep.",
+      "subtitle_one": "Keep one of the coins and ignore the rest.",
+      "subtitle_few": "All {{count}} flips are on the table. Keep one coin of each and ignore the rest.",
+      "subtitle_many": "All {{count}} flips are on the table. Keep one coin of each and ignore the rest.",
+      "subtitle_other": "All {{count}} flips are on the table. Keep one coin of each and ignore the rest.",
+      "flipLabel": "Flip {{number}}",
       "heads": "Heads",
       "tails": "Tails"
     },
@@ -2905,9 +3394,18 @@
     "none": "None",
     "noScheme": "No scheme",
     "deckCount": "{{count}} in deck",
-    "heroCount": "{{count}} heroes"
+    "heroCount": "{{count}} heroes",
+    "openScheme": "View {{name}}",
+    "viewSchemes": "View schemes ({{count}})",
+    "dialogEyebrow": "Archenemy",
+    "dialogTitle": "Schemes",
+    "activeSchemes": "Active schemes",
+    "history": "Recorded schemes (most recent first)",
+    "noHistory": "No schemes recorded.",
+    "turnLabel": "Turn {{turn}}"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "This checkpoint is outside the active game",
     "aiDecisionVisibility": "Show AI decisions",
     "aiDecisionUnavailable": "AI decision diagnostics are unavailable for this game."
   },
@@ -2925,10 +3423,11 @@
     "close": "Close AI decision overlay"
   },
   "status": {
+    "chooseAttackers": "Choose attackers",
     "yourPriority": "Your priority",
     "yourPriorityReason": "Your priority — {{reason}}",
-    "waitingFor": "Waiting for <player>{{player}}</player>",
-    "waitingForReason": "Waiting for <player>{{player}}</player> — {{reason}}",
+    "waitingFor": "Waiting for <player/>",
+    "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",
@@ -3175,6 +3674,9 @@
     "sayPhrase": {
       "title": "Say it to stop the effect",
       "say": "Say “{{phrase}}”",
+      "sayTimes": "Say “{{phrase}}” {{count}} times",
+      "progress": "{{said}} of {{required}} said",
+      "quickly": "Don't pause and don't fumble it — each click must land within a second!",
       "stayQuiet": "Stay quiet"
     },
     "fx": {
@@ -3186,5 +3688,41 @@
   },
   "triggerTag": {
     "more": "+{{n}} more"
+  },
+  "priorityControl": {
+    "label": "Priority control",
+    "FullControl": "Full control",
+    "Standard": "Normal",
+    "SkipLowUseWindows": "Fewer stops",
+    "AutoPass": "Auto-pass",
+    "description": {
+      "FullControl": "Stops every time you receive priority.",
+      "Standard": "Stops when you can act and at your phase stops.",
+      "SkipLowUseWindows": "Skips empty upkeep, draw and end steps, even if you could act. Phase stops still apply.",
+      "AutoPass": "Passes until your next turn begins, then your previous mode returns."
+    }
+  },
+  "playerBar": {
+    "manaTotal": "{{total}} mana",
+    "detailsTitle": "Bar details",
+    "moreAria": "Show more bar details",
+    "phaseGroupBeginning": "Beginning",
+    "phaseGroupCombat": "Combat",
+    "phaseGroupEnding": "Ending",
+    "phaseGroupSteps": "Steps"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "Before turn 1",
+      "named": "{{player}}'s turn",
+      "noOwner": "Turn continues (no active player)",
+      "teamNamed": "{{team}}'s turn",
+      "theirs": "Opponent's turn",
+      "yourTeam": "Your team's turn",
+      "yours": "Your turn"
+    },
+    "status": {
+      "openingHands": "Opening hands"
+    }
   }
 }

@@ -1,6 +1,13 @@
 /* tslint:disable */
 /* eslint-disable */
 
+export interface DraftMatchOptions {
+    session_min_deck_size?: number;
+    accepted_registrations?: ReadonlyArray<unknown> | null;
+}
+
+
+
 /**
  * Immutable exact-JSON state owned by wasm-bindgen, not an authoritative restore.
  *
@@ -39,6 +46,12 @@ export class StateCodecHandle {
 }
 
 export function admitDeckPrintings(printings: any): any;
+
+/**
+ * Project controls from a counter removal prompt's public bounds and draft amounts.
+ * An omitted `min_total` is zero.
+ */
+export function amountAssignmentControls(rows: any, max_total?: number | null, min_total?: number | null): any;
 
 /**
  * Apply a seat mutation to a seat state, using the TLS card database for deck
@@ -107,6 +120,11 @@ export function cancel_takeback_js(actor: number): any;
  * not loaded.
  */
 export function canonicalCardNames(names: any): any;
+
+/**
+ * Capture trusted bytes and the position they describe in one engine call.
+ */
+export function capture_local_checkpoint(expected_position?: string | null): any;
 
 /**
  * Resource bounds on one deck list's printings sidecar, for the P2P host's guest
@@ -242,6 +260,11 @@ export function decodeDeckSleeve(sleeve: any): any;
  * treatment debug actions get).
  */
 export function drive_contest_js(now_ms: number, ai_players: Uint8Array, away_players: Uint8Array, clicks: any): any;
+
+/**
+ * Classify stored checkpoints from the resumed game's own persistence key.
+ */
+export function eligible_local_checkpoints(checkpoints: any): any;
 
 /**
  * Estimates a Commander deck's bracket and reconciles an optional declared
@@ -389,6 +412,12 @@ export function get_ai_action_proposal_from_scores_with_diagnostics(scores_json:
 export function get_ai_action_proposal_with_diagnostics(difficulty: string, player_id: number): any;
 
 /**
+ * Mint a proposal for the loop-recording key one of `seats` (the caller's AI seats) is due to
+ * report, or `null` when none is.
+ */
+export function get_ai_loop_key_proposal(seats: Uint8Array): any;
+
+/**
  * Score candidates inside an isolated AI worker. These are plain,
  * serializable hints rather than capabilities: they cannot cross the action
  * boundary until the live main engine reissues an exact proposal.
@@ -531,14 +560,14 @@ export function init_panic_hook(): void;
  * still validate as an ordinary game, and `FormatConfig::
  * with_draft_session_minimum` admits Limited and Commander Draft only.
  */
-export function initialize_draft_match_game(deck_data: any, seed: number | null | undefined, format_config_js: any, match_config_js: any, player_count: number | null | undefined, first_player: number | null | undefined, session_min_deck_size: number): any;
+export function initialize_draft_match_game(deck_data: any, seed: number | null | undefined, format_config_js: any, match_config_js: any, player_count: number | null | undefined, first_player: number | null | undefined, options: DraftMatchOptions): any;
 
 /**
  * The multiplayer-host sibling of [`initialize_draft_match_game`]: starts an
  * accepted draft's P2P match and claims the engine for the host session in the
  * same call.
  */
-export function initialize_draft_match_host_game(deck_data: any, seed: number | null | undefined, format_config_js: any, match_config_js: any, player_count: number | null | undefined, first_player: number | null | undefined, session_min_deck_size: number): any;
+export function initialize_draft_match_host_game(deck_data: any, seed: number | null | undefined, format_config_js: any, match_config_js: any, player_count: number | null | undefined, first_player: number | null | undefined, options: DraftMatchOptions): any;
 
 /**
  * Initialize a new game for local (single-player / AI) play.
@@ -632,10 +661,13 @@ export function list_token_presets_js(): any;
 export function llmProviderCatalog(): any;
 
 /**
- * Load the card database from a JSON string (card-data.json contents).
+ * Load the card database from the bytes of card-data.json.
  * Must be called before initialize_game to enable name-based deck resolution.
+ * The bytes become the database's backing text without a further copy, and each face is
+ * typed on its first read. A malformed export throws `Failed to parse card database: …`,
+ * naming the offending record's key; the previously loaded database stays installed.
  */
-export function load_card_database(json_str: string): number;
+export function load_card_database(card_data: Uint8Array): number;
 
 /**
  * Load the combo table (combo-table.json). Optional: with no table loaded the
@@ -654,6 +686,11 @@ export function load_combo_table(json_str: string): number;
  * of recorded actions; valid `replay_seek_js` targets are `0..=length`.
  */
 export function load_replay_for_playback(json_str: string): number;
+
+/**
+ * Runtime checkpoint context for the browser-local adapter only.
+ */
+export function local_game_position(): any;
 
 /**
  * CR 100.2a / CR 903.5b: How many copies of the named card a deck built under
@@ -931,7 +968,7 @@ export function submit_ai_action_proposal(token: string, actor: number, action: 
  * materializes a `GameAction`; only a successful engine reducer result exposes
  * the exact action to the replay recorder.
  */
-export function submit_interaction_js(actor: number, submission: any): any;
+export function submit_interaction_js(actor: number, submission: any, at_ms?: number | null): any;
 
 /**
  * Drain the last captured panic message (consuming it). Returns `null` when
@@ -944,14 +981,16 @@ export function take_last_panic_message(): string | undefined;
 
 /**
  * Undo: put a checkpoint back over the installed game, unless that game has
- * ended. The check reads the game this call would replace, in the same call,
- * so an action that ends the game cannot land between the check and the
- * restore, whatever board the client is still presenting.
+ * ended. Admission is the engine's `admit_rewind`, the rule
+ * `TakebackLedger::request` shares. It reads the game this call would
+ * replace, in the same call, so an action that ends the game cannot land
+ * between the check and the restore, whatever board the client is still
+ * presenting.
  *
- * Import, recovery and the debug panel's deliberate restore use
+ * Import, recovery and the debug panel's deliberate import use
  * [`restore_game_state`], which admits any game.
  */
-export function undo_to_checkpoint(json_str: string): any;
+export function undo_to_checkpoint(json_str: string, expected_scope: string): any;
 
 /**
  * Validate a probe response through the engine's own extraction and decoding.
@@ -970,6 +1009,7 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_statecodechandle_free: (a: number, b: number) => void;
     readonly admitDeckPrintings: (a: any) => [number, number, number];
+    readonly amountAssignmentControls: (a: any, b: number, c: number) => [number, number, number];
     readonly apply_seat_mutation: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly bestOfThreeCeilingForFormat: (a: any) => any;
     readonly buildLlmDecisionRequest: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number];
@@ -977,18 +1017,22 @@ export interface InitOutput {
     readonly build_ai_card_subset: () => [number, number, number, number];
     readonly cancel_takeback_js: (a: number) => [number, number, number];
     readonly canonicalCardNames: (a: any) => [number, number, number];
+    readonly capture_local_checkpoint: (a: number, b: number) => [number, number, number];
     readonly checkDeckPrintingsBounds: (a: any) => [number, number];
     readonly classify_deck_js: (a: any) => [number, number, number];
     readonly clear_game_state: () => void;
+    readonly clear_replay_playback: () => void;
     readonly commanderCandidates: (a: any, b: any) => [number, number, number];
     readonly commanderPartnerCandidates: (a: number, b: number, c: any, d: any) => [number, number, number];
     readonly companionCandidates: (a: any) => [number, number, number];
+    readonly create_initial_state: () => any;
     readonly customFormatFromLobbyConfig: (a: number, b: number, c: any) => [number, number, number];
     readonly deckCopyLimit: (a: number, b: number) => any;
     readonly deckSupplyForFormat: (a: any) => any;
     readonly deck_signals_for_deck: (a: any) => [number, number, number];
     readonly decodeDeckSleeve: (a: any) => [number, number, number];
     readonly drive_contest_js: (a: number, b: number, c: number, d: number, e: number, f: any) => any;
+    readonly eligible_local_checkpoints: (a: any) => [number, number, number];
     readonly estimate_bracket_for_deck: (a: any) => [number, number, number];
     readonly evaluateDeckFormatGate: (a: any) => [number, number, number];
     readonly evaluate_deck_compatibility_js: (a: any) => [number, number, number];
@@ -997,10 +1041,13 @@ export interface InitOutput {
     readonly formatConfigForCustomRules: (a: any) => [number, number, number];
     readonly getAiActionProposalFromLlmResponse: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number, number];
     readonly getBracketDifficultyTable: () => [number, number, number];
+    readonly getChallengeDeckRegistry: () => any;
+    readonly getFormatRegistry: () => any;
     readonly get_ai_action_proposal: (a: number, b: number, c: number) => [number, number, number];
     readonly get_ai_action_proposal_from_scores: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number];
     readonly get_ai_action_proposal_from_scores_with_diagnostics: (a: number, b: number, c: number, d: number, e: number, f: bigint) => [number, number, number];
     readonly get_ai_action_proposal_with_diagnostics: (a: number, b: number, c: number) => [number, number, number];
+    readonly get_ai_loop_key_proposal: (a: number, b: number) => [number, number, number];
     readonly get_ai_scored_candidates: (a: number, b: number, c: number, d: bigint) => [number, number, number];
     readonly get_ai_tactical_action_proposal: (a: number, b: number, c: number) => [number, number, number];
     readonly get_ai_tactical_action_proposal_with_diagnostics: (a: number, b: number, c: number) => [number, number, number];
@@ -1018,8 +1065,9 @@ export interface InitOutput {
     readonly hordeSeatingForFormat: (a: any, b: any) => [number, number, number];
     readonly import_game_state: (a: number, b: number) => [number, number];
     readonly inferCommander: (a: any, b: number, c: number) => [number, number, number];
-    readonly initialize_draft_match_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: number) => any;
-    readonly initialize_draft_match_host_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: number) => any;
+    readonly init_panic_hook: () => void;
+    readonly initialize_draft_match_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: any) => any;
+    readonly initialize_draft_match_host_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: any) => any;
     readonly initialize_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number) => any;
     readonly initialize_multiplayer_host_game: (a: any, b: number, c: number, d: any, e: any, f: number, g: number, h: number) => any;
     readonly isCardCommanderEligibleForFormat: (a: number, b: number, c: any) => number;
@@ -1028,9 +1076,12 @@ export interface InitOutput {
     readonly is_multiplayer_mode: () => number;
     readonly legal_targets_for_castable_js: (a: number) => any;
     readonly legal_targets_for_castables_js: (a: any) => any;
+    readonly list_token_presets_js: () => any;
+    readonly llmProviderCatalog: () => any;
     readonly load_card_database: (a: number, b: number) => [number, number, number];
     readonly load_combo_table: (a: number, b: number) => [number, number, number];
     readonly load_replay_for_playback: (a: number, b: number) => [number, number, number];
+    readonly local_game_position: () => [number, number, number];
     readonly maxDeckCopies: (a: number, b: number, c: any) => any;
     readonly pending_takeback_js: () => any;
     readonly ping: () => [number, number];
@@ -1038,6 +1089,8 @@ export interface InitOutput {
     readonly preview_interaction_js: (a: number, b: any) => any;
     readonly preview_mana_payment_js: (a: number, b: any) => any;
     readonly project_seat_view: (a: number, b: number) => [number, number, number];
+    readonly replay_header_js: () => any;
+    readonly replay_length_js: () => number;
     readonly replay_seek_js: (a: number) => [number, number, number];
     readonly request_takeback_js: (a: number, b: number, c: number) => [number, number, number];
     readonly resolveDeckPrintingFinishes: (a: any) => [number, number, number];
@@ -1063,18 +1116,10 @@ export interface InitOutput {
     readonly statecodechandle_with_revision: (a: number, b: bigint) => number;
     readonly submit_action: (a: number, b: any) => any;
     readonly submit_ai_action_proposal: (a: number, b: number, c: number, d: any) => any;
-    readonly submit_interaction_js: (a: number, b: any) => any;
+    readonly submit_interaction_js: (a: number, b: any, c: number, d: number) => any;
     readonly take_last_panic_message: () => [number, number];
+    readonly undo_to_checkpoint: (a: number, b: number, c: number, d: number) => [number, number, number];
     readonly validateLlmProbeResponse: (a: number, b: number, c: number, d: number, e: number) => any;
-    readonly create_initial_state: () => any;
-    readonly getChallengeDeckRegistry: () => any;
-    readonly getFormatRegistry: () => any;
-    readonly clear_replay_playback: () => void;
-    readonly list_token_presets_js: () => any;
-    readonly llmProviderCatalog: () => any;
-    readonly replay_length_js: () => number;
-    readonly replay_header_js: () => any;
-    readonly init_panic_hook: () => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_exn_store: (a: number) => void;

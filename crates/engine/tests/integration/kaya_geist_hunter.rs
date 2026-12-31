@@ -15,16 +15,20 @@
 //! → stack resolution installs the replacement, then a real token-creating
 //! effect resolves through the replacement pipeline.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
+use engine::database::CardDatabase;
 use engine::game::ability_utils::build_resolved_from_def;
+use engine::game::coverage::card_face_gaps;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::planeswalker;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
-    AbilityCost, AbilityKind, ControllerRef, Effect, QuantityModification, TargetFilter,
+    AbilityCost, AbilityKind, ControllerRef, Effect, QuantityModification, RestrictionExpiry,
+    TargetFilter,
 };
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -72,10 +76,11 @@ fn wire_kaya(
     let obj = state.objects.get_mut(&kaya).expect("kaya");
     obj.card_types.core_types = vec![CoreType::Planeswalker];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
-    obj.loyalty = Some(3);
-    obj.counters.insert(CounterType::Loyalty, 3);
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_loyalty(Some(3));
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, 3);
     obj.abilities = Arc::new(parsed.abilities.clone());
     obj.base_abilities = Arc::new(parsed.abilities.clone());
 }
@@ -113,7 +118,12 @@ fn activate_minus_two(runner: &mut GameRunner, kaya: ObjectId, player: PlayerId,
     );
     // CR 606.4: loyalty cost paid at activation — reach guard proving install.
     assert_eq!(
-        runner.state().objects.get(&kaya).unwrap().loyalty,
+        runner
+            .state()
+            .objects
+            .get(&kaya)
+            .unwrap()
+            .loyalty(Reader::Outside),
         Some(1),
         "[−2] must drop Kaya's loyalty 3 → 1 (proves the ability was activated)"
     );
@@ -235,8 +245,8 @@ fn kaya_minus2_parses_to_floating_token_replacement() {
         panic!("expected AddTargetReplacement, got {:?}", def.effect);
     };
     assert_eq!(
-        *target,
-        TargetFilter::None,
+        target.filter(),
+        Some(&TargetFilter::None),
         "floating (non-object-hosted) install uses target: None"
     );
     assert_eq!(replacement.event, ReplacementEvent::CreateToken);
@@ -255,5 +265,38 @@ fn kaya_minus2_parses_to_floating_token_replacement() {
     assert!(
         !matches!(&*def.effect, Effect::Unimplemented { .. }),
         "Kaya [−2] must not fall through to Effect::Unimplemented"
+    );
+}
+
+/// CR 611.2a + CR 514.2: the [−2]'s "until end of turn" window rides on the installed
+/// replacement's `expiry`, so the exported face reports no coverage gap. This reads the
+/// fixture's stored `parse_warnings`; the swallow-check unit test
+/// `duration_until_eot_accepts_replacement_expiry_window` is the code-level witness.
+#[test]
+fn kaya_face_reports_no_coverage_gap() {
+    let fixture = CardDatabase::from_integration_fixture_cached().unwrap();
+    let face = fixture.get_face_by_name("kaya, geist hunter").unwrap();
+
+    // Reach guard: the fixture face carries the real export shape — the window on the
+    // replacement's `expiry`, none on the ability's `duration`.
+    let minus_two = face
+        .abilities
+        .iter()
+        .find(|def| def.cost == Some(AbilityCost::Loyalty { amount: -2 }))
+        .expect("fixture face must carry the [−2] loyalty ability");
+    assert!(
+        matches!(
+            &*minus_two.effect,
+            Effect::AddTargetReplacement { replacement, .. }
+                if replacement.expiry == Some(RestrictionExpiry::EndOfTurn)
+        ),
+        "{minus_two:#?}"
+    );
+    assert_eq!(minus_two.duration, None, "{minus_two:#?}");
+
+    assert!(
+        card_face_gaps(face).is_empty(),
+        "{:?}",
+        card_face_gaps(face)
     );
 }

@@ -6,6 +6,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -715,7 +716,7 @@ fn rift(round_trip: bool) -> Option<i32> {
         );
     }
     drive(&mut r, settled);
-    r.state().objects[&bears].base_power
+    r.state().objects[&bears].copiable_base_power(Reader::Outside)
 }
 
 #[test]
@@ -757,7 +758,7 @@ fn mephit_boon_on_cast_creature() {
     );
     drive(&mut r, settled);
     assert_eq!(
-        r.state().objects[&bears].power,
+        r.state().objects[&bears].power(Reader::Outside),
         Some(4),
         "the boon names the cast spell"
     );
@@ -821,7 +822,7 @@ fn ozolith_reads_departed_counters() {
     r.cast(eph).target_object(frog).commit();
     drive(&mut r, settled);
     let counters = r.state().objects[&ozolith]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied();
     assert_eq!(counters, Some(3));

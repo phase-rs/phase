@@ -12,6 +12,7 @@
 //! usable signal here.
 
 use engine::game::combat::{build_declare_attackers_waiting_for, AttackTarget};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -321,7 +322,8 @@ fn essence_sliver_controller_gains_the_damage_dealt() {
         .with_subtypes(vec!["Sliver"])
         .id();
     let mut runner = scenario.build();
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![(sliver, AttackTarget::Player(P1))],
@@ -404,7 +406,8 @@ fn threefold_thunderhulk_attacking_beside_another_creature_creates_power_gnomes(
     scenario.with_counter(hulk, CounterType::Plus1Plus1, 4);
     let bear = scenario.add_creature(P0, "Bear", 2, 2).id();
     let mut runner = scenario.build();
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![
@@ -417,7 +420,10 @@ fn threefold_thunderhulk_attacking_beside_another_creature_creates_power_gnomes(
     // Reach guard: the attack trigger is on the stack and the Thunderhulk's
     // power is 4.
     assert_eq!(runner.state().stack.len(), 1);
-    assert_eq!(runner.state().objects[&hulk].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&hulk].power(Reader::Outside),
+        Some(4)
+    );
     runner.advance_until_stack_empty();
     assert!(runner.state().stack.is_empty());
     assert_eq!(tokens_named(&runner, "Gnome").len(), 4);
@@ -438,6 +444,9 @@ fn threefold_thunderhulk_enters_creates_power_gnomes() {
     runner.advance_until_stack_empty();
     // Reach guard: the Thunderhulk is on the battlefield with its three counters.
     assert_eq!(zone(&runner, hulk), Zone::Battlefield);
-    assert_eq!(runner.state().objects[&hulk].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&hulk].power(Reader::Outside),
+        Some(3)
+    );
     assert_eq!(tokens_named(&runner, "Gnome").len(), 3);
 }

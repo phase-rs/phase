@@ -18,6 +18,7 @@
 //! creature, so the observer tests pair Resolute Survivors (observer) with a
 //! cost-exerter (Arena of Glory, Fervent Paincaster, Oasis Ritualist).
 
+use engine::game::object_reads::Reader;
 use std::sync::{Arc, LazyLock};
 
 use crate::support::shared_card_db;
@@ -37,8 +38,8 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::events::{ExertOrigin, GameEvent};
 use engine::types::game_state::{
-    CastPaymentMode, ExileLink, ExileLinkKind, GameState, ManaChoice, PersistedGameState,
-    PersistedRestoreFinalization, WaitingFor,
+    CastPaymentMode, ExileLink, ExileLinkKind, GameState, ManaChoice, PendingCopyTokenBatch,
+    PersistedGameState, PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::keywords::Keyword;
@@ -50,7 +51,7 @@ use engine::types::resolution::{
     ResolutionFrame, ResolutionStateWire, RESOLUTION_STATE_WIRE_VERSION,
 };
 use engine::types::resolved_commands::{
-    ResolvedObjectStatus, ResolvedRulesCommand, ResolvedTokenBody,
+    ResolvedObjectEdit, ResolvedObjectStatus, ResolvedRulesCommand, ResolvedTokenBody,
 };
 use engine::types::statics::StaticMode;
 use engine::types::triggers::TriggerMode;
@@ -303,7 +304,10 @@ fn exert_cost_on_a_stack_ability_records_exertion() {
         .to_vec();
 
     // Reach guard: the ability resolved.
-    assert_eq!(runner.state().objects[&bear].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
+        1
+    );
     assert!(runner.state().objects[&paincaster].tapped);
     assert_eq!(cant_untap_markers(&runner, paincaster), 1);
     assert!(runner.state().exerted_this_turn.contains(&paincaster));
@@ -443,7 +447,10 @@ fn survivors_does_not_fire_for_an_opponents_exert() {
     // Reach guards: the opponent exerted, and its own linked trigger resolved.
     assert_eq!(exerted_events(&events), vec![(warrior, P1)]);
     assert!(runner.state().exerted_this_turn.contains(&warrior));
-    assert_eq!(runner.state().objects[&warrior].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&warrior].power(Reader::Outside),
+        Some(3)
+    );
     // The observer stayed quiet.
     assert_eq!(life(&runner, P0), 20);
     assert_eq!(life(&runner, P1), 20);
@@ -464,7 +471,10 @@ fn survivors_fires_for_another_creatures_attack_exert() {
     let events = attack_with_exert(&mut runner, P0, warrior, true);
 
     assert_eq!(exerted_events(&events), vec![(warrior, P0)]);
-    assert_eq!(runner.state().objects[&warrior].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&warrior].power(Reader::Outside),
+        Some(3)
+    );
     assert_eq!(life(&runner, P1), 19);
     assert_eq!(life(&runner, P0), 21);
 }
@@ -484,7 +494,10 @@ fn declining_the_exert_fires_no_observer() {
 
     assert!(exerted_events(&events).is_empty());
     assert!(runner.state().exerted_this_turn.is_empty());
-    assert_eq!(runner.state().objects[&warrior].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&warrior].power(Reader::Outside),
+        Some(2)
+    );
     assert_eq!(life(&runner, P1), 20);
     assert_eq!(life(&runner, P0), 20);
 }
@@ -611,8 +624,14 @@ fn linked_attack_permission_still_publishes_its_selected_trigger() {
         runner.advance_until_stack_empty();
         assert_exert_priority(&runner, 0);
         let object = &runner.state().objects[&initiate];
-        assert_eq!(object.power, Some(if exert { 4 } else { 3 }));
-        assert_eq!(object.toughness, Some(if exert { 4 } else { 1 }));
+        assert_eq!(
+            object.power(Reader::Outside),
+            Some(if exert { 4 } else { 3 })
+        );
+        assert_eq!(
+            object.toughness(Reader::Outside),
+            Some(if exert { 4 } else { 1 })
+        );
         assert_eq!(object.has_keyword(&Keyword::Lifelink), exert);
     }
 }
@@ -732,7 +751,10 @@ fn triggered_only_grant_omits_standalone_exert_permission() {
             runner.advance_until_stack_empty();
             assert_eq!(life(&runner, P0), 21);
             assert_eq!(life(&runner, P1), 19);
-            assert_eq!(runner.state().objects[&warrior].power, Some(3));
+            assert_eq!(
+                runner.state().objects[&warrior].power(Reader::Outside),
+                Some(3)
+            );
         } else {
             assert_exert_priority(&runner, 0);
             assert_eq!(life(&runner, P0), 20);
@@ -932,7 +954,7 @@ fn activate_granted_exert(
     // Reach guard: the Cauldron grant put an exert-cost activation on the
     // Warrior and it resolved and exerted.
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         1,
         "ability resolved"
     );
@@ -953,12 +975,15 @@ fn first_exert_origin(events: &[GameEvent]) -> Option<ExertOrigin> {
 #[test]
 fn granted_exert_cost_activation_does_not_fire_the_attack_linked_trigger() {
     let (mut runner, warrior, bear) = warrior_with_granted_exert_activation(false);
-    let power_before = runner.state().objects[&warrior].power;
+    let power_before = runner.state().objects[&warrior].power(Reader::Outside);
 
     let events = activate_granted_exert(&mut runner, warrior, bear);
 
     assert_eq!(first_exert_origin(&events), Some(ExertOrigin::AbilityCost));
-    assert_eq!(runner.state().objects[&warrior].power, power_before);
+    assert_eq!(
+        runner.state().objects[&warrior].power(Reader::Outside),
+        power_before
+    );
     assert!(runner.state().stack.is_empty());
     assert!(!runner.state().objects[&warrior]
         .has_keyword(&engine::types::keywords::Keyword::Deathtouch));
@@ -970,14 +995,17 @@ fn granted_exert_cost_activation_does_not_fire_the_attack_linked_trigger() {
 #[test]
 fn granted_exert_cost_activation_still_fires_a_generic_observer() {
     let (mut runner, warrior, bear) = warrior_with_granted_exert_activation(true);
-    let power_before = runner.state().objects[&warrior].power;
+    let power_before = runner.state().objects[&warrior].power(Reader::Outside);
 
     activate_granted_exert(&mut runner, warrior, bear);
     runner.advance_until_stack_empty();
 
     assert_eq!(life(&runner, P1), 19);
     assert_eq!(life(&runner, P0), 21);
-    assert_eq!(runner.state().objects[&warrior].power, power_before);
+    assert_eq!(
+        runner.state().objects[&warrior].power(Reader::Outside),
+        power_before
+    );
 }
 
 /// Positive control: with the grant in play, the Warrior's own attack exert
@@ -985,13 +1013,15 @@ fn granted_exert_cost_activation_still_fires_a_generic_observer() {
 #[test]
 fn attack_exert_still_fires_the_linked_trigger_with_the_grant_in_play() {
     let (mut runner, warrior, _bear) = warrior_with_granted_exert_activation(false);
-    let power_before = runner.state().objects[&warrior].power.unwrap();
+    let power_before = runner.state().objects[&warrior]
+        .power(Reader::Outside)
+        .unwrap();
 
     let events = attack_with_exert(&mut runner, P0, warrior, true);
 
     assert_eq!(first_exert_origin(&events), Some(ExertOrigin::AttackCost));
     assert_eq!(
-        runner.state().objects[&warrior].power,
+        runner.state().objects[&warrior].power(Reader::Outside),
         Some(power_before + 1)
     );
 }
@@ -1182,7 +1212,10 @@ fn unconditional_copied_warrior_can_exert_again_after_real_db_restore() {
         1,
         "real companion Celebrant earns later combat"
     );
-    assert_eq!(runner.state().objects[&token].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&token].power(Reader::Outside),
+        Some(3)
+    );
     assert!(runner.state().objects[&token]
         .keywords
         .contains(&Keyword::Deathtouch));
@@ -1213,7 +1246,10 @@ fn unconditional_copied_warrior_can_exert_again_after_real_db_restore() {
         assert_exert_priority(&restored, 1);
         restored.advance_until_stack_empty();
         assert_exert_priority(&restored, 0);
-        assert_eq!(restored.state().objects[&token].power, Some(4));
+        assert_eq!(
+            restored.state().objects[&token].power(Reader::Outside),
+            Some(4)
+        );
         assert!(restored.state().objects[&token]
             .keywords
             .contains(&Keyword::Deathtouch));
@@ -1248,7 +1284,10 @@ fn croaking_counterpart_copy_exceptions_survive_real_db_restore() {
             .iter()
             .any(|known| known == subtype));
     }
-    assert_eq!(runner.state().objects[&source].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&source].power(Reader::Outside),
+        Some(4)
+    );
     assert_eq!(runner.state().objects[&source].color, vec![ManaColor::Red]);
     let outcome = runner.cast(counterpart).target_object(source).resolve();
     outcome.assert_zone(&[counterpart], Zone::Graveyard);
@@ -1272,14 +1311,26 @@ fn croaking_counterpart_copy_exceptions_survive_real_db_restore() {
     let token = tokens[0];
     let created = &runner.state().objects[&token];
     assert!(created.is_token);
-    assert_eq!((created.power, created.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            created.power(Reader::Outside),
+            created.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
     assert_eq!(created.color, vec![ManaColor::Green]);
     assert_eq!(created.card_types.subtypes, vec!["Frog".to_string()]);
     for trusted in [false, true] {
         let mut restored = restore_copy_with_real_db(runner.state(), trusted);
         let object = &restored.state().objects[&token];
         assert!(object.is_token);
-        assert_eq!((object.power, object.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(1))
+        );
         assert_eq!(object.color, vec![ManaColor::Green]);
         assert_eq!(object.card_types.subtypes, vec!["Frog".to_string()]);
         assert!(object.keywords.contains(&Keyword::Haste));
@@ -1645,6 +1696,34 @@ fn historical_parked_copy_permission_restores_before_resolution_extraction() {
         outcome.final_waiting_for(),
         WaitingFor::ReplacementChoice { .. }
     ));
+    // Encode the actual offered copies at the two event boundaries a historical
+    // save used. The production resolver now offers both sources in one event.
+    let ProposedEvent::CreateToken { appended, .. } = &mut runner
+        .state_mut()
+        .pending_replacement
+        .as_mut()
+        .expect("real token replacement")
+        .proposed
+    else {
+        panic!("Twinflame must offer a compound token event");
+    };
+    assert_eq!(appended.len(), 1);
+    let sibling = appended.pop().expect("the second Twinflame copy");
+    assert!(sibling.applied.is_empty());
+    assert_eq!(sibling.redirected_to, None);
+    let owner = runner
+        .state_mut()
+        .active_copy_token_mut()
+        .expect("Twinflame parked its token owner");
+    assert!(owner.remaining.is_empty());
+    owner.remaining.push_back(PendingCopyTokenBatch {
+        owner: sibling.owner,
+        copy: sibling
+            .copy
+            .expect("the second batch copies Combat Celebrant"),
+        count: sibling.count,
+    });
+
     let original = runner
         .state()
         .pending_replacement
@@ -2011,14 +2090,19 @@ fn granted_exert_then_vitalize_preserves_unconditional_attack_permission() {
     for exert in [false, true] {
         let (mut runner, warrior, bear, vitalize) =
             granted_exert_scenario("Bitterblade Warrior", BITTERBLADE_WARRIOR, false);
-        let power = runner.state().objects[&warrior].power.unwrap();
+        let power = runner.state().objects[&warrior]
+            .power(Reader::Outside)
+            .unwrap();
         let ability_events = activate_granted_exert(&mut runner, warrior, bear);
         assert_eq!(
             first_exert_origin(&ability_events),
             Some(ExertOrigin::AbilityCost)
         );
         assert!(attack_receipts(&ability_events).is_empty());
-        assert_eq!(runner.state().objects[&warrior].power, Some(power));
+        assert_eq!(
+            runner.state().objects[&warrior].power(Reader::Outside),
+            Some(power)
+        );
         assert!(!runner.state().objects[&warrior].has_keyword(&Keyword::Deathtouch));
         cast_vitalize_after_activation(&mut runner, warrior, vitalize);
         declare_exert_attacker(&mut runner, warrior);
@@ -2037,11 +2121,17 @@ fn granted_exert_then_vitalize_preserves_unconditional_attack_permission() {
         assert_exert_priority(&runner, 0);
         if exert {
             assert_eq!(attack_receipts(&events), vec![permission]);
-            assert_eq!(runner.state().objects[&warrior].power, Some(power + 1));
+            assert_eq!(
+                runner.state().objects[&warrior].power(Reader::Outside),
+                Some(power + 1)
+            );
             assert!(runner.state().objects[&warrior].has_keyword(&Keyword::Deathtouch));
         } else {
             assert!(exerted_events(&events).is_empty());
-            assert_eq!(runner.state().objects[&warrior].power, Some(power));
+            assert_eq!(
+                runner.state().objects[&warrior].power(Reader::Outside),
+                Some(power)
+            );
             assert!(!runner.state().objects[&warrior].has_keyword(&Keyword::Deathtouch));
         }
     }
@@ -2079,7 +2169,9 @@ fn granted_exert_then_cloudshift_allows_fresh_celebrant_attack() {
         Some(ExertOrigin::AbilityCost)
     );
     let old = ObjectIncarnationRef::from_object(&runner.state().objects[&celebrant]);
-    assert!(!runner.state().objects[&celebrant].counters.is_empty());
+    assert!(!runner.state().objects[&celebrant]
+        .counters(Reader::Outside)
+        .is_empty());
     assert_exert_priority(&runner, 0);
     let outcome = runner.cast(cloudshift).target_object(celebrant).resolve();
     let moves: Vec<_> = outcome
@@ -2112,7 +2204,7 @@ fn granted_exert_then_cloudshift_allows_fresh_celebrant_attack() {
     assert_eq!(fresh.object_id, old.object_id);
     assert_ne!(fresh, old);
     assert_eq!(returned.zone, Zone::Battlefield);
-    assert!(returned.counters.is_empty());
+    assert!(returned.counters(Reader::Outside).is_empty());
     assert!(!returned
         .abilities
         .iter()
@@ -2171,9 +2263,15 @@ fn exert_history_zone_change_live_replay_agree() {
         .iter()
         .filter_map(|entry| entry.command.as_ref())
         .find_map(|command| match command {
-            ResolvedRulesCommand::ObjectStatus(command)
+            ResolvedRulesCommand::ObjectEdit(command)
                 if command.object.object_id == celebrant
-                    && command.status == ResolvedObjectStatus::Exerted =>
+                    && matches!(
+                        command.edit,
+                        ResolvedObjectEdit::Status {
+                            status: ResolvedObjectStatus::Exerted,
+                            ..
+                        }
+                    ) =>
             {
                 Some(command.clone())
             }
@@ -2293,7 +2391,10 @@ fn exert_history_clears_on_live_commander_departure() {
         .resolve()
         .events()
         .to_vec();
-    assert_eq!(runner.state().objects[&bear].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
+        1
+    );
     assert_eq!(exerted_events(&events), vec![(paincaster, P0)]);
     assert!(runner.state().exerted_this_turn.contains(&paincaster));
     assert_exert_priority(&runner, 0);
@@ -2354,7 +2455,9 @@ fn mixed_attack_permissions_pay_only_the_selected_linked_occurrence() {
     for prior_exert in [false, true] {
         let (mut runner, source, bear, vitalize) =
             granted_exert_scenario("Mixed permissions", &mixed, true);
-        let power = runner.state().objects[&source].power.unwrap();
+        let power = runner.state().objects[&source]
+            .power(Reader::Outside)
+            .unwrap();
         if prior_exert {
             activate_granted_exert(&mut runner, source, bear);
             runner.advance_until_stack_empty();
@@ -2389,7 +2492,10 @@ fn mixed_attack_permissions_pay_only_the_selected_linked_occurrence() {
             runner.state().waiting_for,
             WaitingFor::ExertChoice { .. }
         ));
-        assert_eq!(runner.state().objects[&source].power, Some(power + 1));
+        assert_eq!(
+            runner.state().objects[&source].power(Reader::Outside),
+            Some(power + 1)
+        );
         assert!(runner.state().objects[&source].has_keyword(&Keyword::Deathtouch));
         assert!(
             runner.state().extra_phases.is_empty(),
@@ -2618,8 +2724,14 @@ fn separate_attackers_keep_their_own_permission_receipts() {
         .events;
     assert!(exerted_events(&events).is_empty());
     runner.advance_until_stack_empty();
-    assert_eq!(runner.state().objects[&first].power, Some(3));
-    assert_eq!(runner.state().objects[&second].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&first].power(Reader::Outside),
+        Some(3)
+    );
+    assert_eq!(
+        runner.state().objects[&second].power(Reader::Outside),
+        Some(2)
+    );
     assert!(!runner.state().objects[&second].has_keyword(&Keyword::Deathtouch));
     assert!(runner.state().stack.is_empty());
     assert!(!matches!(
@@ -2635,7 +2747,9 @@ fn historical_exert_events_preserve_linked_matching_without_inventing_an_actor()
     for actor_present in [false, true] {
         let (mut runner, source, _, _) =
             granted_exert_scenario("Bitterblade Warrior", BITTERBLADE_WARRIOR, true);
-        let power = runner.state().objects[&source].power.unwrap();
+        let power = runner.state().objects[&source]
+            .power(Reader::Outside)
+            .unwrap();
         declare_exert_attacker(&mut runner, source);
         let mut event =
             serde_json::json!({"type": "CreatureExerted", "data": {"object_id": source}});
@@ -2655,7 +2769,7 @@ fn historical_exert_events_preserve_linked_matching_without_inventing_an_actor()
         );
         runner.advance_until_stack_empty();
         assert_eq!(
-            runner.state().objects[&source].power,
+            runner.state().objects[&source].power(Reader::Outside),
             Some(power + 1),
             "historical receipt-less attack event still matches its linked trigger"
         );

@@ -14,6 +14,7 @@
 use crate::support::shared_card_db;
 use engine::game::coverage::card_face_gaps;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityDefinition, AbilityKind, Effect, TargetRef};
@@ -28,7 +29,7 @@ use engine::types::zones::Zone;
 
 fn counters(runner: &GameRunner, id: ObjectId, kind: CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&kind)
         .copied()
         .unwrap_or(0)
@@ -215,7 +216,10 @@ fn no_counters_adds_none() {
     let idx = activated_index(&runner, dathon);
     runner.activate(dathon, idx).target_object(ench).resolve();
     let obj = &runner.state().objects[&ench];
-    assert!(obj.counters.values().all(|n| *n == 0), "nothing to copy");
+    assert!(
+        obj.counters(Reader::Outside).values().all(|n| *n == 0),
+        "nothing to copy"
+    );
 }
 
 /// The object ids currently in `player`'s hand, in hand order.
@@ -330,7 +334,7 @@ fn casting_a_non_saga_enchantment_draws_without_damage() {
 }
 
 /// CR 603.1 + CR 121.1 + the Saga rider: casting a Saga draws the card AND
-/// has Dathon deal 2 damage to each opponent (P1: 20 -> 18). CR 714.3a: the Saga
+/// has Dathon deal 2 damage to each opponent (P1: 20 -> 18). CR 715.3a: the Saga
 /// enters with a lore counter and Chapter I resolves (a 2/2 white Vigilance
 /// Knight token), driven to rest without any prompt.
 #[test]

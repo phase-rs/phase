@@ -23,6 +23,7 @@ use engine::ai_support::{
     candidate_actions, legal_actions, witness_targeted_cast_offer, TargetedCastVerdict,
     PAYMENT_CONTINUATION_MAX_REDUCER_ATTEMPTS, TARGETED_CAST_OFFER_MAX_REDUCER_ATTEMPTS,
 };
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
@@ -485,7 +486,7 @@ fn flashback_from_graveyard_is_offered_and_completes() {
     assert_eq!(s.objects[&firebolt].zone, Zone::Exile, "CR 702.34a: exiled");
 }
 
-/// Actor (CR 723.5): P0 controls P1's turn. P1 has an Island, Treasonous Ogre
+/// Actor (CR 724.5): P0 controls P1's turn. P1 has an Island, Treasonous Ogre
 /// and Unsubstantiate; P0 makes P1's choices, and P1 pays the life.
 #[test]
 fn controlled_player_cast_is_offered_and_completes() {
@@ -577,7 +578,8 @@ fn arc_trail_two_slots_two_ogres_share_one_life_total() {
     assert_eq!(s.players[0].life, 1);
     assert_eq!(s.players[1].life, 18, "2 damage to the first target, P1");
     assert_eq!(
-        s.objects[&bear].damage_marked, 1,
+        s.objects[&bear].damage_marked(Reader::Outside),
+        1,
         "1 damage to the other target, the creature"
     );
 }

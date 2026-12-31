@@ -131,10 +131,10 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         let combat = state.combat.get_or_insert_with(CombatState::default);
         let mut info = AttackerInfo::new(id, AttackTarget::Player(PlayerId(1)), PlayerId(1));
         info.blocked = blocked;

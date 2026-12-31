@@ -26,6 +26,7 @@ vi.mock("../../scryfall.ts", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../scryfall.ts")>(),
   loadScryfallData: vi.fn(async () => scryfall.cards),
   loadPrintingsData: vi.fn(async () => scryfall.printings),
+  warmPrintingsShards: vi.fn(async () => "warmed" as const),
   resolveOracleIdSync: vi.fn((name: string) => scryfall.oracleIds.get(name) ?? null),
 }));
 vi.mock("../../../hooks/useDecks.ts", () => ({

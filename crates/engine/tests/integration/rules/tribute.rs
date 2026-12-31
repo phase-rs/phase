@@ -10,6 +10,7 @@
 
 #![allow(unused_imports)]
 use super::*;
+use engine::game::object_reads::Reader;
 
 use engine::types::ability::{ChoiceType, ChosenAttribute, TributeOutcome};
 use engine::types::counter::CounterType;
@@ -133,7 +134,9 @@ fn tribute_paid_applies_counters_and_records_outcome() {
     let obj = &runner.state().objects[&id];
 
     assert_eq!(
-        obj.counters.get(&CounterType::Plus1Plus1).copied(),
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(2),
         "paid tribute should add +1/+1 counters equal to Tribute N"
     );
@@ -154,7 +157,7 @@ fn tribute_declined_records_outcome_without_counters() {
     let obj = &runner.state().objects[&id];
 
     assert_eq!(
-        obj.counters
+        obj.counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -362,7 +365,7 @@ fn copy_token_of_tribute_creature_prompts_chosen_opponent_and_enters() {
     let token = copy_token(&runner).expect("the Tribute copy token must enter the battlefield");
     let obj = &runner.state().objects[&token];
     assert_eq!(
-        obj.counters
+        obj.counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .copied(),
         Some(2),
@@ -401,7 +404,7 @@ fn copy_token_of_tribute_creature_declined_records_outcome_and_enters() {
     let token = copy_token(&runner).expect("the Tribute copy token must enter the battlefield");
     let obj = &runner.state().objects[&token];
     assert_eq!(
-        obj.counters
+        obj.counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

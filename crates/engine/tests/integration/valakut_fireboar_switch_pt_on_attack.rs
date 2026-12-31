@@ -20,6 +20,7 @@
 //! 5/2 and the final assertion flips to red.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -40,7 +41,10 @@ fn power_toughness(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
         .objects
         .get(&id)
         .expect("object still present");
-    (obj.power.unwrap_or(0), obj.toughness.unwrap_or(0))
+    (
+        obj.power(Reader::Outside).unwrap_or(0),
+        obj.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 #[test]

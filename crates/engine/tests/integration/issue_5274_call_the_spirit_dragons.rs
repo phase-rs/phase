@@ -10,6 +10,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{AbilityKind, Effect, ForEachCategoryAction, IterationCategory};
@@ -102,7 +103,9 @@ fn call_the_spirit_dragons_upkeep_puts_counters_on_five_dragons_and_wins() {
             .any(|s| s.eq_ignore_ascii_case("Dragon"))
         {
             assert_eq!(
-                obj.counters.get(&CounterType::Plus1Plus1).copied(),
+                obj.counters(Reader::Outside)
+                    .get(&CounterType::Plus1Plus1)
+                    .copied(),
                 Some(1),
                 "{} should have one +1/+1 counter",
                 obj.name

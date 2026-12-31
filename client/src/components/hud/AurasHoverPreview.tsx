@@ -19,10 +19,10 @@ const ANCHOR_GAP_PX = 10;
  * full dialog — so what you glance at in hover is exactly what you'd
  * read in the dialog.
  *
- * Passive by design: the wrapper is `pointer-events-none`, so the cursor
- * passes straight through to whatever is underneath. This means leaving
- * the badge dismisses the popover cleanly (no "did I land in the
- * popover or just slide off the badge edge?" ambiguity), and clicking a
+ * Passive by design: the wrapper is `inert` and `pointer-events-none`, so
+ * keyboard focus cannot enter it and the cursor passes straight through to
+ * whatever is underneath. Leaving the badge dismisses the popover cleanly
+ * (no "did I land in the popover or slide off the badge edge?" ambiguity), and clicking a
  * card in the popover is impossible — to interact with an Aura the
  * player clicks the badge to open the full `<AttachmentsDialog>`. Click
  * = active mode; hover = passive mode. Two interaction lanes, one
@@ -79,10 +79,11 @@ export function AurasHoverPreview({ anchorEl, attachmentIds }: Props) {
       className="pointer-events-none fixed z-50"
       style={{ left: pos.left, top: pos.top, transform }}
       aria-hidden
+      inert
     >
       <div className="flex flex-wrap justify-center gap-2 rounded-2xl border border-violet-400/40 bg-slate-950/95 p-3 shadow-[0_18px_36px_rgba(0,0,0,0.55)] backdrop-blur-md">
         {attachmentIds.map((id) => (
-          <DialogAttachmentCard key={id} objectId={id} widthPx={CARD_W} />
+          <DialogAttachmentCard key={id} objectId={id} widthPx={CARD_W} readOnly />
         ))}
       </div>
     </div>,

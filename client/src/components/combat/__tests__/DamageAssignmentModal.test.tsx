@@ -2,19 +2,20 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { InteractionChoiceId, InteractionDamageAssignmentMode, InteractionId, InteractionResponseSpec, InteractionSubmission, ViewerInteraction } from "../../../adapter/generated/interaction";
 import type { CombatDamageAssignmentMode, CombatDamageSplit, GameAction, GameObject, WaitingFor } from "../../../adapter/types.ts";
-import { dispatchAction } from "../../../game/dispatch.ts";
+import { dispatchActionWithOutcome, reportActionError } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { buildGameObjectWithCoreTypes, buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { BlockerDamageAssignmentModal, DamageAssignmentModal } from "../DamageAssignmentModal.tsx";
 
 vi.mock("../../../game/dispatch.ts", () => ({
-  dispatchAction: vi.fn(),
+  dispatchActionWithOutcome: vi.fn(),
+  reportActionError: vi.fn(),
 }));
 
 function creature(id: number, name: string, power: number, toughness: number): GameObject {
@@ -183,7 +184,7 @@ function confirmDamage(assignments: [number, number][], trample = 0, controller 
   const confirm = button("Assign Damage");
   expect(confirm).toBeEnabled();
   fireEvent.click(confirm);
-  expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({
+  expect(dispatchActionWithOutcome).toHaveBeenCalledExactlyOnceWith({
     type: "AssignCombatDamage",
     data: { mode: "Normal", assignments, trample_damage: trample, controller_damage: controller },
   });
@@ -191,8 +192,9 @@ function confirmDamage(assignments: [number, number][], trample = 0, controller 
 
 describe("DamageAssignmentModal", () => {
   beforeEach(() => {
-    vi.mocked(dispatchAction).mockReset();
-    vi.mocked(dispatchAction).mockResolvedValue(undefined);
+    vi.mocked(dispatchActionWithOutcome).mockReset();
+    vi.mocked(dispatchActionWithOutcome).mockResolvedValue({ status: "applied" });
+    vi.mocked(reportActionError).mockReset();
     setCombatObjects();
   });
 
@@ -288,12 +290,12 @@ describe("DamageAssignmentModal", () => {
       if (submission.response.type === "assignDamage") {
         expect(submission.response.data.mode).toBe(submissionModes[mode]);
       }
-      expect(dispatchAction).not.toHaveBeenCalled();
+      expect(dispatchActionWithOutcome).not.toHaveBeenCalled();
       const confirm = button("Assign Damage");
       expect(confirm).toBeEnabled();
       fireEvent.click(confirm);
       fireEvent.click(confirm);
-      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
+      expect(dispatchActionWithOutcome).toHaveBeenCalledExactlyOnceWith(action);
     });
 
     it.each(["matching schema", "state without interaction"])("uses the ordinary total from %s", (authority) => {
@@ -330,7 +332,7 @@ describe("DamageAssignmentModal", () => {
       for (const increment of screen.getAllByRole("button", { name: "+" })) fireEvent.click(increment);
       expect(button("Assign Damage")).toBeEnabled();
       fireEvent.click(button("Assign Damage"));
-      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
+      expect(dispatchActionWithOutcome).toHaveBeenCalledExactlyOnceWith(action);
     });
 
     it.each(["stale schema", "no interaction"])("uses the state's zero ordinary total with %s", (interaction) => {
@@ -384,7 +386,7 @@ describe("DamageAssignmentModal", () => {
       fireEvent.click(screen.getByRole("radio", { name: modeLabels.AsThoughUnblocked }));
       expect(screen.getByRole("heading", { name: "Assign Damage" })).toBeInTheDocument();
       fireEvent.click(button("Assign Damage"));
-      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({
+      expect(dispatchActionWithOutcome).toHaveBeenCalledExactlyOnceWith({
         type: "AssignCombatDamage",
         data: { mode: "AsThoughUnblocked", assignments: [], trample_damage: 0, controller_damage: 0 },
       });
@@ -406,7 +408,7 @@ describe("DamageAssignmentModal", () => {
       const confirm = button("Assign Damage");
       expect(confirm).toBeDisabled();
       fireEvent.click(confirm);
-      expect(dispatchAction).not.toHaveBeenCalled();
+      expect(dispatchActionWithOutcome).not.toHaveBeenCalled();
     });
 
     it("treats an older prompt with no mode list as normal-only", () => {
@@ -446,7 +448,7 @@ describe("DamageAssignmentModal", () => {
 
     fireEvent.click(assignButton);
 
-    expect(dispatchAction).toHaveBeenCalledWith({
+    expect(dispatchActionWithOutcome).toHaveBeenCalledWith({
       type: "AssignCombatDamage",
       data: {
         mode: "Normal",
@@ -481,6 +483,20 @@ describe("DamageAssignmentModal", () => {
       }, suggestion);
       fireEvent.click(button(lethalFirstTitle));
       confirmDamage(suggestion.assignments, suggestion.trample_damage, suggestion.controller_damage);
+    });
+
+    it("splits an unblocked trample-over-planeswalkers attacker between the planeswalker and its controller", () => {
+      renderDamagePrompt({
+        blockers: [],
+        total_damage: 7,
+        attack_target: planeswalkerTarget,
+        trample: "OverPlaneswalkers",
+        pw_loyalty: 3,
+        pw_controller: 1,
+      }, { assignments: [], trample_damage: 3, controller_damage: 4 }, 7);
+      expect(screen.getByText("PW Controller (Trample Over PW)")).toBeInTheDocument();
+      fireEvent.click(button(lethalFirstTitle));
+      confirmDamage([], 3, 4);
     });
 
     it("replaces a conflicting draft and is idempotent", () => {
@@ -672,7 +688,7 @@ describe("DamageAssignmentModal", () => {
       expect(assignButton).toBeEnabled();
       fireEvent.click(assignButton);
 
-      expect(dispatchAction).toHaveBeenCalledWith({
+      expect(dispatchActionWithOutcome).toHaveBeenCalledWith({
         type: "AssignCombatDamage",
         data: { mode: "Normal", assignments: [[20, 2]], trample_damage: 4, controller_damage: 0 },
       });
@@ -688,7 +704,7 @@ describe("DamageAssignmentModal", () => {
       const assignButton = screen.getByRole("button", { name: "Assign Damage" });
       expect(assignButton).toBeDisabled();
       fireEvent.click(assignButton);
-      expect(dispatchAction).not.toHaveBeenCalled();
+      expect(dispatchActionWithOutcome).not.toHaveBeenCalled();
     });
 
     it("fills the planeswalker controller row under trample over planeswalkers", () => {
@@ -725,7 +741,7 @@ describe("DamageAssignmentModal", () => {
       );
       fireEvent.click(screen.getByRole("button", { name: "Assign Damage" }));
 
-      expect(dispatchAction).toHaveBeenCalledWith({
+      expect(dispatchActionWithOutcome).toHaveBeenCalledWith({
         type: "AssignCombatDamage",
         data: { mode: "Normal", assignments: [[20, 2]], trample_damage: 3, controller_damage: 2 },
       });
@@ -750,7 +766,7 @@ describe("DamageAssignmentModal", () => {
       );
       fireEvent.click(screen.getByRole("button", { name: "Assign Damage" }));
 
-      expect(dispatchAction).toHaveBeenCalledWith({
+      expect(dispatchActionWithOutcome).toHaveBeenCalledWith({
         type: "AssignBlockerDamage",
         data: {
           assignments: [
@@ -773,10 +789,140 @@ describe("DamageAssignmentModal", () => {
       expect(clear).toBeDisabled();
       fireEvent.click(button("Assign the remaining 3 damage to Guard B"));
       fireEvent.click(button("Assign Damage"));
-      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({
+      expect(dispatchActionWithOutcome).toHaveBeenCalledExactlyOnceWith({
         type: "AssignBlockerDamage",
         data: { assignments: [[20, 0], [21, 3]] },
       });
+    });
+  });
+
+  describe("engine refusal", () => {
+    // Thrasta, Tempest's Roar (7/7, "Trample, haste" / "Trample over planeswalkers") attacks
+    // Jace Beleren; Lightning Bolt ("Lightning Bolt deals 3 damage to any target.") removes Jace
+    // from combat, then Grizzly Bears blocks. The engine still publishes the trample-over-
+    // planeswalkers prompt with Jace's controller and no loyalty, and no live attack target.
+    function renderThrastaAfterJaceDeparts() {
+      const prompt: DamageWaitingFor = {
+        type: "AssignCombatDamage",
+        data: {
+          player: 0,
+          attacker_id: 10,
+          total_damage: 7,
+          blockers: [{ blocker_id: 20, lethal_minimum: 2 }],
+          trample: "OverPlaneswalkers",
+          defending_player: 1,
+          attack_target: planeswalkerTarget,
+          pw_controller: 1,
+        },
+      };
+      useGameStore.setState({
+        gameState: buildGameState({
+          objects: buildObjectMap(
+            creature(10, "Thrasta, Tempest's Roar", 7, 7),
+            creature(20, "Grizzly Bears", 2, 2),
+          ),
+          waiting_for: prompt,
+          derived: {
+            attack_targets: {},
+            combat_damage_normal_total: 7,
+            combat_damage_suggestion: { assignments: [[20, 2]], trample_damage: 0, controller_damage: 5 },
+          },
+        }),
+      });
+      render(<DamageAssignmentModal data={prompt.data} />);
+    }
+
+    it("shows the departed-planeswalker division again with its draft after the engine refuses it", async () => {
+      const refusal = new Error("Combat damage division names the defending player twice");
+      vi.mocked(dispatchActionWithOutcome).mockResolvedValueOnce({ status: "refused", error: refusal });
+      renderThrastaAfterJaceDeparts();
+
+      // 2 to the Bears, 2 to the departed planeswalker's row and 3 to its controller: the
+      // advisory gate allows it, and the engine validator refuses it.
+      fireEvent.click(button("Assign lethal damage to Grizzly Bears"));
+      const [, planeswalkerIncrement] = screen.getAllByRole("button", { name: "+" });
+      fireEvent.click(planeswalkerIncrement);
+      fireEvent.click(planeswalkerIncrement);
+      fireEvent.click(button("Assign the remaining 3 damage to PW Controller (Trample Over PW)"));
+      const refusedAction: DamageAction = {
+        type: "AssignCombatDamage",
+        data: { mode: "Normal", assignments: [[20, 2]], trample_damage: 2, controller_damage: 3 },
+      };
+      const confirm = button("Assign Damage");
+      expect(confirm).toBeEnabled();
+      fireEvent.click(confirm);
+      fireEvent.click(confirm);
+      expect(screen.queryByRole("button", { name: "Assign Damage" })).not.toBeInTheDocument();
+      expect(dispatchActionWithOutcome).toHaveBeenCalledExactlyOnceWith(refusedAction);
+
+      // The refusal is reported and the modal returns with the refused draft.
+      expect(await screen.findByRole("button", { name: "Assign Damage" })).toBeEnabled();
+      expect(reportActionError).toHaveBeenCalledExactlyOnceWith(refusal, refusedAction);
+      expect(screen.getByText(/Remaining: 0/)).toBeInTheDocument();
+
+      // Clearing the planeswalker row frees exactly its 2 damage: the Bears' 2 and the
+      // controller's 3 survived the refusal.
+      fireEvent.click(button("Clear damage assigned to Planeswalker (loyalty: 0)"));
+      fireEvent.click(button("Assign the remaining 2 damage to PW Controller (Trample Over PW)"));
+      const applied = Promise.resolve({ status: "applied" } as const);
+      vi.mocked(dispatchActionWithOutcome).mockReturnValueOnce(applied);
+      fireEvent.click(button("Assign Damage"));
+      expect(dispatchActionWithOutcome).toHaveBeenLastCalledWith({
+        type: "AssignCombatDamage",
+        data: { mode: "Normal", assignments: [[20, 2]], trample_damage: 0, controller_damage: 5 },
+      });
+      expect(dispatchActionWithOutcome).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        await applied;
+      });
+      expect(screen.queryByRole("button", { name: "Assign Damage" })).not.toBeInTheDocument();
+      expect(reportActionError).toHaveBeenCalledOnce();
+    });
+
+    it("keeps a superseded division hidden without reporting it", async () => {
+      const superseded = Promise.resolve({ status: "superseded", cause: "later-board" } as const);
+      vi.mocked(dispatchActionWithOutcome).mockReturnValueOnce(superseded);
+      renderThrastaAfterJaceDeparts();
+
+      fireEvent.click(button(lethalFirstTitle));
+      fireEvent.click(button("Assign Damage"));
+      expect(dispatchActionWithOutcome).toHaveBeenCalledExactlyOnceWith({
+        type: "AssignCombatDamage",
+        data: { mode: "Normal", assignments: [[20, 2]], trample_damage: 0, controller_damage: 5 },
+      });
+      await act(async () => {
+        await superseded;
+      });
+      expect(screen.queryByRole("button", { name: "Assign Damage" })).not.toBeInTheDocument();
+      expect(reportActionError).not.toHaveBeenCalled();
+    });
+
+    it("shows a refused banding division again with its draft", async () => {
+      // CR 510.1d + CR 702.22k: Hill Giant (3/3) blocking a band of Benalish Hero
+      // ("Banding (...)") and Grizzly Bears.
+      setObjects([
+        creature(40, "Hill Giant", 3, 3),
+        creature(50, "Benalish Hero", 1, 1),
+        creature(51, "Grizzly Bears", 2, 2),
+      ]);
+      const refusal = new Error("The engine refused the division");
+      vi.mocked(dispatchActionWithOutcome).mockResolvedValueOnce({ status: "refused", error: refusal });
+      render(
+        <BlockerDamageAssignmentModal
+          data={{ player: 0, blocker_id: 40, total_damage: 3, attackers: [50, 51] }}
+        />,
+      );
+
+      fireEvent.click(button("Assign the remaining 3 damage to Benalish Hero"));
+      fireEvent.click(button("Assign Damage"));
+      expect(screen.queryByRole("button", { name: "Assign Damage" })).not.toBeInTheDocument();
+      const action: GameAction = { type: "AssignBlockerDamage", data: { assignments: [[50, 3], [51, 0]] } };
+      expect(dispatchActionWithOutcome).toHaveBeenCalledExactlyOnceWith(action);
+
+      fireEvent.click(await screen.findByRole("button", { name: "Assign Damage" }));
+      expect(reportActionError).toHaveBeenCalledExactlyOnceWith(refusal, action);
+      expect(dispatchActionWithOutcome).toHaveBeenCalledTimes(2);
+      expect(dispatchActionWithOutcome).toHaveBeenLastCalledWith(action);
     });
   });
 });

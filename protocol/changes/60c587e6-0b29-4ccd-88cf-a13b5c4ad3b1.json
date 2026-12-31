@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "SayPhrase unless-cost adds repetitions and pace fields: an older client ignores them and pays after one click, while the new engine expects multiple timed sayings. Mixed-version games would pay the wrong cost; incompatible peers must be rejected."
+}

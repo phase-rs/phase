@@ -47,10 +47,10 @@ fn make_artifact(runner: &mut GameRunner, id: ObjectId) {
         .core_types
         .retain(|t| *t != CoreType::Creature);
     obj.card_types.core_types.push(CoreType::Artifact);
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
     obj.base_card_types = obj.card_types.clone();
 }
 

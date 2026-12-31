@@ -50,7 +50,7 @@ fn live_spell_announcement(state: &GameState) -> Option<ObjectId> {
 /// covered: its paid-cost events stay parked publicly and survive a cancel;
 /// routing them into a spell carrier would drop them on cancel, which needs the
 /// announcement-reversal machinery and is out of scope here. (Engine policy,
-/// compare CR 733.1: an activation is not offered a cancel once a cost is paid,
+/// compare CR 734.1: an activation is not offered a cancel once a cost is paid,
 /// so its carrier is not dropped with paid-cost events in it.)
 ///
 /// `next_wait` is the prompt the paying step is about to return; the live
@@ -280,8 +280,10 @@ pub(crate) fn stage_announcement_trigger_events(
         let mut collection = take_announcing(state, object_id)
             .or_else(|| {
                 state
-                    .pending_cast_at_mut(owner)
-                    .and_then(|pending| pending.activation_trigger_collection.take())
+                    .edit_pending_cast_at(owner, |pending| {
+                        pending.activation_trigger_collection.take()
+                    })
+                    .flatten()
             })
             .unwrap_or_else(|| Box::new(PendingActivationTriggerCollection::for_spell()));
         collection.collect(state, &new_events);
@@ -294,14 +296,15 @@ pub(crate) fn stage_announcement_trigger_events(
             collection,
         });
     } else {
-        let Some(pending) = state.pending_cast_at_mut(owner) else {
+        let Some(mut collection) = state.edit_pending_cast_at(owner, |pending| {
+            pending.begin_activation_trigger_collection();
+            pending
+                .activation_trigger_collection
+                .take()
+                .expect("begin_activation_trigger_collection installs a carrier")
+        }) else {
             return;
         };
-        pending.begin_activation_trigger_collection();
-        let mut collection = pending
-            .activation_trigger_collection
-            .take()
-            .expect("begin_activation_trigger_collection installs a carrier");
         collection.collect(state, &new_events);
         state.restore_pending_activation_trigger_collection(collection);
     }
@@ -360,10 +363,13 @@ pub(crate) fn begin_action(state: &mut GameState) {
     let Some(object_id) = live_spell_announcement(state) else {
         return;
     };
-    let collection = state
-        .pending_trigger_carrier_owner()
-        .and_then(|owner| state.pending_cast_at_mut(owner))
-        .and_then(|pending| pending.activation_trigger_collection.take());
+    let collection = state.pending_trigger_carrier_owner().and_then(|owner| {
+        state
+            .edit_pending_cast_at(owner, |pending| {
+                pending.activation_trigger_collection.take()
+            })
+            .flatten()
+    });
     if let Some(collection) = collection {
         state.in_flight_spell_trigger_carrier = Some(InFlightSpellTriggerCarrier {
             object_id,
@@ -375,7 +381,7 @@ pub(crate) fn begin_action(state: &mut GameState) {
 /// Action exit (with `state.waiting_for` already holding the action's
 /// result): stage what this action emitted if the announcement is still
 /// pending, and return a spell's carrier to the owner now holding the
-/// announcement. A carrier whose spell was cancelled is dropped (CR 733.1: no
+/// announcement. A carrier whose spell was cancelled is dropped (CR 734.1: no
 /// abilities trigger as a result of an undone action).
 pub(crate) fn end_action(state: &mut GameState, events: &[GameEvent]) {
     if !matches!(
@@ -388,11 +394,10 @@ pub(crate) fn end_action(state: &mut GameState, events: &[GameEvent]) {
         return;
     };
     if live_spell_announcement(state) == Some(carrier.object_id) {
-        if let Some(pending) = state
-            .pending_trigger_carrier_owner()
-            .and_then(|owner| state.pending_cast_at_mut(owner))
-        {
-            pending.activation_trigger_collection = Some(carrier.collection);
+        if let Some(owner) = state.pending_trigger_carrier_owner() {
+            state.edit_pending_cast_at(owner, |pending| {
+                pending.activation_trigger_collection = Some(carrier.collection);
+            });
         }
         return;
     }
@@ -403,7 +408,7 @@ pub(crate) fn end_action(state: &mut GameState, events: &[GameEvent]) {
     // abandoned one at its controller's departure; neither leaves a carrier.
     // What remains is an announcement the game reversed as illegal (a cast
     // during resolution, CR 608.2g, whose proposed spell is rejected, CR
-    // 601.2e): no abilities trigger as a result of it (CR 733.1).
+    // 601.2e): no abilities trigger as a result of it (CR 734.1).
     if !state.stack_paid_facts.contains_key(&carrier.object_id) {
         return;
     }
@@ -412,9 +417,9 @@ pub(crate) fn end_action(state: &mut GameState, events: &[GameEvent]) {
         "spell trigger carrier for {:?} outlived its CR 601.2i finalization",
         carrier.object_id
     );
-    let mut deferred = std::mem::take(&mut state.deferred_triggers);
-    carrier.collection.commit_into(state, &mut deferred);
-    state.deferred_triggers = deferred;
+    let mut committed = Vec::new();
+    carrier.collection.commit_into(state, &mut committed);
+    triggers::defer_pending(state, committed);
 }
 
 /// CR 601.2i: the spell became cast. Collect the finishing fragment (payment
@@ -437,6 +442,39 @@ pub(crate) fn commit_spell_announcement(
         AnnouncementEventScope::Unowned => events.len(),
     };
     commit_announcement_span(state, *collection, events, start);
+}
+
+/// CR 602.2a + CR 602.2b + CR 113.7a: the activation of `source_id` reached the
+/// stack as `entry_id`. Its targets were declared before that entry existed, so
+/// record it on each of this activation's `BecomesTarget` events: on the triggers
+/// its carrier already collected, and on the action's own events for a collector
+/// that has not read them yet. The recorded claims are compared with those
+/// events (CR 603.2c), so they follow them.
+pub(crate) fn bind_activation_targeting(
+    state: &mut GameState,
+    collection: Option<&mut PendingActivationTriggerCollection>,
+    source_id: ObjectId,
+    entry_id: ObjectId,
+    events: &mut [GameEvent],
+) {
+    let placed = crate::types::events::AbilityTargeter {
+        kind: crate::types::ability::StackAbilityKind::Activated,
+        stack_entry: Some(entry_id),
+    };
+    let mut bind =
+        |event: &mut GameEvent| super::casting::bind_ability_targeter(event, source_id, placed);
+    if let Some(collection) = collection {
+        collection.for_each_context_event_mut(&mut bind);
+    }
+    events
+        .iter_mut()
+        .chain(
+            state
+                .consumed_before_priority_trigger_events
+                .iter_mut()
+                .map(|claim| &mut claim.event),
+        )
+        .for_each(bind);
 }
 
 /// CR 602.2b + CR 603.3b: the activation reached the stack. A carrier-less
@@ -502,9 +540,9 @@ fn commit_announcement_span(
     .filter(|event| !retained.contains(event))
     .collect();
     collection.collect(state, &new_events);
-    let mut deferred = std::mem::take(&mut state.deferred_triggers);
-    collection.commit_into(state, &mut deferred);
-    state.deferred_triggers = deferred;
+    let mut committed = Vec::new();
+    collection.commit_into(state, &mut committed);
+    triggers::defer_pending(state, committed);
     // CR 400.7 + CR 601.2h: the priority pipeline clears the transient cast
     // payment stamps after a non-empty trigger collection; a committed
     // announcement is that collection for its span, so it clears them too.
@@ -543,15 +581,21 @@ pub(crate) fn publish_abandoned_announcement(state: &mut GameState, owner: Pendi
         0,
         &[],
     );
-    let Some(pending) = state.pending_cast_at_mut(owner) else {
+    let Some((object_id, is_spell, mut collection)) =
+        state.edit_pending_cast_at(owner, |pending| {
+            let is_spell = pending.activation_ability_index.is_none();
+            if !completed_prefix.is_empty() && !is_spell {
+                pending.begin_activation_trigger_collection();
+            }
+            (
+                pending.object_id,
+                is_spell,
+                pending.activation_trigger_collection.take(),
+            )
+        })
+    else {
         return;
     };
-    let object_id = pending.object_id;
-    let is_spell = pending.activation_ability_index.is_none();
-    if !completed_prefix.is_empty() && !is_spell {
-        pending.begin_activation_trigger_collection();
-    }
-    let mut collection = pending.activation_trigger_collection.take();
     if is_spell {
         if let Some(carried) = take_announcing(state, object_id) {
             collection = Some(carried);
@@ -570,9 +614,9 @@ pub(crate) fn publish_abandoned_announcement(state: &mut GameState, owner: Pendi
     if !completed_prefix.is_empty() {
         collection.collect(state, &completed_prefix);
     }
-    let mut deferred = std::mem::take(&mut state.deferred_triggers);
-    collection.commit_into(state, &mut deferred);
-    state.deferred_triggers = deferred;
+    let mut committed = Vec::new();
+    collection.commit_into(state, &mut committed);
+    triggers::defer_pending(state, committed);
 }
 
 /// Drains the completed-prefix ledger of the typed Cast cost root owned by
@@ -660,6 +704,7 @@ mod tests {
             player: PlayerId(0),
             source_id,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             ability_index: Some(0),
@@ -714,10 +759,13 @@ mod tests {
                     chosen: vec![ObjectId(1)],
                     paused_at_index: 0,
                     destination: Zone::Exile,
+                    library_position: None,
                     completion: PendingCostMoveCompletion::FinishPending,
                     requested_cost_count: None,
                     deferred_cost_events: vec![cast_event.clone()],
                     departure_record_indices: Vec::new(),
+                    completed_action: None,
+                    departure_snapshots: Vec::new(),
                 },
                 vec![cast_event],
             ),
@@ -731,6 +779,8 @@ mod tests {
                     completion: PendingSacrificeCostCompletion::SelectedNonSelf,
                     deferred_cost_events: vec![sac_event.clone()],
                     departure_record_indices: Vec::new(),
+                    completed_action: None,
+                    departure_snapshots: Vec::new(),
                 },
                 vec![sac_event],
             ),
@@ -746,6 +796,7 @@ mod tests {
                     remaining_cost: None,
                     deferred_cost_events: vec![turn_up_event.clone()],
                     departure_record_indices: Vec::new(),
+                    departure_snapshots: Vec::new(),
                 },
                 vec![turn_up_event],
             ),

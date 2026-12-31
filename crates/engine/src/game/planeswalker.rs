@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -99,11 +100,17 @@ fn loyalty_activation_cap(
     ability_index: usize,
     restriction_gates: Option<&super::restrictions::ActivationRestrictionStaticGates>,
 ) -> u32 {
-    let player_extra = state
-        .extra_loyalty_activations_this_turn
-        .get(&player)
-        .copied()
-        .unwrap_or(0);
+    // The Chain Veil grants its extra activation "for each planeswalker you
+    // control", so a permanent that isn't one now gets none (CR 101.1).
+    let player_extra = if obj.card_types.core_types.contains(&CoreType::Planeswalker) {
+        state
+            .extra_loyalty_activations_this_turn
+            .get(&player)
+            .copied()
+            .unwrap_or(0)
+    } else {
+        0
+    };
     // The permanent-scoped grant covers only the permanent's own ability: the
     // card's ruling (not CR text) says it does not apply to a loyalty ability the
     // permanent gained. CR 613.1f applies ability-adding effects in layer 6,
@@ -139,11 +146,10 @@ fn can_activate_loyalty_ability_impl(
         None => return false,
     };
 
-    // CR 306.5d: Must be a planeswalker on the battlefield controlled by player.
-    if !obj.card_types.core_types.contains(&CoreType::Planeswalker) {
-        return false;
-    }
-    if obj.zone != crate::types::zones::Zone::Battlefield {
+    // CR 606.3: "a loyalty ability of a permanent they control": the permanent
+    // need not be a planeswalker (Grand Master of Flowers, Robaran Mercenaries).
+    // CR 702.26b: a phased-out permanent is treated as though it does not exist.
+    if !obj.is_phased_in_permanent() {
         return false;
     }
     if obj.controller != player {
@@ -176,6 +182,17 @@ fn can_activate_loyalty_ability_impl(
         return false;
     }
 
+    // CR 702.61a: While a spell with split second is on the stack, players can't
+    // cast spells or activate abilities that aren't mana abilities. The untaxed
+    // loyalty fast path in `handle_activate_loyalty` does NOT route through
+    // `casting::activation_verdict`, the single activation-legality authority
+    // that owns this guard for ordinary activated abilities, so it must be
+    // consulted here — this function is the single legality authority for both
+    // the available-actions enumeration and `handle_activate_loyalty` (CR 606.3).
+    if super::casting::split_second_prevents_activation(state, ability) {
+        return false;
+    }
+
     // CR 602.5 + CR 603.2a: A `CantBeActivated` prohibition scoped to loyalty
     // abilities (The Immortal Sun — `kind = Some(Loyalty)`) blocks activation on
     // the loyalty path too. The untaxed loyalty fast path in
@@ -184,6 +201,12 @@ fn can_activate_loyalty_ability_impl(
     // consulted here — this function is the single legality authority for both the
     // available-actions enumeration and `handle_activate_loyalty` (CR 606.3).
     if super::casting::is_blocked_by_cant_be_activated(state, player, planeswalker_id, ability) {
+        return false;
+    }
+
+    // CR 602.5 + CR 117.1b + CR 606.2: Honor time-scoped activation prohibitions
+    // on the untaxed loyalty fast path as well.
+    if super::casting::is_blocked_by_cant_activate_during(state, player, planeswalker_id, ability) {
         return false;
     }
 
@@ -262,7 +285,7 @@ pub fn handle_activate_loyalty_with_payment_mode(
         let ability_def = &obj.abilities[ability_index];
         (
             parse_loyalty_cost(ability_def),
-            obj.loyalty.unwrap_or(0) as i32,
+            obj.loyalty(Reader::Rule).unwrap_or(0) as i32,
             ability_def.clone(),
         )
     };
@@ -424,10 +447,10 @@ pub fn handle_activate_loyalty_with_payment_mode(
 
 /// CR 606.3 + CR 606.1: Record a loyalty-ability activation against both the
 /// per-permanent counter (`loyalty_activations_this_turn` — gates re-activation
-/// of this planeswalker) and the per-player counter
+/// of this permanent) and the per-player unfiltered count
 /// (`loyalty_abilities_activated_this_turn` — read by
-/// `QuantityRef::LoyaltyAbilitiesActivatedThisTurn` for The Chain Veil's
-/// intervening-if trigger).
+/// `QuantityRef::LoyaltyAbilitiesActivatedThisTurn` when it has no source
+/// filter).
 ///
 /// CR 606.3 + CR 602.5b: The per-permanent counter persists across same-turn
 /// control changes (it's a property of the permanent, not the activator).
@@ -490,8 +513,7 @@ fn finalize_loyalty_activation(
         pw_id,
         &cost,
         Some(ability_index),
-        &mut resolved.context.cost_removed_counter_amount,
-        &mut resolved.context.loyalty_counters_removed,
+        &mut resolved.context,
         events,
     )? {
         super::casting::PaymentOutcome::Paid => {
@@ -541,6 +563,8 @@ fn complete_loyalty_activation(
     let record = super::casting::take_activation_record(&mut resolved, player)?;
     record_loyalty_activation(state, pw_id, player);
 
+    let entry_id = ObjectId(state.next_object_id);
+    state.next_object_id += 1;
     let assigned_targets = declared_targets_in_chain(&resolved);
     let crime_candidate = super::casting::targets_commit_crime(state, &assigned_targets, player);
     emit_targeting_events(
@@ -549,13 +573,14 @@ fn complete_loyalty_activation(
         pw_id,
         player,
         Some(crate::types::events::Targeter::Ability(
-            crate::types::ability::StackAbilityKind::Activated,
+            crate::types::events::AbilityTargeter {
+                kind: crate::types::ability::StackAbilityKind::Activated,
+                stack_entry: Some(entry_id),
+            },
         )),
         events,
     );
 
-    let entry_id = ObjectId(state.next_object_id);
-    state.next_object_id += 1;
     // CR 603.4: Stamp the loyalty-ability index for per-turn resolution tracking.
     let mut resolved_with_idx = resolved;
     resolved_with_idx.ability_index = Some(ability_index);
@@ -685,8 +710,8 @@ mod tests {
         obj.card_types.core_types.push(CoreType::Planeswalker);
         // CR 306.5b: A planeswalker's loyalty IS the count of loyalty counters
         // on it. Seed both so the field and counter map start in sync.
-        obj.loyalty = Some(loyalty);
-        obj.counters
+        obj.set_loyalty(Some(loyalty));
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Loyalty, loyalty);
         obj.abilities = Arc::new(abilities);
         obj.entered_battlefield_turn = Some(state.turn_number);
@@ -714,7 +739,7 @@ mod tests {
         let result = handle_activate_loyalty(&mut state, PlayerId(0), pw, 0, &mut events);
 
         assert!(result.is_ok());
-        assert_eq!(state.objects[&pw].loyalty, Some(4)); // 3 + 1
+        assert_eq!(state.objects[&pw].loyalty(Reader::Outside), Some(4)); // 3 + 1
         assert!(state.objects[&pw].loyalty_activations_this_turn > 0);
         assert!(!state.stack.is_empty()); // ability on stack
     }
@@ -741,7 +766,7 @@ mod tests {
         let result = handle_activate_loyalty(&mut state, PlayerId(0), pw, 0, &mut events);
 
         assert!(result.is_ok());
-        assert_eq!(state.objects[&pw].loyalty, Some(2)); // 5 - 3
+        assert_eq!(state.objects[&pw].loyalty(Reader::Outside), Some(2)); // 5 - 3
     }
 
     /// CR 606.5 + CR 107.3: a `[−X]` loyalty ability (modeled as removing X
@@ -793,13 +818,13 @@ mod tests {
         apply_as_current(&mut state, GameAction::ChooseX { value: 4 })
             .expect("choosing X=4 must be accepted");
         assert_eq!(
-            state.objects[&pw].loyalty,
+            state.objects[&pw].loyalty(Reader::Outside),
             Some(2),
             "loyalty must drop by the chosen X (6 - 4)"
         );
         assert_eq!(
             state.objects[&pw]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty)
                 .copied()
                 .unwrap_or(0),
@@ -860,7 +885,7 @@ mod tests {
         )
         .expect("first loyalty activation must be accepted");
         state.stack.clear();
-        let loyalty_after_first_activation = state.objects[&pw].loyalty;
+        let loyalty_after_first_activation = state.objects[&pw].loyalty(Reader::Outside);
 
         let result = apply_as_current(
             &mut state,
@@ -880,7 +905,8 @@ mod tests {
             "the rejected `[−X]` activation must not prompt for X"
         );
         assert_eq!(
-            state.objects[&pw].loyalty, loyalty_after_first_activation,
+            state.objects[&pw].loyalty(Reader::Outside),
+            loyalty_after_first_activation,
             "the rejected `[−X]` activation must not remove loyalty counters"
         );
         assert!(
@@ -1077,12 +1103,7 @@ mod tests {
         assert!(state.objects[&pw].loyalty_activations_this_turn > 0);
         assert!(!state.stack.is_empty());
 
-        // Non-walker holder pin (P1-R2 preservation): the same quoted def
-        // direct-installed on a non-walker object refuses via the planeswalker
-        // type check (`:88`) — which precedes the restriction consult
-        // (`:155-172`) — both before and after the attach. Pins
-        // gate-structural stability, not the fix; excluded from the revert-red
-        // claim.
+        // CR 606.3: the permanent need not be a planeswalker.
         let holder = create_object(
             &mut state,
             CardId(777),
@@ -1093,13 +1114,17 @@ mod tests {
         state.objects.get_mut(&holder).unwrap().abilities = Arc::new(vec![quoted_def]);
         state.stack.clear();
         state.phase = Phase::PreCombatMain;
-        state.active_player = PlayerId(0);
+        state.active_player = PlayerId(1);
         state.priority_player = PlayerId(0);
         let result = handle_activate_loyalty(&mut state, PlayerId(0), holder, 0, &mut events);
         assert!(
             result.is_err(),
-            "non-walker holder must refuse pre- and post-fix"
+            "off-turn activation must refuse (AsSorcery)"
         );
+        state.active_player = PlayerId(0);
+        let result = handle_activate_loyalty(&mut state, PlayerId(0), holder, 0, &mut events);
+        assert!(result.is_ok(), "own-main-empty activation must allow");
+        assert_eq!(state.objects[&holder].loyalty_activations_this_turn, 1);
     }
 
     /// Build the Phase 3 activation board: Bolas(4) with one hand-built printed
@@ -1161,7 +1186,7 @@ mod tests {
             let obj = state.objects.get_mut(&bolas).unwrap();
             obj.base_abilities = Arc::clone(&obj.abilities);
             obj.base_card_types = obj.card_types.clone();
-            obj.base_loyalty = obj.loyalty;
+            obj.base_loyalty = obj.loyalty(Reader::Outside);
             // Hand-built equivalent of the refused verbatim grant line (same
             // source filter the parser used to lower): the runtime authority
             // is tested in isolation from the parser refusal.
@@ -1225,7 +1250,7 @@ mod tests {
             let obj = state.objects.get_mut(&donor).unwrap();
             obj.base_abilities = Arc::clone(&obj.abilities);
             obj.base_card_types = obj.card_types.clone();
-            obj.base_loyalty = obj.loyalty;
+            obj.base_loyalty = obj.loyalty(Reader::Outside);
         }
 
         // CR 113.2c + CR 201.5a: the donated copies carry the provider's
@@ -1289,12 +1314,12 @@ mod tests {
             "untargeted activation must return to priority, got {waiting:?}"
         );
         assert_eq!(
-            state.objects[&bolas].loyalty,
+            state.objects[&bolas].loyalty(Reader::Outside),
             Some(5),
             "Bolas pays the donated +1 (4→5)"
         );
         assert_eq!(
-            state.objects[&donor].loyalty,
+            state.objects[&donor].loyalty(Reader::Outside),
             Some(3),
             "donor loyalty unchanged by Bolas's activation"
         );
@@ -1355,7 +1380,7 @@ mod tests {
         )
         .expect("donated -3 must reach target selection");
         assert_eq!(
-            state.objects[&bolas].loyalty,
+            state.objects[&bolas].loyalty(Reader::Outside),
             Some(4),
             "loyalty unchanged before target selection"
         );
@@ -1387,12 +1412,12 @@ mod tests {
         )
         .expect("target selection must complete");
         assert_eq!(
-            state.objects[&bolas].loyalty,
+            state.objects[&bolas].loyalty(Reader::Outside),
             Some(1),
             "Bolas pays the donated -3 after targets are announced (4→1)"
         );
         assert_eq!(
-            state.objects[&donor].loyalty,
+            state.objects[&donor].loyalty(Reader::Outside),
             Some(3),
             "donor loyalty unchanged by Bolas's activation"
         );
@@ -1510,7 +1535,7 @@ mod tests {
             "carriage dropped → off-turn activation must allow (green-when-should-be-red), got {result:?}"
         );
         assert_eq!(
-            state.objects[&bolas].loyalty,
+            state.objects[&bolas].loyalty(Reader::Outside),
             Some(5),
             "the uncarriaged activation still pays on Bolas (4→5)"
         );
@@ -1820,7 +1845,7 @@ mod tests {
 
         // Loyalty is NOT deducted yet — cost is paid after target selection.
         assert_eq!(
-            state.objects[&pw].loyalty,
+            state.objects[&pw].loyalty(Reader::Outside),
             Some(4),
             "loyalty unchanged before target selection"
         );

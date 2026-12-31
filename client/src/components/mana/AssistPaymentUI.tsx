@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { gameButtonClass } from "../ui/buttonStyles.ts";
@@ -17,7 +18,7 @@ import { AmountInput, parseAmount } from "./AmountInput.tsx";
 export function AssistPaymentUI() {
   const { t } = useTranslation("game");
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
   const canAct = useCanActForWaitingState();
 
   const isAssistPayment = waitingFor?.type === "AssistPayment";
@@ -52,7 +53,7 @@ export function AssistPaymentUI() {
   return (
     <AnimatePresence>
       <motion.div
-        className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center pb-4"
+        className="game-board-x pointer-events-none fixed bottom-0 z-40 flex justify-center pb-4"
         initial={{ y: 80, opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
         exit={{ y: 80, opacity: 0 }}

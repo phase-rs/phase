@@ -58,6 +58,11 @@
 //! placed at the first old key). The turn-26 dump's Stranglehold
 //! `CantSearchLibrary` definitions also gain `"subject":"Searcher"`, which
 //! the decoder now requires.
+//! The pre-0.129 `QuantityRef` tag must also be renamed
+//! (`"type":"SpellsCastThisTurn"` → `"type":"SpellsCast"`), which the decoder
+//! no longer accepts (the removed `LEGACY_SPELLS_CAST_LAST_TURN_2026Q4` shim in
+//! `docs/LEGACY-COMPAT.md`); that rename was applied in place after the digests
+//! above were recorded.
 
 use engine::types::game_state::{GameState, PersistedGameState, WaitingFor};
 

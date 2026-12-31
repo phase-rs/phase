@@ -9,6 +9,7 @@
 //! WotC ruling: "Yuna's last ability counts all counters that were on the
 //! permanent, not just +1/+1 counters."
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -173,7 +174,7 @@ fn yuna_does_not_trigger_when_the_departed_permanent_had_no_counters() {
     for creature in [yuna, recipient, bystander] {
         assert_eq!(
             commit.state().objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -259,7 +260,10 @@ fn delayed_that_many_uses_departure_counter_count_at_end_step() {
             .state()
             .objects
             .get(&recipient)
-            .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+            .and_then(|obj| obj
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied())
             .unwrap_or(0),
         3,
         "the delayed trigger must use the departed permanent's three counters"

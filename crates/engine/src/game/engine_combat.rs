@@ -1,4 +1,5 @@
 use crate::game::combat::{AttackTarget, DamageAssignment, DamageTarget, TrampleKind};
+use crate::game::object_reads::Reader;
 use crate::types::ability::{CostPaidObjectSnapshot, TargetRef, TriggerDefinitionRef};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
@@ -16,58 +17,187 @@ use super::turns;
 
 pub(super) fn handle_declare_attackers(
     state: &mut GameState,
-    player: PlayerId,
+    holder: PlayerId,
+    owner: PlayerId,
     attacks: &[(ObjectId, AttackTarget)],
     bands: &[Vec<ObjectId>],
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    if state.active_player != player {
+    // CR 805.10b + CR 724.5: the share is keyed to the decision owner the
+    // boundary already authorized — the submitter's own seat, or the
+    // controlled seat under turn-decision control. It is never re-derived
+    // from the connection here: re-deriving returned WrongPlayer whenever
+    // the two differed (Mindslaver), because no unstaged seat maps back to
+    // the owner through the submitter mapping. Each living member stages
+    // exactly once; staged members cannot resubmit (locked once confirmed).
+    let unstaged = super::combat::unstaged_attacking_team_members(state);
+    if !unstaged.contains(&owner) {
         return Err(EngineError::WrongPlayer);
     }
-    // CR 508.1a–e: run the full strict legality check BEFORE any tax is quoted, so
-    // an illegal declaration is rejected outright (and never opens a tax prompt)
-    // and nothing is tapped or committed on rejection. This is the single engine
-    // authority — the human submission is accept-or-reject, never rewritten.
-    super::combat::validate_attack_declaration(state, attacks, bands)
+    // The prompt must still be live for an unstaged member; a stale prompt
+    // (reissued past this holder) cannot stage.
+    if !unstaged.contains(&holder) {
+        return Err(EngineError::WrongPlayer);
+    }
+    stage_attack_share(state, owner, attacks, bands, events)
+}
+
+/// Stage one teammate's share, then either commit the now-complete combined
+/// declaration or re-issue the prompt to the next declarer. Shared by live
+/// submissions and the auto-pass loop's pre-committed empty shares.
+pub(super) fn stage_attack_share(
+    state: &mut GameState,
+    submitter: PlayerId,
+    attacks: &[(ObjectId, AttackTarget)],
+    bands: &[Vec<ObjectId>],
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    match super::combat::stage_team_attack_declaration(state, submitter, attacks, bands)
+        .map_err(EngineError::InvalidAction)?
+    {
+        super::combat::StagedAttackProgress::Complete { attacks, bands } => {
+            // Perf: the stage just validated this exact merged declaration on
+            // this exact `state` (reusing its one constraints build), so commit
+            // it without a third model rebuild. The validating
+            // `commit_staged_attack_declaration` stays for paths where the board
+            // may have moved since staging (auto-pass commit of older shares).
+            commit_validated_staged_attack_declaration(state, &attacks, &bands, events)
+        }
+        super::combat::StagedAttackProgress::Incomplete {
+            next,
+            reopened_reason,
+        } => {
+            let mut waiting =
+                super::combat::build_declare_attackers_waiting_for_cached(state, next);
+            if let (
+                crate::types::game_state::WaitingFor::DeclareAttackers {
+                    reopened_reason: slot,
+                    ..
+                },
+                Some(reason),
+            ) = (&mut waiting, reopened_reason)
+            {
+                *slot = Some(reason);
+            }
+            Ok(waiting)
+        }
+    }
+}
+
+/// The teammate on whose behalf `actor` stages: the unstaged living member
+/// the actor is the authorized submitter for (usually the actor itself).
+///
+/// Owner-derivation authority for the collapsed [`super::engine::apply`]
+/// boundary, which authenticates only the connection: under turn-decision
+/// control the controller's submission belongs to the controlled seat. Split
+/// boundaries (interaction slots, [`super::engine::apply_as_current`]) carry
+/// the owner already and must not re-derive it. The reducer stages for the
+/// owner it is given, never through this lookup.
+pub(super) fn unstaged_attacking_member_for_actor(
+    state: &GameState,
+    actor: PlayerId,
+) -> Option<PlayerId> {
+    super::combat::unstaged_attacking_team_members(state)
+        .into_iter()
+        .find(|member| {
+            super::turn_control::authorized_submitter_for_player(state, *member) == actor
+        })
+}
+
+/// Commit the staged shares as one combined declaration through the single
+/// existing path: full validation (requirements bar included), then the
+/// attack-tax prompt or the immediate commit, exactly as a single complete
+/// submission always did. The staged data is consumed (cleared) here, so a
+/// retry after a validation failure stages fresh.
+pub(super) fn commit_staged_attack_declaration(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let (attacks, bands) = super::combat::merge_staged_attack_declarations(state);
+    // Re-validate: the board may have changed since the shares were staged
+    // (debug actions act mid-step). The per-submit checks already passed, so
+    // this is the requirements bar plus a final legality confirmation.
+    super::combat::validate_attack_declaration(state, &attacks, &bands)
         .map_err(EngineError::InvalidAction)?;
+    commit_validated_staged_attack_declaration(state, &attacks, &bands, events)
+}
+
+/// Commit an already-validated merged declaration: skip validation and run the
+/// attack-tax prompt or the immediate commit. The caller must have validated
+/// `attacks`/`bands` against this exact `state` (the completing stage just
+/// did, reusing its constraints build). The staged data is consumed (cleared)
+/// here, mirroring the validating path.
+fn commit_validated_staged_attack_declaration(
+    state: &mut GameState,
+    attacks: &[(ObjectId, AttackTarget)],
+    bands: &[Vec<ObjectId>],
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    state.staged_attack_declarations.clear();
+    state.cached_attack_target_support = None;
+
+    // CR 506.7: answered from the declaration itself, before a cost or a tap can
+    // change it.
+    let required_attackers = super::combat::required_attackers(state, attacks);
 
     // CR 508.1g + CR 508.1h: enumerate the UnlessPay statics (Ghostly Prison,
     // Propaganda, Sphere of Safety, …) and lock the aggregate total. If any tax
     // applies, pause WITHOUT tapping/committing — snapshot the (already-validated)
     // proposal as `ObjectIncarnationRef`s (CR 508.1k + CR 400.7) so a creature that
     // changes zones during the pause is dropped on accept rather than attacking
-    // from a stale id.
+    // from a stale id. The representative pays for the combined declaration,
+    // exactly as the sole submitter always did.
     if let Some((total_cost, per_creature)) = super::combat::compute_attack_tax(state, attacks) {
         let (snap_attacks, snap_bands) =
             super::combat::snapshot_attack_declaration(state, attacks, bands);
         return Ok(WaitingFor::CombatTaxPayment {
-            player,
+            player: state.active_player,
             context: CombatTaxContext::Attacking,
             total_cost,
             per_creature,
             pending: CombatTaxPending::Attack {
                 attacks: snap_attacks,
                 bands: snap_bands,
+                required_attackers,
             },
         });
     }
 
     // CR 508.1f + CR 508.1k: no tax — commit the validated declaration now.
     let declaration_start = events.len();
-    super::combat::commit_attack_declaration(state, attacks, bands, events);
-    continue_declare_attackers_after_commit(state, player, attacks, declaration_start, events)
+    super::combat::commit_attack_declaration(state, attacks, bands, &required_attackers, events);
+    continue_declare_attackers_after_commit(state, attacks, declaration_start, events)
+}
+
+/// CR 701.43d + CR 702.154: the seat that decides an optional attack cost for
+/// `attacker` — its controller ("you may exert [this creature] as it
+/// attacks", "as this creature attacks, you may tap ..."). On a combined team
+/// attack (CR 805.10b) each attacker's own controller decides, so the prompt
+/// follows the attacker across the queue instead of staying parked on the
+/// declaration holder. Single-controller declarations read the same seat as
+/// before. Mirrors the damage-assignment controller lookup
+/// (`combat_damage::collect_damage_assignments`), including its
+/// active-player fallback for an attacker that left the object map.
+pub(super) fn attack_cost_decider(state: &GameState, attacker: ObjectId) -> PlayerId {
+    state
+        .objects
+        .get(&attacker)
+        .map(|object| object.controller)
+        .unwrap_or(state.active_player)
 }
 
 /// CR 508.1g + CR 508.2: post-commit continuation shared by the no-tax path and
 /// the tax-accept path — offer each optional "exert as it attacks" (CR 701.43d)
 /// and Enlist (CR 702.154) cost one at a time, deferring declaration triggers
 /// until the queue drains, then route through `finish_declare_attackers`.
+/// Each prompt is addressed to its own attacker's controller
+/// (`attack_cost_decider`), so a combined team attack (CR 805.10b) routes each
+/// decision to the right seat instead of wedging on the holder.
 /// `attacks` is the ACTUALLY-committed set (after any incarnation-mismatch drops
 /// on the accept path), so exert/enlist candidates and the empty-combat check
 /// reflect what really became attacking.
 fn continue_declare_attackers_after_commit(
     state: &mut GameState,
-    player: PlayerId,
     attacks: &[(ObjectId, AttackTarget)],
     declaration_start: usize,
     events: &mut Vec<GameEvent>,
@@ -76,15 +206,14 @@ fn continue_declare_attackers_after_commit(
     if let Some((first, rest)) = candidates.split_first() {
         state.pending_attack_trigger_events = events[declaration_start..].to_vec();
         return Ok(WaitingFor::ExertChoice {
-            player,
+            player: attack_cost_decider(state, first.attacker),
             attacker: first.attacker,
             permission: first.permission.clone(),
             remaining: rest.to_vec(),
         });
     }
 
-    if let Some(waiting_for) = next_enlist_choice(state, player, enlist_candidates(state, attacks))
-    {
+    if let Some(waiting_for) = next_enlist_choice(state, enlist_candidates(state, attacks)) {
         state.pending_attack_trigger_events = events[declaration_start..].to_vec();
         return Ok(waiting_for);
     }
@@ -195,9 +324,12 @@ fn current_enlist_candidates(state: &GameState) -> Vec<ObjectId> {
     enlist_candidates(state, &attacks)
 }
 
+/// CR 702.154 + CR 805.10b: the next Enlist prompt, addressed to the prompted
+/// attacker's own controller (`attack_cost_decider`) — not the declaration
+/// holder — so each seat of a combined team attack decides its own creatures.
+/// Attackers with no eligible tap set are skipped before addressing.
 pub(super) fn next_enlist_choice(
     state: &GameState,
-    player: PlayerId,
     candidates: Vec<ObjectId>,
 ) -> Option<WaitingFor> {
     let mut remaining = candidates;
@@ -206,7 +338,7 @@ pub(super) fn next_enlist_choice(
         let eligible = enlist_eligible_targets(state, attacker);
         if !eligible.is_empty() {
             return Some(WaitingFor::EnlistChoice {
-                player,
+                player: attack_cost_decider(state, attacker),
                 attacker,
                 eligible,
                 remaining,
@@ -216,11 +348,8 @@ pub(super) fn next_enlist_choice(
     None
 }
 
-pub(super) fn next_current_enlist_choice(
-    state: &GameState,
-    player: PlayerId,
-) -> Option<WaitingFor> {
-    next_enlist_choice(state, player, current_enlist_candidates(state))
+pub(super) fn next_current_enlist_choice(state: &GameState) -> Option<WaitingFor> {
+    next_enlist_choice(state, current_enlist_candidates(state))
 }
 
 fn enlist_eligible_targets(state: &GameState, attacker: ObjectId) -> Vec<ObjectId> {
@@ -303,6 +432,9 @@ pub(super) fn apply_attack_enlist(
         return Ok(());
     };
     let snapshot = CostPaidObjectSnapshot::capture(obj, obj.snapshot_public_characteristics());
+    // CR 702.154a + CR 109.5: "you may tap up to one untapped creature you control":
+    // the attacking creature's controller pays.
+    let payer = attack_cost_decider(state, attacker);
 
     // CR 508.1g + CR 702.154b + CR 701.26a: the enlisted creature is tapped to
     // pay an optional attack cost, so route it through the single tap-cost
@@ -311,7 +443,7 @@ pub(super) fn apply_attack_enlist(
     // which already excludes such creatures at the offer layer. Unlike the
     // attacker-declaration tap (CR 508.1f), this tap IS a cost and is not exempt.
     let tap_event_start = events.len();
-    crate::game::restrictions::tap_permanent_for_cost(state, tapped, events)?;
+    crate::game::restrictions::tap_permanent_for_cost(state, payer, tapped, events)?;
 
     let enlisted = GameEvent::CreatureEnlisted {
         attacker,
@@ -333,6 +465,12 @@ fn process_declaration_triggers_with_delayed_phase(
     trigger_events: &[GameEvent],
     events: &mut Vec<GameEvent>,
 ) -> Option<WaitingFor> {
+    // CR 117.5 + CR 508.2 + CR 509.2: the declaration is over and the active player
+    // would receive priority, so its prompt no longer stands while state-based
+    // actions are checked and the batch is placed.
+    state.set_waiting_for(WaitingFor::Priority {
+        player: super::engine::living_priority_seat(state),
+    });
     let waiting_before = state.waiting_for.clone();
     let mut batch_events = vec![GameEvent::PhaseChanged { phase: state.phase }];
     batch_events.extend_from_slice(trigger_events);
@@ -340,9 +478,43 @@ fn process_declaration_triggers_with_delayed_phase(
     // in the same choice.
     let outcome =
         triggers::process_triggers_with_delayed_declaration_events(state, &batch_events, events);
-    outcome.prompt.filter(|prompt| {
+    let prompt = outcome.prompt.filter(|prompt| {
         matches!(prompt, WaitingFor::OrderTriggers { .. }) || *prompt != waiting_before
-    })
+    });
+    if let Some(ref wf) = prompt {
+        triggers::publish_step_entry_settlement_prompt(state, wf);
+    }
+    prompt
+}
+
+/// CR 508.2 + CR 509.2 + CR 603.3b + CR 603.3d: settle a combat declaration's
+/// trigger batch (joined with any held step-entry triggers) and publish any
+/// resulting ordering or trigger-construction prompt while recording the living
+/// active priority seat. Shared by `finish_declare_attackers`,
+/// `handle_empty_attackers`, and `next_blocker_or_finish_declaration`.
+fn settle_declaration_triggers(
+    state: &mut GameState,
+    trigger_events: &[GameEvent],
+    events: &mut Vec<GameEvent>,
+) -> Result<Option<WaitingFor>, EngineError> {
+    if let Some(prompt) =
+        process_declaration_triggers_with_delayed_phase(state, trigger_events, events)
+    {
+        return Ok(Some(prompt));
+    }
+    // CR 603.3b (#531): if process_triggers paused on OrderTriggers (the active
+    // player has 2+ simultaneous triggers awaiting their ordering choice),
+    // surface that prompt instead of overwriting it with Priority.
+    if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }) {
+        let wf = state.waiting_for.clone();
+        triggers::publish_step_entry_settlement_prompt(state, &wf);
+        return Ok(Some(wf));
+    }
+    if let Some(waiting_for) = begin_pending_trigger_target_selection(state, events)? {
+        triggers::publish_step_entry_settlement_prompt(state, &waiting_for);
+        return Ok(Some(waiting_for));
+    }
+    Ok(None)
 }
 
 /// Post-declaration tail of `handle_declare_attackers`, shared with the exert
@@ -363,36 +535,22 @@ pub(super) fn finish_declare_attackers(
     // and that payment's tap events were already settled by the payment
     // boundary — so the batch must start at `declaration_start`, not 0.
     let deferred = std::mem::take(&mut state.pending_attack_trigger_events);
-    if deferred.is_empty() {
-        let trigger_events = events[declaration_start.min(events.len())..].to_vec();
-        if let Some(prompt) =
-            process_declaration_triggers_with_delayed_phase(state, &trigger_events, events)
-        {
-            return Ok(prompt);
-        }
+    let trigger_events = if deferred.is_empty() {
+        events[declaration_start.min(events.len())..].to_vec()
     } else {
-        if let Some(prompt) =
-            process_declaration_triggers_with_delayed_phase(state, &deferred, events)
-        {
-            return Ok(prompt);
-        }
-    }
-    // CR 603.3b (#531): if process_triggers paused on OrderTriggers (the active
-    // player has 2+ simultaneous triggers awaiting their ordering choice),
-    // surface that prompt instead of overwriting it with Priority.
-    if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }) {
-        return Ok(state.waiting_for.clone());
-    }
-    if let Some(waiting_for) = begin_pending_trigger_target_selection(state, events)? {
-        return Ok(waiting_for);
+        deferred
+    };
+    if let Some(prompt) = settle_declaration_triggers(state, &trigger_events, events)? {
+        return Ok(prompt);
     }
 
     if attacks_empty {
         Ok(turns::advance_after_empty_attackers(state, events))
     } else {
         priority::reset_priority(state);
+        // CR 800.4j: the state-based check may have removed the active player.
         Ok(WaitingFor::Priority {
-            player: state.active_player,
+            player: super::engine::living_priority_seat(state),
         })
     }
 }
@@ -414,8 +572,12 @@ pub(super) fn handle_declare_blockers(
 
     // CR 509.1a-c: Validate the submitted whole declaration before quoting a
     // cost. A tax prompt must never bless an illegal or incomplete proposal.
-    super::combat::validate_blockers_for_player(state, player, assignments)
+    let acceptance = super::combat::judge_block_declaration_for_apply(state, player, assignments)
         .map_err(EngineError::InvalidAction)?;
+    // CR 509.1c + CR 805.10d: `apply` takes the declaration here (it lands now
+    // or once its block tax is settled), so this is where a last-resort
+    // acceptance is recorded; read-only checks of the same declaration are not.
+    super::combat::record_block_acceptance(player, assignments, acceptance);
 
     // CR 509.1c + CR 509.1d: Enumerate UnlessPay block-tax static abilities after
     // finalizing the blocker declaration. Defending player pays or declines the
@@ -432,10 +594,197 @@ pub(super) fn handle_declare_blockers(
             },
         });
     }
-    super::combat::declare_blockers_for_player(state, player, assignments, events)
+    super::combat::declare_blockers_for_player_validated(state, player, assignments, events)
         .map_err(EngineError::InvalidAction)?;
 
     next_blocker_or_finish_declaration(state, events)
+}
+
+/// CR 509.1c + CR 734.1 + CR 805.10d: why a staged block split is voided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlockSplitVoidCause {
+    /// A defender declined a block tax no tax-free declaration can advance.
+    /// The split reopens: the backup rewinds pre-split commits (when every
+    /// seat it covers is still alive), the decline publishes exactly once,
+    /// and the first defender is re-prompted.
+    TaxDecline { decliner: PlayerId },
+    /// A seat departed mid-split. The backup is dropped, never restored —
+    /// departed combat state stays gone — and the survivors re-declare from
+    /// the swept base.
+    Departure,
+}
+
+/// Rewind combat, the turn block ledgers, mana pools, life totals, tapped
+/// flags, and counters from the pre-first-declaration backup. The caller
+/// owns the take/restore decision; this owns only the field list, shared by
+/// the no-transaction reopen and the staged-split decline void so the two
+/// can never restore different slices of the snapshot.
+fn restore_block_declaration_backup(
+    state: &mut GameState,
+    backup: crate::types::game_state::BlockDeclarationBackup,
+) {
+    state.combat = Some(backup.combat);
+    // Restoring combat un-blocks creatures; the landing path marks layers
+    // dirty only for nonempty declarations, so mark here or blocking-gated
+    // characteristics go stale past the next action boundary.
+    state.layers_dirty.mark_full();
+    state.creature_blocked_attackers_this_turn = backup.blocked_attackers_this_turn;
+    state.creatures_blocked_this_turn = backup.blocked_this_turn;
+    for (player_state, pool) in state.players.iter_mut().zip(backup.pools) {
+        player_state.mana_pool = pool;
+    }
+    for (player_state, life) in state.players.iter_mut().zip(backup.life_totals) {
+        player_state.life = life;
+    }
+    for (id, was_tapped) in backup.tapped {
+        if let Some(object) = state.objects.get_mut(&id) {
+            object.tapped = was_tapped;
+        }
+    }
+    for (id, was_counters) in backup.counters {
+        if let Some(object) = state.objects.get_mut(&id) {
+            *object.counters_mut(Reader::Bookkeeping) = was_counters.into_iter().collect();
+        }
+    }
+}
+
+/// CR 509.1c + CR 734.1 + CR 805.10d: void a staged block split. The
+/// descriptor (every provisional declaration and payment) is dropped, so
+/// nothing staged is retained for the abandoned split; the survivors then
+/// re-declare from the authoritative base via the ordinary drive.
+pub(crate) fn void_shared_block_split(
+    state: &mut GameState,
+    cause: BlockSplitVoidCause,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    state.payment_transaction = None;
+    state.payment_transaction_replay = false;
+    state.payment_transaction_just_handled = false;
+    match cause {
+        BlockSplitVoidCause::TaxDecline { decliner } => {
+            let dropped = match &state.waiting_for {
+                WaitingFor::CombatTaxPayment {
+                    pending: CombatTaxPending::Block { assignments },
+                    ..
+                } => assignments
+                    .iter()
+                    .map(|(blocker, _)| blocker.object_id)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            events.push(GameEvent::CombatTaxDeclined {
+                player: decliner,
+                dropped,
+            });
+            // Restore the pre-split backup only when it covers living seats:
+            // a backup naming a departed seat would resurrect them.
+            let restorable = state
+                .block_declaration_backup
+                .as_ref()
+                .is_some_and(|backup| {
+                    super::players::is_alive(state, backup.by_seat)
+                        && backup
+                            .combat
+                            .blockers_declared_by
+                            .iter()
+                            .all(|seat| super::players::is_alive(state, *seat))
+                });
+            if restorable {
+                let backup = state
+                    .block_declaration_backup
+                    .take()
+                    .expect("a restorable backup is present");
+                restore_block_declaration_backup(state, *backup);
+            }
+        }
+        BlockSplitVoidCause::Departure => {
+            state.block_declaration_backup = None;
+        }
+    }
+    // A decided game stays decided: the survivors of a continuing game
+    // re-declare below, but nothing re-prompts past terminal.
+    if state.game_end.is_some() || matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
+        return Ok(state.waiting_for.clone());
+    }
+    let waiting_for = next_blocker_or_finish_declaration(state, events)?;
+    state.set_waiting_for(waiting_for.clone());
+    Ok(waiting_for)
+}
+
+/// CR 509.1c + CR 805.10d (R3-F1): rewind a teammate-committed split
+/// the decliner cannot advance tax-free. The decliner is not required
+/// to pay (509.1c), and the defending team has one combined block that
+/// must be legal as a whole (805.10d) — retaining a committed split no
+/// one can advance strands the step, so the engine reopens instead.
+/// (Paper has no take-back rule; this reverses only engine-paused state.)
+/// Returns true (the caller re-prompts the first defender) after
+/// restoring the pre-first-declaration backup — combat, turn block
+/// ledgers, mana pools, life totals, tapped flags, and counters — so
+/// no payment is retained for the abandoned split. Permanents moved by
+/// payment itself (sacrifice-for-mana, a last-resort source) stay moved:
+/// resurrecting them would rewrite zone changes, so the take-back covers
+/// paid resources, never zone membership. Returns false, leaving state
+/// untouched for a plain prompt rebuild, when a tax-free declaration
+/// advances, nobody else committed, or no backup exists for a
+/// pre-backup save (those saves predate deferral, so their commits are
+/// always standalone-complete).
+/// Declines against a LIVE staged split never reach here: the transaction
+/// intercept (`apply_pending_action`) peeks first and voids stranded splits
+/// through `void_shared_block_split`. The defensive descriptor drop below is
+/// for the unreachable remainder (a decline the admission probe rejected):
+/// restoring a backup over a live descriptor would corrupt the split's base.
+fn maybe_reopen_block_declaration_on_tax_decline(
+    state: &mut GameState,
+    player: PlayerId,
+) -> Result<bool, EngineError> {
+    // Defensive: a live split descriptor owns this state's base, and the
+    // intercept voids through it instead of reopening over it. Only a split
+    // descriptor is dropped — any other live transaction is none of this
+    // path's business.
+    if matches!(
+        state
+            .payment_transaction
+            .as_deref()
+            .map(|transaction| &transaction.root),
+        Some(crate::types::game_state::PaymentTransactionRoot::BlockSplit(_))
+    ) {
+        state.payment_transaction = None;
+        state.payment_transaction_replay = false;
+        state.payment_transaction_just_handled = false;
+    }
+    let committed_by_teammate = state.combat.as_ref().is_some_and(|combat| {
+        combat
+            .blockers_declared_by
+            .iter()
+            .any(|seat| *seat != player)
+    });
+    if !committed_by_teammate || state.block_declaration_backup.is_none() {
+        return Ok(false);
+    }
+    // A tax-free way forward means the decline was a choice, not a
+    // strand: the helper checks the empty declaration first, else searches
+    // for a tax-free declaration, and full validation confirms it.
+    let can_advance = super::combat::block_tax_decline_can_advance(state, player);
+    // B6 soft landing: inside a staged-split replay the intercept's peek
+    // already decided advance (peek/replay disagreement is deterministically
+    // impossible: same base, same transcript prefix, fixed RNG), so never
+    // rewind a replay shadow. Never fail closed here either: `owns_action`
+    // admits split declines by probing them with the replay guard set, and a
+    // probe legitimately strands exactly when the intercept must void — an
+    // error (or an assert) would route those declines away from the void path
+    // and re-strand the step. The peek is the sole strand authority; this arm
+    // always declines to reopen under replay, in both probe and replay.
+    if state.payment_transaction_replay && super::topology::side_takes_shared_turn(state, player) {
+        return Ok(false);
+    }
+    if can_advance {
+        return Ok(false);
+    }
+    let Some(backup) = state.block_declaration_backup.take() else {
+        return Ok(false);
+    };
+    restore_block_declaration_backup(state, *backup);
+    Ok(true)
 }
 
 /// CR 508.1d + CR 508.1h + CR 509.1c + CR 509.1d: Resume a combat declaration after
@@ -483,14 +832,35 @@ pub(super) fn handle_pay_combat_tax(
         // is never required to pay). No tap, no partial commit, no
         // `declined_taxed_attackers` filter — rebuild a fresh `DeclareAttackers`
         // prompt so the active player re-declares.
-        CombatTaxPending::Attack { attacks, bands: _ } => {
+        CombatTaxPending::Attack {
+            attacks,
+            bands: _,
+            required_attackers: _,
+        } => {
             let dropped: Vec<ObjectId> = attacks.iter().map(|(r, _)| r.object_id).collect();
             events.push(GameEvent::CombatTaxDeclined { player, dropped });
             let _ = context;
-            Ok(super::combat::build_declare_attackers_waiting_for(state))
+            // Declining discards the whole staged declaration with the tax:
+            // every teammate re-stages from scratch, starting with the
+            // active player.
+            state.staged_attack_declarations.clear();
+            state.cached_attack_target_support = None;
+            Ok(super::combat::build_declare_attackers_waiting_for_cached(
+                state,
+                state.active_player,
+            ))
         }
         // CR 509.1d: declining discards the whole block proposal. Rebuild the
         // live prompt; do not commit a stale filtered subset or reuse its price.
+        //
+        // R3-F1: but when a teammate already committed and no tax-free
+        // declaration can advance, rebuilding strands the decliner (an
+        // empty declaration fails the engaged floor; re-proposing re-quotes
+        // the declined tax). Reopen the combined declaration instead: void
+        // every committed seat back to the pre-first-declaration backup
+        // (refunding through the snapshotted pools, so no payment is
+        // retained for the abandoned split) and re-prompt the first
+        // defender, who may decline or declare differently.
         CombatTaxPending::Block { assignments } => {
             events.push(GameEvent::CombatTaxDeclined {
                 player,
@@ -500,6 +870,29 @@ pub(super) fn handle_pay_combat_tax(
                     .collect(),
             });
             let _ = (context, per_creature);
+            // A payment suspended and then declined held its board for a
+            // proposal that is now gone; a paid teammate's board stays.
+            if state
+                .combat
+                .as_ref()
+                .is_some_and(|combat| combat.chosen_block_pairs.is_none())
+            {
+                super::combat::release_pre_payment_board(state);
+            }
+            // A snapshot owned by the decliner predates an abandoned tax
+            // attempt (e.g. suspend, then decline instead of paying): it
+            // can never back a reopen, so drop it rather than letting a
+            // later untaxed commit inherit stale pools.
+            if state
+                .block_declaration_backup
+                .as_ref()
+                .is_some_and(|backup| backup.by_seat == player)
+            {
+                state.block_declaration_backup = None;
+            }
+            if maybe_reopen_block_declaration_on_tax_decline(state, player)? {
+                return next_blocker_or_finish_declaration(state, events);
+            }
             Ok(super::combat::build_declare_blockers_waiting_for(
                 state, player,
             ))
@@ -524,6 +917,31 @@ fn accept_combat_tax(
     pending: CombatTaxPending,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    // CR 509.1d + CR 734.1 + CR 805.10d: a taxed block accept on a shared
+    // team turn stages the whole split through the payment-transaction
+    // authority instead of committing seat by seat, so a later decline that
+    // strands the split reopens with every provisional payment canceled —
+    // including payments that sacrificed their source. Duels, attacks, and
+    // untaxed declarations keep the byte-identical path below, as does every
+    // replayed accept (the shadow pays and commits directly).
+    if matches!(pending, CombatTaxPending::Block { .. })
+        && matches!(context, CombatTaxContext::Blocking)
+        && super::topology::side_takes_shared_turn(state, player)
+        && state.payment_transaction.is_none()
+        && !state.payment_transaction_replay
+    {
+        return super::payment_transaction::begin_block_split(state, player, events);
+    }
+    // R3-F1: snapshot for tax-decline reopen before anything is spent or
+    // committed. Attack taxes need none (a decline discards the whole
+    // single declaration). A resume re-enters here with the bonus in the
+    // pool, refreshing only its own seat's snapshot.
+    if matches!(pending, CombatTaxPending::Block { .. }) {
+        super::combat::refresh_block_declaration_backup_for_reopen(state, player);
+        if super::topology::side_takes_shared_turn(state, player) {
+            super::combat::hold_pre_payment_board(state);
+        }
+    }
     // CR 605.4a: the declaration's own tax payment carries this exact
     // continuation, so a pre-spend mana choice suspends the payment before any
     // mana of the cost is spent and before the declaration commits.
@@ -534,7 +952,7 @@ fn accept_combat_tax(
         per_creature,
         pending: pending.clone(),
     };
-    let accepted_block_assignments = match &pending {
+    match &pending {
         CombatTaxPending::Block { assignments } => {
             let restored = super::combat::block_declaration_from_snapshot(state, assignments);
             if restored.len() != assignments.len() {
@@ -545,11 +963,13 @@ fn accept_combat_tax(
             // CR 509.1d: the declaration and its cost were fixed before
             // the mana-ability/payment window. Do not rescore, revalidate,
             // or reprice this exact snapshot here; only reject a stale
-            // incarnation atomically before any payment is taken.
-            Some(restored)
+            // incarnation atomically before any payment is taken. The commit
+            // arm below re-resolves these same refs after payment (CR 509.1g
+            // + CR 400.7), so a blocker the payment itself moved drops there
+            // with the settled payment standing.
         }
-        CombatTaxPending::Attack { .. } => None,
-    };
+        CombatTaxPending::Attack { .. } => {}
+    }
 
     // CR 508.1i–j / CR 509.1e–f + CR 605.4a: pay the locked-in total through
     // the effect-time mana authority, naming this declaration as the typed
@@ -577,26 +997,63 @@ fn accept_combat_tax(
         total_mana_value: total_cost.mana_value(),
     });
     match pending {
-        CombatTaxPending::Attack { attacks, bands } => {
+        CombatTaxPending::Attack {
+            attacks,
+            bands,
+            required_attackers,
+        } => {
             // CR 508.1k + CR 400.7: commit the already-validated snapshot,
             // keeping only current-incarnation, still-team-controlled refs.
             // Requirements/restrictions/taxes are NOT re-evaluated.
             let declaration_start = events.len();
             let committed = super::combat::commit_attack_declaration_from_snapshot(
-                state, &attacks, &bands, events,
-            );
-            continue_declare_attackers_after_commit(
                 state,
-                player,
-                &committed,
-                declaration_start,
+                &attacks,
+                &bands,
+                &required_attackers,
                 events,
-            )
+            );
+            continue_declare_attackers_after_commit(state, &committed, declaration_start, events)
         }
-        CombatTaxPending::Block { assignments: _ } => {
-            let assignments = accepted_block_assignments
-                .expect("block tax snapshots are restored and validated before payment");
-            resume_declare_blockers(state, player, &assignments, events)
+        CombatTaxPending::Block {
+            assignments: snapshot,
+        } => {
+            // CR 509.1b + CR 509.1d: lock this seat's CHOSEN pairs for
+            // combined legality BEFORE survivors are resolved below — ALL
+            // snapshot ids, including blockers the settled payment moved
+            // (CR 509.1e-f window, CR 400.7). Merged onto the team's
+            // locked set (deduped, declaration order); survivors still
+            // land alone via the existing path and nothing revalidates
+            // post-payment (the 509.1d lock). Only a shared team turn has a
+            // combined declaration to complete (CR 805.10d); other
+            // defenders are judged on their own blocks (CR 802.4b).
+            let combined = super::topology::side_takes_shared_turn(state, player);
+            if let Some(combat) = state.combat.as_mut().filter(|_| combined) {
+                let mut merged: Vec<(ObjectId, ObjectId)> =
+                    super::combat::block_legality_pairs(combat).to_vec();
+                for (blocker, attacker) in &snapshot {
+                    let pair = (blocker.object_id, attacker.object_id);
+                    if !merged.contains(&pair) {
+                        merged.push(pair);
+                    }
+                }
+                combat.chosen_block_pairs = Some(merged);
+            }
+            // CR 509.1b-f + CR 509.1g + CR 400.7: the mana-ability window
+            // (CR 509.1e) can move a chosen blocker — a sacrifice-for-mana
+            // payment leaves a new graveyard object behind — but restrictions
+            // were already checked BEFORE costs were paid, so the paid
+            // declaration commits from the validated snapshot without
+            // revalidation (mirroring the attack arm above): surviving pairs
+            // land, vanished ones establish nothing, and the paid tax commits
+            // with the declaration (CR 509.1f forbids partial payments). In a
+            // shared-turn combined declaration a teammate's payment stays
+            // provisional until the combined declaration completes; voiding
+            // the split cancels it (CR 734.1). An empty survivor list lands
+            // as an empty declaration — never back through validation, where
+            // a live floor (e.g. menace gained mid-payment) would see the
+            // frozen pair and strand the paid tax.
+            resume_declare_blockers(state, player, &snapshot, events)
         }
     }
 }
@@ -628,13 +1085,24 @@ pub(super) fn resume_combat_tax_payment(
 fn resume_declare_blockers(
     state: &mut GameState,
     player: PlayerId,
-    assignments: &[(ObjectId, ObjectId)],
+    snapshot: &[(
+        crate::types::identifiers::ObjectIncarnationRef,
+        crate::types::identifiers::ObjectIncarnationRef,
+    )],
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    if assignments.is_empty() {
-        return handle_empty_blockers(state, player, events);
-    }
-    super::combat::declare_blockers_for_player(state, player, assignments, events)
+    // Commit the validated snapshot with NO revalidation: the declaration was
+    // already judged before the tax pause (CR 509.1b-f), and payment may only
+    // have tapped mana sources, spent counters, or moved blockers between
+    // zones — none of which re-opens block legality. Vanished pairs resolve
+    // to nothing and establish nothing (CR 509.1g); a blocker that left the
+    // declaring player's control during payment (CR 509.1g "still
+    // controlled") is dropped by the land filter below, never an Err against
+    // the settled payment. An empty survivor list lands as an empty
+    // declaration — never back through validation, where a live floor (e.g.
+    // menace gained mid-payment) would see the frozen pair and strand the
+    // paid tax. Mirrors the attack arm's snapshot commit above.
+    super::combat::commit_block_declaration_from_snapshot(state, snapshot, player, events)
         .map_err(EngineError::InvalidAction)?;
 
     next_blocker_or_finish_declaration(state, events)
@@ -732,27 +1200,37 @@ pub(super) fn handle_assign_combat_damage(
             "No current recipient for combat damage excess".to_string(),
         ));
     }
-    let assigned_total: u32 = assignments.iter().map(|(_, amount)| *amount).sum::<u32>()
-        + trample_damage
-        + controller_damage;
     let expected_total =
         super::combat_damage::normal_assignment_total(total_damage, blockers, trample);
-    if assigned_total != expected_total {
-        return Err(EngineError::InvalidAction(format!(
-            "Damage assignment total {} != expected {}",
-            assigned_total, expected_total
-        )));
-    }
-
-    let valid_blocker_ids: Vec<ObjectId> = blockers.iter().map(|slot| slot.blocker_id).collect();
-    for (blocker_id, _) in assignments {
-        if !valid_blocker_ids.contains(blocker_id) {
-            return Err(EngineError::InvalidAction(format!(
-                "{:?} is not a blocker of attacker {:?}",
-                blocker_id, attacker_id
-            )));
-        }
-    }
+    // CR 702.19b + CR 702.19c + CR 702.19e: each nonzero excess field is a portion
+    // for the recipient it resolves to now: the attacked player, planeswalker or
+    // battle (or the defending player, once the attacked planeswalker has left
+    // combat under trample over planeswalkers), and that planeswalker's
+    // controller. A zero field assigns nothing and is no portion.
+    let excess_portions = [
+        (excess_target, trample_damage),
+        (pw_controller.map(DamageTarget::Player), controller_damage),
+    ]
+    .into_iter()
+    .filter(|(_, amount)| *amount > 0)
+    .map(|(target, amount)| {
+        target
+            .map(|target| DamageAssignment { target, amount })
+            .ok_or_else(|| {
+                EngineError::InvalidAction(
+                    "No current recipient for combat damage excess".to_string(),
+                )
+            })
+    })
+    .collect::<Result<Vec<_>, _>>()?;
+    let blocker_ids: Vec<ObjectId> = blockers.iter().map(|slot| slot.blocker_id).collect();
+    let division = validate_combat_damage_division(
+        attacker_id,
+        assignments,
+        &blocker_ids,
+        excess_portions,
+        expected_total,
+    )?;
 
     if (trample_damage > 0 || controller_damage > 0) && trample.is_none() {
         return Err(EngineError::InvalidAction(
@@ -794,6 +1272,8 @@ pub(super) fn handle_assign_combat_damage(
     // would have NO legal damage assignment, deadlocking combat.
     if trample.is_some() && (trample_damage > 0 || controller_damage > 0) {
         for slot in blockers {
+            // CR 510.1c + CR 702.19b: recipients are distinct (validated above),
+            // so the first entry is this blocker's whole portion.
             let assigned = assignments
                 .iter()
                 .find(|(id, _)| *id == slot.blocker_id)
@@ -809,41 +1289,13 @@ pub(super) fn handle_assign_combat_damage(
     }
 
     if let Some(combat) = &mut state.combat {
-        for (blocker_id, amount) in assignments {
-            if *amount > 0 {
-                combat.pending_damage.push((
-                    attacker_id,
-                    DamageAssignment {
-                        target: DamageTarget::Object(*blocker_id),
-                        amount: *amount,
-                    },
-                ));
-            }
-        }
-
-        if trample_damage > 0 {
-            if let Some(target) = excess_target {
-                combat.pending_damage.push((
-                    attacker_id,
-                    DamageAssignment {
-                        target,
-                        amount: trample_damage,
-                    },
-                ));
-            }
-        }
-
-        if controller_damage > 0 {
-            if let Some(controller) = pw_controller {
-                combat.pending_damage.push((
-                    attacker_id,
-                    DamageAssignment {
-                        target: DamageTarget::Player(controller),
-                        amount: controller_damage,
-                    },
-                ));
-            }
-        }
+        // Record exactly the validated division; a zero blocker portion deals nothing.
+        combat.pending_damage.extend(
+            division
+                .into_iter()
+                .filter(|portion| portion.amount > 0)
+                .map(|portion| (attacker_id, portion)),
+        );
 
         combat.damage_step_index = Some(combat.damage_step_index.unwrap_or(0) + 1);
     }
@@ -855,14 +1307,89 @@ pub(super) fn handle_assign_combat_damage(
     Ok(WaitingFor::Priority { player })
 }
 
+/// CR 510.1c + CR 510.1d + CR 510.1e: validate one creature's submitted
+/// combat-damage division as a whole, before anything is recorded, and return
+/// it as resolved portions: the exact list the caller records, so validation
+/// and recording cannot diverge. The division is the submitted `assignments`
+/// (each `DamageTarget::Object` of one of `recipients`, the creatures it is
+/// blocked by or blocking, none named twice) followed by `excess_portions`,
+/// already keyed by the recipient each resolves to (CR 702.19b trample excess,
+/// CR 702.19c planeswalker-controller excess), no two resolving to the same
+/// recipient. All portions must sum, without wrapping, to `expected_total`.
+/// Zero portions are legal — unlike CR 601.2d / CR 608.2d, a combat division
+/// is "divided as its controller chooses" with no at-least-one rule.
+fn validate_combat_damage_division(
+    source: ObjectId,
+    assignments: &[(ObjectId, u32)],
+    recipients: &[ObjectId],
+    excess_portions: Vec<DamageAssignment>,
+    expected_total: u32,
+) -> Result<Vec<DamageAssignment>, EngineError> {
+    let assigned_total = super::ability_utils::checked_division_total(
+        assignments
+            .iter()
+            .map(|(_, amount)| *amount)
+            .chain(excess_portions.iter().map(|portion| portion.amount)),
+    )
+    .ok_or_else(|| {
+        EngineError::InvalidAction(format!(
+            "Combat damage assignment total for {source:?} overflows"
+        ))
+    })?;
+    if assigned_total != expected_total {
+        return Err(EngineError::InvalidAction(format!(
+            "Combat damage assignment total {assigned_total} != expected {expected_total} for {source:?}"
+        )));
+    }
+
+    let mut seen = std::collections::HashSet::with_capacity(assignments.len());
+    for (recipient, _) in assignments {
+        if !recipients.contains(recipient) {
+            return Err(EngineError::InvalidAction(format!(
+                "{recipient:?} is not a recipient of {source:?}'s combat damage"
+            )));
+        }
+        // CR 510.1c / CR 510.1d: each recipient's portion is assigned once.
+        if !seen.insert(*recipient) {
+            return Err(EngineError::InvalidAction(format!(
+                "Combat damage assignment from {source:?} names {recipient:?} more than once"
+            )));
+        }
+    }
+    // CR 702.19b + CR 702.19e: once the attacked planeswalker has left combat,
+    // the trample excess and the controller excess both resolve to the defending
+    // player, who receives one portion of the division, not one per field.
+    for (index, portion) in excess_portions.iter().enumerate() {
+        if excess_portions[..index]
+            .iter()
+            .any(|earlier| earlier.target == portion.target)
+        {
+            return Err(EngineError::InvalidAction(format!(
+                "Combat damage assignment from {source:?} gives {:?} more than one excess portion",
+                portion.target
+            )));
+        }
+    }
+
+    Ok(assignments
+        .iter()
+        .map(|&(recipient, amount)| DamageAssignment {
+            target: DamageTarget::Object(recipient),
+            amount,
+        })
+        .chain(excess_portions)
+        .collect())
+}
+
 /// CR 510.1d + CR 702.22k: Record the active player's division of a banded
 /// blocker's combat damage among the attackers it's blocking, then re-enter the
 /// combat-damage resolver.
 ///
 /// Validation (CR 510.1e — the total assignment is checked, not individual
-/// assignments): the submitted amounts must sum to the blocker's combat power,
-/// and every target must be an attacker the blocker is actually blocking. There
-/// is NO lethal requirement — a blocker divides its damage freely (CR 510.1d).
+/// assignments): the submitted amounts must sum, without wrapping, to the
+/// blocker's combat power, every target must be an attacker the blocker is
+/// actually blocking, and no attacker may be named twice. There is NO lethal
+/// requirement — a blocker divides its damage freely (CR 510.1d).
 ///
 /// This handler is the validation boundary for submitted assignments.
 pub(super) fn handle_assign_blocker_damage(
@@ -874,40 +1401,30 @@ pub(super) fn handle_assign_blocker_damage(
     assignments: &[(ObjectId, u32)],
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
-    // CR 510.1e: the total damage assigned must equal the blocker's combat power.
-    let assigned_total: u32 = assignments.iter().map(|(_, amount)| *amount).sum();
-    if assigned_total != total_damage {
-        return Err(EngineError::InvalidAction(format!(
-            "Blocker {:?} damage assignment total {} != combat power {}",
-            blocker_id, assigned_total, total_damage
-        )));
-    }
-
-    // CR 510.1d: every target must be an attacker this blocker is blocking.
-    for (attacker_id, _) in assignments {
-        if !attackers.contains(attacker_id) {
-            return Err(EngineError::InvalidAction(format!(
-                "{:?} is not an attacker blocked by {:?}",
-                attacker_id, blocker_id
-            )));
-        }
-    }
+    // CR 510.1d + CR 510.1e: the division must total the blocker's combat
+    // power, among the attackers it blocks, each named once.
+    let division = validate_combat_damage_division(
+        blocker_id,
+        assignments,
+        attackers,
+        Vec::new(),
+        total_damage,
+    )?;
 
     if let Some(combat) = &mut state.combat {
         // Record into the per-sub-step resume-skip key so the re-entered blocker
         // loop in `collect_damage_assignments` skips this blocker. A non-empty
         // entry is what the skip check keys on; mirror the auto-split bookkeeping.
-        let mut recorded: Vec<DamageAssignment> = Vec::new();
-        for (attacker_id, amount) in assignments {
-            if *amount > 0 {
-                let da = DamageAssignment {
-                    target: DamageTarget::Object(*attacker_id),
-                    amount: *amount,
-                };
-                combat.pending_damage.push((blocker_id, da.clone()));
-                recorded.push(da);
-            }
-        }
+        let recorded: Vec<DamageAssignment> = division
+            .into_iter()
+            .filter(|portion| portion.amount > 0)
+            .collect();
+        combat.pending_damage.extend(
+            recorded
+                .iter()
+                .cloned()
+                .map(|portion| (blocker_id, portion)),
+        );
         // Guard against an all-zero division (would otherwise leave the skip key
         // empty and re-prompt forever); total_damage > 0 is guaranteed by the
         // power==0 skip in `collect_damage_assignments`, and the total-equality
@@ -939,22 +1456,16 @@ pub(super) fn handle_empty_attackers(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    // Nobody attacks: any staged shares are moot (the step ends with no
+    // attackers — reachable only when nothing was staged, or when an
+    // elimination emptied the step mid-declaration).
+    state.staged_attack_declarations.clear();
+    state.cached_attack_target_support = None;
     super::combat::declare_attackers(state, &[], events).map_err(EngineError::InvalidAction)?;
 
     let trigger_events = events.clone();
-    if let Some(prompt) =
-        process_declaration_triggers_with_delayed_phase(state, &trigger_events, events)
-    {
+    if let Some(prompt) = settle_declaration_triggers(state, &trigger_events, events)? {
         return Ok(prompt);
-    }
-    // CR 603.3b (#531): if process_triggers paused on OrderTriggers (the
-    // active player has 2+ simultaneous triggers awaiting their ordering
-    // choice), surface that prompt instead of overwriting it with Priority.
-    if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }) {
-        return Ok(state.waiting_for.clone());
-    }
-    if let Some(waiting_for) = begin_pending_trigger_target_selection(state, events)? {
-        return Ok(waiting_for);
     }
 
     Ok(turns::advance_after_empty_attackers(state, events))
@@ -971,6 +1482,117 @@ pub(super) fn handle_empty_blockers(
     next_blocker_or_finish_declaration(state, events)
 }
 
+/// Merge per-defender `BlockersDeclared` events into a single trigger input
+/// carrying every pair in declaration order (incarnations aligned). A lone
+/// event passes through untouched, so single-defender games are unaffected.
+fn merge_blocker_declaration_events(events: Vec<GameEvent>) -> Vec<GameEvent> {
+    let declared_count = events
+        .iter()
+        .filter(|event| matches!(event, GameEvent::BlockersDeclared { .. }))
+        .count();
+    if declared_count < 2 {
+        return events;
+    }
+    let mut assignments: Vec<(ObjectId, ObjectId)> = Vec::new();
+    let mut blocker_incarnations: Vec<Option<u64>> = Vec::new();
+    let mut others: Vec<GameEvent> = Vec::new();
+    for event in events {
+        match event {
+            GameEvent::BlockersDeclared {
+                assignments: pairs,
+                blocker_incarnations: incarnations,
+            } => {
+                assignments.extend(pairs);
+                blocker_incarnations.extend(incarnations);
+            }
+            other => others.push(other),
+        }
+    }
+    let mut merged = vec![GameEvent::BlockersDeclared {
+        assignments,
+        blocker_incarnations,
+    }];
+    merged.extend(others);
+    merged
+}
+
+/// CR 702.22h + CR 509.3: band members blocked only via propagation
+/// still became blocked, so their pairs join the merged trigger input
+/// alongside the explicit declaration. The union runs over the SURVIVOR
+/// maps (`blocker_to_attacker`), sorted for determinism — the chosen
+/// legality set (which keeps vanished blockers, CR 509.1b/509.1d) never
+/// enters trigger inputs — while membership stays on the explicit
+/// declared survivor pairs (placed blockers, which enter maps but never
+/// declared pairs, cannot exist yet when this runs: declarations finish
+/// before any post-declaration placement); per-attacker (509.3c) and
+/// per-blocker (509.3a) dedup in the matchers keeps counts exact.
+/// Boards without bands are untouched.
+fn append_banding_propagated_trigger_pairs(state: &GameState, events: &mut [GameEvent]) {
+    let Some(combat) = state.combat.as_ref() else {
+        return;
+    };
+    if !combat.attackers.iter().any(|a| a.band_id.is_some()) {
+        return;
+    }
+    let mut band_ids: Vec<u32> = Vec::new();
+    for attacker in &combat.attackers {
+        if let Some(band_id) = attacker.band_id {
+            if !band_ids.contains(&band_id) {
+                band_ids.push(band_id);
+            }
+        }
+    }
+    let mut propagated: Vec<(ObjectId, ObjectId)> = Vec::new();
+    for band_id in band_ids {
+        let members: Vec<ObjectId> = super::combat::band_members(combat, band_id)
+            .into_iter()
+            .map(|a| a.object_id)
+            .collect();
+        let mut union: Vec<ObjectId> = Vec::new();
+        for (blocker, attackers) in &combat.blocker_to_attacker {
+            if attackers.iter().any(|attacker| members.contains(attacker))
+                && !union.contains(blocker)
+            {
+                union.push(*blocker);
+            }
+        }
+        union.sort_unstable();
+        if union.is_empty() {
+            continue;
+        }
+        for &blocker in &union {
+            for &member in &members {
+                if !combat.declared_block_pairs.contains(&(blocker, member))
+                    && !propagated.contains(&(blocker, member))
+                {
+                    propagated.push((blocker, member));
+                }
+            }
+        }
+    }
+    if propagated.is_empty() {
+        return;
+    }
+    propagated.sort_unstable();
+    // Join the (single) merged declaration event so per-attacker and
+    // per-blocker dedup see explicit and propagated pairs together.
+    // Explicit pairs stay first, preserving first-assignment order.
+    for event in events.iter_mut() {
+        if let GameEvent::BlockersDeclared {
+            assignments,
+            blocker_incarnations,
+        } = event
+        {
+            for &(blocker, attacker) in &propagated {
+                assignments.push((blocker, attacker));
+                blocker_incarnations
+                    .push(state.objects.get(&blocker).map(|object| object.incarnation));
+            }
+            return;
+        }
+    }
+}
+
 pub(super) fn next_blocker_or_finish_declaration(
     state: &mut GameState,
     _events: &mut Vec<GameEvent>,
@@ -981,6 +1603,11 @@ pub(super) fn next_blocker_or_finish_declaration(
         ));
     }
 
+    // R3-F1: declarations are over — drop the reopen backup so no later
+    // decline can rewind a finished split.
+    state.block_declaration_backup = None;
+    super::combat::release_pre_payment_board(state);
+
     // CR 509.2a + CR 802.4: After each defending player has declared blockers
     // in APNAP order, put blocker-declaration triggers on the stack before the
     // active player receives priority.
@@ -989,27 +1616,26 @@ pub(super) fn next_blocker_or_finish_declaration(
         .as_mut()
         .map(|combat| std::mem::take(&mut combat.pending_blocker_declaration_events))
         .unwrap_or_default();
-    if let Some(prompt) =
-        process_declaration_triggers_with_delayed_phase(state, &blocker_events, _events)
-    {
+    // CR 509.3c + CR 805.10d: settle trigger inputs from the complete
+    // declaration. Each defender's declaration is recorded (and logged) as
+    // its own event, but the bare "becomes blocked" form triggers once per
+    // attacker however many teammates blocked it — so the matcher sees one
+    // event carrying every pair, in declaration order, with incarnations
+    // aligned. Per-blocker abilities (CR 509.3d) still fire once per pair
+    // from the same input.
+    let mut blocker_events = merge_blocker_declaration_events(blocker_events);
+    append_banding_propagated_trigger_pairs(state, &mut blocker_events);
+    if let Some(prompt) = settle_declaration_triggers(state, &blocker_events, _events)? {
         return Ok(prompt);
-    }
-    // CR 603.3b (#531): if process_triggers paused on OrderTriggers (the
-    // active player has 2+ simultaneous triggers awaiting their ordering
-    // choice), surface that prompt instead of overwriting it with Priority.
-    if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }) {
-        return Ok(state.waiting_for.clone());
-    }
-    if let Some(waiting_for) = begin_pending_trigger_target_selection(state, _events)? {
-        return Ok(waiting_for);
     }
 
     // CR 117.1c: The active player receives priority during the declare blockers step,
     // even when no blockers were declared. Required for instants and Ninjutsu-family
     // activations (CR 702.49) — notably Sneak, which is restricted to this step.
+    // CR 800.4j: the next player in turn order does when the active player has left.
     priority::reset_priority(state);
     Ok(WaitingFor::Priority {
-        player: state.active_player,
+        player: super::engine::living_priority_seat(state),
     })
 }
 
@@ -1051,8 +1677,8 @@ mod tests {
         obj.card_types
             .core_types
             .push(crate::types::card_type::CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         obj.entered_battlefield_turn = Some(1);
         id
     }
@@ -1075,8 +1701,8 @@ mod tests {
             .core_types
             .push(crate::types::card_type::CoreType::Planeswalker);
         // CR 306.5b: loyalty field and counter map mirror each other.
-        obj.loyalty = Some(loyalty);
-        obj.counters
+        obj.set_loyalty(Some(loyalty));
+        obj.counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Loyalty, loyalty);
         id
     }
@@ -1094,6 +1720,7 @@ mod tests {
                 power: PtValue::Quantity(QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Anaphoric,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 }),
                 toughness: PtValue::Fixed(0),
@@ -1115,8 +1742,39 @@ mod tests {
     fn declare_single_enlist_attacker(state: &mut GameState, attacker: ObjectId) -> WaitingFor {
         let attacks = vec![(attacker, AttackTarget::Player(PlayerId(1)))];
         let mut events = Vec::new();
-        handle_declare_attackers(state, PlayerId(0), &attacks, &[], &mut events)
+        handle_declare_attackers(state, PlayerId(0), PlayerId(0), &attacks, &[], &mut events)
             .expect("declare attackers")
+    }
+
+    /// Revert-failing perf: one complete staged submission (stage + commit)
+    /// builds the attack-declaration constraints ONCE — the completion check
+    /// reuses the stage's build and the commit takes the already-validated
+    /// declaration through without rebuilding. Pre-fix the same submission
+    /// swept the defender universe 3 times, which failed the Decision-cost
+    /// perf gate (`attackable_player_sweeps` 2327 vs 1606).
+    #[test]
+    fn complete_staged_declaration_sweeps_defenders_once() {
+        let mut state = setup();
+        let attacker = create_creature(&mut state, PlayerId(0), "Attacker", 2, 2);
+        let attacks = vec![(attacker, AttackTarget::Player(PlayerId(1)))];
+
+        crate::game::perf_counters::reset();
+        let mut events = Vec::new();
+        handle_declare_attackers(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            &attacks,
+            &[],
+            &mut events,
+        )
+        .expect("declare attackers");
+        let snap = crate::game::perf_counters::snapshot();
+
+        assert_eq!(
+            snap.attackable_player_sweeps, 1,
+            "one defender-universe sweep per complete submission (revert-failing: pre-fix = 3)"
+        );
     }
 
     #[test]
@@ -1249,7 +1907,7 @@ mod tests {
             .as_ref()
             .expect("Enlist trigger must carry tapped creature LKI");
         assert_eq!(snapshot.object_id, helper);
-        assert_eq!(snapshot.lki.power, Some(3));
+        assert_eq!(snapshot.lki.power.read(Reader::Outside), Some(3));
     }
 
     #[test]
@@ -1330,7 +1988,7 @@ mod tests {
 
         assert!(matches!(waiting, WaitingFor::Priority { .. }));
         assert_eq!(state.players[1].life, 15);
-        assert_eq!(state.objects[&blocker].damage_marked, 0);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 0);
     }
 
     #[test]
@@ -1386,9 +2044,9 @@ mod tests {
         .unwrap();
 
         assert!(matches!(waiting, WaitingFor::Priority { .. }));
-        assert_eq!(state.objects[&pw].loyalty, Some(2));
+        assert_eq!(state.objects[&pw].loyalty(Reader::Outside), Some(2));
         assert_eq!(state.players[1].life, 20);
-        assert_eq!(state.objects[&blocker].damage_marked, 0);
+        assert_eq!(state.objects[&blocker].damage_marked(Reader::Outside), 0);
     }
 
     /// CR 702.19b regression: a trample attacker whose power is less than the
@@ -1461,7 +2119,10 @@ mod tests {
         // proving the assignment was applied, not silently dropped. It survives
         // (1 < toughness 2) while the five lethally-damaged blockers are removed
         // by SBAs (CR 704.5g), so it's the one observable post-resolution.
-        assert_eq!(state.objects[&blockers[5]].damage_marked, 1);
+        assert_eq!(
+            state.objects[&blockers[5]].damage_marked(Reader::Outside),
+            1
+        );
     }
 
     /// CR 702.19b guard: the lethal-to-all precondition still bites when excess
@@ -1634,8 +2295,15 @@ mod tests {
 
         // Step 1: declare-attackers must pause for the tax (no deadlock).
         let mut events = Vec::new();
-        let waiting = handle_declare_attackers(&mut state, PlayerId(0), &attacks, &[], &mut events)
-            .expect("declare-attackers must yield WaitingFor::CombatTaxPayment, not error");
+        let waiting = handle_declare_attackers(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            &attacks,
+            &[],
+            &mut events,
+        )
+        .expect("declare-attackers must yield WaitingFor::CombatTaxPayment, not error");
         let WaitingFor::CombatTaxPayment {
             player,
             total_cost,
@@ -1707,8 +2375,15 @@ mod tests {
 
         let attacks = vec![(a1, AttackTarget::Player(PlayerId(1)))];
         let mut events = Vec::new();
-        let waiting = handle_declare_attackers(&mut state, PlayerId(0), &attacks, &[], &mut events)
-            .expect("declare-attackers must yield CombatTaxPayment");
+        let waiting = handle_declare_attackers(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            &attacks,
+            &[],
+            &mut events,
+        )
+        .expect("declare-attackers must yield CombatTaxPayment");
         assert!(matches!(waiting, WaitingFor::CombatTaxPayment { .. }));
 
         let mut events = Vec::new();
@@ -1738,8 +2413,15 @@ mod tests {
 
         let attacks = vec![(attacker, AttackTarget::Player(PlayerId(1)))];
         let mut events = Vec::new();
-        let waiting = handle_declare_attackers(&mut state, PlayerId(0), &attacks, &[], &mut events)
-            .expect("attack declaration reaches the combat-tax choice");
+        let waiting = handle_declare_attackers(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            &attacks,
+            &[],
+            &mut events,
+        )
+        .expect("attack declaration reaches the combat-tax choice");
         assert!(matches!(waiting, WaitingFor::CombatTaxPayment { .. }));
 
         let mut events = Vec::new();
@@ -1789,8 +2471,15 @@ mod tests {
             (untaxed, AttackTarget::Player(PlayerId(2))),
         ];
         let mut events = Vec::new();
-        let waiting = handle_declare_attackers(&mut state, PlayerId(0), &attacks, &[], &mut events)
-            .expect("attack declaration reaches the combat-tax choice");
+        let waiting = handle_declare_attackers(
+            &mut state,
+            PlayerId(0),
+            PlayerId(0),
+            &attacks,
+            &[],
+            &mut events,
+        )
+        .expect("attack declaration reaches the combat-tax choice");
         // Reach-guard: only the goaded creature is taxed (proves the proposal really
         // mixes a taxed and an untaxed attacker before the decline).
         let WaitingFor::CombatTaxPayment { per_creature, .. } = &waiting else {

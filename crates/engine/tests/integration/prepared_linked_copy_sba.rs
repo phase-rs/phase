@@ -1,4 +1,4 @@
-//! CR 722.3c + CR 704.5e: the copy of a prepare spell that a prepared
+//! CR 723.3c + CR 704.5e: the copy of a prepare spell that a prepared
 //! permanent's controller creates in exile remains there for as long as the
 //! prepared permanent remains on the battlefield and has the prepared
 //! designation. That is an explicit exception to the CR 704.5e cease-to-exist
@@ -12,6 +12,7 @@
 use engine::ai_support::legal_actions;
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::{AttachTarget, BackFaceData, PhaseOutCause};
+use engine::game::object_reads::Reader;
 use engine::game::phasing::{phase_in_object, phase_out_object};
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -179,7 +180,7 @@ fn prepared_pair() -> PreparedPair {
         assert_eq!(
             linked.len(),
             1,
-            "CR 722.3c: prepared {source:?} must keep exactly one linked copy in exile, found {linked:?}"
+            "CR 723.3c: prepared {source:?} must keep exactly one linked copy in exile, found {linked:?}"
         );
         let copy = linked[0];
         let object = &state.objects[&copy];
@@ -485,7 +486,7 @@ fn linked_copy_is_castable_only_through_cast_prepared_copy() {
     });
     assert!(
         forged.is_err(),
-        "CR 722.3c: a forged generic CastSpell of the linked copy must be rejected"
+        "CR 723.3c: a forged generic CastSpell of the linked copy must be rejected"
     );
     assert!(runner.state().objects[&a].prepared.is_some());
     assert_copy_present(runner.state(), copy_a, a);
@@ -539,7 +540,7 @@ fn persisted_linked_copy_is_the_one_cast_and_no_second_copy_appears() {
         assert_eq!(state.objects[&copy_a].zone, Zone::Stack);
         assert!(
             state.objects[&a].prepared.is_none(),
-            "CR 722.3c + CR 601.2i: casting the copy unprepares its permanent"
+            "CR 723.3c + CR 601.2i: casting the copy unprepares its permanent"
         );
         assert!(
             !state
@@ -568,13 +569,13 @@ fn single_linked_copy(state: &GameState, source: ObjectId) -> ObjectId {
     assert_eq!(
         linked.len(),
         1,
-        "CR 722.3c: prepared {source:?} must keep exactly one linked copy, found {linked:?}"
+        "CR 723.3c: prepared {source:?} must keep exactly one linked copy, found {linked:?}"
     );
     assert_copy_present(state, linked[0], source);
     linked[0]
 }
 
-/// CR 722.3c + CR 707.2 + CR 110.5: the copy has only the characteristics of
+/// CR 723.3c + CR 707.2 + CR 110.5: the copy has only the characteristics of
 /// the prepare spell. None of the permanent's counters, marked damage,
 /// attachments, statuses or battlefield designations reach it, while the
 /// permanent itself keeps all of them.
@@ -599,8 +600,10 @@ fn linked_copy_carries_none_of_the_permanents_battlefield_state() {
         // the state-based actions leave it attached.
         attach_to(state, equipment, host);
         let source = state.objects.get_mut(&host).unwrap();
-        source.counters.insert(CounterType::Plus1Plus1, 2);
-        source.damage_marked = 1;
+        source
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 2);
+        source.set_damage_marked(1);
         source.tapped = true;
         source.monstrous = true;
         source.is_suspected = true;
@@ -617,12 +620,12 @@ fn linked_copy_carries_none_of_the_permanents_battlefield_state() {
     let state = runner.state();
     let copy = &state.objects[&single_linked_copy(state, host)];
     assert!(
-        copy.counters.is_empty(),
+        copy.counters(Reader::Outside).is_empty(),
         "CR 707.2: counters are not copied"
     );
     assert!(copy.attachments.is_empty());
     assert_eq!(copy.attached_to, None);
-    assert_eq!(copy.damage_marked, 0);
+    assert_eq!(copy.damage_marked(Reader::Outside), 0);
     assert!(!copy.tapped, "CR 707.2 + CR 110.5: status is not copied");
     assert!(!copy.monstrous);
     assert!(!copy.is_suspected);
@@ -633,20 +636,25 @@ fn linked_copy_carries_none_of_the_permanents_battlefield_state() {
     // so the instrument sees non-empty state and the strip touched only the copy.
     let source = &state.objects[&host];
     assert!(source.prepared.is_some());
-    assert_eq!(source.counters.get(&CounterType::Plus1Plus1), Some(&2));
+    assert_eq!(
+        source
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&2)
+    );
     assert_eq!(source.attachments, vec![equipment]);
     assert_eq!(
         state.objects[&equipment].attached_to,
         Some(AttachTarget::Object(host))
     );
-    assert_eq!(source.damage_marked, 1);
+    assert_eq!(source.damage_marked(Reader::Outside), 1);
     assert!(source.tapped);
     assert!(source.monstrous);
     assert!(source.is_suspected);
     assert!(source.goaded_by.contains(&P1));
 }
 
-/// CR 903.3 + CR 903.9a + CR 722.3c: the commander designation is an attribute
+/// CR 903.3 + CR 903.9a + CR 723.3c: the commander designation is an attribute
 /// of the card, not of the copy, so preparing a commander never offers to move
 /// its prepare-spell copy to the command zone, while the copy is waiting in
 /// exile or after it is cast and resolves.

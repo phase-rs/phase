@@ -1,0 +1,53 @@
+@property --permanent-phasing-progress {
+  syntax: "<percentage>";
+  inherits: true;
+  initial-value: 0%;
+}
+
+@keyframes permanent-phasing-sweep {
+  from { --permanent-phasing-progress: 0%; }
+  to { --permanent-phasing-progress: 100%; }
+}
+
+/* Copies shed the card identity and paint only the resting tint. Pseudo-elements
+   also keep computed-style snapshots from freezing a partially painted sweep. */
+.permanent-phasing-tinted::before,
+:is([data-permanent-card], .attachment-fan-card) > div > :is([data-phasing-sweep], [data-phasing-waiting="in"])::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: color-mix(in oklab, var(--color-sky-500) 25%, transparent);
+  mix-blend-mode: screen;
+  border-radius: inherit;
+}
+
+:is([data-permanent-card], .attachment-fan-card) > div > [data-phasing-waiting="out"]::before {
+  content: none;
+}
+
+:is([data-permanent-card], .attachment-fan-card) > div > [data-phasing-sweep] {
+  animation-name: permanent-phasing-sweep;
+  animation-timing-function: linear;
+  animation-fill-mode: both;
+}
+
+:is([data-permanent-card], .attachment-fan-card) > div > [data-phasing-sweep="out"]::before {
+  clip-path: inset(0 0 calc(100% - var(--permanent-phasing-progress)) 0);
+}
+
+:is([data-permanent-card], .attachment-fan-card) > div > [data-phasing-sweep="in"]::before {
+  clip-path: inset(var(--permanent-phasing-progress) 0 0 0);
+}
+
+:is([data-permanent-card], .attachment-fan-card) > div > [data-phasing-sweep]::after {
+  content: "";
+  position: absolute;
+  top: var(--permanent-phasing-progress);
+  inset-inline: 0;
+  z-index: 30;
+  height: 3px;
+  transform: translateY(-50%);
+  background: #e0f2fe;
+  box-shadow: 0 0 5px 2px #38bdf8, 0 0 12px 3px #2563eb;
+}

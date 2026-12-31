@@ -334,9 +334,11 @@ mod tests {
 
     fn life(amount: i32) -> GameEvent {
         GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: P0,
             amount,
             new_total: Default::default(),
+            damage_source: Default::default(),
         }
     }
 

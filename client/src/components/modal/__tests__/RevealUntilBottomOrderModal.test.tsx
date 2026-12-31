@@ -85,7 +85,7 @@ describe("RevealUntilBottomOrderModal", () => {
     render(<CardChoiceModal />);
 
     expect(screen.getByText(/Order the rest on the bottom/i)).toBeInTheDocument();
-    expect(screen.getByText(/Put 2 revealed cards on the bottom of your library/i)).toBeInTheDocument();
+    expect(screen.getByText(/Put 2 cards on the bottom of your library/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Move Lightning Bolt at position 1 later" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Move Counterspell at position 2 earlier" })).toBeEnabled();
     expect(screen.getByRole("group", { name: "Lightning Bolt" })).toBeInTheDocument();

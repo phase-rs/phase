@@ -32,6 +32,7 @@ fn eshki_that_spell_power_gates_chained_effects() {
         lhs: QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         },
         comparator: Comparator::GE,
@@ -77,6 +78,7 @@ fn that_spell_power_toughness_quantity_refs() {
             "",
             QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             }
         ))
     );
@@ -229,7 +231,7 @@ fn trigger_compound_enters_and_upkeep_splits() {
     );
     let expected_condition = Some(AbilityCondition::RevealedHasCardType {
         card_types: vec![],
-        additional_filter: Some(FilterProp::IsChosenCreatureType),
+        additional_filter: Some(FilterProp::CHOSEN_CREATURE_TYPE),
         subtype_filter: None,
     });
     for (idx, def) in defs.iter().enumerate() {

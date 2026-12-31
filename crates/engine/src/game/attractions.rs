@@ -1,4 +1,4 @@
-//! CR 717 + CR 701.51 + CR 701.52: Unfinity Attraction deck, open, and visit.
+//! CR 718 + CR 701.51 + CR 701.52: Unfinity Attraction deck, open, and visit.
 //!
 //! Attractions live in a supplementary deck (command zone) tracked per player via
 //! `Player::attraction_deck`. Opening moves the top card to the battlefield; rolling
@@ -17,7 +17,7 @@ use super::effects::roll_die;
 use super::game_object::GameObject;
 use crate::types::ability::EffectError;
 
-/// CR 717.1: Default lit numbers when card data omits variant lights (1 and 6 are always lit).
+/// CR 718.1: Default lit numbers when card data omits variant lights (1 and 6 are always lit).
 pub fn default_attraction_lights() -> Vec<u8> {
     vec![1, 6]
 }
@@ -46,9 +46,9 @@ pub fn open_attractions(
     for opened in 0..count {
         let Some(object_id) = state
             .players
-            .iter_mut()
+            .iter()
             .find(|p| p.id == player)
-            .and_then(|p| p.attraction_deck.pop_front())
+            .and_then(|p| p.attraction_deck.front().copied())
         else {
             // CR 609.3: If the player has fewer Attractions than requested, open
             // as many as possible and ignore the impossible remainder.
@@ -102,7 +102,7 @@ pub fn open_attractions(
 /// after the Attraction's battlefield entry delivers — inline on the
 /// synchronous path, or from `BatchCompletion::AttractionOpenRemainder` when
 /// the entry parked on a CR 616.1 replacement-ordering choice and resumed.
-/// Clears the supplementary-deck membership flag and emits `AttractionOpened`
+/// Emits `AttractionOpened`
 /// (the "whenever a player opens an Attraction" trigger event, which fires only
 /// when the card actually entered the battlefield — CR 701.51c).
 pub(crate) fn finish_attraction_open(
@@ -111,9 +111,6 @@ pub(crate) fn finish_attraction_open(
     object_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) {
-    if let Some(obj) = state.objects.get_mut(&object_id) {
-        obj.in_attraction_deck = false;
-    }
     // CR 701.51c: the "opens an Attraction" trigger fires only when the card
     // actually entered the battlefield — "If an effect prevents that Attraction
     // from entering the battlefield or replaces entering the battlefield with
@@ -179,7 +176,7 @@ fn unprompted_ignored_indices(ignore_rules: &[DieRollIgnoreRule], naturals: &[u8
 /// CR 701.52a: Roll a d6 and visit each controlled Attraction whose lights include the result.
 /// Returns the CR 616.1 replacement-ordering prompt when the roll waits for one, else `None`. The
 /// abilities the roll triggers are not put on the stack here (CR 603.3): the caller's boundary places them — the
-/// precombat main phase's first batch for the turn-based action (CR 703.4g + CR 717.4), the resolution's batch for an
+/// precombat main phase's first batch for the turn-based action (CR 703.4g + CR 718.4), the resolution's batch for an
 /// effect (Line Cutter, Command Performance).
 pub fn roll_to_visit_attractions(
     state: &mut GameState,
@@ -332,7 +329,7 @@ pub(crate) fn complete_roll_to_visit(
     // stamping would leave stale resolution-scoped state behind.
 }
 
-/// CR 703.4g + CR 717.4: Turn-based action at the beginning of the precombat main phase.
+/// CR 703.4g + CR 718.4: Turn-based action at the beginning of the precombat main phase.
 pub fn perform_roll_to_visit_turn_based_action(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,

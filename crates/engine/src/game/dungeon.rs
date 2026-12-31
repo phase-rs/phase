@@ -719,6 +719,7 @@ pub fn room_effects(
             let grant = simple(
                 Effect::GrantCastingPermission {
                     permission: CastingPermission::PlayFromExile {
+                        graveyard_replacement: None,
                         provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                         mode: crate::types::ability::CardPlayMode::Play,
                         duration: Duration::UntilEndOfTurn,
@@ -728,6 +729,7 @@ pub fn room_effects(
                         frequency: crate::types::statics::CastFrequency::Unlimited,
                         source_id: None,
                         invalidation: None,
+                        source_name: None,
                         exiled_by_ability_controller: None,
                         mana_spend_permission: None,
                         card_filter: None,
@@ -737,6 +739,7 @@ pub fn room_effects(
                         alt_ability_cost: None,
                         without_paying_mana_cost: false,
                         land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                        play_window: None,
                     },
                     target: TargetFilter::Any,
                     grantee: Default::default(),
@@ -854,6 +857,7 @@ pub fn room_effects(
         (DungeonId::TombOfAnnihilation, 4) => (
             simple(
                 Effect::Token {
+                    attack_requirement: None,
                     name: "The Atropal".to_string(),
                     power: PtValue::Fixed(4),
                     toughness: PtValue::Fixed(4),
@@ -1108,10 +1112,7 @@ pub fn room_effects(
             const ORACLE: &str =
                 "Instant and sorcery spells you cast this turn cost {3} less to cast.";
             let def = parse_effect_chain(ORACLE, AbilityKind::Spell);
-            (
-                patch_moonrise_cost_grant(build_resolved_from_def(&def, source_id, controller)),
-                vec![],
-            )
+            (build_resolved_from_def(&def, source_id, controller), vec![])
         }
         // 12: Gauntlet of Shar — "Each opponent loses 5 life"
         (DungeonId::BaldursGateWilderness, 12) => {
@@ -1167,6 +1168,7 @@ pub fn room_effects(
         (DungeonId::BaldursGateWilderness, 16) => (
             simple(
                 Effect::CreateEmblem {
+                    kind: crate::types::ability::EmblemCreationKind::RulesEmblem,
                     statics: vec![StaticDefinition {
                         origin: Default::default(),
                         mode: StaticMode::Continuous,
@@ -1277,6 +1279,7 @@ fn creature_token(
         types.push((*sub).to_string());
     }
     Effect::Token {
+        attack_requirement: None,
         name: name.to_string(),
         power: PtValue::Fixed(power),
         toughness: PtValue::Fixed(toughness),
@@ -1300,10 +1303,15 @@ fn creature_token(
 /// Undercity room 8 (Throne of the Dead Three): reveal 10, put a creature from
 /// among them onto the battlefield with three +1/+1 counters, grant hexproof
 /// until your next turn, then shuffle.
+///
+/// The parser covers the whole room. The counters ride
+/// `Effect::Dig.enter_with_counters`, so no counter sub-ability is added.
+/// CR 400.7j + CR 608.2c: "It" is the creature this effect just put onto the
+/// battlefield, so the hexproof grant binds to `ParentTarget`.
 fn throne_of_dead_three(source_id: ObjectId, controller: PlayerId) -> ResolvedAbility {
     const ORACLE: &str = "Reveal the top ten cards of your library. Put a creature card from among them onto the battlefield with three +1/+1 counters on it. It gains hexproof until your next turn. Then shuffle.";
     let def = parse_effect_chain(ORACLE, AbilityKind::Spell);
-    patch_throne_parsed_chain(build_resolved_from_def(&def, source_id, controller))
+    build_resolved_from_def(&def, source_id, controller)
 }
 
 /// CR 309.4c: Dungeon of the Mad Mage room 8 (Mad Wizard's Lair) — draw three,
@@ -1351,16 +1359,6 @@ fn mad_wizards_lair(source_id: ObjectId, controller: PlayerId) -> ResolvedAbilit
     draw
 }
 
-/// The oracle parser covers reveal / counters / hexproof / shuffle: the
-/// dig-from-among form lifts "with N +1/+1 counters on it" onto
-/// `Effect::Dig.enter_with_counters`. Only retarget the hexproof grant at the
-/// dug creature (CR 608.2c) — no counter sub-ability is injected (one lived
-/// here before the Dig carried entry counters, and would now double-apply).
-fn patch_throne_parsed_chain(mut root: ResolvedAbility) -> ResolvedAbility {
-    retarget_hexproof_to_parent(&mut root);
-    root
-}
-
 #[cfg(test)]
 fn resolved_chain_contains(
     ability: &ResolvedAbility,
@@ -1373,22 +1371,6 @@ fn resolved_chain_contains(
         .sub_ability
         .as_ref()
         .is_some_and(|sub| resolved_chain_contains(sub, pred))
-}
-
-fn retarget_hexproof_to_parent(ability: &mut ResolvedAbility) {
-    if let Effect::GenericEffect {
-        static_abilities, ..
-    } = &mut ability.effect
-    {
-        for st in static_abilities.iter_mut() {
-            if matches!(st.affected, Some(TargetFilter::SelfRef)) {
-                st.affected = Some(TargetFilter::ParentTarget);
-            }
-        }
-    }
-    if let Some(sub) = ability.sub_ability.as_mut() {
-        retarget_hexproof_to_parent(sub);
-    }
 }
 
 /// CR 309.4c + CR 115.10 + CR 115.10a: Baldur's Gate Wilderness room 14
@@ -1432,59 +1414,6 @@ fn patch_circus_commander_choice(mut root: ResolvedAbility) -> ResolvedAbility {
     );
     choice.sub_ability = Some(Box::new(root));
     choice
-}
-
-/// CR 309.4c: Baldur's Gate Wilderness room 11 (Moonrise Towers).
-/// The parser lowers "Instant and sorcery spells you cast this turn cost {3}
-/// less to cast" with a null spell filter, which the cost collector would
-/// read as "all spells you cast". Pin the granted reduction to instant and
-/// sorcery spells. The controller axis stays None: caster scope ("spells YOU
-/// cast") is enforced separately from the granted static's affected filter,
-/// and resolving "you" against the sentinel source would only add a
-/// stale-source dependency.
-///
-/// The same parse binds the grant `SelfRef` — both the `GenericEffect`
-/// target descriptor and the static's `affected` — which installation
-/// resolves to the room's sentinel, an object that is never on the
-/// battlefield, so the layer-6 graft can never land and the functioning-static
-/// path stays blind. Rebind a sentinel-sourced grant to the controller: the
-/// granted effect is player-scoped (CR 611.2), and only the player arm
-/// installs a TCE the cost collector is allowed to read. The declared target
-/// goes back to `None` (the room trigger targets nothing); the application
-/// filter falls through to the controller binding. Printed-card grants keep
-/// their `SelfRef` (their source is a real permanent); this rewrite is
-/// room-local.
-fn patch_moonrise_cost_grant(mut root: ResolvedAbility) -> ResolvedAbility {
-    if let Effect::GenericEffect {
-        target,
-        static_abilities,
-        ..
-    } = &mut root.effect
-    {
-        if *target == Some(TargetFilter::SelfRef) {
-            *target = None;
-        }
-        for static_ability in static_abilities.iter_mut() {
-            if static_ability.affected == Some(TargetFilter::SelfRef) {
-                static_ability.affected = Some(TargetFilter::Controller);
-            }
-            for modification in static_ability.modifications.iter_mut() {
-                if let ContinuousModification::GrantStaticAbility { definition } = modification {
-                    if let StaticMode::ModifyCost { spell_filter, .. } = &mut definition.mode {
-                        *spell_filter = Some(TargetFilter::Typed(TypedFilter {
-                            type_filters: vec![TypeFilter::AnyOf(vec![
-                                TypeFilter::Instant,
-                                TypeFilter::Sorcery,
-                            ])],
-                            controller: None,
-                            properties: vec![],
-                        }));
-                    }
-                }
-            }
-        }
-    }
-    root
 }
 
 /// CR 309.4c: Baldur's Gate Wilderness room 17 (Ansur's Sanctum).
@@ -1543,6 +1472,7 @@ fn search_basic_land(source_id: ObjectId, controller: PlayerId) -> ResolvedAbili
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![crate::types::zones::Zone::Library],
         },
         source_id,
@@ -1583,6 +1513,7 @@ fn search_basic_land(source_id: ObjectId, controller: PlayerId) -> ResolvedAbili
 /// Build a Treasure artifact token Effect.
 fn treasure_token() -> Effect {
     Effect::Token {
+        attack_requirement: None,
         name: "Treasure".to_string(),
         power: PtValue::Fixed(0),
         toughness: PtValue::Fixed(0),
@@ -2518,17 +2449,16 @@ mod tests {
                     Some((
                         CostModifyMode::Reduce,
                         ManaCost::Cost { generic, .. },
-                        Some(TargetFilter::Typed(spell_filter)),
+                        Some(TargetFilter::Or { filters }),
                     )) => {
                         assert_eq!(*generic, 3);
                         assert_eq!(
-                            spell_filter.type_filters,
-                            vec![TypeFilter::AnyOf(vec![
-                                TypeFilter::Instant,
-                                TypeFilter::Sorcery,
-                            ])],
-                            "only instant and sorcery spells are reduced, got {:?}",
-                            spell_filter.type_filters
+                            *filters,
+                            vec![
+                                TargetFilter::Typed(TypedFilter::new(TypeFilter::Instant)),
+                                TargetFilter::Typed(TypedFilter::new(TypeFilter::Sorcery)),
+                            ],
+                            "only instant and sorcery spells are reduced"
                         );
                     }
                     other => panic!("expected a Reduce static, got {other:?}"),

@@ -7,6 +7,7 @@
 
 use engine::ai_support::legal_actions;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, TargetRef};
@@ -35,7 +36,11 @@ const STRIP_MINE: &str = "{T}: Add {C}.\n{T}, Sacrifice this land: Destroy targe
 const GHOSTLY_FLICKER: &str = "Exile two target artifacts, creatures, and/or lands you control, then return those cards to the battlefield under your control.";
 
 fn counters(state: &GameState, id: ObjectId, kind: &CounterType) -> u32 {
-    state.objects[&id].counters.get(kind).copied().unwrap_or(0)
+    state.objects[&id]
+        .counters(Reader::Outside)
+        .get(kind)
+        .copied()
+        .unwrap_or(0)
 }
 
 fn life(state: &GameState, player: engine::types::player::PlayerId) -> i32 {
@@ -625,7 +630,7 @@ fn riftmarked_knight_last_time_counter_casts_it_and_creates_token() {
         .objects
         .get_mut(&knight)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Time, 1);
     {
         let state = runner.state_mut();
@@ -844,9 +849,10 @@ fn last_counter_trigger_fires_once_when_two_instructions_take_it_to_zero() {
         // CR 310.11 + CR 310.4b: a Siege that entered this scenario directly
         // has no protector and no defense counters; give it its printed four.
         let obj = runner.state_mut().objects.get_mut(&siege).unwrap();
-        obj.defense = Some(4);
+        obj.set_defense(Some(4));
         obj.base_defense = Some(4);
-        obj.counters.insert(CounterType::Defense, 4);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Defense, 4);
         obj.chosen_attributes
             .push(engine::types::ability::ChosenAttribute::Player(P1));
     }

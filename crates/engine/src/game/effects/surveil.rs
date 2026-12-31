@@ -78,10 +78,10 @@ pub fn resolve(
         .copied()
         .collect::<Vec<_>>();
 
-    state.waiting_for = WaitingFor::SurveilChoice {
+    state.set_waiting_for(WaitingFor::SurveilChoice {
         player: surveil_player,
         cards,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),

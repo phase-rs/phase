@@ -3,6 +3,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/2398
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -14,7 +15,10 @@ use engine::types::zones::Zone;
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let obj = runner.state().objects.get(&id).expect("object present");
-    (obj.power.unwrap_or(0), obj.toughness.unwrap_or(0))
+    (
+        obj.power(Reader::Outside).unwrap_or(0),
+        obj.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 const OBUUN_ORACLE: &str = "At the beginning of combat on your turn, up to one target land you control becomes an X/X Elemental creature with trample and haste until end of turn, where X is Obuun's power. It's still a land.";

@@ -27,12 +27,16 @@ export interface CardArtFallbackProps {
    * name out of the box. Defaults to `fullCard`.
    */
   variant?: CardArtFallbackVariant;
+  /** Overrides the name's text size, for tiles whose size follows a user scale setting. */
+  nameFontPx?: number;
   /**
    * Offers a "Tap to reload art" button that loads the art again. Only the
    * `preview` tile takes it: it owns its taps and has room for a 44px button,
    * where a board tile's tap belongs to the game and the peek closes on a tap.
    */
   onReload?: () => void;
+  /** The art covers this tile, so it marks no name for arrows to keep clear of. */
+  underArt?: boolean;
 }
 
 /** Classes per scale. `body` lays out the name and rules text; `rules` is null
@@ -40,14 +44,14 @@ export interface CardArtFallbackProps {
 const tileClassesByVariant = {
   artCrop: {
     tile: "p-1",
-    body: "justify-center",
+    body: "game-scaled-chrome justify-center",
     name: "text-[9px] font-semibold text-gray-100 leading-tight text-center break-words",
     rules: null,
     rulesSymbolSize: "xs",
   },
   fullCard: {
     tile: "p-2",
-    body: "",
+    body: "game-scaled-chrome",
     name: "text-xs font-semibold text-gray-100 mb-1 truncate",
     rules: "text-[10px] text-gray-300 whitespace-pre-wrap leading-tight overflow-hidden",
     rulesSymbolSize: "xs",
@@ -83,6 +87,8 @@ const tileClassesByVariant = {
  * paper printing, e.g. Kibo, Uktabi Prince's Banana) or because the resolved
  * image failed to load. A failed load is remembered, so the mobile preview's
  * tile offers a one-tap reload (#11008); it never retries on its own.
+ * Battlefield tiles also show it while their art loads, and keep it under the
+ * image until that paints.
  *
  * Shared by the two board renderers: `CardImage` (full-card board and modals)
  * and `ArtCropCard` (the *default* battlefield renderer) route both their "no
@@ -102,10 +108,18 @@ export function CardArtFallback({
   className,
   style,
   variant = "fullCard",
+  nameFontPx,
   onReload,
+  underArt = false,
 }: CardArtFallbackProps) {
   const { t } = useTranslation("game");
   const classes = tileClassesByVariant[variant];
+  // A caller that sizes the name to its own card has scaled it already: only the
+  // rules text, which keeps a fixed size, still follows the screen.
+  const bodyClass = nameFontPx ? classes.body.replace("game-scaled-chrome", "") : classes.body;
+  const rulesClass = nameFontPx && classes.body.includes("game-scaled-chrome")
+    ? `game-scaled-chrome ${classes.rules}`
+    : classes.rules;
 
   return (
     <div
@@ -113,15 +127,15 @@ export function CardArtFallback({
       style={style}
       data-testid="card-art-fallback"
     >
-      <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${classes.body}`}>
+      <div className={`flex min-h-0 flex-1 flex-col overflow-hidden ${bodyClass}`}>
         {/* The image role sits on the name alone: an `img` hides whatever it
             contains from assistive tech, so the rules text and the reload
             button stay outside it, readable as text and reachable. */}
-        <div role="img" aria-label={name} className={classes.name}>
+        <div data-card-label={variant === "fullCard" && !underArt ? "name" : undefined} role="img" aria-label={name} className={classes.name} style={nameFontPx ? { fontSize: nameFontPx } : undefined}>
           {name}
         </div>
         {classes.rules && oracleText && (
-          <div className={classes.rules}>
+          <div className={rulesClass ?? undefined}>
             <RichLabel text={oracleText} size={classes.rulesSymbolSize} />
           </div>
         )}

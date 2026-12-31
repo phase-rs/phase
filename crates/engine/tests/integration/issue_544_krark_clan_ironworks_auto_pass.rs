@@ -84,14 +84,14 @@ fn add_artifact_creature(
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Artifact);
     obj.card_types.core_types.push(CoreType::Creature);
-    obj.power = Some(1);
-    obj.toughness = Some(1);
+    obj.set_power(Some(1));
+    obj.set_toughness(Some(1));
     obj.summoning_sick = false;
     id
 }
 
 // CR 605.3a + CR 603.6 (narrowed): Sacrificing a permanent for mana stays a
-// meaningful priority decision for the CR 732.5 loop firewall (the classifier
+// meaningful priority decision for the CR 733.5 loop firewall (the classifier
 // `has_meaningful_priority_action` still returns true). But on a BARE board —
 // vanilla artifact fodder with no death-trigger payoff, nothing castable, no
 // mana-costed activated ability — the sacrifice enables no concrete follow-up,

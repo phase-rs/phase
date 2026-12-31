@@ -61,7 +61,7 @@ pub struct NativeEngineProgress {
     pub detail: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 // Mobile keeps the complete serialized desktop ABI so frontend consumers see
 // one stable contract, while its compatibility layer can only emit a subset.

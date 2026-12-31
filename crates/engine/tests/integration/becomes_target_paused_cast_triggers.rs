@@ -11,6 +11,7 @@
 //! choice raised by a cost.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -391,7 +392,7 @@ fn ward_counters_an_interactively_paid_spell_when_unpaid() {
     resolve_all(&mut runner, false);
     assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
     assert_eq!(
-        runner.state().objects[&ward].damage_marked,
+        runner.state().objects[&ward].damage_marked(Reader::Outside),
         0,
         "Shock was countered"
     );
@@ -453,7 +454,7 @@ fn ward_triggers_for_an_opposing_teams_spell_in_two_headed_giant() {
     resolve_all(&mut runner, false);
     assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
     assert_eq!(
-        runner.state().objects[&ward].damage_marked,
+        runner.state().objects[&ward].damage_marked(Reader::Outside),
         0,
         "Shock was countered"
     );
@@ -717,7 +718,7 @@ fn ward_triggers_after_a_save_and_restore_at_the_payment_prompt() {
     assert_eq!(triggers_from(&runner, ward), 1);
 }
 
-/// CR 733.1: no abilities trigger as a result of an undone action. A cast
+/// CR 734.1: no abilities trigger as a result of an undone action. A cast
 /// cancelled at the payment prompt leaves no ward trigger; casting it again
 /// produces exactly one.
 #[test]
@@ -851,7 +852,10 @@ fn prowess_instances(runner: &GameRunner, source: ObjectId) -> usize {
 fn assert_power_toughness(runner: &GameRunner, source: ObjectId, power: i32, toughness: i32) {
     let object = &runner.state().objects[&source];
     assert_eq!(
-        (object.power, object.toughness),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         (Some(power), Some(toughness)),
         "effective power and toughness of object {source:?}"
     );
@@ -954,7 +958,10 @@ fn printed_prowess_instances_stack_and_resolve_separately() {
         pass_to_resolve_top(&mut runner);
         assert!(runner.state().stack.is_empty());
         assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
-        assert_eq!(runner.state().objects[&source].damage_marked, 2);
+        assert_eq!(
+            runner.state().objects[&source].damage_marked(Reader::Outside),
+            2
+        );
         assert_eq!(runner.state().objects[&draw_card].zone, Zone::Library);
         assert!(runner.state().players[P0.0 as usize].hand.is_empty());
 
@@ -1104,7 +1111,10 @@ fn ruric_thar_prowess_only_sees_its_controllers_noncreature_casts() {
     pass_to_resolve_top(&mut runner);
     assert!(runner.state().stack.is_empty());
     assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&ruric].damage_marked, 2);
+    assert_eq!(
+        runner.state().objects[&ruric].damage_marked(Reader::Outside),
+        2
+    );
     assert_power_toughness(&runner, ruric, 4, 6);
 }
 
@@ -1328,7 +1338,7 @@ fn unpaused_activations_still_trigger_ward_once() {
     assert_eq!(triggers_from(&runner, ward), 1, "Kessig Wolf Run");
 }
 
-/// CR 733.1: an activation cancelled at its sacrifice prompt triggers nothing;
+/// CR 734.1: an activation cancelled at its sacrifice prompt triggers nothing;
 /// activating it again triggers ward once.
 #[test]
 fn a_cancelled_activation_triggers_nothing_and_a_reactivation_triggers_once() {

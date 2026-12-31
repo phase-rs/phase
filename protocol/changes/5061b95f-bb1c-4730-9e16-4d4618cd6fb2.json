@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "ModalSelectionConstraint gains ConditionalSelection { condition: StaticCondition, selection } (CR 700.2b + CR 603.3c: 'choose one at random. If <cond>, you choose one instead' — Typhoid Mary, Fractured); serialized in GameState card/ability definitions, card data and WaitingFor::AbilityModeChoice.modal; older full-game and P2P peers cannot deserialize the new tagged variant."
+}

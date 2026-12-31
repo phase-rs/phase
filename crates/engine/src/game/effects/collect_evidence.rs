@@ -38,6 +38,8 @@ pub(crate) fn evidence_candidates(
                 .copied()
                 .filter(|&id| {
                     Some(id) != spell_being_priced
+                        // CR 111.6: a token awaiting state-based actions is not a card.
+                        && state.objects.get(&id).is_some_and(|obj| obj.is_represented_by_a_card())
                         && !super::super::casting::is_spell_being_cast(state, id)
                         && !super::super::casting::is_held_by_payment_probe(state, id)
                 })
@@ -133,14 +135,18 @@ pub(crate) fn begin_cost_payment(
     pending_cast: PendingCast,
     source: crate::types::game_state::SpellCostSource,
 ) -> Result<WaitingFor, EngineError> {
-    if !can_collect_evidence(state, player, None, amount) {
-        return Err(EngineError::ActionNotAllowed(format!(
-            "Not enough total mana value in graveyard to collect evidence {}",
-            amount
-        )));
+    // CR 118.3 + CR 702.66a: a card that already pays for delve isn't evidence.
+    let delved = pending_cast.delved_cards.clone();
+    if !can_collect_evidence_without(state, player, &delved, amount) {
+        // CR 734.1: an intervening mana ability may have consumed the evidence.
+        return Err(super::super::casting_costs::unpayable_cost_leg(
+            player,
+            pending_cast,
+            &format!("Not enough total mana value in graveyard to collect evidence {amount}"),
+        ));
     }
 
-    Ok(waiting_state(
+    let mut waiting = waiting_state(
         state,
         player,
         amount,
@@ -148,7 +154,11 @@ pub(crate) fn begin_cost_payment(
             pending_cast: Box::new(pending_cast),
             source,
         },
-    ))
+    );
+    if let WaitingFor::CollectEvidenceChoice { cards, .. } = &mut waiting {
+        cards.retain(|id| !delved.contains(id));
+    }
+    Ok(waiting)
 }
 
 /// CR 701.59a: Collect evidence N as an effect — prompt player to exile cards.
@@ -172,14 +182,14 @@ pub(crate) fn resolve(
         // the engine drains that continuation once the choice is made. That
         // drain is what lets a "when you do" reflexive trigger only after the
         // evidence is actually exiled, so the resume carries no tail of its own.
-        state.waiting_for = waiting_state(
+        state.set_waiting_for(waiting_state(
             state,
             ability.controller,
             amount,
             CollectEvidenceResume::Resolution {
                 source_id: ability.source_id,
             },
-        );
+        ));
     }
 
     events.push(GameEvent::EffectResolved {
@@ -232,6 +242,21 @@ pub(crate) fn handle_choice(
             total, minimum_mana_value
         )));
     }
+    match resume {
+        CollectEvidenceResume::Casting { pending_cast, .. } => {
+            super::super::casting_costs::spell_selection_keeps_companions_payable(
+                super::super::casting_costs::SpellSelectionCheck::moving(
+                    state,
+                    player,
+                    pending_cast,
+                )?,
+                chosen,
+            )?;
+        }
+        CollectEvidenceResume::Effect { .. }
+        | CollectEvidenceResume::Resolution { .. }
+        | CollectEvidenceResume::ManaAbility { .. } => {}
+    }
 
     move_evidence_costs(state, player, chosen.to_vec(), 0, resume.clone(), events)
 }
@@ -259,12 +284,25 @@ fn move_evidence_costs(
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     let source_id = cost_source_id(&resume);
+    // CR 605.3b + CR 734.1: a prompted mana cost still belongs to that
+    // activation. Reversing the enclosing spell must preserve its exile.
+    let node = match &resume {
+        CollectEvidenceResume::ManaAbility {
+            pending_mana_ability,
+        } => pending_mana_ability.rules_execution_node,
+        CollectEvidenceResume::Casting { .. }
+        | CollectEvidenceResume::Effect { .. }
+        | CollectEvidenceResume::Resolution { .. } => None,
+    };
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        chosen.iter().skip(start_index).copied(),
+    );
     for index in start_index..chosen.len() {
-        match zone_pipeline::move_object(
-            state,
-            ZoneMoveRequest::cost(chosen[index], Zone::Exile, source_id),
-            events,
-        ) {
+        let request = ZoneMoveRequest::cost(chosen[index], Zone::Exile, source_id);
+        match state.with_optional_rules_execution_node(node, |state| {
+            zone_pipeline::move_object_with_prepared_exit_layers(state, request, events)
+        }) {
             ZoneMoveResult::Done => {}
             ZoneMoveResult::NeedsChoice(_) => {
                 state.pending_cost_move_resume =
@@ -310,11 +348,9 @@ fn complete_cost_payment(
     match resume {
         CollectEvidenceResume::Casting {
             pending_cast,
-            source,
+            source: _,
         } => {
             let mut pending = *pending_cast;
-            pending.ability.context.additional_cost_paid = true;
-            pending.additional_cost_source = source;
             // CR 602.2b: An ACTIVATED ability paying collect evidence as its cost
             // (Kylox's Voltstrider) goes on the stack via the activation
             // authority, not the spell-cast path. The exile loop above already
@@ -322,40 +358,22 @@ fn complete_cost_payment(
             // any remaining (non-interactive) cost — collect evidence is a no-op
             // there — and pushes the ability. Detected by the activation index
             // carried on the pending; spell casts (bestow Detective's Phoenix)
-            // have `None` and fall through to `pay_and_push_with_lock`.
+            // have `None` and fall through.
             if pending.activation_ability_index.is_some() {
+                pending.ability.context.additional_cost_paid = true;
                 return super::super::casting_costs::finish_activated_ability_at_payment_boundary(
                     state, player, pending, events,
                 );
             }
-            // CR 601.2f + CR 601.2h: collect evidence paid as a compound
-            // alternative cost's residual leaves the cast's other committed
-            // costs on the pending (an imposed tax for a spell targeting Terror
-            // of the Peaks); continue through the pending so they are paid.
-            if super::super::casting_costs::pending_carries_unpaid_committed_costs(&pending) {
-                return super::super::casting_costs::finish_pending_cost_or_cast(
-                    state, player, pending, events,
-                );
-            }
-            let base_cost = pending.base_cost.clone();
-            let lock = super::super::casting_costs::CostLockInput::from_pending(&pending);
-            super::super::casting_costs::pay_and_push_with_lock(
-                state,
-                player,
-                pending.object_id,
-                pending.card_id,
-                *pending.ability,
-                &pending.cost,
-                base_cost,
-                pending.casting_variant,
-                pending.casting_permission_index,
-                pending.cast_timing_permission,
-                pending.distribute,
-                pending.origin_zone,
-                pending.payment_mode,
-                lock,
-                events,
-            )
+            // CR 601.2b + CR 601.2c + CR 601.2h: continue through the pending, as
+            // every other selected spell cost does, so the declarations the cast
+            // still has to make (its targets, a queued optional cost) are made
+            // and its other committed costs (an imposed tax for a spell targeting
+            // Terror of the Peaks) are paid. A spell's additional cost was
+            // recorded when its caster chose to pay it (`handle_decide_additional_cost`),
+            // so evidence collected for an alternative cost (Conspiracy
+            // Unraveler) is not mistaken for a paid kicker (CR 118.8 + CR 118.9).
+            super::super::casting_costs::finish_pending_cost_or_cast(state, player, pending, events)
         }
         // CR 608.2c + CR 117.2e: the rest of the resolving ability is parked on
         // the resolution stack behind this prompt. Hand back to that
@@ -364,12 +382,12 @@ fn complete_cost_payment(
         // resolution-local tracked sets, chosen values and action facts the
         // parked tail reads.
         CollectEvidenceResume::Resolution { .. } => {
-            state.waiting_for = WaitingFor::Priority { player };
+            state.set_waiting_for(WaitingFor::Priority { player });
             Ok(state.waiting_for.clone())
         }
         // A legacy prompt carries its own tail; finish it as it was created.
         CollectEvidenceResume::Effect { pending_ability } => {
-            state.waiting_for = WaitingFor::Priority { player };
+            state.set_waiting_for(WaitingFor::Priority { player });
             super::resolve_ability_chain(state, &pending_ability, events, 0)
                 .map_err(|e| EngineError::InvalidAction(format!("{e:?}")))?;
             Ok(state.waiting_for.clone())
@@ -478,7 +496,7 @@ mod tests {
             "Analyze the Pollen".to_string(),
             Zone::Hand,
         );
-        let pending = PendingCast::new(
+        let mut pending = PendingCast::new(
             source_id,
             CardId(100),
             ResolvedAbility::new(
@@ -489,6 +507,7 @@ mod tests {
                     target_player: None,
                     selection_constraint: crate::types::ability::SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
                 vec![],
@@ -497,6 +516,8 @@ mod tests {
             ),
             crate::types::mana::ManaCost::zero(),
         );
+        // The caster's choice to pay the additional cost records it before the prompt.
+        pending.ability.context.additional_cost_paid = true;
 
         let waiting = begin_cost_payment(
             &state,
@@ -616,6 +637,7 @@ mod tests {
             ability_index: None,
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,

@@ -7,7 +7,7 @@ import i18n from "../../i18n";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
-import { buildGameState } from "../../test/factories/gameStateFactory";
+import { buildGameState, recommendedPassView } from "../../test/factories/gameStateFactory";
 import { abandonPendingDispatches, dispatchAction, isDispatchIdle } from "../dispatch";
 
 /** Raw network boundary only: negotiation, recovery and notifications remain real. */
@@ -58,10 +58,29 @@ function frame(type: "Full" | "Delta", state: unknown, revision: number): string
   return JSON.stringify({ type, data: { state, revision } });
 }
 
-function actionsSent(raw: RecoverySocket): unknown[] {
+const PASS = { interactionId: "priority", response: { type: "choose", data: { choiceId: "priority.pass" } } };
+
+function started(revision: number, writer: "current" | "legacy"): string {
+  return frame("Full", {
+    type: "GameStarted",
+    data: {
+      state: buildGameState(), state_revision: revision, your_player: 0, full_key: FULL_KEY,
+      ...(revision === 1 ? { player_token: "codec-token" } : {}),
+      legal_actions: [{ type: "PassPriority" }],
+      auto_pass_recommended: true,
+      viewer_interaction: recommendedPassView(PASS.response.data.choiceId),
+      derived: {
+        pass_destination: { type: "Unknown" },
+        ...(writer === "current" ? { pass_submission: PASS } : {}),
+      },
+    },
+  }, revision);
+}
+
+function gameCommandsSent(raw: RecoverySocket): unknown[] {
   return raw.send.mock.calls
     .map(([text]) => JSON.parse(text) as { type: string })
-    .filter((message) => message.type === "Action");
+    .filter((message) => message.type === "Action" || message.type === "Interaction");
 }
 
 describe("state codec recovery notifications", () => {
@@ -120,17 +139,10 @@ describe("state codec recovery notifications", () => {
     ));
     expect(raw.send).toHaveBeenCalledWith(expect.stringContaining('"StateCodecV1"'));
     raw.receive(CONFIRMATION);
-    const state = buildGameState({ stack: [], players: [] });
-    raw.receive(frame("Full", {
-      type: "GameStarted",
-      data: {
-        state, state_revision: 1, your_player: 0,
-        player_token: "codec-token", full_key: FULL_KEY,
-      },
-    }, 1));
+    raw.receive(started(1, "current"));
     await initialized;
-    useGameStore.setState({
-      adapter, gameState: state, gameMode: "online", waitingFor: state.waiting_for,
+    useGameStore.getState().commitEngineSnapshot(await adapter.getSnapshot(), {
+      extraState: { adapter, gameMode: "online" },
     });
 
     const pending = dispatchAction({ type: "PassPriority" }, 0);
@@ -140,14 +152,16 @@ describe("state codec recovery notifications", () => {
       recoverable: true,
       message: "La transmission de l’état a été interrompue pendant l’action",
     });
-    await vi.waitFor(() => expect(actionsSent(raw)).toHaveLength(1));
+    await vi.waitFor(() => expect(gameCommandsSent(raw)).toEqual([
+      { type: "Interaction", command_id: expect.any(Number), data: { submission: PASS } },
+    ]));
 
     // The action was sent in English, but the recovery error must use the
     // preference active when it is produced, not a module-load translation.
     usePreferencesStore.getState().setLanguage("fr");
     expect(i18n.language).toBe("fr");
     rejectNext = true;
-    raw.receive(frame("Delta", { type: "StateUpdate", data: { state } }, 2));
+    raw.receive(frame("Delta", { type: "StateUpdate", data: { state: buildGameState() } }, 2));
     await interrupted;
     expect(raw.send).toHaveBeenCalledWith('{"type":"ResyncState"}');
     expect(useAppNotificationStore.getState().notification).toMatchObject({
@@ -166,7 +180,7 @@ describe("state codec recovery notifications", () => {
       description: "La transmission de l’état est en cours de rétablissement ; cette action n’a pas été envoyée.",
     });
     expect(raw.send).toHaveBeenCalledTimes(sendsBeforeBlocked);
-    expect(actionsSent(raw)).toHaveLength(1);
+    expect(gameCommandsSent(raw)).toHaveLength(1);
     expect(raw.close).not.toHaveBeenCalled();
     expect(isDispatchIdle()).toBe(true);
   });
@@ -194,18 +208,10 @@ describe("state codec recovery notifications", () => {
         expect.stringContaining('"type":"JoinGameWithPassword"'),
       ));
       raw.receive(CONFIRMATION);
-      const state = buildGameState({ stack: [], players: [] });
-      const started = (revision: number) => frame("Full", {
-        type: "GameStarted",
-        data: {
-          state, state_revision: revision, your_player: 0,
-          player_token: "codec-token", full_key: FULL_KEY,
-        },
-      }, revision);
-      raw.receive(started(1));
+      raw.receive(started(1, "legacy"));
       await initialized;
-      useGameStore.setState({
-        adapter, gameState: state, gameMode: "online", waitingFor: state.waiting_for,
+      useGameStore.getState().commitEngineSnapshot(await adapter.getSnapshot(), {
+        extraState: { adapter, gameMode: "online" },
       });
 
       // The connection drops; the adapter's own retry writes its Reconnect.
@@ -229,10 +235,10 @@ describe("state codec recovery notifications", () => {
         code: AdapterErrorCode.ACTION_NOT_SENT, recoverable: true, message: french,
       });
       expect(useAppNotificationStore.getState().notification).toMatchObject({ description: french });
-      expect(actionsSent(candidate)).toHaveLength(0);
+      expect(gameCommandsSent(candidate)).toHaveLength(0);
       expect(isDispatchIdle()).toBe(true);
 
-      candidate.receive(started(2));
+      candidate.receive(started(2, "legacy"));
       await vi.waitFor(() => expect(events).toContain("reconnected"));
     } finally {
       random.mockRestore();

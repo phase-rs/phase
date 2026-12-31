@@ -1,7 +1,7 @@
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getSharedAdapter } from "../../adapter/wasm-adapter";
-import type { FullTerminalDelivery } from "../../services/fullTerminalResult";
+import type { FullTerminalDelivery, FullTerminalRecipient } from "../../services/fullTerminalResult";
 import { gameStateFactory } from "../../test/factories/gameStateFactory";
 
 /**
@@ -13,6 +13,7 @@ import { gameStateFactory } from "../../test/factories/gameStateFactory";
  */
 const {
   adapters,
+  adoptLoadedReturnMode,
   acknowledgeFullTerminalDelivery,
   bootstrapFullTerminalDelivery,
   clearWsSession,
@@ -27,12 +28,17 @@ const {
   tryReconnect,
   useGameStore,
   WebSocketAdapter,
+  wsListeners,
 } = vi.hoisted(() => {
   const adapters: { serverUrl: string; deck: unknown }[] = [];
   const tryReconnect = vi.fn(() => true);
+  const wsListeners: ((event: unknown) => void)[] = [];
   class WebSocketAdapter {
     dispose = vi.fn();
-    onEvent = vi.fn(() => () => {});
+    onEvent = vi.fn((listener: (event: unknown) => void) => {
+      wsListeners.push(listener);
+      return () => {};
+    });
     initialize = vi.fn(async () => {});
     tryReconnect = tryReconnect;
 
@@ -76,6 +82,8 @@ const {
   };
   return {
     adapters,
+    adoptLoadedReturnMode: vi.fn(),
+    wsListeners,
     acknowledgeFullTerminalDelivery: vi.fn(async () => true),
     bootstrapFullTerminalDelivery: vi.fn(async (): Promise<FullTerminalDelivery | null> => null),
     clearWsSession: vi.fn(),
@@ -86,7 +94,7 @@ const {
     loadFullTerminalDelivery: vi.fn(async (): Promise<FullTerminalDelivery | null> => null),
     multiplayerState,
     readFullTerminalResult: vi.fn(async (): Promise<FullTerminalDelivery | null> => null),
-    replaceFullTerminalDelivery: vi.fn(async (_delivery: FullTerminalDelivery) => true),
+    replaceFullTerminalDelivery: vi.fn(async (_recipient: FullTerminalRecipient, _delivery: FullTerminalDelivery) => true),
     tryReconnect,
     useGameStore,
     WebSocketAdapter,
@@ -133,6 +141,7 @@ vi.mock("../../stores/gameStore", () => ({
   loadActiveGame: vi.fn(() => null),
   loadGame: vi.fn(async () => null),
   loadP2PHostSession: vi.fn(),
+  seatSource: () => "seat-zero",
   nextGameSessionGeneration: vi.fn(() => 1),
   saveActiveGame: vi.fn(),
   useGameStore,
@@ -163,8 +172,16 @@ vi.mock("../../services/randomDeckSelection", () => ({
 vi.mock("../../stores/preferencesStore", () => ({
   AI_DECK_RANDOM: "Random",
   usePreferencesStore: Object.assign(vi.fn(), {
-    getState: () => ({ aiSeats: [], cedhMode: false, nativeEngineEnabled: false, artChain: [], artOverrides: {} }),
+    getState: () => ({
+      aiSeats: [], cedhMode: false, nativeEngineEnabled: false, artChain: [], artOverrides: {},
+      priorityPassingMode: "Standard",
+    }),
   }),
+}));
+
+vi.mock("../../stores/loadedReturnMode", () => ({
+  adoptLoadedReturnMode,
+  priorityModeAtLoadStart: () => ({ mode: "Standard", picks: 0 }),
 }));
 
 vi.mock("../../services/cedhLock", () => ({
@@ -177,7 +194,7 @@ vi.mock("../../game/controllers/gameLoopController", () => ({
 
 vi.mock("../../game/dispatch", () => ({
   dispatchAction: vi.fn(),
-  processRemoteUpdate: vi.fn(),
+  processRemoteUpdate: vi.fn(async () => {}),
 }));
 
 vi.mock("../../game/sessionCleanup", () => ({ clearPromptOverlayState: vi.fn() }));
@@ -319,6 +336,30 @@ describe("GameProvider join origin", () => {
     expect(getSharedAdapter).not.toHaveBeenCalled();
   });
 
+  it("reads a rejoined game's return mode from the first board of a reload only", async () => {
+    loadWsSession.mockReturnValue({
+      gameCode: "ABC123",
+      playerToken: "tok",
+      fullKey: { game_code: "ABC123", generation: 1 },
+      serverUrl: "wss://session.example/ws",
+      timestamp: Date.now(),
+    });
+    wsListeners.length = 0;
+    renderJoin({ serverUrl: "wss://origin.example/ws" });
+    await waitFor(() => expect(tryReconnect).toHaveBeenCalled());
+
+    const board = gameStateFactory.build({ turn_number: 3 });
+    const deliver = () => wsListeners.forEach((listener) => listener({
+      type: "stateChanged",
+      snapshot: { state: board, legalResult: { actions: [], autoPassRecommended: false }, seq: 1 },
+      events: [],
+    }));
+    deliver();
+    deliver();
+
+    expect(adoptLoadedReturnMode).toHaveBeenCalledExactlyOnceWith(board, 0, { mode: "Standard", picks: 0 });
+  });
+
   it("opens no socket for an online route with neither a join code nor a saved session", async () => {
     const onWsEvent = vi.fn();
 
@@ -368,7 +409,10 @@ describe("GameProvider join origin", () => {
         expect.objectContaining({ type: "terminalDelivery" }),
       );
     });
-    expect(commitFullTerminalDelivery).toHaveBeenCalledWith(expect.objectContaining({ finalView }));
+    expect(commitFullTerminalDelivery).toHaveBeenCalledWith(
+      { endpoint: "wss://session.example/ws", playerToken: "tok" },
+      expect.objectContaining({ finalView }),
+    );
     expect(acknowledgeFullTerminalDelivery).toHaveBeenCalledOnce();
     expect(commitFullTerminalDelivery.mock.invocationCallOrder[0])
       .toBeLessThan(acknowledgeFullTerminalDelivery.mock.invocationCallOrder[0]);
@@ -402,7 +446,7 @@ describe("GameProvider join origin", () => {
     });
     loadFullTerminalDelivery.mockResolvedValue(localDelivery);
     readFullTerminalResult.mockResolvedValue(refreshed);
-    replaceFullTerminalDelivery.mockImplementation(async (replacement) => {
+    replaceFullTerminalDelivery.mockImplementation(async (_recipient, replacement) => {
       // Model the real persistence helper: a matching terminal authority keeps
       // its already durable view when an acknowledged server read omits it.
       locallyStored = replacement.finalView === undefined
@@ -430,6 +474,7 @@ describe("GameProvider join origin", () => {
     expect(locallyStored.finalView).toEqual(localFinalView);
     expect(locallyStored.terminalRevision).toBe(9);
     expect(replaceFullTerminalDelivery).toHaveBeenCalledWith(
+      { endpoint: "wss://session.example/ws", playerToken: "tok" },
       expect.objectContaining({ deliveryId: "d1", credential: "c1" }),
     );
     expect(acknowledgeFullTerminalDelivery).toHaveBeenCalledWith(

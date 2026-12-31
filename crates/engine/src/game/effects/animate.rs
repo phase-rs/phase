@@ -465,10 +465,10 @@ mod tests {
             obj.card_types
                 .core_types
                 .push(crate::types::card_type::CoreType::Creature);
-            obj.power = Some(5);
-            obj.toughness = Some(5);
-            obj.base_power = Some(5);
-            obj.base_toughness = Some(5);
+            obj.set_power(Some(5));
+            obj.set_toughness(Some(5));
+            obj.set_copiable_base_power(Some(5));
+            obj.set_copiable_base_toughness(Some(5));
         }
         // The trigger-event source is the entering creature, so
         // `Power { CostPaidObject }` resolves (slot-2 fallback) to its power.
@@ -486,6 +486,7 @@ mod tests {
         let event_power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let ability = ResolvedAbility::new(
@@ -614,6 +615,7 @@ mod tests {
         let source_power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: crate::types::ability::ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let ability = ResolvedAbility::new(

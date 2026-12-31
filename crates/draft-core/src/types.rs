@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::validation::{LimitedDeckError, STANDARD_BASIC_LANDS};
+use crate::validation::{LimitedDeckError, BASIC_LAND_TYPE_SOURCES, STANDARD_BASIC_LANDS};
 use engine::types::card::DraftEffect;
 use engine::types::card_printing::{CardPrinting, DeckPrinting};
 use engine::types::match_config::{MatchConfig, MatchType};
@@ -1204,6 +1204,30 @@ impl Default for DraftSource {
     }
 }
 
+/// The most custom names a cube's deck addables may list. Cube import refuses
+/// a longer list (`CubeImportError::TooManyAddableCards`), so no view's
+/// `addable_cards` holds more than [`MAX_VIEW_ADDABLE_CARDS`] names; a P2P guest
+/// refuses a view that does (`draftProtocol.ts`), so a peer cannot hand the
+/// deck workspace an unbounded list. An independent resource limit on how
+/// many names a cube may OFFER: it bounds the work every view, policy and
+/// analysis does per name. It is numerically aligned with, but not implied by,
+/// `workspace::MAX_MATERIALIZED_VIRTUAL_ADDITIONS`, which bounds how many
+/// COPIES a workspace materializes -- a player choosing one card from a longer
+/// list would still add only one copy.
+pub const MAX_CUSTOM_ADDABLE_CARDS: usize = 1000;
+
+/// The most names a view's `addable_cards` holds: the standard basic lands
+/// plus a cube's custom list.
+pub const MAX_VIEW_ADDABLE_CARDS: usize = STANDARD_BASIC_LANDS.len() + MAX_CUSTOM_ADDABLE_CARDS;
+
+/// A deck-addables list offering more custom names than every view may carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Serialize)]
+#[error("too many custom addable cards: {count} (at most {max})")]
+pub struct TooManyAddableCards {
+    pub count: usize,
+    pub max: usize,
+}
+
 /// Which non-drafted cards are available in unlimited quantity while building
 /// a Limited deck.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1227,6 +1251,39 @@ impl DeckAddableCards {
             policy: DeckAddableCardPolicy::StandardBasics,
             custom: Vec::new(),
         }
+    }
+
+    /// The bound every view's `addable_cards` relies on: at most
+    /// [`MAX_CUSTOM_ADDABLE_CARDS`] distinct custom names. The single
+    /// authority, asked at cube import (`cube::resolve_addable_cards`) and
+    /// again when a saved session is admitted for restore, so no host --
+    /// however its session was built -- serves a list a guest refuses.
+    pub fn admit_custom_limit(&self) -> Result<(), TooManyAddableCards> {
+        let count = self.custom.iter().collect::<HashSet<_>>().len();
+        if count > MAX_CUSTOM_ADDABLE_CARDS {
+            return Err(TooManyAddableCards {
+                count,
+                max: MAX_CUSTOM_ADDABLE_CARDS,
+            });
+        }
+        Ok(())
+    }
+
+    /// CR 305.6: the authorized standard basic land that produces what the
+    /// basic land `basic` produces -- `basic` itself when the event authorizes
+    /// it, else the other basic of the same basic land type (its snow-covered
+    /// or plain form, CR 205.4g), else `None`: the event offers no basic
+    /// source of that mana.
+    pub fn authorized_basic_source(&self, basic: &str) -> Option<&'static str> {
+        if let Some(standard) = STANDARD_BASIC_LANDS.iter().find(|name| **name == basic) {
+            if self.is_addable(standard) {
+                return Some(standard);
+            }
+        }
+        BASIC_LAND_TYPE_SOURCES
+            .iter()
+            .find(|forms| forms.contains(&basic))
+            .and_then(|forms| forms.iter().copied().find(|form| self.is_addable(form)))
     }
 
     pub fn is_addable(&self, name: &str) -> bool {
@@ -1319,6 +1376,17 @@ impl DraftStatus {
     ];
 }
 
+/// CR 205.4c: the land classification of a resolved card (basic land, nonbasic
+/// land, or nonland), shared across drafted card instances, deck policy, and
+/// deck analysis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftWorkspaceLandKind {
+    Basic,
+    Nonbasic,
+    Nonland,
+}
+
 /// A single card instance in a draft pack or pool.
 /// Lightweight collation type — NOT engine CardFace.
 /// Enriched with colors/cmc/type_line for bot AI color preference (Medium+),
@@ -1333,7 +1401,7 @@ pub struct DraftCardInstance {
     /// Exact printing of an opened copy, when the source supplies one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub printing: Option<CardPrinting>,
-    /// Color identity letters, e.g. ["W", "U"]. Populated at pack generation from set pool data.
+    /// Card color letters, e.g. ["W", "U"]. Populated at pack generation from set pool data.
     #[serde(default)]
     pub colors: Vec<String>,
     /// Converted mana cost. Populated at pack generation from set pool data.
@@ -1342,6 +1410,12 @@ pub struct DraftCardInstance {
     /// Full type line, e.g. "Creature — Human Wizard". Populated at pack generation from set pool data.
     #[serde(default)]
     pub type_line: String,
+    /// CR 205.4c: engine-owned land classification of the card's off-stack
+    /// card type, carried on the drafted copy so P2P guests and offline
+    /// workspaces classify drafted basic lands (including importable ones such
+    /// as Barry's Land) before loading the card database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub land_kind: Option<DraftWorkspaceLandKind>,
     /// Draft-time effect parsed from the card's Oracle text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub draft_effect: Option<DraftEffect>,
@@ -1350,6 +1424,39 @@ pub struct DraftCardInstance {
 /// A pack of cards, newtype wrapper over Vec<DraftCardInstance>.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftPack(pub Vec<DraftCardInstance>);
+
+/// Maximum pick log entries retained per seat.
+///
+/// Bounds persisted snapshots and wire views even for large custom cubes
+/// (a standard 3-pack × 15-card draft is 45 picks per seat; Commander Draft is
+/// 30 picks; 256 leaves ample room for oversized multi-pack drafts without
+/// unbounded growth).
+pub const DRAFT_PICK_LOG_CAPACITY_PER_SEAT: usize = 256;
+
+/// Maximum card instance IDs recorded in a single pick log entry's pack
+/// snapshot. Mirrors `cards_per_pack: u8` with headroom for returned
+/// draft-effect cards.
+pub const MAX_DRAFT_PICK_LOG_PACK_CARDS: usize = 256;
+
+/// Maximum card entries retained in a draft log card catalog or removed-cards
+/// ledger. Bounds both persisted snapshots and `DraftLogView.cards`.
+pub const MAX_DRAFT_LOG_CARDS: usize = 4096;
+
+/// One applied pick step recorded for a seat in a pick-and-pass draft.
+///
+/// Captures the exact pack contents immediately BEFORE the pick and the card(s)
+/// taken on that step so the Draft Log can replay every pick pack-by-pack.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftPickLogEntry {
+    /// Zero-based pack round (`0`, `1`, `2`, ...).
+    pub pack_number: u8,
+    /// Zero-based pick step within the pack (`0`, `1`, ...).
+    pub pick_number: u8,
+    /// Card instance IDs in the pack immediately before this pick, in pack order.
+    pub pack_instance_ids: Vec<String>,
+    /// Card instance IDs taken by this seat on this pick step, in selection order.
+    pub picked_instance_ids: Vec<String>,
+}
 
 /// A seat in the draft pod — either a human player or a bot.
 ///
@@ -2062,6 +2169,30 @@ pub struct DraftDeckSubmission {
     /// Exact main-deck printings accepted from the seat's physical pool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub main_printings: Option<Vec<DeckPrinting>>,
+    /// Authoritative physical allocation, present for accepted explicit selections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_copy_partition: Option<AcceptedCopyPartition>,
+}
+
+/// Physical allocation snapshotted when the reducer accepts a deck.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptedCopyPartition {
+    /// One slot per submitted main-deck name. A virtual copy has no pool ID.
+    pub main_slots: Vec<Option<AcceptedPhysicalCopy>>,
+    /// CR 100.4b: unused pool copies in pool order, including the companion.
+    pub sideboard: Vec<AcceptedPhysicalCopy>,
+    /// The designated companion's index in the inclusive sideboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion_index: Option<usize>,
+}
+
+/// Identity and optional printing of an accepted physical pool occurrence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptedPhysicalCopy {
+    pub instance_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub printing: Option<CardPrinting>,
 }
 
 /// Win/loss record for a player in the draft event.
@@ -2181,6 +2312,20 @@ pub struct DraftSession {
     #[serde(default)]
     pub current_pack_origins: Vec<Option<u8>>,
     pub pools: Vec<Vec<DraftCardInstance>>,
+    /// Per-seat pick log, indexed by seat (`0..seats.len()`), oldest first and
+    /// bounded per seat by [`DRAFT_PICK_LOG_CAPACITY_PER_SEAT`].
+    ///
+    /// Populated by `pick_pass` as each pick step is applied. Empty on legacy
+    /// snapshots written before this field existed and on non-pick-and-pass
+    /// formats (Sealed, Winston).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pick_log: Vec<Vec<DraftPickLogEntry>>,
+    /// Cards removed from packs without entering any pool (FIFO burn or
+    /// discard-threshold removals), retained so post-draft log projection can
+    /// resolve their [`DraftCardInstance`] metadata. Empty in standard
+    /// pick-and-pass drafts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_pick_log_cards: Vec<DraftCardInstance>,
     pub submitted_decks: HashMap<PlayerId, DraftDeckSubmission>,
     pub match_records: HashMap<PlayerId, DraftMatchRecord>,
     pub pairings: Vec<DraftPairing>,
@@ -2203,8 +2348,7 @@ pub const MAX_DECK_COPY_SELECTION: usize = 500;
 
 /// The workspace allows 1,000 virtual basics in addition to the opened pool.
 /// A four-seat shared-stack cube can put the whole pod's cards in one pool.
-pub const MAX_LOCAL_DECK_COPY_SELECTION: usize =
-    1_000 + 4 * MAX_PACK_COUNT as usize * u8::MAX as usize;
+pub use engine::game::deck_loading::MAX_ACCEPTED_LIMITED_SLOTS as MAX_LOCAL_DECK_COPY_SELECTION;
 
 pub fn validate_copy_selection_bounds(
     selection: &[Option<String>],
@@ -2366,6 +2510,46 @@ impl DraftClockPolicy {
             return Err(DraftError::InvalidClockBounds);
         }
         Ok(())
+    }
+}
+
+/// Effective pick-clock classification published on player views and lobby
+/// projections so display layers translate an engine decision instead of
+/// inferring whether picks are timed from transport, distribution, or policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PickClockClassification {
+    /// Picks run against a countdown timer (`PickClockPolicy::Fixed` or `SeatStep`).
+    Timed,
+    /// Draft has a pick phase with no pick timer (`PickClockPolicy::Off`).
+    Untimed,
+    /// Procedure opens all boosters at once (`PackDistribution::AllAtOnce`) and
+    /// has no pick phase to time.
+    Inapplicable,
+}
+
+impl PickClockClassification {
+    /// Classify a pick clock from the procedure's pack distribution and the
+    /// effective [`PickClockPolicy`].
+    pub fn from_distribution_and_policy(
+        distribution: PackDistribution,
+        pick: PickClockPolicy,
+    ) -> Self {
+        match distribution {
+            PackDistribution::AllAtOnce => Self::Inapplicable,
+            PackDistribution::PickAndPass | PackDistribution::SharedStackPiles { .. } => match pick
+            {
+                PickClockPolicy::Off => Self::Untimed,
+                PickClockPolicy::Fixed { .. } | PickClockPolicy::SeatStep => Self::Timed,
+            },
+        }
+    }
+
+    /// Effective pick-clock classification for a P2P pod, derived from
+    /// [`DraftClockPolicy::p2p`] and the kind's procedure distribution.
+    pub fn for_p2p(kind: DraftKind, pod_policy: PodPolicy) -> Self {
+        let clock = DraftClockPolicy::p2p(pod_policy, 0)
+            .expect("zero review seconds is within clock bounds");
+        Self::from_distribution_and_policy(kind.procedure().distribution, clock.pick)
     }
 }
 
@@ -3432,6 +3616,41 @@ mod tests {
     #[test]
     fn spectator_visibility_default_is_public() {
         assert_eq!(SpectatorVisibility::default(), SpectatorVisibility::Public);
+    }
+
+    // CR 305.6: a color's basic source is the plain basic when the event
+    // authorizes it, else the snow-covered basic of the same basic land type
+    // (CR 205.4g), else none.
+    #[test]
+    fn a_basic_resolves_to_the_authorized_basic_of_its_type() {
+        let addable = |policy, custom: &[&str]| DeckAddableCards {
+            policy,
+            custom: custom.iter().map(|name| (*name).to_string()).collect(),
+        };
+        let snow_only = addable(DeckAddableCardPolicy::CustomOnly, &["Snow-Covered Swamp"]);
+        assert_eq!(
+            snow_only.authorized_basic_source("Swamp"),
+            Some("Snow-Covered Swamp")
+        );
+        assert_eq!(
+            snow_only.authorized_basic_source("Snow-Covered Swamp"),
+            Some("Snow-Covered Swamp")
+        );
+        assert_eq!(snow_only.authorized_basic_source("Island"), None);
+        assert_eq!(snow_only.authorized_basic_source("Wastes"), None);
+
+        let plain_only = addable(DeckAddableCardPolicy::CustomOnly, &["Island"]);
+        assert_eq!(
+            plain_only.authorized_basic_source("Snow-Covered Island"),
+            Some("Island")
+        );
+
+        let standard = DeckAddableCards::standard_basics();
+        for basic in STANDARD_BASIC_LANDS {
+            assert_eq!(standard.authorized_basic_source(basic), Some(*basic));
+        }
+        // Not a basic land: no source.
+        assert_eq!(standard.authorized_basic_source("Academy Ruins"), None);
     }
 
     #[test]

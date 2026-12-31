@@ -5,6 +5,7 @@
 
 use engine::game::effects::counters::resolve_remove;
 use engine::game::effects::proliferate::{apply_proliferate, resolve};
+use engine::game::object_reads::Reader;
 use engine::game::zones::create_object;
 use engine::types::ability::{
     Effect, EffectKind, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
@@ -26,7 +27,7 @@ fn remove_all_plus_one(obj: ObjectId, state: &mut GameState) {
             counter_type: Some(CounterType::Plus1Plus1),
             count: QuantityExpr::Fixed { value: -1 },
             target: TargetFilter::Any,
-            scope: engine::types::ability::EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
         },
         vec![TargetRef::Object(obj)],
         ObjectId(998),
@@ -49,7 +50,7 @@ fn issue_1995_removed_counter_type_not_proliferated() {
         .objects
         .get_mut(&creature)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
 
     remove_all_plus_one(creature, &mut state);
@@ -88,7 +89,7 @@ fn issue_1995_stale_zero_map_entry_does_not_reopen_proliferate() {
         .objects
         .get_mut(&creature)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 0);
 
     let mut events = Vec::new();
@@ -110,7 +111,7 @@ fn issue_1995_stale_zero_map_entry_does_not_reopen_proliferate() {
 
     assert!(
         !state.objects[&creature]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1),
         "forcing apply on a stale target must not resurrect +1/+1 counters"
     );
@@ -130,13 +131,13 @@ fn issue_1995_mixed_zero_and_positive_only_proliferates_present_kinds() {
         .objects
         .get_mut(&artifact)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 0);
     state
         .objects
         .get_mut(&artifact)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("charge".to_string()), 4);
 
     let mut events = Vec::new();
@@ -149,10 +150,11 @@ fn issue_1995_mixed_zero_and_positive_only_proliferates_present_kinds() {
     );
 
     assert_eq!(
-        state.objects[&artifact].counters[&CounterType::Generic("charge".to_string())],
+        state.objects[&artifact].counters(Reader::Outside)
+            [&CounterType::Generic("charge".to_string())],
         5
     );
     assert!(!state.objects[&artifact]
-        .counters
+        .counters(Reader::Outside)
         .contains_key(&CounterType::Plus1Plus1));
 }

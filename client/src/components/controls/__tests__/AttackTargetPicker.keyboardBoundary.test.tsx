@@ -2,7 +2,7 @@ import { cleanup, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { AttackTarget, GameAction, GameEvent, ObjectId } from "../../../adapter/types.ts";
+import type { AttackTarget, GameAction, ObjectId } from "../../../adapter/types.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import {
@@ -26,13 +26,11 @@ const RESTORE = "Restore dialog";
 // Store fixture and mocked dispatch: the real global shortcut hook beside the
 // real attack-target picker during the declare-attackers step.
 describe("AttackTargetPicker global activation boundary", () => {
-  const storeDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
   let restoreEnvironment: () => void;
 
   beforeEach(() => {
     restoreEnvironment = snapshotShortcutEnvironment();
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
-    storeDispatch.mockReset().mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -50,7 +48,7 @@ describe("AttackTargetPicker global activation boundary", () => {
       .withObjects(...attackers)
       .declareAttackers({ valid_attacker_ids: ATTACKERS, valid_attack_targets: TARGETS })
       .build({ auto_pass: autoPass ? ARMED_AUTO_PASS : {} });
-    setShortcutGameState(gameState, storeDispatch);
+    setShortcutGameState(gameState);
     const handlers = { onConfirm: vi.fn(), onCancel: vi.fn() };
     renderWithShortcuts(
       <AttackTargetPicker validTargets={TARGETS} selectedAttackers={ATTACKERS} {...handlers} />
@@ -60,7 +58,6 @@ describe("AttackTargetPicker global activation boundary", () => {
 
   function expectNoDispatch(handlers: ReturnType<typeof mountPicker>) {
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
     expect(handlers.onConfirm).not.toHaveBeenCalled();
     expect(handlers.onCancel).not.toHaveBeenCalled();
   }
@@ -126,8 +123,8 @@ describe("AttackTargetPicker global activation boundary", () => {
     expect(dispatchActionMock.mock.calls).toEqual([[CANCEL_AUTO_PASS]]);
   });
 
-  // The picker never takes focus, so a key pressed with focus outside it still
-  // reaches the game's shortcuts.
+  // The picker does not trap focus, so a key pressed with focus moved outside it
+  // still reaches the game's shortcuts.
   it("keeps Enter's auto-pass toggle for focus outside the picker", () => {
     mountPicker();
     const outside = screen.getByRole("button", { name: "Outside shortcuts" });

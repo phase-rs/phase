@@ -51,6 +51,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 use engine::game::zones::create_object;
@@ -798,8 +799,12 @@ fn choco_second_prompt_shows_public_count_not_eligibility() {
         if lands == 1 {
             engine::game::layers::evaluate_layers(pause.runner.state_mut());
             let choco_obj = &pause.runner.state().objects[&pause.choco];
-            assert_eq!(choco_obj.power, Some(4), "landfall +1/+0 resolved");
-            assert_eq!(choco_obj.toughness, Some(5));
+            assert_eq!(
+                choco_obj.power(Reader::Outside),
+                Some(4),
+                "landfall +1/+0 resolved"
+            );
+            assert_eq!(choco_obj.toughness(Reader::Outside), Some(5));
         }
     }
 }
@@ -1056,7 +1061,9 @@ fn wakanda_public_pile_projects_eligibility_intact() {
         }
     }
     assert_eq!(st.objects[&sentinel].zone, Zone::Library);
-    let counters = st.objects[&to_battlefield].counters.clone();
+    let counters = st.objects[&to_battlefield]
+        .counters(Reader::Outside)
+        .clone();
     assert_eq!(
         counters.get(&CounterType::Keyword(KeywordKind::Indestructible)),
         Some(&1),
@@ -1362,7 +1369,7 @@ fn dig_choice_survives_projection_and_json_round_trip() {
     }
 }
 
-/// H4 (hostile): CR 723.4 + CR 723.5 — while P1 controls P0's turn, P1's view
+/// H4 (hostile): CR 724.4 + CR 724.5 — while P1 controls P0's turn, P1's view
 /// of P0's prompt is byte-identical to P0's (real ids); without the latch P1
 /// is redacted (the control is R1's own assertion).
 #[test]
@@ -1388,7 +1395,7 @@ fn turn_controller_sees_chooser_prompt_unredacted() {
     let p1_view = filter_state_for_viewer(pause.runner.state(), P1);
     assert_eq!(
         p1_view.waiting_for, p0_view.waiting_for,
-        "CR 723.4: information visible to the controlled player is visible \
+        "CR 724.4: information visible to the controlled player is visible \
          to the controller"
     );
     match &p1_view.waiting_for {

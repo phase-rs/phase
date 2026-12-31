@@ -138,7 +138,12 @@ fn strip_chapter_title(effect: &str) -> &str {
     // flavor title. Keep it, so a same-line modal chapter ("I — Choose one —
     // • … • …") reaches the modal dispatch with its header, as a multi-line one
     // does. `parse_modal_header_ast` is the authority on what a modal header is.
-    if crate::parser::oracle_modal::parse_modal_header_ast(title).is_some() {
+    if crate::parser::oracle_modal::parse_modal_header_ast(
+        title,
+        Some(crate::types::ability::StackAbilityKind::Triggered),
+    )
+    .is_some()
+    {
         return effect;
     }
     let normalized_title = title.trim_end_matches(['!', '?']).trim_end();
@@ -176,12 +181,12 @@ type SagaChaptersParse = (
     HashSet<usize>,
 );
 
-/// CR 714: Parse all chapter lines from a Saga's Oracle text.
+/// CR 715: Parse all chapter lines from a Saga's Oracle text.
 /// Returns (chapter_triggers, etb_replacement, consumed_line_indices).
 pub(crate) fn parse_saga_chapters(lines: &[&str], _card_name: &str) -> SagaChaptersParse {
     // Each chapter carries its source line index so `parse_oracle_ir` can emit its
     // trigger(s) in printed source order (unit-4 c2). A multi-numeral chapter line
-    // (CR 714.2c: "I, II — [Effect]") yields one trigger per numeral, all on the
+    // (CR 715.2c: "I, II — [Effect]") yields one trigger per numeral, all on the
     // SAME line; emitting them in numeral order gives ascending ordinals on the
     // shared `(first_line, start_byte)` key, i.e. correct printed order.
     let mut chapters: Vec<(Vec<u32>, String, usize)> = Vec::new();
@@ -236,7 +241,7 @@ pub(crate) fn parse_saga_chapters(lines: &[&str], _card_name: &str) -> SagaChapt
                 // • … • …", Life of Toshiro Umezawa I/II; "Choose one at
                 // random —", Summon: Magus Sisters I/II/III) is a MODAL
                 // triggered ability — a chapter ability is a triggered
-                // ability (CR 714.2b), and its controller chooses the
+                // ability (CR 715.2b), and its controller chooses the
                 // mode(s) as it goes on the stack. The bullet lines were
                 // space-joined into this body by the continuation branch
                 // above, so the option list arrives inline; chain parsing
@@ -244,7 +249,7 @@ pub(crate) fn parse_saga_chapters(lines: &[&str], _card_name: &str) -> SagaChapt
                 // chosen mode. Try it before `parse_effect_chain`, mirroring
                 // the vote dispatch directly above.
                 //
-                // CR 714.2 + CR 714.2b: the modes are a triggered ability's
+                // CR 715.2 + CR 715.2b: the modes are a triggered ability's
                 // body, so they parse in trigger context, as the trigger
                 // modal path's modes do. The chapter head establishes no
                 // self-reference host or event-object antecedent, so every
@@ -262,7 +267,7 @@ pub(crate) fn parse_saga_chapters(lines: &[&str], _card_name: &str) -> SagaChapt
                     lowered.value
                 }
             };
-            // CR 611.2a + CR 714.2b: A chapter ability that grants an ability with no
+            // CR 611.2a + CR 715.2b: A chapter ability that grants an ability with no
             // explicit duration in its Oracle text creates a continuous effect that
             // lasts until the end of the game. The general-purpose `try_parse_gain_quoted_ability`
             // path defaults to `UntilEndOfTurn` (correct for pump-spell sub-effects like
@@ -283,7 +288,7 @@ pub(crate) fn parse_saga_chapters(lines: &[&str], _card_name: &str) -> SagaChapt
                     counter_type: crate::types::counter::CounterType::Lore,
                     threshold: Some(n),
                 })
-                // CR 714.2: this trigger came from an actual chapter symbol, so
+                // CR 715.2: this trigger came from an actual chapter symbol, so
                 // record the numeral. Consumers that need "is this a chapter
                 // ability, and which one" read this rather than inferring it
                 // from the lore threshold above.
@@ -304,10 +309,10 @@ pub(crate) fn parse_saga_chapters(lines: &[&str], _card_name: &str) -> SagaChapt
         }
     }
 
-    // CR 714.3a: As a Saga enters the battlefield, its controller puts a lore counter on it.
+    // CR 715.3a: As a Saga enters the battlefield, its controller puts a lore counter on it.
     //
     // Provenance convention for a SYNTHESIZED rule item: the source text is the
-    // definition's own description. CR 714.3a prints no line — the rule applies
+    // definition's own description. CR 715.3a prints no line — the rule applies
     // from the subtype alone — so there is no Oracle slice to cite. Naming the
     // first chapter's line instead would be a lie the anchor already tempts us
     // into: `etb_line` points there for ordering, but the chapter-I trigger owns
@@ -328,7 +333,7 @@ pub(crate) fn parse_saga_chapters(lines: &[&str], _card_name: &str) -> SagaChapt
         .description(ETB_SYNTHETIC_SOURCE.to_string());
     let etb_replacement = ReplacementIr::from_definition(ETB_SYNTHETIC_SOURCE, etb_replacement);
 
-    // CR 714.3a: the ETB lore-counter replacement has no printed line of its own;
+    // CR 715.3a: the ETB lore-counter replacement has no printed line of its own;
     // anchor it at the FIRST chapter's line so it emits at/near the front of the
     // document (preserving today's `replacements[0]` position). Falls back to line
     // 0 for a degenerate Saga with no parsed chapters.
@@ -342,7 +347,7 @@ pub(crate) fn is_saga_chapter(lower: &str) -> bool {
     parse_chapter_line(lower).is_some()
 }
 
-/// CR 611.2a + CR 714.2b: When a Saga chapter grants an ability with no
+/// CR 611.2a + CR 715.2b: When a Saga chapter grants an ability with no
 /// stated duration, the grant gets its CR 611.2a lifetime: while the Saga is on
 /// the battlefield for a grant to the Saga itself ("This Saga gains 'X.'",
 /// `UntilHostLeavesPlay`, cleaned up at zone exit by `prune_host_left_effects`),
@@ -565,7 +570,7 @@ mod tests {
 
     /// CR 700.2: "An ability is modal if it has two or more options in a
     /// bulleted list preceded by instructions for a player to choose."
-    /// CR 714.2b: a Saga chapter ability is a triggered ability, so CR 700.2b
+    /// CR 715.2b: a Saga chapter ability is a triggered ability, so CR 700.2b
     /// governs it — the mode is chosen as the chapter ability is put on the stack.
     ///
     /// `is_chapter_body_continuation` folds the `•` lines into the chapter body,
@@ -922,7 +927,7 @@ mod tests {
         }
     }
 
-    /// CR 714.2 + CR 714.2b: a modal chapter's modes are the body of a
+    /// CR 715.2 + CR 715.2b: a modal chapter's modes are the body of a
     /// triggered ability, so a trigger-only clause in a mode parses in trigger
     /// context. Parsed through the full `parse_oracle_text` pipeline.
     /// No printed modal Saga chapter carries such a clause (the census finds
@@ -1139,7 +1144,8 @@ mod tests {
                     target,
                     ..
                 } => {
-                    assert_eq!(target, &Some(TargetFilter::SelfRef));
+                    assert_eq!(target, &None);
+                    assert_eq!(static_abilities[0].affected, Some(TargetFilter::Controller));
                     let ContinuousModification::GrantStaticAbility { definition } =
                         &static_abilities[0].modifications[0]
                     else {
@@ -1176,7 +1182,7 @@ mod tests {
         assert!(!is_saga_chapter("Draw a card."));
     }
 
-    /// CR 714.2b: each printed chapter numeral creates a triggered chapter
+    /// CR 715.2b: each printed chapter numeral creates a triggered chapter
     /// ability. The real Five Stages of Grief text uses labeled single-numeral
     /// headers; the full document must keep those bodies on the Saga trigger
     /// path, including the durations and Food continuation.
@@ -1256,7 +1262,7 @@ mod tests {
         );
     }
 
-    /// CR 611.2a + CR 714.2b: Urza's Saga chapter I grants the Saga an activated
+    /// CR 611.2a + CR 715.2b: Urza's Saga chapter I grants the Saga an activated
     /// mana ability with no Oracle-text duration. The chapter trigger's
     /// `GenericEffect` must carry `Duration::UntilHostLeavesPlay`, NOT the
     /// default `UntilEndOfTurn` — otherwise the granted `{T}: Add {C}` ability
@@ -1285,7 +1291,7 @@ mod tests {
         }
     }
 
-    /// CR 611.2a + CR 714.2b: Urza's Saga chapter II grants `{2}, {T}: Create
+    /// CR 611.2a + CR 715.2b: Urza's Saga chapter II grants `{2}, {T}: Create
     /// a 0/0 colorless Construct...`. Same persistence requirement as chapter I.
     #[test]
     fn urzas_saga_chapter_two_grants_persist_until_host_leaves_play() {
@@ -1339,7 +1345,7 @@ mod tests {
         );
     }
 
-    /// CR 611.2a + CR 714.2b + CR 602.5: Roar of the Fifth People chapter II
+    /// CR 611.2a + CR 715.2b + CR 602.5: Roar of the Fifth People chapter II
     /// grants the Saga a static ability whose text is "Creatures you control have
     /// '{T}: Add {R}, {G}, or {W}.'". The nested single-quoted tap ability must
     /// parse as a `GrantStaticAbility` on creatures you control — NOT a broken
@@ -1906,7 +1912,7 @@ mod tests {
         }
     }
 
-    /// CR 714.2 + CR 400.7i: The Legend of Roku chapter I (issue #1549) —
+    /// CR 715.2 + CR 400.7i: The Legend of Roku chapter I (issue #1549) —
     /// exile top three, then grant play-from-exile until end of controller's
     /// next turn. The permission sub-ability must bind to `TrackedSet`, not
     /// the saga source.

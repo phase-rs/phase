@@ -12,15 +12,32 @@
  * identity (CR 903.5c).
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+
+import type * as DraftWasm from "@wasm/draft";
 
 import { DraftPodHostAdapter } from "../draftPodHostAdapter";
-import type { DraftPodHostEvent } from "../draftPodHostAdapter";
+import type { DraftPodHostEvent, DraftPodHostInstallation } from "../draftPodHostAdapter";
 import type { DraftWorkspaceState } from "../../components/draft/workspace/types";
+
+/** True when some overload of `F` accepts the card data as a string. */
+type AcceptsString<F> = F extends (cardData: string) => unknown ? true : false;
+
+function makeTestInstallation(): DraftPodHostInstallation {
+  return {
+    predecessor: null,
+    isPreparingCurrent: () => true,
+    enter: async () => () => {},
+    prepare: () => ({ locator: null, commit: () => () => {} }),
+    isPublishedCurrent: () => true,
+    beginCommit: () => {},
+    block: () => {},
+  };
+}
 
 // ── Mocks ──────────────────────────────────────────────────────────────
 
-const mockLoadCardDatabase = vi.fn(async () => 0);
+const mockLoadCardDatabase = vi.fn(async (_cardData: Uint8Array) => 0);
 const mockHostInitialize = vi.fn(async () => {});
 const mockHostUpdateWorkspace = vi.fn(async (_state: DraftWorkspaceState) => {});
 
@@ -30,6 +47,15 @@ vi.mock("../draft-adapter", () => ({
       loadCardDatabase: mockLoadCardDatabase,
     };
   }),
+  withDraftEngineOperation: vi.fn(async <T,>(run: (lease: unknown) => Promise<T> | T): Promise<T> => run({
+    currentOwner: () => null,
+    beginInstallation: () => ({
+      assertReady: () => {},
+      commit: () => {},
+      restore: () => null,
+      block: () => {},
+    }),
+  })),
 }));
 
 vi.mock("../../network/connection", () => ({
@@ -44,12 +70,41 @@ vi.mock("../../network/connection", () => ({
 
 vi.mock("../../services/draftPersistence", () => ({
   loadDraftHostSession: vi.fn(async () => ({ type: "absent" })),
+  reserveDraftHostSession: vi.fn((id: string) => ({ id })),
+  prepareDraftHostSessionTransfer: vi.fn(async () => ({
+    checkpoint: () => ({ type: "absent" }),
+    save: vi.fn(async () => {}),
+    assertReady: () => {},
+    commit: () => ({}),
+    promote: async (beforeLand: () => void) => {
+      beforeLand();
+    },
+    prepareRollback: async () => ({ commit: () => null, block: () => {} }),
+  })),
+  releaseDraftHostSession: vi.fn(),
+  publishDraftHostLocator: vi.fn(),
+  restoreDraftHostLocator: vi.fn(),
 }));
 
 vi.mock("../p2p-draft-host", () => ({
   P2PDraftHost: vi.fn().mockImplementation(function () {
     return {
       onEvent: vi.fn(() => vi.fn()),
+      prepareProcedure: vi.fn(async () => {}),
+      quiesceInstallation: vi.fn(async () => {}),
+      captureInstallation: vi.fn(async () => {}),
+      prepareInstallation: vi.fn(async () => {
+        await mockHostInitialize();
+        return null;
+      }),
+      activateInstallation: vi.fn(),
+      publishInstallation: vi.fn(),
+      resumeInstallation: vi.fn(),
+      retireInstallation: vi.fn(),
+      blockInstallation: vi.fn(),
+      installedStorageOwner: null,
+      storageId: null,
+      canResumeInstallation: true,
       initialize: mockHostInitialize,
       updateHostWorkspace: mockHostUpdateWorkspace,
       getHostWorkspaceState: vi.fn(() => null),
@@ -109,13 +164,19 @@ describe("DraftPodHostAdapter cube-mode initialize", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
 
     expect(globalThis.fetch).toHaveBeenCalledOnce();
     expect(mockLoadCardDatabase).toHaveBeenCalledOnce();
+    expect(new TextDecoder().decode(mockLoadCardDatabase.mock.calls[0]![0])).toBe("{}");
     expect(mockLoadCardDatabase.mock.invocationCallOrder[0])
       .toBeLessThan(mockHostInitialize.mock.invocationCallOrder[0]);
     expect(adapter.status).toBe("lobby");
+  });
+
+  it("types the draft card-database export as bytes only", () => {
+    expectTypeOf<Parameters<typeof DraftWasm.load_card_database>[0]>().toEqualTypeOf<Uint8Array>();
+    expectTypeOf<AcceptsString<typeof DraftWasm.load_card_database>>().toEqualTypeOf<false>();
   });
 
   it("delegates Cube workspace updates after database load and host initialization", async () => {
@@ -147,7 +208,7 @@ describe("DraftPodHostAdapter cube-mode initialize", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
 
     await adapter.updateWorkspace(state);
 
@@ -167,7 +228,7 @@ describe("DraftPodHostAdapter cube-mode initialize", () => {
       hostDisplayName: "Host",
       tournamentFormat: "Swiss",
       podPolicy: "Competitive",
-    });
+    }, makeTestInstallation());
 
     expect(globalThis.fetch).not.toHaveBeenCalled();
     expect(mockLoadCardDatabase).not.toHaveBeenCalled();

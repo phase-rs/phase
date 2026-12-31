@@ -1,4 +1,107 @@
 {
+  "triggerContext": {
+    "Hidden": "一张隐藏的牌",
+    "Unknown": "一个物件",
+    "source": "一个来源",
+    "object": "一个物件",
+    "zone": {
+      "Battlefield": "{{card}}进战场",
+      "Graveyard": "{{card}}进入坟墓场",
+      "Exile": "{{card}}被放逐",
+      "Hand": "{{card}}进入其拥有者的手牌",
+      "Library": "{{card}}进入牌库",
+      "Command": "{{card}}进入统帅区",
+      "Stack": "{{card}}被放进堆叠"
+    },
+    "activatedSource": "{{source}}的一个异能已起动",
+    "activated": "一个异能已起动",
+    "other": {
+      "cast": "{{player}}施放了{{spell}}",
+      "castSpell": "{{player}}施放了一个咒语",
+      "reveal": "{{player}}展示了{{card}}",
+      "mill": {
+        "Battlefield": "{{player}}磨了一张牌，该牌进了战场",
+        "Graveyard": "{{player}}磨了一张牌",
+        "Exile": "{{player}}磨了一张牌，该牌被放逐",
+        "Hand": "{{player}}磨了一张牌，该牌进入其拥有者的手牌",
+        "Library": "{{player}}磨了一张牌，该牌进入牌库",
+        "Command": "{{player}}磨了一张牌，该牌进入统帅区",
+        "Stack": "{{player}}磨了一张牌，该牌被放进堆叠"
+      },
+      "Combat_one": "{{source}}对{{recipient}}造成了{{amount}}点战斗伤害",
+      "Combat_few": "{{source}}对{{recipient}}造成了{{amount}}点战斗伤害",
+      "Combat_many": "{{source}}对{{recipient}}造成了{{amount}}点战斗伤害",
+      "Combat_other": "{{source}}对{{recipient}}造成了{{amount}}点战斗伤害",
+      "Noncombat_one": "{{source}}对{{recipient}}造成了{{amount}}点伤害",
+      "Noncombat_few": "{{source}}对{{recipient}}造成了{{amount}}点伤害",
+      "Noncombat_many": "{{source}}对{{recipient}}造成了{{amount}}点伤害",
+      "Noncombat_other": "{{source}}对{{recipient}}造成了{{amount}}点伤害",
+      "revealCards_one": "{{player}}展示了{{count}}张牌",
+      "revealCards_few": "{{player}}展示了{{count}}张牌",
+      "revealCards_many": "{{player}}展示了{{count}}张牌",
+      "revealCards_other": "{{player}}展示了{{count}}张牌"
+    },
+    "self": {
+      "cast": "你施放了{{spell}}",
+      "castSpell": "你施放了一个咒语",
+      "reveal": "你展示了{{card}}",
+      "mill": {
+        "Battlefield": "你磨了一张牌，该牌进了战场",
+        "Graveyard": "你磨了一张牌",
+        "Exile": "你磨了一张牌，该牌被放逐",
+        "Hand": "你磨了一张牌，该牌进入其拥有者的手牌",
+        "Library": "你磨了一张牌，该牌进入牌库",
+        "Command": "你磨了一张牌，该牌进入统帅区",
+        "Stack": "你磨了一张牌，该牌被放进堆叠"
+      },
+      "Combat_one": "{{source}}对你造成了{{amount}}点战斗伤害",
+      "Combat_few": "{{source}}对你造成了{{amount}}点战斗伤害",
+      "Combat_many": "{{source}}对你造成了{{amount}}点战斗伤害",
+      "Combat_other": "{{source}}对你造成了{{amount}}点战斗伤害",
+      "Noncombat_one": "{{source}}对你造成了{{amount}}点伤害",
+      "Noncombat_few": "{{source}}对你造成了{{amount}}点伤害",
+      "Noncombat_many": "{{source}}对你造成了{{amount}}点伤害",
+      "Noncombat_other": "{{source}}对你造成了{{amount}}点伤害",
+      "revealCards_one": "你展示了{{count}}张牌",
+      "revealCards_few": "你展示了{{count}}张牌",
+      "revealCards_many": "你展示了{{count}}张牌",
+      "revealCards_other": "你展示了{{count}}张牌"
+    },
+    "VehicleCrewed": {
+      "Permanent": "已搭载载具",
+      "CostOnly": "已支付搭载费用",
+      "PermanentBy_one": "已用{{count}}个生物搭载载具",
+      "PermanentBy_few": "已用{{count}}个生物搭载载具",
+      "PermanentBy_many": "已用{{count}}个生物搭载载具",
+      "PermanentBy_other": "已用{{count}}个生物搭载载具",
+      "CostOnlyBy_one": "已用{{count}}个生物支付搭载费用",
+      "CostOnlyBy_few": "已用{{count}}个生物支付搭载费用",
+      "CostOnlyBy_many": "已用{{count}}个生物支付搭载费用",
+      "CostOnlyBy_other": "已用{{count}}个生物支付搭载费用"
+    },
+    "Saddled": {
+      "Permanent": "已乘驾永久物",
+      "CostOnly": "已支付乘驾费用",
+      "PermanentBy_one": "已用{{count}}个生物乘驾永久物",
+      "PermanentBy_few": "已用{{count}}个生物乘驾永久物",
+      "PermanentBy_many": "已用{{count}}个生物乘驾永久物",
+      "PermanentBy_other": "已用{{count}}个生物乘驾永久物",
+      "CostOnlyBy_one": "已用{{count}}个生物支付乘驾费用",
+      "CostOnlyBy_few": "已用{{count}}个生物支付乘驾费用",
+      "CostOnlyBy_many": "已用{{count}}个生物支付乘驾费用",
+      "CostOnlyBy_other": "已用{{count}}个生物支付乘驾费用"
+    }
+  },
+  "placementOrder": {
+    "title": "放置顺序",
+    "top": "第1张牌将位于牌库顶。",
+    "bottom": "第1张牌将位于这叠牌的顶部，最后一张牌将位于其拥有者的牌库底。",
+    "mulliganBottom": "第1张牌将位于这叠牌的顶部，最后一张牌将位于你的牌库底。"
+  },
+  "animation": {
+    "hiddenCard": "未公开的牌",
+    "regenerated": "重生"
+  },
   "priorZoneChoices": {
     "heading": "先前的选择",
     "declined": "未选择",
@@ -15,7 +118,6 @@
     "attackWithAll": "全体攻击",
     "attackWithNone": "不攻击",
     "attackWithNoneConfirm": "再次点击：不攻击",
-    "autoPassing": "正在自动让过至结束步骤…",
     "blockWithNone": "不阻挡",
     "blockWithNoneConfirm": "再次点击：不阻挡",
     "clearAttackers": "清除攻击者",
@@ -23,8 +125,10 @@
     "confirmAttackers": "确认攻击者（{{count}}）",
     "confirmBlockers": "确认阻挡者（{{count}}）",
     "endContinuousEffect": "结束{{source}}的效应 ——",
-    "pass": "让过",
-    "passToEndTooltip": "自动让过直到结束步骤，除非被选择、停止点或完全操控中断。快捷键：Enter。",
+    "endTurn": "结束回合",
+    "passAll": "全部让过",
+    "passToEndTooltip": "持续让过优先权直到本回合结束，除非被选择、停止点或完全操控中断。其他牌手施放咒语或起动非法术力异能时，你会获得优先权；在“减少停顿”下，仅当你能响应时。快捷键：Enter。",
+    "passing": "让过中…",
     "priorityTooltip": "让过优先权。若堆叠为空，则推进至当前优先权窗口之后。快捷键：空格。",
     "resetBlocks": "重置阻挡",
     "resolve": "结算",
@@ -32,12 +136,27 @@
     "resolveAllTooltip": "持续让过优先权，直到堆叠结算完毕。必需的选择或停止点可能中断此过程。",
     "resolveTooltip": "让过优先权，若每位牌手都让过，堆叠顶端的物件便会结算。快捷键：空格。",
     "resolvingStack": "正在结算堆叠…",
-    "selectAttackerForBlocker": "选择该阻挡者要防御的攻击者"
+    "selectAttackerForBlocker": "选择该阻挡者要防御的攻击者",
+    "stopPassing": "停止让过"
   },
   "advance": {
+    "goTo": {
+      "Untap": "进入重置",
+      "Upkeep": "进入维持",
+      "Draw": "进入抓牌",
+      "PreCombatMain": "进入主阶段1",
+      "BeginCombat": "进入战斗",
+      "DeclareAttackers": "进入攻击宣告",
+      "DeclareBlockers": "进入阻挡宣告",
+      "CombatDamage": "进入伤害",
+      "EndCombat": "进入战斗结束",
+      "PostCombatMain": "进入主阶段2",
+      "End": "进入结束步骤",
+      "Cleanup": "进入净化"
+    },
     "passPriority": "让过优先权",
     "resolve": "结算",
-    "toPhase": "前往{{phase}}"
+    "toNextTurn": "进入下一回合"
   },
   "adventureCast": {
     "adventureFallback": "历险",
@@ -70,6 +189,7 @@
     "additionalPayLifeAmount": "+ 支付{{amount}}点生命",
     "additionalSacrifice": "+ 牺牲一个永久物",
     "additionalTapCreatures": "+ 横置生物",
+    "additionalUntapCreatures": "+ 重置生物",
     "awakenAltLabel": "以醒转施放",
     "awakenEyebrow": "醒转",
     "awakenNormalLabel": "正常施放",
@@ -170,7 +290,15 @@
     "deckCount": "牌库中{{count}}张",
     "heroCount": "{{count}}名英雄",
     "noScheme": "无阴谋",
-    "none": "无"
+    "none": "无",
+    "openScheme": "查看{{name}}",
+    "viewSchemes": "查看阴谋（{{count}}）",
+    "dialogEyebrow": "魔王",
+    "dialogTitle": "阴谋",
+    "activeSchemes": "当前阴谋",
+    "history": "已记录的阴谋（最新在前）",
+    "noHistory": "没有已记录的阴谋。",
+    "turnLabel": "第{{turn}}回合"
   },
   "assist": {
     "choose": {
@@ -203,8 +331,10 @@
     "assignRemaining_other": "再分配{{count}}个",
     "assignedBadge": "已分配",
     "attackAll": "全部攻击",
-    "attackWith_one": "以{{count}}个生物攻击<name>{{label}}</name>",
-    "attackWith_other": "以{{count}}个生物攻击<name>{{label}}</name>",
+    "attackWith_one": "以{{count}}个生物攻击<name/>",
+    "attackWith_few": "以{{count}}个生物攻击<name/>",
+    "attackWith_many": "以{{count}}个生物攻击<name/>",
+    "attackWith_other": "以{{count}}个生物攻击<name/>",
     "attackersColumn": "攻击者",
     "battleTarget": "{{name}}（战役）",
     "confirmDistribute_one": "宣告{{count}}个攻击者",
@@ -305,16 +435,12 @@
     "unboundedCards": "牌",
     "unboundedCasts": "施放",
     "unboundedCombats": "战斗",
-    "unboundedConditionalGlyph": "∞→?",
-    "unboundedConditionalTooltip": "无限{{resource}}（∞）—— 坍缩待定；可能保持无限",
-    "unboundedConditionalYouTooltip": "无限{{resource}}（∞）—— 坍缩待定；可能保持无限，若未保持则由你指定数量",
     "unboundedCounters": "指示物",
     "unboundedDamage": "伤害",
     "unboundedLife": "生命",
     "unboundedMana": "法术力",
     "unboundedManaPoolMarker": "无限法术力（∞）",
     "unboundedMill": "磨牌",
-    "unboundedMixedTooltip": "无限{{resource}}（∞）—— 此群组中有一部分坍缩待定；另一部分保持无限",
     "unboundedTokens": "衍生物",
     "unboundedTooltip": "无限{{resource}}（∞）",
     "unboundedTriggers": "触发",
@@ -418,6 +544,7 @@
   "boardChoice": {
     "actions": {
       "blight": "衰萎",
+      "putCounters": "放置指示物",
       "crew": "搭载",
       "exile": "放逐",
       "keep": "保留",
@@ -441,6 +568,8 @@
       "protectedObject": "支付以保护{{object}}",
       "blightCounters_one": "在一个由你操控的生物上放置一个-1/-1指示物",
       "blightCounters_other": "在一个由你操控的生物上放置{{count}}个-1/-1指示物",
+      "putCounters_one": "在一个由你操控的永久物上放置一个{{counter}}指示物",
+      "putCounters_other": "在一个由你操控的永久物上放置{{count}}个{{counter}}指示物",
       "rangeCount_one": "{{action}}{{min}}-{{count}}个永久物",
       "rangeCount_other": "{{action}}{{min}}-{{count}}个永久物",
       "single": "{{action}}一个永久物",
@@ -591,13 +720,19 @@
       "hintSplitOrderOnly": "拖动或使用箭头按钮在各牌堆内重新排序 · 另一位牌手已选择哪些牌置于牌库顶",
       "subtitleExact_one": "选择{{count}}张牌置于{{destination}}",
       "subtitleExact_other": "选择{{count}}张牌置于{{destination}}",
-      "subtitleReorder": "按从上到下的顺序选择全部{{count}}张牌",
+      "subtitleReorder": "按从上到下的顺序排列这些牌",
       "subtitleSplit_one": "安排{{count}}张牌置于你牌库顶；其余的{{remaining}}张置于牌库底",
       "subtitleSplit_other": "安排这些牌：{{count}}张置于你牌库顶，其余的{{remaining}}张置于牌库底",
       "subtitleUpTo_one": "至多选择{{count}}张牌置于{{destination}}",
       "subtitleUpTo_other": "至多选择{{count}}张牌置于{{destination}}",
+      "subtitleManaValueUpTo_one": "至多选择{{count}}张总法术力费用不超过{{value}}的牌置于{{destination}}",
+      "subtitleManaValueUpTo_other": "至多选择{{count}}张总法术力费用不超过{{value}}的牌置于{{destination}}",
+      "subtitleMatchUpTo_one": "至多选择{{count}}张牌，每项所列描述各一张",
+      "subtitleMatchUpTo_other": "至多选择{{count}}张牌，每项所列描述各一张",
       "title": "选择牌",
       "titleReorder": "重新排列牌",
+      "titleGraveyardOrder": "排列将进入你坟墓场的牌",
+      "hintGraveyardOrder": "将这些牌按从底到顶的顺序排列。",
       "titleSplit": "分配剩余的牌"
     },
     "discard": {
@@ -606,12 +741,15 @@
         "additionalCost": "额外费用",
         "connive": "筹谋",
         "manaAbility": "法术力异能",
+        "unless": "除非",
         "ward": "守护"
       },
       "subtitleExact_one": "选择{{count}}张牌弃掉",
       "subtitleExact_other": "选择{{count}}张牌弃掉",
       "subtitleKeep_one": "选择1张牌保留 —— 其余的弃掉",
       "subtitleKeep_other": "选择{{count}}张牌保留 —— 其余的弃掉",
+      "subtitleMin_one": "至少选择{{count}}张牌弃掉",
+      "subtitleMin_other": "至少选择{{count}}张牌弃掉",
       "subtitleUnless": "选择{{count}}张牌或1张符合条件的牌弃掉",
       "subtitleUpTo_one": "至多选择{{count}}张牌弃掉",
       "subtitleUpTo_other": "至多选择{{count}}张牌弃掉",
@@ -622,7 +760,10 @@
       "titleExact_one": "弃一张牌",
       "titleExact_other": "弃{{count}}张牌",
       "titleManaAbility": "为法术力异能弃牌",
+      "titleMin_one": "至少弃{{count}}张牌",
+      "titleMin_other": "至少弃{{count}}张牌",
       "titleUpTo": "至多弃{{count}}张牌",
+      "titleUnless": "除非 —— 弃一张牌",
       "titleWard": "守护 —— 弃一张牌"
     },
     "drawnThisTurn": {
@@ -821,9 +962,12 @@
       "title": "选择目标"
     },
     "outsideGame": {
+      "subtitleDifferentNames": "选择{{count}}张不同牌名的牌",
       "subtitleExact": "选择{{count}}张",
       "subtitleUpTo": "至多选择{{count}}张",
-      "title": "从备牌中选择"
+      "subtitleUpToDifferentNames": "至多选择{{count}}张不同牌名的牌",
+      "title": "从备牌中选择",
+      "titleRevealed": "从展示的牌中选择"
     },
     "pair": {
       "subtitle": "与你操控的一个未搭档的生物组搭档",
@@ -843,6 +987,8 @@
       "title": "移除指示物"
     },
     "reorderHint": "拖动以重新排序 · 最上面的牌最先被抓取",
+    "moveCardEarlier": "将{{card}}前移",
+    "moveCardLater": "将{{card}}后移",
     "repeatProcess": {
       "subtitle": "要再次重复此流程吗？",
       "title": "重复此流程"
@@ -873,8 +1019,8 @@
     },
     "revealUntilBottom": {
       "hint": "拖动以重新排序 · 第1位将位于此牌堆顶部",
-      "subtitle_one": "将{{count}}张展示的牌置于你的牌库底",
-      "subtitle_other": "将{{count}}张展示的牌以任意顺序置于你的牌库底",
+      "subtitle_one": "将{{count}}张牌置于你的牌库底",
+      "subtitle_other": "将{{count}}张牌以任意顺序置于你的牌库底",
       "title": "将其余的按顺序置于牌库底"
     },
     "libraryArrangement": {
@@ -1158,7 +1304,11 @@
     },
     "keep": {
       "heads": "正面",
-      "subtitle": "抛两枚硬币并忽略其中一枚 —— 选择要保留哪个结果。",
+      "subtitle_one": "保留其中一枚硬币，忽略其余的。",
+      "subtitle_few": "全部{{count}}次抛掷的结果都已揭晓。每次保留一枚硬币，忽略其余的。",
+      "subtitle_many": "全部{{count}}次抛掷的结果都已揭晓。每次保留一枚硬币，忽略其余的。",
+      "subtitle_other": "全部{{count}}次抛掷的结果都已揭晓。每次保留一枚硬币，忽略其余的。",
+      "flipLabel": "第{{number}}次抛掷",
       "tails": "反面",
       "title": "Krark's Thumb"
     }
@@ -1234,6 +1384,7 @@
     "allocationIncreaseAria": "增加{{subject}}的重复次数",
     "allocationSum": "已分配 {{total}} 次重复中的 {{allocated}} 次。",
     "allocationTitle": "将重复次数分配到各目标：",
+    "allocationTitleDefender": "将捷径的攻击宣告分配到各防御者：",
     "confirm": "使用捷径",
     "convokeInfo_one": "每次循环自动横置至多 1 个生物以召集。",
     "convokeInfo_other": "每次循环自动横置至多 {{count}} 个生物以召集。",
@@ -1254,6 +1405,18 @@
     "mayTitle": "可选异能 {{group}} —— 每次循环都重复此选择？",
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} —— {{player}}",
+    "periodTitle": "一次重复：",
+    "periodTitleSuggested": "一次重复（按建议的目标）：",
+    "periodTitleSuggestedDefender": "一次重复（按建议的防御者）：",
+    "periodNoChange": "无净变化。",
+    "periodDamageMarked": "{{name}}：标记{{amount}}点伤害",
+    "periodCounters_one": "{{name}}：{{count}}个{{counter}}指示物",
+    "periodCounters_few": "{{name}}：{{count}}个{{counter}}指示物",
+    "periodCounters_many": "{{name}}：{{count}}个{{counter}}指示物",
+    "periodCounters_other": "{{name}}：{{count}}个{{counter}}指示物",
+    "periodRemade": "{{name}}被消耗后重新产生",
+    "periodSources": "构成：",
+    "manaColor": "法术力颜色：",
     "previewTitle_one": "重复一次会产生：",
     "previewTitle_other": "重复{{count}}次会产生：",
     "respondAllocationEntry": "{{subject}} —— ×{{repetitions}}",
@@ -1267,6 +1430,10 @@
     "respondSubtitle": "对手提议使用循环捷径。你可以接受，或指定该序列停止的位置。",
     "respondTitle": "有人提议循环捷径",
     "shorten": "缩短循环",
+    "shortenExplain": "如果你缩短循环，你指定的位置将成为新的终点。若捷径在该处结束，你必须做出与提议不同的游戏选择；现在无需决定是什么选择。",
+    "watchSubtitle": "{{proposer}} 提议了循环捷径。正在等待 {{responder}} 接受或缩短。",
+    "shortenedBy": "已由 {{player}} 缩短。",
+    "inFlight": "正在更新游戏…",
     "withoutEnd": "无限重复。若所有玩家都接受，本局游戏为平局。",
     "winKind": {
       "Advantage": "此循环能产生无限的优势。",
@@ -1291,8 +1458,6 @@
     "floor": "费用不能减少到{{count}}点法术力以下",
     "lockedCost": "锁定的总计费用",
     "lockedCostUnknown": "与下方某个总计费用相同",
-    "moveDown": "下移",
-    "moveUp": "上移",
     "multiplier": "×{{count}}",
     "outcomesHeading": "你可以锁定的总计费用",
     "reachColoredOnly": "只能减少有色法术力",
@@ -1306,9 +1471,10 @@
     "title": "移动{{counter}}指示物"
   },
   "counterRemoval": {
-    "removeLabel": "移除",
-    "subtitle": "{{source}}有{{count}}个可用。剩余：{{remaining}}",
-    "title": "移除{{counter}}指示物"
+    "decline": "拒绝",
+    "remaining": "剩余：{{remaining}}",
+    "removeLabel": "移去",
+    "title": "移去指示物"
   },
   "counterTooltip": {
     "descriptions": {
@@ -1420,6 +1586,7 @@
     "simulate": "模拟（进入战场效应、触发式异能 + 状态动作）"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "此检查点不属于当前对局。",
     "aiDecisionUnavailable": "本局游戏无法使用 AI 决策诊断。",
     "aiDecisionVisibility": "显示 AI 决策"
   },
@@ -1448,6 +1615,18 @@
     "pauseAndWait": "暂停并等待",
     "reconnecting": "正在重新连接…剩余<seconds>{{seconds}}秒</seconds>",
     "title": "{{name}}已断开连接"
+  },
+  "damageReplacement": {
+    "chooseNext": "选择下一个要生效的效应。",
+    "redirect": "转移{{total}}点伤害",
+    "destination": "转移给{{target}}",
+    "remaining": "选择要转移的伤害。剩余{{remaining}}点",
+    "object": "{{name}} #{{id}}",
+    "hit": "伤害 #{{occurrence}} · 承受者：{{recipient}}",
+    "amount": "来自{{source}}的{{incoming}}点伤害 · 上限{{max}}点",
+    "unknownSource": "未知来源",
+    "origin": "原伤害承受者 · {{target}}",
+    "via": "经由{{path}}转移"
   },
   "distributeAmong": {
     "assignRemainingButton": "+{{amount}}",
@@ -1530,12 +1709,6 @@
     "subtitlePlay": "选择要使用的地，或要施放的咒语，无需支付其法术力费用（剩余{{remaining}}）。剩余总法术力费用：{{budget}}。",
     "title": "免费施放一个咒语",
     "titlePlay": "免费使用牌"
-  },
-  "fullControl": {
-    "label": "控制",
-    "off": "完全控制已关闭",
-    "on": "完全控制已开启",
-    "tooltip": "在无操作的时机保留优先权窗口，而不是自动让过。快捷键：F。"
   },
   "gamePage": {
     "abilityChoice": {
@@ -1639,6 +1812,8 @@
       "finalBoardUnavailable": "最终战场不可用",
       "lifeSummary": "你：<player>{{playerLife}}</player> <sep>/</sep> 对手：<opponent>{{opponentLife}}</opponent>",
       "rematch": "再战一局",
+      "saveLog": "保存对局日志",
+      "saveReplay": "保存回放",
       "reviewBanner": "游戏结束：正在查看战场",
       "showResults": "查看结果",
       "turns": "回合数：{{count}}",
@@ -1650,10 +1825,12 @@
       "cannotCastSpellFromZone": "不能用于从{{zone}}施放咒语。",
       "cannotCastSpellsOutsideType": "不能用于施放类别不属于{{spellType}}的咒语。",
       "convokePayment": "仅可用于本次召集支付。",
+      "forMana": "{{mana}}：{{restrictions}}",
       "hasXInCostCriterion": "费用中包含 X",
       "impossible": "此法术力无法被使用。",
       "manaValueCriterion": "总法术力费用{{comparator}} {{value}}",
       "onlyForActivation": "仅可用于起动式异能。",
+      "onlyForActivationOfTypeSources": "仅可用于起动{{spellType}}来源的异能。",
       "onlyForAny": "仅可用于以下用途之一：{{restrictions}}",
       "onlyForCreatureType": "仅可用于{{creatureType}}咒语。",
       "onlyForFaceDownSpell": "仅可用于面朝下的咒语。",
@@ -1663,7 +1840,9 @@
         "commander": "你的指挥官",
         "notOwnedByCaster": "你不拥有的咒语",
         "noAbilities": "没有异能的咒语",
-        "withoutXInManaCost": "魔法力费用中没有{X}的咒语"
+        "withoutXInManaCost": "魔法力费用中没有{X}的咒语",
+        "noncreature": "非生物咒语",
+        "kicked": "已增幅的咒语"
       },
       "onlyForSpell": "仅可用于咒语。",
       "onlyForSpellColor": "仅可用于{{color}}色的咒语。",
@@ -1796,7 +1975,11 @@
     "toasts": {
       "connectionFailed": "连接失败。请在设置中重试或更改服务器。",
       "eliminatedSpectating": "你已被淘汰。现在进入观战。",
-      "retainedTerminalUnreadable": "无法读取已保留的终局投递"
+      "retainedTerminalUnreadable": "无法读取已保留的终局投递",
+      "hostCheckpointMismatch": "所主持的对局与存档不匹配。请尝试重新打开对局。",
+      "turnHistoryUnavailable": "无法读取已保存的回合历史。请尝试重新打开对局。",
+      "concedeDiscardFailed": "无法删除已认输的对局。请重试退出。",
+      "localSaveFailed": "无法保存当前对局。"
     }
   },
   "gameSetup": {
@@ -1864,6 +2047,7 @@
     "title": "选择赠礼接收者"
   },
   "hand": {
+    "reorderCard": "拖动{{card}}来调整顺序",
     "cardBack": "牌背",
     "handLabel": "手牌{{count}}",
     "handTitle": "手牌（{{count}}）",
@@ -1923,7 +2107,8 @@
     "creaturesLeft_one": "剩余{{count}}个生物",
     "creaturesLeft_few": "剩余{{count}}个生物",
     "creaturesLeft_many": "剩余{{count}}个生物",
-    "creaturesLeft_other": "剩余{{count}}个生物"
+    "creaturesLeft_other": "剩余{{count}}个生物",
+    "surplus": "{{life}} 点生命，比初始总值多 {{surplus}}"
   },
   "log": {
     "abilityActivated": "异能已起动（来源 {{sourceId}}）",
@@ -2058,15 +2243,6 @@
     "increaseX": "增大 X 的值",
     "lifeAmount": "2点生命",
     "lifeCostSummary": "（{{count}}点生命）",
-    "loopCollapseAmountCounters": "放置指示物{{value}}×",
-    "loopCollapseAmountLife": "获得生命{{value}}×",
-    "loopCollapseAmountMixed": "重复循环{{value}}×",
-    "loopCollapseAmountTokens_one": "派出{{count}}个衍生物",
-    "loopCollapseAmountTokens_other": "派出{{count}}个衍生物",
-    "loopCollapseTitleCounters": "选择要放置几次指示物",
-    "loopCollapseTitleLife": "选择要获得几次生命",
-    "loopCollapseTitleMixed": "选择要重复此循环几次",
-    "loopCollapseTitleTokens": "选择要派出多少衍生物",
     "manualMana": "手动",
     "manualManaTooltip": "手动法术力 —— 仅限本局游戏。横置你自己的地和法术力以支付。",
     "maxOnly": "最大{{max}}",
@@ -2166,7 +2342,9 @@
     "confirmBudget": "确认（{{spent}}/{{budget}} {P}）",
     "eyebrowAbility": "异能模式",
     "eyebrowSpell": "咒语模式",
-    "subtitle": "选择要应用的一项或多项模式。"
+    "subtitle": "选择要应用的一项或多项模式。",
+    "noLegalTargets": "（没有合法的目标）",
+    "unavailable": "（不可选择）"
   },
   "mutateMerge": {
     "bottom": "在下方",
@@ -2179,6 +2357,7 @@
   },
   "namedChoice": {
     "buttonSubtitle": "选择一项",
+    "delegatedSubtitle": "请替{{player}}做出选择。",
     "filterPlaceholder": "筛选选项…",
     "noCardsFound": "未找到牌",
     "noOptionsMatch": "没有匹配的选项",
@@ -2246,12 +2425,144 @@
     "viewBoardThenTarget": "查看{{name}}的战场（再次点击以{{name}}为目标）"
   },
   "optionalCost": {
+    "choose": "选择费用",
+    "cast": {
+      "mana": "使用法术力费用",
+      "decline": "拒绝此费用",
+      "base": "使用{{cost}}费用",
+      "waive": "不支付法术力费用施放",
+      "other": "使用替代性费用",
+      "energy": "支付{{amount}}点能量",
+      "evidence": "搜证{{amount}}",
+      "life_one": "支付{{count}}点生命",
+      "life_few": "支付{{count}}点生命",
+      "life_many": "支付{{count}}点生命",
+      "life_other": "支付{{count}}点生命",
+      "color": {
+        "one": {
+          "White": "白色",
+          "Blue": "蓝色",
+          "Black": "黑色",
+          "Red": "红色",
+          "Green": "绿色"
+        },
+        "two": {
+          "White": "白色",
+          "Blue": "蓝色",
+          "Black": "黑色",
+          "Red": "红色",
+          "Green": "绿色"
+        }
+      },
+      "you": {
+        "title": "你要如何施放{{spell}}？",
+        "one": "从你的手牌中放逐一张{{color}}牌",
+        "oneLife_one": "支付{{count}}点生命并从你的手牌中放逐一张{{color}}牌",
+        "oneLife_few": "支付{{count}}点生命并从你的手牌中放逐一张{{color}}牌",
+        "oneLife_many": "支付{{count}}点生命并从你的手牌中放逐一张{{color}}牌",
+        "oneLife_other": "支付{{count}}点生命并从你的手牌中放逐一张{{color}}牌",
+        "two": "从你的手牌中放逐两张{{color}}牌",
+        "twoLife_one": "支付{{count}}点生命并从你的手牌中放逐两张{{color}}牌",
+        "twoLife_few": "支付{{count}}点生命并从你的手牌中放逐两张{{color}}牌",
+        "twoLife_many": "支付{{count}}点生命并从你的手牌中放逐两张{{color}}牌",
+        "twoLife_other": "支付{{count}}点生命并从你的手牌中放逐两张{{color}}牌"
+      },
+      "player": {
+        "title": "{{player}}要如何施放{{spell}}？",
+        "one": "从{{player}}的手牌中放逐一张{{color}}牌",
+        "oneLife_one": "支付{{count}}点生命并从{{player}}的手牌中放逐一张{{color}}牌",
+        "oneLife_few": "支付{{count}}点生命并从{{player}}的手牌中放逐一张{{color}}牌",
+        "oneLife_many": "支付{{count}}点生命并从{{player}}的手牌中放逐一张{{color}}牌",
+        "oneLife_other": "支付{{count}}点生命并从{{player}}的手牌中放逐一张{{color}}牌",
+        "two": "从{{player}}的手牌中放逐两张{{color}}牌",
+        "twoLife_one": "支付{{count}}点生命并从{{player}}的手牌中放逐两张{{color}}牌",
+        "twoLife_few": "支付{{count}}点生命并从{{player}}的手牌中放逐两张{{color}}牌",
+        "twoLife_many": "支付{{count}}点生命并从{{player}}的手牌中放逐两张{{color}}牌",
+        "twoLife_other": "支付{{count}}点生命并从{{player}}的手牌中放逐两张{{color}}牌"
+      }
+    },
+    "tapAnyNumberOfCreatures": "横置任意数量未横置的生物",
+    "offspring": {
+      "question": "支付繁衍费用{{cost}}？",
+      "pay": "支付繁衍费用",
+      "without": "不支付繁衍费用并继续"
+    },
+    "repeat": {
+      "squad": {
+        "question": "支付小队费用{{cost}}？",
+        "again": "再次支付小队费用{{cost}}？",
+        "once": "支付一次小队费用",
+        "without": "不支付小队费用并继续"
+      },
+      "replicate": {
+        "question": "支付覆诵费用{{cost}}？",
+        "again": "再次支付覆诵费用{{cost}}？",
+        "once": "支付一次覆诵费用",
+        "without": "不支付覆诵费用并继续"
+      },
+      "more": "再支付一次（共{{total}}次）",
+      "stop": "支付{{declared}}次后停止"
+    },
+    "teamwork": {
+      "question": "使用团队合作{{power}}？",
+      "pay": "使用团队合作{{power}}",
+      "description": "横置任意数量由你操控且力量总和为{{power}}或以上的生物",
+      "without": "不使用团队合作并继续"
+    },
+    "conspire": {
+      "question": "协力？",
+      "pay": "协力",
+      "description": "横置两个由你操控且各自与此咒语有共通颜色的未横置生物",
+      "without": "不协力并继续"
+    },
+    "casualty": {
+      "question": "支付催命{{power}}？",
+      "pay": "支付催命{{power}}",
+      "description": "牺牲一个力量等于或大于{{power}}的生物",
+      "without": "不支付催命并继续"
+    },
+    "bargain": {
+      "question": "为此咒语议价？",
+      "pay": "为此咒语议价",
+      "description": "牺牲一个神器、结界或衍生物",
+      "without": "不议价并继续"
+    },
+    "buyback": {
+      "question": "支付购回费用{{cost}}？",
+      "pay": "支付购回费用",
+      "without": "不支付购回费用并继续"
+    },
+    "kicker": {
+      "question": "支付增幅费用 {{cost}}？",
+      "multi": "支付多重增幅费用 {{cost}}？",
+      "kick": "增幅此咒语",
+      "damage_one": "若结算，则造成{{count}}点伤害",
+      "damage_few": "若结算，则造成{{count}}点伤害",
+      "damage_many": "若结算，则造成{{count}}点伤害",
+      "damage_other": "若结算，则造成{{count}}点伤害",
+      "without": "不增幅，继续",
+      "choose": "选择 {{cost}} 增幅",
+      "skip": "跳过此增幅",
+      "too": "同时选择 {{cost}} 增幅",
+      "keep": "只保留 {{cost}} 增幅",
+      "once": "增幅一次",
+      "more_one": "再增幅一次（共 {{count}} 次）",
+      "more_few": "再增幅一次（共 {{count}} 次）",
+      "more_many": "再增幅一次（共 {{count}} 次）",
+      "more_other": "再增幅一次（共 {{count}} 次）",
+      "stop_one": "停在 {{count}} 次",
+      "stop_few": "停在 {{count}} 次",
+      "stop_many": "停在 {{count}} 次",
+      "stop_other": "停在 {{count}} 次"
+    },
     "replicate": {
       "title": "支付复诵费用？",
       "again": "再次支付复诵费用？（已支付{{times}}次）",
       "decline": "完成",
       "tapSubtype": "横置一个由你操控且未横置的{{subtype}}",
+      "untapSubtype": "重置一个由你操控且已横置的{{subtype}}",
       "tapCreature": "横置一个未横置的生物",
+      "untapCreature": "重置一个已横置的生物",
       "payEnergy": "支付{{amount}}点能量"
     },
     "gift": {
@@ -2270,6 +2581,138 @@
   "choiceModal": {
     "holdForFullCard": "长按查看整张牌"
   },
+  "entryPayment": {
+    "payToEnter": "支付{{amount}}点生命，让{{name}}以未横置状态进场？",
+    "payQuestion": "支付{{amount}}点生命？",
+    "discardToEnter": "弃一张地牌，让{{name}}进场？",
+    "discardQuestion": "为{{name}}弃一张地牌？",
+    "pay": "支付{{amount}}点生命",
+    "decline": "不支付",
+    "tapped": "{{action}} · 横置进场",
+    "untapped": "{{action}} · 未横置进场",
+    "change": "生命：{{before}} → {{after}}",
+    "unchanged": "生命保持为{{before}}",
+    "discard": "弃一张地牌",
+    "graveyard": "将{{name}}置入坟墓场",
+    "keep": "不弃地牌"
+  },
+  "choicePrompt": {
+    "move": {
+      "hand": "将{{card}}移回你手上",
+      "handQuestion": "将{{card}}移回你手上吗？",
+      "handPlayer": "将{{card}}移回{{player}}手上",
+      "handPlayerQuestion": "将{{card}}移回{{player}}手上吗？",
+      "field": "将{{card}}移回战场",
+      "fieldQuestion": "将{{card}}移回战场吗？",
+      "fieldPlayer": "将{{card}}在{{player}}的操控下移回战场",
+      "fieldPlayerQuestion": "将{{card}}在{{player}}的操控下移回战场吗？",
+      "putYouQuestion": "将{{card}}在你的操控下放进战场吗？",
+      "putPlayerQuestion": "将{{card}}在{{player}}的操控下放进战场吗？",
+      "put": "将{{card}}放进战场",
+      "leave": "将{{card}}留在你的坟墓场中",
+      "leavePlayer": "将{{card}}留在{{player}}的坟墓场中"
+    },
+    "payDrawQuestion_one": "支付{{cost}}来抓一张牌？",
+    "payDrawQuestion_few": "支付{{cost}}来抓{{count}}张牌？",
+    "payDrawQuestion_many": "支付{{cost}}来抓{{count}}张牌？",
+    "payDrawQuestion_other": "支付{{cost}}来抓{{count}}张牌？",
+    "payDrawPlayerQuestion_one": "让{{player}}支付{{cost}}来抓一张牌？",
+    "payDrawPlayerQuestion_few": "让{{player}}支付{{cost}}来抓{{count}}张牌？",
+    "payDrawPlayerQuestion_many": "让{{player}}支付{{cost}}来抓{{count}}张牌？",
+    "payDrawPlayerQuestion_other": "让{{player}}支付{{cost}}来抓{{count}}张牌？",
+    "payDraw_one": "支付{{cost}}来抓一张牌",
+    "payDraw_few": "支付{{cost}}来抓{{count}}张牌",
+    "payDraw_many": "支付{{cost}}来抓{{count}}张牌",
+    "payDraw_other": "支付{{cost}}来抓{{count}}张牌",
+    "payDrawPlayer_one": "让{{player}}支付{{cost}}来抓一张牌",
+    "payDrawPlayer_few": "让{{player}}支付{{cost}}来抓{{count}}张牌",
+    "payDrawPlayer_many": "让{{player}}支付{{cost}}来抓{{count}}张牌",
+    "payDrawPlayer_other": "让{{player}}支付{{cost}}来抓{{count}}张牌",
+    "payGainQuestion_one": "支付{{cost}}来获得{{count}}点生命？",
+    "payGainQuestion_few": "支付{{cost}}来获得{{count}}点生命？",
+    "payGainQuestion_many": "支付{{cost}}来获得{{count}}点生命？",
+    "payGainQuestion_other": "支付{{cost}}来获得{{count}}点生命？",
+    "payGainPlayerQuestion_one": "让{{player}}支付{{cost}}来获得{{count}}点生命？",
+    "payGainPlayerQuestion_few": "让{{player}}支付{{cost}}来获得{{count}}点生命？",
+    "payGainPlayerQuestion_many": "让{{player}}支付{{cost}}来获得{{count}}点生命？",
+    "payGainPlayerQuestion_other": "让{{player}}支付{{cost}}来获得{{count}}点生命？",
+    "payGain_one": "支付{{cost}}来获得{{count}}点生命",
+    "payGain_few": "支付{{cost}}来获得{{count}}点生命",
+    "payGain_many": "支付{{cost}}来获得{{count}}点生命",
+    "payGain_other": "支付{{cost}}来获得{{count}}点生命",
+    "payGainPlayer_one": "让{{player}}支付{{cost}}来获得{{count}}点生命",
+    "payGainPlayer_few": "让{{player}}支付{{cost}}来获得{{count}}点生命",
+    "payGainPlayer_many": "让{{player}}支付{{cost}}来获得{{count}}点生命",
+    "payGainPlayer_other": "让{{player}}支付{{cost}}来获得{{count}}点生命",
+    "payUntapQuestion": "支付{{cost}}来重置{{source}}？",
+    "payUntapPlayerQuestion": "让{{player}}支付{{cost}}来重置{{source}}？",
+    "payUntap": "支付{{cost}}来重置{{source}}",
+    "payUntapPlayer": "让{{player}}支付{{cost}}来重置{{source}}",
+    "payTransformQuestion": "支付{{cost}}来转化{{source}}？",
+    "payTransformPlayerQuestion": "让{{player}}支付{{cost}}来转化{{source}}？",
+    "payTransform": "支付{{cost}}来转化{{source}}",
+    "payTransformPlayer": "让{{player}}支付{{cost}}来转化{{source}}",
+    "createTreasure_one": "派出一个珍宝衍生物",
+    "createTreasure_few": "派出{{count}}个珍宝衍生物",
+    "createTreasure_many": "派出{{count}}个珍宝衍生物",
+    "createTreasure_other": "派出{{count}}个珍宝衍生物",
+    "letCreateTreasure_one": "让{{player}}派出一个珍宝衍生物",
+    "letCreateTreasure_few": "让{{player}}派出{{count}}个珍宝衍生物",
+    "letCreateTreasure_many": "让{{player}}派出{{count}}个珍宝衍生物",
+    "letCreateTreasure_other": "让{{player}}派出{{count}}个珍宝衍生物",
+    "payQuestion": "支付{{cost}}？",
+    "payPlayerQuestion": "让{{player}}支付{{cost}}？",
+    "pay": "支付{{cost}}",
+    "dontPay": "不支付",
+    "payPlayer": "让{{player}}支付{{cost}}",
+    "declinePlayer": "让{{player}}拒绝",
+    "step": {
+      "lookAtTop_one": "检视牌库顶的{{count}}张牌",
+      "lookAtTop_few": "检视牌库顶的{{count}}张牌",
+      "lookAtTop_many": "检视牌库顶的{{count}}张牌",
+      "lookAtTop_other": "检视牌库顶的{{count}}张牌",
+      "lookAtTopPlayer_one": "检视{{player}}牌库顶的{{count}}张牌",
+      "lookAtTopPlayer_few": "检视{{player}}牌库顶的{{count}}张牌",
+      "lookAtTopPlayer_many": "检视{{player}}牌库顶的{{count}}张牌",
+      "lookAtTopPlayer_other": "检视{{player}}牌库顶的{{count}}张牌"
+    },
+    "shuffleQuestion": "洗你的牌库吗？",
+    "shufflePlayerQuestion": "洗{{player}}的牌库吗？",
+    "keepOrder": "保留此顺序",
+    "shuffle": "洗牌库",
+    "shufflePlayer": "洗{{player}}的牌库",
+    "alwaysShuffle": "总是洗牌",
+    "alwaysShufflePlayer": "总是洗{{player}}的牌库",
+    "neverShuffle": "从不洗牌",
+    "dontDraw": "不抓牌",
+    "neverDraw": "从不抓牌",
+    "alwaysAccept": "总是接受",
+    "alwaysDecline": "总是拒绝",
+    "draw_one": "抓一张牌",
+    "drawQuestion_one": "抓一张牌吗？",
+    "draw_few": "抓{{count}}张牌",
+    "drawQuestion_few": "抓{{count}}张牌吗？",
+    "draw_many": "抓{{count}}张牌",
+    "drawQuestion_many": "抓{{count}}张牌吗？",
+    "draw_other": "抓{{count}}张牌",
+    "drawQuestion_other": "抓{{count}}张牌吗？",
+    "drawPlayer_one": "让{{player}}抓一张牌",
+    "drawPlayerQuestion_one": "让{{player}}抓一张牌吗？",
+    "drawPlayer_few": "让{{player}}抓{{count}}张牌",
+    "drawPlayerQuestion_few": "让{{player}}抓{{count}}张牌吗？",
+    "drawPlayer_many": "让{{player}}抓{{count}}张牌",
+    "drawPlayerQuestion_many": "让{{player}}抓{{count}}张牌吗？",
+    "drawPlayer_other": "让{{player}}抓{{count}}张牌",
+    "drawPlayerQuestion_other": "让{{player}}抓{{count}}张牌吗？",
+    "alwaysDraw_one": "总是抓牌",
+    "alwaysDraw_few": "总是抓{{count}}张牌",
+    "alwaysDraw_many": "总是抓{{count}}张牌",
+    "alwaysDraw_other": "总是抓{{count}}张牌",
+    "alwaysDrawPlayer_one": "总是让{{player}}抓一张牌",
+    "alwaysDrawPlayer_few": "总是让{{player}}抓{{count}}张牌",
+    "alwaysDrawPlayer_many": "总是让{{player}}抓{{count}}张牌",
+    "alwaysDrawPlayer_other": "总是让{{player}}抓{{count}}张牌"
+  },
   "optionalEffect": {
     "dontAskAgain": "本局游戏不再询问",
     "dontAskAgainForSameCard": "本局游戏中，对这张牌的每张同名牌都使用此选择",
@@ -2283,11 +2726,36 @@
     "fromCubeBoosterPack": "来自 Cube 补充包",
     "fromExile": "来自放逐区",
     "fromCompanion": "来自伙伴",
+    "fromBasicLandSupply": "来自基本地供应",
     "fromSideboard": "来自备牌"
   },
-  "passButton": {
-    "done": "完成",
-    "resolve": "结算"
+  "markers": {
+    "keywords": "关键字",
+    "statuses": "状态",
+    "keywordsOf": "{{name}}的关键字",
+    "statusesOf": "{{name}}的状态",
+    "statusesWithAffected": "{{name}}的状态：{{statuses}}",
+    "statusWithAffected": "{{status}}（{{affected}}）",
+    "affectedMembers_few": "{{total}}张中的{{count}}张",
+    "affectedMembers_many": "{{total}}张中的{{count}}张",
+    "affectedMembers_one": "{{total}}张中的{{count}}张",
+    "affectedMembers_other": "{{total}}张中的{{count}}张",
+    "close": "关闭",
+    "printed": "印刷异能",
+    "granted": "获得的异能",
+    "goaded": "已煽惑",
+    "goadedBy": "被{{players}}煽惑",
+    "playerAtSeat": "{{name}}（座位 {{seat}}）",
+    "suspected": "已遭疑",
+    "solved": "案件已侦破",
+    "unsolved": "案件未侦破",
+    "phasedOut": "已跃离",
+    "ringBearer": "魔戒持有者",
+    "unblockable": "不能被阻挡",
+    "paired": "已结对",
+    "fanMember": "{{name}}（第{{position}}张）",
+    "classLevels": "职业等级",
+    "classLevel": "职业等级{{level}}"
   },
   "permanent": {
     "attackingCount": "攻击{{count}}",
@@ -2295,6 +2763,7 @@
     "blockingWith": "以{{name}}阻挡",
     "boardChoiceBadges": {
       "blight": "-1/-1",
+      "putCounters": "指示物",
       "crew": "搭载",
       "exile": "放逐",
       "keep": "保留",
@@ -2464,6 +2933,7 @@
   "preview": {
     "activateCost": "起动 —— {{cost}}",
     "altKey": "Alt",
+    "pageKeys": "Page Up / Page Down",
     "altParsedAbilities": "Alt：已解析的异能",
     "attacking": {
       "battle": "正在攻击战役{{name}}",
@@ -2503,6 +2973,8 @@
     "engineParse": "引擎解析",
     "flip": "翻面",
     "fromSource": "（来自{{source}}）",
+    "fromCloak": "（来自匿伏）",
+    "fromDisguise": "（来自伪装）",
     "holdCtrlBack": "按住 Ctrl 以显示背面",
     "holdCtrlFlip": "按住 Ctrl 以翻面",
     "holdCtrlFront": "按住 Ctrl 以显示正面",
@@ -2565,11 +3037,9 @@
     "chooseSubtitle": "选择要让哪个替代性效应生效。",
     "composesNote": "每个效应都会生效 —— 顺序会改变它们的结合方式。",
     "confirmOrder": "确认顺序",
-    "dragHandleNamed": "拖动{{name}}以重新排序",
+    "dragHandleAtPosition": "拖动位置 {{position}} 的{{card}}以重新排序",
     "dragHint": "拖动 <grip>⠿</grip> 手柄以重新排序，或使用箭头。",
     "eyebrow": "结算顺序",
-    "moveDownNamed": "将{{name}}后移",
-    "moveUpNamed": "将{{name}}前移",
     "orderSubtitle": "这些效应都会改变此事件的发生方式。拖动以设定它们的生效顺序 —— 最后生效的那个才会实际起作用（CR 616.1）。",
     "orderSubtitleComposing": "这些效应都会改变此事件的发生方式。拖动以设定它们的生效顺序 —— 每个效应都会生效，因此顺序会改变结果（CR 616.1）。",
     "positionAnnounce": "第{{position}}位，共{{total}}个",
@@ -2631,9 +3101,12 @@
   },
   "retargetChoice": {
     "badgeNewTarget": "新目标",
+    "badgeReplaced": "改为{{target}}",
     "confirm": "确认",
     "keep": "保留",
+    "positionLabel": "目标{{index}}",
     "scopeMulti": "为该咒语选择新目标",
+    "scopeNamed": "选择一个目标改为{{target}}",
     "scopeSingle": "为该咒语选择新目标",
     "slotLabel": "目标{{index}}：{{current}} → {{chosen}}",
     "subtitle": "{{scope}}。当前：{{current}}",
@@ -2679,12 +3152,19 @@
     "you": "你"
   },
   "separatePiles": {
+    "faceDown": "牌面朝下",
+    "faceUp": "牌面朝上",
+    "chooseFaceDown": "选择牌面朝下的一堆",
+    "chooseFaceUp": "选择牌面朝上的一堆",
+    "partitionLibrarySubtitle": "将这些牌分成两堆。{{chooser}}将选择其中一堆。",
+    "faceAria": "{{name}} — {{pile}}",
     "choosePileA": "选择牌堆 A",
     "choosePileB": "选择牌堆 B",
     "chooseSubtitle": "选择{{subject}}的其中一个牌堆。",
     "chooseSubtitleRemaining_one": "选择{{subject}}的其中一个牌堆。（此后还有{{count}}次分堆）",
     "chooseSubtitleRemaining_other": "选择{{subject}}的其中一个牌堆。（此后还有{{count}}次分堆）",
     "chooseTitle": "选择一个牌堆",
+    "opponentChooserName": "一位对手",
     "chooserName": "牌手 {{number}}",
     "empty": "（空）",
     "partitionInstruction": "{{chooser}}选择其中一个",
@@ -2716,6 +3196,7 @@
     "watchingWith": "同时观战：{{names}}"
   },
   "cardTextReference": {
+    "disclosure": "官方译文",
     "title": "Printed card text (reference)",
     "hint": "Full printed card text. It may differ from current Oracle text or this ability.",
     "originalAbility": "Original ability text"
@@ -2727,22 +3208,30 @@
     "readAbility": "Read ability and printed card text",
     "activated": "起动式",
     "casting": "正在施放…",
+    "hideAbilityText": "隐藏异能文字",
+    "showAbilityText": "显示异能文字",
     "collapsePanel": "折叠堆叠面板",
     "dockLeft": "将堆叠停靠在左侧",
     "dockRight": "将堆叠停靠在右侧",
     "expandPanelWithCount": "显示堆叠（{{count}}），下一个：{{next}}",
     "allTargets": "全部目标",
+    "allTargetsIllegal": "所有目标均不合法",
+    "allTargetsIllegalAnnouncement": "{{name}}：所有目标均不合法",
     "moreTargets_one": "另有{{count}}个",
     "moreTargets_other": "另有{{count}}个",
     "moreTargets_few": "另有{{count}}个",
     "moreTargets_many": "另有{{count}}个",
     "next": "下一个",
     "paidAdditionalCost": "额外费用",
-    "paidColorsSpent": "{{count}}种颜色",
+    "paidColorsSpent_one": "{{count}}种颜色",
+    "paidColorsSpent_few": "{{count}}种颜色",
+    "paidColorsSpent_many": "{{count}}种颜色",
+    "paidColorsSpent_other": "{{count}}种颜色",
     "paidConvoked": "召集 ×{{count}}",
     "paidKicked": "已增幅",
     "paidKickedTimes": "增幅 ×{{count}}",
     "paidManaSpent": "{{amount}}点法术力",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidXValue": "X={{value}}",
     "revealedCards": "已展示：{{cards}}",
     "selectedModes": "已选模式",
@@ -2787,8 +3276,9 @@
       "respondingToStack": "响应中",
       "thinking": "思考中"
     },
-    "waitingFor": "等待<player>{{player}}</player>",
-    "waitingForReason": "等待<player>{{player}}</player> —— {{reason}}",
+    "waitingFor": "等待<player/>",
+    "waitingForReason": "等待<player/> —— {{reason}}",
+    "chooseAttackers": "选择攻击者",
     "yourPriority": "你的优先权",
     "yourPriorityReason": "你的优先权 —— {{reason}}"
   },
@@ -2821,6 +3311,8 @@
     "chooseTargetForCopySlot": "为复制品选择目标：第 {{current}} 个，共 {{total}} 个",
     "chooseTargetOf": "选择目标：第 {{current}} 个，共 {{total}} 个",
     "chooseTokenHost": "选择一个衍生物的宿主",
+    "chooseBlockingAttacker": "选择{{name}}阻挡的攻击生物",
+    "chooseBlockingAttackerUnnamed": "选择其阻挡的攻击生物",
     "chooseOneHighlighted": "从高亮选项中选择一个",
     "chooseUpToOneHighlighted": "从高亮选项中最多选择一个",
     "collapseDescription": "收起",
@@ -2829,7 +3321,8 @@
     "descriptionDisclosure": "{{action}}：{{description}}",
     "expandDescription": "显示完整描述",
     "keepCurrentTarget": "保留此目标",
-    "keepCurrentTargets": "保留当前目标",
+    "keepCurrentTargetAndContinue": "保留此目标并继续",
+    "keepRemainingCopyTargets": "保留所有剩余目标",
     "noLegalTargets": "没有合法的目标",
     "one": {
       "creature": "一个生物",
@@ -2887,8 +3380,6 @@
   "triggerOrder": {
     "confirmOrder": "确认顺序",
     "eyebrow": "结算顺序",
-    "moveDown": "下移",
-    "moveUp": "上移",
     "resolvesFirst": "最先结算（堆叠顶部）",
     "resolvesLast": "最后结算（堆叠底部）",
     "subtitle": "选择这些触发式异能进入堆叠的顺序。此列表最上方的一项最后结算（CR 405.3）。",
@@ -2952,10 +3443,18 @@
     "libraryLower": "牌库",
     "ninjutsuCommander": "指挥官忍术：{{name}}——点击以将一名未被阻挡的攻击者移回手牌，并将此指挥官横置放进战场且正进行攻击",
     "noCardsIn": "{{zone}}中没有牌",
+    "noFilterMatches": "没有符合筛选条件的牌",
+    "organizeGraveyard": "整理坟墓场",
+    "zoneTitleFiltered": "{{zone}}（{{shown}}/{{count}}）",
     "playFromTop": "从牌库顶使用{{name}}",
     "signatureSpell": "招牌咒语",
     "signatureSpellTitle": "招牌咒语：{{name}}",
     "signatureSpellTitleTax": "招牌咒语：{{name}}（税：+{{tax}}）",
+    "releaseToCast": "松开以施放",
+    "cannotCastNow": "现在无法施放",
+    "dragUpToCast": "向上拖动以施放",
+    "withCommanderTax": "含指挥官税",
+    "withCommandTax": "含指挥税",
     "tax": "税：+{{tax}}",
     "topOfLibrary": "牌库顶",
     "turnFaceUp": "将{{name}}翻回正面",
@@ -3174,7 +3673,10 @@
     },
     "sayPhrase": {
       "title": "Say it to stop the effect",
-      "say": "Say “{{phrase}}”",
+      "say": "说出“{{phrase}}”",
+      "sayTimes": "说出“{{phrase}}”{{count}}次",
+      "progress": "已说出{{said}}/{{required}}",
+      "quickly": "不要停顿，不要结巴——每次点击都要在一秒内完成！",
       "stayQuiet": "Stay quiet"
     },
     "fx": {
@@ -3186,5 +3688,41 @@
   },
   "triggerTag": {
     "more": "另有{{n}}个"
+  },
+  "priorityControl": {
+    "label": "优先权设置",
+    "FullControl": "完全控制",
+    "Standard": "普通",
+    "SkipLowUseWindows": "减少停顿",
+    "AutoPass": "自动让过",
+    "description": {
+      "FullControl": "每次获得优先权时都停下。",
+      "Standard": "当你可以行动时或在指定的停顿点停下。",
+      "SkipLowUseWindows": "让过空的维持、抓牌和结束步骤，即使你可以行动。你的停顿点仍然有效。",
+      "AutoPass": "一直让过，直到你的下一个回合开始，之后恢复你先前的模式。"
+    }
+  },
+  "playerBar": {
+    "manaTotal": "{{total}}点法术力",
+    "detailsTitle": "栏详情",
+    "moreAria": "显示更多栏详情",
+    "phaseGroupBeginning": "开始",
+    "phaseGroupCombat": "战斗",
+    "phaseGroupEnding": "结束",
+    "phaseGroupSteps": "步骤"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "第1回合前",
+      "named": "{{player}}的回合",
+      "noOwner": "回合继续（无主动牌手）",
+      "teamNamed": "{{team}}的回合",
+      "theirs": "对手的回合",
+      "yourTeam": "你队伍的回合",
+      "yours": "你的回合"
+    },
+    "status": {
+      "openingHands": "起手牌"
+    }
   }
 }

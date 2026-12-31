@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Phase withdraws activation CancelCast after a cost component is paid; allows_cancel_cast and published CancelCast offers now reflect committed activation state for full and wire peers."
+}

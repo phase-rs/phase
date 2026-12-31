@@ -68,10 +68,10 @@ fn make_land(runner: &mut GameRunner, id: ObjectId) {
     let obj = runner.state_mut().objects.get_mut(&id).unwrap();
     obj.card_types.core_types = vec![engine::types::card_type::CoreType::Land];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
 }
 
 fn build_loop(speed: u8) -> (GameRunner, ObjectId, usize) {

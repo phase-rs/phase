@@ -1,27 +1,34 @@
-use std::collections::{HashSet, VecDeque};
+use crate::game::object_reads::Reader;
+use crate::types::ability::{InstructionResultDeclaration, ReturnResultId};
+use crate::types::game_state::{InstructionResult, ReturnResultOccurrenceId};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::game::engine_replacement::CopyEntryResumption;
+use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::play_trace::AnswerOptionality;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
-    AbilityTag, CounterMoveSelection, CounterTransferMode, DelayedTriggerCondition,
-    DelayedTriggerKind, Duration, Effect, EffectError, EffectKind, EffectScope,
-    EventCounterReproductionCount, QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetFilter,
-    TargetRef,
+    AbilityDefinition, AbilityKind, AbilityTag, ChooseOneOfKind, CounterMoveSelection,
+    CounterRemovalScope, CounterTransferMode, DelayedTriggerCondition, DelayedTriggerKind,
+    Duration, Effect, EffectError, EffectKind, EventCounterReproductionCount, PlayerFilter,
+    QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetFilter, TargetRef,
 };
 #[cfg(test)]
 use crate::types::counter::parse_counter_type;
-use crate::types::counter::CounterType;
+use crate::types::counter::{CounterMatch, CounterType};
+use crate::types::display_only::DisplayOnly;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    BattlefieldDepartureSourceContext, CounterAddedRecord, CounterMoveChoice, CounterRemoveChoice,
-    DelayedTrigger, GameState, PendingCounterAddition, PendingCounterAdditionQueue,
-    PendingCounterMove, PendingCounterMoveQueue, PendingCounterPostAction, PendingCounterRemoval,
+    BattlefieldDepartureSourceContext, CounterAddedRecord, CounterCostChoice, CounterMoveChoice,
+    CounterRemovalBudget, CounterRemovalResponse, DelayedTrigger, GameState,
+    PendingCounterAddition, PendingCounterAdditionQueue, PendingCounterMove,
+    PendingCounterMoveQueue, PendingCounterPostAction, PendingCounterRemoval,
     PendingCounterRemovalInFlight, PendingCounterRemovalQueue, PendingEffectResolutionEvent,
     PendingEffectResolved, WaitingFor,
 };
-use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{
     CounterCause, CounterMoveStage, CounterPlacement, LoyaltyCostRoot, ProposedEvent,
@@ -53,21 +60,21 @@ fn sync_derived_from_counters(obj: &mut GameObject, counter_type: &CounterType) 
     match counter_type {
         // CR 306.5c: A planeswalker's loyalty equals the number of loyalty counters on it.
         CounterType::Loyalty => {
-            obj.loyalty = Some(
-                obj.counters
+            obj.set_loyalty(Some(
+                obj.counters(Reader::Bookkeeping)
                     .get(&CounterType::Loyalty)
                     .copied()
                     .unwrap_or(0),
-            );
+            ));
         }
         // CR 310.4c: A battle's defense equals the number of defense counters on it.
         CounterType::Defense => {
-            obj.defense = Some(
-                obj.counters
+            obj.set_defense(Some(
+                obj.counters(Reader::Bookkeeping)
                     .get(&CounterType::Defense)
                     .copied()
                     .unwrap_or(0),
-            );
+            ));
         }
         // CR 702.62a + CR 702.63a: Time counters live only in the counter map
         // (read by the suspend upkeep / vanishing triggers) — no derived field.
@@ -88,27 +95,6 @@ fn sync_derived_from_counters(obj: &mut GameObject, counter_type: &CounterType) 
         | CounterType::Keyword(_)
         | CounterType::Generic(_) => {}
     }
-}
-
-/// Mark layers dirty if this counter type projects into a derived characteristic
-/// computed by the layer system. P/T counters feed layer 7c (CR 613.4c);
-/// Loyalty/Defense are cached fields mirrored from the counter map; keyword
-/// counters grant abilities at layer 6 (CR 613.1f + CR 122.1b); generic
-/// counters can gate static/trigger conditions (e.g. Spacecraft Station
-/// thresholds) whose effects are realized by layer recomputation. Setting
-/// `layers_dirty` for these is defensive — the layer reset/re-derive path is
-/// idempotent when counters already match.
-pub(crate) fn counter_type_affects_layers(counter_type: &CounterType) -> bool {
-    // CR 613.1: Recompute the continuous-effect layer system whenever a
-    // counter change can alter condition-gated effects.
-    counter_type.power_toughness_delta().is_some()
-        || matches!(
-            counter_type,
-            CounterType::Loyalty
-                | CounterType::Defense
-                | CounterType::Keyword(_)
-                | CounterType::Generic(_)
-        )
 }
 
 /// The replacement-aware result of previewing a counter addition.
@@ -176,6 +162,7 @@ pub fn preview_counter_addition(
             object_id: target.object_id,
             counter_type,
             cause,
+            ability_tag: None,
         },
         count,
         applied: HashSet::new(),
@@ -247,8 +234,115 @@ pub(crate) fn place_counter_addition(
     cause: CounterCause,
     events: &mut Vec<GameEvent>,
 ) -> CounterAdditionOutcome {
+    place_counter_addition_with_receipt(
+        state,
+        actor,
+        object_id,
+        counter_type,
+        count,
+        cause,
+        None,
+        events,
+    )
+    .0
+}
+
+/// CR 118.3 + CR 122.1: put a cost's counters on the permanent they were chosen for.
+pub(crate) fn place_cost_counters(
+    state: &mut GameState,
+    player: PlayerId,
+    recipient: ObjectId,
+    counter_type: CounterType,
+    count: u32,
+    events: &mut Vec<GameEvent>,
+) -> CounterAdditionOutcome {
+    place_counter_addition(
+        state,
+        player,
+        recipient,
+        counter_type,
+        count,
+        // CR 614.16: paying a cost is neither a resolving effect nor a replacement.
+        CounterCause::Other,
+        events,
+    )
+}
+
+/// CR 614.17b: whether `player` can put these counters on `recipient` to pay a
+/// cost. A player can't choose to pay a cost that includes an event that can't
+/// happen (Solemnity: "Counters can't be put on artifacts, creatures,
+/// enchantments, or lands.").
+pub(crate) fn cost_counters_can_be_put(
+    state: &GameState,
+    player: PlayerId,
+    recipient: ObjectId,
+    counter_type: CounterType,
+    count: u32,
+) -> bool {
+    state.objects.get(&recipient).is_some_and(|object| {
+        preview_counter_addition(
+            state,
+            player,
+            ObjectIncarnationRef::from_object(object),
+            counter_type,
+            count,
+            CounterCause::Other,
+        )
+        .is_some_and(|preview| !preview.is_prohibited())
+    })
+}
+
+/// CR 118.3 + CR 122.1 + CR 702.26b: the permanents `player` can put `leg`'s
+/// counters on: those they control that exist, match the cost, and can have the
+/// counters put on them. Each candidate previews the placement on a copy of the
+/// state, so they are found one at a time.
+pub(crate) fn counter_cost_recipients<'a>(
+    state: &'a GameState,
+    player: PlayerId,
+    source: ObjectId,
+    granting_object: Option<ObjectIncarnationRef>,
+    leg: crate::types::ability::CountersOnChosenPermanentCost<'a>,
+) -> impl Iterator<Item = ObjectId> + 'a {
+    let ctx = FilterContext::from_source_with_controller(source, player)
+        .with_granting_object(granting_object);
+    state.battlefield.iter().copied().filter(move |&id| {
+        state
+            .objects
+            .get(&id)
+            .is_some_and(|object| object.controller == player && object.is_phased_in_permanent())
+            && matches_target_filter(state, id, leg.filter, &ctx)
+            && cost_counters_can_be_put(state, player, id, leg.counter_type.clone(), leg.count)
+    })
+}
+
+// Keep the receipt window strictly inside the replacement boundary. A
+// replacement's own nested instructions may have added unrelated counters.
+pub(crate) fn commit_counter_placement(
+    state: &mut GameState,
+    actor: PlayerId,
+    object_id: ObjectId,
+    counter_type: CounterType,
+    count: u32,
+    events: &mut Vec<GameEvent>,
+) -> Option<ObjectId> {
+    let start = events.len();
+    apply_counter_addition(state, actor, object_id, counter_type, count, events);
+    events[start..].iter().find_map(super::counter_recipient)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn place_counter_addition_with_receipt(
+    state: &mut GameState,
+    actor: PlayerId,
+    object_id: ObjectId,
+    counter_type: CounterType,
+    count: u32,
+    cause: CounterCause,
+    ability_tag: Option<AbilityTag>,
+    events: &mut Vec<GameEvent>,
+) -> (CounterAdditionOutcome, Option<ObjectId>) {
     if count == 0 {
-        return CounterAdditionOutcome::Settled;
+        return (CounterAdditionOutcome::Settled, None);
     }
     // CR 614.1c + CR 122.6a: an entrant whose entry has been decided but has not
     // yet committed is in `liminal_entries` and in no zone at all, so there is no
@@ -262,8 +356,10 @@ pub(crate) fn place_counter_addition(
     // The redirect is safe against itself: the commit removes the liminal entry
     // BEFORE it inserts the object and re-enters this function for those counters,
     // so the second pass takes the ordinary live-object path below.
+    //
+    // CR 702.43a: the liminal-entry redirect drops the origin; unreachable for keyword-triggered placements, whose target is a battlefield artifact creature.
     if state.schedule_entry_counters(object_id, counter_type.clone(), count) {
-        return CounterAdditionOutcome::Settled;
+        return (CounterAdditionOutcome::Settled, None);
     }
     let proposed = ProposedEvent::AddCounter {
         placement: CounterPlacement::Object {
@@ -271,6 +367,7 @@ pub(crate) fn place_counter_addition(
             object_id,
             counter_type,
             cause,
+            ability_tag,
         },
         count,
         applied: HashSet::new(),
@@ -290,15 +387,18 @@ pub(crate) fn place_counter_addition(
                 ..
             } = event
             {
-                apply_counter_addition(state, actor, object_id, counter_type, count, events);
+                let receipt =
+                    commit_counter_placement(state, actor, object_id, counter_type, count, events);
+                return (CounterAdditionOutcome::Settled, receipt);
             }
-            CounterAdditionOutcome::Settled
+            (CounterAdditionOutcome::Settled, None)
         }
-        ReplacementResult::Prevented => CounterAdditionOutcome::Prevented,
+        ReplacementResult::Prevented => (CounterAdditionOutcome::Prevented, None),
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
-            CounterAdditionOutcome::Paused
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
+            (CounterAdditionOutcome::Paused, None)
         }
     }
 }
@@ -343,7 +443,7 @@ pub(crate) fn add_object_counters_then(
     let additions: Vec<PendingCounterAddition> = recipients
         .iter()
         .map(|&object_id| {
-            object_counter_addition(actor, object_id, counter_type.clone(), count, cause)
+            object_counter_addition(actor, object_id, counter_type.clone(), count, cause, None)
         })
         .collect();
     for (index, addition) in additions.iter().cloned().enumerate() {
@@ -353,6 +453,75 @@ pub(crate) fn add_object_counters_then(
         }
     }
     apply_pending_counter_post_action(state, post_action, events)
+}
+
+/// CR 701.34a + CR 608.2c: re-enter the producing instruction's set before
+/// publishing a placement, even if another instruction published during a pause.
+pub(crate) fn publish_proliferate_receipt(
+    state: &mut GameState,
+    referent_set: Option<TrackedSetId>,
+    receipt: Option<ObjectId>,
+) {
+    if let (Some(set), Some(id)) = (referent_set, receipt) {
+        state.chain_tracked_set_id = Some(set);
+        super::publish_tracked_set(state, vec![id]);
+    }
+}
+
+pub(super) fn apply_counter_addition_plan_item(
+    state: &mut GameState,
+    addition: PendingCounterAddition,
+    referent_set: Option<TrackedSetId>,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    match addition {
+        PendingCounterAddition::Object {
+            actor,
+            object_id,
+            counter_type,
+            count,
+            cause,
+            ability_tag,
+        } => {
+            let (outcome, receipt) = place_counter_addition_with_receipt(
+                state,
+                actor,
+                object_id,
+                counter_type,
+                count,
+                cause,
+                ability_tag,
+                events,
+            );
+            publish_proliferate_receipt(state, referent_set, receipt);
+            !matches!(outcome, CounterAdditionOutcome::Paused)
+        }
+        PendingCounterAddition::Player {
+            actor,
+            player_id,
+            counter_kind,
+            count,
+            cause,
+        } => {
+            super::player_counter::add_player_counter_with_replacement(
+                state,
+                actor,
+                player_id,
+                counter_kind,
+                count,
+                cause,
+                events,
+            ) != super::player_counter::PlayerCounterAdditionOutcome::NeedsChoice
+        }
+        PendingCounterAddition::Energy {
+            actor,
+            player_id,
+            count,
+            cause,
+        } => super::energy::add_energy_with_replacement(
+            state, actor, player_id, count, cause, events,
+        ),
+    }
 }
 
 pub(crate) fn stash_pending_counter_additions(
@@ -455,15 +624,10 @@ pub(crate) fn retire_exhausted_counter_additions(state: &mut GameState) {
     }
 }
 
-/// CR 614.1a + CR 608.2c: when the active queue is the rest of a compound
-/// CreateToken event, parked over a copy batch's pause
-/// (`token::drive_token_event_delivery`), that batch has now finished: deliver
-/// the rest of the event. Returns `false` when that delivery paused.
-pub(crate) fn resume_parked_token_event_delivery(
-    state: &mut GameState,
-    events: &mut Vec<GameEvent>,
-) -> bool {
-    let parked = state.active_counter_additions().is_some_and(|queue| {
+/// CR 614.1a + CR 608.2c: The active counter frame holds the rest of a
+/// compound CreateToken event behind one batch's pause.
+pub(crate) fn parked_token_event_delivery_is_ready(state: &GameState) -> bool {
+    state.active_counter_additions().is_some_and(|queue| {
         queue.remaining.is_empty()
             && queue.completion.as_ref().is_some_and(|completion| {
                 matches!(
@@ -471,8 +635,16 @@ pub(crate) fn resume_parked_token_event_delivery(
                     Some(PendingCounterPostAction::ContinueTokenEventDelivery { .. })
                 )
             })
-    });
-    if !parked {
+    })
+}
+
+/// CR 608.2c: Resume the queued creation after the paused batch's final entry
+/// has been handed off. Returns `false` when delivery paused again.
+pub(crate) fn resume_parked_token_event_delivery(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    if !parked_token_event_delivery_is_ready(state) {
         return true;
     }
     drain_pending_counter_additions(state, events);
@@ -500,6 +672,7 @@ fn object_counter_addition(
     counter_type: CounterType,
     count: u32,
     cause: CounterCause,
+    ability_tag: Option<AbilityTag>,
 ) -> PendingCounterAddition {
     PendingCounterAddition::Object {
         actor,
@@ -507,6 +680,7 @@ fn object_counter_addition(
         counter_type,
         count,
         cause,
+        ability_tag,
     }
 }
 
@@ -521,11 +695,25 @@ fn apply_object_counter_addition(
         counter_type,
         count,
         cause,
+        ability_tag,
     } = addition
     else {
         return true;
     };
-    add_counter_with_replacement(state, actor, object_id, counter_type, count, cause, events)
+    !matches!(
+        place_counter_addition_with_receipt(
+            state,
+            actor,
+            object_id,
+            counter_type,
+            count,
+            cause,
+            ability_tag,
+            events,
+        )
+        .0,
+        CounterAdditionOutcome::Paused
+    )
 }
 
 fn merge_pending_counter_completion_after_nested_pause(
@@ -690,6 +878,13 @@ fn drain_pending_counter_additions_inner(state: &mut GameState, events: &mut Vec
         .filter(|queue| ready_copy_entry_completion(queue).is_none())
         .cloned()
     {
+        // CR 614.12a + CR 608.2c: The active batch still owes its liminal
+        // entry. Its terminal resumes the compound event after that entry.
+        if parked_token_event_delivery_is_ready(state)
+            && crate::game::engine_replacement::liminal_token_entry_resume_is_pending(state)
+        {
+            return;
+        }
         let Some(next) = queue.remaining.first().cloned() else {
             state
                 .take_active_counter_additions()
@@ -726,6 +921,28 @@ fn drain_pending_counter_additions_inner(state: &mut GameState, events: &mut Vec
                         return;
                     }
                     post_actions.remove(0);
+                    // CR 608.2c: the rest of a token event owes this completion's
+                    // terminal event, so a further pause parks both together, below
+                    // the choice the pause raised.
+                    let action = match action {
+                        PendingCounterPostAction::ContinueTokenEventDelivery { delivery }
+                            if kind == EffectKind::Token
+                                && source_id == delivery.source_id
+                                && post_actions.is_empty()
+                                && player_action.is_none() =>
+                        {
+                            if !super::token::continue_token_event_delivery(
+                                state,
+                                *delivery,
+                                resolution_event,
+                                events,
+                            ) {
+                                return;
+                            }
+                            continue;
+                        }
+                        action => action,
+                    };
                     if !apply_pending_counter_post_action(state, action, events) {
                         merge_pending_counter_completion_after_nested_pause(
                             state,
@@ -763,51 +980,14 @@ fn drain_pending_counter_additions_inner(state: &mut GameState, events: &mut Vec
             continue;
         };
         queue.remaining.remove(0);
+        let referent_set = queue
+            .completion
+            .as_ref()
+            .and_then(PendingEffectResolved::proliferate_referent_set);
         state
             .replace_active_counter_additions(queue)
             .expect("re-parked counter-additions queue must own the active frame");
-        let completed = match next {
-            PendingCounterAddition::Object {
-                actor,
-                object_id,
-                counter_type,
-                count,
-                cause,
-            } => add_counter_with_replacement(
-                state,
-                actor,
-                object_id,
-                counter_type,
-                count,
-                cause,
-                events,
-            ),
-            PendingCounterAddition::Player {
-                actor,
-                player_id,
-                counter_kind,
-                count,
-                cause,
-            } => {
-                super::player_counter::add_player_counter_with_replacement(
-                    state,
-                    actor,
-                    player_id,
-                    counter_kind,
-                    count,
-                    cause,
-                    events,
-                ) != super::player_counter::PlayerCounterAdditionOutcome::NeedsChoice
-            }
-            PendingCounterAddition::Energy {
-                actor,
-                player_id,
-                count,
-                cause,
-            } => super::energy::add_energy_with_replacement(
-                state, actor, player_id, count, cause, events,
-            ),
-        };
+        let completed = apply_counter_addition_plan_item(state, next, referent_set, events);
         if !completed {
             return;
         }
@@ -1028,7 +1208,28 @@ fn apply_pending_counter_post_action(
             crate::game::zones::record_and_emit_entry_from_no_zone(state, object_id, events);
             true
         }
+        // CR 508.4 + CR 509.4: resolve the blocking choice owed after an
+        // entry's earlier attack-destination answer before publication.
+        PendingCounterPostAction::SettleEntryBlocking {
+            object_id,
+            controller,
+        } => {
+            if super::token::settle_deferred_entry_blocking(state, object_id, controller, events) {
+                stash_pending_counter_post_actions(
+                    state,
+                    EffectKind::CopyTokenOf,
+                    object_id,
+                    vec![PendingCounterPostAction::SettleEntryBlocking {
+                        object_id,
+                        controller,
+                    }],
+                );
+                return false;
+            }
+            true
+        }
         PendingCounterPostAction::FinalizeTokenEntry {
+            required_attack,
             object_id,
             name,
             attach_to,
@@ -1053,6 +1254,8 @@ fn apply_pending_counter_post_action(
                     }
                 }
             }
+            super::token::install_required_attack(state, object_id, required_attack.as_ref());
+
             // CR 400.7 + CR 608.2i + CR 603.2c: route the record and the entry pair through the
             // single `from: None → Battlefield` authority so the emitted `ZoneChanged` carries
             // this turn's real zone-change index. The authority calls `record_battlefield_entry`
@@ -1070,7 +1273,9 @@ fn apply_pending_counter_post_action(
             super::token::push_committed_token_entry_events(
                 state, object_id, name, source_id, events,
             );
-            if matches!(sacrifice_at, Some(Duration::UntilEndOfCombat)) {
+            if state.objects.contains_key(&object_id)
+                && matches!(sacrifice_at, Some(Duration::UntilEndOfCombat))
+            {
                 let sacrifice_token = DelayedTrigger {
                     condition: DelayedTriggerCondition::AtNextPhase {
                         phase: crate::types::phase::Phase::EndCombat,
@@ -1128,14 +1333,21 @@ fn apply_pending_counter_post_action(
         // batches still to deliver after the one that paused — and the single
         // publication of its created referent.
         PendingCounterPostAction::ContinueTokenEventDelivery { delivery } => {
-            super::token::continue_token_event_delivery(state, *delivery, events)
+            super::token::continue_token_event_delivery(
+                state,
+                *delivery,
+                PendingEffectResolutionEvent::Suppress,
+                events,
+            )
         }
         PendingCounterPostAction::FinalizeCopyTokenEntry {
+            required_attack,
             object_id,
             name,
             enters_attacking,
             attack_destination,
             blocking_attacker,
+            blocking_choice,
             source_id,
             controller,
         } => {
@@ -1166,7 +1378,10 @@ fn apply_pending_counter_post_action(
             // because `push_committed_token_entry_events` gates `TokenCreated` on the authority's
             // `None` verdict, so it never disagrees with the existence-guarded
             // `record_token_created` ledger write immediately above it.
-            super::token::place_token_blocking(state, object_id, blocking_attacker, events);
+            if blocking_choice == crate::types::proposed_event::TokenBlockingChoice::Pinned {
+                super::token::place_token_blocking(state, object_id, blocking_attacker, events);
+            }
+            super::token::install_required_attack(state, object_id, required_attack.as_ref());
             super::token::push_committed_token_entry_events(
                 state, object_id, name, source_id, events,
             );
@@ -1217,24 +1432,30 @@ fn apply_pending_counter_post_action(
             )
         }
         PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
+            required_attack,
             object_id,
             name,
             enters_attacking,
             attack_destination,
             blocking_attacker,
+            blocking_choice,
             source_id,
             controller,
+            choose_defender,
             remaining_modifications,
             donor,
         } => super::token_copy::apply_remaining_token_modifications_after_counter_pause(
             state,
+            required_attack,
             object_id,
             name,
             enters_attacking,
             attack_destination,
             blocking_attacker,
+            blocking_choice,
             source_id,
             controller,
+            choose_defender,
             remaining_modifications,
             donor,
             events,
@@ -1263,6 +1484,17 @@ fn apply_pending_counter_post_action(
             events,
         ),
         PendingCounterPostAction::EmitCommittedCopyTokenEntry { object_id } => {
+            // CR 509.4: a ControllerChooses parked entry settles at this
+            // pausable preflush, after the copy body and mandatory choices.
+            if super::token::settle_pending_token_entry_blocking(state, object_id, events) {
+                stash_pending_counter_post_actions(
+                    state,
+                    EffectKind::CopyTokenOf,
+                    object_id,
+                    vec![PendingCounterPostAction::EmitCommittedCopyTokenEntry { object_id }],
+                );
+                return false;
+            }
             // CR 400.7 + CR 616.1: the ETB-counter ordering choice is answered and `BecomeCopy`
             // has run (or, on the pre-`BecomeCopy` commit pause, the copy chain was abandoned and
             // this is as realized as that route gets), so realize the entry inside the drain —
@@ -1364,6 +1596,7 @@ fn apply_pending_counter_post_action(
                 // placement is not a shuffle; the tail's auto-shuffle gate is moot
                 // here because this path never delivers to the library.)
                 None,
+                crate::types::ability::LibraryShuffleMode::PerObject,
                 events,
             ) {
                 super::change_zone::ZoneDeliveryResult::Done => {
@@ -1432,7 +1665,19 @@ fn apply_pending_counter_post_action(
             }
             true
         }
+        // CR 701.44a + CR 701.44b: the explore's counter settled; deal with the
+        // revealed card or publish the explore. `false` = the disposition
+        // prompt is open and owns its own resumption.
+        PendingCounterPostAction::ContinueExploreAfterCounter { tail } => {
+            super::explore::finish_explore_after_counter(state, tail, events)
+        }
     }
+}
+
+/// CR 400.7: which permanent `object` is, for the display of a counter change;
+/// none off the battlefield, where a display has no permanent to name.
+fn battlefield_incarnation(object: &GameObject) -> DisplayOnly<Option<u64>> {
+    DisplayOnly::new((object.zone == Zone::Battlefield).then_some(object.incarnation))
 }
 
 /// CR 122.1 + CR 122.6: Apply an already-accepted counter addition and record
@@ -1449,13 +1694,19 @@ pub(crate) fn apply_counter_addition(
         return;
     }
 
-    let (object, expected_old) = {
+    let (object, battlefield_incarnation, expected_old, zone) = {
         let Some(object) = state.objects.get(&object_id) else {
             return;
         };
         (
             ObjectIncarnationRef::from_object(object),
-            object.counters.get(&counter_type).copied().unwrap_or(0),
+            battlefield_incarnation(object),
+            object
+                .counters(Reader::Rule)
+                .get(&counter_type)
+                .copied()
+                .unwrap_or(0),
+            object.zone,
         )
     };
     let command = ResolvedObjectCounterCommand {
@@ -1485,6 +1736,8 @@ pub(crate) fn apply_counter_addition(
         // "whenever you/an opponent put counters" triggers can match.
         actor,
         instruction_lead,
+        zone: Some(zone),
+        battlefield_incarnation,
     });
 }
 
@@ -1498,6 +1751,17 @@ pub fn apply_resolved_counter_edit(
     state: &mut GameState,
     command: &ResolvedObjectCounterCommand,
 ) -> Result<(), ResolvedObjectCounterReplayInvariantError> {
+    apply_resolved_counter_edits(state, command, std::num::NonZeroU32::MIN)
+}
+
+/// CR 122.1 + CR 122.6: [`apply_resolved_counter_edit`] for `repeats` identical deliveries: the
+/// count moves by the delivered count `repeats` times, and an addition is recorded as that many
+/// placement events.
+pub fn apply_resolved_counter_edits(
+    state: &mut GameState,
+    command: &ResolvedObjectCounterCommand,
+    repeats: std::num::NonZeroU32,
+) -> Result<(), ResolvedObjectCounterReplayInvariantError> {
     let object = state.objects.get(&command.object.object_id).ok_or(
         ResolvedObjectCounterReplayInvariantError::MissingObject(command.object),
     )?;
@@ -1509,7 +1773,7 @@ pub fn apply_resolved_counter_edit(
         });
     }
     let found_count = object
-        .counters
+        .counters(Reader::Bookkeeping)
         .get(&command.counter_type)
         .copied()
         .unwrap_or(0);
@@ -1530,25 +1794,29 @@ pub fn apply_resolved_counter_edit(
             if *count == 0 {
                 return Err(ResolvedObjectCounterReplayInvariantError::ZeroCount);
             }
-            command.expected_old.checked_add(*count).ok_or(
-                ResolvedObjectCounterReplayInvariantError::CounterOverflow {
+            count
+                .checked_mul(repeats.get())
+                .and_then(|added| command.expected_old.checked_add(added))
+                .ok_or(ResolvedObjectCounterReplayInvariantError::CounterOverflow {
                     counter_type: command.counter_type.clone(),
                     previous: command.expected_old,
-                    added: *count,
-                },
-            )?
+                    added: count.saturating_mul(repeats.get()),
+                })?
         }
         ResolvedObjectCounterEdit::Remove { count } => {
             if *count == 0 {
                 return Err(ResolvedObjectCounterReplayInvariantError::ZeroCount);
             }
-            command.expected_old.checked_sub(*count).ok_or(
-                ResolvedObjectCounterReplayInvariantError::CounterPreconditionMismatch {
-                    counter_type: command.counter_type.clone(),
-                    expected: command.expected_old,
-                    found: *count,
-                },
-            )?
+            count
+                .checked_mul(repeats.get())
+                .and_then(|removed| command.expected_old.checked_sub(removed))
+                .ok_or(
+                    ResolvedObjectCounterReplayInvariantError::CounterPreconditionMismatch {
+                        counter_type: command.counter_type.clone(),
+                        expected: command.expected_old,
+                        found: count.saturating_mul(repeats.get()),
+                    },
+                )?
         }
     };
 
@@ -1593,7 +1861,6 @@ pub fn apply_resolved_counter_edit(
         })
         .collect();
 
-    let affects_layers = counter_type_affects_layers(&command.counter_type);
     let added_record = {
         let object = state.objects.get_mut(&command.object.object_id).ok_or(
             ResolvedObjectCounterReplayInvariantError::MissingObject(command.object),
@@ -1601,10 +1868,12 @@ pub fn apply_resolved_counter_edit(
         match &command.edit {
             ResolvedObjectCounterEdit::Add { actor, count } => {
                 object
-                    .counters
+                    .counters_mut(Reader::Bookkeeping)
                     .insert(command.counter_type.clone(), next_count);
                 sync_derived_from_counters(object, &command.counter_type);
-                crate::types::counter::prune_zero_counters(&mut object.counters);
+                crate::types::counter::prune_zero_counters(
+                    object.counters_mut(Reader::Bookkeeping),
+                );
                 Some(CounterAddedRecord {
                     actor: *actor,
                     object_id: object.id,
@@ -1616,33 +1885,30 @@ pub fn apply_resolved_counter_edit(
                     subtypes: object.card_types.subtypes.clone(),
                     supertypes: object.card_types.supertypes.clone(),
                     keywords: object.keywords.clone(),
-                    power: object.power,
-                    toughness: object.toughness,
                     // CR 709.4b + CR 202.3d: combined colors / mana value for a
                     // split card off the stack remain part of the event-time fact.
                     colors: object.effective_colors(),
                     mana_value: object.effective_mana_value(),
                     controller: object.controller,
                     owner: object.owner,
-                    counters: object
-                        .counters
-                        .iter()
-                        .map(|(counter_type, count)| (counter_type.clone(), *count))
-                        .collect(),
                 })
             }
             ResolvedObjectCounterEdit::Remove { .. } => {
                 object
-                    .counters
+                    .counters_mut(Reader::Bookkeeping)
                     .insert(command.counter_type.clone(), next_count);
                 sync_derived_from_counters(object, &command.counter_type);
 
                 // CR 122.1 + CR 306.5c: A drained tracked planeswalker keeps a
                 // present zero loyalty key so layer re-derivation preserves 0.
                 let keep_zero = command.counter_type == CounterType::Loyalty && next_count == 0;
-                crate::types::counter::prune_zero_counters(&mut object.counters);
+                crate::types::counter::prune_zero_counters(
+                    object.counters_mut(Reader::Bookkeeping),
+                );
                 if keep_zero {
-                    object.counters.insert(command.counter_type.clone(), 0);
+                    object
+                        .counters_mut(Reader::Bookkeeping)
+                        .insert(command.counter_type.clone(), 0);
                 }
                 None
             }
@@ -1651,7 +1917,6 @@ pub fn apply_resolved_counter_edit(
 
     // CR 611.2a + CR 611.2b: Retire effects whose duration ends on this
     // edit; later counters cannot resume an ended effect.
-    let mut retired = false;
     if !started_counter_durations.is_empty() {
         state.transient_continuous_effects.retain(|effect| {
             if !started_counter_durations.contains(&effect.id) {
@@ -1668,29 +1933,31 @@ pub fn apply_resolved_counter_edit(
             else {
                 return true;
             };
-            let still_holds = state
+            state
                 .objects
                 .get(&command.object.object_id)
                 .is_some_and(|object| {
                     crate::game::conditions::counter_condition_matches(
                         object, counters, *minimum, *maximum,
                     )
-                });
-            retired |= !still_holds;
-            still_holds
+                })
         });
     }
-    if affects_layers || retired {
-        state.layers_dirty.mark_full();
-    }
+    // CR 613.1 + CR 613.1f + CR 122.1: Any accepted counter edit can change
+    // whether a continuous effect or static ability observes "has a counter"
+    // (keyword counters grant abilities at layer 6, and a counter-gated grant
+    // such as Rishkar's "{T}: Add {G}" stops when the last counter leaves).
+    // Mark layers dirty unconditionally rather than whitelisting counter kinds.
+    state.layers_dirty.mark_full();
     if let Some(record) = added_record {
-        state.counter_added_this_turn.push_back(record);
+        state.counter_added_this_turn.insert(record, repeats);
     }
     Ok(())
 }
 
-/// CR 122.1: Apply an already-accepted counter removal, clamping to the number
-/// actually present and keeping derived counter-backed characteristics in sync.
+/// CR 122.1 + CR 609.3: Apply an already-accepted counter removal, removing at
+/// most the number actually present and keeping derived counter-backed
+/// characteristics in sync.
 pub(crate) fn apply_counter_removal(
     state: &mut GameState,
     object_id: ObjectId,
@@ -1701,13 +1968,19 @@ pub(crate) fn apply_counter_removal(
     if count == 0 {
         return 0;
     }
-    let (object, expected_old) = {
+    let (object, battlefield_incarnation, expected_old, zone) = {
         let Some(object) = state.objects.get(&object_id) else {
             return 0;
         };
         (
             ObjectIncarnationRef::from_object(object),
-            object.counters.get(&counter_type).copied().unwrap_or(0),
+            battlefield_incarnation(object),
+            object
+                .counters(Reader::Rule)
+                .get(&counter_type)
+                .copied()
+                .unwrap_or(0),
+            object.zone,
         )
     };
     let removed = expected_old.min(count);
@@ -1737,6 +2010,8 @@ pub(crate) fn apply_counter_removal(
         counter_type,
         count: removed,
         instruction_lead,
+        zone: Some(zone),
+        battlefield_incarnation,
     });
     removed
 }
@@ -1762,10 +2037,11 @@ pub fn resolve_counter_match_for_removal(
 ) -> Option<CounterType> {
     match counter_type {
         crate::types::counter::CounterMatch::OfType(t) => Some(t.clone()),
+        #[expect(clippy::disallowed_methods, reason = "the payer's counter choice")]
         crate::types::counter::CounterMatch::Any => state
             .objects
             .get(&object_id)?
-            .counters
+            .counters(Reader::Ability)
             .iter()
             .filter(|(_, &n)| n > 0)
             // Issue #4878: `obj.counters` is a default-RandomState HashMap, so
@@ -1917,8 +2193,9 @@ fn remove_counter_with_replacement_inner(
         // CR 614.6: a prevented removal never happens, so nothing was removed.
         ReplacementResult::Prevented => CounterRemovalOutcome::Removed(0),
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             CounterRemovalOutcome::AwaitingReplacementChoice
         }
     }
@@ -1932,13 +2209,14 @@ pub(crate) fn apply_counter_move_commit(
     if !counter_move_commit_is_valid(state, &counter_move) {
         return;
     }
-    apply_counter_removal(
+    let removed = apply_counter_removal(
         state,
         counter_move.source_id,
         counter_move.counter_type.clone(),
         counter_move.remove_count,
         events,
     );
+    let put = counter_move.add_count;
     apply_counter_addition(
         state,
         counter_move.actor,
@@ -1947,14 +2225,31 @@ pub(crate) fn apply_counter_move_commit(
         counter_move.add_count,
         events,
     );
+    // CR 122.5: a counter is moved only if it is both removed and put, so extra
+    // counters from a doubling effect were not moved.
+    let moved_before = u32::try_from(state.last_effect_amount.unwrap_or(0)).unwrap_or(0);
+    publish_counter_removal_total(state, moved_before.saturating_add(removed.min(put)), None);
 }
 
+/// CR 122.5: `add_count` may be 0. A move whose placement was modified down to
+/// no counters (halving one) still removes from the source. Read from the
+/// Devoted Druid ruling, which separates "can't put" (Solemnity, which cancels
+/// the move as `Prevented`) from a modified placement (Vizier of Remedies),
+/// which can still be done even if it puts no counters.
 fn counter_move_commit_is_valid(state: &GameState, counter_move: &PendingCounterMove) -> bool {
     counter_move.remove_count > 0
-        && counter_move.add_count > 0
         && counter_move.source_id != counter_move.destination_id
-        && state.objects.contains_key(&counter_move.source_id)
-        && state.objects.contains_key(&counter_move.destination_id)
+        // CR 122.5: no counter is removed or put if either object is no longer
+        // in the correct zone. A departed player's permanents stay in
+        // `state.objects` after CR 800.4a exiles them.
+        && [counter_move.source_id, counter_move.destination_id]
+            .iter()
+            .all(|id| {
+                state
+                    .objects
+                    .get(id)
+                    .is_some_and(|object| object.zone == Zone::Battlefield)
+            })
         && counter_count(state, counter_move.source_id, &counter_move.counter_type)
             >= counter_move.remove_count
 }
@@ -2011,8 +2306,9 @@ pub(crate) fn apply_move_counter_after_replacement(
                 }
                 ReplacementResult::Prevented => true,
                 ReplacementResult::NeedsChoice(player) => {
-                    state.waiting_for =
-                        crate::game::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(
+                        crate::game::replacement::replacement_choice_waiting_for(player, state),
+                    );
                     false
                 }
             }
@@ -2086,8 +2382,9 @@ fn move_counter_with_replacement_entry(
         }
         ReplacementResult::Prevented => true,
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             false
         }
     }
@@ -2212,10 +2509,10 @@ fn counter_addition_quantity<'a>(
     count: &'a QuantityExpr,
 ) -> impl Fn(ObjectId) -> u32 + 'a {
     // CR 608.2h: Recipient-relative quantities are evaluated per object.
-    // CR 107.1b: A negative counter count is treated as zero.
-    let shared = (!crate::types::ability::quantity_expr_uses_recipient(count)).then(|| {
-        crate::game::quantity::resolve_quantity_with_targets(state, count, ability).max(0) as u32
-    });
+    // CR 107.1 + CR 107.1b: the count (a power/toughness Sum is exact; see
+    // resolve_amount_with_targets); a negative count is treated as zero.
+    let shared = (!crate::types::ability::quantity_expr_uses_recipient(count))
+        .then(|| crate::game::quantity::resolve_amount_with_targets(state, count, ability));
     move |id| {
         shared.unwrap_or_else(|| {
             crate::game::quantity::resolve_quantity_with_targets_and_recipient(
@@ -2255,6 +2552,8 @@ pub(crate) fn resolved_counter_additions(
                         *count,
                         // CR 614.16: resolving-effect placements are eligible.
                         CounterCause::ResolvingEffect,
+                        // CR 702.43a: carry the resolving ability's keyword origin (a modular triggered ability) onto the placement.
+                        ability.context.ability_tag,
                     ))
                 } else {
                     None
@@ -2274,6 +2573,8 @@ pub(crate) fn resolved_counter_additions(
                     counter_count(obj_id),
                     // CR 614.16: resolving-effect placements are eligible.
                     CounterCause::ResolvingEffect,
+                    // CR 702.43a: carry the resolving ability's keyword origin (a modular triggered ability) onto the placement.
+                    ability.context.ability_tag,
                 )
             })
             .collect()
@@ -2397,6 +2698,7 @@ pub fn resolve_reproduce_event_counters(
                     *amount,
                     // CR 614.16: resolving-effect placements are eligible.
                     CounterCause::ResolvingEffect,
+                    None,
                 )
             })
         })
@@ -2465,6 +2767,7 @@ pub fn resolve_add_all(
     // affected no objects).
     let target_filter =
         match crate::game::effects::resolved_object_filter(state, ability, &target_filter) {
+            #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
             TargetFilter::TrackedSet {
                 id: crate::types::identifiers::TrackedSetId(0),
             } => state
@@ -2481,6 +2784,7 @@ pub fn resolve_add_all(
                 .unwrap_or(TargetFilter::TrackedSet {
                     id: crate::types::identifiers::TrackedSetId(0),
                 }),
+            #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
             TargetFilter::TrackedSetFiltered {
                 id: crate::types::identifiers::TrackedSetId(0),
                 filter,
@@ -2518,8 +2822,10 @@ pub fn resolve_add_all(
         };
 
     // Collect matching IDs first to avoid borrow conflict during mutation.
-    // CR 107.3a + CR 601.2b: ability-context filter evaluation.
+    // CR 107.3a + CR 601.2b + CR 608.2h: bind created-token membership once per scan.
     let ctx = crate::game::filter::FilterContext::from_ability(ability);
+    let last_created = crate::game::filter::scan_last_created(state, &target_filter, &ctx);
+    let ctx = ctx.scoped_to_last_created(&last_created);
     let matching_ids: Vec<crate::types::identifiers::ObjectId> =
         if let TargetFilter::TrackedSet { id } = target_filter {
             state
@@ -2563,6 +2869,7 @@ pub fn resolve_add_all(
                 counter_num,
                 // CR 614.16: resolving-effect placements are eligible.
                 CounterCause::ResolvingEffect,
+                None,
             )
         })
         .collect();
@@ -2606,7 +2913,7 @@ pub fn resolve_multiply(
             .objects
             .get(&obj_id)
             .ok_or(EffectError::ObjectNotFound(obj_id))?
-            .counters
+            .counters(Reader::Ability)
             .get(&counter_type)
             .copied()
             .unwrap_or(0);
@@ -2623,6 +2930,7 @@ pub fn resolve_multiply(
                 to_add,
                 // CR 614.16: resolving-effect placements are eligible.
                 CounterCause::ResolvingEffect,
+                None,
             ));
         }
     }
@@ -2659,36 +2967,104 @@ pub fn resolve_multiply(
 /// player chose to perform the action; if the action is impossible the choice is
 /// never offered, so the rider must not fire.
 ///
-/// Both the presence check and the removal-prohibition check use the resolver's
-/// own authorities (`counter_removal_targets`, `counter_removal_blocked`), so
-/// feasibility and resolution can never diverge. A `count > 1` request is still
-/// feasible whenever ≥1 permitted counter exists — the resolver removes as many
-/// as available (CR 122.1 "as much as possible"), a nonzero action. Returns
-/// `false` (feasible) for any non-`RemoveCounter` effect so the caller's other
-/// arms are unaffected.
+/// The recipient binding and the removable-counter filter are the resolver's own
+/// authorities (`counter_removal_targets`, `removable_counter_entries`), so
+/// feasibility and resolution can never diverge.
+///
+/// CR 118.3 + CR 118.12 + CR 608.2d: An optional exact counter removal ("you
+/// may remove N [kind] counters from X. If you do, ...") requires at least N
+/// removable matching counters — a player cannot choose to remove 3 counters
+/// when only 2 exist and still claim the "If you do" reward (Magnanimous
+/// Magistrate, Verazol, Mercurial Spelldancer, Nazar). Where the player chose
+/// any number of objects (Garnet, Princess of Alexandria), one of them holding
+/// the count is enough (CR 609.3). `UpTo` and "remove all"
+/// (`Fixed(-1)`) remain feasible whenever at least 1 removable matching counter
+/// exists (and an `UpTo` cap of 0 is infeasible). Returns `false` (feasible)
+/// for any non-`RemoveCounter` effect so the caller's other arms are unaffected.
 pub(crate) fn remove_counter_optional_is_infeasible(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> bool {
-    let Effect::RemoveCounter { counter_type, .. } = &ability.effect else {
+    let Effect::RemoveCounter {
+        counter_type,
+        count,
+        scope,
+        ..
+    } = &ability.effect
+    else {
         return false;
+    };
+    if removal_owns_optional_choice(ability) {
+        return false;
+    }
+    let (up_to_max, is_up_to) = count.peel_up_to();
+    let required: u32 = if is_up_to {
+        match remove_counter_choice_cap(state, up_to_max, ability) {
+            Some(0) => return true,
+            _ => 1,
+        }
+    } else if matches!(
+        count,
+        crate::types::ability::QuantityExpr::Fixed { value } if *value < 0
+    ) {
+        1
+    } else {
+        let raw_count = crate::game::quantity::resolve_quantity_with_targets(state, count, ability);
+        if raw_count <= 0 {
+            return true;
+        }
+        raw_count as u32
     };
     // The resolver's own recipient binding: a mass population, a tracked set,
     // or the chosen/anaphoric targets.
     let targets = counter_removal_targets(state, ability);
-    // Feasible iff SOME resolved target holds a matching counter that is not
-    // removal-blocked. `counter_type` is `Option<CounterType>`: `Some(ct)`
-    // matches that specific kind ("a charge counter"), `None` means any kind
-    // ("a counter"). An empty target set is infeasible (nothing to remove from).
-    let feasible = targets.iter().any(|obj_id| {
-        state.objects.get(obj_id).is_some_and(|obj| {
-            obj.counters.iter().any(|(ct, &n)| {
-                n > 0
-                    && counter_type.as_ref().is_none_or(|expected| expected == ct)
-                    && !counter_removal_blocked(state, *obj_id, ct)
-            })
+    let counter_match = counter_type
+        .clone()
+        .map_or(CounterMatch::Any, CounterMatch::OfType);
+    let removable_on = |obj_id: &crate::types::identifiers::ObjectId| -> u32 {
+        state.objects.get(obj_id).map_or(0, |obj| {
+            removable_counter_entries(state, obj, &counter_match)
+                .fold(0u32, |acc, (_, n)| acc.saturating_add(n))
         })
-    });
+    };
+    let feasible = match scope {
+        CounterRemovalScope::Single => {
+            if is_up_to {
+                // CR 107.1c + CR 608.2d: `resolve_remove_interactive` takes only the first target
+                // for `CounterRemovalScope::Single`, so feasibility checks that same first target.
+                targets
+                    .first()
+                    .is_some_and(|obj_id| removable_on(obj_id) >= required)
+            } else if ability
+                .multi_target
+                .as_ref()
+                .is_some_and(|spec| spec.min_is_fixed_zero())
+            {
+                // CR 609.3: the player chose any number of objects, so an effect
+                // that can't be done to one of them (its counters are gone) is
+                // still done to the others. The count stays per object.
+                targets
+                    .iter()
+                    .any(|obj_id| removable_on(obj_id) >= required)
+            } else {
+                // CR 118.3 + CR 608.2d: `resolve_remove` removes `required` from every target in
+                // `targets`, so every target must hold at least `required` removable counters.
+                !targets.is_empty()
+                    && targets
+                        .iter()
+                        .all(|obj_id| removable_on(obj_id) >= required)
+            }
+        }
+        // CR 609.3: mass removal removes from each permanent that has removable matching counters.
+        CounterRemovalScope::All => targets.iter().any(|obj_id| removable_on(obj_id) > 0),
+        // CR 118.3 + CR 608.2d: "from among" exact removal needs the full count across the pool.
+        CounterRemovalScope::Among => {
+            let total = targets
+                .iter()
+                .fold(0u32, |acc, obj_id| acc.saturating_add(removable_on(obj_id)));
+            total >= required
+        }
+    };
     !feasible
 }
 
@@ -2821,23 +3197,25 @@ pub(super) fn counter_removal_targets(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Vec<crate::types::identifiers::ObjectId> {
-    match &ability.effect {
-        // CR 122.1 + CR 115.10a + CR 608.2h: a mass removal names no target; its
-        // population is every phased-in battlefield object the filter matches,
-        // determined once, before any counter is removed. Chain-propagated object
-        // targets never narrow it (`resolved_battlefield_population_ids` does not
-        // read `ability.targets`): Oblivion Stone's removal follows a Destroy node.
-        Effect::RemoveCounter {
-            scope: EffectScope::All,
-            target,
-            ..
-        } => super::resolved_battlefield_population_ids(state, ability, target),
-        Effect::RemoveCounter {
-            target:
-                target @ (TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. }),
-            ..
-        } => crate::game::targeting::resolved_object_ids_for_filter(state, ability, target),
-        _ => resolve_defined_or_targets(state, ability),
+    let Effect::RemoveCounter { scope, target, .. } = &ability.effect else {
+        return resolve_defined_or_targets(state, ability);
+    };
+    match scope {
+        // CR 122.1 + CR 115.10a + CR 608.2h: Determine the population as the
+        // instruction applies. Earlier clauses' targets do not narrow it.
+        CounterRemovalScope::All | CounterRemovalScope::Among => {
+            super::resolved_battlefield_population_ids(state, ability, target)
+        }
+        CounterRemovalScope::Single => {
+            if matches!(
+                target,
+                TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. }
+            ) {
+                crate::game::targeting::resolved_object_ids_for_filter(state, ability, target)
+            } else {
+                resolve_defined_or_targets(state, ability)
+            }
+        }
     }
 }
 
@@ -2876,13 +3254,17 @@ pub(super) fn resolve_defined_or_targets(
         .iter()
         .any(|t| matches!(t, TargetRef::Object(_)));
 
-    // True only for a `ChooseOneOf` branch: `choose_one_of::resolve_branch`
-    // injects a bookkeeping `TargetRef::Player(chooser)` into `ability.targets`.
-    // This is the signature that distinguishes a branch lifted under a `SelfRef`
-    // parent (which surfaces no object target slot) from a chain element whose
-    // optional object target slot was offered and skipped (whose `targets` is
-    // truly empty). See the `ParentTarget` arm below.
+    // The signature of a `ChooseOneOf` branch: `choose_one_of::resolve_branch`
+    // stamps the chooser as `scoped_player` and injects a bookkeeping
+    // `TargetRef::Player(chooser)` into `ability.targets`. It distinguishes a
+    // branch lifted under a `SelfRef` parent (which surfaces no object target
+    // slot) from a chain element whose object target was skipped or became
+    // illegal. Any player that element still lists was targeted by the chain
+    // ("target opponent gains control of ..."). See the `ParentTarget` arm below.
     let has_choice_bookkeeping_player = ability
+        .scoped_player
+        .is_some_and(|chooser| ability.targets.contains(&TargetRef::Player(chooser)));
+    let has_player_target = ability
         .targets
         .iter()
         .any(|t| matches!(t, TargetRef::Player(_)));
@@ -2929,9 +3311,14 @@ pub(super) fn resolve_defined_or_targets(
     // the no-op return below is correct — the source must not gain counters.
     if matches!(target_spec, Some(TargetFilter::ParentTarget))
         && !has_object_target
-        && has_choice_bookkeeping_player
+        && has_player_target
     {
-        return ability.self_ref_binding(state).into_iter().collect();
+        if has_choice_bookkeeping_player {
+            return ability.self_ref_binding(state).into_iter().collect();
+        }
+        // CR 608.2b + CR 115.6: the object "it" names became illegal or was never chosen, so
+        // this instruction does nothing. It never falls back to the source.
+        return Vec::new();
     }
 
     // CR 508.1 + CR 603.2c + CR 608.2c (issue #5949): A batched attack trigger's
@@ -3026,6 +3413,13 @@ pub(super) fn resolve_defined_or_targets(
         {
             return ids;
         }
+        // CR 400.7 + CR 608.2k: the event's object became a new object; the raw
+        // read below must not find it by id.
+        if matches!(filter, TargetFilter::ParentTarget)
+            && crate::game::targeting::untargeted_parent_referent_is_unfindable(state, ability)
+        {
+            return Vec::new();
+        }
         let event_targets =
             crate::game::targeting::resolve_event_context_targets(state, filter, ability.source_id);
         if !event_targets.is_empty() {
@@ -3075,6 +3469,64 @@ pub(super) fn resolve_defined_or_targets(
         .collect()
 }
 
+/// CR 122.5 + CR 608.2d: the kinds of counter that can be moved from `source_id`
+/// onto `destination_id`: present on the first, removable from it, and able to
+/// be put on the second. Sorted, so the offered order does not follow `HashMap`
+/// iteration.
+fn movable_counter_kinds(
+    state: &GameState,
+    actor: PlayerId,
+    source_id: ObjectId,
+    destination_id: ObjectId,
+) -> Vec<CounterType> {
+    // CR 122.5: a counter can't be moved from an object onto itself.
+    if source_id == destination_id {
+        return Vec::new();
+    }
+    let Some(source) = state.objects.get(&source_id) else {
+        return Vec::new();
+    };
+    let prohibitions = replacement::CounterPlacementProhibitions::active(state);
+    let mut kinds: Vec<CounterType> = removable_counter_entries(state, source, &CounterMatch::Any)
+        .map(|(kind, _)| kind)
+        .filter(|kind| {
+            !prohibitions.forbid_object_counters(
+                state,
+                actor,
+                destination_id,
+                (*kind).clone(),
+                1,
+                CounterCause::ResolvingEffect,
+            )
+        })
+        .cloned()
+        .collect();
+    kinds.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+    kinds
+}
+
+/// CR 608.2d: the offered option "move one counter of `kind`", bound to the two
+/// objects already determined for this resolution.
+fn counter_move_branch(
+    kind: CounterType,
+    source_id: ObjectId,
+    destination_id: ObjectId,
+) -> AbilityDefinition {
+    let description = format!("move a {} counter", kind.display_phrase());
+    AbilityDefinition::new(
+        AbilityKind::Spell,
+        Effect::MoveCounters {
+            source: TargetFilter::SpecificObject { id: source_id },
+            counter_type: Some(kind),
+            count: Some(QuantityExpr::Fixed { value: 1 }),
+            mode: CounterTransferMode::Move,
+            selection: CounterMoveSelection::StackTarget,
+            target: TargetFilter::SpecificObject { id: destination_id },
+        },
+    )
+    .description(description)
+}
+
 /// CR 122.5 / CR 122.8: Read counters from source and transfer them to target.
 /// True move effects remove counters from the source. "Put its counters on"
 /// effects copy matching counters from source/LKI state without removal.
@@ -3102,6 +3554,17 @@ pub fn resolve_move(
             ),
             _ => return Ok(()),
         };
+
+    let transfer_limit = count
+        .map(|expr| crate::game::quantity::resolve_quantity_with_targets(state, expr, ability))
+        .map(|value| value.max(0) as u32);
+
+    // CR 608.2c + CR 122.5: "moved this way" counts this instruction's own moves.
+    // Start at zero after the printed count is read ("move that many"), so a move
+    // that does nothing reports zero, not an earlier instruction's amount.
+    if mode == CounterTransferMode::Move {
+        publish_counter_removal_total(state, 0, None);
+    }
 
     let source_ids = resolve_counter_transfer_sources(state, ability, source_filter, mode);
     if mode == CounterTransferMode::Move {
@@ -3148,10 +3611,6 @@ pub fn resolve_move(
         return Ok(());
     }
 
-    let transfer_limit = count
-        .map(|expr| crate::game::quantity::resolve_quantity_with_targets(state, expr, ability))
-        .map(|value| value.max(0) as u32);
-
     if mode != CounterTransferMode::Move {
         // CR 122.1 / CR 122.5: Non-move counter transfers copy counters by
         // placing new counters, so each addition goes through the replacement
@@ -3182,6 +3641,7 @@ pub fn resolve_move(
                         count,
                         // CR 614.16: resolving-effect placements are eligible.
                         CounterCause::ResolvingEffect,
+                        None,
                     ));
                     if let Some(limit) = remaining.as_mut() {
                         *limit = limit.saturating_sub(count);
@@ -3205,6 +3665,51 @@ pub fn resolve_move(
         });
         return Ok(());
     }
+
+    // CR 608.2d: "move a counter" names no kind, so the controller chooses one as
+    // the effect is applied, among the kinds that can be moved (CR 122.5). One
+    // such kind needs no choice.
+    let sole_kind;
+    let counter_type_filter = match (counter_type_filter, transfer_limit, source_ids.as_slice()) {
+        (None, Some(1), &[source_id]) => {
+            let destination_id = dest_ids[0];
+            let kinds = movable_counter_kinds(state, ability.controller, source_id, destination_id);
+            match kinds.as_slice() {
+                [] => {
+                    events.push(GameEvent::EffectResolved {
+                        kind: EffectKind::from(&ability.effect),
+                        source_id: ability.source_id,
+                        subject: None,
+                    });
+                    return Ok(());
+                }
+                [kind] => {
+                    sole_kind = kind.clone();
+                    Some(&sole_kind)
+                }
+                _ => {
+                    let branches = kinds
+                        .into_iter()
+                        .map(|kind| counter_move_branch(kind, source_id, destination_id))
+                        .collect();
+                    // The chain walker parks the parent's `sub_ability` behind
+                    // this prompt, so the choice carries none of its own.
+                    let choice = ResolvedAbility::new(
+                        Effect::ChooseOneOf {
+                            chooser: PlayerFilter::Controller,
+                            branches,
+                            kind: ChooseOneOfKind::Ordinary,
+                        },
+                        Vec::new(),
+                        ability.source_id,
+                        ability.controller,
+                    );
+                    return super::choose_one_of::resolve(state, &choice, events);
+                }
+            }
+        }
+        (filter, _, _) => filter,
+    };
 
     for source_id in source_ids {
         let source_counters =
@@ -3296,14 +3801,14 @@ fn resolve_move_distribution(
         return Ok(());
     }
 
-    state.waiting_for = WaitingFor::MoveCountersDistribution {
+    state.set_waiting_for(WaitingFor::MoveCountersDistribution {
         player: ability.controller,
         source_id,
         counter_type: counter_type_filter.cloned(),
         available,
         destinations,
         pending_effect: Box::new(ability.clone()),
-    };
+    });
     Ok(())
 }
 
@@ -3345,14 +3850,14 @@ fn resolve_stack_target_move_distribution(
         return Ok(());
     }
 
-    state.waiting_for = WaitingFor::MoveCountersDistribution {
+    state.set_waiting_for(WaitingFor::MoveCountersDistribution {
         player: ability.controller,
         source_id,
         counter_type: counter_type_filter.cloned(),
         available,
         destinations,
         pending_effect: Box::new(ability.clone()),
-    };
+    });
     Ok(())
 }
 
@@ -3588,7 +4093,7 @@ fn live_counters(
     state
         .objects
         .get(&object_id)
-        .map(|obj| obj.counters.clone())
+        .map(|obj| obj.counters(Reader::Ability).clone())
         .unwrap_or_default()
 }
 
@@ -3645,7 +4150,7 @@ fn put_source_counters(
     state
         .lki_cache
         .get(&source_id)
-        .map(|lki| lki.counters.clone())
+        .map(|lki| lki.counters.read(Reader::Ability).clone())
         .unwrap_or_default()
 }
 
@@ -3671,6 +4176,7 @@ fn captured_source_last_known_counters(
         .unwrap_or(source)
         .lki
         .counters
+        .read(Reader::Ability)
         .clone()
 }
 
@@ -3702,11 +4208,13 @@ fn departure_counters_for_counter_reproduction(
     // counters, not counters on a same-id object that later returned.
     Some(
         match crate::types::game_state::battlefield_departure_trigger_source_context(event) {
-            BattlefieldDepartureSourceContext::Present(context) => context.lki.counters.clone(),
+            BattlefieldDepartureSourceContext::Present(context) => {
+                context.lki.counters.read(Reader::Ability).clone()
+            }
             BattlefieldDepartureSourceContext::Absent => state
                 .lki_cache
                 .get(object_id)
-                .map(|lki| lki.counters.clone())
+                .map(|lki| lki.counters.read(Reader::Ability).clone())
                 .unwrap_or_default(),
             BattlefieldDepartureSourceContext::Malformed => Default::default(),
         },
@@ -3781,7 +4289,7 @@ fn counter_count(state: &GameState, object_id: ObjectId, counter_type: &CounterT
     state
         .objects
         .get(&object_id)
-        .and_then(|obj| obj.counters.get(counter_type).copied())
+        .and_then(|obj| obj.counters(Reader::Ability).get(counter_type).copied())
         .unwrap_or(0)
 }
 
@@ -3792,59 +4300,67 @@ pub fn resolve_remove(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    // CR 107.1c + CR 608.2d: "remove any number of counters" and "remove up to N
-    // counters" are resolution-time interactive choices; the parser encodes them
-    // as `UpTo { Fixed{-1} }` and `UpTo { N }`. Discriminate on the peel FLAG
-    // (never on the scalar): if the count wrapper is present, route to the
-    // interactive per-type selection. The board-derived per-type `available`
-    // counts ARE the legal domain (each type 0..=available; total 0..=Σ, incl.
-    // zero, CR 107.1c), further capped at N for "up to N" — see
-    // `remove_counter_choice_cap`. Resolving the scalar here would collapse into
-    // the non-interactive branch below and skip the player's choice.
-    if let Effect::RemoveCounter {
-        count,
+    let Effect::RemoveCounter {
         counter_type,
+        count,
+        scope,
         ..
     } = &ability.effect
-    {
-        if let (max, true) = count.peel_up_to() {
-            let max_total = remove_counter_choice_cap(state, max, ability);
-            return resolve_remove_interactive(
-                state,
-                ability,
-                counter_type.clone(),
-                max_total,
-                events,
-            );
+    else {
+        return Err(EffectError::InvalidParam("expected counter removal".into()));
+    };
+    let scope = *scope;
+    // CR 107.1c + CR 608.2d: UpTo preserves the chooser's election even
+    // when the evaluated maximum is zero.
+    if let (max, true) = count.peel_up_to() {
+        let max_total = remove_counter_choice_cap(state, max, ability);
+        return resolve_remove_interactive(
+            state,
+            ability,
+            scope,
+            counter_type.clone(),
+            max_total,
+            events,
+        );
+    }
+    if scope == CounterRemovalScope::Among {
+        return Err(EffectError::InvalidParam(
+            "from-among counter removal requires an up-to count".into(),
+        ));
+    }
+    let raw_count = crate::game::quantity::resolve_quantity_with_targets(state, count, ability);
+
+    let targets = counter_removal_targets(state, ability);
+
+    // CR 608.2d: A finite untyped single removal ("remove a counter from target
+    // permanent", Thrull Parasite) gives the controller the choice of which counter
+    // to remove when the target has more than one kind that can be removed. The
+    // prompt lists the same removable kinds this check counts.
+    if counter_type.is_none() && scope == CounterRemovalScope::Single && raw_count > 0 {
+        if let [target] = targets.as_slice() {
+            let budgets = counter_removal_budgets(state, [*target], &CounterMatch::Any);
+            if budgets
+                .first()
+                .is_some_and(|budget| budget.counters.len() > 1)
+            {
+                return resolve_remove_interactive(
+                    state,
+                    ability,
+                    scope,
+                    None,
+                    Some(raw_count as u32),
+                    events,
+                );
+            }
         }
     }
 
-    let (counter_type, raw_count, scope) = match &ability.effect {
-        Effect::RemoveCounter {
-            counter_type,
-            count,
-            scope,
-            ..
-        } => {
-            // CR 122.1: Resolve the count against game state so dynamic amounts
-            // compose — "remove that many +1/+1 counters" (Protean Hydra class)
-            // picks up the prevented-damage amount via `EventContextAmount`.
-            // The `-1` "remove all" sentinel survives resolution as `Fixed{-1}`
-            // and is keyed off `< 0` below, exactly as before.
-            let resolved =
-                crate::game::quantity::resolve_quantity_with_targets(state, count, ability);
-            (counter_type.clone(), resolved, *scope)
-        }
-        _ => (Some(CounterType::Plus1Plus1), 1, EffectScope::Single),
-    };
-
-    let targets = counter_removal_targets(state, ability);
     let mut remaining = VecDeque::new();
     for obj_id in targets {
         // Build the list of (counter_type, count) pairs to remove.
-        let removals: Vec<(CounterType, u32)> = if let Some(counter_type) = &counter_type {
+        let removals: Vec<(CounterType, u32)> = if let Some(counter_type) = counter_type {
             let available = counter_count(state, obj_id, counter_type);
-            if available == 0 && scope == EffectScope::All {
+            if available == 0 && scope == CounterRemovalScope::All {
                 // CR 609.3: removing a counter from an object that has none of
                 // that kind is impossible, so a mass removal ("remove a -1/-1
                 // counter from each creature you control") queues a row only for
@@ -3862,16 +4378,16 @@ pub fn resolve_remove(
             }
         } else {
             // Remove all counter types. count == -1 means remove all of each type;
-            // positive count means remove up to that many total (player's choice — for now, remove
-            // proportionally starting from the first type).
+            // a positive count removes that many in total. A single target with
+            // more than one removable kind asked its controller above (CR 608.2d),
+            // so a finite single removal reaching here has at most one kind to take.
+            // CR 122.1 + CR 101.2: only counters that can be removed are walked.
             let mut counters: Vec<(CounterType, u32)> = state
                 .objects
                 .get(&obj_id)
                 .map(|obj| {
-                    obj.counters
-                        .iter()
-                        .filter(|(_, &v)| v > 0)
-                        .map(|(ct, &v)| (ct.clone(), v))
+                    removable_counter_entries(state, obj, &CounterMatch::Any)
+                        .map(|(ct, v)| (ct.clone(), v))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -3917,6 +4433,7 @@ pub fn resolve_remove(
         total,
         applied_total: 0,
         in_flight: None,
+        result_producer: counter_removal_producer(state, ability)?,
     });
     drain_pending_counter_removals(state, events);
 
@@ -3927,7 +4444,7 @@ pub fn resolve_remove(
 ///
 /// `obj.counters` is a `HashMap`, whose iteration order changes from run to
 /// run, and the printed instruction fixes no order among the kinds a
-/// remove-all removes. A mass removal (`EffectScope::All`) or a remove-all
+/// remove-all removes. A mass removal (`CounterRemovalScope::All`) or a remove-all
 /// (`raw_count < 0`) walks the kinds in `CounterType` order so the event order
 /// is deterministic. A finite untyped single removal ("remove a counter from
 /// target permanent", Thrull Parasite) is not remove-all processing: CR 608.2d
@@ -3935,10 +4452,10 @@ pub fn resolve_remove(
 /// kind its budget removes, and its kinds are left as read.
 fn order_untyped_removal_kinds(
     counters: &mut [(CounterType, u32)],
-    scope: EffectScope,
+    scope: CounterRemovalScope,
     raw_count: i32,
 ) {
-    if scope == EffectScope::All || raw_count < 0 {
+    if scope == CounterRemovalScope::All || raw_count < 0 {
         counters.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     }
 }
@@ -3963,83 +4480,155 @@ fn remove_counter_choice_cap(
 }
 
 /// CR 608.2c + CR 608.2h: publish how many counters an interactive removal
-/// removed, for both "this way" channels a later instruction can read: the
+/// removed. Keep both legacy "this way" channels available: the
 /// `EventContextAmount` count ("create that many", Tetravus) and the
 /// `PreviousEffectAmount` amount ("for each counter removed this way", Hex
-/// Parasite). A removal that paused for the controller's choice finishes after
-/// the chain walker's own amount stamp has already run, so the removal itself
-/// is the authority for its result.
-fn publish_counter_removal_total(state: &mut GameState, total: u32) {
+/// Parasite). A named producer also publishes the settled amount to
+/// its pinned occurrence for readers later in the same resolution. A counter
+/// move publishes its running total here too.
+pub(super) fn publish_counter_removal_total(
+    state: &mut GameState,
+    total: u32,
+    producer: Option<(ReturnResultOccurrenceId, ReturnResultId)>,
+) {
     let total = crate::game::arithmetic::u32_to_i32_saturating(total);
     state.last_effect_count = Some(total);
-    state.last_effect_amount = Some(total);
+    super::set_last_effect_amount(state, Some(total));
+    if let Some((occurrence, id)) = producer {
+        super::publish_instruction_result(state, occurrence, id, InstructionResult::Amount(total))
+            .expect("settled counter removal publishes once to its pinned occurrence");
+    }
 }
 
-/// CR 107.1c + CR 608.2d: Resolve "remove any number of counters from [source]"
-/// and "remove up to N counters from [source]" as a resolution-time interactive
-/// choice. Derives the public per-type counter budget from the single removal
-/// source (the ability's target for Rhys, the Evermore and Hex Parasite;
-/// `SelfRef` for Tetravus) and raises `WaitingFor::RemoveCountersChoice` so the
-/// controller picks any per-type subset (0..=available, incl. the empty set)
-/// totalling at most `max_total` when the removal is capped. When no counters
-/// are available, or the cap is zero, the only legal selection is empty, so we
-/// resolve immediately with a published total of 0 (CR 608.2h) and no prompt.
-///
-/// ponytail: single-source only — multi-source "from among" removals (Galloping
-/// Lizrog, Eventide's Shadow) are out of scope and keep hitting the parser's
-/// existing paths.
+fn counter_removal_producer(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Result<Option<(ReturnResultOccurrenceId, ReturnResultId)>, EffectError> {
+    match ability.declares_return_result {
+        Some(InstructionResultDeclaration::Amount(id)) => state
+            .active_return_result_occurrence
+            .map(|occurrence| Some((occurrence, id)))
+            .ok_or_else(|| EffectError::MissingParam("counter removal result occurrence".into())),
+        Some(
+            InstructionResultDeclaration::ZoneChanges(_)
+            | InstructionResultDeclaration::Choice { .. },
+        )
+        | None => Ok(None),
+    }
+}
+
+/// CR 608.2d: The distribution answer is the player's resolution-time choice, including the choice to remove nothing.
+pub(crate) fn removal_owns_optional_choice(ability: &ResolvedAbility) -> bool {
+    ability.optional
+        && ability.optional_for.is_none()
+        && ability.optional_player.is_none()
+        && matches!(&ability.effect, Effect::RemoveCounter {
+            scope: CounterRemovalScope::Among, count, ..
+        } if count.peel_up_to().1)
+}
+
+/// CR 122.1 + CR 101.2: Counter kinds on the object that can be chosen for removal.
+pub(crate) fn removable_counter_entries<'a>(
+    state: &'a GameState,
+    object: &'a GameObject,
+    counter_type: &'a CounterMatch,
+) -> impl Iterator<Item = (&'a CounterType, u32)> + 'a {
+    object
+        .counters(Reader::Ability)
+        .iter()
+        .filter_map(move |(kind, &count)| {
+            (count > 0
+                && counter_type.matches(kind)
+                && !counter_removal_blocked(state, object.id, kind))
+            .then_some((kind, count))
+        })
+}
+
+/// CR 122.1 + CR 608.2h: Public, removable counter budgets on the chosen objects.
+pub(crate) fn counter_removal_budgets(
+    state: &GameState,
+    objects: impl IntoIterator<Item = ObjectId>,
+    counter_type: &CounterMatch,
+) -> Vec<CounterRemovalBudget> {
+    let mut seen = HashSet::new();
+    objects
+        .into_iter()
+        .filter(|id| seen.insert(*id))
+        .filter_map(|object_id| {
+            let object = state.objects.get(&object_id)?;
+            let mut counters: Vec<_> = removable_counter_entries(state, object, counter_type)
+                .map(|(kind, count)| (kind.clone(), count))
+                .collect();
+            if counters.is_empty() {
+                return None;
+            }
+            counters.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            Some(CounterRemovalBudget {
+                object_id,
+                counters,
+            })
+        })
+        .collect()
+}
+
+/// CR 608.2d + CR 101.2: Rebuild the parked offer after rehydration.
+/// The saved rows identify the objects chosen when the instruction suspended.
+/// An empty offer still accepts an elected zero through the continuation.
+pub(crate) fn restore_counter_removal_choice(state: &mut GameState) {
+    let WaitingFor::RemoveCountersChoice {
+        available,
+        pending_effect,
+        ..
+    } = &state.waiting_for
+    else {
+        return;
+    };
+    let Effect::RemoveCounter { counter_type, .. } = &pending_effect.effect else {
+        return;
+    };
+    let counter_type = counter_type
+        .clone()
+        .map_or(CounterMatch::Any, CounterMatch::OfType);
+    let budgets = counter_removal_budgets(
+        state,
+        available.iter().map(|budget| budget.object_id),
+        &counter_type,
+    );
+    let mut restored = state.waiting_for.clone();
+    if let WaitingFor::RemoveCountersChoice { available, .. } = &mut restored {
+        *available = budgets;
+    }
+    state.set_waiting_for(restored);
+}
+
+/// CR 107.1c + CR 608.2d: The controller chooses a distribution within the
+/// public budgets and the total cap fixed as the instruction is applied.
 fn resolve_remove_interactive(
     state: &mut GameState,
     ability: &ResolvedAbility,
+    scope: CounterRemovalScope,
     counter_type: Option<CounterType>,
     max_total: Option<u32>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let Some(source_id) = resolve_defined_or_targets(state, ability)
-        .into_iter()
-        .next()
-    else {
-        // No legal source (target left the battlefield, etc.) — finish cleanly.
-        events.push(GameEvent::EffectResolved {
-            kind: EffectKind::from(&ability.effect),
-            source_id: ability.source_id,
-            subject: None,
-        });
-        return Ok(());
+    let targets = counter_removal_targets(state, ability);
+    let limit = match scope {
+        CounterRemovalScope::Single => 1,
+        CounterRemovalScope::All | CounterRemovalScope::Among => targets.len(),
     };
-
-    // CR 122.1: derive the public per-type counts on the source, honoring the
-    // effect's counter-type filter (`Some` → that single type; `None` → every
-    // type present, e.g. Rhys "any number of counters").
-    let available: Vec<(CounterType, u32)> = state
-        .objects
-        .get(&source_id)
-        .map(|obj| {
-            obj.counters
-                .iter()
-                .filter(|(ct, &v)| {
-                    v > 0 && counter_type.as_ref().is_none_or(|filter| filter == *ct)
-                })
-                .map(|(ct, &v)| (ct.clone(), v))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    // CR 608.2d: "up to N" bounds the total across every kind; the per-kind
-    // bounds stay the counters actually there. Publishing the cap already
-    // bounded by what is available keeps every consumer on one number.
+    let counter_type = counter_type.map_or(CounterMatch::Any, CounterMatch::OfType);
+    let available = counter_removal_budgets(state, targets.into_iter().take(limit), &counter_type);
     let available_total = available
         .iter()
+        .flat_map(|budget| &budget.counters)
         .fold(0u32, |total, (_, count)| total.saturating_add(*count));
     let max_total = max_total.map(|cap| cap.min(available_total));
+    let result_producer = counter_removal_producer(state, ability)?;
 
-    // CR 107.1c: "any number" includes zero — an empty board (or an "up to 0"
-    // cap, Hex Parasite with X = 0) means the only legal choice is the empty
-    // set. Resolve without a prompt and publish 0 so a downstream "create that
-    // many" / "for each counter removed this way" rider reads 0, not a stale
-    // count.
-    if available.is_empty() || max_total == Some(0) {
-        publish_counter_removal_total(state, 0);
+    let optional = removal_owns_optional_choice(ability);
+    let min_total = counter_removal_min_total(ability, optional, max_total);
+    if !optional && (available.is_empty() || max_total == Some(0)) {
+        publish_counter_removal_total(state, 0, result_producer);
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),
             source_id: ability.source_id,
@@ -4048,95 +4637,163 @@ fn resolve_remove_interactive(
         return Ok(());
     }
 
-    state.waiting_for = WaitingFor::RemoveCountersChoice {
+    state.set_waiting_for(WaitingFor::RemoveCountersChoice {
         player: ability.controller,
-        source_id,
-        counter_type,
         available,
         max_total,
+        min_total,
+        optionality: if optional {
+            crate::game::play_trace::AnswerOptionality::Optional
+        } else {
+            crate::game::play_trace::AnswerOptionality::Mandatory
+        },
+        result_producer,
         pending_effect: Box::new(ability.clone()),
-    };
+    });
     Ok(())
 }
 
-/// CR 107.1c: Validate a submitted "remove any number of counters" selection
-/// against the per-type `available` budget and return the total requested.
-///
-/// Shared single authority for the per-type constraints of both the effect-path
-/// handler (`RemoveCountersChoice`) and the cost-path handler
-/// (`handle_remove_counter_distribution_for_cost`, which projects its per-object
-/// distribution to per-type first). Enforces: every selected type exists in
-/// `available`, per entry `count <= available[type]`, positive counts, and no
-/// duplicate type. The empty selection (remove zero) is legal, and omitting an
-/// available type is legal.
+/// CR 608.2d: The fewest counters a removal prompt's answer may remove. A printed
+/// count ("remove a counter", "remove two counters") is removed in full, up to the
+/// counters available (`max_total` is already capped there); only an "up to N" or
+/// "any number" count, or a removal the player may elect not to perform, lets the
+/// player remove fewer, down to none. The prompt publishes this value, and the
+/// validator, the interaction projection and the AI candidates read it from there.
+fn counter_removal_min_total(
+    ability: &ResolvedAbility,
+    optional: bool,
+    max_total: Option<u32>,
+) -> u32 {
+    let player_chooses_count = matches!(
+        &ability.effect,
+        Effect::RemoveCounter { count, .. } if count.peel_up_to().1
+    );
+    if optional || player_chooses_count {
+        0
+    } else {
+        max_total.unwrap_or(0)
+    }
+}
+
+/// CR 608.2d: The total a removal prompt's answer must fall within: at least
+/// `min_total` (the prompt's published minimum) and, when capped, at most
+/// `max_total`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CounterRemovalBounds {
+    pub(crate) min_total: u32,
+    pub(crate) max_total: Option<u32>,
+}
+
+impl CounterRemovalBounds {
+    fn check(self, total: u32) -> Result<(), EffectError> {
+        if self.max_total.is_some_and(|cap| total > cap) {
+            return Err(EffectError::InvalidParam(
+                "counter removal request exceeds the most counters the effect may remove".into(),
+            ));
+        }
+        // CR 608.2d: "The player can't choose an option that's illegal or
+        // impossible" — a printed count must be removed in full (`min_total`,
+        // published on the prompt by `counter_removal_min_total`).
+        if total < self.min_total {
+            return Err(EffectError::InvalidParam(format!(
+                "counter removal must remove at least {} counter(s)",
+                self.min_total
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Validate cost and effect distributions against the same per-object, per-type budget.
 pub(crate) fn validate_counter_selection(
-    available: &[(CounterType, u32)],
-    selections: &[CounterRemoveChoice],
+    available: &[CounterRemovalBudget],
+    selections: &[CounterCostChoice],
 ) -> Result<u32, EffectError> {
+    let budgets: HashMap<_, _> = available
+        .iter()
+        .flat_map(|budget| {
+            budget
+                .counters
+                .iter()
+                .map(move |(kind, count)| ((budget.object_id, kind), *count))
+        })
+        .collect();
     let mut seen = HashSet::new();
     let mut total = 0u32;
-    for selection in selections {
-        if selection.count == 0 {
+    for row in selections {
+        let key = (row.object_id, &row.counter_type);
+        if row.count == 0 {
             return Err(EffectError::InvalidParam(
-                "counter removal selections must have positive counts".to_string(),
+                "counter removal selections must have positive counts".into(),
             ));
         }
-        if !seen.insert(selection.counter_type.clone()) {
+        if !seen.insert(key) {
             return Err(EffectError::InvalidParam(
-                "counter removal selections must have distinct counter types".to_string(),
+                "counter removal selections must have distinct object and counter type pairs"
+                    .into(),
             ));
         }
-        let available_count = available
-            .iter()
-            .find(|(ct, _)| *ct == selection.counter_type)
-            .map(|(_, count)| *count)
-            .unwrap_or(0);
-        if selection.count > available_count {
+        if row.count > budgets.get(&key).copied().unwrap_or(0) {
             return Err(EffectError::InvalidParam(
-                "counter removal request exceeds available counters".to_string(),
+                "counter removal request exceeds available counters".into(),
             ));
         }
-        total = total.saturating_add(selection.count);
+        total = total.checked_add(row.count).ok_or_else(|| {
+            EffectError::InvalidParam("counter removal total exceeds the supported amount".into())
+        })?;
     }
     Ok(total)
 }
 
-/// CR 107.1c + CR 608.2d: Validate a submitted `RemoveCountersChoice` answer
-/// and park the per-type removals in the typed `CounterRemovals` frame for
-/// `drain_pending_counter_removals` to apply. Beyond the shared per-kind
-/// constraints, a capped "remove up to N counters" prompt refuses a selection
-/// totalling more than its `max_total`. Mirrors
-/// `validate_and_queue_counter_move_distribution` so the `apply()` handler stays
-/// a thin dispatcher.
 pub(crate) fn validate_and_queue_counter_removal(
     state: &mut GameState,
-    selections: &[CounterRemoveChoice],
-    source_id: ObjectId,
-    available: &[(CounterType, u32)],
-    max_total: Option<u32>,
+    response: &CounterRemovalResponse,
+    available: &[CounterRemovalBudget],
+    bounds: CounterRemovalBounds,
+    optionality: AnswerOptionality,
     pending_effect: &ResolvedAbility,
+    result_producer: Option<(ReturnResultOccurrenceId, ReturnResultId)>,
 ) -> Result<(), EffectError> {
+    let selections = match (response, optionality) {
+        (CounterRemovalResponse::Decline, AnswerOptionality::Optional) => &[][..],
+        (CounterRemovalResponse::Decline, AnswerOptionality::Mandatory) => {
+            return Err(EffectError::InvalidParam(
+                "counter removal cannot be declined".into(),
+            ));
+        }
+        (CounterRemovalResponse::Remove(rows), _) => rows.as_slice(),
+    };
     let total = validate_counter_selection(available, selections)?;
-    if max_total.is_some_and(|cap| total > cap) {
-        return Err(EffectError::InvalidParam(
-            "counter removal request exceeds the most counters the effect may remove".to_string(),
-        ));
+    bounds.check(total)?;
+
+    // CR 118.12: The elected payment is independent of the settled counter total.
+    if optionality == AnswerOptionality::Optional && pending_effect.sub_ability.is_some() {
+        if let Some(frame) = state.active_ability_continuation_frame_mut() {
+            frame
+                .pending
+                .chain
+                .set_optional_effect_performed_recursive(matches!(
+                    response,
+                    CounterRemovalResponse::Remove(_)
+                ));
+        }
     }
-    let remaining: VecDeque<PendingCounterRemoval> = selections
-        .iter()
-        .map(|s| PendingCounterRemoval {
-            object_id: source_id,
-            counter_type: s.counter_type.clone(),
-            count: s.count,
-        })
-        .collect();
+
     state.push_counter_removals(PendingCounterRemovalQueue {
-        remaining,
+        remaining: selections
+            .iter()
+            .map(|row| PendingCounterRemoval {
+                object_id: row.object_id,
+                counter_type: row.counter_type.clone(),
+                count: row.count,
+            })
+            .collect(),
         effect_kind: EffectKind::from(&pending_effect.effect),
         source_ability_id: pending_effect.source_id,
         total,
         applied_total: 0,
         in_flight: None,
+        result_producer,
     });
     Ok(())
 }
@@ -4200,7 +4857,8 @@ pub(crate) fn drain_pending_counter_removals(state: &mut GameState, events: &mut
             // CR 608.2h: ordering invariant — stamp the actual removed total before the
             // terminating EffectResolved (and thus before the continuation drains).
             let applied_total = queue.applied_total;
-            publish_counter_removal_total(state, applied_total);
+            let producer = queue.result_producer;
+            publish_counter_removal_total(state, applied_total, producer);
             let queue = state
                 .take_active_counter_removals()
                 .expect("settled counter-removals queue must own the active frame")
@@ -4235,6 +4893,175 @@ pub(crate) fn drain_pending_counter_removals(state: &mut GameState, events: &mut
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn repeated_counter_deliveries_equal_that_many_single_deliveries() {
+        let mut start = GameState::new_two_player(1);
+        let bears = create_object(
+            &mut start,
+            CardId(1),
+            PlayerId(0),
+            "Bears".into(),
+            Zone::Battlefield,
+        );
+        let object = ObjectIncarnationRef::from_object(&start.objects[&bears]);
+        let cause = start.current_or_begin_rules_execution_node();
+        let command = |expected_old, edit| ResolvedObjectCounterCommand {
+            object,
+            counter_type: CounterType::Plus1Plus1,
+            expected_old,
+            edit,
+            cause,
+        };
+        let plus = |state: &GameState| {
+            state.objects[&bears]
+                .counters(Reader::Bookkeeping)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        };
+        let add = ResolvedObjectCounterEdit::Add {
+            actor: PlayerId(0),
+            count: 2,
+        };
+        let three = std::num::NonZeroU32::new(3).unwrap();
+        let mut repeated = start.clone();
+        apply_resolved_counter_edits(&mut repeated, &command(0, add.clone()), three).unwrap();
+        let mut single = start.clone();
+        for expected_old in [0, 2, 4] {
+            apply_resolved_counter_edit(&mut single, &command(expected_old, add.clone())).unwrap();
+        }
+        assert_eq!(plus(&start), None);
+        assert_eq!(plus(&repeated), Some(6));
+        assert_eq!(plus(&single), Some(6));
+        assert_eq!(
+            repeated.counter_added_this_turn,
+            single.counter_added_this_turn
+        );
+        let repeats: Vec<u32> = repeated
+            .counter_added_this_turn
+            .entries()
+            .iter()
+            .map(|entry| entry.repeats.get())
+            .collect();
+        assert_eq!(repeats, [3]);
+        apply_resolved_counter_edits(
+            &mut repeated,
+            &command(6, ResolvedObjectCounterEdit::Remove { count: 1 }),
+            three,
+        )
+        .unwrap();
+        assert_eq!(plus(&repeated), Some(3));
+    }
+
+    #[test]
+    fn counter_removal_invalid_distributions_preserve_prompt_and_counters() {
+        let mut state = GameState::new_two_player(1);
+        let left = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Left".into(),
+            Zone::Battlefield,
+        );
+        let right = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Right".into(),
+            Zone::Battlefield,
+        );
+        let row = |object_id, count| CounterCostChoice {
+            object_id,
+            counter_type: CounterType::Plus1Plus1,
+            count,
+        };
+        for (id, count) in [(left, u32::MAX), (right, 2)] {
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, count);
+        }
+        let budgets = counter_removal_budgets(&state, [left, right], &CounterMatch::Any);
+        let ability = make_counter_ability(
+            Effect::RemoveCounter {
+                counter_type: None,
+                count: QuantityExpr::UpTo {
+                    max: Box::new(QuantityExpr::Fixed { value: 3 }),
+                },
+                target: TargetFilter::Any,
+                scope: CounterRemovalScope::Among,
+            },
+            left,
+        );
+        let wrong_type = CounterCostChoice {
+            counter_type: CounterType::Loyalty,
+            ..row(left, 1)
+        };
+        let cases = [
+            (CounterRemovalResponse::Decline, "cannot be declined"),
+            (
+                CounterRemovalResponse::Remove(vec![row(ObjectId(u64::MAX), 1)]),
+                "available counters",
+            ),
+            (
+                CounterRemovalResponse::Remove(vec![wrong_type]),
+                "available counters",
+            ),
+            (
+                CounterRemovalResponse::Remove(vec![row(right, 3)]),
+                "available counters",
+            ),
+            (
+                CounterRemovalResponse::Remove(vec![row(left, 0)]),
+                "positive counts",
+            ),
+            (
+                CounterRemovalResponse::Remove(vec![row(left, 1), row(left, 1)]),
+                "distinct object and counter type",
+            ),
+            (
+                CounterRemovalResponse::Remove(vec![row(left, u32::MAX), row(right, 1)]),
+                "supported amount",
+            ),
+            (
+                CounterRemovalResponse::Remove(vec![row(left, 2), row(right, 2)]),
+                "most counters",
+            ),
+        ];
+        state.waiting_for = WaitingFor::RemoveCountersChoice {
+            player: PlayerId(0),
+            available: budgets.clone(),
+            max_total: Some(3),
+            min_total: 0,
+            optionality: Default::default(),
+            result_producer: None,
+            pending_effect: Box::new(ability),
+        };
+        let prompt = state.waiting_for.clone();
+        let before = [left, right].map(|id| counter_count(&state, id, &CounterType::Plus1Plus1));
+        for (response, message) in cases {
+            let error = crate::game::engine::apply(
+                &mut state,
+                PlayerId(0),
+                GameAction::ChooseCountersToRemove { response },
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+            assert_eq!(state.waiting_for, prompt);
+            assert_eq!(
+                [left, right].map(|id| counter_count(&state, id, &CounterType::Plus1Plus1)),
+                before
+            );
+            assert!(state.active_counter_removals().is_none());
+        }
+        assert_eq!(
+            validate_counter_selection(&budgets, &[row(left, 1), row(right, 2)]).unwrap(),
+            3
+        );
+        assert_eq!(validate_counter_selection(&budgets, &[]).unwrap(), 0);
+    }
+
     use crate::types::ability::{ContinuousModification, StaticCondition};
     use crate::types::counter::CounterMatch;
     use crate::types::game_state::TransientContinuousEffectBindings;
@@ -4244,10 +5071,10 @@ mod tests {
         let object = state.objects.get_mut(&id).unwrap();
         object.card_types.core_types.push(CoreType::Creature);
         object.base_card_types = object.card_types.clone();
-        object.power = Some(2);
-        object.base_power = Some(2);
-        object.toughness = Some(2);
-        object.base_toughness = Some(2);
+        object.set_power(Some(2));
+        object.set_copiable_base_power(Some(2));
+        object.set_toughness(Some(2));
+        object.set_copiable_base_toughness(Some(2));
     }
 
     fn bound_counter_effect(
@@ -4278,6 +5105,7 @@ mod tests {
                     affected_recipient: Some(affected_ref),
                     duration_subject: Some(subject),
                     granting_object: None,
+                    fixed_affected_set: None,
                 },
             )
             .expect("the fixture's duration begins")
@@ -4305,13 +5133,13 @@ mod tests {
             .objects
             .get_mut(&affected)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         state
             .objects
             .get_mut(&subject)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         let subject_ref = ObjectIncarnationRef::from_object(&state.objects[&subject]);
         let id = bound_counter_effect(
@@ -4325,7 +5153,7 @@ mod tests {
         );
         crate::game::layers::evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&affected].power,
+            state.objects[&affected].power(Reader::Outside),
             Some(3),
             "the bound B duration begins and modifies A"
         );
@@ -4343,7 +5171,7 @@ mod tests {
             "editing affected A cannot end a duration bound to B"
         );
         crate::game::layers::evaluate_layers(&mut state);
-        assert_eq!(state.objects[&affected].power, Some(3));
+        assert_eq!(state.objects[&affected].power(Reader::Outside), Some(3));
         assert_eq!(
             apply_counter_removal(&mut state, subject, CounterType::Shield, 1, &mut events),
             1
@@ -4357,7 +5185,7 @@ mod tests {
         );
         crate::game::layers::evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&affected].power,
+            state.objects[&affected].power(Reader::Outside),
             Some(2),
             "A loses the modification when B's duration ends"
         );
@@ -4378,7 +5206,7 @@ mod tests {
             .objects
             .get_mut(&subject)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         assert!(
             state
@@ -4410,7 +5238,7 @@ mod tests {
             .objects
             .get_mut(&subject)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .extend([(CounterType::Shield, 1), (CounterType::Plus1Plus1, 1)]);
         let subject_ref = ObjectIncarnationRef::from_object(&state.objects[&subject]);
         let any_id = bound_counter_effect(
@@ -4446,7 +5274,7 @@ mod tests {
         );
         assert_eq!(
             of_type_case.objects[&subject]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Shield),
             Some(&1)
         );
@@ -4463,7 +5291,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&subject]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&1)
         );
@@ -4502,7 +5330,7 @@ mod tests {
             .objects
             .get_mut(&subject)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         let subject_ref = ObjectIncarnationRef::from_object(&state.objects[&subject]);
         let max_id = bound_counter_effect(
@@ -4587,7 +5415,9 @@ mod tests {
             }
         }
         assert_eq!(
-            state.objects[&subject].counters.get(&CounterType::Shield),
+            state.objects[&subject]
+                .counters(Reader::Outside)
+                .get(&CounterType::Shield),
             Some(&3)
         );
         assert!(
@@ -4635,7 +5465,7 @@ mod tests {
             .objects
             .get_mut(&subject)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         let old_ref = ObjectIncarnationRef::from_object(&state.objects[&subject]);
         let id = bound_counter_effect(
@@ -4648,7 +5478,7 @@ mod tests {
             None,
         );
         crate::game::layers::evaluate_layers(&mut state);
-        assert_eq!(state.objects[&affected].power, Some(3));
+        assert_eq!(state.objects[&affected].power(Reader::Outside), Some(3));
         assert!(state
             .transient_continuous_effects
             .iter()
@@ -4668,7 +5498,7 @@ mod tests {
             "layer evaluation must immediately retire the stale subject's effect"
         );
         assert_eq!(
-            state.objects[&affected].power,
+            state.objects[&affected].power(Reader::Outside),
             Some(2),
             "the old duration subject is no longer live after its incarnation changes"
         );
@@ -4684,7 +5514,9 @@ mod tests {
             "the old occurrence's command cannot edit the new occurrence"
         );
         assert_eq!(
-            state.objects[&subject].counters.get(&CounterType::Shield),
+            state.objects[&subject]
+                .counters(Reader::Outside)
+                .get(&CounterType::Shield),
             Some(&1)
         );
         let mut events = Vec::new();
@@ -4732,7 +5564,7 @@ mod tests {
             .objects
             .get_mut(&subject)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 1);
         let subject_ref = ObjectIncarnationRef::from_object(&state.objects[&subject]);
         let id = bound_counter_effect(
@@ -4763,7 +5595,7 @@ mod tests {
             .objects
             .get_mut(&subject)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Shield, 2);
         assert!(
             state
@@ -4892,13 +5724,19 @@ mod tests {
 
         let walker = state.objects.get(&walker_id).unwrap();
         assert_eq!(
-            walker.counters.get(&CounterType::Plus1Plus1).copied(),
+            walker
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
             Some(1),
             "the conjured Hangarback Walker must receive the +1/+1 counter"
         );
         let source = state.objects.get(&source_id).unwrap();
         assert_eq!(
-            source.counters.get(&CounterType::Plus1Plus1).copied(),
+            source
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
             None,
             "Hangarback Assembler itself must receive no counter"
         );
@@ -4961,7 +5799,7 @@ mod tests {
             .objects
             .get_mut(&source)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         assert!(!move_counters_optional_is_infeasible(
             &state,
@@ -5130,7 +5968,7 @@ mod tests {
 
     fn counters_on(state: &GameState, id: ObjectId, counter: CounterType) -> u32 {
         state.objects[&id]
-            .counters
+            .counters(Reader::Outside)
             .get(&counter)
             .copied()
             .unwrap_or(0)
@@ -5279,7 +6117,7 @@ mod tests {
         resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
         for id in ids {
             assert_eq!(
-                state.objects[&id].counters[&CounterType::Plus1Plus1],
+                state.objects[&id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                 2,
                 "an optionally-targeted ability with no chosen target affects nothing"
             );
@@ -5290,16 +6128,25 @@ mod tests {
         ability.multi_target = Some(crate::types::ability::MultiTargetSpec::fixed(0, 2));
         resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
         for id in ids {
-            assert_eq!(state.objects[&id].counters[&CounterType::Plus1Plus1], 2);
+            assert_eq!(
+                state.objects[&id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+                2
+            );
         }
 
         // PAIRED POSITIVE, same test: neither conjunct set ⇒ the mass tier runs.
         let ability = resolution_timed(effect, vec![], ObjectId(100), PlayerId(0));
         resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
-        assert_eq!(state.objects[&ids[0]].counters[&CounterType::Plus1Plus1], 4);
-        assert_eq!(state.objects[&ids[1]].counters[&CounterType::Plus1Plus1], 4);
         assert_eq!(
-            state.objects[&ids[2]].counters[&CounterType::Plus1Plus1],
+            state.objects[&ids[0]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            4
+        );
+        assert_eq!(
+            state.objects[&ids[1]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            4
+        );
+        assert_eq!(
+            state.objects[&ids[2]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             2,
             "`controller: You` still scopes the population"
         );
@@ -5343,7 +6190,7 @@ mod tests {
         resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
         for id in ids {
             assert_eq!(
-                state.objects[&id].counters[&CounterType::Plus1Plus1],
+                state.objects[&id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                 2,
                 "a Stack-timed ability with no surviving target must not sweep"
             );
@@ -5353,10 +6200,16 @@ mod tests {
         // the refusal above is attributable to the timing conjunct and nothing else.
         let ability = resolution_timed(effect(), vec![], ObjectId(100), PlayerId(0));
         resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
-        assert_eq!(state.objects[&ids[0]].counters[&CounterType::Plus1Plus1], 4);
-        assert_eq!(state.objects[&ids[1]].counters[&CounterType::Plus1Plus1], 4);
         assert_eq!(
-            state.objects[&ids[2]].counters[&CounterType::Plus1Plus1],
+            state.objects[&ids[0]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            4
+        );
+        assert_eq!(
+            state.objects[&ids[1]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            4
+        );
+        assert_eq!(
+            state.objects[&ids[2]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             2,
             "`controller: You` still scopes the population"
         );
@@ -5394,7 +6247,7 @@ mod tests {
             resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
             for id in ids {
                 assert_eq!(
-                    state.objects[&id].counters[&CounterType::Plus1Plus1],
+                    state.objects[&id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                     2,
                     "{unenumerable:?} names no population and must double nothing"
                 );
@@ -5415,10 +6268,16 @@ mod tests {
                 PlayerId(0),
             );
             resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
-            assert_eq!(state.objects[&ids[0]].counters[&CounterType::Plus1Plus1], 4);
-            assert_eq!(state.objects[&ids[1]].counters[&CounterType::Plus1Plus1], 4);
             assert_eq!(
-                state.objects[&ids[2]].counters[&CounterType::Plus1Plus1],
+                state.objects[&ids[0]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+                4
+            );
+            assert_eq!(
+                state.objects[&ids[1]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+                4
+            );
+            assert_eq!(
+                state.objects[&ids[2]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                 2,
                 "the opponent's creature stays out of a `controller: You` population"
             );
@@ -5440,12 +6299,18 @@ mod tests {
         );
         resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
         assert_eq!(
-            state.objects[&source].counters[&CounterType::Plus1Plus1],
+            state.objects[&source].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             4,
             "SelfRef resolves through its own tier, above the population gate"
         );
-        assert_eq!(state.objects[&ids[1]].counters[&CounterType::Plus1Plus1], 2);
-        assert_eq!(state.objects[&ids[2]].counters[&CounterType::Plus1Plus1], 2);
+        assert_eq!(
+            state.objects[&ids[1]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            2
+        );
+        assert_eq!(
+            state.objects[&ids[2]].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            2
+        );
     }
 
     /// Two creatures for P0 and one for P1, each carrying two +1/+1 counters.
@@ -5478,7 +6343,7 @@ mod tests {
                 .objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, 2);
         }
         (state, [mine_a, mine_b, theirs])
@@ -5572,8 +6437,10 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.counters.insert(CounterType::Plus1Plus1, 2);
-        obj.counters.insert(CounterType::Minus1Minus1, 2);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 2);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Minus1Minus1, 2);
 
         // CounterType::Minus1Minus1 is declared after Plus1Plus1, so it is the
         // Ord-greater of the two tied types and must win deterministically.
@@ -5849,6 +6716,7 @@ mod tests {
                     counter_type: CounterType::Plus1Plus1,
                     count: 1,
                     cause,
+                    ability_tag: None,
                 }],
                 PendingEffectResolved::new(EffectKind::GenericEffect, target_id),
             );
@@ -5856,7 +6724,7 @@ mod tests {
             drain_pending_counter_additions(&mut state, &mut events);
             assert_eq!(
                 state.objects[&target_id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -5953,7 +6821,7 @@ mod tests {
                 .objects
                 .get_mut(&source_id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, 1);
             let mut doubler = ReplacementDefinition::new(ReplacementEvent::AddCounter)
                 .quantity_modification(QuantityModification::DOUBLE)
@@ -5979,7 +6847,7 @@ mod tests {
             ));
             assert_eq!(
                 state.objects[&source_id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -5988,7 +6856,7 @@ mod tests {
             );
             assert_eq!(
                 state.objects[&dest_id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -6039,8 +6907,8 @@ mod tests {
         mark_creature(&mut state, source);
         {
             let o = state.objects.get_mut(&source).unwrap();
-            o.toughness = Some(7);
-            o.base_toughness = Some(7);
+            o.set_toughness(Some(7));
+            o.set_copiable_base_toughness(Some(7));
         }
 
         // Three OTHER creatures you control with distinct toughness.
@@ -6056,8 +6924,8 @@ mod tests {
                 );
                 mark_creature(&mut state, id);
                 let o = state.objects.get_mut(&id).unwrap();
-                o.toughness = Some(tough);
-                o.base_toughness = Some(tough);
+                o.set_toughness(Some(tough));
+                o.set_copiable_base_toughness(Some(tough));
                 (id, tough)
             })
             .collect();
@@ -6073,8 +6941,8 @@ mod tests {
         mark_creature(&mut state, opp);
         {
             let o = state.objects.get_mut(&opp).unwrap();
-            o.toughness = Some(4);
-            o.base_toughness = Some(4);
+            o.set_toughness(Some(4));
+            o.set_copiable_base_toughness(Some(4));
         }
 
         let ability = ResolvedAbility::new(
@@ -6103,7 +6971,7 @@ mod tests {
         for (id, tough) in &others {
             assert_eq!(
                 state.objects[id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0),
@@ -6114,13 +6982,13 @@ mod tests {
         // Source ("Another") and the opponent's creature ("you control") get none.
         assert!(
             !state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "source must be excluded by Another"
         );
         assert!(
             !state.objects[&opp]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "opponent's creature must be excluded by 'you control'"
         );
@@ -6221,7 +7089,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&ally_moogle]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -6230,25 +7098,25 @@ mod tests {
         );
         assert!(
             !state.objects[&source]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "source excluded by Another"
         );
         assert!(
             !state.objects[&non_moogle]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "non-Moogle creature excluded by subtype filter"
         );
         assert!(
             !state.objects[&opp_moogle]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "opponent Moogle excluded by you control"
         );
         assert!(
             !state.objects[&land]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "land excluded — not a Moogle creature"
         );
@@ -6280,7 +7148,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(state.objects[&obj_id].counters[&CounterType::Plus1Plus1], 2);
+        assert_eq!(
+            state.objects[&obj_id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            2
+        );
     }
 
     #[test]
@@ -6305,7 +7176,7 @@ mod tests {
         );
         apply_counter_removal(&mut state, obj_id, CounterType::Plus1Plus1, 0, &mut events);
 
-        assert!(state.objects[&obj_id].counters.is_empty());
+        assert!(state.objects[&obj_id].counters(Reader::Outside).is_empty());
         assert!(events.is_empty());
         assert!(state.resolved_rules_journal.entries().is_empty());
     }
@@ -6343,6 +7214,43 @@ mod tests {
     }
 
     #[test]
+    fn stun_counter_add_and_remove_marks_layers_dirty() {
+        let mut state = GameState::new_two_player(42);
+        let obj_id = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Creature".to_string(),
+            Zone::Battlefield,
+        );
+        let mut events = Vec::new();
+
+        state.layers_dirty = crate::types::game_state::LayersDirty::Clean;
+        apply_counter_addition(
+            &mut state,
+            PlayerId(0),
+            obj_id,
+            CounterType::Stun,
+            1,
+            &mut events,
+        );
+        assert!(state.layers_dirty.is_dirty());
+        assert_eq!(
+            state.objects[&obj_id]
+                .counters(Reader::Outside)
+                .get(&CounterType::Stun),
+            Some(&1)
+        );
+
+        state.layers_dirty = crate::types::game_state::LayersDirty::Clean;
+        apply_counter_removal(&mut state, obj_id, CounterType::Stun, 1, &mut events);
+        assert!(state.layers_dirty.is_dirty());
+        assert!(!state.objects[&obj_id]
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Stun));
+    }
+
+    #[test]
     fn remove_counter_decrements_clamped() {
         let mut state = GameState::new_two_player(42);
         let obj_id = create_object(
@@ -6356,7 +7264,7 @@ mod tests {
             .objects
             .get_mut(&obj_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         let mut events = Vec::new();
 
@@ -6367,7 +7275,7 @@ mod tests {
                     counter_type: Some(CounterType::Plus1Plus1),
                     count: QuantityExpr::Fixed { value: 3 },
                     target: TargetFilter::Any,
-                    scope: crate::types::ability::EffectScope::Single,
+                    scope: CounterRemovalScope::Single,
                 },
                 obj_id,
             ),
@@ -6377,7 +7285,7 @@ mod tests {
 
         assert!(
             !state.objects[&obj_id]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "zero-count +1/+1 entry should be pruned after removal"
         );
@@ -6402,7 +7310,7 @@ mod tests {
             .objects
             .get_mut(&obj_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("charge".to_string()), 1);
         let mut events = Vec::new();
 
@@ -6415,7 +7323,7 @@ mod tests {
         );
 
         assert!(
-            state.objects[&obj_id].counters.is_empty(),
+            state.objects[&obj_id].counters(Reader::Outside).is_empty(),
             "last charge counter removed should leave an empty map"
         );
         assert!(events.iter().any(|e| matches!(
@@ -6455,7 +7363,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            state.objects[&obj_id].counters[&CounterType::Generic("charge".to_string())],
+            state.objects[&obj_id].counters(Reader::Outside)
+                [&CounterType::Generic("charge".to_string())],
             3
         );
     }
@@ -6569,6 +7478,7 @@ mod tests {
                 counter_type: CounterType::Plus1Plus1,
                 count: 1,
                 cause: CounterCause::Other,
+                ability_tag: None,
             }],
             completion: Some(PendingEffectResolved::with_post_actions_without_effect(
                 EffectKind::Token,
@@ -6699,7 +7609,7 @@ mod tests {
             .objects
             .get_mut(&obj_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
         let mut events = Vec::new();
 
@@ -6717,15 +7627,26 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(state.objects[&obj_id].counters[&CounterType::Plus1Plus1], 4);
-        assert_eq!(state.counter_added_this_turn.len(), 1);
-        assert_eq!(state.counter_added_this_turn[0].actor, PlayerId(0));
-        assert_eq!(state.counter_added_this_turn[0].object_id, obj_id);
         assert_eq!(
-            state.counter_added_this_turn[0].counter_type,
+            state.objects[&obj_id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
+            4
+        );
+        assert_eq!(state.counter_added_this_turn.entries().len(), 1);
+        assert_eq!(
+            state.counter_added_this_turn.entries()[0].record.actor,
+            PlayerId(0)
+        );
+        assert_eq!(
+            state.counter_added_this_turn.entries()[0].record.object_id,
+            obj_id
+        );
+        assert_eq!(
+            state.counter_added_this_turn.entries()[0]
+                .record
+                .counter_type,
             CounterType::Plus1Plus1
         );
-        assert_eq!(state.counter_added_this_turn[0].count, 2);
+        assert_eq!(state.counter_added_this_turn.entries()[0].record.count, 2);
     }
 
     #[test]
@@ -6751,7 +7672,7 @@ mod tests {
                 .objects
                 .get_mut(&obj_id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, 1);
         }
         let ability = ResolvedAbility::new(
@@ -6829,7 +7750,7 @@ mod tests {
                 .objects
                 .get_mut(&id)
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Plus1Plus1, 2);
         }
         let ability = resolution_timed(
@@ -6846,15 +7767,15 @@ mod tests {
         resolve_multiply(&mut state, &ability, &mut Vec::new()).unwrap();
 
         assert_eq!(
-            state.objects[&creature_a].counters[&CounterType::Plus1Plus1],
+            state.objects[&creature_a].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             4
         );
         assert_eq!(
-            state.objects[&creature_b].counters[&CounterType::Plus1Plus1],
+            state.objects[&creature_b].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             4
         );
         assert_eq!(
-            state.objects[&opponent_creature].counters[&CounterType::Plus1Plus1],
+            state.objects[&opponent_creature].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             2
         );
     }
@@ -6887,7 +7808,7 @@ mod tests {
         resolve_add(&mut state, &ability, &mut events).unwrap();
 
         assert_eq!(
-            state.objects[&source_id].counters[&CounterType::Plus1Plus1],
+            state.objects[&source_id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             1,
             "SelfRef counter must land on the source object"
         );
@@ -6937,11 +7858,11 @@ mod tests {
         resolve_add(&mut state, &ability, &mut Vec::new()).unwrap();
 
         assert_eq!(
-            state.objects[&creature].counters[&CounterType::Plus1Plus1],
+            state.objects[&creature].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             1
         );
         assert!(!state.objects[&equipment]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Plus1Plus1));
     }
 
@@ -6991,8 +7912,8 @@ mod tests {
         );
         for &id in &[dying_id, sibling_id] {
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.card_types.core_types.push(CoreType::Creature);
         }
 
@@ -7016,6 +7937,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: crate::types::ability::ObjectScope::Source,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target,
@@ -7045,7 +7967,7 @@ mod tests {
         // (it no longer matches the battlefield-filtered target set).
         assert_eq!(
             state.objects[&sibling_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7054,7 +7976,7 @@ mod tests {
         );
         assert!(
             !state.objects[&dying_id]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1),
             "dying copy in graveyard should not receive counters"
         );
@@ -7109,8 +8031,8 @@ mod tests {
             );
             {
                 let d = state.objects.get_mut(&drizzt_id).unwrap();
-                d.power = Some(2);
-                d.toughness = Some(3);
+                d.set_power(Some(2));
+                d.set_toughness(Some(3));
                 d.card_types.core_types.push(CoreType::Creature);
                 d.trigger_definitions.push(dies_trigger.clone());
             }
@@ -7124,8 +8046,8 @@ mod tests {
             );
             {
                 let g = state.objects.get_mut(&dying_id).unwrap();
-                g.power = Some(dying_power);
-                g.toughness = Some(3);
+                g.set_power(Some(dying_power));
+                g.set_toughness(Some(3));
                 g.card_types.core_types.push(CoreType::Creature);
             }
 
@@ -7138,7 +8060,7 @@ mod tests {
             }
 
             state.objects[&drizzt_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -7206,8 +8128,8 @@ mod tests {
         );
         {
             let b = state.objects.get_mut(&brawler_id).unwrap();
-            b.power = Some(5);
-            b.toughness = Some(5);
+            b.set_power(Some(5));
+            b.set_toughness(Some(5));
             b.card_types.core_types.push(CoreType::Creature);
             b.trigger_definitions.push(enters_trigger);
         }
@@ -7222,8 +8144,8 @@ mod tests {
         );
         {
             let e = state.objects.get_mut(&entering_id).unwrap();
-            e.power = Some(3);
-            e.toughness = Some(3);
+            e.set_power(Some(3));
+            e.set_toughness(Some(3));
             e.card_types.core_types.push(CoreType::Creature);
         }
 
@@ -7240,7 +8162,7 @@ mod tests {
         // Railway Brawler's power (5).
         assert_eq!(
             state.objects[&entering_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7285,10 +8207,10 @@ mod tests {
             LKISnapshot {
                 name: "Essence Channeler".to_string(),
                 token_image_ref: None,
-                power: Some(5),
-                toughness: Some(4),
-                base_power: Some(5),
-                base_toughness: Some(4),
+                power: (Some(5)).into(),
+                toughness: (Some(4)).into(),
+                base_power: (Some(5)).into(),
+                base_toughness: (Some(4)).into(),
                 mana_value: 2,
                 controller: PlayerId(0),
                 owner: PlayerId(0),
@@ -7298,7 +8220,7 @@ mod tests {
                 keywords: vec![],
                 colors: vec![],
                 chosen_attributes: Vec::new(),
-                counters: lki_counters,
+                counters: (lki_counters).into(),
                 tapped: false,
                 is_suspected: false,
                 was_prepared: false,
@@ -7328,7 +8250,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&dest_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7365,7 +8287,7 @@ mod tests {
             .objects
             .get_mut(&source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         let mut ability = ResolvedAbility::new(
@@ -7400,7 +8322,9 @@ mod tests {
             "reach guard: the relatch must let the effect find its moved source"
         );
         assert!(
-            state.objects[&source_id].counters.is_empty(),
+            state.objects[&source_id]
+                .counters(Reader::Outside)
+                .is_empty(),
             "reach guard: the live graveyard object carries no counters"
         );
 
@@ -7408,7 +8332,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&dest_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -7443,7 +8367,7 @@ mod tests {
             .objects
             .get_mut(&source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         let mut ability = ResolvedAbility::new(
@@ -7479,7 +8403,7 @@ mod tests {
             .objects
             .get_mut(&source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         assert_ne!(
             state.objects[&source_id].incarnation, captured,
@@ -7494,12 +8418,68 @@ mod tests {
 
         assert_eq!(
             state.objects[&dest_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
             "the recipient gets the returned source's current counters, not the departed 2"
         );
+    }
+
+    /// CR 608.2c + CR 122.5: a counter move starts its own total at zero, so a
+    /// move that does nothing never leaves an earlier instruction's amount.
+    #[test]
+    fn counter_move_publishes_its_own_total() {
+        // Synthetic: no printed card puts an amount-producing instruction before
+        // a counter move and reads the amount after it (nearest: Tester of the
+        // Tangential, whose move is a separate reflexive resolution).
+        let mut state = GameState::new_two_player(42);
+        let source_id = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Counter Source".to_string(),
+            Zone::Battlefield,
+        );
+        let dest_id = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Counter Destination".to_string(),
+            Zone::Battlefield,
+        );
+        let ability = ResolvedAbility::new(
+            Effect::MoveCounters {
+                source: TargetFilter::SelfRef,
+                counter_type: Some(CounterType::Plus1Plus1),
+                count: None,
+                mode: CounterTransferMode::Move,
+                selection: CounterMoveSelection::StackTarget,
+                target: TargetFilter::Any,
+            },
+            vec![TargetRef::Object(dest_id)],
+            source_id,
+            PlayerId(0),
+        );
+
+        for held in [0, 2] {
+            if held > 0 {
+                state
+                    .objects
+                    .get_mut(&source_id)
+                    .unwrap()
+                    .counters_mut(Reader::Outside)
+                    .insert(CounterType::Plus1Plus1, held);
+            }
+            state.last_effect_amount = Some(5);
+            state.last_effect_count = Some(5);
+
+            resolve_move(&mut state, &ability, &mut Vec::new()).unwrap();
+
+            let moved = i32::try_from(held).unwrap();
+            assert_eq!(state.last_effect_amount, Some(moved));
+            assert_eq!(state.last_effect_count, Some(moved));
+        }
     }
 
     #[test]
@@ -7523,13 +8503,13 @@ mod tests {
             .objects
             .get_mut(&source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 5);
         state
             .objects
             .get_mut(&dest_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let ability = ResolvedAbility::new(
@@ -7551,7 +8531,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7559,7 +8539,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&dest_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7599,7 +8579,7 @@ mod tests {
             .objects
             .get_mut(&source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         let mut repl = ReplacementDefinition::new(ReplacementEvent::AddCounter);
         repl.valid_card = Some(TargetFilter::SelfRef);
@@ -7625,7 +8605,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7633,7 +8613,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&dest_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7684,7 +8664,7 @@ mod tests {
             .objects
             .get_mut(&source_id)
             .expect("counter source exists")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
         install_noncommuting_counter_replacements(&mut state);
         state.push_counter_moves(PendingCounterMoveQueue {
@@ -7759,7 +8739,7 @@ mod tests {
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
         assert_eq!(
             state.objects[&source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -7767,7 +8747,7 @@ mod tests {
         );
         assert!(
             state.objects[&destination_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -7797,22 +8777,30 @@ mod tests {
                 .objects
                 .get_mut(&source_id)
                 .expect("counter-removal source exists");
-            source.counters.insert(CounterType::Plus1Plus1, 1);
-            source.counters.insert(charge.clone(), 1);
+            source
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
+            source
+                .counters_mut(Reader::Outside)
+                .insert(charge.clone(), 1);
         }
         install_counter_removal_optional_replacement(&mut state);
         state.waiting_for = WaitingFor::RemoveCountersChoice {
             player: PlayerId(0),
-            source_id,
-            counter_type: None,
-            available: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
+            available: vec![crate::types::game_state::CounterRemovalBudget {
+                object_id: source_id,
+                counters: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
+            }],
             max_total: None,
+            min_total: 0,
+            optionality: Default::default(),
+            result_producer: None,
             pending_effect: Box::new(make_counter_ability(
                 Effect::RemoveCounter {
                     counter_type: None,
                     count: QuantityExpr::Fixed { value: -1 },
                     target: TargetFilter::Any,
-                    scope: crate::types::ability::EffectScope::Single,
+                    scope: CounterRemovalScope::Single,
                 },
                 source_id,
             )),
@@ -7821,16 +8809,18 @@ mod tests {
         apply_as_current(
             &mut state,
             GameAction::ChooseCountersToRemove {
-                selections: vec![
-                    CounterRemoveChoice {
+                response: CounterRemovalResponse::Remove(vec![
+                    CounterCostChoice {
+                        object_id: source_id,
                         counter_type: CounterType::Plus1Plus1,
                         count: 1,
                     },
-                    CounterRemoveChoice {
+                    CounterCostChoice {
+                        object_id: source_id,
                         counter_type: charge.clone(),
                         count: 1,
                     },
-                ],
+                ]),
             },
         )
         .expect("production removal choice creates its first replacement prompt");
@@ -7892,7 +8882,9 @@ mod tests {
         assert!(state.active_counter_removals().is_none());
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
         assert_eq!(state.last_effect_count, Some(2));
-        assert!(state.objects[&source_id].counters.is_empty());
+        assert!(state.objects[&source_id]
+            .counters(Reader::Outside)
+            .is_empty());
     }
 
     /// Heartmender's mass removal ("remove a -1/-1 counter from each creature you
@@ -7923,7 +8915,7 @@ mod tests {
                 .objects
                 .get_mut(&ids[index])
                 .unwrap()
-                .counters
+                .counters_mut(Reader::Outside)
                 .insert(CounterType::Minus1Minus1, 1);
         }
         install_counter_removal_optional_replacement(&mut state);
@@ -7932,7 +8924,7 @@ mod tests {
                 counter_type: Some(CounterType::Minus1Minus1),
                 count: QuantityExpr::Fixed { value: 1 },
                 target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
-                scope: EffectScope::All,
+                scope: CounterRemovalScope::All,
             },
             vec![],
             ids[0],
@@ -7976,7 +8968,7 @@ mod tests {
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
         assert_eq!(state.last_effect_count, Some(1));
         assert!(ids.iter().all(|id| !state.objects[id]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Minus1Minus1)));
     }
 
@@ -8032,11 +9024,11 @@ mod tests {
         assert!(queue.remaining.is_empty());
         assert_eq!(queue.applied_total, 1, "the first removal settled");
         assert!(!state.objects[&ids[1]]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Minus1Minus1));
         assert_eq!(
             state.objects[&ids[3]]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1),
             Some(&1),
             "the second removal has not happened yet"
@@ -8048,7 +9040,7 @@ mod tests {
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
         assert_eq!(state.last_effect_count, Some(2));
         assert!(ids.iter().all(|id| !state.objects[id]
-            .counters
+            .counters(Reader::Outside)
             .contains_key(&CounterType::Minus1Minus1)));
     }
 
@@ -8072,22 +9064,30 @@ mod tests {
                 .objects
                 .get_mut(&source_id)
                 .expect("counter-removal source exists");
-            source.counters.insert(CounterType::Plus1Plus1, 1);
-            source.counters.insert(charge.clone(), 1);
+            source
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
+            source
+                .counters_mut(Reader::Outside)
+                .insert(charge.clone(), 1);
         }
         install_counter_removal_optional_replacement(&mut state);
         state.waiting_for = WaitingFor::RemoveCountersChoice {
             player: PlayerId(0),
-            source_id,
-            counter_type: None,
-            available: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
+            available: vec![crate::types::game_state::CounterRemovalBudget {
+                object_id: source_id,
+                counters: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
+            }],
             max_total: None,
+            min_total: 0,
+            optionality: Default::default(),
+            result_producer: None,
             pending_effect: Box::new(make_counter_ability(
                 Effect::RemoveCounter {
                     counter_type: None,
                     count: QuantityExpr::Fixed { value: -1 },
                     target: TargetFilter::Any,
-                    scope: crate::types::ability::EffectScope::Single,
+                    scope: CounterRemovalScope::Single,
                 },
                 source_id,
             )),
@@ -8095,16 +9095,18 @@ mod tests {
         apply_as_current(
             &mut state,
             GameAction::ChooseCountersToRemove {
-                selections: vec![
-                    CounterRemoveChoice {
+                response: CounterRemovalResponse::Remove(vec![
+                    CounterCostChoice {
+                        object_id: source_id,
                         counter_type: CounterType::Plus1Plus1,
                         count: 1,
                     },
-                    CounterRemoveChoice {
+                    CounterCostChoice {
+                        object_id: source_id,
                         counter_type: charge.clone(),
                         count: 1,
                     },
-                ],
+                ]),
             },
         )
         .expect("production removal choice creates its first replacement prompt");
@@ -8154,7 +9156,9 @@ mod tests {
         assert!(state.active_counter_removals().is_none());
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
         assert_eq!(state.last_effect_count, Some(2));
-        assert!(state.objects[&source_id].counters.is_empty());
+        assert!(state.objects[&source_id]
+            .counters(Reader::Outside)
+            .is_empty());
     }
 
     /// CR 122.1 + CR 614.1 + CR 608.2h: a v1 queue did not retain the actual
@@ -8178,22 +9182,30 @@ mod tests {
                 .objects
                 .get_mut(&source_id)
                 .expect("counter-removal source exists");
-            source.counters.insert(CounterType::Plus1Plus1, 1);
-            source.counters.insert(charge.clone(), 1);
+            source
+                .counters_mut(Reader::Outside)
+                .insert(CounterType::Plus1Plus1, 1);
+            source
+                .counters_mut(Reader::Outside)
+                .insert(charge.clone(), 1);
         }
         install_counter_removal_optional_replacement(&mut state);
         state.waiting_for = WaitingFor::RemoveCountersChoice {
             player: PlayerId(0),
-            source_id,
-            counter_type: None,
-            available: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
+            available: vec![crate::types::game_state::CounterRemovalBudget {
+                object_id: source_id,
+                counters: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
+            }],
             max_total: None,
+            min_total: 0,
+            optionality: Default::default(),
+            result_producer: None,
             pending_effect: Box::new(make_counter_ability(
                 Effect::RemoveCounter {
                     counter_type: None,
                     count: QuantityExpr::Fixed { value: -1 },
                     target: TargetFilter::Any,
-                    scope: crate::types::ability::EffectScope::Single,
+                    scope: CounterRemovalScope::Single,
                 },
                 source_id,
             )),
@@ -8201,16 +9213,18 @@ mod tests {
         apply_as_current(
             &mut state,
             GameAction::ChooseCountersToRemove {
-                selections: vec![
-                    CounterRemoveChoice {
+                response: CounterRemovalResponse::Remove(vec![
+                    CounterCostChoice {
+                        object_id: source_id,
                         counter_type: CounterType::Plus1Plus1,
                         count: 1,
                     },
-                    CounterRemoveChoice {
+                    CounterCostChoice {
+                        object_id: source_id,
                         counter_type: charge.clone(),
                         count: 1,
                     },
-                ],
+                ]),
             },
         )
         .expect("first removal creates its replacement prompt");
@@ -8257,7 +9271,9 @@ mod tests {
         assert!(state.active_counter_removals().is_none());
         assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
         assert_eq!(state.last_effect_count, Some(2));
-        assert!(state.objects[&source_id].counters.is_empty());
+        assert!(state.objects[&source_id]
+            .counters(Reader::Outside)
+            .is_empty());
     }
 
     /// CR 122.1 + CR 616.1: the production multi-target counter-addition
@@ -8343,7 +9359,7 @@ mod tests {
         for object_id in [first, second] {
             assert!(
                 state.objects[&object_id]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Plus1Plus1)
                     .copied()
                     .unwrap_or(0)
@@ -8374,7 +9390,7 @@ mod tests {
             .objects
             .get_mut(&source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
         install_no_counters_replacement(&mut state, dest_id);
 
@@ -8392,7 +9408,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -8400,7 +9416,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&dest_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -8440,7 +9456,7 @@ mod tests {
             .objects
             .get_mut(&counter_source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 2);
 
         let ability = ResolvedAbility::new(
@@ -8465,7 +9481,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&counter_source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -8473,7 +9489,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&dest_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -8481,7 +9497,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&ability_source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -8517,13 +9533,13 @@ mod tests {
             .objects
             .get_mut(&counter_source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 5);
         state
             .objects
             .get_mut(&dest_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let mut ability = ResolvedAbility::new(
@@ -8554,7 +9570,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&counter_source_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -8562,7 +9578,7 @@ mod tests {
         );
         assert_eq!(
             state.objects[&dest_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -8598,13 +9614,13 @@ mod tests {
             .objects
             .get_mut(&counter_source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 3);
         state
             .objects
             .get_mut(&counter_source_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Loyalty, 2);
 
         let ability = ResolvedAbility::new(
@@ -8718,8 +9734,9 @@ mod tests {
         );
         // Seed pre-existing 4 loyalty counters (planeswalker on battlefield).
         let obj = state.objects.get_mut(&pw_id).unwrap();
-        obj.loyalty = Some(4);
-        obj.counters.insert(CounterType::Loyalty, 4);
+        obj.set_loyalty(Some(4));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 4);
 
         let mut events = Vec::new();
         add_counter_with_replacement(
@@ -8734,12 +9751,14 @@ mod tests {
 
         let obj = &state.objects[&pw_id];
         assert_eq!(
-            obj.counters.get(&CounterType::Loyalty).copied(),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Loyalty)
+                .copied(),
             Some(5),
             "counter map must reflect the increment"
         );
         assert_eq!(
-            obj.loyalty,
+            obj.loyalty(Reader::Outside),
             Some(5),
             "obj.loyalty must mirror counters[Loyalty] (CR 306.5c)"
         );
@@ -8758,8 +9777,9 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&pw_id).unwrap();
-        obj.loyalty = Some(3);
-        obj.counters.insert(CounterType::Loyalty, 3);
+        obj.set_loyalty(Some(3));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 3);
 
         let mut events = Vec::new();
         // Damage exceeds loyalty — must clamp to 0, not underflow.
@@ -8772,11 +9792,13 @@ mod tests {
         // removing a counter that was never present are still pruned — see
         // `apply_counter_removal`.)
         assert_eq!(
-            obj.counters.get(&CounterType::Loyalty).copied(),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Loyalty)
+                .copied(),
             Some(0),
             "drained loyalty entry must persist at 0, not be pruned away"
         );
-        assert_eq!(obj.loyalty, Some(0));
+        assert_eq!(obj.loyalty(Reader::Outside), Some(0));
     }
 
     /// CR 306.5c (hybrid model): removing loyalty from an object that was NOT
@@ -8797,14 +9819,14 @@ mod tests {
         );
         let obj = state.objects.get_mut(&pw_id).unwrap();
         // Loyalty present as a field (Copy-layer value) but NO loyalty counter.
-        obj.loyalty = Some(5);
+        obj.set_loyalty(Some(5));
 
         let mut events = Vec::new();
         remove_counter_with_replacement(&mut state, pw_id, CounterType::Loyalty, 1, &mut events);
 
         assert!(
             !state.objects[&pw_id]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Loyalty),
             "removing an untracked loyalty counter must not create a persistent 0 entry",
         );
@@ -8823,8 +9845,9 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&battle_id).unwrap();
-        obj.defense = Some(4);
-        obj.counters.insert(CounterType::Defense, 4);
+        obj.set_defense(Some(4));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Defense, 4);
 
         let mut events = Vec::new();
         add_counter_with_replacement(
@@ -8836,10 +9859,10 @@ mod tests {
             CounterCause::ResolvingEffect,
             &mut events,
         );
-        assert_eq!(state.objects[&battle_id].defense, Some(6));
+        assert_eq!(state.objects[&battle_id].defense(Reader::Outside), Some(6));
         assert_eq!(
             state.objects[&battle_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Defense)
                 .copied(),
             Some(6)
@@ -8852,10 +9875,10 @@ mod tests {
             3,
             &mut events,
         );
-        assert_eq!(state.objects[&battle_id].defense, Some(3));
+        assert_eq!(state.objects[&battle_id].defense(Reader::Outside), Some(3));
         assert_eq!(
             state.objects[&battle_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Defense)
                 .copied(),
             Some(3)
@@ -8882,8 +9905,9 @@ mod tests {
         obj.card_types.core_types.push(CoreType::Planeswalker);
         // Base printed loyalty 4; counter map starts in sync.
         obj.base_loyalty = Some(4);
-        obj.loyalty = Some(4);
-        obj.counters.insert(CounterType::Loyalty, 4);
+        obj.set_loyalty(Some(4));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 4);
 
         let mut events = Vec::new();
         add_counter_with_replacement(
@@ -8895,19 +9919,19 @@ mod tests {
             CounterCause::ResolvingEffect,
             &mut events,
         );
-        assert_eq!(state.objects[&pw_id].loyalty, Some(5));
+        assert_eq!(state.objects[&pw_id].loyalty(Reader::Outside), Some(5));
 
         // Force layer re-evaluation: should re-derive obj.loyalty from the
         // counter map and land on the same value.
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&pw_id].loyalty,
+            state.objects[&pw_id].loyalty(Reader::Outside),
             Some(5),
             "obj.loyalty must remain 5 after layer reset+re-derive"
         );
         assert_eq!(
             state.objects[&pw_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty)
                 .copied(),
             Some(5),
@@ -8939,19 +9963,20 @@ mod tests {
         obj.card_types.core_types.push(CoreType::Planeswalker);
         // Printed loyalty 4; currently at 7 (entered at 4, gained 3).
         obj.base_loyalty = Some(4);
-        obj.loyalty = Some(7);
-        obj.counters.insert(CounterType::Loyalty, 7);
+        obj.set_loyalty(Some(7));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 7);
 
         let mut events = Vec::new();
         // A "-7" loyalty ability (or 7+ damage) routes through the resolver.
         remove_counter_with_replacement(&mut state, pw_id, CounterType::Loyalty, 7, &mut events);
-        assert_eq!(state.objects[&pw_id].loyalty, Some(0));
+        assert_eq!(state.objects[&pw_id].loyalty(Reader::Outside), Some(0));
         // CR 306.5c: the drained loyalty entry persists at 0 (it was genuinely
         // tracked) so the layer re-derive can distinguish "tracked, drained to 0"
         // from "not counter-tracked" (absent entry → fall back to base).
         assert_eq!(
             state.objects[&pw_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty)
                 .copied(),
             Some(0),
@@ -8962,7 +9987,7 @@ mod tests {
         // NOT revert to base_loyalty (4).
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects[&pw_id].loyalty,
+            state.objects[&pw_id].loyalty(Reader::Outside),
             Some(0),
             "drained planeswalker must read 0 after layer re-derive, not snap back to printed 4",
         );
@@ -8985,8 +10010,9 @@ mod tests {
         );
         let obj = state.objects.get_mut(&pw_id).unwrap();
         obj.base_loyalty = Some(4);
-        obj.loyalty = Some(4);
-        obj.counters.insert(CounterType::Loyalty, 4);
+        obj.set_loyalty(Some(4));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 4);
 
         let mut events = Vec::new();
         // Trigger 1 fires.
@@ -8999,10 +10025,10 @@ mod tests {
             CounterCause::ResolvingEffect,
             &mut events,
         );
-        assert_eq!(state.objects[&pw_id].loyalty, Some(5));
+        assert_eq!(state.objects[&pw_id].loyalty(Reader::Outside), Some(5));
         assert_eq!(
             state.objects[&pw_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty)
                 .copied(),
             Some(5)
@@ -9019,13 +10045,13 @@ mod tests {
             &mut events,
         );
         assert_eq!(
-            state.objects[&pw_id].loyalty,
+            state.objects[&pw_id].loyalty(Reader::Outside),
             Some(6),
             "second trigger must take loyalty 5 → 6, not regress to 1"
         );
         assert_eq!(
             state.objects[&pw_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty)
                 .copied(),
             Some(6)
@@ -9082,7 +10108,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&pw_id).unwrap();
         obj.card_types.core_types.push(CoreType::Planeswalker);
-        obj.loyalty = Some(3);
+        obj.set_loyalty(Some(3));
         obj.base_loyalty = Some(3);
 
         let intrinsic = vec![(CounterType::Loyalty, 3u32)];
@@ -9091,12 +10117,14 @@ mod tests {
 
         let obj = &state.objects[&pw_id];
         assert_eq!(
-            obj.counters.get(&CounterType::Loyalty).copied(),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Loyalty)
+                .copied(),
             Some(6),
             "Doubling-class replacement must double the intrinsic 3 → 6"
         );
         assert_eq!(
-            obj.loyalty,
+            obj.loyalty(Reader::Outside),
             Some(6),
             "obj.loyalty must mirror the doubled counter count"
         );
@@ -9154,7 +10182,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&obj_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(4),
@@ -9224,7 +10252,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&opp_creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(4),
@@ -9285,7 +10313,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&p1_creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
@@ -9345,7 +10373,7 @@ mod tests {
 
         assert!(
             state.objects[&keepers_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -9381,7 +10409,7 @@ mod tests {
 
         assert!(
             state.objects[&keepers_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1)
                 .copied()
                 .unwrap_or(0)
@@ -9418,7 +10446,9 @@ mod tests {
         );
 
         assert!(
-            state.objects[&keepers_id].counters.is_empty(),
+            state.objects[&keepers_id]
+                .counters(Reader::Outside)
+                .is_empty(),
             "no counters of any type may land on Melira's Keepers"
         );
     }
@@ -9459,14 +10489,16 @@ mod tests {
 
         assert_eq!(
             state.objects[&bystander_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(2),
             "the bystander must receive +1/+1 counters normally; the replacement is self-scoped"
         );
         assert!(
-            state.objects[&keepers_id].counters.is_empty(),
+            state.objects[&keepers_id]
+                .counters(Reader::Outside)
+                .is_empty(),
             "Melira's Keepers must not have any counters from a placement targeting another object"
         );
     }
@@ -9513,7 +10545,9 @@ mod tests {
                 &mut events,
             );
             assert!(
-                state.objects[&keepers_id].counters.is_empty(),
+                state.objects[&keepers_id]
+                    .counters(Reader::Outside)
+                    .is_empty(),
                 "battlefield-resident Keepers must suppress counters (sanity check)"
             );
         }
@@ -9536,7 +10570,7 @@ mod tests {
 
         assert_eq!(
             state.objects[&keepers_id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -9604,8 +10638,10 @@ mod tests {
             .objects
             .get_mut(&target)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 2);
+
+        assert!(counter_removal_budgets(&state, [target], &CounterMatch::Any).is_empty());
 
         let mut events = Vec::new();
         remove_counter_with_replacement(&mut state, target, CounterType::Stun, 1, &mut events);
@@ -9613,7 +10649,7 @@ mod tests {
         // Counter must remain unchanged.
         assert_eq!(
             state.objects[&target]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Stun)
                 .copied(),
             Some(2),
@@ -9654,7 +10690,7 @@ mod tests {
             .objects
             .get_mut(&target)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
 
         let mut events = Vec::new();
@@ -9663,7 +10699,7 @@ mod tests {
         // Counter must be removed.
         assert!(
             !state.objects[&target]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Stun),
             "stun counter must be removed when no prohibition exists"
         );
@@ -9720,7 +10756,7 @@ mod tests {
             .objects
             .get_mut(&source_perm)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
 
         // Destination for the move.
@@ -9755,7 +10791,7 @@ mod tests {
         assert!(result, "move must return true when blocked");
         assert_eq!(
             state.objects[&source_perm]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Stun)
                 .copied(),
             Some(1),
@@ -9763,7 +10799,7 @@ mod tests {
         );
         assert!(
             !state.objects[&dest]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Stun),
             "destination must not receive the counter when move is blocked"
         );
@@ -9792,7 +10828,7 @@ mod tests {
             .objects
             .get_mut(&source_perm)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Stun, 1);
 
         let dest = create_object(
@@ -9825,13 +10861,13 @@ mod tests {
         assert!(result, "move must succeed without prohibition");
         assert!(
             !state.objects[&source_perm]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Stun),
             "stun counter must be removed from source after move"
         );
         assert_eq!(
             state.objects[&dest]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Stun)
                 .copied(),
             Some(1),
@@ -9927,7 +10963,9 @@ mod tests {
             );
             let liminal_entry =
                 |entry_events| PendingCounterPostAction::FinalizeCommittedLiminalTokenEntry {
+                    required_attack: None,
                     blocking_attacker: None,
+                    blocking_choice: Default::default(),
                     object_id,
                     name: "Saproling".to_string(),
                     source_id,
@@ -9943,7 +10981,9 @@ mod tests {
                 };
             let action = match route {
                 Route::FinalizeCopyTokenEntry => PendingCounterPostAction::FinalizeCopyTokenEntry {
+                    required_attack: None,
                     blocking_attacker: None,
+                    blocking_choice: Default::default(),
                     object_id,
                     name: "Saproling".to_string(),
                     enters_attacking: false,
@@ -9952,6 +10992,7 @@ mod tests {
                     controller: PlayerId(0),
                 },
                 Route::FinalizeTokenEntry => PendingCounterPostAction::FinalizeTokenEntry {
+                    required_attack: None,
                     object_id,
                     name: "Saproling".to_string(),
                     attach_to: None,
@@ -9964,7 +11005,9 @@ mod tests {
                 // without needing an `, except` body.
                 Route::ApplyCopyTokenModificationsAndFinalize => {
                     PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
+                        required_attack: None,
                         blocking_attacker: None,
+                        blocking_choice: Default::default(),
                         object_id,
                         name: "Saproling".to_string(),
                         enters_attacking: false,
@@ -9972,6 +11015,7 @@ mod tests {
                             crate::types::ability::EntryAttackDestination::AnyDefender,
                         source_id,
                         controller: PlayerId(0),
+                        choose_defender: false,
                         remaining_modifications: Vec::new(),
                         donor: None,
                     }
@@ -10280,7 +11324,9 @@ mod tests {
             );
             let action = match route {
                 Route::FinalizeCopyTokenEntry => PendingCounterPostAction::FinalizeCopyTokenEntry {
+                    required_attack: None,
                     blocking_attacker: None,
+                    blocking_choice: Default::default(),
                     object_id,
                     name: "Copy Token".to_string(),
                     enters_attacking: false,
@@ -10290,7 +11336,9 @@ mod tests {
                 },
                 Route::ApplyCopyTokenModificationsAndFinalize => {
                     PendingCounterPostAction::ApplyCopyTokenModificationsAndFinalize {
+                        required_attack: None,
                         blocking_attacker: None,
+                        blocking_choice: Default::default(),
                         object_id,
                         name: "Copy Token".to_string(),
                         enters_attacking: false,
@@ -10298,6 +11346,7 @@ mod tests {
                             crate::types::ability::EntryAttackDestination::AnyDefender,
                         source_id,
                         controller: PlayerId(0),
+                        choose_defender: false,
                         remaining_modifications: Vec::new(),
                         donor: None,
                     }
@@ -10388,6 +11437,7 @@ mod tests {
                     ResolutionFrame::Proliferate(PendingProliferateActions {
                         actor: PlayerId(0),
                         source_id: ObjectId(77),
+                        referent_set: None,
                         remaining: 1,
                     }),
                     WaitingFor::ProliferateChoice {
@@ -10675,15 +11725,15 @@ mod tests {
 
         for read in &read_orders {
             let mut mass_finite = read.clone();
-            order_untyped_removal_kinds(&mut mass_finite, EffectScope::All, 1);
+            order_untyped_removal_kinds(&mut mass_finite, CounterRemovalScope::All, 1);
             assert_eq!(mass_finite, sorted, "mass finite from {read:?}");
 
             let mut single_remove_all = read.clone();
-            order_untyped_removal_kinds(&mut single_remove_all, EffectScope::Single, -1);
+            order_untyped_removal_kinds(&mut single_remove_all, CounterRemovalScope::Single, -1);
             assert_eq!(single_remove_all, sorted, "single remove-all from {read:?}");
 
             let mut single_finite = read.clone();
-            order_untyped_removal_kinds(&mut single_finite, EffectScope::Single, 1);
+            order_untyped_removal_kinds(&mut single_finite, CounterRemovalScope::Single, 1);
             assert_eq!(&single_finite, read, "single finite keeps {read:?}");
         }
     }
@@ -10713,6 +11763,8 @@ mod same_number_overflow_tests {
             count,
             actor: PlayerId(1),
             instruction_lead: None,
+            zone: None,
+            battlefield_incarnation: Default::default(),
         }
     }
 
@@ -10753,7 +11805,11 @@ mod same_number_overflow_tests {
     }
 
     fn count_on(state: &GameState, id: ObjectId, kind: &CounterType) -> u32 {
-        state.objects[&id].counters.get(kind).copied().unwrap_or(0)
+        state.objects[&id]
+            .counters(Reader::Outside)
+            .get(kind)
+            .copied()
+            .unwrap_or(0)
     }
 
     fn added(events: &[GameEvent], kind: &CounterType) -> Vec<u32> {
@@ -10786,7 +11842,7 @@ mod same_number_overflow_tests {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(charge(), u32::MAX);
         let mut events = Vec::new();
         add_counter_with_replacement(

@@ -42,7 +42,7 @@ pub fn resolve(
     }
 
     // Present the choice: rummage one card or skip.
-    state.waiting_for = WaitingFor::LearnChoice { player, hand_cards };
+    state.set_waiting_for(WaitingFor::LearnChoice { player, hand_cards });
     Ok(())
 }
 
@@ -60,6 +60,8 @@ pub(crate) fn lesson_search_ability(source_id: ObjectId, controller: PlayerId) -
             reveal: true,
             destination: Zone::Hand,
             source_pool: OutsideGameSourcePool::Sideboard,
+            selection_constraint: Default::default(),
+            opponent_choice: None,
         },
         vec![],
         source_id,

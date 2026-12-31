@@ -3,10 +3,9 @@ import { useTranslation } from "react-i18next";
 
 import type { DeckEntry } from "../../services/deckParser";
 import type { ParsedItem, UnsupportedCard } from "../../services/deckCompatibility";
-import { hasAlternatePrintingsSync } from "../../services/scryfall";
 import { OWNS_TAP_ATTRIBUTE } from "../../hooks/useLongPress";
 import { mouseHoverPreview, type CardHoverHandler } from "./hoverPreview";
-import { useDeckCardMenuTrigger, useDeckEntryPrinting } from "./deckGrouping";
+import { useDeckCardMenuTrigger, useDeckEntryPrinting, useHasAlternatePrintings } from "./deckGrouping";
 import { UnsupportedGapList } from "./UnsupportedGapList";
 
 const CATEGORY_COLORS: Record<string, string> = {
@@ -174,7 +173,7 @@ export function CardEntryRow({
   const incrementAllowed = canIncrement?.(entry.name) ?? true;
   const [expanded, setExpanded] = useState(false);
   const { oracleId, scryfallId } = useDeckEntryPrinting(entry);
-  const hasAlternates = oracleId ? hasAlternatePrintingsSync(oracleId) : false;
+  const hasAlternates = useHasAlternatePrintings(oracleId);
   const hoverInfo = { name: entry.name, scryfallId, sourcePrinting: entry.sourcePrinting };
   // Same-name rows differ only by printing, so their controls name it too.
   const controlName = printingLabel ? `${entry.name} (${printingLabel})` : entry.name;

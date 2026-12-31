@@ -1,5 +1,6 @@
 //! Issue #1343: click-mode M1M1 counters must update power/toughness display.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::counter::CounterType;
@@ -23,10 +24,11 @@ fn debug_modify_counters_m1m1_updates_power_toughness() {
 
     let obj = &runner.state().objects[&creature];
     assert_eq!(
-        obj.counters.get(&CounterType::Minus1Minus1),
+        obj.counters(Reader::Outside)
+            .get(&CounterType::Minus1Minus1),
         Some(&1),
         "M1M1 counter should be stored as typed Minus1Minus1"
     );
-    assert_eq!(obj.power, Some(1));
-    assert_eq!(obj.toughness, Some(1));
+    assert_eq!(obj.power(Reader::Outside), Some(1));
+    assert_eq!(obj.toughness(Reader::Outside), Some(1));
 }

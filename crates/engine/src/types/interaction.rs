@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_INTERACTION_LIST_LEN: usize = 10_000;
 
-/// CR 732.2a: the most count-axis elements one loop-shortcut offer publishes magnitudes for.
+/// CR 733.2a: the most count-axis elements one loop-shortcut offer publishes magnitudes for.
 ///
 /// Two grounds, both bounds rather than preferences. It must be at least 3, because the
 /// published sample always carries the count window's own `min`, `suggested` and `max`. And it
@@ -114,9 +114,6 @@ pub struct InteractionWaitingForKind {
     pub simultaneous: Option<SimultaneousDecisionKind>,
     pub terminal: bool,
     pub code: InteractionWaitingForCode,
-    /// Preference actions are refused while this holds (a shortcut window is open).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub preferences_frozen: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,6 +352,10 @@ pub enum InteractionManaSpellProperty {
     NoAbilities,
     /// CR 202.1 + CR 107.3: printed mana cost has no `{X}`.
     WithoutXInManaCost,
+    /// CR 205.2a + CR 106.6: the spell is not a creature spell.
+    Noncreature,
+    /// CR 702.33a + CR 702.33d + CR 106.6: the spell was kicked.
+    Kicked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -600,6 +601,7 @@ pub enum InteractionActionCode {
     RespondToSpliceOffer,
     DecideOptionalEffectAndRemember,
     PayUnlessCost,
+    SayPhrase,
     ChooseUnlessCostBranch,
     ChooseActivationCostBranch,
     PayCombatTax,
@@ -632,6 +634,7 @@ pub enum InteractionActionCode {
     SetPriorityYield,
     SetMayTriggerAutoChoice,
     SetTriggerOrderTemplate,
+    SetLoopRecordingKey,
     AssignCombatDamage,
     AssignBlockerDamage,
     DistributeAmong,
@@ -768,6 +771,8 @@ pub enum InteractionRoleCode {
     CastingCost,
     VoteOption,
     VoteCandidate,
+    /// An object one repetition of a loop shortcut changes.
+    Changed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -915,12 +920,17 @@ pub enum InteractionRelationSourceConstraint {
 #[cfg_attr(feature = "interaction-bindings", ts(rename_all = "camelCase"))]
 pub enum InteractionShortcutPointKind {
     Targets,
+    /// CR 508.1b: which player, planeswalker or battle an attacking creature attacks — chosen, not
+    /// targeted (CR 115.1).
+    Defender,
     ConvokeTaps,
     Mode,
     MayChoice,
     UnlessBreak,
     ManaColor,
     Order,
+    /// CR 514.1: the cleanup discard, whose cards are chosen live.
+    CleanupDiscard,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -945,7 +955,7 @@ pub struct InteractionShortcutPoint {
 pub struct InteractionShortcutPin {
     pub group: u32,
     pub choice_ids: Vec<InteractionChoiceId>,
-    /// CR 732.2a + CR 601.2c: the SEGMENT LENGTHS of the announcement sequence
+    /// CR 733.2a + CR 601.2c: the SEGMENT LENGTHS of the announcement sequence
     /// `choice_ids` names, positionally and one-for-one — how many repetitions each
     /// announced subject takes. Empty on every pin that answers its point per
     /// position.
@@ -956,7 +966,7 @@ pub struct InteractionShortcutPin {
     /// boundary while the total stays exact — so a segment starting at the last index is
     /// admitted and stays announced, yet realizes no repetition at all.
     ///
-    /// CR 732.2a + CR 732.2c: a proposal describes the choices acceptance then takes,
+    /// CR 733.2a + CR 733.2c: a proposal describes the choices acceptance then takes,
     /// so a sequence is admissible only where the count it partitions is already known.
     /// A pin is SEQUENCED on either limb — it carries `amounts`, or its `choice_ids`
     /// outnumber the point's published `max` — and both limbs bind the same partition,
@@ -997,6 +1007,8 @@ pub enum InteractionResponseSpec {
         min_total: u32,
         max_total: u32,
         exact_total: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decline_choice: Option<InteractionChoiceId>,
     },
     AssignDamage {
         total: u32,
@@ -1058,7 +1070,7 @@ pub enum InteractionResponseSpec {
         max: u32,
         confirm: ConfirmSemantics,
     },
-    /// CR 732.2a: the loop-shortcut declaration. `count` is the picker's window and
+    /// CR 733.2a: the loop-shortcut declaration. `count` is the picker's window and
     /// `preview` states what the counts inside that window actually DO, per axis — see
     /// [`InteractionShortcutPreview`] for why each element's count travels with its
     /// magnitudes.
@@ -1073,20 +1085,26 @@ pub enum InteractionResponseSpec {
     /// The doc lives on the VARIANT rather than on `preview`: ts_rs emits field docs into
     /// the generated bindings as JSDoc but drops variant docs, and a comment block in the
     /// middle of a union keeps that file from being one declaration per line.
+    ///
+    /// `period` states one repetition — its net change (`None` without a signature), the objects
+    /// it changes and the cards whose abilities make it up — and is absent when the offer states
+    /// none of these.
     Shortcut {
         count: InteractionShortcutCountSpec,
         points: Vec<InteractionShortcutPoint>,
         allow_decline: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         preview: Vec<InteractionShortcutPreview>,
-        /// CR 732.2a: the outcome the engine projects for the ending the declarer selects —
+        /// CR 733.2a: the outcome the engine projects for the ending the declarer selects —
         /// `None` where no ending the picker admits reaches one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<InteractionShortcutOutcome>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        period: Option<InteractionShortcutPeriod>,
         confirm: ConfirmSemantics,
     },
-    /// CR 732.2b + CR 732.2c: the proposal this player is being asked to accept, published so
-    /// the responder can judge the object CR 732.2b gives them the right to shorten.
+    /// CR 733.2b + CR 733.2c: the proposal this player is being asked to accept, published so
+    /// the responder can judge the object CR 733.2b gives them the right to shorten.
     ///
     /// `points` are READ-ONLY statement points — one per decision the declaration answered AND
     /// this vocabulary can state, in the declaration's own order. `read_only` is `true` on every
@@ -1106,8 +1124,8 @@ pub enum InteractionResponseSpec {
     /// order-only one, and one whose segments cannot be read back
     /// against the announced-target decision's own published ids and total. A declaration whose
     /// partition IS stated and whose magnitudes are not — a proposal carrying no per-period
-    /// signature, or one whose per-slot life charge resolves to a seat the declaration never
-    /// announces (CR 119.3) — is published with its allocation and an EMPTY entry list: segment
+    /// signature, or one whose announced seats do not carry the period's life charge (CR 119.3)
+    /// — is published with its allocation and an EMPTY entry list: segment
     /// lengths are not magnitudes, and a responder judging accept-or-shorten against half the
     /// proposal is the partial statement this projection rules out. See
     /// `game::interaction::declared_sequence_preview`.
@@ -1132,7 +1150,7 @@ pub enum InteractionResponseSpec {
         declared: Option<InteractionShortcutPreview>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         allocation_group: Option<u32>,
-        /// CR 732.2a + CR 732.2b: the outcome the proposal reaches at its current ending point.
+        /// CR 733.2a + CR 733.2b: the outcome the proposal reaches at its current ending point.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<InteractionShortcutOutcomeKind>,
         confirm: ConfirmSemantics,
@@ -1153,7 +1171,7 @@ pub enum InteractionShortcutOutcomeKind {
     Advantage,
 }
 
-/// CR 732.2a: the outcome a declarer's selected ending reaches, projected by the engine
+/// CR 733.2a: the outcome a declarer's selected ending reaches, projected by the engine
 /// (`analysis::loop_check::outcome_at_ending`) so the dialog renders it rather than deriving it.
 ///
 /// `count` is the picker count the outcome is stated at, the same pairing
@@ -1167,6 +1185,45 @@ pub enum InteractionShortcutOutcomeKind {
 pub struct InteractionShortcutOutcome {
     pub count: Option<u32>,
     pub kind: InteractionShortcutOutcomeKind,
+}
+
+/// CR 733.2a: what one repetition of the offered period does — its net change, the objects it
+/// changes and the cards whose abilities make it up.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "interaction-bindings", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "interaction-bindings", ts(rename_all = "camelCase"))]
+pub struct InteractionShortcutPeriod {
+    pub entries: Option<Vec<InteractionShortcutPreviewEntry>>,
+    pub changes: Vec<InteractionShortcutObjectChange>,
+    pub sources: Vec<InteractionPresentationSurface>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "interaction-bindings", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "interaction-bindings", ts(rename_all = "camelCase"))]
+pub struct InteractionShortcutObjectChange {
+    pub object: InteractionPresentationSurface,
+    pub change: InteractionShortcutObjectChangeKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "interaction-bindings", derive(ts_rs::TS))]
+#[serde(
+    tag = "type",
+    content = "data",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[cfg_attr(
+    feature = "interaction-bindings",
+    ts(rename_all = "camelCase", rename_all_fields = "camelCase")
+)]
+pub enum InteractionShortcutObjectChangeKind {
+    DamageMarked { amount: i32 },
+    Counters { counter_type: String, amount: i32 },
+    Remade,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1222,8 +1279,8 @@ pub enum InteractionShortcutPreviewFamily {
 ///
 /// `amount` is the FINISHED total, not a per-cycle rate, and it is signed — a drain loop
 /// states its victim's life as negative. `player` is the seat the magnitude lands on for the
-/// per-seat families (life, damage, mill, and the poison term of counters) and `None` for the
-/// whole-game ones (mana, tokens, cards, casts, combats, turns, triggers).
+/// per-seat families (mana, life, damage, mill, and the poison term of counters) and `None` for
+/// the whole-game ones (tokens, cards, casts, combats, turns, triggers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "interaction-bindings", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -1234,7 +1291,7 @@ pub struct InteractionShortcutPreviewEntry {
     pub amount: i32,
 }
 
-/// CR 732.2a: the engine-computed consequence of repeating a certified loop a stated number
+/// CR 733.2a: the engine-computed consequence of repeating a certified loop a stated number
 /// of times — "the predictable results of the sequence of choices", published as numbers.
 ///
 /// `count` is carried WITH the entries, and that pairing is the point: every magnitude here
@@ -1250,7 +1307,7 @@ pub struct InteractionShortcutPreviewEntry {
 pub struct InteractionShortcutPreview {
     pub count: u32,
     pub entries: Vec<InteractionShortcutPreviewEntry>,
-    /// CR 732.2a + CR 601.2c: the DECLARATION's shape over this element's `count` — which
+    /// CR 733.2a + CR 601.2c: the DECLARATION's shape over this element's `count` — which
     /// announced choices the count is spread across, and how many repetitions each takes.
     /// It is not a magnitude claim about any axis.
     ///
@@ -1279,12 +1336,9 @@ pub struct InteractionShortcutPreview {
     /// per-seat life magnitudes are then each seat's RESOLVING announcements multiplied by that
     /// rate (CR 603.3d: its part, plus the trigger already in flight when that aims at it, less
     /// the last announcement, which never resolves), and they still total the period. On every
-    /// other offer a non-empty allocation still ships beside entries folded from the raw period,
-    /// because the allocation states the declaration and the entries state what the engine can
-    /// attribute. On the RESPOND side that separation goes one step further: a declaration whose
-    /// partition is stated and whose magnitudes are not ships this allocation beside an EMPTY
-    /// `entries`, rather than withholding the whole element
-    /// (`game::interaction::declared_sequence_preview`).
+    /// other offer the published list ships it beside entries folded from the raw period, and a
+    /// declared element (`declared_shortcut_preview`, `declared_sequence_preview`) ships it beside
+    /// an EMPTY `entries`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allocation: Vec<AmountAssignment>,
 }
@@ -1477,6 +1531,37 @@ pub struct ViewerInteraction {
     pub authorized_submitters: Vec<u8>,
     pub can_submit: bool,
     pub auto_pass_recommended: bool,
+    /// The id of the STACK ENTRY a reaction-aware "Pass turn" request is being
+    /// held for (a spell's entry id is its object id; an activated or triggered
+    /// ability's entry id is not an object): set exactly while the viewer's armed
+    /// request has stopped on the top of the stack because the ordinary Standard
+    /// ladder would keep that window. That ladder counts any meaningful action,
+    /// including a land play or a special action such as Foretell, so the entry
+    /// is the top of the stack, not necessarily an object the viewer's response
+    /// answers. It is also set for a recurring opposing trigger the request has
+    /// come back round to and leaves to the viewer (CR 733.2b). Absent for every
+    /// other request, mode and window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "interaction-bindings", ts(type = "number", optional))]
+    pub pass_turn_response_to: Option<u64>,
+    /// The seats whose turn-boundary request the viewer's `CancelAutoPass` would
+    /// withdraw (CR 724.5): the viewer's own request, and every request the
+    /// viewer installed for a seat it controls. The viewer's filtered state
+    /// carries only its own `auto_pass` entry, so this is the engine's answer to
+    /// "can this viewer cancel a request": empty when it cannot (a spectator, a
+    /// controlled seat whose request its controller installed, nobody armed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pass_turn_cancel_seats: Vec<u8>,
+    /// The id of each decision this viewer may answer, in slot order. It is the
+    /// identity of the decision itself, published outside the bounded
+    /// `opportunities`: the aggregate budget drops the whole opportunity list
+    /// when a large board's projection overflows, and a client that stages a
+    /// partial answer (the declare-blockers draft) must still tell a restored
+    /// decision from the one it discarded. Unchanged by an action that leaves the
+    /// decision standing (a preference, a hand reorder at a declaration);
+    /// rebound on a new decision and on a restore. Empty when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interaction_ids: Vec<InteractionId>,
     pub opportunities: Vec<InteractionOpportunity>,
     #[serde(default)]
     #[cfg_attr(
@@ -1618,7 +1703,7 @@ pub struct InteractionPreview {
     pub progress: InteractionProgress,
     pub outcome: InteractionOutcomeCode,
     pub summaries: Vec<InteractionSummaryCode>,
-    /// CR 732.2a: the engine-computed consequence of the DECLARATION this request carries — one
+    /// CR 733.2a: the engine-computed consequence of the DECLARATION this request carries — one
     /// previewed element in the same shape and vocabulary as an element of the offer's published
     /// list, minted by the same producer. Absent unless the request declares a shortcut split.
     #[serde(default, skip_serializing_if = "Option::is_none")]

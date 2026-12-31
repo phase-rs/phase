@@ -15,6 +15,7 @@
 //! file is regression coverage and does not by itself close #11610.
 
 use engine::database::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::rehydrate_game_from_card_db;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -150,7 +151,7 @@ fn offered_object_targets(runner: &GameRunner) -> Vec<ObjectId> {
 }
 
 fn power(runner: &GameRunner, id: ObjectId) -> Option<i32> {
-    runner.state().objects[&id].power
+    runner.state().objects[&id].power(Reader::Outside)
 }
 
 #[test]

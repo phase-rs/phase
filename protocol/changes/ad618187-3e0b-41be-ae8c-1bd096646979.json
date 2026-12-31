@@ -1,0 +1,6 @@
+{
+  "surfaces": [
+    "full"
+  ],
+  "reason": "Trusted authoritative-state exports write u64 values above 2^53-1 as {\"$u64\": string}; older clients cannot decode an export that carries one"
+}

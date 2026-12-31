@@ -31,11 +31,11 @@
 //! doors, so it functions with both doors locked.
 //! CR 709.4: a Room card off the battlefield has both halves' characteristics,
 //! so a token copy of it has each half's text under its own door.
-//! CR 730.2i + CR 730.2a: a turned merged component changes the pile's copiable values.
+//! CR 731.2i + CR 731.2a: a turned merged component changes the pile's copiable values.
 //! CR 702.26b: day/night waits until a phased-out permanent exists again.
 //! CR 111.10i: an Incubator token is double-faced, and a reloaded copy of one
 //! keeps its stored face's identity.
-//! CR 701.27g: a "transformed permanent" is a double-faced permanent on the battlefield
+//! CR 701.27h: a "transformed permanent" is a double-faced permanent on the battlefield
 //! with its back face up — a modal card cast back face up and its copy included, never a
 //! front-face-up permanent, a Room cast as its right half or a merged permanent.
 //! CR 702.145b + CR 702.145e: daybound and nightbound turn a permanent over by the face
@@ -43,7 +43,7 @@
 //! CR 702.145c + CR 702.145f: a permanent whose face disagrees with day or night transforms at
 //! the next checkpoint after its entry is observed — a token copy of a daybound card made at
 //! night enters front face up, triggers, then transforms.
-//! CR 701.27g: a latched source carries the answer at its observation; the raw face-swap bit
+//! CR 701.27h: a latched source carries the answer at its observation; the raw face-swap bit
 //! stays for reconstruction.
 //! CR 603.10: a transform's triggers are checked immediately after it, before the state-based
 //! check that may remove its subject. CR 800.4d: one whose controller that check eliminates
@@ -51,8 +51,8 @@
 //! single-faced Room copy given daybound stays as it is.
 
 //! CR 702.145b + CR 702.145e: ordinary instructions cannot transform daybound or nightbound permanents.
-//! CR 613.7g + CR 730.2i: transforming merged permanents keep their timestamps.
-//! CR 502.2a + CR 731.2a + CR 731.2b: with shared team turns, day/night reads each member of the
+//! CR 613.7g + CR 731.2i: transforming merged permanents keep their timestamps.
+//! CR 502.2a + CR 732.2a + CR 732.2b: with shared team turns, day/night reads each member of the
 //! previous turn's active team: one cast by a teammate keeps it day, two by one teammate make it day.
 //! CR 800.4i: a teammate who cast and then left the game during that turn still counts.
 
@@ -63,6 +63,7 @@ use engine::game::derived_views::derive_views;
 use engine::game::game_object::{BackFaceData, MergeKind, RoomDoor, RoomUnlockState};
 use engine::game::layers::evaluate_layers;
 use engine::game::merge::MergeSide;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::transform::is_double_faced_permanent;
@@ -434,7 +435,7 @@ fn tokens(runner: &GameRunner) -> Vec<ObjectId> {
 
 fn minus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Minus1Minus1)
         .copied()
         .unwrap_or(0)
@@ -500,11 +501,14 @@ fn auntie_copies_the_blighted_creature_as_a_tapped_attacking_token() {
     assert_eq!(token.name, "Elf", "the token copies the blighted creature");
     assert!(token.tapped, "the token enters tapped");
     assert!(
-        token.counters.is_empty(),
+        token.counters(Reader::Outside).is_empty(),
         "CR 707.2: counters aren't copied"
     );
     assert_eq!(
-        (token.power, token.toughness),
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
         (Some(3), Some(3)),
         "CR 707.2: the copy has the printed P/T"
     );
@@ -610,9 +614,15 @@ fn auntie_blighting_herself_leaves_a_token_auntie() {
     assert_eq!(created.len(), 1, "the token still comes in");
     let token = &runner.state().objects[&created[0]];
     assert_eq!(token.name, AUNTIE, "CR 707.8: the copy is the face up");
-    assert_eq!((token.power, token.toughness), (Some(2), Some(1)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(1))
+    );
     assert!(
-        token.counters.is_empty(),
+        token.counters(Reader::Outside).is_empty(),
         "CR 707.2: counters aren't copied"
     );
     assert!(
@@ -800,7 +810,10 @@ fn blight_does_not_offer_a_phased_out_creature() {
     assert!(phased.is_phased_out(), "reach-guard: the Bear phased out");
     assert_eq!(phased.zone, Zone::Battlefield, "CR 702.26d: it didn't move");
     assert_eq!(
-        phased.counters.get(&CounterType::Plus1Plus1).copied(),
+        phased
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
         Some(1),
         "CR 702.26d: its counter stays on it"
     );
@@ -1191,7 +1204,13 @@ fn nexus_of_becoming_copies_the_card_exiled_this_way() {
     assert_eq!(created.len(), 1, "the exiled card provides one token");
     let token = &runner.state().objects[&created[0]];
     assert_eq!(token.name, GOBLIN);
-    assert_eq!((token.power, token.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
     assert!(token.card_types.core_types.contains(&CoreType::Artifact));
     assert!(token.card_types.subtypes.iter().any(|s| s == "Golem"));
     assert!(token.card_types.subtypes.iter().any(|s| s == "Goblin"));
@@ -1250,7 +1269,7 @@ fn assert_oracle(db: &CardDatabase, name: &str, oracle: &str) {
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -1315,7 +1334,13 @@ fn nexus_draw_feeds_the_exile_pool() {
     assert_eq!(created.len(), 1, "the exiled card provides one token");
     let token = &runner.state().objects[&created[0]];
     assert_eq!(token.name, "Grizzly Bears");
-    assert_eq!((token.power, token.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
     assert!(token.card_types.core_types.contains(&CoreType::Artifact));
     assert!(token.card_types.subtypes.iter().any(|s| s == "Golem"));
 }
@@ -1525,7 +1550,7 @@ fn matriarch_returns_a_goblin_when_cast() {
     assert_eq!(runner.state().objects[&goblin].zone, Zone::Hand);
 }
 
-/// The reported "doesn't trigger on transform" (CR 701.27e): paying {B} on
+/// The reported "doesn't trigger on transform" (CR 701.27f): paying {B} on
 /// Auntie transforms her into the Matriarch through her own first-main trigger.
 #[test]
 fn matriarch_returns_a_goblin_when_auntie_transforms_into_her() {
@@ -1626,8 +1651,8 @@ fn shown(runner: &GameRunner, id: ObjectId) -> (String, Option<i32>, Option<i32>
     let obj = &runner.state().objects[&id];
     (
         obj.name.clone(),
-        obj.power,
-        obj.toughness,
+        obj.power(Reader::Outside),
+        obj.toughness(Reader::Outside),
         obj.keywords.contains(&Keyword::Haste),
     )
 }
@@ -1739,7 +1764,7 @@ fn a_transform_stores_the_face_without_the_chieftains_bonus() {
         .contains(&Keyword::Menace));
 }
 
-/// CR 712.8a + CR 400.7 + CR 707.2: Grub, Notorious Auntie dies under Goblin
+/// CR 712.6a + CR 400.7 + CR 707.2: Grub, Notorious Auntie dies under Goblin
 /// Chieftain. The card in the graveyard shows its front face and stores the
 /// Auntie as printed, so after Gravedigger ("When this creature enters, you may
 /// return target creature card from your graveyard to your hand.") returns it
@@ -1769,7 +1794,7 @@ fn a_transformed_card_leaving_the_battlefield_stores_its_printed_back_face() {
     assert_eq!(
         shown(&runner, grub),
         face(MATRIARCH, 2, 1, false),
-        "CR 712.8a: the graveyard card shows its front face"
+        "CR 712.6a: the graveyard card shows its front face"
     );
     assert_eq!(
         stored(&runner, grub),
@@ -1795,7 +1820,7 @@ fn a_transformed_card_leaving_the_battlefield_stores_its_printed_back_face() {
     );
 }
 
-/// CR 712.8a + CR 707.2, the modal member: Lisette, Dean of the Root (4/4) is
+/// CR 712.6a + CR 707.2, the modal member: Lisette, Dean of the Root (4/4) is
 /// cast back face up under Glorious Anthem ("Creatures you control get
 /// +1/+1."), dies, and the graveyard card stores Lisette as printed. Returned by
 /// Gravedigger and cast as Lisette again with the Anthem gone, she is 4/4.
@@ -1824,7 +1849,7 @@ fn a_modal_card_leaving_the_battlefield_stores_its_printed_back_face() {
     assert_eq!(
         shown(&runner, card),
         face(VALENTIN, 1, 1, false),
-        "CR 712.8a: the graveyard card shows its front face"
+        "CR 712.6a: the graveyard card shows its front face"
     );
     assert_eq!(
         stored(&runner, card),
@@ -1842,7 +1867,7 @@ fn a_modal_card_leaving_the_battlefield_stores_its_printed_back_face() {
     );
 }
 
-/// CR 611.3a + CR 707.2 + CR 712.11b: a face election off the battlefield
+/// CR 611.3a + CR 707.2 + CR 712.8b: a face election off the battlefield
 /// stores the face's copiable values too. Painter's Servant ("All cards that
 /// aren't on the battlefield, spells, and permanents are the chosen color in
 /// addition to their other colors.") paints Valentin, Dean of the Vein red in
@@ -1898,7 +1923,7 @@ fn a_face_election_in_hand_stores_the_face_without_the_painted_color() {
     );
 }
 
-/// CR 733 + CR 701.27a: the journal replay of a resolved transform stores the
+/// CR 734 + CR 701.27a: the journal replay of a resolved transform stores the
 /// same face as the original execution, and that face is the Matriarch as
 /// printed, though Goblin Chieftain modifies her when Grub pays {R}.
 #[test]
@@ -1961,13 +1986,16 @@ fn assert_cyber_converted(runner: &GameRunner, id: ObjectId) {
         obj.face_down,
         "reach-guard: Cyber Conversion turns a single-faced creature face down"
     );
-    assert_eq!((obj.power, obj.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(2), Some(2))
+    );
     assert!(obj.card_types.core_types.contains(&CoreType::Artifact));
     assert!(obj.card_types.core_types.contains(&CoreType::Creature));
     assert!(obj.card_types.subtypes.iter().any(|s| s == "Cyberman"));
 }
 
-/// CR 712.16: "If a spell or ability tries to turn a double-faced permanent face
+/// CR 712.13: "If a spell or ability tries to turn a double-faced permanent face
 /// down, nothing happens." `id` still shows `name`, is no Cyberman, and keeps
 /// the stored face it had before the spell.
 fn assert_not_turned_face_down(
@@ -1979,21 +2007,21 @@ fn assert_not_turned_face_down(
     let obj = &runner.state().objects[&id];
     assert!(
         !obj.face_down,
-        "CR 712.16: a double-faced permanent stays face up"
+        "CR 712.13: a double-faced permanent stays face up"
     );
     assert_eq!(obj.name, name);
     assert!(
         !obj.card_types.subtypes.iter().any(|s| s == "Cyberman"),
-        "CR 712.16: Cyber Conversion's characteristics never apply"
+        "CR 712.13: Cyber Conversion's characteristics never apply"
     );
     assert_eq!(
         stored_face(runner, id),
         stored_before,
-        "CR 712.16: the other face is kept"
+        "CR 712.13: the other face is kept"
     );
     assert!(
         is_double_faced_permanent(obj),
-        "CR 712.16: it is a double-faced permanent"
+        "CR 712.13: it is a double-faced permanent"
     );
 }
 
@@ -2185,11 +2213,11 @@ fn grubs_copy_of_herself_transforms_into_the_matriarch() {
     settle(&mut runner);
     let obj = &runner.state().objects[&token];
     assert_eq!(obj.name, MATRIARCH, "CR 701.27a: the token transforms");
-    assert!(!obj.transformed, "CR 712.8d: the front face is up");
+    assert!(!obj.transformed, "CR 712.6c: the front face is up");
     assert_eq!(
         obj.effective_mana_value(),
         3,
-        "CR 712.8d: the front face's mana value"
+        "CR 712.6c: the front face's mana value"
     );
     assert!(
         shown_sacrifices_itself(&runner, token),
@@ -2204,7 +2232,7 @@ fn grubs_copy_of_herself_transforms_into_the_matriarch() {
         runner.state().waiting_for.clone()
     else {
         panic!(
-            "CR 701.27e: the Matriarch's trigger asks for its target; got {:?}",
+            "CR 701.27f: the Matriarch's trigger asks for its target; got {:?}",
             runner.state().waiting_for
         );
     };
@@ -2229,12 +2257,12 @@ fn grubs_copy_of_herself_transforms_into_the_matriarch() {
             .card_types
             .core_types
             .contains(&CoreType::Artifact),
-        "CR 712.16: the token is not a Cyberman artifact"
+        "CR 712.13: the token is not a Cyberman artifact"
     );
     assert_eq!(stored(&runner, token), face(AUNTIE, 2, 1, false));
     assert!(
         stored_sacrifices_itself(&runner, token),
-        "CR 712.16: the stored Auntie still has the sacrifice exception"
+        "CR 712.13: the stored Auntie still has the sacrifice exception"
     );
 
     // That turn's end step: the Matriarch is sacrificed.
@@ -2247,7 +2275,7 @@ fn grubs_copy_of_herself_transforms_into_the_matriarch() {
     );
 }
 
-/// CR 733: the journal replay of Grub's self-copy installs the same faces as the
+/// CR 734: the journal replay of Grub's self-copy installs the same faces as the
 /// birth did, and those are the faces CR 707.8a derives.
 #[test]
 fn a_replayed_double_faced_copy_has_the_same_faces() {
@@ -2354,7 +2382,7 @@ fn a_front_up_copy_transforms_by_its_own_ability() {
     );
     assert!(
         is_attacking(&runner, token),
-        "CR 712.18: transforming keeps it attacking"
+        "CR 712.15: transforming keeps it attacking"
     );
 
     pass_into(&mut runner, Phase::End);
@@ -2406,7 +2434,13 @@ fn a_double_faced_copy_stores_the_donors_copiable_face() {
 
     turn(&mut runner, token, MATRIARCH);
     let obj = &runner.state().objects[&token];
-    assert_eq!((obj.base_power, obj.base_toughness), (Some(2), Some(1)));
+    assert_eq!(
+        (
+            obj.copiable_base_power(Reader::Outside),
+            obj.copiable_base_toughness(Reader::Outside)
+        ),
+        (Some(2), Some(1))
+    );
     assert_eq!(
         shown(&runner, token),
         face(MATRIARCH, 3, 2, true),
@@ -2615,7 +2649,7 @@ fn a_non_liminal_double_faced_copy_has_the_exception_on_both_faces() {
     let token = tokens(&runner)[0];
     assert_eq!(
         runner.state().objects[&token]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("ice".to_string()))
             .copied(),
         Some(4),
@@ -2777,7 +2811,7 @@ fn a_copy_of_a_double_faced_permanent_copying_its_twin_stores_the_copied_face() 
 /// The last sentence of CR 707.8a: tokens that enter as copies through Mystic
 /// Reflection's replacement are not double-faced. They copy Sinuous Predator,
 /// the face up, whose mana value as a copy of a back face is 0 (CR 202.3b +
-/// CR 712.8e).
+/// CR 712.6d).
 #[test]
 fn tokens_entering_as_copies_of_a_transformed_permanent_are_single_faced() {
     let (mut runner, (prowler, reflection, alarm)) = board(Phase::PreCombatMain, |scenario, db| {
@@ -2811,9 +2845,9 @@ fn tokens_entering_as_copies_of_a_transformed_permanent_are_single_faced() {
     }
 }
 
-/// CR 707.8a + CR 712.8f: a copy of Valentin, Dean of the Vein cast as Lisette,
+/// CR 707.8a + CR 712.6e: a copy of Valentin, Dean of the Vein cast as Lisette,
 /// Dean of the Root is Lisette with Valentin stored, and the legend rule then
-/// applies (CR 704.5j). CR 701.27g: each is "a double-faced permanent on the
+/// applies (CR 704.5j). CR 701.27h: each is "a double-faced permanent on the
 /// battlefield with its back face up", so Mutagen Connoisseur ("This creature
 /// gets +1/+0 for each transformed permanent you control.") counts the card, and
 /// then the token copy that is kept.
@@ -2841,7 +2875,7 @@ fn a_copy_of_a_modal_card_cast_back_face_up_is_back_face_up() {
     assert_eq!(
         connoisseur_power(&mut runner, connoisseur),
         1,
-        "CR 701.27g + CR 712.11b: Lisette, back face up, is a transformed permanent"
+        "CR 701.27h + CR 712.8b: Lisette, back face up, is a transformed permanent"
     );
     fund(&mut runner, ManaType::Blue, 3);
     runner.cast(cackling).target_object(card).commit();
@@ -2851,7 +2885,7 @@ fn a_copy_of_a_modal_card_cast_back_face_up_is_back_face_up() {
     let token = tokens(&runner)[0];
     let obj = &runner.state().objects[&token];
     assert_eq!(obj.name, LISETTE);
-    assert!(obj.modal_back_face, "CR 712.8f: the back face is up");
+    assert!(obj.modal_back_face, "CR 712.6e: the back face is up");
     assert!(!obj.transformed);
     assert_eq!(stored(&runner, token), face(VALENTIN, 1, 1, false));
     let WaitingFor::ChooseLegend { candidates, .. } = runner.state().waiting_for.clone() else {
@@ -2881,7 +2915,7 @@ fn a_copy_of_a_modal_card_cast_back_face_up_is_back_face_up() {
     assert_eq!(
         connoisseur_power(&mut runner, connoisseur),
         1,
-        "CR 701.27g + CR 707.8a: the kept token copy, back face up, is a transformed permanent"
+        "CR 701.27h + CR 707.8a: the kept token copy, back face up, is a transformed permanent"
     );
 }
 
@@ -2950,7 +2984,7 @@ fn soul_separators_copy_of_sage_of_ancient_lore_stays_1_1_on_both_faces() {
     assert!(!has_cda(&runner.state().objects[&token]));
 }
 
-/// CR 712.16: "If a spell or ability tries to turn a double-faced permanent face
+/// CR 712.13: "If a spell or ability tries to turn a double-faced permanent face
 /// down, nothing happens." Kessig Prowler transforms by its own ability ("{4}{G}:
 /// Transform this creature.") into Sinuous Predator, and Waxing Moon ("Transform
 /// up to one target Werewolf you control. …") turns the Werewolf back, so it is
@@ -3018,13 +3052,13 @@ fn a_double_faced_card_transformed_twice_cannot_be_turned_face_down() {
             .card_types
             .core_types
             .contains(&CoreType::Artifact),
-        "CR 712.16: the Prowler is not a Cyberman artifact"
+        "CR 712.13: the Prowler is not a Cyberman artifact"
     );
     assert_eq!(stored_face(&runner, prowler).name, PREDATOR);
     assert_settled(&runner);
 }
 
-/// CR 712.11b: Valentin, Dean of the Vein cast as Lisette, Dean of the Root is
+/// CR 712.8b: Valentin, Dean of the Vein cast as Lisette, Dean of the Root is
 /// transformed by Moonmist ("Transform all Humans. …"; Lisette is a Human Druid)
 /// and then returns to its owner's hand. CR 701.27a: the transform kept the
 /// stored face's modal layout, so the card in hand is still a modal
@@ -3060,7 +3094,7 @@ fn a_modal_card_moonmisted_and_returned_to_hand_can_be_cast_as_lisette() {
     cast_as_lisette(&mut runner, card);
 }
 
-/// CR 715.3b + CR 715.2c + CR 712.1: while Bonecrusher Giant is on the stack as
+/// CR 716.3b + CR 716.2c + CR 712.1: while Bonecrusher Giant is on the stack as
 /// Stomp ("Damage can't be prevented this turn. Stomp deals 2 damage to any
 /// target."), the spell has only its Adventure characteristics and the card is
 /// one single-faced card, so the stored Bonecrusher Giant is not an other face
@@ -3086,11 +3120,11 @@ fn stomp_on_the_stack_is_not_double_faced() {
     assert_eq!(
         stored_face(&runner, giant).layout_kind,
         Some(LayoutKind::Single),
-        "CR 715.3b: the stored normal face is marked single-faced while Stomp is on the stack"
+        "CR 716.3b: the stored normal face is marked single-faced while Stomp is on the stack"
     );
     assert!(
         !is_double_faced_permanent(obj),
-        "CR 712.1 + CR 715.2c: an Adventure spell is one single-faced card"
+        "CR 712.1 + CR 716.2c: an Adventure spell is one single-faced card"
     );
 
     both_pass(&mut runner);
@@ -3108,13 +3142,13 @@ fn stomp_on_the_stack_is_not_double_faced() {
     assert_settled(&runner);
 }
 
-/// CR 712.8d + CR 707.8a: Valentin, Dean of the Vein cast as Lisette, Dean of
+/// CR 712.6c + CR 707.8a: Valentin, Dean of the Vein cast as Lisette, Dean of
 /// the Root and then transformed by Moonmist shows its front face with both
 /// orientation flags set. Cackling Counterpart's copy is a double-faced token
 /// front face up, with Lisette stored, and the legend rule applies (CR 704.5j).
-/// CR 701.27g: "A permanent with its front face up is never considered a
+/// CR 701.27h: "A permanent with its front face up is never considered a
 /// transformed permanent, even if it had its back face up previously", so Mutagen
-/// Connoisseur counts Lisette and then stops counting Valentin. CR 712.8a: off the
+/// Connoisseur counts Lisette and then stops counting Valentin. CR 712.6a: off the
 /// battlefield the card is Valentin ({B}), so its exit mana value is 1 throughout.
 #[test]
 fn a_copy_of_lisette_moonmisted_into_valentin_is_double_faced_front_up() {
@@ -3141,7 +3175,7 @@ fn a_copy_of_lisette_moonmisted_into_valentin_is_double_faced_front_up() {
     assert_eq!(
         runner.state().objects[&card].mana_value_on_battlefield_exit(),
         1,
-        "CR 712.8a: Lisette leaves as Valentin ({{B}})"
+        "CR 712.6a: Lisette leaves as Valentin ({{B}})"
     );
     fund(&mut runner, ManaType::Green, 2);
     runner.cast(moonmist).resolve();
@@ -3160,12 +3194,12 @@ fn a_copy_of_lisette_moonmisted_into_valentin_is_double_faced_front_up() {
     assert_eq!(
         obj.mana_value_on_battlefield_exit(),
         1,
-        "CR 712.8a + CR 712.8d: front face up, Valentin leaves as Valentin"
+        "CR 712.6a + CR 712.6c: front face up, Valentin leaves as Valentin"
     );
     assert_eq!(
         connoisseur_power(&mut runner, connoisseur),
         0,
-        "CR 701.27g: Valentin, front face up, is not a transformed permanent"
+        "CR 701.27h: Valentin, front face up, is not a transformed permanent"
     );
 
     fund(&mut runner, ManaType::Blue, 3);
@@ -3189,7 +3223,7 @@ fn a_copy_of_lisette_moonmisted_into_valentin_is_double_faced_front_up() {
     assert_eq!(obj.name, VALENTIN);
     assert!(
         !obj.transformed && !obj.modal_back_face,
-        "CR 712.8d: the copy is front face up"
+        "CR 712.6c: the copy is front face up"
     );
     assert_eq!(stored_face(&runner, token).name, LISETTE);
     assert_eq!(
@@ -3208,7 +3242,7 @@ fn a_copy_of_lisette_moonmisted_into_valentin_is_double_faced_front_up() {
     assert_eq!(runner.state().objects[&card].zone, Zone::Battlefield);
 }
 
-/// CR 707.8a + CR 722.2b: Mirrorweave ("Each other creature becomes a copy of
+/// CR 707.8a + CR 723.2b: Mirrorweave ("Each other creature becomes a copy of
 /// target nonlegendary creature until end of turn.") makes Kessig Prowler a copy
 /// of Encouraging Aviator ("Flying / Whenever this creature attacks, it becomes
 /// prepared. …"), and Cackling Counterpart copies the Prowler. The token is a
@@ -3216,8 +3250,8 @@ fn a_copy_of_lisette_moonmisted_into_valentin_is_double_faced_front_up() {
 /// modified by any other copy effects"), and it keeps Aviator's prepare spell,
 /// Jump, beside its other face: "The existence and values of these alternative
 /// characteristics are part of the object's copiable values." It transforms by
-/// itself, still an Aviator, and becomes prepared when it attacks (CR 722.3a),
-/// which exiles a prepared copy of Jump (CR 722.3c).
+/// itself, still an Aviator, and becomes prepared when it attacks (CR 723.3a),
+/// which exiles a prepared copy of Jump (CR 723.3c).
 #[test]
 fn a_copy_of_a_double_faced_card_copying_encouraging_aviator_keeps_both_faces_and_jump() {
     let (mut runner, (prowler, aviator, weave, cackling)) =
@@ -3258,7 +3292,7 @@ fn a_copy_of_a_double_faced_card_copying_encouraging_aviator_keeps_both_faces_an
     turn(&mut runner, token, AVIATOR);
     assert_eq!(stored_face(&runner, token).name, AVIATOR);
 
-    // (c) CR 722.3a: its prepare spell survived the copy and the transform.
+    // (c) CR 723.3a: its prepare spell survived the copy and the transform.
     runner
         .state_mut()
         .objects
@@ -3269,20 +3303,20 @@ fn a_copy_of_a_double_faced_card_copying_encouraging_aviator_keeps_both_faces_an
     both_pass(&mut runner);
     assert!(
         runner.state().objects[&token].prepared.is_some(),
-        "CR 722.3a: the attacking token becomes prepared"
+        "CR 723.3a: the attacking token becomes prepared"
     );
-    // (d) CR 722.3c: the prepared copy of Jump waits in exile.
+    // (d) CR 723.3c: the prepared copy of Jump waits in exile.
     let state = runner.state();
     assert!(
         state.exile.iter().any(|id| {
             state.objects[id].prepared_copy_source == Some(token)
                 && state.objects[id].name == "Jump"
         }),
-        "CR 722.3c: a prepared copy of the token's prepare spell exists"
+        "CR 723.3c: a prepared copy of the token's prepare spell exists"
     );
 }
 
-/// CR 111.10i + CR 712.16: "An Incubator token is a double-faced token", so it is
+/// CR 111.10i + CR 712.13: "An Incubator token is a double-faced token", so it is
 /// a double-faced permanent with its front face up too, where its stored
 /// Phyrexian face has no layout and `transformed` is false. Converter Beast
 /// ("When this creature enters, incubate 5. …") makes one; Karn's Touch ("Target
@@ -3507,7 +3541,7 @@ fn a_double_faced_copy_of_mirror_room_has_each_doors_text_once() {
         });
     assert_eq!(stored_face(&runner, prowler).name, PREDATOR);
     let obj = &runner.state().objects[&token];
-    assert!(!obj.transformed && !obj.modal_back_face, "CR 712.8d");
+    assert!(!obj.transformed && !obj.modal_back_face, "CR 712.6c");
     assert_eq!(
         door_text(&runner, room),
         (1, 0, 0, 1),
@@ -3567,7 +3601,7 @@ fn a_back_face_up_copy_of_mirror_room_keeps_its_halves_in_printed_order() {
     assert_eq!(stored_face(&runner, lisette).name, VALENTIN);
     assert!(
         runner.state().objects[&token].modal_back_face,
-        "CR 707.8a + CR 712.8f: the token enters back face up"
+        "CR 707.8a + CR 712.6e: the token enters back face up"
     );
 
     let printed = RoomCopiableHalves {
@@ -3612,7 +3646,7 @@ fn a_back_face_up_copy_of_mirror_room_keeps_its_halves_in_printed_order() {
     assert_eq!(runner.state().objects[&token].name, FRACTURED_REALM);
     assert_settled(&runner);
 
-    // CR 701.27a + CR 712.9: setup transform. Both faces are the copied Room, so the
+    // CR 701.27a + CR 712.7: setup transform. Both faces are the copied Room, so the
     // halves, door costs and door text read the same.
     turn(&mut runner, token, FRACTURED_REALM);
     assert_eq!(
@@ -3624,12 +3658,12 @@ fn a_back_face_up_copy_of_mirror_room_keeps_its_halves_in_printed_order() {
     );
     assert_eq!(door_text(&runner, token), (1, 0, 0, 1));
 
-    // CR 712.8a: setup zone exit. In the graveyard the token has its front face up,
+    // CR 712.6a: setup zone exit. In the graveyard the token has its front face up,
     // and still each door's copied text once, until it ceases to exist (CR 704.5d).
     put(&mut runner, token, Zone::Graveyard);
     let obj = &runner.state().objects[&token];
     assert_eq!(obj.zone, Zone::Graveyard);
-    assert!(!obj.transformed && !obj.modal_back_face, "CR 712.8a");
+    assert!(!obj.transformed && !obj.modal_back_face, "CR 712.6a");
     assert_eq!(door_text(&runner, token), (1, 0, 0, 1));
 }
 
@@ -4024,7 +4058,7 @@ fn sins_copy_of_mirror_room_from_a_graveyard_has_each_doors_text_once() {
     assert_eq!(tokens(&runner).len(), 2, "no second Reflection");
 }
 
-/// CR 111.10i + CR 712.16 + CR 707.8a: Converter Beast's Incubator transforms,
+/// CR 111.10i + CR 712.13 + CR 707.8a: Converter Beast's Incubator transforms,
 /// Mirrorweave makes it a copy of Encouraging Aviator, and Cackling Counterpart
 /// copies it. The token is double-faced, back face up, with Aviator's values on
 /// its stored front face, which has no printed layout. After the game is saved
@@ -4093,7 +4127,7 @@ fn a_reloaded_copy_of_a_transformed_incubator_with_aviators_values_cannot_be_tur
             .as_ref()
             .map(|face| (face.name.as_str(), face.layout_kind)),
         Some(("Jump", Some(LayoutKind::Prepare))),
-        "CR 722.2b: the copied prepare spell is kept beside the other face"
+        "CR 723.2b: the copied prepare spell is kept beside the other face"
     );
     assert!(is_double_faced_permanent(obj));
     let stored_before = stored_face(&runner, token).clone();
@@ -4121,18 +4155,18 @@ fn a_reloaded_copy_of_a_transformed_incubator_with_aviators_values_cannot_be_tur
     assert_settled(&runner);
 }
 
-// ===== CR 701.27g: a transformed permanent is a double-faced permanent back face up =====
+// ===== CR 701.27h: a transformed permanent is a double-faced permanent back face up =====
 
 /// Mutagen Connoisseur's settled power: "This creature gets +1/+0 for each
 /// transformed permanent you control." on a 0/5.
 fn connoisseur_power(runner: &mut GameRunner, connoisseur: ObjectId) -> i32 {
     settle(runner);
     runner.state().objects[&connoisseur]
-        .power
+        .power(Reader::Outside)
         .expect("Mutagen Connoisseur has power")
 }
 
-/// CR 701.27g + CR 712.8d: the control for the modal rows. Valentin, Dean of the
+/// CR 701.27h + CR 712.6c: the control for the modal rows. Valentin, Dean of the
 /// Vein cast front face up is not a transformed permanent, and neither is the
 /// Cackling Counterpart copy kept by the legend rule (CR 704.5j). Kessig Prowler
 /// ("{4}{G}: Transform this creature."), turned afterward, is one, so Mutagen
@@ -4161,7 +4195,7 @@ fn a_modal_card_cast_front_face_up_is_not_a_transformed_permanent() {
     assert_eq!(
         connoisseur_power(&mut runner, connoisseur),
         0,
-        "CR 701.27g: Valentin, front face up, is not a transformed permanent"
+        "CR 701.27h: Valentin, front face up, is not a transformed permanent"
     );
 
     fund(&mut runner, ManaType::Blue, 3);
@@ -4186,7 +4220,7 @@ fn a_modal_card_cast_front_face_up_is_not_a_transformed_permanent() {
     assert_eq!(
         connoisseur_power(&mut runner, connoisseur),
         0,
-        "CR 701.27g: the front-face-up token copy is not a transformed permanent"
+        "CR 701.27h: the front-face-up token copy is not a transformed permanent"
     );
 
     turn(&mut runner, prowler, PREDATOR);
@@ -4197,7 +4231,7 @@ fn a_modal_card_cast_front_face_up_is_not_a_transformed_permanent() {
     );
 }
 
-/// CR 701.27g + CR 712.8e + CR 707.8a: Kessig Prowler transformed into Sinuous
+/// CR 701.27h + CR 712.6d + CR 707.8a: Kessig Prowler transformed into Sinuous
 /// Predator is a transformed permanent, and Cackling Counterpart's copy of it is a
 /// double-faced token back face up, so Mutagen Connoisseur counts both.
 #[test]
@@ -4228,11 +4262,11 @@ fn a_transformed_card_and_its_token_copy_are_transformed_permanents() {
     assert_eq!(
         connoisseur_power(&mut runner, connoisseur),
         2,
-        "CR 701.27g + CR 707.8a: the card and its token copy are each counted"
+        "CR 701.27h + CR 707.8a: the card and its token copy are each counted"
     );
 }
 
-/// CR 709.2 + CR 709.3 + CR 701.27g: Mirror Room // Fractured Realm cast as
+/// CR 709.2 + CR 709.3 + CR 701.27h: Mirror Room // Fractured Realm cast as
 /// Fractured Realm records its right half on the battlefield, but "each split card
 /// is only one card", never a double-faced permanent, so it is not a transformed
 /// permanent. The transformed Kessig Prowler keeps Mutagen Connoisseur at 1, so
@@ -4275,11 +4309,11 @@ fn a_room_cast_as_its_right_half_is_not_a_transformed_permanent() {
     assert_eq!(
         connoisseur_power(&mut runner, connoisseur),
         1,
-        "CR 701.27g: the Room is not a transformed permanent"
+        "CR 701.27h: the Room is not a transformed permanent"
     );
 }
 
-/// CR 701.27g + CR 730.2i: Gemrazer cast for its mutate cost under a transformed
+/// CR 701.27h + CR 731.2i: Gemrazer cast for its mutate cost under a transformed
 /// Kessig Prowler makes a merged permanent. "A merged permanent is not a
 /// double-faced permanent even if it contains one or more double-faced
 /// components", so it is never a transformed permanent, though its top component
@@ -4337,7 +4371,7 @@ fn a_mutated_pile_is_never_a_transformed_permanent() {
     assert_eq!(
         connoisseur_power(&mut runner, connoisseur),
         0,
-        "CR 701.27g + CR 730.2i: a merged permanent is never a transformed permanent"
+        "CR 701.27h + CR 731.2i: a merged permanent is never a transformed permanent"
     );
 }
 
@@ -4429,7 +4463,7 @@ fn mutated_incubator<T>(
     (runner, incubator, gemrazer, staged)
 }
 
-/// CR 730.2i + CR 111.10i: "If a merged permanent contains one or more double-faced
+/// CR 731.2i + CR 111.10i: "If a merged permanent contains one or more double-faced
 /// components that can transform …, transforming … that permanent causes each of those
 /// double-faced components to turn so that its other face is up", and "An Incubator token is
 /// a double-faced token". Converter Beast ("When this creature enters, incubate 5. …") makes
@@ -4478,15 +4512,15 @@ fn a_mutated_pile_with_an_incubator_on_top_transforms() {
     assert_eq!(
         transformed_events(&events, incubator),
         1,
-        "CR 730.2i: the pile transforms; events: {events:?}"
+        "CR 731.2i: the pile transforms; events: {events:?}"
     );
     let pile = &runner.state().objects[&incubator];
     assert!(
         pile.transformed,
-        "CR 730.2i: the Incubator component is back face up"
+        "CR 731.2i: the Incubator component is back face up"
     );
     assert_eq!(pile.merge_kind, Some(MergeKind::Mutate));
-    // CR 613.7g + CR 730.2i + CR 730.2a: neither the pile nor its merge effect gets a new timestamp.
+    // CR 613.7g + CR 731.2i + CR 731.2a: neither the pile nor its merge effect gets a new timestamp.
     assert_eq!(pile.timestamp, pile_ts);
     assert_eq!(pile.merge_layer_effect_id, Some(effect_id));
     assert_eq!(
@@ -4499,7 +4533,7 @@ fn a_mutated_pile_with_an_incubator_on_top_transforms() {
             .timestamp,
         effect_ts
     );
-    // CR 730.2a + CR 702.140e + CR 111.10i: the top component has turned,
+    // CR 731.2a + CR 702.140e + CR 111.10i: the top component has turned,
     // while Gemrazer still supplies its abilities.
     assert_eq!(pile.name, "Phyrexian Token");
     assert!(pile.card_types.core_types.contains(&CoreType::Artifact));
@@ -4533,8 +4567,28 @@ fn a_mutated_pile_with_an_incubator_on_top_transforms() {
         })
         .expect("reach guard: the transform is journaled");
     assert_eq!(command.resulting_timestamp, pile_ts);
+    let merge_row = |state: &engine::types::game_state::GameState| {
+        state
+            .transient_continuous_effects
+            .iter()
+            .find(|effect| effect.id == effect_id)
+            .cloned()
+    };
+    let row_before = merge_row(&replay);
+    let journal_len = replay.resolved_rules_journal.entries().len();
     engine::game::transform::apply_resolved_transform(&mut replay, &command)
         .expect("the replay applies");
+    assert_ne!(
+        merge_row(&replay),
+        row_before,
+        "reach guard: the transform rederives the merge effect"
+    );
+    // The replayed rederivation records nothing of its own and lands on the live effects.
+    assert_eq!(replay.resolved_rules_journal.entries().len(), journal_len);
+    assert_eq!(
+        replay.transient_continuous_effects,
+        runner.state().transient_continuous_effects
+    );
     evaluate_layers(&mut replay);
     assert_eq!(replay.objects[&incubator].name, "Phyrexian Token");
     assert_eq!(replay.objects[&incubator].timestamp, pile_ts);
@@ -4553,7 +4607,7 @@ fn a_mutated_pile_with_an_incubator_on_top_transforms() {
     );
 }
 
-/// CR 730.2i + CR 702.140e: a buried Incubator turns, and its front-face
+/// CR 731.2i + CR 702.140e: a buried Incubator turns, and its front-face
 /// transform ability is lost while Gemrazer remains the topmost component.
 #[test]
 fn a_buried_incubator_transforms_with_the_mutated_pile() {
@@ -4681,7 +4735,7 @@ fn resolve_stack(runner: &mut GameRunner) -> Vec<GameEvent> {
     panic!("the stack did not settle within twelve actions");
 }
 
-/// CR 613.7 + CR 730.2a: a later copy effect wins over the merge, but its
+/// CR 613.7 + CR 731.2a: a later copy effect wins over the merge, but its
 /// characteristics do not survive its own duration in the merge snapshot.
 #[test]
 fn a_later_copy_effect_applies_over_and_ends_apart_from_the_mutated_pile() {
@@ -4886,7 +4940,7 @@ fn a_phased_out_nightbound_permanent_does_not_transform_until_it_phases_in() {
         assert!(phased_in_at < transformed_at && transformed_at < upkeep_at);
         if id == cathar_a {
             assert_eq!(obj.name, BRUTAL_CATHAR);
-            assert_eq!(obj.power, Some(2));
+            assert_eq!(obj.power(Reader::Outside), Some(2));
             assert!(!obj.tapped);
             let untapped_at = events
                 .iter()
@@ -4903,9 +4957,15 @@ fn a_phased_out_nightbound_permanent_does_not_transform_until_it_phases_in() {
         }
     }
     assert_eq!(runner.state().objects[&marauder].name, SCOUNDREL);
-    assert_eq!(runner.state().objects[&marauder].power, Some(5));
+    assert_eq!(
+        runner.state().objects[&marauder].power(Reader::Outside),
+        Some(5)
+    );
     assert_eq!(runner.state().objects[&cathar_b].name, BRUTAL_CATHAR);
-    assert_eq!(runner.state().objects[&cathar_b].power, Some(3));
+    assert_eq!(
+        runner.state().objects[&cathar_b].power(Reader::Outside),
+        Some(3)
+    );
     let mut sources = order_prompt_sources(&runner, P1);
     sources.sort();
     let mut expected = vec![cathar_a, cathar_b];
@@ -4913,13 +4973,13 @@ fn a_phased_out_nightbound_permanent_does_not_transform_until_it_phases_in() {
     assert_eq!(sources, expected);
 }
 
-/// CR 502.1 + CR 502.2 + CR 731.2a: phasing comes first, then the day/night check. Reality
+/// CR 502.1 + CR 502.2 + CR 732.2a: phasing comes first, then the day/night check. Reality
 /// Ripple ("Target artifact, creature, or land phases out. …") phases out Moonrage Brute at
 /// night; The Celestus ("{3}, {T}: If it's night, it becomes day. …") makes it day; P0, the
 /// active player, casts no spells. In P1's untap step the Brute phases in by day and transforms
 /// into Brutal Cathar (CR 702.145f), whose "Whenever this creature enters or transforms into
 /// Brutal Cathar, exile target creature an opponent controls until this creature leaves the
-/// battlefield." triggers (CR 603.10 + CR 701.27e); then it becomes night and the Cathar
+/// battlefield." triggers (CR 603.10 + CR 701.27f); then it becomes night and the Cathar
 /// transforms back (CR 702.145b). CR 502.4 + CR 503.1a: the exile waits for the upkeep.
 #[test]
 fn a_permanent_that_phases_in_by_day_transforms_before_it_becomes_night() {
@@ -5042,7 +5102,7 @@ fn a_permanent_that_phases_in_by_day_transforms_before_it_becomes_night() {
     assert!(obj.is_phased_in() && obj.transformed);
     assert_eq!(obj.name, MOONRAGE_BRUTE);
 
-    // CR 603.10 + CR 701.27e: Brutal Cathar's trigger was checked right after it transformed.
+    // CR 603.10 + CR 701.27f: Brutal Cathar's trigger was checked right after it transformed.
     let exile_triggers = runner
         .state()
         .stack
@@ -5065,7 +5125,7 @@ fn a_permanent_that_phases_in_by_day_transforms_before_it_becomes_night() {
     assert_eq!(runner.state().objects[&brute].name, MOONRAGE_BRUTE);
 }
 
-/// CR 502.2 + CR 731.2: the check belongs to the untap step. With day and P0 casting no spells,
+/// CR 502.2 + CR 732.2: the check belongs to the untap step. With day and P0 casting no spells,
 /// it becomes night in P1's untap step, not in P0's cleanup. In an untap step added by Untap,
 /// Upkeep, Draw ("After this phase, there is an additional untap step."), the check runs again
 /// against the previous turn: after P1's The Celestus made it day, it becomes night again,
@@ -5620,7 +5680,7 @@ fn entry_record_names(events: &[engine::types::events::GameEvent], id: ObjectId)
 /// next end step.") copies Baneblade Scoundrel at night. CR 111.1 + CR 702.145b: the token isn't
 /// represented by a card, so it enters front face up (CR 707.8a) and then transforms into
 /// Baneclaw Marauder, before the next designation change. CR 707.9b: the artifact exception is on
-/// both faces. CR 712.18: the haste grant and the delayed sacrifice still apply to it.
+/// both faces. CR 712.15: the haste grant and the delayed sacrifice still apply to it.
 #[test]
 fn feldons_copy_of_a_daybound_card_made_at_night_transforms() {
     let (mut runner, feldon, night, _) = feldon_copy_board(SCOUNDREL, SCOUNDREL_ORACLE, None);
@@ -5733,7 +5793,11 @@ fn feldons_copy_of_brutal_cathar_at_night_survives_an_opposing_minus_two() {
                 from: Some(Zone::Battlefield),
                 to,
                 record,
-            } if *object_id == token => Some((record.name.clone(), record.toughness, *to)),
+            } if *object_id == token => Some((
+                record.name.clone(),
+                record.toughness.read(Reader::Outside),
+                *to,
+            )),
             _ => None,
         })
         .collect();
@@ -5745,7 +5809,7 @@ fn feldons_copy_of_brutal_cathar_at_night_survives_an_opposing_minus_two() {
     let obj = &runner.state().objects[&token];
     assert_eq!(obj.name, MOONRAGE_BRUTE);
     assert_eq!(
-        obj.toughness,
+        obj.toughness(Reader::Outside),
         Some(1),
         "the Norn's -2/-2 applies to Moonrage Brute"
     );
@@ -5767,7 +5831,10 @@ fn feldons_copy_of_brutal_cathar_at_night_survives_an_opposing_minus_two() {
         "the trigger exiles the Norn"
     );
     let obj = &runner.state().objects[&token];
-    assert_eq!((obj.power, obj.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(3), Some(3))
+    );
 }
 
 /// The departures from the battlefield of `id` in `events`: the record's name, its toughness and
@@ -5784,7 +5851,11 @@ fn departures(
                 from: Some(Zone::Battlefield),
                 to,
                 record,
-            } if *object_id == id => Some((record.name.clone(), record.toughness, *to)),
+            } if *object_id == id => Some((
+                record.name.clone(),
+                record.toughness.read(Reader::Outside),
+                *to,
+            )),
             _ => None,
         })
         .collect()
@@ -5930,14 +6001,17 @@ fn feldon_cathar_cult_board(plague: bool) -> (GameRunner, ObjectId, ObjectId, Ob
     let state = runner.state();
     assert_eq!(
         (
-            state.objects[&feldon].power,
-            state.objects[&feldon].toughness
+            state.objects[&feldon].power(Reader::Outside),
+            state.objects[&feldon].toughness(Reader::Outside)
         ),
         (Some(0), Some(1)),
         "reach guard: the Norn's -2/-2 applies to Feldon"
     );
     assert_eq!(
-        (state.objects[&cult].power, state.objects[&cult].toughness),
+        (
+            state.objects[&cult].power(Reader::Outside),
+            state.objects[&cult].toughness(Reader::Outside)
+        ),
         (Some(3), Some(2)),
         "reach guard: the Norn's -2/-2 applies to Cult"
     );
@@ -6023,7 +6097,7 @@ fn cult_of_the_waxing_moon_sees_feldons_copy_of_brutal_cathar_transform_and_it_s
     let obj = &runner.state().objects[&token];
     assert_eq!(obj.zone, Zone::Battlefield);
     assert_eq!(obj.name, MOONRAGE_BRUTE);
-    assert_eq!(obj.toughness, Some(1));
+    assert_eq!(obj.toughness(Reader::Outside), Some(1));
 
     let sources = order_prompt_sources(&runner, P0);
     assert_eq!(sorted(sources.clone()), sorted(vec![cult, token]));
@@ -6420,7 +6494,7 @@ fn single_faced_mirror_room_token() -> (GameRunner, ObjectId, ObjectId, ObjectId
 }
 
 /// CR 701.27a: "Only permanents represented by double-faced tokens and double-faced cards can
-/// transform." CR 701.27c: "If a spell or ability instructs a player to transform a permanent that
+/// transform." CR 701.27d: "If a spell or ability instructs a player to transform a permanent that
 /// isn't represented by a double-faced token or a double-faced card, nothing happens." Cackling
 /// Counterpart's token copy of Mirror Room // Fractured Realm keeps the other half as a copiable
 /// value (CR 709.5b) and is a single-faced token. Mirrorweave makes it a copy of Baneblade
@@ -6444,7 +6518,7 @@ fn a_single_faced_room_token_with_daybound_does_not_transform_at_night() {
     let obj = &runner.state().objects[&token];
     assert!(
         !obj.transformed,
-        "CR 701.27c: the single-faced Room token doesn't transform"
+        "CR 701.27d: the single-faced Room token doesn't transform"
     );
     assert_eq!(obj.transformation_count, 0);
     assert_eq!(stored_face(&runner, token).name, FRACTURED_REALM);
@@ -6544,7 +6618,7 @@ fn depart_and_read(runner: &mut GameRunner, card: ObjectId) -> (bool, bool, bool
     )
 }
 
-/// CR 701.27g + CR 400.7: Valentin, Dean of the Vein cast as Lisette, Dean of the Root is a
+/// CR 701.27h + CR 400.7: Valentin, Dean of the Vein cast as Lisette, Dean of the Root is a
 /// transformed permanent, and the departed incarnation's latched answer says so; the raw
 /// face-swap bit stays false for reconstruction. Shared-path witness: no printed card reads a
 /// departed source's "transformed permanent"; the nearest printed reader is Mutagen Connoisseur
@@ -6566,11 +6640,11 @@ fn a_departed_modal_card_back_face_up_was_a_transformed_permanent() {
     assert_eq!(
         depart_and_read(&mut runner, card),
         (false, true, true, true),
-        "CR 701.27g: the departed Lisette was a transformed permanent"
+        "CR 701.27h: the departed Lisette was a transformed permanent"
     );
 }
 
-/// CR 701.27g: "A permanent with its front face up is never considered a transformed
+/// CR 701.27h: "A permanent with its front face up is never considered a transformed
 /// permanent, even if it had its back face up previously." Lisette, Dean of the Root
 /// Moonmisted into Valentin, Dean of the Vein has both flags; its departure latches false.
 #[test]
@@ -6594,11 +6668,11 @@ fn a_departed_front_face_up_modal_card_with_both_flags_was_not_a_transformed_per
     assert_eq!(
         depart_and_read(&mut runner, card),
         (true, false, false, false),
-        "CR 701.27g: the departed Valentin was not a transformed permanent"
+        "CR 701.27h: the departed Valentin was not a transformed permanent"
     );
 }
 
-/// CR 701.27g: the positive control. A transformed Kessig Prowler ("{4}{G}: Transform this
+/// CR 701.27h: the positive control. A transformed Kessig Prowler ("{4}{G}: Transform this
 /// creature.") departs as Sinuous Predator, a transformed permanent on every read.
 #[test]
 fn a_departed_transformed_card_was_a_transformed_permanent() {
@@ -6659,7 +6733,10 @@ fn untap_determination_reads_the_transformed_face_before_applying_smoke() {
         ));
         assert_eq!(runner.state().day_night, Some(DayNight::Night));
         assert_eq!(runner.state().objects[&cathar].name, MOONRAGE_BRUTE);
-        assert_eq!(runner.state().objects[&cathar].power, Some(3));
+        assert_eq!(
+            runner.state().objects[&cathar].power(Reader::Outside),
+            Some(3)
+        );
         assert!(runner.state().objects[&cathar].tapped);
         assert!(!runner.state().objects[&bears].tapped);
     }
@@ -8034,7 +8111,7 @@ fn opponents_draw_step_trigger_and_the_draw_trigger_are_one_apnap_batch() {
     assert_eq!(runner.state().players[1].life, life + 4);
 }
 
-/// CR 703.4f + CR 714.3c + CR 714.2b + CR 603.3b: History of Benalia's
+/// CR 703.4f + CR 715.3c + CR 715.2b + CR 603.3b: History of Benalia's
 /// "I, II — Create a 2/2 white Knight creature token with vigilance" joins Grub,
 /// Notorious Auntie's "At the beginning of your first main phase, you may pay {B}"
 /// in one prompt; either order creates exactly one Knight when Grub's payment is declined.
@@ -8054,7 +8131,7 @@ fn saga_chapter_and_first_main_trigger_share_one_order_prompt() {
         flip(&mut runner, grub);
         assert_eq!(
             runner.state().objects[&saga]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Lore)
                 .copied()
                 .unwrap_or(0),
@@ -8068,7 +8145,7 @@ fn saga_chapter_and_first_main_trigger_share_one_order_prompt() {
         assert_eq!(runner.state().phase, Phase::PreCombatMain);
         assert_eq!(
             runner.state().objects[&saga]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Lore)
                 .copied()
                 .unwrap_or(0),
@@ -8265,7 +8342,7 @@ fn held_untap_trigger_survives_a_dredge_choice_at_the_draw() {
     }
 }
 
-/// CR 703.4e + CR 714.3c + CR 616.1 + CR 603.3b: I Call for Slaughter's
+/// CR 703.4e + CR 715.3c + CR 616.1 + CR 603.3b: I Call for Slaughter's
 /// "When you set this scheme in motion, create three 1/1 red Devil creature tokens"
 /// waits behind the lore-counter choice. Each Vorinclex replaces "put one or more
 /// counters": P0 doubles and P1 halves, rounded down. Halving first leaves History
@@ -8304,7 +8381,7 @@ fn held_scheme_trigger_survives_a_lore_counter_replacement_choice() {
     runner.state_mut().active_player = P0;
     assert_eq!(
         runner.state().objects[&saga]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Lore)
             .copied()
             .unwrap_or(0),
@@ -8317,7 +8394,7 @@ fn held_scheme_trigger_survives_a_lore_counter_replacement_choice() {
     assert!(runner.state().stack.is_empty());
     assert_eq!(
         runner.state().objects[&saga]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Lore)
             .copied()
             .unwrap_or(0),
@@ -8354,7 +8431,7 @@ fn held_scheme_trigger_survives_a_lore_counter_replacement_choice() {
         if halve_first {
             assert_eq!(
                 branch.state().objects[&saga]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Lore)
                     .copied()
                     .unwrap_or(0),
@@ -8376,7 +8453,7 @@ fn held_scheme_trigger_survives_a_lore_counter_replacement_choice() {
         } else {
             assert_eq!(
                 branch.state().objects[&saga]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Lore)
                     .copied()
                     .unwrap_or(0),
@@ -8783,7 +8860,7 @@ fn dredge_choice_keeps_the_draw_step_trigger() {
     }
 }
 
-/// CR 500.6 + CR 714.3c + CR 616.1 + CR 703.4e + CR 603.3b: Grub's
+/// CR 500.6 + CR 715.3c + CR 616.1 + CR 703.4e + CR 603.3b: Grub's
 /// "At the beginning of your first main phase, you may pay {R}. If you do, transform Grub."
 /// joins I Call for Slaughter's "When you set this scheme in motion, create three 1/1 red
 /// Devil creature tokens" and History of Benalia's "I, II — Create a 2/2 white Knight
@@ -8833,7 +8910,7 @@ fn lore_counter_choice_keeps_the_first_main_triggers() {
     assert!(runner.state().scheme_deck.is_empty());
     assert_eq!(
         runner.state().objects[&saga]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Lore)
             .copied()
             .unwrap_or(0),
@@ -8860,7 +8937,7 @@ fn lore_counter_choice_keeps_the_first_main_triggers() {
             .expect("answer");
         assert_eq!(
             branch.state().objects[&saga]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Lore)
                 .copied()
                 .unwrap_or(0),
@@ -9043,7 +9120,7 @@ const TWILIGHT_PROPHET_ORACLE: &str = "Flying\nAscend (If you control ten or mor
 
 fn lore(runner: &GameRunner, saga: ObjectId) -> u32 {
     runner.state().objects[&saga]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0)
@@ -9733,7 +9810,7 @@ fn scrollwielders_upkeep_trigger_triggers_once_below_three_historic_permanents()
     assert_settled(&runner);
 }
 
-/// CR 502.2 + CR 731.1a + CR 603.2c: The Celestus's "Whenever day becomes
+/// CR 502.2 + CR 732.1a + CR 603.2c: The Celestus's "Whenever day becomes
 /// night or night becomes day" gains exactly 1 life on an untap-step change.
 #[test]
 fn untap_designation_change_triggers_celestus_exactly_once() {
@@ -9808,7 +9885,72 @@ fn untap_designation_change_triggers_celestus_exactly_once() {
     }
 }
 
-/// CR 731.1a + CR 603.2c: Celestus's own activation emits one change and one
+#[test]
+fn public_log_day_night_prints_the_new_designation_once() {
+    use engine::types::log::{LogCategory, LogImportance, LogSegment, LogVisibility};
+
+    // CR 732.1: the designation belongs to the game, not the activating player.
+    for (old, new, label) in [
+        (DayNight::Day, DayNight::Night, "night"),
+        (DayNight::Night, DayNight::Day, "day"),
+    ] {
+        let (mut runner, celestus) = board(Phase::PreCombatMain, |s, db| {
+            assert_oracle(db, CELESTUS, CELESTUS_ORACLE);
+            s.add_real_card(P0, CELESTUS, Zone::Battlefield, db)
+        });
+        runner.state_mut().day_night = Some(old);
+        fund(&mut runner, ManaType::Colorless, 3);
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: celestus,
+                ability_index: CELESTUS_DAY_NIGHT_ABILITY,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("activate The Celestus");
+        runner
+            .act(GameAction::PassPriority)
+            .expect("active player passes");
+        let changed = runner
+            .act(GameAction::PassPriority)
+            .expect("settle the designation");
+
+        assert_eq!(runner.state().day_night, Some(new));
+        assert_eq!(changed.events.iter().filter(|event| matches!(
+            event, GameEvent::DayNightChanged { previous: Some(previous), .. } if *previous == old
+        )).count(), 1);
+        let rows: Vec<_> = changed
+            .log_entries
+            .iter()
+            .filter(|row| {
+                row.category == LogCategory::State
+                    && row.presentation.importance == LogImportance::Context
+            })
+            .collect();
+        let [row] = rows.as_slice() else {
+            panic!("expected one day/night row, got {rows:?}");
+        };
+        assert_eq!(
+            row.segments,
+            [
+                LogSegment::Text("It becomes ".into()),
+                LogSegment::Text(label.into()),
+            ]
+        );
+        assert_eq!(row.presentation.visibility, LogVisibility::Public);
+
+        each_player_passes(&mut runner, 2);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: false })
+            .expect("decline Celestus's draw");
+        assert_settled(&runner);
+    }
+}
+
+/// CR 732.1a + CR 603.2c: Celestus's own activation emits one change and one
 /// trigger; accepting "You may draw a card. If you do, discard a card" completes both choices.
 #[test]
 fn celestus_activation_triggers_once_and_completes_its_optional_draw() {
@@ -9883,7 +10025,7 @@ fn celestus_activation_triggers_once_and_completes_its_optional_draw() {
     }
 }
 
-/// CR 731.1 + CR 731.1a: Into the Night gains a first designation from neither,
+/// CR 732.1 + CR 732.1a: Into the Night gains a first designation from neither,
 /// without "day becomes night". The same spell from day is the positive control.
 #[test]
 fn first_designation_does_not_trigger_celestus() {
@@ -9907,7 +10049,7 @@ fn first_designation_does_not_trigger_celestus() {
     }
 }
 
-/// CR 731.1: Into the Night at night gains nothing and emits nothing. From day,
+/// CR 732.1: Into the Night at night gains nothing and emits nothing. From day,
 /// the same producer emits one event and Celestus gains 1 life.
 #[test]
 fn unchanged_designation_emits_no_event_and_fires_no_celestus_trigger() {
@@ -10095,7 +10237,7 @@ fn celestus_triggers(runner: &GameRunner, celestus: ObjectId) -> usize {
             .count()
 }
 
-/// CR 502.2a + CR 731.2a + CR 805.4a + CR 810.2: in Two-Headed Giant it stays day when a
+/// CR 502.2a + CR 732.2a + CR 805.4a + CR 810.2: in Two-Headed Giant it stays day when a
 /// player on the previous turn's active team cast a spell. P0 represents the team and casts
 /// nothing; P1 casts one Memnite through Etali. The Celestus ("Whenever day becomes night or
 /// night becomes day, you gain 1 life. …") does not trigger.
@@ -10119,7 +10261,7 @@ fn two_headed_giant_teammates_one_cast_keeps_it_day() {
     assert_eq!(celestus_triggers(&runner, celestus), 0);
 }
 
-/// CR 502.2a + CR 731.2b + CR 731.1a: in Two-Headed Giant it becomes day when one player on
+/// CR 502.2a + CR 732.2b + CR 732.1a: in Two-Headed Giant it becomes day when one player on
 /// the previous turn's active team cast two or more spells. P1 casts both exiled Memnites
 /// through Etali; night becomes day exactly once and The Celestus triggers exactly once.
 #[test]
@@ -10164,7 +10306,7 @@ fn two_headed_giant_teammates_two_casts_make_it_day_once() {
     assert_eq!(runner.state().day_night, Some(DayNight::Day));
 }
 
-/// CR 502.2a + CR 731.2b: one spell from each player on the active team is not two by any one
+/// CR 502.2a + CR 732.2b: one spell from each player on the active team is not two by any one
 /// of them, so night stays. P0 casts a Memnite from hand; P1 casts one through Etali.
 #[test]
 fn two_headed_giant_one_cast_from_each_teammate_keeps_it_night() {
@@ -10206,7 +10348,7 @@ fn p1_concedes(runner: &mut GameRunner) {
     );
 }
 
-/// CR 502.2a + CR 731.2a + CR 800.4i: a player on the previous turn's active team who cast a
+/// CR 502.2a + CR 732.2a + CR 800.4i: a player on the previous turn's active team who cast a
 /// spell during that turn and then left the game still cast it. P1, a hero, casts one Memnite
 /// through Etali and concedes before the turn ends; it stays day and The Celestus does not
 /// trigger.
@@ -10230,7 +10372,7 @@ fn archenemy_teammate_who_cast_and_then_conceded_keeps_it_day() {
     assert_eq!(celestus_triggers(&runner, celestus), 0);
 }
 
-/// CR 502.2a + CR 731.2b + CR 800.4i: a hero who cast two spells during the turn and then left
+/// CR 502.2a + CR 732.2b + CR 800.4i: a hero who cast two spells during the turn and then left
 /// the game still makes it day from night, once, with one Celestus trigger.
 #[test]
 fn archenemy_teammate_who_cast_twice_and_then_conceded_makes_it_day() {
@@ -10708,7 +10850,8 @@ fn departed_active_player_battle_protector_answer_yields_living_priority() {
     // Setup only: its earlier as-enters choice named P0; it has its three printed defense counters.
     let obj = runner.state_mut().objects.get_mut(&siege).unwrap();
     obj.chosen_attributes.push(ChosenAttribute::Player(P0));
-    obj.counters.insert(CounterType::Defense, 3);
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Defense, 3);
     assert_eq!(runner.state().objects[&siege].protector(), Some(P0));
     let events = drive_until(&mut runner, 400, |r| r.state().players[0].is_eliminated);
     assert_player_lost_once(&events, P0);
@@ -10975,7 +11118,7 @@ fn assert_each_first_places_once(runner: &GameRunner, expected: &[ObjectId]) {
     }
 }
 
-/// R2a — CR 117.5 + CR 703.4g + CR 717.4: an unlit Clown Extruder roll waits for Isamaru's
+/// R2a — CR 117.5 + CR 703.4g + CR 718.4: an unlit Clown Extruder roll waits for Isamaru's
 /// legend choice before Grub's "At the beginning of your first main phase, you may pay {R}" trigger.
 #[test]
 fn attraction_unlit_roll_holds_grub_until_legend_choice() {
@@ -11001,7 +11144,7 @@ fn attraction_lit_roll_orders_visit_and_grub_after_legend_choice() {
     assert_each_first_places_once(&runner, &[ids.grub.unwrap(), ids.extruder]);
 }
 
-/// R2c — CR 603.3b + CR 717.4: without a pending legend choice, Clown Extruder's visit and
+/// R2c — CR 603.3b + CR 718.4: without a pending legend choice, Clown Extruder's visit and
 /// Grub's first-main trigger still wait for one ordering prompt with no earlier stack entries (#245).
 #[test]
 fn attraction_lit_roll_places_visit_and_grub_once() {
@@ -11011,7 +11154,7 @@ fn attraction_lit_roll_places_visit_and_grub_once() {
     assert_each_first_places_once(&runner, &[ids.grub.unwrap(), ids.extruder]);
 }
 
-/// R2d — CR 603.3 + CR 717.4: an unlit Extruder does not visit; Grub's first-main trigger is placed once.
+/// R2d — CR 603.3 + CR 718.4: an unlit Extruder does not visit; Grub's first-main trigger is placed once.
 #[test]
 fn attraction_unlit_roll_places_grub_once_without_legend_choice() {
     let (board, ids) = extruder_board(vec![2, 6], false, false, true, false);

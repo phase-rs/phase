@@ -28,7 +28,7 @@ vi.mock("@wasm/engine", () => {
   if (engineModuleMock.rejectImport) return engineModuleMock.factory();
   return {
     default: (...args: unknown[]) => invokeEngineExport("default", args),
-    load_card_database: (text: string) => invokeEngineExport("load_card_database", [text]),
+    load_card_database: (cardData: Uint8Array) => invokeEngineExport("load_card_database", [cardData]),
   };
 });
 
@@ -133,6 +133,26 @@ describe("main-thread fallback engine initialization", () => {
     expect(initialize).toHaveBeenCalledOnce();
     expect(loadCardDatabase).toHaveBeenCalledTimes(2);
     expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the fetched card data as bytes and hands the engine a view of them", async () => {
+    const buffer = new TextEncoder().encode('{"forest":{}}').buffer;
+    const loadCardDatabase = vi.fn().mockResolvedValue(6);
+    vi.stubGlobal("fetch", vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => buffer,
+    })));
+
+    const runtime = await loadRuntime(() => ({
+      default: vi.fn().mockResolvedValue(undefined),
+      load_card_database: loadCardDatabase,
+    }));
+
+    await expect(runtime.ensureCardDatabase()).resolves.toBe(6);
+    const [cardData] = loadCardDatabase.mock.calls[0]!;
+    expect(ArrayBuffer.isView(cardData)).toBe(true);
+    expect((cardData as Uint8Array).buffer).toBe(buffer);
   });
 
   it("rejects a non-positive card database result and retries it", async () => {

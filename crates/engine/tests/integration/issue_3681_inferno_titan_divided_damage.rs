@@ -9,6 +9,7 @@
 //! cast Inferno Titan, choose three distinct targets (two creatures and a
 //! player), distribute 1/1/1, and assert each target takes exactly its share.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -167,7 +168,7 @@ fn inferno_titan_etb_divides_damage_across_three_targets() {
     assert_damage_dealt(&events, titan, TargetRef::Object(elf), 1, false);
     assert_damage_dealt(&events, titan, TargetRef::Player(P1), 1, false);
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         1,
         "Bear must take 1 damage"
     );
@@ -232,7 +233,7 @@ fn inferno_titan_etb_can_assign_all_damage_to_one_target() {
     runner.advance_until_stack_empty();
 
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         3,
         "single target must take the full 3 damage"
     );

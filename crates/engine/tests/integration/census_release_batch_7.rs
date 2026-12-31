@@ -18,6 +18,7 @@
 //! cards' choices are answered discriminatingly, the downstream effect is asserted and every
 //! witness ends with an empty stack at `Priority`.
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -105,7 +106,7 @@ fn zone_of(r: &GameRunner, id: ObjectId) -> Zone {
 
 fn counters(r: &GameRunner, id: ObjectId) -> u32 {
     r.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -113,7 +114,10 @@ fn counters(r: &GameRunner, id: ObjectId) -> u32 {
 
 fn power_toughness(r: &GameRunner, id: ObjectId) -> (i32, i32) {
     let o = &r.state().objects[&id];
-    (o.power.unwrap_or(0), o.toughness.unwrap_or(0))
+    (
+        o.power(Reader::Outside).unwrap_or(0),
+        o.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 fn sorted(mut v: Vec<ObjectId>) -> Vec<ObjectId> {
@@ -803,7 +807,10 @@ fn soldiers(r: &GameRunner, p: PlayerId) -> Vec<(i32, i32)> {
             assert_eq!(o.color, vec![ManaColor::White]);
             assert!(o.card_types.core_types.contains(&CoreType::Creature));
             assert_eq!(o.card_types.subtypes, vec!["Soldier".to_string()]);
-            (o.power.unwrap_or(0), o.toughness.unwrap_or(0))
+            (
+                o.power(Reader::Outside).unwrap_or(0),
+                o.toughness(Reader::Outside).unwrap_or(0),
+            )
         })
         .collect()
 }

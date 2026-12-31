@@ -3,6 +3,7 @@
 //! ability resolves, so the instructions after it see whether it was cast.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -41,7 +42,10 @@ fn ryan_attacks(hit: &str, shrink: bool) -> Option<(GameRunner, ObjectId, Object
     assert_eq!(library(&runner), vec![miss, hit, unreached]);
     if let Some(shrink) = shrink {
         runner.cast(shrink).target_objects(&[ryan]).resolve();
-        assert_eq!(runner.state().objects[&ryan].power, Some(-3));
+        assert_eq!(
+            runner.state().objects[&ryan].power(Reader::Outside),
+            Some(-3)
+        );
     }
     runner.advance_to_combat();
     runner
@@ -320,15 +324,13 @@ fn beseech_the_mirror_casts_the_cheap_half_of_a_split_card() {
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
         .expect("accept Beseech's cast");
-    // CR 709.3: the caster chooses which half to cast; Beck is the front half.
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::ModalFaceChoice { player: P0, .. }
-    ) {
-        runner
-            .act(GameAction::ChooseModalFace { back_face: false })
-            .expect("cast Beck");
-    }
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::ModalFaceChoice { .. }
+        ),
+        "Beck is the only legal half and should be cast automatically"
+    );
     assert_eq!(runner.state().objects[&found].zone, Zone::Stack);
     assert_eq!(runner.state().objects[&found].name, "Beck");
 }

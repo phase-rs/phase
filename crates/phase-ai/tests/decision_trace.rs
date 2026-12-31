@@ -95,6 +95,7 @@ fn make_fetch_ability() -> AbilityDefinition {
             target_player: None,
             selection_constraint: engine::types::ability::SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![engine::types::zones::Zone::Library],
         },
     );
@@ -184,6 +185,17 @@ fn fetchland_candidate(fetch: ObjectId) -> CandidateAction {
     }
 }
 
+// Per-thread subscribers share process-wide cached callsite interest, so the
+// no-subscriber test must not overlap with the capture test or the capture's
+// event is dropped once interest is cached as "never".
+static TRACE_GUARD: Mutex<()> = Mutex::new(());
+
+fn trace_guard() -> std::sync::MutexGuard<'static, ()> {
+    TRACE_GUARD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn run_with_trace<F: FnOnce()>(f: F) -> Vec<String> {
     let layer = CaptureLayer::new();
     let captured = layer.entries.clone();
@@ -200,6 +212,7 @@ fn run_with_trace<F: FnOnce()>(f: F) -> Vec<String> {
 
 #[test]
 fn decision_trace_emits_landfall_no_payoff_kind() {
+    let _guard = trace_guard();
     let (state, fetch) = build_state_with_fetchland();
     let (context, config) = build_context(landfall_features(None));
     let candidate = fetchland_candidate(fetch);
@@ -234,6 +247,7 @@ fn decision_trace_emits_landfall_no_payoff_kind() {
 
 #[test]
 fn decision_trace_gate_short_circuits_with_no_subscriber() {
+    let _guard = trace_guard();
     // No subscriber installed — `event_enabled!` must short-circuit cleanly
     // with no observable effect. Regression guard for the gated hot path.
     let (state, fetch) = build_state_with_fetchland();

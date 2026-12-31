@@ -15,6 +15,7 @@
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::game_object::BackFaceData;
 use engine::game::layers::flush_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::stack;
 use engine::types::ability::{
@@ -213,6 +214,7 @@ fn resolve_trigger_body(
                 description: None,
                 source_name: source_name.to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -250,7 +252,10 @@ fn flip_applies_the_alternative_name_type_line_pt_and_text_box() {
     assert!(object.flipped, "CR 710.4: the permanent is now flipped");
     assert_eq!(object.name, "Kenzo the Hardhearted");
     assert_eq!(
-        (object.power, object.toughness),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         (Some(3), Some(4)),
         "CR 710.1b: the alternative power and toughness apply"
     );
@@ -358,7 +363,10 @@ fn flipping_an_already_flipped_permanent_is_a_no_op() {
         "CR 710.4: the permanent cannot flip back or flip again"
     );
     assert_eq!(
-        (state.objects[&bushi].power, state.objects[&bushi].toughness),
+        (
+            state.objects[&bushi].power(Reader::Outside),
+            state.objects[&bushi].toughness(Reader::Outside)
+        ),
         (Some(3), Some(4))
     );
     assert_eq!(
@@ -398,7 +406,13 @@ fn a_flipped_permanent_leaving_the_battlefield_shows_only_normal_characteristics
         object.name, "Bushi Tenderfoot",
         "CR 710.2: only the normal characteristics apply off the battlefield"
     );
-    assert_eq!((object.power, object.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
     assert!(!object.card_types.supertypes.contains(&Supertype::Legendary));
     assert_eq!(
         object.mana_cost,
@@ -436,7 +450,13 @@ fn a_flip_card_off_the_battlefield_cannot_flip() {
     let object = &runner.state().objects[&bushi];
     assert!(!object.flipped);
     assert_eq!(object.name, "Bushi Tenderfoot");
-    assert_eq!((object.power, object.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
 }
 
 /// The verbatim Oracle text (MTGJSON `text`, face a) of every printed flip card
@@ -569,7 +589,10 @@ fn the_flip_it_pronoun_form_flips_its_own_source_end_to_end() {
     assert!(object.flipped, "CR 710.4: the permanent is now flipped");
     assert_eq!(object.name, "Tok-Tok, Volcano Born");
     assert_eq!(
-        (object.power, object.toughness),
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
         (Some(2), Some(2)),
         "CR 710.1b: the alternative power and toughness apply"
     );
@@ -730,7 +753,13 @@ fn nezumi_graverobber_flips_when_targeted_graveyard_is_emptied() {
         "CR 710.4: Nezumi Graverobber flips when targeted graveyard becomes empty"
     );
     assert_eq!(object.name, "Nighteyes the Desecrator");
-    assert_eq!((object.power, object.toughness), (Some(4), Some(2)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(2))
+    );
     assert!(object.card_types.supertypes.contains(&Supertype::Legendary));
 }
 
@@ -790,7 +819,13 @@ fn nezumi_graverobber_does_not_flip_when_cards_remain_in_targeted_graveyard() {
         "Nezumi Graverobber must not flip when cards remain in the targeted graveyard"
     );
     assert_eq!(object.name, "Nezumi Graverobber");
-    assert_eq!((object.power, object.toughness), (Some(2), Some(1)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(1))
+    );
 }
 
 /// CR 108.3 + CR 404.1 + CR 710.4: "If no cards are in that graveyard" refers specifically to

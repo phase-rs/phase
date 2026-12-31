@@ -11,6 +11,7 @@
 //! Revert discriminator: drop the `parse_strict_n_counters` arm → `condition`
 //! is `None` → the 3-counter Steam-Kin gains a fourth.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameScenario, P0};
 use engine::types::ability::TriggerCondition;
 use engine::types::counter::{CounterMatch, CounterType};
@@ -75,7 +76,7 @@ fn run_with_plus1(n: u32) -> (CastOutcome, ObjectId) {
 
 fn plus1_count(outcome: &CastOutcome, kin: ObjectId) -> u32 {
     outcome.state().objects[&kin]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

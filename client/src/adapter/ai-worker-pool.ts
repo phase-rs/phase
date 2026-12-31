@@ -33,8 +33,11 @@ export class AiWorkerPool {
     this.cardDbLoaded = true;
   }
 
+  /** Load an engine-produced card-data subset into every worker. The JSON is encoded once;
+   *  each worker receives its own copy, whose buffer the post transfers. */
   async loadCardDbText(text: string): Promise<void> {
-    await Promise.all(this.workers.map((worker) => worker.loadCardDb(text)));
+    const cardData = new TextEncoder().encode(text);
+    await Promise.all(this.workers.map((worker) => worker.loadCardDb(cardData.slice())));
     this.cardDbLoaded = true;
   }
 

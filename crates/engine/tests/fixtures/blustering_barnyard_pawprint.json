@@ -1,0 +1,276 @@
+{
+  "name": "Blustering Barnyard",
+  "mana_cost": {
+    "type": "NoCost"
+  },
+  "card_type": {
+    "supertypes": [],
+    "core_types": [
+      "Land"
+    ],
+    "subtypes": [
+      "Barnyard"
+    ]
+  },
+  "power": null,
+  "toughness": null,
+  "loyalty": null,
+  "defense": null,
+  "oracle_text": "Storm (Pretend it works on a land.)\n{T}: Add one mana of any color and lose life equal to the number of barnyards you control.\nChannelstorm — {5}, Discard this card: Choose {P} worth of modes equal to the number of spells that have been cast this turn.\n{P} — Create a 1/1 white Bird token with flying.\n{P}{P} — Create a 2/2 white Horse token with horsemanship.\n{P}{P}{P} — Create a 3/3 green Ox token with trample.",
+  "non_ability_text": null,
+  "flavor_name": null,
+  "keywords": [
+    "Storm"
+  ],
+  "abilities": [
+    {
+      "kind": "Activated",
+      "effect": {
+        "type": "Mana",
+        "produced": {
+          "type": "AnyOneColor",
+          "count": {
+            "type": "Fixed",
+            "value": 1
+          },
+          "color_options": [
+            "White",
+            "Blue",
+            "Black",
+            "Red",
+            "Green"
+          ]
+        }
+      },
+      "cost": {
+        "type": "Tap"
+      },
+      "sub_ability": null,
+      "duration": null,
+      "description": "{T}: Add one mana of any color and lose life equal to the number of barnyards you control.",
+      "target_prompt": null,
+      "condition": null,
+      "optional_targeting": false,
+      "optional": false,
+      "forward_result": false,
+      "is_mana_ability": true
+    },
+    {
+      "kind": "Activated",
+      "effect": {
+        "type": "GenericEffect",
+        "static_abilities": [],
+        "duration": null,
+        "target": null
+      },
+      "cost": {
+        "type": "Composite",
+        "costs": [
+          {
+            "type": "Mana",
+            "cost": {
+              "type": "Cost",
+              "shards": [],
+              "generic": 5
+            }
+          },
+          {
+            "type": "Discard",
+            "count": {
+              "type": "Fixed",
+              "value": 1
+            },
+            "filter": null,
+            "random": false,
+            "self_ref": true
+          }
+        ]
+      },
+      "sub_ability": null,
+      "duration": null,
+      "description": null,
+      "target_prompt": null,
+      "condition": null,
+      "optional_targeting": false,
+      "optional": false,
+      "modal": {
+        "min_choices": 1,
+        "max_choices": 1,
+        "mode_count": 3,
+        "mode_descriptions": [
+          "Create a 1/1 white Bird token with flying.",
+          "Create a 2/2 white Horse token with horsemanship.",
+          "Create a 3/3 green Ox token with trample."
+        ],
+        "allow_repeat_modes": false,
+        "mode_pawprints": [
+          1,
+          2,
+          3
+        ],
+        "pawprint_block": {
+          "id": 2,
+          "rows": [
+            {
+              "block": 2,
+              "line": 3
+            },
+            {
+              "block": 2,
+              "line": 4
+            },
+            {
+              "block": 2,
+              "line": 5
+            }
+          ]
+        },
+        "chooser": {
+          "type": "Controller"
+        }
+      },
+      "mode_abilities": [
+        {
+          "pawprint_row": {
+            "block": 2,
+            "line": 3
+          },
+          "kind": "Activated",
+          "effect": {
+            "type": "Token",
+            "name": "Bird",
+            "power": {
+              "type": "Fixed",
+              "value": 1
+            },
+            "toughness": {
+              "type": "Fixed",
+              "value": 1
+            },
+            "types": [
+              "Creature",
+              "Bird"
+            ],
+            "colors": [
+              "White"
+            ],
+            "keywords": [
+              "Flying"
+            ],
+            "tapped": false,
+            "count": {
+              "type": "Fixed",
+              "value": 1
+            },
+            "owner": {
+              "type": "Controller"
+            },
+            "enters_attacking": false
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false
+        },
+        {
+          "pawprint_row": {
+            "block": 2,
+            "line": 4
+          },
+          "kind": "Activated",
+          "effect": {
+            "type": "Unimplemented",
+            "name": "unparsed_verb_arguments",
+            "description": "Create a 2/2 white Horse token with horsemanship"
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false
+        },
+        {
+          "pawprint_row": {
+            "block": 2,
+            "line": 5
+          },
+          "kind": "Activated",
+          "effect": {
+            "type": "Unimplemented",
+            "name": "unparsed_verb_arguments",
+            "description": "Create a 3/3 green Ox token with trample"
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false
+        }
+      ],
+      "forward_result": false,
+      "consumes_source": true
+    }
+  ],
+  "triggers": [],
+  "static_abilities": [],
+  "replacements": [],
+  "color_override": null,
+  "scryfall_oracle_id": "4f656ccd-a13e-471d-9c4a-18952a3aa1e7",
+  "parse_warnings": [
+    {
+      "type": "SwallowedClause",
+      "detector": "ModalWeightedBudgetEquals",
+      "description": "Choose {P} worth of modes equal to the number of spells that have been cast this turn",
+      "line_index": 2
+    },
+    {
+      "type": "SwallowedClause",
+      "detector": "DynamicQty",
+      "description": "{T}: Add one mana of any color and lose life equal to the number of barnyards you control.",
+      "line_index": 1,
+      "unit_span": {
+        "first_line": 1,
+        "last_line": 1,
+        "start_byte": 36,
+        "end_byte": 126,
+        "precision": "Exact",
+        "ordinal_within_span": 0
+      },
+      "items": [
+        1
+      ],
+      "gap": {
+        "kind": "unparsed_quantity",
+        "operand": "the number of barnyards you control"
+      }
+    }
+  ],
+  "metadata": {
+    "related_token_ids": [
+      "81d7295b-25e6-5970-bdd1-e632965629e6"
+    ],
+    "source_printing_ids": [
+      "0481dd06-5d7f-4df6-b3c5-2a5b2d2ee553"
+    ]
+  },
+  "legalities": {},
+  "printings": [
+    "UNK"
+  ],
+  "rarities": [
+    "rare"
+  ]
+}

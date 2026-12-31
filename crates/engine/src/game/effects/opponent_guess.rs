@@ -116,7 +116,7 @@ pub fn resolve(
         return Ok(());
     }
 
-    state.waiting_for = WaitingFor::OpponentGuess {
+    state.set_waiting_for(WaitingFor::OpponentGuess {
         player: guesser,
         options,
         choice_type,
@@ -128,7 +128,7 @@ pub fn resolve(
             committed_choice,
         })),
         proposition_truth,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::OpponentGuess,
@@ -211,7 +211,8 @@ fn quantity_ref_targets(qty: &QuantityRef) -> bool {
         QuantityRef::ObjectManaValue {
             scope: ObjectScope::Target
         } | QuantityRef::Power {
-            scope: ObjectScope::Target
+            scope: ObjectScope::Target,
+            ..
         } | QuantityRef::Toughness {
             scope: ObjectScope::Target
         }

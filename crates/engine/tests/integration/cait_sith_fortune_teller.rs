@@ -7,6 +7,7 @@
 //!
 //! Every test drives the printed combat trigger through production priority.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::parser::oracle::parse_oracle_text;
@@ -163,7 +164,7 @@ fn cait_sith_reflexive_pump_targets_after_the_exile() {
     choose(&mut runner, bear);
     resolve_stack(&mut runner);
     assert_eq!(
-        runner.state().objects[&bear].power,
+        runner.state().objects[&bear].power(Reader::Outside),
         Some(5),
         "+X/+0 where X is the exiled card's mana value (3)"
     );
@@ -254,7 +255,11 @@ fn cait_sith_with_nothing_exiled_creates_no_reflexive() {
         Phase::DeclareAttackers,
         "reach: combat advanced past the trigger"
     );
-    assert_eq!(runner.state().objects[&bear].power, Some(2), "no pump");
+    assert_eq!(
+        runner.state().objects[&bear].power(Reader::Outside),
+        Some(2),
+        "no pump"
+    );
 }
 
 #[test]
@@ -317,7 +322,10 @@ fn cait_sith_reflexive_reads_the_exiled_card_after_it_leaves_exile() {
         Zone::Graveyard,
         "reach: the destroy resolved"
     );
-    assert_eq!(runner.state().objects[&bear].power, Some(5));
+    assert_eq!(
+        runner.state().objects[&bear].power(Reader::Outside),
+        Some(5)
+    );
 }
 
 #[test]
@@ -343,7 +351,10 @@ fn cait_sith_reflexive_survives_save_and_restore_at_its_target_prompt() {
     ));
     choose(&mut restored, bear);
     resolve_stack(&mut restored);
-    assert_eq!(restored.state().objects[&bear].power, Some(5));
+    assert_eq!(
+        restored.state().objects[&bear].power(Reader::Outside),
+        Some(5)
+    );
     assert_eq!(zone(&restored, top.unwrap()), Zone::Exile);
 }
 
@@ -397,7 +408,7 @@ fn cait_sith_scry_bottom_exiles_next_card_and_allows_cast_from_exile() {
     choose(&mut runner, bear);
     resolve_stack(&mut runner);
     assert_eq!(
-        runner.state().objects[&bear].power,
+        runner.state().objects[&bear].power(Reader::Outside),
         Some(6),
         "+X/+0 uses the exiled Four Drop (MV 4), not the bottomed One Drop"
     );

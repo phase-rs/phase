@@ -8,6 +8,7 @@
 //! The revealed land card is NOT put into a hand: every revealed card, the land
 //! included, goes to the library bottom.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{
@@ -226,7 +227,7 @@ fn pile_is_placed_after_damage_and_its_replacement() {
         "the Swans draw takes the revealed nonland cards"
     );
     assert_eq!(
-        runner.state().objects[&swans].damage_marked,
+        runner.state().objects[&swans].damage_marked(Reader::Outside),
         0,
         "the damage was prevented by Swans's replacement"
     );
@@ -272,20 +273,24 @@ fn revealed_population_is_not_exposed_in_any_audiences_payload() {
         ("P1", filter_state_for_viewer(runner.state(), P1)),
         ("unseated", filter_state_for_unseated_viewer(runner.state())),
     ] {
-        let payload = serde_json::to_value(&projected).expect("projected state serializes");
-        let carried: Vec<u64> = payload["tracked_object_sets"]
-            .as_object()
-            .expect("tracked sets serialize as a map")
+        let carried: Vec<ObjectId> = projected
+            .tracked_object_sets
             .values()
-            .flat_map(|members| members.as_array().expect("members").iter())
-            .filter_map(serde_json::Value::as_u64)
+            .flatten()
+            .copied()
             .collect();
         for id in &revealed {
             assert!(
-                !carried.contains(&id.0),
+                !carried.contains(id),
                 "{label}: tracked_object_sets carries the library card {id:?}"
             );
         }
+        let payload = serde_json::to_value(&projected).expect("projected state serializes");
+        assert!(payload.get("objects").is_some());
+        assert!(
+            payload.get("tracked_object_sets").is_none(),
+            "{label}: the payload omits tracked_object_sets"
+        );
     }
 }
 

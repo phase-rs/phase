@@ -4,33 +4,17 @@ import { useTranslation } from "react-i18next";
 
 import type { Phase, PhaseStopScope } from "../../adapter/types";
 import { useSeatColor } from "../../hooks/useSeatColor.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { DialogShell } from "../modal/DialogShell.tsx";
 import { PhaseIconFor } from "./phaseIcons.tsx";
 import {
   PHASE_KEY,
+  PHASE_TILE_ORDER,
   SCOPE_DOT_CLASS,
   usePhaseStopCycle,
 } from "./PhaseStopBar.tsx";
-
-// CR 500.1: full turn order. The desktop indicators split this list across
-// three components for layout reasons; the sheet has room to show every
-// stoppable step in sequence.
-const ALL_PHASES: Phase[] = [
-  "Untap",
-  "Upkeep",
-  "Draw",
-  "PreCombatMain",
-  "BeginCombat",
-  "DeclareAttackers",
-  "DeclareBlockers",
-  "CombatDamage",
-  "EndCombat",
-  "PostCombatMain",
-  "End",
-  "Cleanup",
-];
 
 const SCOPE_SHORT_KEY = {
   AllTurns: "phaseStop.scopeShortAllTurns",
@@ -69,17 +53,17 @@ export function MobilePhaseChip({
   const [sheetOpen, setSheetOpen] = useState(false);
   const phase = useGameStore((s) => s.gameState?.phase);
   const activePlayer = useGameStore((s) => s.gameState?.active_player);
+  const { perspective, turn } = useStateDisplay();
   const phaseStops = usePreferencesStore((s) => s.phaseStops);
-  // Unconditional hook call (before the early return); resolves NEUTRAL for
-  // an absent player, which is never rendered thanks to the guard below.
-  const turnSeatColor = useSeatColor(activePlayer);
+  // Another side's turn takes the active player's color, the player the turn banner names.
+  const turnSeatColor = useSeatColor(turn === "mine" ? perspective : activePlayer);
 
   if (phase === undefined) return null;
 
   // The chip is the current phase's row, collapsed: its stop mark mirrors the
   // desktop PhaseDot exactly — shown only when THIS phase has an armed stop,
   // in that stop's scope color. Stops on other phases surface in the sheet.
-  const currentStop = phaseStops.find((s) => s.phase === phase);
+  const currentStop = phase === "Untap" ? undefined : phaseStops.find((s) => s.phase === phase);
 
   const phaseLabel = compact ? t(`phaseShortName.${phase}`) : t(`phaseName.${phase}`);
 
@@ -88,10 +72,15 @@ export function MobilePhaseChip({
       <button
         type="button"
         onClick={() => setSheetOpen(true)}
+        // Enter and Space belong to this control while it has focus; the
+        // global pass shortcut must not also fire.
+        onKeyDown={(event) => {
+          if (event.key === " " || event.key === "Enter") event.stopPropagation();
+        }}
         aria-label={t("phaseStop.chipAria", { phase: phaseLabel })}
         aria-haspopup="dialog"
         aria-expanded={sheetOpen}
-        className={`relative flex items-center justify-center gap-1.5 rounded-full border border-cyan-400/20 bg-slate-950/64 py-1 text-[10px] font-semibold text-slate-300 ring-1 ring-cyan-400/15 backdrop-blur-xl transition-all duration-200 hover:border-cyan-300/40 hover:text-white hover:ring-cyan-300/30 ${compact ? "px-2 tracking-wide" : "px-3 uppercase tracking-[0.18em]"} ${className ?? ""}`}
+        className={`relative flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-cyan-400/20 bg-slate-950/64 py-1 text-[10px] font-semibold text-slate-300 ring-1 ring-cyan-400/15 backdrop-blur-xl transition-all duration-200 hover:border-cyan-300/40 hover:text-white hover:ring-cyan-300/30 ${compact ? "px-2 tracking-wide" : "px-3 uppercase tracking-[0.18em]"} ${className ?? ""}`}
       >
         {/* Seat-color dot: whose turn it is, mirroring the HUD plate's
             dot+label identity convention. */}
@@ -103,7 +92,7 @@ export function MobilePhaseChip({
         <span aria-hidden className="text-cyan-300 [&>svg]:h-3 [&>svg]:w-3">
           <PhaseIconFor phase={phase} />
         </span>
-        <span className="truncate">{phaseLabel}</span>
+        <span>{phaseLabel}</span>
         {currentStop && (
           <span
             aria-hidden
@@ -129,7 +118,10 @@ function PhaseStopSheet({ onClose }: { onClose: () => void }) {
       onClose={onClose}
     >
       <ul className="flex flex-col px-2 py-2">
-        {ALL_PHASES.map((phase) => (
+        {/* Untap grants no priority (CR 502.4), so it cannot hold a stop: the
+            sheet names it as information, then lists every step that can. */}
+        <li className="px-3 py-2 text-sm text-slate-400">{t("phaseStop.untapLabel")} — {t("phaseStop.untapDescription")}</li>
+        {PHASE_TILE_ORDER.map((phase) => (
           <PhaseStopRow key={phase} phase={phase} />
         ))}
       </ul>

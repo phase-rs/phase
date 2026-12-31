@@ -283,6 +283,7 @@ mod tests {
             category,
             segments: Vec::new(),
             presentation: LogPresentation::default(),
+            token_image_ref: None,
         }
     }
 

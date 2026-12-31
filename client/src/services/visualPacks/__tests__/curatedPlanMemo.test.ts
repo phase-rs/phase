@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { PrintingEntry } from "../../scryfall.ts";
+import type { PrintingEntry, ShardWarmOutcome } from "../../scryfall.ts";
 import { STORAGE_KEY_PREFIX } from "../../../constants/storage.ts";
 import type { DeckEntry } from "../../deckParser.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -20,6 +20,7 @@ const data = vi.hoisted(() => ({
   oracleIds: new Map<string, string>(),
   cards: null as unknown,
   printings: null as unknown,
+  shardsWarm: "warmed" as ShardWarmOutcome,
   /** Held open by the window test below, so the plan can be parked exactly
    *  where production parks it: inside `loadScryfallData`. */
   gate: Promise.resolve(),
@@ -32,6 +33,7 @@ vi.mock("../../scryfall.ts", async (importOriginal) => ({
     return data.cards;
   },
   loadPrintingsData: async () => data.printings,
+  warmPrintingsShards: async () => data.shardsWarm,
   resolveOracleIdSync: (name: string) => data.oracleIds.get(name) ?? null,
 }));
 
@@ -133,6 +135,7 @@ describe("curated plan memo", () => {
     data.oracleIds.clear();
     data.cards = CARDS;
     data.printings = PRINTINGS;
+    data.shardsWarm = "warmed";
     data.gate = Promise.resolve();
     localStorage.clear();
     plan.mockClear();
@@ -343,6 +346,34 @@ describe("curated plan memo", () => {
     // an English phrase here would appear untranslated under a translated one.
     await expect(planCuratedPack()).rejects.toMatchObject({ kind: "network", detail: null });
     expect(plan).not.toHaveBeenCalled();
+  });
+
+  it("reports a transiently failed shard family as network and does not remember it", async () => {
+    coldStart();
+    data.shardsWarm = "failed";
+    await expect(planCuratedPack()).rejects.toMatchObject({ kind: "network", detail: null });
+    expect(plan).not.toHaveBeenCalled();
+
+    data.shardsWarm = "warmed";
+    expect((await planCuratedPack()).descriptors.length).toBeGreaterThan(0);
+  });
+
+  it("plans when no shard is served", async () => {
+    // The real warm-up (the actual module, not the mock the planner reads) over
+    // a data host that serves no shard of the family.
+    const actual = await vi.importActual<typeof import("../../scryfall.ts")>("../../scryfall.ts");
+    const fetchMock = vi.fn(async () => new Response(null, { status: 404 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      data.shardsWarm = await actual.warmPrintingsShards();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(data.shardsWarm).toBe("not-served");
+    expect(fetchMock).toHaveBeenCalledTimes(16);
+
+    coldStart();
+    expect((await planCuratedPack()).descriptors.length).toBeGreaterThan(0);
   });
 
   it("does not remember a failed plan as the answer", async () => {

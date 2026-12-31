@@ -20,11 +20,11 @@ import {
 import {
   ACTIVE_GAME_CHANGED_EVENT,
   activeGamePointerToken,
+  loadGameStrict,
   clearActiveGameIfUnchanged,
 } from "../services/gamePersistence";
 import {
   loadActiveGame,
-  loadGame,
   useGameStore,
   type ActiveGameMeta,
 } from "../stores/gameStore";
@@ -82,6 +82,7 @@ export function useResumables(): Resumables {
     let validation = 0;
 
     const validate = () => {
+      window.removeEventListener("focus", validate);
       const generation = ++validation;
       const isCurrent = () => !cancelled && generation === validation;
 
@@ -161,7 +162,7 @@ export function useResumables(): Resumables {
           setMatchSummary(null);
         }
       } else {
-        loadGame(saved.id).then((state) => {
+        loadGameStrict(saved.id).then((state) => {
           if (!isCurrent()) return;
           if (state) {
             const publicState = persistedGameStateView(state);
@@ -181,6 +182,13 @@ export function useResumables(): Resumables {
             setMatchSummary(null);
             clearActiveGameIfUnchanged(pointerToken);
           }
+        }, () => {
+          if (!isCurrent()) return;
+          // Failed validation says nothing about whether the record exists.
+          // Keep the pointer and try again when the menu regains focus.
+          setMatch(null);
+          setMatchSummary(null);
+          window.addEventListener("focus", validate, { once: true });
         });
       }
     };
@@ -191,6 +199,7 @@ export function useResumables(): Resumables {
 
     return () => {
       cancelled = true;
+      window.removeEventListener("focus", validate);
       window.removeEventListener("storage", validate);
       window.removeEventListener(ACTIVE_GAME_CHANGED_EVENT, validate);
     };
@@ -210,7 +219,9 @@ export function useResumables(): Resumables {
       // AI seat → +1 for the human). Older saves fall back to the 2-player default.
       const seatCount = meta.aiSeats?.length;
       const playersParam = seatCount && seatCount > 1 ? `&players=${seatCount + 1}` : "";
-      navigate(`/game/${meta.id}?mode=${meta.mode}&difficulty=${meta.difficulty}${playersParam}`);
+      const firstParam = meta.first ? `&first=${meta.first}` : "";
+      const pileParam = meta.pile ? `&pile=${encodeURIComponent(meta.pile)}` : "";
+      navigate(`/game/${meta.id}?mode=${meta.mode}&difficulty=${meta.difficulty}${playersParam}${firstParam}${pileParam}`);
     }
   };
 

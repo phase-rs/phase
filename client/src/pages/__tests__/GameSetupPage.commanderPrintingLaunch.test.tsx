@@ -1,14 +1,19 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router";
 
+import type { EngineAdapter } from "../../adapter/types";
 import { ACTIVE_DECK_KEY, ACTIVE_GAME_KEY, STORAGE_KEY_PREFIX } from "../../constants/storage";
 import { detectAndParseDeck } from "../../services/deckParser";
+import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { DeckBuilder } from "../../components/deck-builder/DeckBuilder";
 import { installFifoWebLocks, resetSavedDeckLibraryForTests, uninstallWebLocks } from "../../test/helpers/webLocks";
+import * as persistence from "../../services/gamePersistence";
+import * as native from "../../services/nativeEngine";
+import { buildGameState } from "../../test/factories/gameStateFactory";
 import { GamePage } from "../GamePage";
 import { GameSetupPage } from "../GameSetupPage";
 
@@ -18,7 +23,7 @@ const gandalf = "Gandalf the Grey";
 const gandalfOracle = "dfd12e3c-2b2a-4461-a08d-09d4e6c4626e";
 const adapter = vi.hoisted(() => ({
   initialize: vi.fn(async () => undefined),
-  initializeGame: vi.fn(async () => ({})),
+  initializeGame: vi.fn(async (..._args: Parameters<EngineAdapter["initializeGame"]>) => ({})),
   getSnapshot: vi.fn(() => new Promise(() => {})),
   warmCardDatabase: vi.fn(async () => undefined),
   getCardFaceData: vi.fn(),
@@ -36,6 +41,17 @@ const adapter = vi.hoisted(() => ({
   resolveDeckPrintingFinishes: vi.fn(async () => [{ foil: "standard" }]),
 }));
 
+const startNative = vi.hoisted(() => vi.fn(async () => ({})));
+vi.mock("../../adapter/ws-adapter", async (original) => ({
+  ...await original<typeof import("../../adapter/ws-adapter")>(),
+  WebSocketAdapter: class {
+    initialize = vi.fn();
+    initializeGame = startNative;
+    getSnapshot = adapter.getSnapshot;
+    onEvent = () => () => {};
+    dispose = vi.fn();
+  },
+}));
 vi.mock("../../adapter/wasm-adapter", async (original) => ({
   ...await original<typeof import("../../adapter/wasm-adapter")>(),
   getSharedAdapter: () => adapter,
@@ -90,7 +106,10 @@ beforeEach(resetSavedDeckLibraryForTests);
 afterEach(() => {
   cleanup();
   uninstallWebLocks();
+  vi.restoreAllMocks();
+  startNative.mockClear();
   adapter.initializeGame.mockClear();
+  useMultiplayerStore.setState({ serverInfo: null });
   localStorage.clear();
   useGameStore.setState({ adapter: null, gameId: null });
 });
@@ -166,22 +185,139 @@ it.each([
   const start = await screen.findByRole("button", { name: /Start Match/i });
   await waitFor(() => expect(start).toBeEnabled());
   await userEvent.setup().click(start);
-  const route = await screen.findByTestId("game-route");
+  // A failed checkpoint read can briefly mount the game route and return
+  // to setup. Check that the engine actually accepted the launch first.
+  await waitFor(() => expect(adapter.initializeGame).toHaveBeenCalledOnce());
+  const route = screen.getByTestId("game-route");
   const run = JSON.parse(localStorage.getItem(ACTIVE_GAME_KEY)!);
   expect(route).toHaveTextContent(`/game/${run.id}?`);
   expect(route).toHaveTextContent("mode=ai");
   expect(run.formatConfig.format).toBe("Commander");
-  await waitFor(() => expect(adapter.initializeGame).toHaveBeenCalledOnce());
   expect(adapter.initialize).toHaveBeenCalled();
   expect(adapter.initializeGame).toHaveBeenCalledWith(
     expect.objectContaining({ player: expect.objectContaining({ commander: [card] }) }),
-    expect.objectContaining({ format: "Commander" }), expect.anything(), expect.anything(), undefined,
+    expect.objectContaining({ format: "Commander" }), expect.anything(), expect.anything(), undefined, expect.any(Function),
   );
-  const [payload] = adapter.initializeGame.mock.calls[0] as unknown as [{
+  const [deckData, , , , , admit] = adapter.initializeGame.mock.calls[0];
+  expect(admit?.()).toBe(true);
+  const payload = deckData as {
     player: { printings: unknown[] };
-  }];
+  };
   expect(payload.player.printings).toEqual([{
     section: "commander", name: card, count: 1,
     printing: { set_code: set, collector_number: collector, finish: { foil: "standard" } },
   }]);
+});
+
+it("starts a fresh native match with unreadable checkpoints but protects the same URL on reload", async () => {
+  usePreferencesStore.setState({ nativeEngineEnabled: true, artOverrides: {}, artChain: [], cedhMode: false });
+  vi.spyOn(native, "canAttemptNativeEngine").mockReturnValue(true);
+  vi.spyOn(native, "nativeEngineKeyForCurrentOrigin").mockReturnValue({ release: { version: "test" } });
+  const ready = vi.spyOn(native, "ensureNativeEngine").mockResolvedValue({ port: 9375 });
+  const read = vi.spyOn(persistence, "loadGameStrict").mockRejectedValue(new Error("Database unavailable"));
+  const title = "Fresh native";
+  const deck = detectAndParseDeck(`[Commander]\n1 ${name} (FIN) 403 *F*\n[Main]\n50 Forest\n49 Island`);
+  localStorage.setItem(STORAGE_KEY_PREFIX + title, JSON.stringify({ ...deck, format: "Commander" }));
+  localStorage.setItem(ACTIVE_DECK_KEY, title);
+  adapter.getCardFaceData.mockImplementation(async (query: string) => query === name
+    ? { name, round_trip_name: name, scryfall_oracle_id: oracleId } : null);
+  const routes = <Routes>
+    <Route path="/setup" element={<GameSetupPage />} />
+    <Route path="/game/:id" element={<GameDestination />} />
+  </Routes>;
+  const first = render(<MemoryRouter initialEntries={["/setup?format=commander"]}>{routes}</MemoryRouter>);
+  const start = await screen.findByRole("button", { name: /Start Match/i });
+  await waitFor(() => expect(start).toBeEnabled());
+  await userEvent.setup().click(start);
+  await waitFor(() => expect(startNative).toHaveBeenCalledOnce());
+  expect(ready).toHaveBeenCalledOnce();
+  expect(read).not.toHaveBeenCalled();
+  expect(adapter.initializeGame).not.toHaveBeenCalled();
+  const url = new URL(screen.getByTestId("game-route").textContent!, window.location.href);
+  const id = url.pathname.split("/").at(-1)!;
+  first.unmount();
+
+  // Browser history retains router state across reload, but the navigation is POP.
+  const saved = buildGameState({ turn_number: 6 });
+  await persistence.saveResumableGameStrict(id, saved);
+  render(<MemoryRouter initialEntries={[{
+    pathname: url.pathname, search: url.search, state: { freshAiGameId: id },
+  }]}>{routes}</MemoryRouter>);
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  expect(startNative).toHaveBeenCalledOnce();
+  expect(ready).toHaveBeenCalledOnce();
+  expect(adapter.initializeGame).not.toHaveBeenCalled();
+  read.mockRestore();
+  expect(await persistence.loadGameStrict(id)).toEqual(saved);
+});
+
+it("Back from a deck-backed launch does not initialize a fresh game under the conceded ID", async () => {
+  usePreferencesStore.setState({ nativeEngineEnabled: false, artOverrides: {}, artChain: [], cedhMode: false });
+  selectCommander();
+  let navigate!: ReturnType<typeof useNavigate>;
+  function RouterControls() {
+    navigate = useNavigate();
+    return null;
+  }
+  render(<MemoryRouter initialEntries={["/setup?format=commander"]}>
+    <RouterControls />
+    <Routes>
+      <Route path="/setup" element={<GameSetupPage />} />
+      <Route path="/game/:id" element={<GameDestination />} />
+      <Route path="/" element={<output data-testid="home-route" />} />
+    </Routes>
+  </MemoryRouter>);
+  const start = await screen.findByRole("button", { name: /Start Match/i });
+  await waitFor(() => expect(start).toBeEnabled());
+  await userEvent.setup().click(start);
+  await waitFor(() => expect(adapter.initializeGame).toHaveBeenCalledOnce());
+  const id = JSON.parse(localStorage.getItem(ACTIVE_GAME_KEY)!).id;
+  await persistence.saveResumableGameStrict(id, buildGameState({ turn_number: 5 }));
+  await persistence.markConceded(id);
+  await persistence.clearGameStrict(id);
+  await act(async () => { await navigate("/"); });
+  await screen.findByTestId("home-route");
+  await act(async () => { await navigate(-1); });
+  await waitFor(() => expect(
+    screen.queryByTestId("home-route") !== null || adapter.initializeGame.mock.calls.length > 1,
+  ).toBe(true));
+  expect(adapter.initializeGame).toHaveBeenCalledOnce();
+  expect(localStorage.getItem(ACTIVE_GAME_KEY)).toBeNull();
+});
+
+function selectCommander() {
+  const title = "Local commander";
+  const deck = detectAndParseDeck(`[Commander]\n1 ${name} (FIN) 403 *F*\n[Main]\n50 Forest\n49 Island`);
+  localStorage.setItem(STORAGE_KEY_PREFIX + title, JSON.stringify({ ...deck, format: "Commander" }));
+  localStorage.setItem(ACTIVE_DECK_KEY, title);
+  adapter.getCardFaceData.mockImplementation(async (query: string) => query === name
+    ? { name, round_trip_name: name, scryfall_oracle_id: oracleId } : null);
+}
+
+it("keeps the Start Match installation and checkpoint after a late LobbyOnly handshake", async () => {
+  usePreferencesStore.setState({ nativeEngineEnabled: false, artOverrides: {}, artChain: [], cedhMode: false });
+  selectCommander();
+  render(<MemoryRouter initialEntries={["/setup?format=commander"]}>
+    <Routes>
+      <Route path="/setup" element={<GameSetupPage />} />
+      <Route path="/game/:id" element={<GameDestination />} />
+    </Routes>
+  </MemoryRouter>);
+  const start = await screen.findByRole("button", { name: /Start Match/i });
+  await waitFor(() => expect(start).toBeEnabled());
+  await userEvent.setup().click(start);
+  await waitFor(() => expect(adapter.initializeGame).toHaveBeenCalledOnce());
+  const admit = adapter.initializeGame.mock.calls[0][5]!;
+  const id = JSON.parse(localStorage.getItem(ACTIVE_GAME_KEY)!).id;
+  const progress = buildGameState({ turn_number: 7 });
+  await persistence.saveResumableGameStrict(id, progress);
+  expect(admit()).toBe(true);
+  await act(async () => {
+    useMultiplayerStore.getState().setServerInfo({
+      mode: "LobbyOnly", version: "test", buildCommit: "test", protocolVersion: 1,
+    });
+  });
+  expect(admit()).toBe(true);
+  expect(adapter.initializeGame).toHaveBeenCalledOnce();
+  expect(await persistence.loadGameStrict(id)).toEqual(progress);
 });

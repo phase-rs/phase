@@ -547,6 +547,8 @@ fn hand_restatement_keeps_the_singular_legacy_contract() {
             reveal: true,
             destination: Zone::Hand,
             source_pool: Default::default(),
+            selection_constraint: Default::default(),
+            opponent_choice: None,
         },
     ];
     for effect in prior {
@@ -1795,12 +1797,10 @@ fn search_result_guard_does_not_cross_a_mode_boundary() {
     assert!(chain_effects(&modes[0])
         .iter()
         .any(|effect| matches!(effect, Effect::SearchLibrary { .. })));
-    assert!(
-        chain_effects(&modes[1])
-            .iter()
-            .any(|effect| matches!(effect, Effect::ChangeZone { .. })),
-        "positive reach of the existing unrelated-State body policy"
-    );
+    assert!(matches!(
+        chain_effects(&modes[1]).as_slice(),
+        [Effect::Unimplemented { name, .. }] if name == "reveal_outcome_unbound"
+    ));
     assert!(!chain_effects(&modes[1]).iter().any(|effect| matches!(effect, Effect::Unimplemented { name, .. } if name == "search_result_condition")));
 
     let text = format!("Choose one —\n• {REFUSED_ART_SEARCH}\n• If you control a creature, you gain 1 life. Otherwise, draw a card.");
@@ -2466,6 +2466,91 @@ fn hordewing_skaab_discard_that_many_uses_previous_effect_amount() {
     ));
 }
 
+/// SHAPE. CR 608.2c: "that many" reads the trigger event when the discard opens
+/// its ability, and the earlier instruction's result when a draw precedes it.
+/// "For each card drawn this way" keeps its own reading.
+#[test]
+fn discard_that_many_binds_by_its_place_in_the_chain() {
+    fn first_discard(def: &AbilityDefinition) -> Option<(usize, &QuantityExpr)> {
+        std::iter::successors(Some(def), |def| def.sub_ability.as_deref())
+            .enumerate()
+            .find_map(|(depth, def)| match &*def.effect {
+                Effect::Discard { count, .. } => Some((depth, count)),
+                _ => None,
+            })
+    }
+
+    let event = QuantityRef::EventContextAmount;
+    let earlier = QuantityRef::PreviousEffectAmount {
+        channel: crate::types::ability::DamageChannel::Total,
+        aggregate: AggregateFunction::Sum,
+    };
+    let last_stand = normalize_card_name_refs(
+        "Target opponent loses 2 life for each Swamp you control. Last Stand deals damage to target creature equal to the number of Mountains you control. Create a 1/1 green Saproling creature token for each Forest you control. You gain 2 life for each Plains you control. Draw a card for each Island you control, then discard that many cards.",
+        "Last Stand",
+    );
+    // (card, effect text, whether the discard opens the chain, count)
+    let rows = [
+        (
+            "Dreamstealer / Needle Specter",
+            "that player discards that many cards",
+            true,
+            &event,
+        ),
+        ("Jagged Poppet", "discard that many cards", true, &event),
+        (
+            "Marina Vendrell's Grimoire",
+            "discard that many cards. Then if you have no cards in hand, you lose the game",
+            true,
+            &event,
+        ),
+        (
+            "Ancient Excavation",
+            "Draw cards equal to the number of cards in your hand, then discard a card for each card drawn this way.",
+            false,
+            &event,
+        ),
+        (
+            "Hordewing Skaab",
+            "you may draw cards equal to the number of opponents dealt damage this way. If you do, discard that many cards.",
+            false,
+            &earlier,
+        ),
+        (
+            "Horrid Shadowspinner",
+            "you may draw cards equal to its power. If you do, discard that many cards.",
+            false,
+            &earlier,
+        ),
+        (
+            "Varina, Lich Queen",
+            "draw that many cards, then discard that many cards. You gain that much life.",
+            false,
+            &earlier,
+        ),
+        (
+            "Laquatus's Creativity",
+            "Target player draws cards equal to the number of cards in their hand, then discards that many cards.",
+            false,
+            &earlier,
+        ),
+        ("Last Stand", last_stand.as_str(), false, &earlier),
+    ];
+    // Every row is checked before failing, so one run names all wrong rows.
+    let wrong: Vec<_> = rows
+        .into_iter()
+        .filter_map(|(card, text, opens, qty)| {
+            let def = parse_effect_chain(text, AbilityKind::Spell);
+            let (depth, count) =
+                first_discard(&def).unwrap_or_else(|| panic!("{card}: no discard in {def:?}"));
+            let expected = QuantityExpr::Ref { qty: qty.clone() };
+            ((depth == 0) != opens || *count != expected)
+                .then(|| format!("{card}: depth {depth}, {count:?}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "wrong bindings: {wrong:#?}");
+}
+
 #[test]
 fn continuation_search_put_onto_battlefield_tapped_then_shuffle() {
     let def = parse_effect_chain(
@@ -2910,6 +2995,7 @@ fn return_target_and_same_name_from_your_graveyard_carries_zone_and_mass_tail() 
         library_position: None,
         library_shuffle: _,
         random_order: false,
+        host_restriction: None,
     } = &*same_name.effect
     else {
         panic!("expected ChangeZoneAll tail, got {:?}", same_name.effect);
@@ -3360,7 +3446,7 @@ fn crafty_cutpurse_oracle_text_parses_to_token_controller_redirect() {
         panic!("expected AddTargetReplacement, got {e:?}");
     };
     // CR 113.7a: the redirect is installed floating, not on the source.
-    assert_eq!(target, TargetFilter::None);
+    assert_eq!(target.filter(), Some(&TargetFilter::None));
     assert_eq!(replacement.event, ReplacementEvent::CreateToken);
     assert_eq!(replacement.token_owner_scope, Some(ControllerRef::Opponent));
     assert_eq!(replacement.token_owner_redirect, Some(ControllerRef::You));
@@ -4793,4 +4879,778 @@ fn every_player_declaring_clause_carries_a_distinct_tag() {
     declared_player_groups(&parsed, &mut reads, &mut tags);
     assert!(reads.is_empty());
     assert_eq!(tags.len(), 2, "{tags:?}");
+}
+
+const DRIFTER_TEXT: &str = "Flying\nYou may look at the top card of your library any time.\nAt the beginning of each combat, you may reveal the top card of your library. If you reveal a creature card this way, this creature becomes a copy of that card until end of turn, except it has flying.";
+
+const WATCH_TEXT: &str = "{T}: Add {C}.\n{2}, {T}: Scry 1, then you may reveal the top card of your library. If a basic land card is revealed this way, put it onto the battlefield tapped. Activate only if an opponent controls at least two more lands than you.";
+
+const PLANE_TEXT: &str = "When you planeswalk to The Maelstrom and at the beginning of your upkeep, you may reveal the top card of your library. If a permanent card is revealed this way, you may put it onto the battlefield. If you revealed a card but didn't put it onto the battlefield, put it on the bottom of your library.\nWhenever chaos ensues, return target permanent card from your graveyard to the battlefield.";
+
+const FISH_TEXT: &str = "(Gain the next level as a sorcery to add its ability.)\nAt the beginning of your upkeep, look at the top card of your library. You may reveal it if it's a land card. Create a 1/1 blue Fish creature token if you revealed it this way. Then draw a card.\n{G}{U}: Level 2\nIf you would create a Fish token, create a 3/3 blue Shark creature token instead.\n{2}{G}{U}: Level 3\nIf you would create a Shark token, create an 8/8 blue Octopus creature token instead.";
+
+#[test]
+fn passive_reveal_binding_watchtower_uses_the_adjacent_object() {
+    let parsed = parse_card(WATCH_TEXT, "Isolated Watchtower", &[], &["Land"]);
+    let scry = &parsed.abilities[1];
+    let reveal = scry.sub_ability.as_deref().expect("reveal after scry");
+    assert!(matches!(
+        reveal.effect.as_ref(),
+        Effect::RevealTop {
+            count: 1,
+            player: TargetFilter::Controller
+        }
+    ));
+    let put = reveal.sub_ability.as_deref().expect("move after reveal");
+    assert!(matches!(
+        put.effect.as_ref(),
+        Effect::ChangeZone {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ));
+    assert_eq!(
+        put.condition,
+        Some(AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Land],
+                controller: None,
+                properties: vec![FilterProp::HasSupertype {
+                    value: Supertype::Basic
+                }],
+            }),
+            subject: ObjectScope::Target,
+            subject_slot: None,
+            use_lki: false,
+        })
+    );
+}
+
+fn assert_reveal_ledger_transform(
+    name: &str,
+    text: &str,
+    keywords: &[&str],
+    card_types: Vec<CoreType>,
+    additional_filter: Option<FilterProp>,
+) {
+    let parsed = parse_card(text, name, keywords, &["Creature"]);
+    let look = parsed
+        .triggers
+        .iter()
+        .filter_map(|t| t.execute.as_deref())
+        .find(|root| matches!(root.effect.as_ref(), Effect::Dig { .. }))
+        .expect("upkeep look");
+    let reveal = look.sub_ability.as_deref().expect("reveal after look");
+    assert!(reveal.optional && matches!(reveal.effect.as_ref(), Effect::Reveal { .. }));
+    let transform = reveal
+        .sub_ability
+        .as_deref()
+        .expect("transform after reveal");
+    assert!(matches!(
+        transform.effect.as_ref(),
+        Effect::Transform { .. }
+    ));
+    assert_eq!(
+        transform.condition,
+        Some(AbilityCondition::RevealedHasCardType {
+            card_types,
+            additional_filter,
+            subtype_filter: None,
+        }),
+        "{name}"
+    );
+}
+
+#[test]
+fn passive_reveal_binding_runo_uses_the_ledger_with_mana_value() {
+    assert_reveal_ledger_transform(
+        "Runo Stromkirk",
+        "Flying\nWhen Runo enters, put up to one target creature card from your graveyard on top of your library.\nAt the beginning of your upkeep, look at the top card of your library. You may reveal that card. If a creature card with mana value 6 or greater is revealed this way, transform Runo.",
+        &["Flying"],
+        vec![CoreType::Creature],
+        Some(FilterProp::Cmc { comparator: Comparator::GE, value: QuantityExpr::Fixed { value: 6 } }),
+    );
+}
+
+#[test]
+fn passive_reveal_binding_delver_uses_the_ledger_with_both_types() {
+    assert_reveal_ledger_transform(
+        "Delver of Secrets",
+        "At the beginning of your upkeep, look at the top card of your library. You may reveal that card. If an instant or sorcery card is revealed this way, transform this creature.",
+        &[],
+        vec![CoreType::Instant, CoreType::Sorcery],
+        None,
+    );
+}
+
+#[test]
+fn single_top_reveal_guards_bind_the_immediate_result() {
+    let cases = [
+        (
+            "Vesuvan Drifter",
+            "Creature",
+            DRIFTER_TEXT,
+            TypeFilter::Creature,
+        ),
+        ("Isolated Watchtower", "Land", WATCH_TEXT, TypeFilter::Land),
+        ("The Maelstrom", "Plane", PLANE_TEXT, TypeFilter::Permanent),
+    ];
+    for (name, kind, text, expected) in cases {
+        let keywords: &[&str] = if kind == "Creature" { &["Flying"] } else { &[] };
+        let parsed = parse_card(text, name, keywords, &[kind]);
+        let mut found = 0;
+        for root in parsed
+            .abilities
+            .iter()
+            .chain(parsed.triggers.iter().filter_map(|t| t.execute.as_deref()))
+        {
+            assert!(
+                !crate::parser::oracle::has_unimplemented(root),
+                "{name}: {root:?}"
+            );
+            for node in std::iter::successors(Some(root), |a| a.sub_ability.as_deref()) {
+                if !matches!(node.effect.as_ref(), Effect::RevealTop { count: 1, .. }) {
+                    continue;
+                }
+                found += 1;
+                assert!(node.optional);
+                let consumer = node.sub_ability.as_deref().unwrap();
+                let Some(AbilityCondition::TargetMatchesFilter {
+                    filter: TargetFilter::Typed(filter),
+                    subject: ObjectScope::Target,
+                    use_lki: false,
+                    subject_slot: None,
+                }) = &consumer.condition
+                else {
+                    panic!("{name}: {consumer:?}");
+                };
+                assert!(filter.type_filters.contains(&expected), "{filter:?}");
+                if expected == TypeFilter::Land {
+                    assert!(filter.properties.contains(&FilterProp::HasSupertype {
+                        value: Supertype::Basic
+                    }));
+                }
+                assert_eq!(consumer.optional, kind == "Plane", "{name}");
+                match consumer.effect.as_ref() {
+                    Effect::BecomeCopy { .. } => assert_eq!(expected, TypeFilter::Creature),
+                    Effect::ChangeZone {
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    } => assert_ne!(expected, TypeFilter::Creature),
+                    other => panic!("{name}: {other:?}"),
+                }
+            }
+        }
+        assert_eq!(found, if kind == "Plane" { 2 } else { 1 }, "{name}");
+    }
+}
+
+#[test]
+fn single_top_reveal_distinguishes_look_offer_and_performance() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        FISH_TEXT,
+        "Fisher's Talent",
+        &[],
+        &["Enchantment".into()],
+        &["Class".into()],
+    );
+    let look = parsed.triggers[0].execute.as_deref().unwrap();
+    assert!(!crate::parser::oracle::has_unimplemented(look), "{look:?}");
+    assert!(effect_is_bare_private_peek(&look.effect));
+    let reveal = look.sub_ability.as_deref().unwrap();
+    assert!(
+        reveal.optional && matches!(reveal.effect.as_ref(), Effect::RevealTop { count: 1, .. })
+    );
+    assert!(
+        matches!(&reveal.condition, Some(AbilityCondition::RevealedHasCardType { card_types, .. }) if card_types == &[CoreType::Land]),
+        "{:?}",
+        reveal.condition
+    );
+    let token = reveal.sub_ability.as_deref().unwrap();
+    assert!(matches!(token.effect.as_ref(), Effect::Token { .. }));
+    assert!(
+        token
+            .condition
+            .as_ref()
+            .is_some_and(AbilityCondition::is_optional_effect_performed),
+        "{token:?}"
+    );
+    let draw = token.sub_ability.as_deref().unwrap();
+    assert!(matches!(draw.effect.as_ref(), Effect::Draw { .. }) && draw.condition.is_none());
+}
+
+// SHAPE — CR 608.2c + CR 201.2a: only the first instruction after
+// disclosure tests the chosen name, including when it starts a compound.
+#[test]
+fn chosen_name_reveal_gates_counter_and_search_once() {
+    let denied = parse_card("Choose a card name, then target spell's controller reveals their hand. If a card with the chosen name is revealed this way, counter that spell.", "Denied!", &[], &["Instant"]);
+    let isperia = parse_card("Flying\nWhenever Isperia deals combat damage to a player, choose a card name. That player reveals their hand. If a card with the chosen name is revealed this way, search your library for a creature card with flying, reveal it, put it into your hand, then shuffle.", "Isperia the Inscrutable", &["Flying"], &["Creature"]);
+    let trigger = &isperia.triggers[0];
+    assert!(trigger.condition.is_none());
+    for (parsed, root, target) in [
+        (
+            &denied,
+            &denied.abilities[0],
+            TargetFilter::ParentTargetController,
+        ),
+        (
+            &isperia,
+            trigger.execute.as_deref().unwrap(),
+            TargetFilter::TriggeringPlayer,
+        ),
+    ] {
+        let nodes: Vec<_> =
+            std::iter::successors(Some(root), |a| a.sub_ability.as_deref()).collect();
+        assert!(matches!(
+            &*root.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::CardName { .. },
+                persist: true,
+                ..
+            }
+        ));
+        let reveal = nodes
+            .iter()
+            .position(|a| {
+                crate::types::ability::whole_hand_reveal_target(&a.effect) == Some(&target)
+            })
+            .unwrap();
+        let gated = nodes[reveal + 1];
+        assert!(
+            matches!(&gated.condition, Some(AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref { qty: QuantityRef::FilteredTrackedSetSize { filter, caused_by: None, destination: None } },
+            comparator: Comparator::GE, rhs: QuantityExpr::Fixed {value: 1},
+        }) if crate::types::ability::is_card_with_chosen_name(filter)),
+            "{root:#?}"
+        );
+        assert_eq!(nodes.iter().filter(|a| a.condition.is_some()).count(), 1);
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+        if target == TargetFilter::ParentTargetController {
+            assert_eq!(nodes.len(), 4);
+            assert!(matches!(
+                *nodes[1].effect,
+                Effect::TargetOnly {
+                    target: TargetFilter::StackSpell
+                }
+            ));
+            assert!(nodes[1].declares_chosen_group.is_some());
+            assert_eq!(
+                nodes
+                    .iter()
+                    .filter(|a| a.declares_chosen_group.is_some())
+                    .count(),
+                1
+            );
+            assert!(matches!(
+                *gated.effect,
+                Effect::Counter {
+                    target: TargetFilter::ParentTarget,
+                    ..
+                }
+            ));
+        } else {
+            assert_eq!(nodes.len(), 5, "{root:#?}");
+            assert!(matches!(
+                *gated.effect,
+                Effect::SearchLibrary { reveal: true, .. }
+            ));
+            assert!(matches!(
+                *nodes[3].effect,
+                Effect::ChangeZone {
+                    origin: Some(Zone::Library),
+                    destination: Zone::Hand,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                *nodes[4].effect,
+                Effect::Shuffle {
+                    target: TargetFilter::Controller
+                }
+            ));
+            assert!(nodes[3..]
+                .iter()
+                .all(|a| a.sub_link == SubAbilityLink::ContinuationStep));
+        }
+    }
+}
+
+// Synthetic: no printed Denied! variant omits the choice or disclosure,
+// inserts a draw, or substitutes a random reveal or revealing search.
+#[test]
+fn chosen_name_reveal_refuses_unbound_guards() {
+    for prefix in [
+        "Target spell's controller reveals their hand.",
+        "Choose a card name.",
+        "Choose a card name, then target spell's controller reveals their hand. Draw a card.",
+        "Choose a card name, then target spell's controller reveals a card at random from their hand.",
+        "Choose a card name. Search your library for a card and reveal it.",
+    ] {
+        let text = format!("{prefix} If a card with the chosen name is revealed this way, counter that spell.");
+        let def = parse_effect_chain(&text, AbilityKind::Spell);
+        assert!(chain_effects(&def).iter().any(|e| matches!(e, Effect::Unimplemented { name, .. } if name == "reveal_outcome_unbound")), "{text}: {def:?}");
+    }
+}
+
+// Synthetic: no printed card has these broken chains. They remove or separate
+// the reveal in Vesuvan Drifter, Isolated Watchtower and Fisher's Talent to
+// check that the guard is refused, never resolved unconditionally.
+#[test]
+fn single_top_reveal_refuses_unbound_guards() {
+    for text in [
+        "Draw a card. If you reveal a creature card this way, gain 1 life.",
+        "Look at the top card of your library. If a basic land card is revealed this way, put it onto the battlefield tapped.",
+        "Look at the top card of your library. Gain 1 life if you revealed it this way.",
+        "Reveal the top card of your library. Draw a card. If you reveal a creature card this way, gain 1 life.",
+    ] {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(chain_effects(&def).iter().any(|e| matches!(e, Effect::Unimplemented { name, .. } if name == "reveal_outcome_unbound")), "{text}: {def:?}");
+    }
+}
+
+// The positive case is Isolated Watchtower's printed clause. The refusals are
+// synthetic: no printed card has these malformed descriptions or trailing
+// words. They alter Vesuvan Drifter's and Isolated Watchtower's guards to check
+// full consumption. "was revealed" is Stomping Slabs' tense (a seven-card reveal).
+#[test]
+fn single_top_reveal_consumes_the_whole_description_and_guard() {
+    let (gate, body) = conditions::single_reveal_guard(
+        "If a basic land card is revealed this way, put it onto the battlefield tapped.",
+        conditions::single_reveal_object_condition,
+    )
+    .unwrap();
+    assert_eq!(body, "put it onto the battlefield tapped.");
+    assert!(matches!(gate, AbilityCondition::TargetMatchesFilter {
+        filter: TargetFilter::Typed(TypedFilter { type_filters, properties, .. }), ..
+    } if type_filters == [TypeFilter::Land] && properties == [FilterProp::HasSupertype { value: Supertype::Basic }]));
+    for text in [
+        "If you reveal a creature card this way twice, draw a card.",
+        "If you reveal a creature card painted yesterday this way, draw a card.",
+        "If a basic land card was revealed this way twice, draw a card.",
+        "If a basic land card painted yesterday is revealed this way, draw a card.",
+    ] {
+        assert!(
+            conditions::single_reveal_guard(text, conditions::single_reveal_object_condition)
+                .is_none(),
+            "{text}"
+        );
+    }
+}
+
+// Synthetic: no printed Stomping Slabs omits or separates these instructions,
+// uses a single or optional reveal, or substitutes a private look or search.
+#[test]
+fn literal_reveal_refuses_unproven_piles() {
+    for prefix in [
+        "",
+        "Reveal the top card of your library, then put those cards on the bottom of your library in any order.",
+        "You may reveal the top seven cards of your library, then put those cards on the bottom of your library in any order.",
+        "Look at the top seven cards of your library, then put those cards on the bottom of your library in any order.",
+        "Search your library for a card and reveal it.",
+        "Reveal the top seven cards of your library.",
+        "Reveal the top seven cards of your library, then put those cards on the bottom of your library in any order. Draw a card.",
+    ] {
+        let text = format!("{prefix} If a card named Stomping Slabs was revealed this way, ~ deals 7 damage to any target.");
+        let def = parse_effect_chain(text.trim(), AbilityKind::Spell);
+        assert!(chain_effects(&def).iter().any(|e| matches!(e, Effect::Unimplemented { name, .. } if name == "reveal_outcome_unbound")), "{text}: {def:?}");
+    }
+}
+
+// The positive case is Stomping Slabs' printed guard. The refusals are
+// synthetic: no printed card uses plural agreement with a singular card or
+// adds trailing words to this guard.
+#[test]
+fn literal_reveal_requires_singular_agreement_and_complete_guard() {
+    let (gate, body) = conditions::single_reveal_guard(
+        "If a card named Stomping Slabs was revealed this way, ~ deals 7 damage to any target.",
+        conditions::named_reveal_condition,
+    )
+    .expect("the printed guard binds");
+    assert_eq!(body, "~ deals 7 damage to any target.");
+    assert!(
+        matches!(
+            &gate,
+            AbilityCondition::QuantityCheck {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::FilteredTrackedSetSize { filter, .. },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            } if crate::types::ability::is_card_with_literal_name(filter)
+        ),
+        "{gate:?}"
+    );
+    for suffix in ["were revealed this way", "was revealed this way twice"] {
+        let text =
+            format!("If a card named Stomping Slabs {suffix}, ~ deals 7 damage to any target.");
+        assert!(
+            conditions::single_reveal_guard(&text, conditions::named_reveal_condition).is_none()
+        );
+    }
+}
+
+const HAUNTING: &str = "Each player reveals the top card of their library. For each creature card revealed this way, create a token that's a copy of that card, except it's 1/1, it's a Spirit in addition to its other types, and it has flying. If no creature cards were revealed this way, return Haunting Imitation to its owner's hand.";
+
+fn assert_printed_revealed_copies() {
+    let parsed = parse_card(HAUNTING, "Haunting Imitation", &[], &["Sorcery"]);
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+    let [reveal] = parsed.abilities.as_slice() else {
+        panic!("expected one spell")
+    };
+    assert_eq!(reveal.kind, AbilityKind::Spell);
+    assert_eq!(reveal.player_scope, Some(PlayerFilter::All));
+    assert!(matches!(
+        *reveal.effect,
+        Effect::RevealTop {
+            player: TargetFilter::ScopedPlayer,
+            count: 1
+        }
+    ));
+    let copy = reveal.sub_ability.as_deref().unwrap();
+    assert_eq!(copy.sub_link, SubAbilityLink::SequentialSibling);
+    assert!(
+        copy.repeat_for.is_none() && copy.player_scope.is_none(),
+        "unexpected copy iteration in {:#?}",
+        parse_effect_chain_ir(
+            &normalize_card_name_refs(HAUNTING, "Haunting Imitation"),
+            AbilityKind::Spell,
+            &mut ParseContext::default(),
+        )
+        .clauses
+    );
+    assert_eq!(copy.repeat_timing, RepeatForTiming::Sequential);
+    let Effect::CopyTokenOf {
+        target:
+            TargetFilter::TrackedSetFiltered {
+                id: TrackedSetId(0),
+                filter,
+                caused_by: None,
+            },
+        source_filter: None,
+        count: QuantityExpr::Fixed { value: 1 },
+        owner: TargetFilter::Controller,
+        ..
+    } = &*copy.effect
+    else {
+        panic!("{copy:?}")
+    };
+    assert!(
+        matches!(filter.as_ref(), TargetFilter::Typed(t) if t.type_filters == [TypeFilter::Creature])
+    );
+    let guard = copy.sub_ability.as_deref().unwrap();
+    assert_eq!(guard.sub_link, SubAbilityLink::SequentialSibling);
+    assert!(guard.player_scope.is_none() && guard.sub_ability.is_none());
+    assert!(matches!(
+        *guard.effect,
+        Effect::Bounce {
+            target: TargetFilter::SelfRef,
+            destination: None,
+            ..
+        }
+    ));
+    assert!(
+        matches!(&guard.condition, Some(AbilityCondition::QuantityCheck {
+        lhs: QuantityExpr::Ref { qty: QuantityRef::FilteredTrackedSetSize { filter: checked, caused_by: None, destination: None } },
+        comparator: Comparator::EQ, rhs: QuantityExpr::Fixed { value: 0 },
+    }) if checked == filter)
+    );
+}
+
+// Synthetic: no printed Haunting Imitation omits, scopes differently or
+// interrupts the reveal, changes the copy operand/verb, or tests another type.
+#[test]
+fn plural_reveal_refuses_unproved_population_and_operand() {
+    assert_printed_revealed_copies();
+    let text = normalize_card_name_refs(HAUNTING, "Haunting Imitation");
+    for (from, to) in [
+        ("Each player reveals the top card of their library. ", ""),
+        ("Each player reveals", "Each opponent reveals"),
+        ("Each player reveals", "Each player may reveal"),
+        ("the top card", "the top two cards"),
+        ("For each", "Draw a card. For each"),
+        ("If no", "Reveal the top card of your library. If no"),
+        ("If no creature", "If no land"),
+        ("card revealed", "card exiled"),
+        ("return ~ to its owner's hand", "each player draws a card"),
+    ] {
+        let altered = text.replace(from, to);
+        assert_ne!(altered, text);
+        let def = parse_effect_chain(&altered, AbilityKind::Spell);
+        assert!(chain_effects(&def).iter().any(|e| matches!(e, Effect::Unimplemented { name, .. } if name == "reveal_outcome_unbound")), "{altered}: {def:?}");
+    }
+}
+
+// Synthetic: no printed Haunting Imitation combines the scalar repeat with
+// an independent copy source_filter. Inject it in IR to isolate that check.
+#[test]
+fn plural_reveal_refuses_competing_copy_source() {
+    assert_printed_revealed_copies();
+    let text = normalize_card_name_refs(HAUNTING, "Haunting Imitation");
+    let mut ir = parse_effect_chain_ir(&text, AbilityKind::Spell, &mut ParseContext::default());
+    let [_, copy, guard] = ir.clauses.as_mut_slice() else {
+        panic!("expected three clauses")
+    };
+    let Some(AbilityCondition::QuantityCheck { lhs, .. }) = &guard.condition else {
+        panic!("expected check")
+    };
+    copy.repeat_for = Some(lhs.clone());
+    copy.repeat_timing = RepeatForTiming::SimultaneousInstances;
+    let Effect::CopyTokenOf {
+        target,
+        source_filter,
+        ..
+    } = &mut copy.parsed.effect
+    else {
+        panic!("expected copy")
+    };
+    let TargetFilter::TrackedSetFiltered { filter, .. } =
+        std::mem::replace(target, TargetFilter::ParentTarget)
+    else {
+        panic!("expected filtered set")
+    };
+    *source_filter = Some(TargetFilter::Any);
+    assert!(bind_revealed_copies(&mut ir.clauses, &filter).is_none());
+    let Effect::CopyTokenOf { source_filter, .. } = &mut ir.clauses[1].parsed.effect else {
+        unreachable!()
+    };
+    *source_filter = None;
+    assert!(bind_revealed_copies(&mut ir.clauses, &filter).is_some());
+}
+
+// Synthetic: no printed Haunting Imitation uses these mismatched nouns,
+// verbs, unparsed modifiers or trailing words.
+#[test]
+fn plural_reveal_requires_agreement_and_complete_description() {
+    let printed = "If no creature cards were revealed this way, return Haunting Imitation to its owner's hand.";
+    let (filter, body) = conditions::plural_reveal_guard(printed).unwrap();
+    assert!(matches!(filter, TargetFilter::Typed(t) if t.type_filters == [TypeFilter::Creature]));
+    assert_eq!(body, "return Haunting Imitation to its owner's hand.");
+    assert!(
+        conditions::single_reveal_guard(printed, conditions::single_reveal_object_condition)
+            .is_none()
+    );
+    for (from, to) in [
+        ("cards", "card"),
+        ("were", "was"),
+        ("were", "is"),
+        ("cards", "painted yesterday cards"),
+        ("this way", "this way twice"),
+    ] {
+        assert!(
+            conditions::plural_reveal_guard(&printed.replace(from, to)).is_none(),
+            "{to}"
+        );
+    }
+}
+
+// CR 202.3: only the batch forms that admit a mana-value suffix carry the limit.
+// Perception Bobblehead prints the "them" clause and Talent of the Telepath "the
+// revealed cards". The others are synthetic: no printed card pairs them with
+// "mana value 3 or less", and the nearest is Sunbird's Invocation.
+#[test]
+fn cast_batch_suffix_keeps_the_pronoun_distinction() {
+    for noun in [
+        "them",
+        "cards revealed this way",
+        "the cards revealed this way",
+    ] {
+        let text = format!("a spell with mana value 3 or less from among {noun}");
+        assert!(matches!(
+            parse_dig_peek_suffix_mv_constraint(&text),
+            Some(CastPermissionConstraint::ManaValue {
+                comparator: Comparator::LE,
+                value: QuantityExpr::Fixed { value: 3 },
+            })
+        ));
+    }
+    let those = "a spell with mana value 3 or less from among those cards";
+    assert_eq!(
+        cast_batch_anaphor(those),
+        Some(CastBatchAnaphor::ThoseCards)
+    );
+    assert!(parse_dig_peek_suffix_mv_constraint(those).is_none());
+    assert!(cast_batch_anaphor("from among the revealed cards").is_none());
+}
+
+fn name_gate() -> AbilityCondition {
+    AbilityCondition::RevealedHasCardType {
+        card_types: Vec::new(),
+        additional_filter: None,
+        subtype_filter: Some(Box::new(TargetFilter::HasChosenName)),
+    }
+}
+
+fn instructions(head: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+    std::iter::successors(Some(head), |def| def.sub_ability.as_deref()).collect()
+}
+
+fn condition_if_warning(parsed: &crate::parser::oracle::ParsedAbilities) -> bool {
+    parsed.parse_warnings.iter().any(|warning| {
+        matches!(
+            warning,
+            crate::parser::oracle_ir::diagnostic::OracleDiagnostic::SwallowedClause {
+                detector,
+                ..
+            } if detector == "Condition_If"
+        )
+    })
+}
+
+/// CR 201.2a + CR 608.2c: the chosen-name guard gates the first instruction
+/// after the one-card reveal, and only that one.
+#[test]
+fn chosen_name_guard_gates_the_first_instruction_after_the_reveal() {
+    let gate = name_gate();
+    for (oracle, name, types, expected_len) in [
+        (
+            "{3}, {T}: Choose a card name, then reveal a card at random from your hand. If that card has the chosen name, this artifact deals 2 damage to any target.",
+            "Cursed Scroll",
+            "Artifact",
+            3,
+        ),
+        (
+            "{3}, {T}: Choose a card name, then reveal a card at random from your hand. If that card has the chosen name, this creature deals 2 damage to any target.",
+            "Magus of the Scroll",
+            "Creature",
+            3,
+        ),
+        (
+            "Choose a nonland card name, then reveal the top card of your library. If that card has the chosen name, you draw three cards.",
+            "Mise",
+            "Instant",
+            3,
+        ),
+        (
+            "{1}, {T}: Choose a card name, then reveal the top card of your library. If that card has the chosen name, sacrifice this artifact and draw three cards. Activate only as a sorcery.",
+            "Diviner's Lockbox",
+            "Artifact",
+            4,
+        ),
+    ] {
+        let parsed = parse_card(oracle, name, &[], &[types]);
+        let nodes = instructions(&parsed.abilities[0]);
+        assert_eq!(nodes.len(), expected_len, "{name}");
+        assert!(matches!(nodes[0].effect.as_ref(), Effect::Choose { .. }));
+        for (index, node) in nodes.iter().enumerate() {
+            assert_eq!(
+                node.condition.as_ref(),
+                (index == 2).then_some(&gate),
+                "{name} instruction {index}"
+            );
+        }
+        assert!(!condition_if_warning(&parsed), "{name}");
+    }
+}
+
+#[test]
+fn chosen_name_guard_and_its_opposite_on_petra_sphinx() {
+    let parsed = parse_card(
+        "{T}: Target player chooses a card name, then reveals the top card of their library. If that card has the chosen name, that player puts it into their hand. If it doesn't, the player puts it into their graveyard.",
+        "Petra Sphinx",
+        &[],
+        &["Creature"],
+    );
+    let nodes = instructions(&parsed.abilities[0]);
+    let [_, _, put] = nodes.as_slice() else {
+        panic!("expected choose, reveal and one gated move: {nodes:?}")
+    };
+    assert!(matches!(
+        put.effect.as_ref(),
+        Effect::ChangeZone {
+            destination: Zone::Hand,
+            ..
+        }
+    ));
+    assert_eq!(put.condition, Some(name_gate()));
+    let otherwise = put.else_ability.as_deref().expect("the opposite branch");
+    assert!(matches!(
+        otherwise.effect.as_ref(),
+        Effect::ChangeZone {
+            destination: Zone::Graveyard,
+            ..
+        }
+    ));
+    assert_eq!(
+        otherwise.condition,
+        Some(AbilityCondition::Not {
+            condition: Box::new(name_gate())
+        })
+    );
+    assert!(!condition_if_warning(&parsed));
+}
+
+#[test]
+fn chosen_name_guard_inside_dementia_slivers_granted_ability() {
+    let parsed = parse_card(
+        "All Slivers have \"{T}: Choose a card name. Target opponent reveals a card at random from their hand. If that card has the chosen name, that player discards it. Activate only during your turn.\"",
+        "Dementia Sliver",
+        &[],
+        &["Creature"],
+    );
+    let [crate::types::ability::ContinuousModification::GrantAbility { definition }] =
+        parsed.statics[0].modifications.as_slice()
+    else {
+        panic!("expected one granted ability");
+    };
+    let nodes = instructions(definition);
+    let [_, _, discard] = nodes.as_slice() else {
+        panic!("expected choose, reveal and discard: {nodes:?}")
+    };
+    assert!(matches!(
+        discard.effect.as_ref(),
+        Effect::DiscardCard { .. }
+    ));
+    assert_eq!(discard.condition, Some(name_gate()));
+    assert!(!condition_if_warning(&parsed));
+}
+
+/// Vexing Arcanix's "Otherwise" and Conundrum Sphinx's per-player names are
+/// not supported, so neither gets the gate.
+#[test]
+fn chosen_name_guard_leaves_unsupported_cards_alone() {
+    let arcanix = parse_card(
+        "{3}, {T}: Target player chooses a card name, then reveals the top card of their library. If that card has the chosen name, that player puts it into their hand. Otherwise, they put it into their graveyard and this artifact deals 2 damage to them.",
+        "Vexing Arcanix",
+        &[],
+        &["Artifact"],
+    );
+    let json = serde_json::to_string(&arcanix).unwrap();
+    assert!(json.contains("ChangeZone"));
+    assert!(json.contains("\"name\":\"otherwise\""), "{json}");
+    assert!(!json.contains("RevealedHasCardType"));
+
+    let conundrum = parse_card(
+        "Flying\nWhenever this creature attacks, each player chooses a card name. Then each player reveals the top card of their library. If the card a player revealed has the name they chose, that player puts it into their hand. If it doesn't, that player puts it on the bottom of their library.",
+        "Conundrum Sphinx",
+        &["Flying"],
+        &["Creature"],
+    );
+    let json = serde_json::to_string(&conundrum).unwrap();
+    assert!(json.contains("PutAtLibraryPosition"));
+    assert!(!json.contains("RevealedHasCardType"));
+    assert!(condition_if_warning(&conundrum));
+}
+
+// Synthetic: no printed card has these shapes. Nearest: Cursed Scroll with no
+// name choice, Mise with a draw in between, Diviner's Lockbox revealing two.
+#[test]
+fn chosen_name_guard_requires_a_named_single_reveal() {
+    for oracle in [
+        "{3}, {T}: Reveal a card at random from your hand. If that card has the chosen name, this artifact deals 2 damage to any target.",
+        "{1}, {T}: Choose a card name, then reveal the top card of your library. Draw a card. If that card has the chosen name, sacrifice this artifact.",
+        "{1}, {T}: Choose a card name, then reveal the top two cards of your library. If that card has the chosen name, sacrifice this artifact.",
+    ] {
+        let parsed = parse_card(oracle, "Test Relic", &[], &["Artifact"]);
+        let json = serde_json::to_string(&parsed).unwrap();
+        assert!(!json.contains("HasChosenName"), "{oracle}");
+        assert!(condition_if_warning(&parsed), "{oracle}");
+    }
 }

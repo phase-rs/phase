@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 use super::oracle::Printed;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CardBuilder, GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -192,7 +193,11 @@ pub fn plus_counters(state: &GameState, id: ObjectId) -> u32 {
     state
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -262,7 +267,7 @@ fn printed_cards_carry_their_printed_type_lines() {
             card.pt
                 .map(|(p, t)| (Some(p), Some(t)))
                 .unwrap_or((None, None)),
-            (obj.power, obj.toughness),
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
             "{}: power/toughness",
             card.name
         );

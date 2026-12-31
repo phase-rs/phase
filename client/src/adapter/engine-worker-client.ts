@@ -10,10 +10,19 @@ import type {
   AiLlmProposalResult,
   AiProposalSubmission,
   ContestDriveResult,
+  DeckPrinting,
   FormatConfig,
   GameAction,
   GameEvent,
   GameState,
+  GameRestoreSource,
+  LocalCaptureWire,
+  LocalMutationRequest,
+  LocalMutationWire,
+  LocalRecoveryIntent,
+  LocalResumePreferences,
+  LocalResumeWireReply,
+  LocalSnapshotPair,
   LegalActionsResult,
   LlmClockReading,
   LlmDecisionRequestResult,
@@ -51,6 +60,17 @@ import {
 import { debugLog } from "../game/debugLog";
 import { notifyEngineSlow } from "../game/engineRecovery";
 
+type AcceptedLimitedCopy = { name: string; printing?: DeckPrinting["printing"] };
+
+export interface AcceptedLimitedRegistration {
+  main_slots: Array<({ kind: "physical" } & AcceptedLimitedCopy) | { kind: "virtual" }>;
+  sideboard: AcceptedLimitedCopy[];
+  companion_index?: number;
+}
+
+/** Registrations in deck seat order, with null for a names-only seat. */
+export type AcceptedLimitedRegistrations = Array<AcceptedLimitedRegistration | null>;
+
 type EngineResponse =
   | { type: "result"; id: number; data: unknown }
   | {
@@ -59,12 +79,13 @@ type EngineResponse =
       message: string;
       bracketViolation?: true;
       engineOccupied?: true;
+      restoreIncompatible?: true;
       actionRejection?: unknown;
     };
 
 type RestoredWorkerResult = {
   presentation: RestoredStackAutomationPresentation;
-  snapshot: { state: GameState; legalResult: LegalActionsResult };
+  snapshot: LocalSnapshotPair;
 };
 
 /**
@@ -135,9 +156,9 @@ export class EngineWorkerClient {
           if (entry) {
             this.pending.delete(msg.id);
             if (entry.timer) clearTimeout(entry.timer);
-            // Bracket violation and occupied-engine refusals are typed
-            // rejections so the caller can match by code rather than by string
-            // substring on the error message.
+            // Bracket violation, occupied-engine and incompatible-save refusals
+            // are typed rejections so the caller can match by code rather than
+            // by string substring on the error message.
             let err: Error;
             if ("actionRejection" in msg && isActionRejection(msg.actionRejection)) {
               err = actionRejectionError(msg.actionRejection);
@@ -157,6 +178,8 @@ export class EngineWorkerClient {
               err = new AdapterError(AdapterErrorCode.BRACKET_VIOLATION, msg.message, false);
             } else if (msg.engineOccupied) {
               err = new AdapterError(AdapterErrorCode.ENGINE_OCCUPIED, msg.message, false);
+            } else if (msg.restoreIncompatible) {
+              err = new AdapterError(AdapterErrorCode.RESTORE_INCOMPATIBLE, msg.message, false);
             } else {
               err = new Error(msg.message);
             }
@@ -193,6 +216,7 @@ export class EngineWorkerClient {
     timeoutMs?: number,
     timeoutBehavior: RequestTimeoutBehavior = "notify",
     transfer?: Transferable[],
+    posted?: () => void,
   ): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
@@ -222,6 +246,7 @@ export class EngineWorkerClient {
       try {
         if (transfer) this.worker.postMessage({ ...message, id }, transfer);
         else this.worker.postMessage({ ...message, id });
+        posted?.();
       } catch (error) {
         // A synchronous postMessage throw must not leave a pending entry with
         // a live timer: the caller's promise is the only failure signal.
@@ -242,8 +267,17 @@ export class EngineWorkerClient {
     );
   }
 
-  async loadCardDb(text: string): Promise<number> {
-    return this.request<number>({ type: "loadCardDb", cardDataText: text });
+  /**
+   * Load card-data bytes into the worker. The view's ArrayBuffer is transferred, so the
+   * caller's view is detached after the call; pass a view that spans its whole buffer.
+   */
+  async loadCardDb(cardData: Uint8Array): Promise<number> {
+    return this.request<number>(
+      { type: "loadCardDb", cardData },
+      undefined,
+      undefined,
+      [cardData.buffer as ArrayBuffer],
+    );
   }
 
   async loadCardDbFromUrl(): Promise<number> {
@@ -321,6 +355,7 @@ export class EngineWorkerClient {
     playerCount?: number,
     firstPlayer?: number,
     draftSessionMinDeckSize?: number,
+    acceptedRegistrations?: AcceptedLimitedRegistrations,
   ): Promise<SubmitResult> {
     return this.request<SubmitResult>({
       type: "initializeGame",
@@ -331,6 +366,7 @@ export class EngineWorkerClient {
       playerCount,
       firstPlayer,
       draftSessionMinDeckSize,
+      acceptedRegistrations,
     });
   }
 
@@ -350,6 +386,7 @@ export class EngineWorkerClient {
     firstPlayer?: number,
     draftSessionMinDeckSize?: number,
     retainedDeckPrintings?: true,
+    acceptedRegistrations?: AcceptedLimitedRegistrations,
   ): Promise<SubmitResult> {
     return this.request<SubmitResult>({
       type: "initializeMultiplayerHostGame",
@@ -361,6 +398,7 @@ export class EngineWorkerClient {
       firstPlayer,
       draftSessionMinDeckSize,
       retainedDeckPrintings,
+      acceptedRegistrations,
     });
   }
 
@@ -426,9 +464,9 @@ export class EngineWorkerClient {
     );
   }
 
-  async submitInteraction(actor: number, submission: InteractionSubmission): Promise<SubmitResult> {
+  async submitInteraction(actor: number, submission: InteractionSubmission, atMs?: number): Promise<SubmitResult> {
     return this.request<SubmitResult>(
-      { type: "submitInteraction", actor, submission },
+      { type: "submitInteraction", actor, submission, atMs },
       ENGINE_REQUEST_TIMEOUT_MS,
     );
   }
@@ -478,8 +516,8 @@ export class EngineWorkerClient {
    * Same timeout class as `getState`. The caller (`WasmAdapter.getSnapshot`)
    * stamps the `seq` on arrival.
    */
-  async getSnapshot(viewerId: number): Promise<{ state: GameState; legalResult: LegalActionsResult }> {
-    return this.request<{ state: GameState; legalResult: LegalActionsResult }>(
+  async getSnapshot(viewerId: number): Promise<LocalSnapshotPair> {
+    return this.request<LocalSnapshotPair>(
       { type: "getSnapshot", viewerId },
       ENGINE_REQUEST_TIMEOUT_MS,
     );
@@ -526,6 +564,14 @@ export class EngineWorkerClient {
     return this.request(
       { type: "getAiActionProposalWithDiagnostics", difficulty, playerId },
       ENGINE_AI_TIMEOUT_MS,
+    );
+  }
+
+  /** Proposal for the loop-recording key one of `seats` (AI seats) is due to report. */
+  async getAiLoopKeyProposal(seats: readonly number[]): Promise<AiActionProposal | null> {
+    return this.request<AiActionProposal | null>(
+      { type: "getAiLoopKeyProposal", seats: [...seats] },
+      ENGINE_REQUEST_TIMEOUT_MS,
     );
   }
 
@@ -652,12 +698,35 @@ export class EngineWorkerClient {
     return this.request<string>({ type: "exportState" });
   }
 
-  async restoreState(stateJson: string, source?: "external"): Promise<void> {
+  async restoreState(stateJson: string, source?: GameRestoreSource): Promise<void> {
     await this.request<null>({ type: "restoreState", stateJson, source });
   }
 
-  async undoToCheckpoint(stateJson: string): Promise<UndoOutcome> {
-    return this.request<UndoOutcome>({ type: "undoToCheckpoint", stateJson });
+  async captureLocalCheckpoint(expectedPosition?: string): Promise<LocalCaptureWire> {
+    return this.request<LocalCaptureWire>({ type: "captureLocalCheckpoint", expectedPosition });
+  }
+
+  async resumeLocalGame(
+    stateJson: string | null, checkpoints: string[], viewerId: number, recovery?: LocalRecoveryIntent,
+    preferences?: LocalResumePreferences,
+    posted?: () => void,
+  ): Promise<LocalResumeWireReply> {
+    return this.request<LocalResumeWireReply>(
+      { type: "resumeLocalGame", stateJson, checkpoints, viewerId, recovery, preferences },
+      undefined, "notify", undefined, posted,
+    );
+  }
+
+  mutateLocal(
+    request: LocalMutationRequest,
+    viewerId: number,
+    posted: () => void,
+  ): Promise<LocalMutationWire> {
+    return this.request({ type: "mutateLocal", request, viewerId }, undefined, "notify", undefined, posted);
+  }
+
+  async undoToCheckpoint(stateJson: string, scope: string): Promise<UndoOutcome> {
+    return this.request<UndoOutcome>({ type: "undoToCheckpoint", stateJson, scope });
   }
 
   async resumeRestoredGameState(viewerId: number): Promise<RestoredWorkerResult> {
@@ -675,7 +744,12 @@ export class EngineWorkerClient {
     return this.request<RestoredWorkerResult>({ type: "resumeMultiplayerHostState", stateJson, viewerId });
   }
 
-  async resetGame(): Promise<void> {
+  resetGame(): Promise<void>;
+  resetGame(expectedInstallation: string): Promise<boolean>;
+  async resetGame(expectedInstallation?: string): Promise<void | boolean> {
+    if (expectedInstallation !== undefined) {
+      return this.request<boolean>({ type: "resetGame", expectedInstallation });
+    }
     await this.request<null>({ type: "resetGame" });
   }
 

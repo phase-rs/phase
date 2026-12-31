@@ -34,9 +34,11 @@ fn exquisite_blood_heals_controller_not_triggering_opponent() {
 
     // Simulate the trigger fire: opponent just lost 5 life.
     state.current_trigger_event = Some(GameEvent::LifeChanged {
+        position: Default::default(),
         player_id: opponent,
         amount: -5,
         new_total: engine::types::events::LifeTotalReading::default(),
+        damage_source: Default::default(),
     });
 
     // Build the parsed shape Exquisite Blood lowers to:

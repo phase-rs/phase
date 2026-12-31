@@ -38,12 +38,20 @@ vi.mock("../../../hooks/useResolvedCommandZoneDisplay.ts", () => ({
   useResolvedCommandZoneDisplay: () => imageMock.mode,
 }));
 
-vi.mock("../../../hooks/usePlayerId.ts", () => ({
-  getPlayerId: () => 0,
-  useCanActForWaitingState: () => true,
-  usePlayerId: () => 0,
-  usePerspectivePlayerId: () => 0,
-}));
+vi.mock("../../../hooks/usePlayerId.ts", async (importOriginal) => {
+  // Spread the real module (the command zone's glow pause reads the real
+  // semantic-actor helper) so pure helpers added later (e.g.
+  // resolveDeclareAttackersOwner, consumed by the attacker controls) keep
+  // working; only the seat/authorization reads stay mocked.
+  const actual = await importOriginal<typeof import("../../../hooks/usePlayerId.ts")>();
+  return {
+    ...actual,
+    getPlayerId: () => 0,
+    useCanActForWaitingState: () => true,
+    usePlayerId: () => 0,
+    usePerspectivePlayerId: () => 0,
+  };
+});
 
 vi.mock("../../../hooks/useIsMobile.ts", () => ({ useIsMobile: () => false }));
 vi.mock("../../../hooks/useIsCompactHeight.ts", () => ({ useIsCompactHeight: () => false }));
@@ -51,7 +59,6 @@ vi.mock("../../../hooks/useSeatColor.ts", () => ({ useSeatColor: () => "#fff" })
 vi.mock("../../../hooks/useCardHover.ts", () => ({
   useCardHover: () => ({ handlers: {}, firedRef: { current: false } }),
 }));
-vi.mock("../../../hooks/useDragToCast.ts", () => ({ useDragToCast: () => () => false }));
 
 function seed(objects: GameObject[], options: { commandZone?: number[]; stack?: unknown[] } = {}) {
   const gameState = buildGameState({

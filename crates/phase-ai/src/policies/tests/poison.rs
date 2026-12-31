@@ -4,6 +4,7 @@
 //! The `verdict` path runs against a real `PolicyContext` built over a
 //! multiplayer `GameState`, mirroring the `energy_payoff` policy-test shape.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
@@ -144,8 +145,8 @@ fn creature_object(
         subtypes: Vec::new(),
     };
     object.keywords = keywords;
-    object.power = Some(power);
-    object.toughness = Some(power.max(1));
+    object.set_power(Some(power));
+    object.set_toughness(Some(power.max(1)));
     state.layers_dirty = LayersDirty::Clean;
     oid
 }
@@ -894,6 +895,9 @@ fn registry_routes_declare_attackers_to_the_policy() {
         waiting_for: WaitingFor::DeclareAttackers {
             player: AI,
             valid_attacker_ids: vec![attacker],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -2097,8 +2101,9 @@ fn vraska_board(
         [vec![vraska], extra(s)].concat()
     });
     let obj = runner.state_mut().objects.get_mut(&ids[0]).unwrap();
-    obj.loyalty = Some(9);
-    obj.counters.insert(CounterType::Loyalty, 9);
+    obj.set_loyalty(Some(9));
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, 9);
     (runner, ids)
 }
 
@@ -2156,8 +2161,10 @@ fn a_becomes_target_trigger_on_the_seat_withholds_the_lethal_read() {
     }
 }
 
-/// Vraska's 0: "You draw a card and lose 1 life. Proliferate." At 1 life the AI is not read as
-/// winning; at 2 life it wins.
+/// Vraska's 0: "You draw a card and lose 1 life. Proliferate." At 1 life the AI still
+/// proliferates before anyone loses (CR 704.4), so both players lose at once and the game is a
+/// draw (CR 104.4a), which is not read as a win; at 2 life it wins. The engine test
+/// `vraska_zero_at_one_life_against_nine_poison_is_a_draw` plays the ability.
 #[test]
 fn vraska_zero_is_lethal_only_when_the_ai_survives_it() {
     for life in [1, 2] {
@@ -2168,8 +2175,8 @@ fn vraska_zero_is_lethal_only_when_the_ai_survives_it() {
         let state = runner.state();
         let (delta, reason) = verdict_on(state, &activation_of(state, ids[0], loyalty(0)));
         if life == 1 {
-            assert_eq!(reason.kind, "poison_clock_no_counters_to_proliferate");
-            assert_eq!(delta, 0.0);
+            assert_eq!(reason.kind, "poison_clock_pressure");
+            assert!(delta <= crate::policies::registry::STRONG_MAX);
         } else {
             assert_eq!(reason.kind, "poison_clock_lethal");
             assert_eq!(fact(&reason, "poison_added"), Some(1));
@@ -2592,6 +2599,9 @@ fn a_cost_choice_while_activating_withholds_the_lethal_read() {
         let db = shared_integration_card_db();
         s.at_phase(Phase::PreCombatMain);
         s.with_mana_pool(AI, floating(&[ManaType::Black; 2]));
+        // CR 701.9b: two cards keep the discard a choice; a lone hand card
+        // would be paid without a prompt.
+        s.add_real_card(AI, "Grizzly Bears", Zone::Hand, db);
         s.add_real_card(AI, "Grizzly Bears", Zone::Hand, db);
         vec![s.add_real_card(AI, "Yawgmoth, Thran Physician", Zone::Battlefield, db)]
     });

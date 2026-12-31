@@ -15,6 +15,7 @@ use crate::types::keywords::{
     BestowCost, BlitzCost, EmbalmCost, EmergeCost, EternalizeCost, EvokeCost, FlashbackCost,
     GiftKind, Keyword, KeywordGrantPolicy, KeywordKind, MatchedProtectionQuality,
     ProtectionColorSet, ProtectionColorlessness, ProtectionPlayerScope, ProtectionTarget,
+    SuspendCount,
 };
 use crate::types::mana::{ManaColor, ManaCost};
 use crate::types::phase::Phase;
@@ -175,23 +176,34 @@ pub fn object_has_effective_keyword_kind(
 
 /// CR 702.61a: True when any spell on the stack has split second. While true,
 /// players can't cast spells or activate abilities that aren't mana abilities.
+/// CR 608.2n: `resolve_top` pops the resolving spell out of `state.stack` into
+/// `state.resolving_stack_entry` while it is still on the stack; include that
+/// carrier while `resolving_spell_is_still_on_the_stack` says it is still there
+/// (left-stack/recast cases are handled by that authority).
 pub fn stack_has_split_second(state: &GameState) -> bool {
-    state.stack.iter().any(|entry| {
+    let has_split_second = |id: ObjectId| {
         state
             .objects
-            .get(&entry.id)
+            .get(&id)
             .is_some_and(|obj| has_keyword(obj, &Keyword::SplitSecond))
-    })
+    };
+    state.stack.iter().any(|entry| has_split_second(entry.id))
+        || state.resolving_stack_entry.as_ref().is_some_and(|entry| {
+            super::stack::resolving_spell_is_still_on_the_stack(state, entry.id)
+                && has_split_second(entry.id)
+        })
 }
 
+/// CR 702.34a: the cost of the flashback instance [`default_keyword_instance`]
+/// picks. `None` when no instance has a payable cost.
 pub fn effective_flashback_cost(state: &GameState, object_id: ObjectId) -> Option<FlashbackCost> {
-    let keyword = effective_keyword_for_object(state, object_id, KeywordKind::Flashback)?;
+    let keyword = default_keyword_instance(state, object_id, KeywordKind::Flashback)?;
     flashback_cost_of(state, object_id, &keyword)
 }
 
 /// CR 702.34a: the flashback cost one flashback instance of `object_id` names,
 /// with its placeholder mana cost resolved against the card. `None` when
-/// `keyword` isn't a flashback instance.
+/// `keyword` isn't a flashback instance or its cost is unpayable (CR 118.6).
 pub(crate) fn flashback_cost_of(
     state: &GameState,
     object_id: ObjectId,
@@ -199,9 +211,9 @@ pub(crate) fn flashback_cost_of(
 ) -> Option<FlashbackCost> {
     match keyword {
         Keyword::Flashback(cost) => match cost {
-            FlashbackCost::Mana(mana_cost) => Some(FlashbackCost::Mana(resolve_keyword_mana_cost(
-                state, object_id, mana_cost,
-            ))),
+            FlashbackCost::Mana(mana_cost) => {
+                payable_keyword_mana_cost(state, object_id, mana_cost).map(FlashbackCost::Mana)
+            }
             FlashbackCost::NonMana(ability_cost) => {
                 Some(FlashbackCost::NonMana(ability_cost.clone()))
             }
@@ -259,13 +271,14 @@ pub fn effective_escape_data(
     state: &GameState,
     object_id: ObjectId,
 ) -> Option<(ManaCost, AbilityCost)> {
-    let keyword = effective_keyword_for_object(state, object_id, KeywordKind::Escape)?;
+    let keyword = default_keyword_instance(state, object_id, KeywordKind::Escape)?;
     escape_data_of(state, object_id, &keyword)
 }
 
 /// CR 702.138a: the mana sub-cost and residual one escape instance of
 /// `object_id` names (see [`effective_escape_data`]). `None` when `keyword`
-/// isn't an escape instance or has no residual.
+/// isn't an escape instance, has no residual, or has an unpayable mana sub-cost
+/// (CR 118.6: Underworld Breach on a card with no mana cost).
 pub(crate) fn escape_data_of(
     state: &GameState,
     object_id: ObjectId,
@@ -278,7 +291,7 @@ pub(crate) fn escape_data_of(
             // (the exile sub-cost). No residual ⇒ unparsed placeholder ⇒ refuse.
             let residual = residual?;
             let mana =
-                resolve_keyword_mana_cost(state, object_id, &mana.unwrap_or(ManaCost::NoCost));
+                payable_keyword_mana_cost(state, object_id, &mana.unwrap_or(ManaCost::NoCost))?;
             Some((mana, residual))
         }
         _ => None,
@@ -316,12 +329,13 @@ pub fn effective_dredge_value(state: &GameState, object_id: ObjectId) -> Option<
 /// CR 702.187b: Effective Mayhem alt-cost for a card in the graveyard, honoring
 /// off-zone characteristic grants (e.g. Green Goblin's "Each nonland card in
 /// your graveyard has mayhem. The mayhem cost is equal to its mana cost.") in
-/// addition to a printed Mayhem keyword. The availability gate ("discarded this
-/// turn") is checked separately by the caster, not here.
+/// addition to a printed Mayhem keyword. `None` also when that cost is unpayable
+/// (CR 118.6). The availability gate ("discarded this turn") is checked
+/// separately by the caster, not here.
 pub fn effective_mayhem_cost(state: &GameState, object_id: ObjectId) -> Option<ManaCost> {
     let keyword = effective_keyword_for_object(state, object_id, KeywordKind::Mayhem)?;
     match keyword {
-        Keyword::Mayhem(cost) => Some(resolve_keyword_mana_cost(state, object_id, &cost)),
+        Keyword::Mayhem(cost) => payable_keyword_mana_cost(state, object_id, &cost),
         _ => None,
     }
 }
@@ -331,8 +345,8 @@ pub fn effective_mayhem_cost(state: &GameState, object_id: ObjectId) -> Option<M
 /// hand without foretell has foretell. Its foretell cost is equal to its mana
 /// cost reduced by {2}.") in addition to a printed Foretell keyword. Resolves the
 /// placeholder cost (`SelfManaCost` / `SelfManaCostReduced`) against the card's
-/// own printed mana cost via `resolve_keyword_mana_cost`, mirroring
-/// `effective_mayhem_cost`.
+/// own printed mana cost via `resolve_keyword_mana_cost`. Unlike
+/// `effective_mayhem_cost`, it doesn't refuse an unpayable cost.
 pub fn effective_foretell_cost(state: &GameState, object_id: ObjectId) -> Option<ManaCost> {
     // CR 702.143a + CR 113.6b: single authority (mirrors effective_mayhem/harmonize/
     // sneak). effective_keyword_for_object routes battlefield->obj.keywords, else->the
@@ -350,13 +364,13 @@ pub fn effective_foretell_cost(state: &GameState, object_id: ObjectId) -> Option
 /// sorcery card in your graveyard gains harmonize until end of turn. Its
 /// harmonize cost is equal to its mana cost.") in addition to a printed Harmonize
 /// keyword. Resolves `ManaCost::SelfManaCost` to the card's own mana cost via
-/// `resolve_keyword_mana_cost`, mirroring `effective_mayhem_cost`. The
-/// tap-a-creature cost reduction (CR 702.180a/b) is applied separately at
-/// payment time.
+/// `payable_keyword_mana_cost`, mirroring `effective_mayhem_cost`; `None` also
+/// when that cost is unpayable (CR 118.6). The tap-a-creature cost reduction
+/// (CR 702.180a/b) is applied separately at payment time.
 pub fn effective_harmonize_cost(state: &GameState, object_id: ObjectId) -> Option<ManaCost> {
     let keyword = effective_keyword_for_object(state, object_id, KeywordKind::Harmonize)?;
     match keyword {
-        Keyword::Harmonize(cost) => Some(resolve_keyword_mana_cost(state, object_id, &cost)),
+        Keyword::Harmonize(cost) => payable_keyword_mana_cost(state, object_id, &cost),
         _ => None,
     }
 }
@@ -402,12 +416,33 @@ pub fn effective_suspend_cost(state: &GameState, object_id: ObjectId) -> Option<
     }
 }
 
+/// CR 107.3 + CR 702.62a: the lowest X an object's "Suspend X—[cost]" lets a player
+/// choose ("X can't be 0."), when `paid` is that suspend cost.
+pub(super) fn effective_suspend_x_floor(
+    state: &GameState,
+    object_id: ObjectId,
+    paid: &ManaCost,
+) -> Option<u32> {
+    let Keyword::Suspend { count, cost } =
+        effective_keyword_for_object(state, object_id, KeywordKind::Suspend)?
+    else {
+        return None;
+    };
+    match count {
+        SuspendCount::X { min } => {
+            (resolve_keyword_mana_cost(state, object_id, &cost) == *paid).then_some(min)
+        }
+        SuspendCount::Fixed(_) => None,
+    }
+}
+
 /// CR 118.9 + CR 702.62a: Single authority for
 /// `AbilityCost::KeywordCostOfCastSpell`. Maps a keyword kind whose alternative
 /// cost is a single `ManaCost` to that cost on `object_id`. Returns `None` for
 /// kinds whose cost is not a single `ManaCost` (Flashback non-mana, Escape
 /// compound) — the parser never emits those, so a `None` here is a defensive
-/// refusal that surfaces a misparse rather than silently miscosting.
+/// refusal that surfaces a misparse rather than silently miscosting. A harmonize
+/// or mayhem cost equal to a missing mana cost is `None` too (CR 118.6).
 pub fn effective_keyword_mana_cost(
     state: &GameState,
     object_id: ObjectId,
@@ -442,17 +477,19 @@ fn effective_keyword_for_object(
 
 /// CR 113.2c + CR 601.2b: the casting methods whose cast elects one keyword
 /// instance — a card can have several distinct instances of that keyword
-/// (Deep Analysis' printed flashback and Lier's granted one), each its own
-/// alternative cost, and the caster announces which one they pay. `Some` of
+/// (Deep Analysis' printed flashback and Lier's granted one; Mechanozoa's
+/// printed warp and Tannuk's granted one), each its own alternative cost, and
+/// the caster announces which one they pay. `Some` of
 /// the keyword kind for those methods; `None` for every other method, which
 /// keeps its single-instance read.
 pub fn instance_elected_kind(variant: CastingVariant) -> Option<KeywordKind> {
     match variant {
-        CastingVariant::Flashback | CastingVariant::Escape => variant.cast_keyword(),
+        CastingVariant::Flashback | CastingVariant::Escape | CastingVariant::Warp => {
+            variant.cast_keyword()
+        }
         CastingVariant::Normal
         | CastingVariant::Adventure
         | CastingVariant::Omen
-        | CastingVariant::Warp
         | CastingVariant::Retrace
         | CastingVariant::Harmonize
         | CastingVariant::Mayhem
@@ -491,15 +528,41 @@ pub fn instance_elected_kind(variant: CastingVariant) -> Option<KeywordKind> {
 }
 
 /// The instance of `kind` a single-instance reader uses (the latest applied
-/// grant off the battlefield). For an instance-elected method this is the
-/// cast route the engine took before casts announced an instance; AI reach
-/// prices its first pass from it so that pass stays exactly the earlier one.
+/// grant off the battlefield), passing over instances with an unpayable cost
+/// (CR 118.6) while the card has a payable one. For an instance-elected method
+/// this is the cast route the engine took before casts announced an instance; AI
+/// reach prices its first pass from it so that pass stays the earlier one, except
+/// where the latest instance's cost is unpayable.
 pub(crate) fn default_keyword_instance(
     state: &GameState,
     object_id: ObjectId,
     kind: KeywordKind,
 ) -> Option<Keyword> {
-    effective_keyword_for_object(state, object_id, kind)
+    let latest = effective_keyword_for_object(state, object_id, kind)?;
+    if alternative_cost_instance_is_payable(state, object_id, &latest) {
+        return Some(latest);
+    }
+    effective_keyword_instances(state, object_id, kind)
+        .into_iter()
+        .rev()
+        .find(|keyword| alternative_cost_instance_is_payable(state, object_id, keyword))
+        .or(Some(latest))
+}
+
+/// CR 118.6 + CR 601.2h: whether the alternative cost `keyword` names on
+/// `object_id` can be paid at all: a flashback or escape cost equal to a mana
+/// cost the card doesn't have can't. An escape cost that can't be read isn't
+/// payable either. Every other keyword answers `true`.
+pub(crate) fn alternative_cost_instance_is_payable(
+    state: &GameState,
+    object_id: ObjectId,
+    keyword: &Keyword,
+) -> bool {
+    match keyword {
+        Keyword::Flashback(_) => flashback_cost_of(state, object_id, keyword).is_some(),
+        Keyword::Escape(_) => escape_data_of(state, object_id, keyword).is_some(),
+        _ => true,
+    }
 }
 
 /// CR 113.2c + CR 601.2b: whether `object_id` has two or more distinct
@@ -508,16 +571,20 @@ pub(crate) fn default_keyword_instance(
 pub fn has_alternative_cost_instance_choice(state: &GameState, object_id: ObjectId) -> bool {
     let effective =
         crate::game::off_zone_characteristics::effective_off_zone_keywords(state, object_id);
-    [CastingVariant::Flashback, CastingVariant::Escape]
-        .into_iter()
-        .filter_map(instance_elected_kind)
-        .any(|kind| {
-            effective
-                .iter()
-                .filter(|keyword| keyword.kind() == kind)
-                .count()
-                > 1
-        })
+    [
+        CastingVariant::Flashback,
+        CastingVariant::Escape,
+        CastingVariant::Warp,
+    ]
+    .into_iter()
+    .filter_map(instance_elected_kind)
+    .any(|kind| {
+        effective
+            .iter()
+            .filter(|keyword| keyword.kind() == kind)
+            .count()
+            > 1
+    })
 }
 
 /// CR 113.2c: every effective instance of `kind` on `object_id`, in keyword-list
@@ -537,26 +604,36 @@ pub fn effective_keyword_instances(
 
 /// CR 601.2b + CR 118.9a: the keyword instance a cast pays for `kind`, as the
 /// cast announces it. A named instance must still be one of the card's
-/// instances; with none named, a sole instance is the answer and several are
-/// refused as ambiguous rather than priced off whichever comes last. `Ok(None)`
-/// when the card has no instance of `kind`.
+/// instances; with none named, the sole instance with a payable cost is the
+/// answer and several are refused as ambiguous rather than priced off whichever
+/// comes last. When no instance is payable (CR 118.6) one is still returned, for
+/// preparation to refuse. `Ok(None)` when the card has no instance of `kind`.
 pub(crate) fn elect_alternative_cost_keyword(
     state: &GameState,
     object_id: ObjectId,
     kind: KeywordKind,
     named: Option<&Keyword>,
 ) -> Result<Option<Keyword>, EngineError> {
-    let mut instances = effective_keyword_instances(state, object_id, kind);
+    let instances = effective_keyword_instances(state, object_id, kind);
     match named {
         Some(keyword) if instances.contains(keyword) => Ok(Some(keyword.clone())),
         Some(_) => Err(EngineError::ActionNotAllowed(
             "The announced alternative cost is no longer one of this card's abilities".to_string(),
         )),
-        None if instances.len() > 1 => Err(EngineError::ActionNotAllowed(
-            "This card has several alternative costs of that kind; announce which one is paid"
-                .to_string(),
-        )),
-        None => Ok(instances.pop()),
+        None => {
+            let mut payable = instances
+                .iter()
+                .filter(|keyword| alternative_cost_instance_is_payable(state, object_id, keyword));
+            match (payable.next(), payable.next()) {
+                (Some(_), Some(_)) => Err(EngineError::ActionNotAllowed(
+                    "This card has several alternative costs of that kind; announce which one is \
+                     paid"
+                        .to_string(),
+                )),
+                (Some(sole), None) => Ok(Some(sole.clone())),
+                (None, _) => Ok(instances.last().cloned()),
+            }
+        }
     }
 }
 
@@ -626,7 +703,7 @@ pub(crate) fn grant_keyword_instance_into<T>(
     incoming: T,
     keyword_of: impl Fn(&T) -> &Keyword,
     redundant: RedundantGrant,
-) {
+) -> bool {
     let keyword = keyword_of(&incoming);
     match keyword.grant_policy() {
         KeywordGrantPolicy::Accumulate => {}
@@ -640,7 +717,7 @@ pub(crate) fn grant_keyword_instance_into<T>(
                 .position(|entry| keyword_of(entry) == keyword)
             {
                 match redundant {
-                    RedundantGrant::KeepEarlier => return,
+                    RedundantGrant::KeepEarlier => return false,
                     RedundantGrant::KeepLater => {
                         entries.remove(index);
                     }
@@ -649,6 +726,7 @@ pub(crate) fn grant_keyword_instance_into<T>(
         }
     }
     entries.push(incoming);
+    true
 }
 
 /// CR 601.2f + CR 118.9c: Single authority for concretizing a granted keyword's
@@ -712,6 +790,18 @@ pub(crate) fn self_mana_cost_is_unpayable(
         // the recipient's mana value, which is 0 for a no-mana-cost object.
         ManaCost::NoCost | ManaCost::Cost { .. } | ManaCost::SelfManaValue => false,
     }
+}
+
+/// CR 118.6: a granted alternative cost concretized by
+/// [`resolve_keyword_mana_cost`], or `None` when it is unpayable
+/// ([`self_mana_cost_is_unpayable`]).
+fn payable_keyword_mana_cost(
+    state: &GameState,
+    object_id: ObjectId,
+    cost: &ManaCost,
+) -> Option<ManaCost> {
+    (!self_mana_cost_is_unpayable(state, object_id, cost))
+        .then(|| resolve_keyword_mana_cost(state, object_id, cost))
 }
 
 /// CR 601.2f + CR 602.1a: Resolve `SelfManaCost` / `SelfManaValue` placeholders
@@ -1077,6 +1167,11 @@ impl ProtectionSourceRef<'_> {
 
     pub(crate) fn with_colors<T>(&self, read: impl FnOnce(&[ManaColor]) -> T) -> T {
         match self {
+            // CR 601.2a + CR 709.3a: An announced spell presents its stack
+            // characteristics while the engine retains the stored zone for payment.
+            Self::Live(object) if object.spell_announcement.is_some() => {
+                object.with_effective_colors_in_zone(Zone::Stack, read)
+            }
             // CR 709.4b: split-aware combined colors for a live source.
             Self::Live(object) => object.with_effective_colors(read),
             Self::Lki(lki) => read(&lki.colors),
@@ -1107,6 +1202,11 @@ impl ProtectionSourceRef<'_> {
     /// captured value of a departed one. `None` when neither is known.
     pub(crate) fn mana_value(&self) -> Option<u32> {
         match self {
+            // CR 601.2a + CR 709.3a: Match the spell before and after payment
+            // using the same characteristic rules.
+            Self::Live(object) if object.spell_announcement.is_some() => {
+                Some(object.spell_mana_value())
+            }
             Self::Live(object) => Some(object.effective_mana_value()),
             Self::Lki(lki) => Some(lki.mana_value),
             Self::NameOnly => None,
@@ -1898,8 +1998,10 @@ fn protection_prop_matches(
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -1940,9 +2042,9 @@ fn protection_prop_matches(
         | FilterProp::PtComparison { .. }
         | FilterProp::PowerGTSource
         | FilterProp::ManaSymbolCount { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -1970,6 +2072,7 @@ fn protection_prop_matches(
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown
@@ -2075,11 +2178,31 @@ pub fn activate_ninjutsu(
     // CR 702.61a + CR 702.61b: while a spell with split second is on the stack, players can't
     // activate abilities that aren't mana abilities. CR 702.49a: ninjutsu (and every
     // ninjutsu-family variant routed here) is an activated ability that isn't a mana ability.
-    if stack_has_split_second(state) {
-        return Err(
-            "Can't activate a Ninjutsu-family ability while a spell with split second is on the stack"
-                .to_string(),
-        );
+    // CR 602.5: time-scoped `CantActivateDuring` statics prohibit it too.
+    match super::casting::non_mana_keyword_activation_block_reason(
+        state,
+        player,
+        ninjutsu_obj_id,
+        stack_has_split_second(state),
+    ) {
+        None => {}
+        Some(super::casting::NonManaKeywordActivationBlock::SplitSecond) => {
+            return Err(
+                "Can't activate a Ninjutsu-family ability while a spell with split second is on the stack"
+                    .to_string(),
+            );
+        }
+        Some(super::casting::NonManaKeywordActivationBlock::CantActivateDuring) => {
+            return Err(
+                "Activated abilities can't be activated at this time (CR 602.5 + CR 702.49a)"
+                    .to_string(),
+            );
+        }
+        // CR 702.26b + CR 702.49a: a phased-out permanent is on the battlefield, where
+        // ninjutsu doesn't function.
+        Some(super::casting::NonManaKeywordActivationBlock::PhasedOut) => {
+            return Err("Ninjutsu-family card not in hand or command zone".to_string());
+        }
     }
     // CR 903.8: Commander tax applies to casting, not to ninjutsu activation.
     let p = &state.players[player.0 as usize];
@@ -2332,9 +2455,11 @@ pub(crate) fn finish_ninjutsu_entry(
         // CR 702.49: Track which alt-cost variant was paid this turn on the
         // cast-variant-paid tag (placement + tapped + summoning sickness is
         // delegated to the shared helper).
-        if let Some(obj) = state.objects.get_mut(&ninjutsu_obj_id) {
-            obj.cast_variant_paid = Some((cast_variant, state.turn_number));
-        }
+        crate::game::engine_replacement::stamp_cast_variant_paid(
+            state,
+            ninjutsu_obj_id,
+            cast_variant,
+        );
 
         // CR 702.49c: Place onto combat.attackers alongside the returned creature's
         // defender WITHOUT firing AttackersDeclared (no "whenever ~ attacks" triggers).
@@ -2482,15 +2607,27 @@ pub fn ninjutsu_family_activatable_sources(
 
 /// Enumerates the Priority holder's finite Ninjutsu-family primers through the
 /// existing source, timing, cost, and return-creature authorities.
+/// `split_second_active` is this window's [`stack_has_split_second`].
 pub(in crate::game) fn priority_ninjutsu_announcements(
     state: &GameState,
     principal: &PriorityPrincipal,
+    split_second_active: bool,
 ) -> Vec<PriorityNinjutsuAnnouncement> {
     let player = principal.semantic_holder();
     ninjutsu_family_activatable_sources(state, player)
         .into_iter()
         .filter_map(|(ninjutsu_object_id, _, variant, cost)| {
+            // CR 702.49a + CR 602.5 + CR 702.61a: Omit announcements when split second or a
+            // `CantActivateDuring` static blocks this non-mana activation so preflight agrees
+            // with `activate_ninjutsu`.
             (ninjutsu_timing_ok(&state.phase, &variant)
+                && crate::game::casting::non_mana_keyword_activation_block_reason(
+                    state,
+                    player,
+                    ninjutsu_object_id,
+                    split_second_active,
+                )
+                .is_none()
                 && crate::game::casting::can_pay_ability_mana_cost_after_auto_tap(
                     state,
                     player,
@@ -2513,6 +2650,7 @@ pub(in crate::game) fn priority_ninjutsu_announcements(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use std::sync::Arc;
 
     use crate::ai_support::legal_actions;
@@ -3897,8 +4035,8 @@ mod tests {
             obj.card_types
                 .core_types
                 .push(crate::types::card_type::CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.tapped = true;
             obj.entered_battlefield_turn = Some(1); // no summoning sickness
         }
@@ -3922,8 +4060,8 @@ mod tests {
             obj.card_types
                 .core_types
                 .push(crate::types::card_type::CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.keywords.push(Keyword::Ninjutsu(ManaCost::Cost {
                 generic: 1,
                 shards: vec![ManaCostShard::Blue],
@@ -3961,7 +4099,8 @@ mod tests {
             .expect("an active-team priority holder has a principal");
 
         assert_eq!(
-            priority_ninjutsu_announcements(&state, &principal).len(),
+            priority_ninjutsu_announcements(&state, &principal, stack_has_split_second(&state))
+                .len(),
             1,
             "a teammate of the active player may take ninjutsu during the team's priority"
         );
@@ -4095,8 +4234,8 @@ mod tests {
         {
             let obj = state.objects.get_mut(&bear_id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(4);
-            obj.toughness = Some(4);
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
         }
 
         {
@@ -4175,8 +4314,16 @@ mod tests {
             "ninja must be placed attacking after copy + ninjutsu placement complete"
         );
         let ninja = &state.objects[&ninja_id];
-        assert_eq!(ninja.power, Some(4), "ninja must copy Bear's power");
-        assert_eq!(ninja.toughness, Some(4), "ninja must copy Bear's toughness");
+        assert_eq!(
+            ninja.power(Reader::Outside),
+            Some(4),
+            "ninja must copy Bear's power"
+        );
+        assert_eq!(
+            ninja.toughness(Reader::Outside),
+            Some(4),
+            "ninja must copy Bear's toughness"
+        );
         assert!(
             ninja.card_types.subtypes.iter().any(|s| s == "Ninja"),
             "copy exception must retain Ninja subtype"
@@ -4569,7 +4716,7 @@ mod tests {
         {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.keywords.push(Keyword::Suspend {
-                count: 4,
+                count: crate::types::keywords::SuspendCount::Fixed(4),
                 cost: suspend_cost.clone(),
             });
             obj.base_keywords = obj.keywords.clone();
@@ -4723,10 +4870,10 @@ mod typed_protection_quality_tests {
         LKISnapshot {
             name: "Departed".to_string(),
             token_image_ref: None,
-            power: Some(2),
-            toughness: Some(2),
-            base_power: Some(2),
-            base_toughness: Some(2),
+            power: (Some(2)).into(),
+            toughness: (Some(2)).into(),
+            base_power: (Some(2)).into(),
+            base_toughness: (Some(2)).into(),
             mana_value: 2,
             controller,
             owner: controller,
@@ -4737,7 +4884,7 @@ mod typed_protection_quality_tests {
             keywords: vec![],
             colors: vec![],
             chosen_attributes: Vec::new(),
-            counters: HashMap::new(),
+            counters: (HashMap::new()).into(),
             tapped: false,
             is_suspected: false,
             was_prepared: false,

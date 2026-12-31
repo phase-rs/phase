@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
+use engine::database::legality::LegalityStatus;
 use engine::parser::oracle::draft_effect_from_oracle_text;
 use engine::types::card_printing::FinishResolutionInput;
 
@@ -133,6 +134,67 @@ struct MtgjsonCard {
     type_line: String,
     #[serde(default)]
     text: Option<String>,
+    /// Standard's entry in MTGJSON's per-card `legalities` map.
+    #[serde(default, rename = "legalities", deserialize_with = "standard_status")]
+    standard_status: Option<LegalityStatus>,
+}
+
+/// The status only labels a set for the picker, so a `legalities` value of an
+/// unexpected shape reads as "no status" and never fails the set file.
+fn standard_status<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<LegalityStatus>, D::Error> {
+    let legalities = serde_json::Value::deserialize(deserializer)?;
+    Ok(legalities["standard"]
+        .as_str()
+        .and_then(LegalityStatus::from_raw))
+}
+
+// ---------------------------------------------------------------------------
+// Catalog types
+// ---------------------------------------------------------------------------
+
+/// Whether a set is one of the sets the Standard format currently draws from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StandardLegality {
+    Legal,
+    NotLegal,
+}
+
+/// One set's entry in `draft-pools.json`: its pool, plus the set-picker
+/// metadata that only the full MTGJSON set file can answer.
+///
+/// The metadata is flattened beside the pool's own fields. Pool deserialization
+/// ignores it, so the draft engine never reads it, though a host that saves the
+/// raw entry keeps it.
+#[derive(Debug, Clone, Serialize)]
+pub struct DraftCatalogEntry {
+    #[serde(flatten)]
+    pub pool: LimitedSetPool,
+    pub standard_legality: StandardLegality,
+}
+
+/// A set is in Standard when every nonbasic card in its file is Standard-legal
+/// or Standard-banned (a ban does not remove the set from the format). One
+/// reprint being legal does not make an older set a Standard set.
+fn standard_legality(cards: &[MtgjsonCard]) -> StandardLegality {
+    let mut nonbasic = cards
+        .iter()
+        .filter(|c| !c.supertypes.iter().any(|s| s == "Basic"))
+        .peekable();
+    let in_standard = nonbasic.peek().is_some()
+        && nonbasic.all(|c| {
+            matches!(
+                c.standard_status,
+                Some(LegalityStatus::Legal | LegalityStatus::Banned)
+            )
+        });
+    if in_standard {
+        StandardLegality::Legal
+    } else {
+        StandardLegality::NotLegal
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -171,7 +233,8 @@ fn build_card_index(sets: &[MtgjsonSetData]) -> HashMap<&str, &MtgjsonCard> {
 /// Extract a [`LimitedSetPool`] from raw MTGJSON per-set JSON content.
 ///
 /// Returns `Ok(None)` if the set has no draftable booster (`play`, `draft`, or
-/// `default`). Sheet UUIDs are resolved against this set's own cards only — use
+/// `default`), or if its booster cannot collate once removed cards are
+/// excluded. Sheet UUIDs are resolved against this set's own cards only — use
 /// [`extract_all_set_pools`] when supplemental sheets need cross-set resolution.
 pub fn extract_set_pool(json_content: &str) -> Result<Option<LimitedSetPool>, ExtractionError> {
     let file: MtgjsonSetFile = serde_json::from_str(json_content)?;
@@ -181,7 +244,8 @@ pub fn extract_set_pool(json_content: &str) -> Result<Option<LimitedSetPool>, Ex
 
 /// Extract a [`LimitedSetPool`] from one set's parsed data, resolving sheet UUIDs
 /// against `card_index` (which may span multiple sets). Returns `None` if the set
-/// has no draftable booster config (`play`/`draft`/`default`). `prints` and
+/// has no draftable booster config (`play`/`draft`/`default`), or if its booster
+/// cannot collate once removed cards are excluded. `prints` and
 /// `basic_lands` stay set-local — they describe *this* set's print run, not the corpus.
 fn extract_set_pool_indexed(
     data: &MtgjsonSetData,
@@ -307,25 +371,11 @@ fn extract_set_pool_indexed(
     basic_lands.sort();
     basic_lands.dedup();
 
-    // Fallback: if no basic lands found via supertypes, check sheets with "land" in name
-    if basic_lands.is_empty() {
-        let mut land_names: Vec<String> = sheets
-            .iter()
-            .filter(|(name, _)| name.to_lowercase().contains("land"))
-            .flat_map(|(_, sheet)| {
-                sheet
-                    .cards
-                    .iter()
-                    .filter(|c| c.rarity == Rarity::Common)
-                    .map(|c| c.name.clone())
-            })
-            .collect();
-        land_names.sort();
-        land_names.dedup();
-        basic_lands = land_names;
-    }
+    // CR 205.4c: only cards whose card data carries the "Basic" supertype are
+    // basic lands. Do not fall back to land-sheet common names: a sheet named
+    // "land" can contain nonbasic lands (e.g. Dragon's Maze Guildgates).
 
-    Some(LimitedSetPool {
+    let mut pool = LimitedSetPool {
         code: data.code.clone(),
         name: data.name.clone(),
         release_date: data.release_date.clone(),
@@ -334,10 +384,18 @@ fn extract_set_pool_indexed(
         sheets,
         prints,
         basic_lands,
-    })
+    };
+    if let Err(reason) = pool.exclude_removed_cards() {
+        eprintln!(
+            "Warning: set {} has no collatable booster after removing excluded cards ({reason}), skipping",
+            data.code
+        );
+        return None;
+    }
+    Some(pool)
 }
 
-/// Extract [`LimitedSetPool`]s from all JSON files in a directory.
+/// Extract [`DraftCatalogEntry`]s from all JSON files in a directory.
 ///
 /// Returns a `BTreeMap` keyed by lowercase set code. Parses every file once, then
 /// resolves all booster sheets against a single corpus-wide UUID index, so
@@ -345,7 +403,7 @@ fn extract_set_pool_indexed(
 /// resolve as long as those sets' files are present in `sets_dir`.
 pub fn extract_all_set_pools(
     sets_dir: &Path,
-) -> Result<BTreeMap<String, LimitedSetPool>, ExtractionError> {
+) -> Result<BTreeMap<String, DraftCatalogEntry>, ExtractionError> {
     let read_dir = std::fs::read_dir(sets_dir)
         .map_err(|e| ExtractionError::Other(format!("cannot read directory: {e}")))?;
 
@@ -410,7 +468,13 @@ pub fn extract_all_set_pools(
                 pool.sheets.len(),
                 pool.prints.len()
             );
-            pools.insert(pool.code.to_lowercase(), pool);
+            pools.insert(
+                pool.code.to_lowercase(),
+                DraftCatalogEntry {
+                    standard_legality: standard_legality(&data.cards),
+                    pool,
+                },
+            );
         }
     }
 
@@ -419,7 +483,13 @@ pub fn extract_all_set_pools(
 
 #[cfg(test)]
 mod tests {
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha8Rng;
+    use serde_json::json;
+
     use super::*;
+    use crate::pack_generator::PackGenerator;
+    use crate::pack_source::PackSource;
 
     fn minimal_set_with_booster() -> String {
         r#"{
@@ -773,6 +843,38 @@ mod tests {
     }
 
     #[test]
+    fn basic_lands_does_not_classify_nonbasic_gate_lands_as_basic() {
+        // CR 205.4c: Dragon's Maze has no card carrying the "Basic" supertype,
+        // but a land sheet contains nonbasic Guildgates, so basic_lands is empty.
+        let json = r#"{
+            "data": {
+                "code": "DGM",
+                "name": "Dragon's Maze",
+                "booster": {
+                    "play": {
+                        "sheets": {
+                            "land": { "cards": { "uuid-g1": 1 }, "totalWeight": 1 },
+                            "common": { "cards": { "uuid-c1": 1 }, "totalWeight": 1 }
+                        },
+                        "boosters": [{ "contents": { "land": 1, "common": 1 }, "weight": 1 }],
+                        "boostersTotalWeight": 1
+                    }
+                },
+                "cards": [
+                    { "uuid": "uuid-g1", "name": "Dimir Guildgate", "rarity": "common", "number": "244", "setCode": "DGM", "boosterTypes": ["play"], "supertypes": [] },
+                    { "uuid": "uuid-c1", "name": "Grizzly Bears", "rarity": "common", "number": "1", "setCode": "DGM", "boosterTypes": ["play"], "supertypes": [] }
+                ]
+            }
+        }"#;
+        let result = extract_set_pool(json).unwrap().unwrap();
+        assert!(
+            result.basic_lands.is_empty(),
+            "no card carries Basic, so basic_lands must be empty: got {:?}",
+            result.basic_lands
+        );
+    }
+
+    #[test]
     fn test_extract_unglued_normalizes_booster_variants() {
         let json = r#"{
             "data": {
@@ -826,12 +928,6 @@ mod tests {
     #[test]
     #[ignore = "requires the full local MTGJSON set corpus"]
     fn real_booster_products_resolve_opened_finishes() {
-        use crate::pack_generator::PackGenerator;
-        use crate::pack_source::PackSource;
-        use rand::SeedableRng;
-        use rand_chacha::ChaCha8Rng;
-        use serde_json::json;
-
         let pools = extract_all_set_pools(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/mtgjson/sets"),
         )
@@ -861,7 +957,7 @@ mod tests {
             // Eldritch Moon's basic and foil sheets both reference SOI Plains.
             ("emn", "SOI", "285", &[0, 1][..], 15, standard.clone()),
         ] {
-            let pool = &pools[code];
+            let pool = &pools[code].pool;
             if matches!(code, "otj" | "dmr") {
                 let mut weights = BTreeMap::<u8, u32>::new();
                 for variant in &pool.pack_variants {
@@ -1027,6 +1123,194 @@ mod tests {
         assert!(msg.contains("bad1.json"), "expected bad1.json in: {msg}");
         assert!(msg.contains("bad2.json"), "expected bad2.json in: {msg}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `play`-booster set whose `common` sheet mixes a removed card
+    /// (`Pradesh Gypsies`), a lookalike name (`Cathars' Crusade`) and three
+    /// legit commons, and whose `rare` sheet holds only `rare_card`.
+    fn set_with_removed_cards(code: &str, rare_card: &str) -> String {
+        format!(
+            r#"{{
+            "data": {{
+                "code": "{code}",
+                "name": "Set {code}",
+                "booster": {{
+                    "play": {{
+                        "sheets": {{
+                            "common": {{
+                                "cards": {{ "{code}-1": 5, "{code}-2": 10, "{code}-3": 10, "{code}-4": 10, "{code}-5": 10 }},
+                                "totalWeight": 45
+                            }},
+                            "rare": {{
+                                "cards": {{ "{code}-6": 1 }},
+                                "totalWeight": 1
+                            }}
+                        }},
+                        "boosters": [
+                            {{ "contents": {{ "common": 1, "rare": 1 }}, "weight": 1 }}
+                        ],
+                        "boostersTotalWeight": 1
+                    }}
+                }},
+                "cards": [
+                    {{ "uuid": "{code}-1", "name": "Pradesh Gypsies", "rarity": "common", "number": "1", "setCode": "{code}", "boosterTypes": [], "supertypes": [] }},
+                    {{ "uuid": "{code}-2", "name": "Cathars' Crusade", "rarity": "common", "number": "2", "setCode": "{code}", "boosterTypes": [], "supertypes": [] }},
+                    {{ "uuid": "{code}-3", "name": "Test Common A", "rarity": "common", "number": "3", "setCode": "{code}", "boosterTypes": [], "supertypes": [] }},
+                    {{ "uuid": "{code}-4", "name": "Test Common B", "rarity": "common", "number": "4", "setCode": "{code}", "boosterTypes": [], "supertypes": [] }},
+                    {{ "uuid": "{code}-5", "name": "Test Common C", "rarity": "common", "number": "5", "setCode": "{code}", "boosterTypes": [], "supertypes": [] }},
+                    {{ "uuid": "{code}-6", "name": "{rare_card}", "rarity": "rare", "number": "6", "setCode": "{code}", "boosterTypes": [], "supertypes": [] }}
+                ]
+            }}
+        }}"#
+        )
+    }
+
+    #[test]
+    fn all_pools_mark_standard_sets_from_nonbasic_card_legality() {
+        let set = |code: &str, cards: &[(&str, &[&str])]| {
+            let mut file: serde_json::Value =
+                serde_json::from_str(&minimal_set_with_booster()).unwrap();
+            file["data"]["code"] = json!(code);
+            let template = file["data"]["cards"].as_array().unwrap().clone();
+            file["data"]["cards"] = template
+                .into_iter()
+                .enumerate()
+                .map(|(i, mut card)| {
+                    let (status, supertypes) = cards[i.min(cards.len() - 1)];
+                    card["legalities"] = if status.is_empty() {
+                        json!({})
+                    } else {
+                        json!({ "standard": status })
+                    };
+                    card["supertypes"] = json!(supertypes);
+                    card
+                })
+                .collect();
+            file.to_string()
+        };
+        let dir = scratch_dir("standard");
+        // A banned card and a non-legal basic do not take a set out of Standard.
+        // The statuses are read as the engine reads them, whatever their case.
+        write_file(
+            &dir,
+            "cur.json",
+            &set("CUR", &[("Banned", &[]), ("", &["Basic"]), ("legal", &[])]),
+        );
+        // An older set with some reprints in Standard is not a Standard set.
+        write_file(&dir, "old.json", &set("OLD", &[("Legal", &[]), ("", &[])]));
+
+        // A `legalities` value of the wrong shape costs its set the label only.
+        for (code, legalities) in [
+            ("NUL", json!(null)),
+            ("ARR", json!(["Legal"])),
+            ("NUM", json!({ "standard": 1 })),
+        ] {
+            let mut file: serde_json::Value =
+                serde_json::from_str(&set(code, &[("Legal", &[])])).unwrap();
+            file["data"]["cards"][0]["legalities"] = legalities;
+            write_file(&dir, &format!("{code}.json"), &file.to_string());
+        }
+
+        let pools = extract_all_set_pools(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        for code in ["nul", "arr", "num"] {
+            assert_eq!(
+                pools[code].standard_legality,
+                StandardLegality::NotLegal,
+                "{code}"
+            );
+        }
+        assert_eq!(pools["cur"].standard_legality, StandardLegality::Legal);
+        assert_eq!(pools["old"].standard_legality, StandardLegality::NotLegal);
+        // The metadata sits beside the pool fields, and the pool still loads.
+        let entry = serde_json::to_value(&pools["cur"]).unwrap();
+        assert_eq!(entry["standard_legality"], "legal");
+        let pool: LimitedSetPool = serde_json::from_value(entry).unwrap();
+        assert_eq!(pool.code, "CUR");
+    }
+
+    #[test]
+    fn all_pools_omit_removed_offensive_cards() {
+        let dir = scratch_dir("removed");
+        write_file(
+            &dir,
+            "tst.json",
+            &set_with_removed_cards("TST", "Test Rare"),
+        );
+
+        let pools = extract_all_set_pools(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let pool = &pools["tst"].pool;
+        let kept = [
+            "Cathars' Crusade",
+            "Test Common A",
+            "Test Common B",
+            "Test Common C",
+        ];
+        // The exact-name match drops only the removed card; the lookalike stays.
+        let common = &pool.sheets["common"];
+        assert_eq!(
+            common
+                .cards
+                .iter()
+                .map(|card| card.name.as_str())
+                .collect::<Vec<_>>(),
+            kept
+        );
+        assert_eq!(common.total_weight, 40);
+        assert_eq!(
+            common.total_weight,
+            common.cards.iter().map(|card| card.weight).sum::<u64>()
+        );
+        assert_eq!(
+            pool.prints
+                .iter()
+                .map(|print| print.name.as_str())
+                .collect::<Vec<_>>(),
+            [kept.as_slice(), &["Test Rare"]].concat()
+        );
+        let pack = PackGenerator::new(pool.clone())
+            .generate_pack(&mut ChaCha8Rng::seed_from_u64(7), 0, 0)
+            .0;
+        assert_eq!(pack.len(), 2);
+    }
+
+    #[test]
+    fn all_pools_skip_a_set_that_cannot_collate_after_exclusion() {
+        let dir = scratch_dir("uncollatable");
+        write_file(
+            &dir,
+            "tst.json",
+            &set_with_removed_cards("TST", "Test Rare"),
+        );
+        write_file(&dir, "rmv.json", &set_with_removed_cards("RMV", "Crusade"));
+
+        let pools = extract_all_set_pools(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // Removing Crusade empties RMV's rare sheet, so only RMV is skipped.
+        assert!(!pools.contains_key("rmv"));
+        assert!(pools.contains_key("tst"));
+
+        // The same booster with a legit rare extracts, so RMV reaches exclusion.
+        let twin_dir = scratch_dir("uncollatable_twin");
+        write_file(
+            &twin_dir,
+            "rmv.json",
+            &set_with_removed_cards("RMV", "Cathars' Crusade"),
+        );
+        let pools = extract_all_set_pools(&twin_dir).unwrap();
+        let _ = std::fs::remove_dir_all(&twin_dir);
+        assert_eq!(
+            pools["rmv"].pool.sheets["rare"]
+                .cards
+                .iter()
+                .map(|card| card.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Cathars' Crusade"]
+        );
     }
 
     #[test]

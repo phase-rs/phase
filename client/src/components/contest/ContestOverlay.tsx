@@ -9,11 +9,24 @@ import type {
   GameLogEntry,
   PlayerId,
 } from "../../adapter/types.ts";
+import { announcedSince, arrivedNow, type EventArrival } from "../../animation/announcedEvents.ts";
+import { handleOwnedLocalEngineFailure, isEnginePanic } from "../../game/engineRecovery.ts";
 import { playContestCue } from "../../game/contestAudio.ts";
-import { usePlayerId } from "../../hooks/usePlayerId.ts";
-import { CONTEST_RESULT_BANNER_MS, useContestStore } from "../../stores/contestStore.ts";
-import { currentEngineClaim, isEngineRecovering } from "../../stores/engineRecoveryGate.ts";
-import { useGameStore } from "../../stores/gameStore.ts";
+import { useOwnSeat } from "../../hooks/useOwnSeat.ts";
+import { CONTEST_RESULT_BANNER_MS, useContestStore, type ContestAnnouncement } from "../../stores/contestStore.ts";
+import { currentEngineClaim, isEngineRecovering, isStateLostError } from "../../stores/engineRecoveryGate.ts";
+import {
+  captureLocalMutation,
+  getLocalGameBinding,
+  isAuthorityRemote,
+  localMutationRejection,
+  publishLocalMutation,
+  retryLocalMutationRead,
+  submitLocalMutation,
+  useGameStore,
+  waitForLocalPublication,
+  type LocalMutationWitness,
+} from "../../stores/gameStore.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
 import { StaringStage } from "./StaringStage.tsx";
 import { localContestSeats } from "./staring.ts";
@@ -49,7 +62,7 @@ function countedClicks(
 }
 
 /** Display-only: the localized sentence for a settled contest. */
-function useResultText(result: ContestResult, me: PlayerId): string {
+function useResultText(result: ContestResult, me: PlayerId | undefined): string {
   const { t } = useTranslation("game");
   if ("Cancelled" in result) return t("physicalContest.result.cancelled");
   if (result.Outcome === "Tie") return t("physicalContest.result.tie");
@@ -59,8 +72,9 @@ function useResultText(result: ContestResult, me: PlayerId): string {
   return t("physicalContest.result.winner", { name: getOpponentDisplayName(winner) });
 }
 
-function resultCue(result: ContestResult, me: PlayerId) {
+function resultCue(result: ContestResult, me: PlayerId | undefined) {
   if ("Cancelled" in result || result.Outcome === "Tie") return "neutral" as const;
+  if (me === undefined) return "neutral" as const;
   return result.Outcome.Decided.winner === me ? ("win" as const) : ("lose" as const);
 }
 
@@ -138,7 +152,7 @@ function ContestButton({
  */
 function ContestPanel({ contest }: { contest: ContestState }) {
   const { t } = useTranslation("game");
-  const me = usePlayerId();
+  const me = useOwnSeat();
   const adapter = useGameStore((s) => s.adapter);
   const gameMode = useGameStore((s) => s.gameMode);
   const aiSeatIds = useGameStore((s) => s.aiSeatIds);
@@ -338,7 +352,7 @@ function ContestPanel({ contest }: { contest: ContestState }) {
 function ContestResultBanner() {
   const announcement = useContestStore((s) => s.announcement);
   const dismiss = useContestStore((s) => s.dismissAnnouncement);
-  const me = usePlayerId();
+  const me = useOwnSeat();
   const id = announcement?.id;
   useEffect(() => {
     if (id == null) return;
@@ -358,8 +372,8 @@ function ResultBannerBody({
   announcement,
   me,
 }: {
-  announcement: NonNullable<ReturnType<typeof useContestStore.getState>["announcement"]>;
-  me: PlayerId;
+  announcement: ContestAnnouncement;
+  me: PlayerId | undefined;
 }) {
   const text = useResultText(announcement.result, me);
   return (
@@ -368,8 +382,10 @@ function ResultBannerBody({
       aria-live="polite"
       // Below the eye of a staring contest, whose closing beat plays under this.
       className={[
-        "pointer-events-none fixed inset-x-0 z-50 flex justify-center px-4",
-        announcement.kind === "Staring" ? "bottom-24" : "top-24",
+        "pointer-events-none fixed z-50 flex justify-center px-4",
+        // The staring result sits under the eye of the full-screen stage, so it
+        // stays on the window; the breath-holding result is a live board cue.
+        announcement.kind === "Staring" ? "inset-x-0 bottom-24" : "game-board-x top-24",
       ].join(" ")}
     >
       <p className="rounded-xl border border-white/30 bg-slate-900/95 px-5 py-3 text-lg font-bold text-white shadow-xl">
@@ -400,7 +416,7 @@ function useLocalContestHost(active: boolean) {
     // next drive reports NotInContest), so nothing can recreate their events: they are
     // kept until a commit lands, in order and exactly once, and delivered before the
     // engine is driven any further.
-    let owed: { generation: number; claim: number; events: GameEvent[]; logEntries: GameLogEntry[] } | null = null;
+    let owed: { generation: number; claim: number; events: GameEvent[]; arrivals: EventArrival[]; logEntries: GameLogEntry[] } | null = null;
     const commitOwed = async (): Promise<boolean> => {
       if (!owed) return true;
       const snapshot = await adapter.getSnapshot();
@@ -419,7 +435,11 @@ function useLocalContestHost(active: boolean) {
       // A recovery is replacing the board: keep the transition until its commit
       // settles which game it belongs to.
       if (isEngineRecovering(current)) return false;
-      current.commitEngineSnapshot(snapshot, { events: owed.events, logEntries: owed.logEntries });
+      current.commitEngineSnapshot(snapshot, {
+        events: owed.events,
+        announcedEvents: announcedSince(...owed.arrivals),
+        logEntries: owed.logEntries,
+      });
       owed = null;
       return true;
     };
@@ -436,7 +456,44 @@ function useLocalContestHost(active: boolean) {
         const claim = currentEngineClaim();
         if (owed && (owed.generation !== generation || owed.claim !== claim)) owed = null;
         if (owed && !(await commitOwed())) return;
+        const binding = getLocalGameBinding();
+        if (!binding && adapter.mutateLocal && !isAuthorityRemote(useGameStore.getState().gameMode)) return;
         const clicks = useContestStore.getState().drainClicks();
+        if (binding) {
+          const witness: LocalMutationWitness = {};
+          let receipt;
+          try {
+            receipt = await submitLocalMutation(binding, {
+              kind: "contest", nowMs: performance.now(), aiPlayers: aiSeatIds, awayPlayers: [], clicks,
+            }, false, undefined, witness);
+          } catch (error) {
+            if (witness.sentClaim !== undefined && (isEnginePanic(error) || isStateLostError(error))) {
+              await handleOwnedLocalEngineFailure(error, binding, "contest", false, witness.sentClaim);
+              return;
+            }
+            if (!stopped && getLocalGameBinding() === binding && !isEngineRecovering(useGameStore.getState())) {
+              useContestStore.getState().restoreClicks(clicks);
+              await handleOwnedLocalEngineFailure(error, binding, "contest");
+            }
+            throw error;
+          }
+          if (receipt.kind === "notApplied") {
+            if (receipt.disposition === "lost" && witness.sentClaim !== undefined) {
+              await handleOwnedLocalEngineFailure(localMutationRejection(receipt), binding, "contest", false, witness.sentClaim);
+            } else if (!stopped && getLocalGameBinding() === binding && !isEngineRecovering(useGameStore.getState())) {
+              useContestStore.getState().restoreClicks(clicks);
+            }
+            return;
+          }
+          if (receipt.outcome.status !== "contest"
+            || (receipt.outcome.result.step !== "Updated" && receipt.outcome.result.step !== "Settled")) return;
+          if (!await waitForLocalPublication(binding)) return;
+          if (receipt.pair?.kind === "read") {
+            const turn = await captureLocalMutation(binding, receipt);
+            if (await waitForLocalPublication(binding)) publishLocalMutation(binding, receipt, receipt.pair.snapshot, turn);
+          } else retryLocalMutationRead(binding, receipt);
+          return;
+        }
         // The seats the engine clicks for are the established AI seat bindings
         // (empty in human hotseat); a P2P host replaces them with its pregame seats.
         let result;
@@ -460,6 +517,7 @@ function useLocalContestHost(active: boolean) {
           generation,
           claim,
           events: [...(owed?.events ?? []), ...result.events],
+          arrivals: [...(owed?.arrivals ?? []), arrivedNow(result.events)],
           logEntries: [...(owed?.logEntries ?? []), ...result.log_entries],
         };
         await commitOwed();

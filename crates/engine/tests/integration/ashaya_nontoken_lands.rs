@@ -12,6 +12,7 @@
 //! `core_types` / `subtypes` of affected and unaffected objects, exercising
 //! parser → `StaticDefinition` → layer system → `game/filter.rs` end to end.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -195,7 +196,10 @@ fn ashaya_power_counts_a_creature_that_its_own_static_turns_into_a_land() {
 
     let after = &runner.state().objects[&ashaya_id];
     assert_eq!(
-        (after.power, after.toughness),
+        (
+            after.power(Reader::Outside),
+            after.toughness(Reader::Outside)
+        ),
         (Some(2), Some(2)),
         "both Ashaya and the entering Bears are Forest lands, so the CDA counts 2"
     );

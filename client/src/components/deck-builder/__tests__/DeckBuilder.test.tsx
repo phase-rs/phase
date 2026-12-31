@@ -35,6 +35,13 @@ import {
 } from "../../../constants/storage";
 import * as deckStorage from "../../../constants/storage";
 import { sleeveAsset } from "../../../services/sleeves";
+import { printingsFixtureFetch } from "../../../services/__tests__/printingsFixture";
+import {
+  SEEDSHIP_ORACLE,
+  WITNESS_DATA,
+  WITNESS_ORACLE,
+  WITNESS_ROWS,
+} from "../../../services/__tests__/realPrintingsFixtures";
 import { useAppNotificationStore } from "../../../stores/appToastStore";
 import {
   setSavedDeckTxnGateForTests,
@@ -64,7 +71,6 @@ vi.mock("../../../services/scryfall", async (original) => {
       ? Promise.resolve(commanderCatalog.get(id)!) : actual.getCardPrintings(id),
   };
 });
-vi.mock("../../../hooks/usePrintingsLoaded", () => ({ usePrintingsLoaded: () => true }));
 
 const { navigateMock } = vi.hoisted(() => ({ navigateMock: vi.fn() }));
 vi.mock("react-router", () => ({
@@ -291,6 +297,60 @@ describe("DeckBuilder", () => {
     expect([listCommanders.mock.lastCall?.[0], stackCommanders.mock.lastCall?.[0]]).toEqual([names, names]);
     expect(listText).toContain(names.join(""));
     expect(stackText).toContain(names.join(""));
+  });
+
+  describe("list context menu alternates", () => {
+    // Seedship Agrarian (EOE 204): a single printing, absent from the printings catalog.
+    // jq -c '."seedship agrarian"' client/public/scryfall-data.json
+    const SEEDSHIP_DATA = {"oracle_id":"003d9c17-5d5c-469f-ad87-d78faf55e025","face_names":["seedship agrarian"],"faces":[{"normal":"https://cards.scryfall.io/normal/front/2/f/2fc7946d-37b0-4dc8-9daa-8d2204d8e4d2.jpg?1783905932","art_crop":"https://cards.scryfall.io/art_crop/front/2/f/2fc7946d-37b0-4dc8-9daa-8d2204d8e4d2.jpg?1783905932"}],"layout":"normal","name":"Seedship Agrarian","mana_cost":"{3}{G}","cmc":4.0,"type_line":"Creature — Insect Scientist","colors":["G"],"color_identity":["G"],"keywords":["Landfall"]};
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it("offers Choose Art only for a card with alternate printings, without the full catalog", async () => {
+      const fetchMock = vi.fn(printingsFixtureFetch({ [WITNESS_ORACLE]: WITNESS_ROWS }, (url) => url === "/scryfall-data.json"
+        ? Response.json({
+          "eternal witness": WITNESS_DATA,
+          [WITNESS_ORACLE]: WITNESS_DATA,
+          "seedship agrarian": SEEDSHIP_DATA,
+          [SEEDSHIP_ORACLE]: SEEDSHIP_DATA,
+        })
+        : new Response(null, { status: 404 })));
+      vi.stubGlobal("fetch", fetchMock);
+      const { loadScryfallData } = await import("../../../services/scryfall");
+      await loadScryfallData();
+      useRealDeckList = true;
+      const title = "Alternates menu";
+      localStorage.setItem(STORAGE_KEY_PREFIX + title, JSON.stringify({
+        main: [{ name: "Eternal Witness", count: 1 }, { name: "Seedship Agrarian", count: 1 }],
+        sideboard: [],
+        format: "Commander",
+      }));
+      render(<DeckBuilder
+        format="Commander"
+        onFormatChange={vi.fn()}
+        initialDeckName={title}
+        searchFilters={{ text: "", colors: [], type: "", sets: [], browseFormat: "all" }}
+        onSearchFiltersChange={vi.fn()}
+        onResetSearch={vi.fn()}
+      />);
+      const row = async (name: string) => {
+        await waitFor(() => expect(document.querySelector(`[data-card-name="${name.toLowerCase()}"]`)).not.toBeNull());
+        return document.querySelector<HTMLElement>(`[data-card-name="${name.toLowerCase()}"] > div`)!;
+      };
+      fireEvent.contextMenu(await row("Eternal Witness"));
+      const witnessMenu = await screen.findByRole("menu", { name: "Eternal Witness" });
+      await within(witnessMenu).findByRole("menuitem", { name: "Choose Art…" });
+      expect(within(witnessMenu).queryByText("No alternate printings")).toBeNull();
+      fireEvent.keyDown(window, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      fireEvent.contextMenu(await row("Seedship Agrarian"));
+      const seedshipMenu = await screen.findByRole("menu", { name: "Seedship Agrarian" });
+      await within(seedshipMenu).findByText("No alternate printings");
+      expect(within(seedshipMenu).queryByRole("menuitem", { name: "Choose Art…" })).toBeNull();
+      expect(fetchMock.mock.calls.map(([url]) => String(url))).not.toContain("/scryfall-printings.json");
+    });
   });
 
   describe("Commander row controls", () => {
@@ -2336,14 +2396,14 @@ describe("DeckBuilder", () => {
       const nameInput = await mount("Commander");
       const release = await saveAndContinueToDeckB(user);
 
-      const upgradedButton = await screen.findByRole("button", { name: /Upgraded/ });
-      upgradedButton.focus();
+      const clashButton = await screen.findByRole("button", { name: "3 Clash" });
+      clashButton.focus();
       await user.keyboard("{Enter}");
 
       await release();
       expect(screen.getByRole("dialog", { name: "Unsaved changes" })).toBeInTheDocument();
       expect(nameInput).toHaveValue("Deck A");
-      expect(await screen.findByRole("button", { name: /Upgraded/ })).toHaveAttribute("aria-pressed", "true");
+      expect(await screen.findByRole("button", { name: "3 Clash" })).toHaveAttribute("aria-pressed", "true");
       const stored = storedA();
       expect(stored.main).toEqual([{ name: "Alpha", count: 1 }]);
       expect(stored.bracket).toBeUndefined();
@@ -2400,7 +2460,7 @@ describe("DeckBuilder", () => {
     it("choosing another bracket marks the deck unsaved", async () => {
       const user = userEvent.setup();
       await mount("Commander");
-      await user.click(await screen.findByRole("button", { name: /Upgraded/ }));
+      await user.click(await screen.findByRole("button", { name: "3 Clash" }));
       await expectLeavePrompts(user, true);
     });
 
@@ -2427,7 +2487,7 @@ describe("DeckBuilder", () => {
       render(<StatefulFormatBuilder initialFormat="Standard" />);
       await waitFor(() => expect(screen.getByRole("button", { name: "Format" })).toHaveTextContent("Commander"));
       await waitFor(() =>
-        expect(screen.getByRole("button", { name: /Upgraded/ })).toHaveAttribute("aria-pressed", "true"),
+        expect(screen.getByRole("button", { name: "3 Clash" })).toHaveAttribute("aria-pressed", "true"),
       );
       await expectLeavePrompts(user, false);
     });

@@ -26,6 +26,7 @@
 //! resolves the Ring's trigger by passing priority. The reach guard proves the
 //! trigger reached the stack, so a zero-counter assertion is never vacuous.
 
+use engine::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use engine::game::effects::attach::attach_to;
@@ -173,7 +174,7 @@ fn ring_trigger_entry(runner: &GameRunner, ring: ObjectId) -> Option<ObjectId> {
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

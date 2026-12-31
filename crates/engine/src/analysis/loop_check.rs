@@ -15,7 +15,7 @@
 //! `GameRunner`.
 //!
 //! [`live_mandatory_loop_winner`] is the live reducer's winner test
-//! (`game::engine::reconcile_terminal_result`, CR 732.2a / CR 704.5a): at an
+//! (`game::engine::reconcile_terminal_result`, CR 733.2a / CR 704.5a): at an
 //! all-mandatory cascade whose board has returned identical modulo monotone resources
 //! (and the volatile stack id, see `resource::project_out_resources`), or covers that board
 //! by growth, while every living player but one loses life or gains poison each cycle, it
@@ -23,7 +23,7 @@
 //! of halting on the resource ceiling. The confirmer (`game::period_confirm`) calls it on
 //! the frames of a replayed period.
 //!
-//! # The detection rule (CR 732.2a — the shortcut, not the draw)
+//! # The detection rule (CR 733.2a — the shortcut, not the draw)
 //!
 //! A confirmed net-progress loop is the pair of conditions:
 //!
@@ -37,7 +37,7 @@
 //!    `ResourceVector::net_progress_for` for the loop's controller (≥1 axis grows without
 //!    bound, no mana color falls, and the controller's own life does not fall).
 //!
-//! When both hold, the loop is repeatable without bound (CR 732.2a: a shortcut
+//! When both hold, the loop is repeatable without bound (CR 733.2a: a shortcut
 //! that "repeats a specified number of times"), and [`detect_loop`] returns a
 //! [`LoopCertificate`] naming the unbounded axes ([`ResourceVector::unbounded_components`])
 //! and the derived [`WinKind`]. When either fails, it returns `None`.
@@ -92,7 +92,7 @@ pub enum WinKind {
     /// A loop that accrues an unbounded *advantage* resource (mana, tokens, cards
     /// drawn, casts, combat phases, generic triggers, +1/+1 or loyalty counters,
     /// death/ETB/LTB/sac trigger engines) without, by itself, being a direct loss
-    /// condition for an opponent. The canonical CR 732.2a beneficial loop; the
+    /// condition for an opponent. The canonical CR 733.2a beneficial loop; the
     /// payoff that converts the advantage to a win is a separate card.
     Advantage,
 }
@@ -126,7 +126,7 @@ impl WinKind {
     }
 }
 
-/// CR 732.2a + CR 704.5a: the outcome a shortcut ending after `ending` reaches — part of "the
+/// CR 733.2a + CR 704.5a: the outcome a shortcut ending after `ending` reaches — part of "the
 /// predictable results of the sequence of choices" — read off a certificate's (or proposal's)
 /// `win_kind` and the repetition `win_kind_at` it is decided at. `None` where no outcome can be
 /// stated for that ending.
@@ -172,15 +172,15 @@ pub struct LoopCertificate {
     /// take does not end the game with its proposer the winner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub win_kind: Option<WinKind>,
-    /// CR 732.2a: the count whose take `win_kind` is the outcome of, for an outcome a smaller
+    /// CR 733.2a: the count whose take `win_kind` is the outcome of, for an outcome a smaller
     /// take does not reach; `None` for an outcome stated of the loop as a whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub win_kind_at: Option<u32>,
-    /// CR 732.5 / CR 732.2b: whether NO living player has a meaningful priority action
+    /// CR 733.5 / CR 733.2b: whether NO living player has a meaningful priority action
     /// that could break the loop — the producer's own measurement, not a property of the
-    /// cycle's contents. CR 732.5 is why that is the right question: no player can
+    /// cycle's contents. CR 733.5 is why that is the right question: no player can
     /// be forced to take an action that would end a loop, so a loop is unbreakable exactly
-    /// when nobody HAS such an action to take voluntarily; CR 732.2b is the shortcut-side
+    /// when nobody HAS such an action to take voluntarily; CR 733.2b is the shortcut-side
     /// counterpart — the window in which another player would name a different choice.
     /// The detector cannot infer optionality from two states alone, so
     /// the caller (which drives the actions) supplies it.
@@ -189,14 +189,22 @@ pub struct LoopCertificate {
     /// untapped" seed), as `board_delta` measures it between the cycle's two boards; empty
     /// when the battlefield recurred exactly. NOT a `ResourceAxis` — concrete permanents.
     pub residual_board_delta: BoardDelta,
-    /// CR 732.2a: the measured resource signature of ONE repetition, published only by a
-    /// producer that bounded the repetitions (the threshold authority's offer, or the counting
-    /// replay's).
-    /// `None` for every other offer, and for every save written before this field existed
-    /// — in which case a drive falls back to the recurrence disjunct. `skip_serializing_if`
-    /// omits it when `None`.
+    /// CR 733.2a: the measured resource signature of ONE repetition, its scope saying whether a
+    /// producer bounded the count with it ([`PeriodSignature::bounding`]).
+    /// `None` for a multiplying period, a draw whose replay drew a random outcome, and every save
+    /// written before this field existed — in which case a drive falls back to the recurrence
+    /// disjunct. `skip_serializing_if` omits it when `None`.
+    ///
+    /// [`PeriodSignature::bounding`]: crate::analysis::resource::PeriodSignature::bounding
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_cycle: Option<crate::analysis::resource::PeriodSignature>,
+    /// CR 733.2a: the objects one repetition names, by offer-frame identity; empty for a producer
+    /// that states none and for every save written before this field existed.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::analysis::resource::PeriodObjects::is_empty"
+    )]
+    pub period_objects: crate::analysis::resource::PeriodObjects,
 }
 
 impl LoopCertificate {
@@ -219,16 +227,19 @@ impl LoopCertificate {
     }
 }
 
-/// CR 732.2a: the fixed count an offer states its take performs, where declaring it is an answer
+/// CR 733.2a: the fixed count an offer states its take performs, where declaring it is an answer
 /// the proposer can give — `None` for an offer whose `Fixed` suggestion is no such statement.
 ///
-/// Two offers state one. A BOUNDED offer
+/// Three offers state one. A BOUNDED offer
 /// ([`is_bounded`](crate::analysis::decision_template::ShortcutDecisionSchema::is_bounded))
 /// measured a CR 704 threshold, and its suggestion is the count its take drives. A LETHAL DRAIN STATED AT A
 /// FIXED COUNT — an offer whose certificate classifies a CR 704.5a / CR 704.5c drain but names no
 /// winner, because the crossing lies past what one take can drive — states the repetitions that
 /// do fit as its count, and that count is its whole promise: it measured no threshold, which is
 /// why the schema's `measured_repetition_bound` stays empty, and it crosses nothing.
+/// A DRAW OFFER NAMING A COUNT — an offer naming no winner whose certificate classifies no win —
+/// states the take it names, which stops where a card it shows its proposer or an outcome it
+/// draws leaves the rest unpredictable (CR 733.2a).
 /// The rules threshold and the offered count are separate answers, and this reads only the
 /// second.
 ///
@@ -246,10 +257,29 @@ pub fn offered_fixed_count(
         certificate.win_kind,
         Some(WinKind::LethalDamage | WinKind::PoisonLoss)
     );
-    (schema.is_bounded() || (predicted_winner.is_none() && lethal_drain)).then_some(count)
+    let draw = certificate.win_kind.is_none();
+    (schema.is_bounded() || (predicted_winner.is_none() && (lethal_drain || draw))).then_some(count)
 }
 
-/// CR 732.2a: whether a counted take of an offer performs, or why none does.
+/// CR 733.2a: whether an offer can take no positive count and proves no predictable outcome —
+/// unmeasured headroom, no signature a producer bounded the count with, no confirmed period, and
+/// a fixed count.
+pub(crate) fn offer_proves_no_count(
+    schema: &crate::analysis::decision_template::ShortcutDecisionSchema,
+    certificate: &LoopCertificate,
+    period: &crate::game::period_confirm::ConfirmedPeriod,
+) -> bool {
+    schema.headroom == crate::analysis::decision_template::RepresentableHeadroom::Unmeasured
+        && certificate
+            .per_cycle
+            .as_ref()
+            .and_then(crate::analysis::resource::PeriodSignature::bounding)
+            .is_none()
+        && period.is_empty()
+        && schema.iteration_count != IterationCount::WithoutEnd
+}
+
+/// CR 733.2a: whether a counted take of an offer performs, or why none does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CountedTake {
     /// A declared or shortened count drives that many repetitions.
@@ -262,7 +292,7 @@ pub enum CountedTake {
 /// Why no counted take of an offer performs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UnperformableCause {
-    /// CR 732.2c: each repetition makes a game choice no declaration of the offer contains.
+    /// CR 733.2c: each repetition makes a game choice no declaration of the offer contains.
     UncontainedChoice,
 }
 
@@ -303,13 +333,13 @@ impl UnperformableCause {
     pub fn reason(self) -> &'static str {
         match self {
             Self::UncontainedChoice => {
-                "CR 732.2a: the proposal contains no choice its repetitions make"
+                "CR 733.2a: the proposal contains no choice its repetitions make"
             }
         }
     }
 }
 
-/// CR 732.2a: the log/display summary a `WaitingFor::RespondToShortcut` carries to each
+/// CR 733.2a: the log/display summary a `WaitingFor::RespondToShortcut` carries to each
 /// responding opponent — "the player with priority suggests repeating this loop N times".
 ///
 /// Every field EXCEPT [`ShortcutProposal::template`] and
@@ -318,19 +348,19 @@ impl UnperformableCause {
 /// moved here by `game::engine::handle_declare_shortcut`, and their pins can name objects in
 /// hidden zones. It is redacted per viewer in
 /// `game::visibility::filter_state_for_viewer` through the shared `pins_name_hidden_source`
-/// authority — all-or-nothing per CR 732.2b, the whole template is dropped and never trimmed.
+/// authority — all-or-nothing per CR 733.2b, the whole template is dropped and never trimmed.
 /// The blanket "no hidden information to redact" this doc used to claim is exactly what let
 /// this carrier drift from the `WaitingFor::LoopShortcut` offer it is copied from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShortcutProposal {
-    /// CR 732.2a: the player with priority who proposed the shortcut. This is separate from
+    /// CR 733.2a: the player with priority who proposed the shortcut. This is separate from
     /// `predicted_winner`: a player may propose a shortcut whose deterministic outcome wins
     /// the game for another player.
     pub proposer: PlayerId,
     /// The determinate winner measured when the offer was created. `None` represents an
     /// advantage-only object-growth offer, which may be materialized but cannot be crowned.
     pub predicted_winner: Option<PlayerId>,
-    /// CR 732.1b: how many times to repeat before stopping.
+    /// CR 733.1b: how many times to repeat before stopping.
     pub count: IterationCount,
     /// The confirmed unbounded axes (from the certificate) — display only.
     pub unbounded: Vec<ResourceAxis>,
@@ -347,28 +377,28 @@ pub struct ShortcutProposal {
     /// [`outcome_at_ending`] states a game-ending outcome only for a count that reaches it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub win_kind_at: Option<u32>,
-    /// PR-7 Phase 4b: an optional CR 732.2a decision template pinning the loop's
+    /// PR-7 Phase 4b: an optional CR 733.2a decision template pinning the loop's
     /// free choices for `IterationCount::Fixed(N)` finite materialization. `None`
     /// for a choice-free drain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<DecisionTemplate>,
-    /// CR 732.2a: copied verbatim off the confirmed certificate so the drive reads ONE
+    /// CR 733.2a: copied verbatim off the confirmed certificate so the drive reads ONE
     /// authority for what a conformant cycle looks like. `None` for every offer whose
     /// producer states no per-period signature (see [`LoopCertificate::per_cycle`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_cycle: Option<crate::analysis::resource::PeriodSignature>,
-    /// CR 732.2b/c: the responder whose named place is this proposal's current ending point.
-    /// CR 732.2b makes the place they named "the new ending point of the proposed sequence",
-    /// and CR 732.2c's third sentence owes the different game choice to the player who then
+    /// CR 733.2b/c: the responder whose named place is this proposal's current ending point.
+    /// CR 733.2b makes the place they named "the new ending point of the proposed sequence",
+    /// and CR 733.2c's third sentence owes the different game choice to the player who then
     /// has priority — so this is the seat that obligation belongs to.
     ///
     /// `None` is "nobody has shortened", the state every mint writes. A later shortening
     /// OVERWRITES it, because the last named place is the ending point and its namer is who
     /// then has priority; an `Accept` neither sets nor clears it, because an `Accept` names no
     /// place. Two consumers read it, and naming both here is why neither restates the rule:
-    /// `game::engine`'s ending-seat authority, and its fixed materializer's route answer — a
-    /// captured object-growth period a responder shortened is PERFORMED rather than elided,
-    /// because the elision's licence is an unbounded advance that a shortening declines.
+    /// `game::engine`'s ending-seat authority, and its fixed materializer's display write — a
+    /// take a responder shortened writes no `∞` mark, because a shortening declines the
+    /// unbounded advance (CR 733.2b).
     ///
     /// A seat identity is public board state, so this carries no redaction seam of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -376,7 +406,7 @@ pub struct ShortcutProposal {
     /// The counted take of the offer this proposal was declared against, copied off it.
     #[serde(default, skip_serializing_if = "CountedTake::is_performs")]
     pub counted_take: CountedTake,
-    /// CR 732.2a: the confirmed period of the offer this proposal was declared against, copied
+    /// CR 733.2a: the confirmed period of the offer this proposal was declared against, copied
     /// off it; stripped for every viewer.
     #[serde(
         default,
@@ -387,7 +417,7 @@ pub struct ShortcutProposal {
     /// so a responder's preview splits the declaration by the lead the proposer's preview used.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leading_aims: Vec<(crate::analysis::decision_template::DecisionSlot, PlayerId)>,
-    /// CR 732.2a: the highest count an accept may legally specify against this offer, derived at
+    /// CR 733.2a: the highest count an accept may legally specify against this offer, derived at
     /// declare from `ShortcutDecisionSchema::deliverable_capacity` under the declared schedule, so
     /// the proposal carries the same resource and representability proof across declaration,
     /// response, restore, and settlement.
@@ -398,7 +428,7 @@ pub struct ShortcutProposal {
     /// nothing against it. Only `Some(n)` with `1..=MAX_SHORTCUT_CYCLES` is a proved capacity.
     #[serde(default)]
     pub deliverable_capacity: Option<u32>,
-    /// CR 732.2a: the declaration the offer PUBLISHED — `game::engine::build_bounded_declaration`'s
+    /// CR 733.2a: the declaration the offer PUBLISHED — `game::engine::build_bounded_declaration`'s
     /// validated output, copied off the offer at declare — beside `template`, the declaration the
     /// drive replays. The two differ wherever the declarer overrode the published aim, and
     /// `game::engine::shortcut_consumption_bound` hands each to the charge authority in its own
@@ -412,7 +442,7 @@ pub struct ShortcutProposal {
 }
 
 impl ShortcutProposal {
-    /// CR 732.2a: the count ceiling the DRIVE enforces for this proposal, read by the
+    /// CR 733.2a: the count ceiling the DRIVE enforces for this proposal, read by the
     /// consumption-time bound and the drivability gate. Never the published range: the engine's
     /// budget is not a rule, so `shortening_places` keeps a restored proposal's own ends and the
     /// reducer alone refuses a place the board cannot take.
@@ -432,7 +462,7 @@ impl ShortcutProposal {
         })
     }
 
-    /// CR 732.2b: every place a responder may name to shorten this proposal — "a place where
+    /// CR 733.2b: every place a responder may name to shorten this proposal — "a place where
     /// they will make a game choice that's different than what's been proposed". A place at or
     /// past the proposed count names no such choice, so the range ends one below the count.
     ///
@@ -441,7 +471,7 @@ impl ShortcutProposal {
     /// `contains` refuses every place against it, zero included.
     pub fn shortening_places(&self) -> std::ops::RangeInclusive<u32> {
         let places = match self.count {
-            // CR 732.2b: the sequence ends at its count or at the repetition where the offer's
+            // CR 733.2b: the sequence ends at its count or at the repetition where the offer's
             // game-ending outcome lands (`win_kind_at`), whichever comes first — the drive ends
             // the game there — so a place at or past either names nothing inside it.
             IterationCount::Fixed(iterations) => self
@@ -449,10 +479,10 @@ impl ShortcutProposal {
                 .map_or(iterations, |crossing| iterations.min(crossing))
                 .checked_sub(1)
                 .map_or(std::ops::RangeInclusive::new(1, 0), |last| 0..=last),
-            // CR 732.2b: a proposal with no ending point has no place past its end.
+            // CR 733.2b: a proposal with no ending point has no place past its end.
             IterationCount::WithoutEnd => 0..=u32::MAX,
         };
-        // CR 732.2a: a counted take that performs no repetition leaves place 0 the only place.
+        // CR 733.2a: a counted take that performs no repetition leaves place 0 the only place.
         match self.counted_take.refusal(1) {
             Some(_) => *places.start()..=0,
             None => places,
@@ -460,21 +490,21 @@ impl ShortcutProposal {
     }
 }
 
-/// CR 732.2b/c: an opponent's answer to a proposed loop shortcut. `Accept` lets the
+/// CR 733.2b/c: an opponent's answer to a proposed loop shortcut. `Accept` lets the
 /// shortcut proceed; `Shorten` names an earlier stopping point.
 ///
-/// CR 732.2b lets a shortening player name the PLACE now and the choice later — "the player
+/// CR 733.2b lets a shortening player name the PLACE now and the choice later — "the player
 /// doesn't need to specify at this time what the new choice will be" — which is why `Shorten`
 /// carries `at_iteration` and no choice payload.
 ///
 /// `at_iteration` is a partial-advance instruction, not a stop signal: the named place becomes
 /// the proposal's count, the poll runs on to the last player, and the shortcut is then taken to
-/// that place (CR 732.2c). `ShortcutProposal::shortened_by` carries whose place it is.
+/// that place (CR 733.2c). `ShortcutProposal::shortened_by` carries whose place it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ShortcutResponse {
-    /// CR 732.2c: this player agrees to take the shortcut.
+    /// CR 733.2c: this player agrees to take the shortcut.
     Accept,
-    /// CR 732.2b: this player names an earlier ending point (`at_iteration` cycles in).
+    /// CR 733.2b: this player names an earlier ending point (`at_iteration` cycles in).
     Shorten { at_iteration: u32 },
 }
 
@@ -494,11 +524,11 @@ pub enum ShortcutResponse {
 ///
 /// Otherwise returns `None`. The `controller` and `mandatory` flags are both
 /// caller-supplied facts the detector cannot infer from two states alone:
-/// `controller` is the loop's controlling player (so the consumed-axis constraint
-/// is scoped to *their* life/mana and opponent depletion reads as progress, and
+/// `controller` is the loop's controlling player (so only *their* life
+/// may not fall and an opponent's life or library loss reads as progress, and
 /// the win classifier can tell an opponent loss from self-mill/lifegain), and
 /// `mandatory` records whether no living player had a meaningful priority action that
-/// could break the loop (CR 732.5). The
+/// could break the loop (CR 733.5). The
 /// caller, which drove the actions, knows both.
 pub fn detect_loop(
     cycle_start: &GameState,
@@ -507,7 +537,7 @@ pub fn detect_loop(
     controller: PlayerId,
     mandatory: bool,
 ) -> Option<LoopCertificate> {
-    // CR 732.2a: the board must have returned to an identical configuration
+    // CR 733.2a: the board must have returned to an identical configuration
     // modulo the monotone resources — OR covered it by pure inert object growth
     // (PR-7 Phase 4a offline object-growth cover; the residual `board_delta` below
     // lights up with the grown permanents when this arm fires). This is the OFFLINE
@@ -517,7 +547,7 @@ pub fn detect_loop(
             cycle_start,
             cycle_end,
         )
-        // CR 122.1 + CR 732.2a: OR covered by pure preserved-`Generic` counter
+        // CR 122.1 + CR 733.2a: OR covered by pure preserved-`Generic` counter
         // growth (the proliferate/charge Pentad Prism, burden The One Ring shape).
         // Offline Advantage certification only — this seam never crowns a GameOver.
         || crate::analysis::resource::loop_states_cover_modulo_counter_growth(
@@ -527,15 +557,15 @@ pub fn detect_loop(
     {
         return None;
     }
-    // CR 732.2a: and a resource must have strictly advanced without an
-    // unsustainable consumed-axis deficit for the loop's controller — otherwise
+    // CR 733.2a: and a resource must have strictly advanced with no
+    // player's mana falling and the controller's life not falling — otherwise
     // nothing goes unbounded. This is controller-aware (see `net_progress_for`):
-    // PR-0's `ResourceVector::is_net_progress` treats *any* player's life/mana
+    // PR-0's `ResourceVector::is_net_progress` treats *any* player's life
     // going negative as disqualifying, which is correct for a self-sustainability
     // question but wrongly rejects a damage/drain/mill loop whose entire point is
     // to drive an OPPONENT's life or library down. The caller supplies the loop's
-    // `controller`, so the consumed-axis constraint is scoped to that player and
-    // opponent depletion is treated as progress.
+    // `controller`, so the life constraint is scoped to that player and an
+    // opponent's life or library loss is treated as progress.
     if !delta.net_progress_for(controller) {
         return None;
     }
@@ -557,13 +587,14 @@ pub fn detect_loop(
         // Computed rather than defaulted, so a growth cover's added permanents appear in the
         // residual and an exact recurrence's residual is empty.
         residual_board_delta: crate::analysis::resource::board_delta(cycle_start, cycle_end),
-        // CR 732.2a: `detect_loop` states no CR 704 repetition bound, so it publishes no
-        // per-period signature either. Only the bounded-cycle offer does.
+        // CR 733.2a: `detect_loop` states no CR 704 repetition bound, so it publishes no
+        // per-period signature either.
         per_cycle: None,
+        period_objects: Default::default(),
     })
 }
 
-/// CR 732.2a + CR 704.5a: the reducer's winner test over a replayed frame and the live board.
+/// CR 733.2a + CR 704.5a: the reducer's winner test over a replayed frame and the live board.
 ///
 /// Given a frame whose board `cycle_end` repeats (modulo monotone resources AND the
 /// volatile stack id, see [`crate::analysis::resource::project_out_resources`]) or covers by
@@ -639,20 +670,23 @@ pub(crate) fn live_mandatory_loop_winner(
     // superseded and removed.
 
     // CR 101.2 firewalls, generalized. CR 104.3b + CR 101.2: NO faller may be a player
-    // who can't lose the game (Platinum Angel). CR 104.2b + CR 101.2: the winner can't
+    // who can't lose the game (Platinum Angel). CR 704.5a: a faller whose life drains may
+    // not be one who survives 0 life either (Phyrexian Unlife); that exemption does not
+    // save a faller who only gains poison (CR 704.5c). CR 104.2b + CR 101.2: the winner can't
     // be named if they can't win (Abyssal Persecutor). Evaluated on the LIVE
     // `cycle_end` so static effects see the real board.
-    if fallers
-        .iter()
-        .any(|&p| crate::game::sba::player_has_cant_lose(cycle_end, p))
-    {
+    if fallers.iter().any(|&p| {
+        crate::game::sba::player_has_cant_lose(cycle_end, p)
+            || (delta.life.get(&p).copied().unwrap_or(0) < 0
+                && crate::game::sba::player_survives_zero_life(cycle_end, p))
+    }) {
         return None;
     }
     if crate::game::static_abilities::player_has_cant_win(cycle_end, winner) {
         return None;
     }
 
-    // CR 732.2a board-recurrence gate: constant-depth exact recurrence OR a
+    // CR 733.2a board-recurrence gate: constant-depth exact recurrence OR a
     // growing-cascade covering pair (the ≥3p fan-out grows the stack without bound,
     // so the exact-depth equality never matches — the coverability path is required).
     //
@@ -670,8 +704,8 @@ pub(crate) fn live_mandatory_loop_winner(
         return None;
     }
 
-    // CR 732.2a: net progress for the winner (≥1 unbounded axis, no consumed-axis
-    // deficit on the winner's own life/mana). Replaces the former `detect_loop(...)`
+    // CR 733.2a: net progress for the winner (≥1 unbounded axis, no player's
+    // mana falls, the winner's own life does not fall). Replaces the former `detect_loop(...)`
     // delegation, which re-ran only the exact-depth equality and would reject the
     // growing-cascade board the gate above just accepted.
     //
@@ -886,7 +920,7 @@ pub(crate) fn classify_win_kind(
     // Otherwise: a beneficial advantage engine (mana, tokens, draw, casts,
     // combats, generic triggers, +1/+1 or loyalty counters, death/ETB/LTB/sac
     // engines, or self-mill). The payoff that converts it to a win is a separate
-    // card (CR 732.2a beneficial loop).
+    // card (CR 733.2a beneficial loop).
     WinKind::Advantage
 }
 
@@ -895,6 +929,7 @@ mod tests {
     use super::*;
     use crate::analysis::resource::{CounterClass, ObjectClass, ResourceVector};
     use crate::game::game_object::GameObject;
+    use crate::game::object_reads::Reader;
     use crate::types::card_type::CoreType;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::mana::{ManaType, ManaUnit};
@@ -904,7 +939,7 @@ mod tests {
         PlayerId(n)
     }
 
-    /// CR 732.2c: a target, card, may or several-option choice is one no template-less
+    /// CR 733.2c: a target, card, may or several-option choice is one no template-less
     /// declaration contains.
     #[test]
     fn naming_the_choice_names_every_member_that_stands_for_a_game_choice() {
@@ -938,7 +973,7 @@ mod tests {
         }
     }
 
-    /// CR 732.2c: a choice named before the every-option proof stays named, and the period
+    /// CR 733.2c: a choice named before the every-option proof stays named, and the period
     /// unforced, under each of its outcomes.
     #[test]
     fn a_profile_naming_a_choice_names_one_under_every_proof() {
@@ -1086,11 +1121,11 @@ mod tests {
         let end = start.clone();
 
         let mut delta = ResourceVector::default();
-        delta.mana[5] = 1; // +1 colorless each cycle
+        delta.mana.insert((pid(0), ManaType::Colorless), 1); // +1 colorless each cycle
 
         let cert = detect_loop(&start, &end, &delta, pid(0), false).expect("mana loop confirmed");
         assert_eq!(cert.win_kind, Some(WinKind::Advantage));
-        assert!(cert.covers(&[ResourceAxis::Mana(ManaType::Colorless)]));
+        assert!(cert.covers(&[ResourceAxis::Mana(pid(0), ManaType::Colorless)]));
     }
 
     /// An infinite-tokens loop classifies `Advantage`, naming the tokens axis.
@@ -1101,7 +1136,7 @@ mod tests {
         let end = start.clone();
 
         let delta = ResourceVector {
-            tokens_created: 1,
+            tokens_created: std::collections::BTreeMap::from([(pid(0), 1)]),
             ..Default::default()
         };
 
@@ -1155,7 +1190,7 @@ mod tests {
     /// Phase 4a `loop_states_cover_modulo_object_growth` gate would wrongly confirm
     /// this. The extra permanent carries a `+1/+1` counter, so it is SBA-relevant
     /// (CR 704.5f) and therefore not churn-inert — the object-growth cover's
-    /// inertness gate (CR 732.2a MAJOR-1) refuses to certify it, exactly as the
+    /// inertness gate (CR 733.2a MAJOR-1) refuses to certify it, exactly as the
     /// constant-depth equality gate always did.
     #[test]
     fn soundness_board_change_yields_no_certificate() {
@@ -1166,7 +1201,7 @@ mod tests {
         end.objects
             .get_mut(&grown)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(crate::types::counter::CounterType::Plus1Plus1, 1); // ...non-inert
 
         let mut delta = ResourceVector::default();
@@ -1240,8 +1275,8 @@ mod tests {
         let end = start.clone();
 
         let mut delta = ResourceVector::default();
-        delta.mana[1] = -1; // net spent 1 blue
-        delta.tokens_created = 1; // ...to make a token
+        delta.mana.insert((pid(0), ManaType::Blue), -1); // net spent 1 blue
+        delta.tokens_created.insert(pid(0), 1); // ...to make a token
 
         assert!(
             detect_loop(&start, &end, &delta, pid(0), false).is_none(),
@@ -1326,6 +1361,7 @@ mod tests {
             mandatory: true,
             residual_board_delta: BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         };
         assert!(cert.covers(&[ResourceAxis::DamageDealt(pid(1))]));
         assert!(cert.covers(&[
@@ -1348,7 +1384,7 @@ mod tests {
         let end = start.clone(); // identical board (the detect_loop equal-board gate)
 
         let mut delta = ResourceVector::default();
-        delta.mana[5] = 1; // +1 colorless each cycle — a confirmed mana loop
+        delta.mana.insert((pid(0), ManaType::Colorless), 1); // +1 colorless each cycle — a confirmed mana loop
 
         let cert = detect_loop(&start, &end, &delta, pid(0), false).expect("mana loop confirmed");
         assert_eq!(
@@ -1490,7 +1526,7 @@ mod tests {
     ///
     /// WELL-FORMEDNESS: `unbounded_components` still surfaces
     /// `DamageDealt(controller)`, so `detect_loop` returns a `Some` certificate
-    /// naming >=1 axis with `win_kind == Advantage` (a beneficial CR 732.2a loop),
+    /// naming >=1 axis with `win_kind == Advantage` (a beneficial CR 733.2a loop),
     /// not `None` and not a panic.
     #[test]
     fn classify_win_kind_controller_only_damage_is_not_lethal() {
@@ -1642,7 +1678,7 @@ mod tests {
         let end = GameState::new_two_player(7);
         let start = end.clone();
         let delta = ResourceVector {
-            mana: [0, 0, 0, 0, 0, 1],
+            mana: std::collections::BTreeMap::from([((pid(0), ManaType::Colorless), 1)]),
             ..Default::default()
         };
         assert_eq!(live_mandatory_loop_winner(&start, &end, &delta), None);
@@ -1842,6 +1878,34 @@ mod tests {
         );
     }
 
+    /// CR 704.5a + CR 704.5c: each loss exemption stops only its own loss. "Don't lose
+    /// the game for having 0 or less life" refuses a life faller but not a poison-only
+    /// one, and the empty-library exemption refuses neither.
+    #[test]
+    fn live_winner_loss_exemption_covers_only_its_own_loss() {
+        use crate::types::statics::{RuleModExemptionAction, StaticMode};
+        let winner_with = |action: Option<RuleModExemptionAction>, life: i64, poison: i64| {
+            let mut end = GameState::new_two_player(7);
+            if let Some(action) = action {
+                add_cant_static(&mut end, 1, 903, StaticMode::RuleModExemption { action });
+            }
+            assert!(!crate::game::sba::player_has_cant_lose(&end, pid(1)));
+            let start = end.clone();
+            let mut delta = ResourceVector::default();
+            delta.life.insert(pid(1), life);
+            delta.poison.insert(pid(1), poison);
+            delta.life.insert(pid(0), 1);
+            live_mandatory_loop_winner(&start, &end, &delta)
+        };
+        let zero_life = Some(RuleModExemptionAction::ZeroLife);
+        let empty_draw = Some(RuleModExemptionAction::EmptyLibraryDraw);
+        assert_eq!(winner_with(zero_life, -1, 0), None);
+        assert_eq!(winner_with(zero_life, 0, 1), Some(pid(0)));
+        assert_eq!(winner_with(None, -1, 0), Some(pid(0)));
+        assert_eq!(winner_with(None, 0, 1), Some(pid(0)));
+        assert_eq!(winner_with(empty_draw, -1, 0), Some(pid(0)));
+    }
+
     /// U10 SOUNDNESS (CR 101.2 + CR 104.2b): the winner CAN'T WIN ⇒ None. Reverting
     /// the `player_has_cant_win` firewall would name a winner who cannot win.
     #[test]
@@ -1912,6 +1976,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -2233,7 +2298,7 @@ mod tests {
 
         // gates 2+3 pass on tokens_created ⇒ gate 1 is the sole determinant.
         let delta = ResourceVector {
-            tokens_created: 1,
+            tokens_created: std::collections::BTreeMap::from([(pid(0), 1)]),
             ..Default::default()
         };
 

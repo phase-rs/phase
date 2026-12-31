@@ -116,6 +116,7 @@ fn a_target_free_each_opponent_rider_ignores_a_player_who_conceded() {
 fn a_target_reading_each_opponent_rider_ignores_a_player_who_conceded() {
     let target_power = || QuantityRef::Power {
         scope: ObjectScope::Target,
+        target_slot: engine::types::ability::PowerTargetSlot::Derived,
     };
     assert_eq!(paid(target_power(), false), 3, "P2's 2 life: no discount");
     assert_eq!(

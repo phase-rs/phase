@@ -3,6 +3,7 @@
 //! Opponent-announced targets are a separate, still-incomplete parser/runtime seam.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{AbilityKind, DamageRedirectTarget, Effect, TargetRef};
@@ -340,7 +341,10 @@ fn hellkite_full_oracle_activation_deals_unshielded_damage_from_the_selected_sou
     // CR 120.3e: the same source can instead mark damage on the chosen creature.
     let events = hellkite_damage(&mut b.runner, source, TargetRef::Object(b.chosen));
     assert_damage(&events, source, TargetRef::Object(b.chosen), 1);
-    assert_eq!(b.runner.state().objects[&b.chosen].damage_marked, 1);
+    assert_eq!(
+        b.runner.state().objects[&b.chosen].damage_marked(Reader::Outside),
+        1
+    );
     assert_eq!(b.runner.life(P0), life - 1);
 }
 
@@ -489,7 +493,7 @@ fn regalia_rechecks_control_on_resolution_but_not_after_shield_creation() {
         assert_damage(&events, b.sources[1], target, 1);
         assert_eq!(b.runner.life(P0), life - i32::from(before_resolution));
         assert_eq!(
-            b.runner.state().objects[&b.chosen].damage_marked,
+            b.runner.state().objects[&b.chosen].damage_marked(Reader::Outside),
             u32::from(!before_resolution)
         );
     }
@@ -551,7 +555,10 @@ fn regalia_chooses_a_source_at_resolution_and_redirects_only_its_next_damage_to_
     let events = hellkite_damage(&mut b.runner, b.sources[1], TargetRef::Player(P0));
     assert_damage(&events, b.sources[1], TargetRef::Player(P0), 1);
     assert_eq!(b.runner.life(P0), life - 2);
-    assert_eq!(b.runner.state().objects[&b.chosen].damage_marked, 1);
+    assert_eq!(
+        b.runner.state().objects[&b.chosen].damage_marked(Reader::Outside),
+        1
+    );
 }
 
 #[test]
@@ -576,7 +583,10 @@ fn regalia_does_not_reuse_a_target_that_leaves_and_returns_before_resolution() {
         .is_empty());
     let events = hellkite_damage(&mut b.runner, b.sources[1], TargetRef::Player(P0));
     assert_damage(&events, b.sources[1], TargetRef::Player(P0), 1);
-    assert_eq!(b.runner.state().objects[&b.chosen].damage_marked, 0);
+    assert_eq!(
+        b.runner.state().objects[&b.chosen].damage_marked(Reader::Outside),
+        0
+    );
 
     let mut positive = board();
     install(&mut positive);
@@ -615,7 +625,10 @@ fn jade_monolith_declares_the_original_creature_and_redirects_to_its_activator()
     // CR 614.9: Jade's targeted original recipient is distinct from its implicit redirect recipient.
     assert_damage(&events, source, TargetRef::Player(P0), 1);
     assert_eq!(runner.life(P0), life - 1);
-    assert_eq!(runner.state().objects[&creature].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&creature].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 #[test]
@@ -656,7 +669,10 @@ fn soltari_guerrillas_redirects_its_combat_damage_to_an_unqualified_creature() {
     // CR 614.9: the source's combat damage moves to the declared creature of either controller.
     assert_damage(outcome.events(), source, TargetRef::Object(recipient), 3);
     assert_eq!(outcome.life_delta(P1), 0);
-    assert_eq!(outcome.state().objects[&recipient].damage_marked, 3);
+    assert_eq!(
+        outcome.state().objects[&recipient].damage_marked(Reader::Outside),
+        3
+    );
 }
 
 #[test]

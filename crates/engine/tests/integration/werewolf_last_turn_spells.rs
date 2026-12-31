@@ -17,7 +17,7 @@
 //!
 //! Rules: CR 601.2i (a spell becomes cast), CR 500.7 (extra turn), CR 614.10 and CR 500.11 (a skipped
 //! turn never begins), CR 603.4 (intervening-if), CR 800.4i (a departed player's actions can still
-//! be found), CR 502.2 / 731.2 (day/night reads the previous turn's ACTIVE player only).
+//! be found), CR 502.2 / 732.2 (day/night reads the previous turn's ACTIVE player only).
 //!
 //! Every negative row is paired with a positive reach guard in the same fixture (the trigger fires
 //! for the sibling distribution, or the zone/face changed), so no row passes vacuously. Each row
@@ -26,6 +26,7 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::move_to_zone;
@@ -370,12 +371,12 @@ fn w3_non_active_player_casting_two_transforms_howler() {
     }
 }
 
-/// W3 (day/night). CR 731.2 + CR 502.2: the day/night designation reads only the previous turn's
+/// W3 (day/night). CR 732.2 + CR 502.2: the day/night designation reads only the previous turn's
 /// ACTIVE player's casts, while Howler counts every player's. A Kessig Naturalist (daybound) sits
 /// beside Howler; each row asserts Howler's transform (the paired positive) AND the designation:
 /// from day, (1,2): day stays day (P0 cast one) and Howler fires on P1's two; (0,2): it becomes
-/// night (P0 cast none, CR 731.2a), the Naturalist shows its back face, and Howler still fires;
-/// from night, (2,0): it becomes day (CR 731.2b), the Naturalist shows its front; (1,2): it stays
+/// night (P0 cast none, CR 732.2a), the Naturalist shows its back face, and Howler still fires;
+/// from night, (2,0): it becomes day (CR 732.2b), the Naturalist shows its front; (1,2): it stays
 /// night (only the active player counts) while Howler fires. The "established" designation is a
 /// direct precondition (the printed Naturalist is on the battlefield; no cast establishes it
 /// here), recorded as the harness fallback.
@@ -520,7 +521,7 @@ fn call_board() -> (Board, Vec<Vec<ObjectId>>, ObjectId, ObjectId) {
 
 fn pt(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let o = &runner.state().objects[&id];
-    (o.power, o.toughness)
+    (o.power(Reader::Outside), o.toughness(Reader::Outside))
 }
 
 /// W5(a). The Aura's own cast is one of the two spells (the ruling's example): P0 casts Call of the

@@ -9,6 +9,7 @@
 //! Oracle text below is verbatim from `client/public/card-data.json`.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
@@ -614,12 +615,17 @@ fn jecht_exiles_and_returns_transformed() {
     assert_eq!(offered, 1, "the optional exile is offered");
     assert_ne!(incarnation(&runner, jecht), before, "Jecht was exiled");
     // CR 400.7j: "return it" finds the card the exile moved, and it enters
-    // transformed; as a Saga it enters with a lore counter (CR 714.3a).
+    // transformed; as a Saga it enters with a lore counter (CR 715.3a).
     let aeon = &runner.state().objects[&jecht];
     assert_eq!(aeon.zone, Zone::Battlefield);
     assert!(aeon.transformed, "it returns with its back face up");
     assert_eq!(aeon.name, "Braska's Final Aeon");
-    assert_eq!(aeon.counters.get(&CounterType::Lore).copied(), Some(1));
+    assert_eq!(
+        aeon.counters(Reader::Outside)
+            .get(&CounterType::Lore)
+            .copied(),
+        Some(1)
+    );
 }
 
 #[test]
@@ -1008,7 +1014,10 @@ fn champions_full_party(blink_first_attacker: bool) -> (GameRunner, Vec<ObjectId
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let object = &runner.state().objects[&id];
-    (object.power.unwrap_or(0), object.toughness.unwrap_or(0))
+    (
+        object.power(Reader::Outside).unwrap_or(0),
+        object.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 #[test]

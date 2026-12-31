@@ -54,7 +54,7 @@ fn from_the_rubble_end_step_trigger_targets_graveyard_creature_cards() {
     match target {
         TargetFilter::Typed(tf) => {
             assert!(tf.type_filters.contains(&TypeFilter::Creature));
-            assert!(tf.properties.contains(&FilterProp::IsChosenCreatureType));
+            assert!(tf.properties.contains(&FilterProp::CHOSEN_CREATURE_TYPE));
             assert!(tf
                 .properties
                 .iter()

@@ -202,7 +202,7 @@ async function restoreLegacyQuick(options: { view?: DraftPlayerView } = {}): Pro
 beforeEach(async () => {
   vi.clearAllMocks();
   catalogMock.loadProviderCatalog.mockResolvedValue(CATALOG);
-  vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
   persistence.inspectActiveQuickDraftLifecycle.mockResolvedValue(null);
   useDraftStore.getState().reset();
 

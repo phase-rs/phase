@@ -28,6 +28,7 @@
 //!   Murder {1}{B}{B}, Instant: "Destroy target creature."
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -1226,7 +1227,10 @@ fn bishop_of_binding_old_attack_trigger_does_not_read_the_successors_exiled_card
     );
     let pumped = &runner.state().objects[&vampire];
     assert_eq!(
-        (pumped.power, pumped.toughness),
+        (
+            pumped.power(Reader::Outside),
+            pumped.toughness(Reader::Outside)
+        ),
         (Some(2), Some(2)),
         "CR 400.7 + CR 608.2h: the old incarnation exiled no card that is still \
          exiled, so X is 0; a 5/5 means it read the successor's exiled card"
@@ -1434,7 +1438,13 @@ fn assert_new_copy(runner: &GameRunner, donor_id: ObjectId) -> ObjectId {
     assert_eq!(copy.name, donor.name);
     assert_eq!(copy.mana_cost, donor.mana_cost);
     assert_eq!(copy.card_types, donor.card_types);
-    assert_eq!((copy.power, copy.toughness), (donor.power, donor.toughness));
+    assert_eq!(
+        (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
+        (
+            donor.power(Reader::Outside),
+            donor.toughness(Reader::Outside)
+        )
+    );
     assert!(copy.keywords.contains(&Keyword::Haste));
     id
 }

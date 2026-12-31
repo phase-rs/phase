@@ -207,8 +207,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         // Opponent: no creatures, 2 cards in hand, 5 untapped lands
@@ -238,8 +238,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&spell).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
 
         let config = AiConfig::default();
         let decision = AiDecisionContext {
@@ -294,8 +294,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&opp_creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
 
         // AI has 1 creature (not overextended)
         let creature = create_object(
@@ -307,8 +307,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&creature).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
 
         let spell = create_object(
             &mut state,
@@ -319,8 +319,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&spell).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
 
         let config = AiConfig::default();
         let decision = AiDecisionContext {
@@ -381,8 +381,8 @@ mod tests {
             );
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.power = Some(1);
-            obj.toughness = Some(1);
+            obj.set_power(Some(1));
+            obj.set_toughness(Some(1));
         }
 
         // Opponent: no creatures, 2 cards in hand, 5 lands — high wrath risk.
@@ -412,8 +412,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&spell).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(1);
-        obj.toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
 
         // First: score without tokens_wide commitment.
         let config = AiConfig::default();

@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -70,7 +71,7 @@ fn zone_journal_threshold_reads_chosen_target_controller() {
         let result = runner.cast(spell).target_object(target).resolve();
         assert_eq!(
             result.state().objects[&target]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),

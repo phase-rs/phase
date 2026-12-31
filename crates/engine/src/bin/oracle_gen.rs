@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use engine::database::card_data_provenance::CardDataProvenance;
 use engine::database::legality::{legalities_to_export_map, normalize_legalities};
 use engine::database::mtgjson::{
+    export_layout, hidden_face_key, is_homonym_atomic_group, is_multi_face_group,
     load_atomic_cards_from_bytes, load_card_types, AtomicCard, AtomicCardsFile, Ruling, SetCard,
     SetFile,
 };
@@ -61,8 +62,8 @@ struct CardExportEntry {
     /// Populated by scanning per-set MTGJSON files in `data/mtgjson/sets/`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     rarities: BTreeSet<Rarity>,
-    /// Bracket-axis signals stamped during export. Omitted when all four
-    /// flags are false to keep card-data.json compact.
+    /// Bracket-axis signals stamped during export. Omitted when every flag is
+    /// false to keep card-data.json compact.
     #[serde(default, skip_serializing_if = "is_clean_signals")]
     bracket_signals: BracketSignals,
     #[serde(skip)]
@@ -538,34 +539,6 @@ fn write_sidecar(dir: &Path, code: &str, map: &BTreeMap<String, LocalizedFace>) 
         .unwrap_or_else(|e| panic!("Failed to promote {}: {e}", final_path.display()));
 }
 
-/// MTGJSON sometimes groups unrelated single-faced cards that share a printed
-/// name under one atomic key (homonyms). Example: MKM's *Pick Your Poison*
-/// and a Mystery Booster playtest card with the same name. These are not true
-/// multi-face cards — each face has `layout: normal` and, when MTGJSON provides
-/// IDs, no duplicate oracle id. Missing oracle IDs stay on this conservative
-/// all-single path rather than being reconstructed as a bogus multi-face card.
-fn is_homonym_atomic_group(faces: &[AtomicCard]) -> bool {
-    if faces.len() < 2 {
-        return false;
-    }
-    if !faces
-        .iter()
-        .all(|face| map_layout(&face.layout) == LayoutKind::Single)
-    {
-        return false;
-    }
-    let mut oracle_ids = HashSet::new();
-    for face in faces {
-        let Some(oracle_id) = face.identifiers.scryfall_oracle_id.as_ref() else {
-            continue;
-        };
-        if !oracle_ids.insert(oracle_id) {
-            return false;
-        }
-    }
-    true
-}
-
 fn legality_export_score(legalities: &BTreeMap<String, String>) -> u32 {
     legalities
         .values()
@@ -600,7 +573,7 @@ fn homonym_face_priority(existing: &CardExportEntry, new: &CardExportEntry) -> b
 fn hidden_multiface_key(key: &str, entry: &CardExportEntry) -> Option<String> {
     let oracle_id = entry.face.scryfall_oracle_id.as_ref()?;
     entry.layout.as_ref()?;
-    Some(format!("{key} [{oracle_id}]"))
+    Some(hidden_face_key(key, oracle_id))
 }
 
 fn insert_hidden_multiface(
@@ -619,22 +592,26 @@ fn bracket_signals_for_face(
     source: &AtomicCard,
 ) -> BracketSignals {
     let mut signals = lists.signals_for(&face.name);
+    // Game Changers and its Permanent Fast Mana category classify cards, not
+    // faces. MTGJSON repeats the Game Changer flag on both faces of a modal
+    // double-faced card, while WotC prints its front face name. Use that
+    // card-level identity so every exported face gets the same curated signal
+    // and a back face named like a listed card does not inherit it.
+    let card_name = source
+        .name
+        .split_once(" // ")
+        .map_or(source.name.as_str(), |(front, _)| front);
+    let card_signals = lists.signals_for(card_name);
+    // WotC lists Permanent Fast Mana by card; MTGJSON carries no such flag.
+    signals.permanent_fast_mana = card_signals.permanent_fast_mana;
     // The curated Game Changers list is authoritative when present. A union
     // with the bundled MTGJSON snapshot could add names but could never express
     // a later WotC removal.
-    if lists.has(BracketCardClass::GameChangers) {
-        // Game Changers classify cards, not faces. MTGJSON repeats the flag on
-        // both faces of a modal double-faced card, while WotC prints its front
-        // face name. Use that card-level identity so either exported face gets
-        // the same curated signal.
-        let card_name = source
-            .name
-            .split_once(" // ")
-            .map_or(source.name.as_str(), |(front, _)| front);
-        signals.game_changer = lists.signals_for(card_name).game_changer;
+    signals.game_changer = if lists.has(BracketCardClass::GameChangers) {
+        card_signals.game_changer
     } else {
-        signals.game_changer = source.is_game_changer;
-    }
+        source.is_game_changer
+    };
     signals
 }
 
@@ -820,8 +797,6 @@ struct CardWorkCtx<'a> {
     rarity_map: &'a HashMap<String, BTreeSet<Rarity>>,
     bracket_lists: &'a BracketLists,
     trace_enabled: bool,
-    #[cfg(feature = "forge")]
-    forge_index: Option<&'a engine::database::forge::ForgeIndex>,
 }
 
 /// One card's fully-parsed export payload. Produced off-thread by
@@ -885,10 +860,6 @@ fn build_card_work<'a>(
         for source in faces.iter() {
             let oracle_id = source.identifiers.scryfall_oracle_id.clone();
             let mut face = build_oracle_face(source, oracle_id);
-            #[cfg(feature = "forge")]
-            if let Some(fi) = ctx.forge_index {
-                engine::database::forge::apply_forge_fallback(&mut face, fi);
-            }
             stamp_token_source_metadata(&mut face, source, ctx.token_source_metadata);
             let key = face.name.to_lowercase();
             let legalities = legalities_to_export_map(&normalize_legalities(&source.legalities));
@@ -923,7 +894,7 @@ fn build_card_work<'a>(
                 FacePriority::Homonym,
             ));
         }
-    } else if faces.len() >= 2 {
+    } else if is_multi_face_group(faces) {
         let mut legalities_by_face = BTreeMap::new();
         let layout = build_export_layout(faces, oracle_id, layout_kind);
         for (face, source) in layout_faces(&layout).iter().zip(faces.iter()) {
@@ -948,15 +919,7 @@ fn build_card_work<'a>(
             let key = face_ref.name.to_lowercase();
             let legalities = legalities_by_face.remove(&key).unwrap_or_default();
             let mut face = face_ref.clone();
-            #[cfg(feature = "forge")]
-            if let Some(fi) = ctx.forge_index {
-                engine::database::forge::apply_forge_fallback(&mut face, fi);
-            }
             stamp_token_source_metadata(&mut face, source, ctx.token_source_metadata);
-            let layout_str = match layout_kind {
-                LayoutKind::Single => None,
-                _ => Some(faces[0].layout.clone()),
-            };
             // Front face (index 0) owns the rulings; back faces get an empty vec.
             // MTGJSON duplicates rulings across faces; this dedups at export time.
             let rulings = if face_idx == 0 {
@@ -979,7 +942,7 @@ fn build_card_work<'a>(
                 CardExportEntry {
                     face,
                     legalities,
-                    layout: layout_str,
+                    layout: export_layout(faces).map(str::to_string),
                     face_index: Some(face_idx),
                     printings: faces[0].printings.clone(),
                     rulings,
@@ -994,10 +957,6 @@ fn build_card_work<'a>(
         }
     } else {
         let mut face = build_oracle_face(&faces[0], oracle_id);
-        #[cfg(feature = "forge")]
-        if let Some(fi) = ctx.forge_index {
-            engine::database::forge::apply_forge_fallback(&mut face, fi);
-        }
         stamp_token_source_metadata(&mut face, &faces[0], ctx.token_source_metadata);
         let key = face.name.to_lowercase();
         let legalities = legalities_to_export_map(&normalize_legalities(&faces[0].legalities));
@@ -1386,8 +1345,6 @@ fn main() {
     let mut stats = false;
     let mut write_subtypes = false;
     let mut filter_names: Vec<String> = Vec::new();
-    #[cfg(feature = "forge")]
-    let mut forge_path: Option<PathBuf> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -1448,15 +1405,6 @@ fn main() {
                     .split('|')
                     .map(|s| s.trim().to_lowercase())
                     .collect();
-            }
-            #[cfg(feature = "forge")]
-            "--forge" => {
-                i += 1;
-                if i >= args.len() {
-                    eprintln!("Error: --forge requires a path to Forge cardsfolder/");
-                    process::exit(1);
-                }
-                forge_path = Some(PathBuf::from(&args[i]));
             }
             _ if data_dir.is_none() && !args[i].starts_with('-') => {
                 data_dir = Some(PathBuf::from(&args[i]));
@@ -1602,31 +1550,6 @@ fn main() {
         BracketLists::default()
     };
 
-    // Build Forge index: --forge flag > PHASE_FORGE_PATH env var > data/forge-cardsfolder/ default.
-    #[cfg(feature = "forge")]
-    let forge_index = {
-        let explicit = forge_path.is_some() || std::env::var("PHASE_FORGE_PATH").is_ok();
-        let default_path = data_dir
-            .as_ref()
-            .map(|d| d.join("forge-cardsfolder"))
-            .unwrap_or_else(|| PathBuf::from("data/forge-cardsfolder"));
-        let path = forge_path
-            .or_else(|| std::env::var("PHASE_FORGE_PATH").ok().map(PathBuf::from))
-            .unwrap_or(default_path);
-        if path.exists() {
-            eprintln!("Building Forge index from: {}", path.display());
-            let idx = engine::database::forge::ForgeIndex::scan(&path);
-            eprintln!("Forge index: {} face names", idx.len());
-            Some(idx)
-        } else if explicit {
-            // Only warn if the user explicitly requested a path that doesn't exist.
-            eprintln!("warning: Forge path {} not found, skipping", path.display());
-            None
-        } else {
-            None
-        }
-    };
-
     let mut face_index: BTreeMap<String, CardExportEntry> = BTreeMap::new();
     // Per-locale localized face data for content-i18n sidecars, keyed by the same
     // lowercased face name as `face_index`.
@@ -1649,8 +1572,6 @@ fn main() {
         rarity_map: &rarity_map,
         bracket_lists: &bracket_lists,
         trace_enabled: trace_args.is_some(),
-        #[cfg(feature = "forge")]
-        forge_index: forge_index.as_ref(),
     };
 
     // Parse pass: Oracle-text parsing dominates this loop (~5ms/card over
@@ -2521,6 +2442,94 @@ mod tests {
         }
     }
 
+    /// The tracked `data/bracket_lists.json` stamps real cards by card-level
+    /// identity: curated additions and removals beat the MTGJSON flag, and a back
+    /// face named like a listed card is not itself listed.
+    #[test]
+    fn tracked_lists_stamp_real_cards_by_card_identity() {
+        let lists = BracketLists::from_json_path(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/bracket_lists.json"),
+        )
+        .expect("tracked bracket list data must parse");
+        let stamp = |source_name: &str, face_name: &str, is_game_changer: bool| {
+            let mut source = atomic_single(source_name, None);
+            source.is_game_changer = is_game_changer;
+            let face = CardFace {
+                name: face_name.into(),
+                ..Default::default()
+            };
+            bracket_signals_for_face(&lists, &face, &source)
+        };
+
+        let mox_diamond = stamp("Mox Diamond", "Mox Diamond", true);
+        assert!(mox_diamond.game_changer && mox_diamond.permanent_fast_mana);
+
+        // MTGJSON does not yet flag this 2026-12-14 addition.
+        let gemstone_caverns = stamp("Gemstone Caverns", "Gemstone Caverns", false);
+        assert!(
+            gemstone_caverns.game_changer && gemstone_caverns.permanent_fast_mana,
+            "a curated addition must stamp both signals without the MTGJSON flag"
+        );
+
+        let griselbrand = stamp("Griselbrand", "Griselbrand", false);
+        assert!(griselbrand.game_changer && !griselbrand.permanent_fast_mana);
+
+        assert!(stamp("Demonic Tutor", "Demonic Tutor", true).game_changer);
+        let emeritus_back = stamp("Emeritus of Woe // Demonic Tutor", "Demonic Tutor", false);
+        assert!(
+            !emeritus_back.game_changer && !emeritus_back.permanent_fast_mana,
+            "a back face named like a Game Changer must not inherit the card's signal"
+        );
+
+        // MTGJSON still flags this 2026-12-14 removal.
+        assert!(
+            !stamp("Consecrated Sphinx", "Consecrated Sphinx", true).game_changer,
+            "a curated removal must beat the MTGJSON flag"
+        );
+        assert!(stamp("Sol Ring", "Sol Ring", false).is_clean());
+    }
+
+    /// Synthetic names: no printed card has a multi-face shape with a Permanent
+    /// Fast Mana name on either face. The nearest printed cards are Emeritus of
+    /// Woe // Demonic Tutor (a Game Changer-named back face) and Tergrid, God of
+    /// Fright // Tergrid's Lantern (a listed front face).
+    #[test]
+    fn curated_permanent_fast_mana_follows_card_identity_on_every_face() {
+        let lists = BracketLists::from_pairs(
+            "test",
+            &[
+                (BracketCardClass::GameChangers, &["Mox Diamond"]),
+                (BracketCardClass::PermanentFastMana, &["Mox Diamond"]),
+            ],
+        );
+        let stamp = |lists: &BracketLists, source_name: &str, face_name: &str| {
+            let source = atomic_single(source_name, None);
+            let face = CardFace {
+                name: face_name.into(),
+                ..Default::default()
+            };
+            bracket_signals_for_face(lists, &face, &source)
+        };
+
+        assert!(stamp(&lists, "Mox Diamond", "Mox Diamond").permanent_fast_mana);
+        assert!(
+            stamp(&lists, "Mox Diamond // Synthetic Back", "Synthetic Back").permanent_fast_mana,
+            "every face of a listed card must carry the card-level signal"
+        );
+
+        let collision = stamp(&lists, "Synthetic Front // Mox Diamond", "Mox Diamond");
+        assert!(
+            !collision.permanent_fast_mana && !collision.game_changer,
+            "a back face named like a listed card must not inherit its signals"
+        );
+
+        let without_category = BracketLists::from_pairs(
+            "test",
+            &[(BracketCardClass::GameChangers, &["Mox Diamond"])],
+        );
+        assert!(!stamp(&without_category, "Mox Diamond", "Mox Diamond").permanent_fast_mana);
+    }
+
     #[test]
     fn parser_trace_args_require_a_complete_unique_pair() {
         let args = vec![
@@ -2964,6 +2973,48 @@ mod tests {
         );
     }
 
+    /// CR 702.127a: aftermath is found on split cards, so the export keeps both halves.
+    #[test]
+    fn export_layout_keeps_both_aftermath_halves() {
+        let faces = |layout: &str| {
+            [
+                (
+                    "Commit",
+                    "Instant",
+                    "Put target spell or nonland permanent into its owner's library second from the top.",
+                ),
+                (
+                    "Memory",
+                    "Sorcery",
+                    "Aftermath (Cast this spell only from your graveyard. Then exile it.)\nEach player shuffles their hand and graveyard into their library, then draws seven cards.",
+                ),
+            ]
+            .map(|(face_name, card_type, text)| AtomicCard {
+                face_name: Some(face_name.to_string()),
+                text: Some(text.to_string()),
+                types: vec![card_type.to_string()],
+                layout: layout.to_string(),
+                ..atomic_single("Commit // Memory", Some("commit-oracle"))
+            })
+        };
+        let exported = |layout: &str| {
+            let faces = faces(layout);
+            let layout = build_export_layout(&faces, None, map_layout(&faces[0].layout));
+            layout_faces(&layout)
+                .into_iter()
+                .map(|face| {
+                    // allow-raw-authority: an exported face, before there is a game object
+                    let aftermath = face.keywords.contains(&Keyword::Aftermath);
+                    (face.name.clone(), aftermath)
+                })
+                .collect::<Vec<_>>()
+        };
+        let halves = [("Commit".to_string(), false), ("Memory".to_string(), true)];
+        assert_eq!(exported("aftermath"), halves);
+        assert_eq!(exported("split"), halves);
+        assert_eq!(exported("normal"), halves[..1]);
+    }
+
     #[test]
     fn is_homonym_atomic_group_does_not_fall_back_to_multiface_for_missing_oracle_id() {
         let faces = vec![
@@ -3336,7 +3387,7 @@ mod tests {
         })
     }
 
-    /// CR 712.4 + CR 712.4b: a meld pair exports as two `meld` double-faced
+    /// CR 713.1 + CR 713.1b: a meld pair exports as two `meld` card
     /// fronts, each grouped (by its own oracle id) with a copy of the combined
     /// back under a hidden per-front key, while the combined back's standalone
     /// entry — its own printed identity — keeps the visible name key.
@@ -3353,8 +3404,6 @@ mod tests {
             rarity_map: &rarity_map,
             bracket_lists: &bracket_lists,
             trace_enabled: false,
-            #[cfg(feature = "forge")]
-            forge_index: None,
         };
         let mut keys = [
             "Brisela, Voice of Nightmares",

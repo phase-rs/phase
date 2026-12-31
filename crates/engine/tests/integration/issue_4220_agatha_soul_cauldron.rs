@@ -7,6 +7,7 @@
 //! `{B}{B}` proliferate ability must be able to pay the black mana with green (or
 //! any) mana from the pool.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::casting::{can_activate_ability_now, can_pay_ability_mana_cost_after_auto_tap};
@@ -91,6 +92,7 @@ fn build_agatha_yawgmoth_state() -> (GameState, ObjectId, usize) {
             StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
                 activation_source_filter: Some(_),
+                input_type: None,
                 concession: engine::types::ability::ManaSpendPermission::AnyColor,
             }
         )),
@@ -165,7 +167,8 @@ fn build_agatha_yawgmoth_state() -> (GameState, ObjectId, usize) {
         let obj = state.objects.get_mut(&host).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.counters.insert(CounterType::Plus1Plus1, 1);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 1);
     }
 
     let library_card = create_object(
@@ -206,6 +209,7 @@ fn agatha_spend_line_parses_activation_source_filter() {
             StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
                 activation_source_filter: Some(_),
+                input_type: None,
                 concession: engine::types::ability::ManaSpendPermission::AnyColor,
             }
         )),

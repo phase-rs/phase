@@ -179,3 +179,32 @@ describe("Sacrifice cost bounds", () => {
     });
   });
 });
+
+it("offers only engine-projected counters for Dawnhand's from-among cost", () => {
+  const serpent = gameObjectFactory.creature(0, 0).onBattlefield().withId(10)
+    .named("Stonecoil Serpent").params({ counters: { P1P1: 3, stun: 1 } }).build();
+  const gameState = gameStateFactory.withPlayers({ id: 0 }, { id: 1 })
+    .withObjects(serpent)
+    .payCost({
+      player: 0,
+      kind: { type: "RemoveCounter", counter_type: { type: "Any" }, count: 3, selection: "AmongObjects" },
+      choices: [serpent.id],
+      count: 3,
+      min_count: 3,
+    }).build({
+      derived: { counter_removal_cost_budgets: [{ object_id: serpent.id, counters: [["P1P1", 3]] }] },
+    });
+  useGameStore.setState({ gameMode: "online", gameState, waitingFor: gameState.waiting_for, viewerInteraction: null });
+  render(<CardChoiceModal />);
+
+  expect(screen.getByText("+1/+1")).toBeInTheDocument();
+  expect(screen.queryByText(/stun/i)).not.toBeInTheDocument();
+  const increment = screen.getByRole("button", { name: "+" });
+  expect(screen.getByRole("button", { name: "Remove (0/3)" })).toBeDisabled();
+  for (let count = 0; count < 3; count++) fireEvent.click(increment);
+  fireEvent.click(screen.getByRole("button", { name: "Remove (3/3)" }));
+  expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({
+    type: "ChooseRemoveCounterCostDistribution",
+    data: { distribution: [{ object_id: serpent.id, counter_type: "P1P1", count: 3 }] },
+  });
+});

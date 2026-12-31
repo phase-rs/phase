@@ -7,6 +7,7 @@
 
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::types::ability::TargetRef;
 use engine::types::counter::CounterType;
 use engine::types::identifiers::ObjectId;
@@ -21,7 +22,12 @@ fn p1p1_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|object| object.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|object| {
+            object
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 

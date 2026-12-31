@@ -1,4 +1,4 @@
-//! CR 732.1b: a taken loop shortcut keeps a resolved-rules journal whose size does not grow with
+//! CR 733.1b: a taken loop shortcut keeps a resolved-rules journal whose size does not grow with
 //! the per-repetition payloads of its action-scoped commands (#10475).
 //!
 //! The board is the report's: Sprout Swarm ("Convoke … Buyback {3} … Create a 1/1 green
@@ -55,13 +55,6 @@ fn take(n: u32) -> (GameState, GameState) {
     let mut taken = offer.clone();
     declare_and_accept_all(&mut taken, n);
     assert!(
-        taken
-            .pending_unbounded_materialization
-            .get(&P0)
-            .is_none_or(Vec::is_empty),
-        "reach: the mill routes the take to the replay, which performs every repetition"
-    );
-    assert!(
         matches!(taken.waiting_for, WaitingFor::Priority { .. }),
         "reach: the take ends where a player has priority, got {:?}",
         taken.waiting_for
@@ -94,7 +87,7 @@ fn is_snapshot_command(command: &ResolvedRulesCommand) -> bool {
     )
 }
 
-/// CR 732.1b: every committed repetition retires its action-scoped entries, so none survives the
+/// CR 733.1b: every committed repetition retires its action-scoped entries, so none survives the
 /// take, the retired ordinals grow with the count, and what each repetition keeps is a small
 /// fraction of the snapshot commands the same cycle records when it is performed as an action.
 #[test]

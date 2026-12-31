@@ -3,6 +3,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::Duration;
@@ -99,7 +100,7 @@ fn issue_1515_emperor_of_bones_binds_haste_and_delayed_sacrifice_to_returned_cre
     );
     assert_eq!(
         state.objects[&returned]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Finality)
             .copied()
             .unwrap_or(0),
@@ -217,7 +218,7 @@ fn emperor_of_bones_counter_trigger_uses_returned_creature_in_cast_pipeline() {
     );
     assert_eq!(
         state.objects[&returned]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Finality)
             .copied()
             .unwrap_or(0),
@@ -313,7 +314,7 @@ fn emperor_of_bones_adapt_without_linked_exile_has_no_riders_to_apply() {
     let state = runner.state();
     assert_eq!(
         state.objects[&emperor]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1343,7 +1344,7 @@ fn emperor_of_bones_resumes_riders_after_anointed_peacekeepers_as_enters_choices
     ));
     assert_eq!(
         returned
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Finality)
             .copied()
             .unwrap_or(0),

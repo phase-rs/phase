@@ -29,6 +29,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityCost;
@@ -62,7 +63,7 @@ const BLIGHT: fn() -> CounterType = || CounterType::Generic("blight".to_string()
 
 fn blight_counters(runner: &GameRunner, viper: ObjectId) -> u32 {
     runner.state().objects[&viper]
-        .counters
+        .counters(Reader::Outside)
         .get(&BLIGHT())
         .copied()
         .unwrap_or(0)
@@ -320,7 +321,7 @@ fn viper_etb_trigger_offers_the_choice_to_each_opponent() {
         .expect("Viper resolves onto the battlefield");
     assert_eq!(
         outcome.state().objects[&resolved_viper]
-            .counters
+            .counters(Reader::Outside)
             .get(&BLIGHT())
             .copied()
             .unwrap_or(0),
@@ -701,7 +702,10 @@ fn bellowing_mauler_prompt_opens_no_mana_window() {
         &[p0_bears, altar],
         vec![
             activate_altar(altar),
-            GameAction::TapLandForMana { selection },
+            GameAction::TapLandForMana {
+                selection,
+                payment_mode: CastPaymentMode::Auto,
+            },
         ],
     );
     for refusal in &refusals {
@@ -755,7 +759,10 @@ fn bellowing_mauler_prompt_opens_no_mana_window() {
         P1,
         p1_swamp,
         &[p1_bears],
-        vec![GameAction::TapLandForMana { selection }],
+        vec![GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        }],
     );
     for refusal in &refusals {
         assert!(
@@ -842,7 +849,10 @@ fn viper_branch_and_pick_prompts_open_no_mana_window() {
             &p1_permanents,
             vec![
                 activate_altar(altar),
-                GameAction::TapLandForMana { selection },
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                },
             ],
         );
 
@@ -886,7 +896,10 @@ fn viper_branch_and_pick_prompts_open_no_mana_window() {
             &p1_permanents,
             vec![
                 activate_altar(altar),
-                GameAction::TapLandForMana { selection },
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: CastPaymentMode::Auto,
+                },
             ],
         );
 
@@ -1560,7 +1573,7 @@ fn viper_last_sacrifice_pick_is_delivered_after_the_paused_discard_and_keeps_its
     for creature in [viper, mazirek] {
         assert_eq!(
             runner.state().objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             Some(1),
@@ -2069,11 +2082,12 @@ fn viper_concession_delivery_checks_every_state_based_action() {
 }
 
 /// V12f. CR 800.4a + CR 704.5a: a concession removes Abyssal Persecutor ("You
-/// can't win the game and your opponents can't lose the game."); the action
-/// boundary's player-loss check then eliminates the 0-life chooser, whose
-/// departure completes collection and settles through that check.
+/// can't win the game and your opponents can't lose the game.") while Viper's
+/// poll asks P3, who is at 0 life. P3's loss waits until a player would receive
+/// priority (CR 704.3, CR 704.4), so P3 makes their choice, the life losses
+/// happen, and then P3 loses.
 #[test]
-fn viper_player_loss_check_completing_collection_settles_the_poll() {
+fn viper_zero_life_chooser_completes_the_poll_before_losing() {
     let Some(db) = shared_card_db() else {
         return;
     };
@@ -2099,24 +2113,27 @@ fn viper_player_loss_check_completing_collection_settles_the_poll() {
     assert_poll_holds_its_resolution(&runner, viper, "P3's prompt");
 
     concede(&mut runner, P1);
+    assert!(
+        !is_eliminated(&runner, P3),
+        "CR 704.4: P3 still has a choice to make"
+    );
+    assert_eq!(runner.state().waiting_for.acting_player(), Some(P3));
+    decline(&mut runner);
 
     assert_eq!(runner.life(P1), 20, "P1 pays nothing");
     assert_eq!(runner.life(P2), 16);
     assert!(is_eliminated(&runner, P1));
+    assert_eq!(runner.life(P3), -4);
     assert!(is_eliminated(&runner, P3));
     assert_eq!(
-        stack_entries_from(&runner, blood),
-        1,
-        "P2's loss triggers once"
+        triggers_from(&runner, blood),
+        2,
+        "P2's and P3's losses trigger once each"
     );
     assert!(runner.state().resolving_stack_entry.is_none());
     assert!(poll(&runner).is_none());
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::Priority { player } if player == P0
-    ));
     runner.advance_until_stack_empty();
-    assert_eq!(runner.life(P0), 24);
+    assert_eq!(runner.life(P0), 28);
 }
 
 /// V12g. CR 117.3b + CR 800.4j: on another player's turn, the departed
@@ -2466,7 +2483,7 @@ fn viper_counter_trigger_waits_for_the_poll() {
     );
     assert_eq!(
         runner.state().objects[&viper]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

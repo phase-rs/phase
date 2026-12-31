@@ -2,6 +2,7 @@ use crate::support::shared_card_db;
 use engine::game::game_object::AttachTarget;
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::keywords::has_keyword;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
@@ -1091,7 +1092,6 @@ fn activate_chest_twenty(
         GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to: Zone::Graveyard, .. } if *object_id == source
     )), "sacrifice must be an actual paid activation cost");
     runner.state_mut().rng_seed = 19;
-    runner.state_mut().rng_word_pos = 0;
     runner.state_mut().rng = GameRng::seed_from_u64(19);
     let last = pass_to_pause(runner, &mut events);
     // CR 706.2: the emitted final result is the table-selection authority.
@@ -1563,6 +1563,7 @@ fn synthetic_optional_search(mut sibling: AbilityDefinition) -> AbilityDefinitio
     AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::SearchLibrary {
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
             filter: TargetFilter::Typed(TypedFilter::creature()),
             count: QuantityExpr::Fixed { value: 1 },
@@ -1718,7 +1719,7 @@ fn declined_search_damage_all_keeps_independent_player_audience() {
         for id in [first, second] {
             assert_eq!(runner.state().objects[&id].zone, Zone::Battlefield);
             assert_eq!(
-                runner.state().objects[&id].damage_marked,
+                runner.state().objects[&id].damage_marked(Reader::Outside),
                 object_damage,
                 "{label}"
             );
@@ -1899,27 +1900,32 @@ fn declined_search_keeps_described_counter_survivors() {
             // CR 701.10e: each existing counter kind doubles; the typed sibling
             // changes only the named kind. Hostile objects already have counters.
             assert_eq!(
-                runner.state().objects[&survivor].counters[&CounterType::Plus1Plus1],
+                runner.state().objects[&survivor].counters(Reader::Outside)
+                    [&CounterType::Plus1Plus1],
                 4
             );
             assert_eq!(
-                runner.state().objects[&survivor].counters[&CounterType::Lore],
+                runner.state().objects[&survivor].counters(Reader::Outside)[&CounterType::Lore],
                 if typed { 3 } else { 6 }
             );
             for id in [other, another, opponent] {
                 assert_eq!(
-                    runner.state().objects[&id].counters[&CounterType::Plus1Plus1],
+                    runner.state().objects[&id].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                     2
                 );
-                assert_eq!(runner.state().objects[&id].counters[&CounterType::Lore], 3);
+                assert_eq!(
+                    runner.state().objects[&id].counters(Reader::Outside)[&CounterType::Lore],
+                    3
+                );
             }
             if accept {
                 assert_eq!(
-                    runner.state().objects[&found].counters[&CounterType::Plus1Plus1],
+                    runner.state().objects[&found].counters(Reader::Outside)
+                        [&CounterType::Plus1Plus1],
                     4
                 );
                 assert_eq!(
-                    runner.state().objects[&found].counters[&CounterType::Lore],
+                    runner.state().objects[&found].counters(Reader::Outside)[&CounterType::Lore],
                     if typed { 3 } else { 6 }
                 );
             }
@@ -2382,7 +2388,7 @@ fn declined_search_impossible_counter_unit_keeps_later_player_work() {
             .unwrap();
         assert_eq!(runner.state().players[0].life, 23);
         assert_eq!(
-            runner.state().objects[&creature].counters[&CounterType::Plus1Plus1],
+            runner.state().objects[&creature].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             2
         );
         assert_eq!(runner.state().objects[&found].zone, Zone::Library);
@@ -2526,11 +2532,11 @@ fn declined_search_keeps_chosen_counter_target_and_player_double_roles() {
             );
         }
         assert_eq!(
-            runner.state().objects[&chosen].counters[&CounterType::Plus1Plus1],
+            runner.state().objects[&chosen].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             if counters { 4 } else { 2 }
         );
         assert_eq!(
-            runner.state().objects[&other].counters[&CounterType::Plus1Plus1],
+            runner.state().objects[&other].counters(Reader::Outside)[&CounterType::Plus1Plus1],
             2
         );
         assert_eq!(runner.state().players[0].life, if life { 40 } else { 20 });
@@ -2710,7 +2716,7 @@ fn declined_search_own_announced_counter_preserves_secondary_parent_authority() 
         // scalars and repeats still remove only that dependent instruction.
         assert_eq!(
             runner.state().objects[&chosen]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -2718,7 +2724,7 @@ fn declined_search_own_announced_counter_preserves_secondary_parent_authority() 
         );
         for id in [twin, other, found, spell] {
             assert!(!runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1));
         }
         assert_eq!(runner.state().players[0].life, 23);
@@ -2899,7 +2905,7 @@ fn declined_search_refuses_unavailable_nested_scalar_thresholds() {
                 qty: QuantityRef::ManaSpentToCast {
                     scope: CastManaObjectScope::AbilityTarget,
                     metric: CastManaSpentMetric::OfColor {
-                        color: ManaColor::Green,
+                        color: ManaType::Green,
                     },
                 },
             },
@@ -3218,7 +3224,7 @@ fn declined_search_owned_threshold_keeps_only_available_object_authority() {
             .unwrap();
         assert_eq!(
             runner.state().objects[&chosen]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -3226,7 +3232,7 @@ fn declined_search_owned_threshold_keeps_only_available_object_authority() {
         );
         for id in [other, found, cover, spell] {
             assert!(!runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1));
         }
         assert_eq!(runner.state().players[0].life, 23);
@@ -3848,7 +3854,7 @@ fn declined_search_keeps_exact_prior_declared_object_slot() {
             assert_optional_prompt(&runner);
             assert_eq!(runner.state().players[1].life, 21);
             assert_eq!(
-                runner.state().objects[&chosen].counters[&CounterType::Plus1Plus1],
+                runner.state().objects[&chosen].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                 1
             );
             runner
@@ -3856,11 +3862,11 @@ fn declined_search_keeps_exact_prior_declared_object_slot() {
                 .unwrap();
             let object_index = usize::from(!object_first);
             assert_eq!(
-                runner.state().objects[&chosen].counters[&CounterType::Plus1Plus1],
+                runner.state().objects[&chosen].counters(Reader::Outside)[&CounterType::Plus1Plus1],
                 if index == object_index { 3 } else { 1 }
             );
             assert!(!runner.state().objects[&other]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1));
             assert_eq!(runner.state().players[0].life, 23);
             assert_eq!(runner.state().players[1].life, 21);
@@ -4166,7 +4172,7 @@ fn declined_search_paid_target_metrics_keep_the_actual_payment_subject() {
         CastManaSpentMetric::Total,
         CastManaSpentMetric::DistinctColors,
         CastManaSpentMetric::OfColor {
-            color: ManaColor::Green,
+            color: ManaType::Green,
         },
         CastManaSpentMetric::FromSource {
             source_filter: TargetFilter::Typed(TypedFilter::land()),
@@ -4384,13 +4390,13 @@ fn declined_search_paid_target_metrics_keep_the_actual_payment_subject() {
             .unwrap();
         assert_eq!(
             runner.state().objects[&target]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&2)
         );
         for id in [found, cover, spell] {
             assert!(!runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Plus1Plus1));
         }
         assert_eq!(runner.state().players[0].life, 23);
@@ -4409,5 +4415,331 @@ fn declined_search_paid_target_metrics_keep_the_actual_payment_subject() {
         assert_eq!(runner.state().objects[&target].zone, Zone::Battlefield);
         assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
         assert_settled(&runner);
+    }
+}
+
+// ---- Transmute Artifact ----
+
+const MILLSTONE: &str = "{2}, {T}: Target player mills two cards.";
+const CRYSTAL_BALL: &str = "{1}, {T}: Scry 2.";
+const JAYEMDAE_TOME: &str = "{4}, {T}: Draw a card.";
+const COAT_OF_ARMS: &str = "Each creature gets +1/+1 for each other creature on the battlefield that shares at least one creature type with it.";
+const DIRE_MIMIC: &str = "Flash\n{T}, Sacrifice this artifact: Add one mana of any color.\n{3}: This artifact becomes a Shapeshifter artifact creature with base power and toughness 5/5 until end of turn.";
+const LOTUS_PETAL: &str = "{T}, Sacrifice this artifact: Add one mana of any color.";
+
+type ArtifactSpec = (&'static str, &'static str, u32);
+
+struct TransmuteTable {
+    runner: GameRunner,
+    spell: ObjectId,
+    board: Vec<ObjectId>,
+    found: ObjectId,
+    cover: ObjectId,
+    lands: Vec<ObjectId>,
+    /// The opponent's artifact the found card enters as a copy of, if any.
+    copy_model: Option<ObjectId>,
+}
+
+fn transmute_setup(
+    oracle: &str,
+    board: &[ArtifactSpec],
+    found: ArtifactSpec,
+    lands: usize,
+) -> TransmuteTable {
+    transmute_setup_against(oracle, board, found, lands, None)
+}
+
+fn transmute_setup_against(
+    oracle: &str,
+    board: &[ArtifactSpec],
+    found: ArtifactSpec,
+    lands: usize,
+    opponent: Option<ArtifactSpec>,
+) -> TransmuteTable {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Transmute Artifact", false, oracle)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+        })
+        .id();
+    fund(&mut scenario, 0, &[ManaType::Blue, ManaType::Blue]);
+    let cost = |generic| ManaCost::Cost {
+        generic,
+        shards: vec![],
+    };
+    let board = board
+        .iter()
+        .map(|&(name, text, mv)| {
+            scenario
+                .add_artifact_from_oracle(P0, name, text)
+                .with_mana_cost(cost(mv))
+                .id()
+        })
+        .collect();
+    let copy_model = opponent.map(|(name, text, mv)| {
+        scenario
+            .add_artifact_from_oracle(P1, name, text)
+            .with_mana_cost(cost(mv))
+            .id()
+    });
+    let found = scenario
+        .add_artifact_to_hand_from_oracle(P0, found.0, found.1)
+        .with_mana_cost(cost(found.2))
+        .id();
+    let lands = (0..lands)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Blue))
+        .collect();
+    let cover = scenario.add_basic_land(P0, ManaColor::White);
+    let mut runner = scenario.build();
+    for id in [cover, found] {
+        assert!(!move_object_for_test(
+            runner.state_mut(),
+            ZoneMoveRequest::pregame(id, Zone::Library),
+            &mut Vec::new()
+        ));
+    }
+    TransmuteTable {
+        runner,
+        spell,
+        board,
+        found,
+        cover,
+        lands,
+        copy_model,
+    }
+}
+
+#[derive(Debug, Default)]
+struct TransmuteRun {
+    events: Vec<GameEvent>,
+    sacrifice_prompts: u32,
+    search_prompts: u32,
+    optional_prompts: u32,
+    copy_prompts: u32,
+}
+
+/// Casts the spell and answers only the sacrifice, search, optional and (for a
+/// table with a copy model) entry-copy prompts; any other prompt (an amount choice, say) fails the test.
+fn transmute_drive(
+    table: &mut TransmuteTable,
+    sacrifice: Option<ObjectId>,
+    take: bool,
+    accept: bool,
+) -> TransmuteRun {
+    let mut run = TransmuteRun::default();
+    table.runner.cast(table.spell).commit();
+    for _ in 0..32 {
+        let action = match &table.runner.state().waiting_for {
+            WaitingFor::Priority { .. } if table.runner.state().stack.is_empty() => return run,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::EffectZoneChoice { .. } => {
+                run.sacrifice_prompts += 1;
+                GameAction::SelectCards {
+                    cards: sacrifice.into_iter().collect(),
+                }
+            }
+            WaitingFor::SearchChoice { .. } => {
+                run.search_prompts += 1;
+                GameAction::SelectCards {
+                    cards: take.then_some(table.found).into_iter().collect(),
+                }
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                run.optional_prompts += 1;
+                GameAction::DecideOptionalEffect { accept }
+            }
+            WaitingFor::ReplacementChoice { .. } if table.copy_model.is_some() => {
+                GameAction::ChooseReplacement { index: 0 }
+            }
+            WaitingFor::CopyTargetChoice { .. } => {
+                run.copy_prompts += 1;
+                GameAction::ChooseTarget {
+                    target: table.copy_model.map(TargetRef::Object),
+                }
+            }
+            other => panic!("unexpected prompt {other:?}"),
+        };
+        run.events.extend(table.runner.act(action).unwrap().events);
+    }
+    panic!("transmute did not settle");
+}
+
+const TRANSMUTE: &str = "Sacrifice an artifact. If you do, search your library for an artifact card. If that card's mana value is less than or equal to the sacrificed artifact's mana value, put it onto the battlefield. If it's greater, you may pay {X}, where X is the difference. If you do, put it onto the battlefield. If you don't, put it into its owner's graveyard. Then shuffle.";
+
+const MILLSTONE_MV2: ArtifactSpec = ("Millstone", MILLSTONE, 2);
+const COAT_MV5: ArtifactSpec = ("Coat of Arms", COAT_OF_ARMS, 5);
+
+fn tapped(table: &TransmuteTable, ids: &[ObjectId]) -> usize {
+    ids.iter()
+        .filter(|id| table.runner.state().objects[id].tapped)
+        .count()
+}
+
+fn entered_battlefield(run: &TransmuteRun, id: ObjectId) -> bool {
+    run.events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::ZoneChanged {
+                object_id,
+                to: Zone::Battlefield,
+                ..
+            } if *object_id == id
+        )
+    })
+}
+
+/// Every run that reaches the search ends settled, sacrificed and shuffled.
+fn assert_transmute(
+    table: &TransmuteTable,
+    run: &TransmuteRun,
+    found_zone: Zone,
+    optional_prompts: u32,
+    tapped_lands: usize,
+) {
+    assert_settled(&table.runner);
+    let state = table.runner.state();
+    assert!(state.pending_library_search_delivery.is_none());
+    assert_eq!(run.search_prompts, 1);
+    assert_eq!(state.objects[&table.found].zone, found_zone);
+    assert_eq!(run.optional_prompts, optional_prompts);
+    assert_eq!(tapped(table, &table.lands), tapped_lands);
+    assert_eq!(shuffle_count(&run.events), 1);
+}
+
+/// CR 608.2c + CR 202.3: a card no greater than the sacrificed artifact enters free.
+#[test]
+fn transmute_artifact_cheaper_or_equal_enters_without_payment() {
+    for found in [("Bonesplitter", BONESPLITTER, 1), MILLSTONE_MV2] {
+        let mut t = transmute_setup(TRANSMUTE, &[MILLSTONE_MV2], found, 4);
+        let run = transmute_drive(&mut t, None, true, false);
+        assert_eq!(t.runner.state().objects[&t.board[0]].zone, Zone::Graveyard);
+        assert_transmute(&t, &run, Zone::Battlefield, 0, 0);
+    }
+}
+
+/// CR 608.2g + CR 118.12: a greater card costs exactly the difference.
+#[test]
+fn transmute_artifact_greater_pays_exactly_the_difference() {
+    let mut t = transmute_setup(TRANSMUTE, &[MILLSTONE_MV2], COAT_MV5, 4);
+    let run = transmute_drive(&mut t, None, true, true);
+    assert_transmute(&t, &run, Zone::Battlefield, 1, 3);
+}
+
+#[test]
+fn transmute_artifact_declined_payment_goes_to_graveyard_without_entering() {
+    let mut t = transmute_setup(TRANSMUTE, &[MILLSTONE_MV2], COAT_MV5, 4);
+    let run = transmute_drive(&mut t, None, true, false);
+    assert_transmute(&t, &run, Zone::Graveyard, 1, 0);
+    assert!(!entered_battlefield(&run, t.found));
+}
+
+/// CR 118.3: with fewer resources than the difference, nothing is offered.
+#[test]
+fn transmute_artifact_unaffordable_difference_goes_to_graveyard() {
+    for lands in [0, 2] {
+        let mut t = transmute_setup(TRANSMUTE, &[MILLSTONE_MV2], COAT_MV5, lands);
+        let run = transmute_drive(&mut t, None, true, true);
+        assert_transmute(&t, &run, Zone::Graveyard, 0, 0);
+        assert!(!entered_battlefield(&run, t.found));
+    }
+}
+
+/// CR 608.2c: regression guard, nothing to sacrifice means no search.
+#[test]
+fn transmute_artifact_without_an_artifact_does_not_search() {
+    let mut t = transmute_setup(TRANSMUTE, &[], COAT_MV5, 4);
+    let run = transmute_drive(&mut t, None, true, true);
+    assert_settled(&t.runner);
+    assert_eq!(run.search_prompts, 0);
+    assert_library_order(&t.runner, &[t.cover, t.found]);
+    assert_eq!(t.runner.state().objects[&t.spell].zone, Zone::Graveyard);
+}
+
+/// CR 701.23b + CR 609.3: finding nothing moves nothing and offers no payment.
+#[test]
+fn transmute_artifact_failed_search_only_shuffles() {
+    let mut t = transmute_setup(TRANSMUTE, &[MILLSTONE_MV2], COAT_MV5, 4);
+    let run = transmute_drive(&mut t, None, false, true);
+    assert_eq!(t.runner.state().objects[&t.board[0]].zone, Zone::Graveyard);
+    assert_transmute(&t, &run, Zone::Library, 0, 0);
+}
+
+/// CR 608.2h: the comparison reads whichever artifact was chosen to sacrifice.
+#[test]
+fn transmute_artifact_compares_the_chosen_artifact() {
+    let board = [
+        ("Bonesplitter", BONESPLITTER, 1),
+        ("Jayemdae Tome", JAYEMDAE_TOME, 4),
+    ];
+    for (chosen, paid) in [(1, 0), (0, 2)] {
+        let mut t = transmute_setup(TRANSMUTE, &board, ("Crystal Ball", CRYSTAL_BALL, 3), 4);
+        let sacrifice = t.board[chosen];
+        let run = transmute_drive(&mut t, Some(sacrifice), true, chosen == 0);
+        assert_eq!(run.sacrifice_prompts, 1);
+        let state = t.runner.state();
+        assert_eq!(state.objects[&sacrifice].zone, Zone::Graveyard);
+        assert_eq!(state.objects[&t.board[1 - chosen]].zone, Zone::Battlefield);
+        assert_transmute(&t, &run, Zone::Battlefield, u32::from(chosen == 0), paid);
+    }
+}
+
+#[test]
+fn transmute_artifact_difference_can_be_paid_with_lotus_petal() {
+    let board = [MILLSTONE_MV2, ("Lotus Petal", LOTUS_PETAL, 0)];
+    let mut t = transmute_setup(TRANSMUTE, &board, COAT_MV5, 2);
+    let sacrifice = t.board[0];
+    let run = transmute_drive(&mut t, Some(sacrifice), true, true);
+    assert_eq!(t.runner.state().objects[&t.board[1]].zone, Zone::Graveyard);
+    assert_transmute(&t, &run, Zone::Battlefield, 1, 2);
+}
+
+/// CR 605.3a: a mana source sacrificed for the payment does not become "the
+/// sacrificed artifact" (Dire Mimic has the same mana value as the found card).
+#[test]
+fn transmute_artifact_sacrificed_mana_source_is_not_the_compared_artifact() {
+    let board = [
+        ("Bonesplitter", BONESPLITTER, 1),
+        ("Dire Mimic", DIRE_MIMIC, 2),
+    ];
+    let mut t = transmute_setup(TRANSMUTE, &board, MILLSTONE_MV2, 0);
+    let sacrifice = t.board[0];
+    let run = transmute_drive(&mut t, Some(sacrifice), true, true);
+    assert_eq!(t.runner.state().objects[&t.board[1]].zone, Zone::Graveyard);
+    assert_transmute(&t, &run, Zone::Battlefield, 1, 0);
+}
+
+const SCULPTING_STEEL: &str =
+    "You may have this artifact enter as a copy of any artifact on the battlefield.";
+const DARKSTEEL_FORGE: &str = "Artifacts you control have indestructible.";
+const STEEL_MV3: ArtifactSpec = ("Sculpting Steel", SCULPTING_STEEL, 3);
+const FORGE_MV9: ArtifactSpec = ("Darksteel Forge", DARKSTEEL_FORGE, 9);
+
+/// CR 608.2c + CR 707.5: the card is compared once, in the library. A free entry
+/// stays free when the card enters as a more expensive copy.
+#[test]
+fn transmute_artifact_free_entry_as_dearer_copy_offers_no_payment() {
+    let board = [("Crystal Ball", CRYSTAL_BALL, 3)];
+    let mut t = transmute_setup_against(TRANSMUTE, &board, STEEL_MV3, 6, Some(FORGE_MV9));
+    let run = transmute_drive(&mut t, None, true, true);
+    assert_eq!(run.copy_prompts, 1);
+    assert_eq!(t.runner.state().objects[&t.found].name, "Darksteel Forge");
+    assert_eq!(t.runner.state().objects[&t.board[0]].zone, Zone::Graveyard);
+    assert_transmute(&t, &run, Zone::Battlefield, 0, 0);
+}
+
+/// CR 608.2c + CR 707.5: a paid entry keeps the difference read in the library,
+/// whatever mana value the card enters with.
+#[test]
+fn transmute_artifact_paid_entry_as_copy_charges_the_library_difference() {
+    for model in [("Lotus Petal", LOTUS_PETAL, 0), FORGE_MV9] {
+        let board = [("Bonesplitter", BONESPLITTER, 1)];
+        let mut t = transmute_setup_against(TRANSMUTE, &board, STEEL_MV3, 6, Some(model));
+        let run = transmute_drive(&mut t, None, true, true);
+        assert_eq!(run.copy_prompts, 1);
+        assert_eq!(t.runner.state().objects[&t.found].name, model.0);
+        assert_transmute(&t, &run, Zone::Battlefield, 1, 2);
     }
 }

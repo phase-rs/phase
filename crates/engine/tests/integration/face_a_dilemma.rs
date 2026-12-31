@@ -7,7 +7,7 @@
 //!
 //! One dilemma is faced per mode-choice announcement, not per mode. The trigger
 //! event happens as the modes are announced (CR 603.2); the per-turn history is
-//! written once the announcement reaches the stack (CR 601.2i + CR 733.1: an
+//! written once the announcement reaches the stack (CR 601.2i + CR 734.1: an
 //! undone announcement records nothing). A stack copy inherits the chosen
 //! modes and faces no dilemma (CR 707.10 + CR 700.2g). Ruling 2025-06-06
 //! (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode at random",
@@ -32,6 +32,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
 use engine::game::game_object::AttachTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -66,7 +67,7 @@ fn hand_len(runner: &GameRunner, player: PlayerId) -> usize {
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -541,7 +542,7 @@ fn a_copy_faces_no_dilemma() {
     assert_eq!(dilemmas(&runner, P0), 1);
 }
 
-/// R10 — CR 733.1: a cast cancelled after the mode choice faces no dilemma
+/// R10 — CR 734.1: a cast cancelled after the mode choice faces no dilemma
 /// that is recorded, and its trigger never reaches the stack.
 #[test]
 fn a_cancelled_cast_records_no_dilemma() {
@@ -587,7 +588,7 @@ fn a_cancelled_cast_records_no_dilemma() {
     assert_eq!(hand_len(&runner, P0), hand - 1 + 2 + 1, "Seven drew once");
 }
 
-/// R10b — CR 602.2b + CR 733.1: an activated ability cancelled after its mode
+/// R10b — CR 602.2b + CR 734.1: an activated ability cancelled after its mode
 /// choice faces no dilemma that is recorded, and its "whenever you face a
 /// dilemma" trigger never reaches the stack.
 #[test]
@@ -1049,7 +1050,7 @@ fn a_countered_modal_spell_still_faced_its_dilemma() {
     assert_eq!(dilemmas(&runner, P0), 1);
 }
 
-/// R4b — CR 602.2b + CR 733.1 (positive path): an activated modal ability whose
+/// R4b — CR 602.2b + CR 734.1 (positive path): an activated modal ability whose
 /// chosen mode needs a target (Cankerbloom's "Destroy target artifact", two
 /// legal artifacts so the target prompt is raised) faces one dilemma once it is
 /// on the stack; Seven of Nine's trigger fires exactly once. The cancelled
@@ -2366,7 +2367,7 @@ fn a_modal_trigger_with_a_single_legal_target_faces_one_dilemma() {
     assert_eq!(dilemmas(&runner, P0), 1);
 }
 
-/// R5f — CR 714.3a + CR 700.2b + CR 603.3c: Summon: Magus Sisters ("I, II,
+/// R5f — CR 715.3a + CR 700.2b + CR 603.3c: Summon: Magus Sisters ("I, II,
 /// III — Choose one at random — • Combine Powers! — Put three +1/+1 counters on
 /// target creature. • Defense! — Put a shield counter on target creature. You
 /// gain 3 life. • Fight! — This creature fights up to one target creature an
@@ -2458,7 +2459,7 @@ fn a_random_modal_trigger_with_a_targeted_mode_faces_one_dilemma() {
     );
     drive(&mut runner, Plan::default());
     let shield = runner.state().objects[&bear]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Shield)
         .copied()
         .unwrap_or(0);
@@ -2532,7 +2533,7 @@ fn a_modal_spell_with_a_reflexive_trigger_faces_one_dilemma() {
         "REACH: the spell's mode prompt was answered once, by its controller"
     );
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         1,
         "REACH: the reflexive trigger resolved and dealt its 1 damage"
     );
@@ -3034,7 +3035,7 @@ fn a_dilemma_observer_sits_above_the_spell_and_the_activation_that_caused_it() {
 // ---------------------------------------------------------------------------
 // Narration (the "<player> faces a dilemma" log line). The line is published
 // once per completed mode choice, at stack placement (CR 601.2i / CR 602.2b /
-// CR 603.3b + CR 733.1), through the log-only `GameEvent::FaceDilemmaPlaced`;
+// CR 603.3b + CR 734.1), through the log-only `GameEvent::FaceDilemmaPlaced`;
 // the choice-time `PlayerPerformedAction { FaceDilemma }` that drives triggers
 // is not narrated. Each row reads `ActionResult::log_entries` of every action
 // it submits through `GameRunner::act`. Reverting the placement-time event
@@ -3103,7 +3104,7 @@ fn two_modes_narrate_one_dilemma() {
     assert_eq!(log.faces_a_dilemma(P0), 1);
 }
 
-/// N3 — CR 733.1 + ruling 2026-10-07 ("As long as you choose one or more modes
+/// N3 — CR 734.1 + ruling 2026-10-07 ("As long as you choose one or more modes
 /// for a spell or ability, you've faced a dilemma"): a cast cancelled at its
 /// target prompt narrates nothing, and the recast narrates exactly one line for
 /// the one completed choice. Fails on the choice-time event: 1 at the prompt,
@@ -3157,7 +3158,7 @@ fn a_cancelled_cast_narrates_nothing_and_the_recast_narrates_one() {
     );
 }
 
-/// N4 — CR 602.2b + CR 733.1: an activation cancelled at its target prompt
+/// N4 — CR 602.2b + CR 734.1: an activation cancelled at its target prompt
 /// narrates nothing; the reactivation narrates one line.
 #[test]
 fn a_cancelled_activation_narrates_nothing_and_the_reactivation_narrates_one() {
@@ -3564,7 +3565,7 @@ fn zero_modes_narrate_no_dilemma() {
 // A caster who departs mid-announcement still owes the surviving mode
 // chooser's dilemma in the history (CR 104.3a + CR 800.4a + CR 603.2).
 // The departure is not an undone action
-// (CR 733.1), so the choice the surviving chooser made still occurred.
+// (CR 734.1), so the choice the surviving chooser made still occurred.
 // ---------------------------------------------------------------------------
 
 /// `add_real_card` stages a pre-existing permanent (not summoning-sick). Mark

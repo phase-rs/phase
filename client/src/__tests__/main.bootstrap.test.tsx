@@ -46,6 +46,12 @@ vi.mock("../services/legacyMigration", () => ({
 vi.mock("../pwa/registerServiceWorker", () => ({
   registerServiceWorker: () => mocks.calls.push("service-worker"),
 }));
+vi.mock("../pwa/retiredCaches", () => ({
+  deleteRetiredCaches: () => {
+    mocks.calls.push("retired-caches");
+    return Promise.resolve();
+  },
+}));
 vi.mock("../pwa/tauriUpdater", () => ({
   registerTauriUpdater: () => mocks.calls.push("updater"),
 }));
@@ -106,6 +112,7 @@ it("settles connectivity after migration before rendering or registrations", asy
     "connectivity-settled",
     "render",
     "service-worker",
+    "retired-caches",
     "updater",
     "chunk-handler",
     "external-links",

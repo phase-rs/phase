@@ -51,8 +51,8 @@ fn set_power(runner: &mut GameRunner, object: ObjectId, power: i32) {
         .objects
         .get_mut(&object)
         .expect("object exists");
-    obj.base_power = Some(power);
-    obj.power = Some(power);
+    obj.set_copiable_base_power(Some(power));
+    obj.set_power(Some(power));
 }
 
 #[test]

@@ -339,6 +339,7 @@ fn opponent_library_bottom_order_prompts_owner_and_applies_submitted_order() {
             library_position: Some(LibraryPosition::Bottom),
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         },
         vec![],
         ObjectId(900),

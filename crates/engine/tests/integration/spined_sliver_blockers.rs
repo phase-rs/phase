@@ -5,6 +5,7 @@
 //! observer BecomesBlocked trigger "it" names the trigger event's subject,
 //! so the pump counts the blockers of THAT Sliver — not the source.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::phase::Phase;
 use engine::types::ObjectId;
@@ -16,7 +17,10 @@ const SPINED_ORACLE: &str =
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let object = &runner.state().objects[&id];
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 #[test]

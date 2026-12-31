@@ -12,7 +12,7 @@
  * The `psychatog` record below is production parser output, not hand-shaped
  * AST: `parse_oracle_text` over that verbatim text, assembled into a CardFace
  * ({1}{U}{B}, Creature Atog 1/2) with the export pipeline's `synthesize_all`,
- * validated through `CardDatabase::from_json_str` — the same load path as
+ * validated through `CardDatabase::from_export_bytes` — the same load path as
  * WASM `load_card_database`. The game then plays a public line (cast,
  * discard x2, exile-2 activation) and asserts the resulting AbilityActivated
  * event — carrying `activation_cost: Cost(Exile { count: 2 })` — crosses the
@@ -433,6 +433,30 @@ it("routes a production Psychatog exile-2 activation through the real WASM trans
       await expect(wasm.getViewerTransitionSnapshot(1, tampered)).rejects.toThrow(
         "INVALID_TRANSITION_EVENTS",
       );
+    }
+
+    // (d) The permanent a counter event names crosses the boundary both ways, for a seat and for a
+    // viewer without one. Zero is a number, and an event without the key comes back without it.
+    const counterEvents = (["CounterAdded", "CounterRemoved"] as const).flatMap((type) =>
+      [7, 0, undefined].map((incarnation): GameEvent => ({
+        type,
+        data: {
+          object_id: togId,
+          counter_type: "P1P1",
+          count: 2,
+          ...(incarnation === undefined ? {} : { battlefield_incarnation: incarnation }),
+        },
+      })),
+    );
+    const namesPermanent = (event: GameEvent) => "data" in event && "battlefield_incarnation" in event.data;
+    for (const viewer of [1, 255]) {
+      const { events } = await wasm.getViewerTransitionSnapshot(viewer, counterEvents);
+      expect(events).toHaveLength(counterEvents.length);
+      for (const [index, sent] of counterEvents.entries()) {
+        const received = events[index];
+        expect(received).toMatchObject(sent);
+        expect(namesPermanent(received)).toBe(namesPermanent(sent));
+      }
     }
   } finally {
     guest?.dispose();

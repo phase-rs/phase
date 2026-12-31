@@ -12,6 +12,7 @@
 //! Oracle text verified against `data/mtgjson/AtomicCards.json` (type Legendary
 //! Artifact).
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::layers::evaluate_layers;
@@ -104,8 +105,9 @@ fn place_planeswalker(
     obj.card_types.subtypes.push(subtype.to_string());
     obj.base_card_types = obj.card_types.clone();
     // CR 306.5b: loyalty IS the loyalty-counter count; seed both in sync.
-    obj.loyalty = Some(loyalty);
-    obj.counters.insert(CounterType::Loyalty, loyalty);
+    obj.set_loyalty(Some(loyalty));
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, loyalty);
     obj.abilities = Arc::new(abilities.clone());
     obj.base_abilities = Arc::new(abilities);
     obj.entered_battlefield_turn = Some(state.turn_number.saturating_sub(1));
@@ -309,16 +311,16 @@ fn anthem_buffs_controlled_creatures() {
     evaluate_layers(runner.state_mut());
     assert_eq!(
         (
-            runner.state().objects[&ally].power,
-            runner.state().objects[&ally].toughness
+            runner.state().objects[&ally].power(Reader::Outside),
+            runner.state().objects[&ally].toughness(Reader::Outside)
         ),
         (Some(3), Some(3)),
         "a creature you control gets +1/+1: 2/2 → 3/3"
     );
     assert_eq!(
         (
-            runner.state().objects[&foe].power,
-            runner.state().objects[&foe].toughness
+            runner.state().objects[&foe].power(Reader::Outside),
+            runner.state().objects[&foe].toughness(Reader::Outside)
         ),
         (Some(2), Some(2)),
         "an opponent's creature is unaffected by \"Creatures you control\""

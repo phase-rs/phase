@@ -19,6 +19,7 @@
 //! paired with a positive reach-guard in the same test (a creature of the chosen
 //! type shrank), so the negatives cannot pass vacuously.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::ChoiceType;
 use engine::types::actions::GameAction;
@@ -133,7 +134,7 @@ fn cast_plague_naming(runner: &mut GameRunner, plague: ObjectId, chosen: &str) {
 
 fn pt(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let obj = &runner.state().objects[&id];
-    (obj.power, obj.toughness)
+    (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
 }
 
 fn zone(runner: &GameRunner, id: ObjectId) -> Zone {

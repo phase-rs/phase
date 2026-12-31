@@ -3,13 +3,16 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type {
+  GameAction,
   ManaSourceSelection,
   ManaType,
   PhyrexianShard,
   ShardChoice,
 } from "../../adapter/types.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
-import { useGameStore } from "../../stores/gameStore.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
+import { dispatchActionRun } from "../../game/dispatch.ts";
+import { useGameStore, type GameStore } from "../../stores/gameStore.ts";
 import {
   abilityCostToManaShards,
   manaCostToShards,
@@ -30,6 +33,13 @@ import type { ManaRestriction, ManaSpellGrant } from "../../adapter/types.ts";
 
 const MANA_ORDER: ManaType[] = ["White", "Blue", "Black", "Red", "Green", "Colorless"];
 
+/** The pool-unit payment on screen: its prompt, payer, spell and mana ability; `undefined` outside one. */
+function paymentIdentity({ gameSessionGeneration, waitingFor, gameState }: GameStore): string | undefined {
+  if (waitingFor?.type !== "ManaPayment" && waitingFor?.type !== "ManaAbilityManaPayment") return undefined;
+  return JSON.stringify([gameSessionGeneration, waitingFor.type, waitingFor.data.player,
+    gameState?.pending_cast?.object_id, gameState?.derived?.mana_ability_payment?.source_id]);
+}
+
 // Hybrid/Phyrexian shards still resolve interactively during ManaPayment.
 // X no longer appears here — `ChooseXValueUI` handles X selection before
 // payment (CR 601.2f) and concretizes the cost, so any `ManaCostShard::X`
@@ -42,12 +52,14 @@ export function ManaPaymentUI() {
   const { t } = useTranslation(["game", "common"]);
   const waitingFor = useGameStore((s) => s.waitingFor);
   const gameState = useGameStore((s) => s.gameState);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
   const canAct = useCanActForWaitingState();
 
   const isManaPayment = waitingFor?.type === "ManaPayment";
   const isPhyrexianPayment = waitingFor?.type === "PhyrexianPayment";
   const isManaAbilityPayment = waitingFor?.type === "ManaAbilityManaPayment";
+  // Hide Cancel when the engine reports a committed activation cost (Phase's withdrawal policy).
+  const canCancel = gameState?.allows_cancel_cast ?? true;
   const isAnyPayment = isManaPayment || isPhyrexianPayment || isManaAbilityPayment;
   const playerId = isManaPayment || isPhyrexianPayment || isManaAbilityPayment
     ? waitingFor.data.player
@@ -241,14 +253,28 @@ export function ManaPaymentUI() {
   // Shift / fill: pin several units of one group at once. Over-pinning is safe —
   // the engine spends pinned units first only up to the cost (CR 118.3a), so any
   // extra pinned mana simply stays in the pool at finalize.
-  const pinPips = useCallback(
-    (pipIds: number[]) => {
-      for (const pipId of pipIds) {
-        dispatch({ type: "SpendPoolMana", data: { pip_id: pipId } });
+  const pinPips = useCallback((pipIds: number[]) => {
+    // One queue place for the whole fill; each read skips a unit the engine
+    // already reports pinned or no longer in the pool (an undone tap took it
+    // back), and the fill ends once its payment has closed.
+    const payment = paymentIdentity(useGameStore.getState());
+    const pending = [...pipIds];
+    const next = (): GameAction | undefined => {
+      const live = useGameStore.getState();
+      if (payment === undefined || paymentIdentity(live) !== payment) return undefined;
+      const { gameState: g, waitingFor: prompt } = live;
+      const pinned = g?.derived?.mana_ability_payment?.pinned_pool_units ?? g?.pending_cast?.pinned_pool_units ?? [];
+      const payer = prompt?.type === "ManaPayment" || prompt?.type === "ManaAbilityManaPayment" ? prompt.data.player : undefined;
+      const pool = payer === undefined ? [] : g?.players[payer]?.mana_pool.mana ?? [];
+      for (let pipId = pending.shift(); pipId !== undefined; pipId = pending.shift()) {
+        if (!pinned.includes(pipId) && pool.some((unit) => unit.pip_id === pipId)) return { type: "SpendPoolMana", data: { pip_id: pipId } };
       }
-    },
-    [dispatch],
-  );
+      return undefined;
+    };
+    void dispatchActionRun(next).catch(() => {
+      // dispatchActionRun reports engine failures.
+    });
+  }, []);
 
   // CR 702.51a / CR 702.126a: each creature/artifact tapped for convoke/improvise
   // adds a `ConvokePayment`-restricted marker to the pool (engine
@@ -320,7 +346,7 @@ export function ManaPaymentUI() {
   }, [dispatch, isPhyrexianPayment, phyrexianChoices, phyrexianShards]);
 
   const handleCancel = useCallback(() => {
-    dispatch({ type: "CancelCast" });
+    void dispatch({ type: "CancelCast" });
   }, [dispatch]);
 
   // Total life cost from phyrexian choices
@@ -339,11 +365,11 @@ export function ManaPaymentUI() {
   if (!isAnyPayment || !player || !canAct) return null;
 
   // CR 605.3a + CR 117.1d: an automatic mana ability's payment window is paid
-  // only by board taps, so it shows the prompt and the cancel that withdraws the
-  // activation.
+  // only by board taps, so it shows the prompt and, while the engine permits
+  // withdrawal, the cancel that withdraws the activation.
   if (isManaAbilityPayment && !manaAbilityPayment) {
     return (
-      <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center pb-4">
+      <div className="game-board-x pointer-events-none fixed bottom-0 z-40 flex justify-center pb-4">
         <div className="pointer-events-auto rounded-xl bg-gray-900/95 p-4 shadow-2xl ring-1 ring-gray-700 min-w-[280px] max-w-[420px]">
           <h3 className="mb-3 text-center text-sm font-semibold text-gray-300">
             {t("mana.payMana")}
@@ -352,12 +378,14 @@ export function ManaPaymentUI() {
             {t("mana.paymentPending")}
           </p>
           <div className="flex justify-center">
-            <button
-              onClick={handleCancel}
-              className={gameButtonClass({ tone: "slate", size: "md" })}
-            >
-              {t("common:actions.cancel")}
-            </button>
+            {canCancel && (
+              <button
+                onClick={handleCancel}
+                className={gameButtonClass({ tone: "slate", size: "md" })}
+              >
+                {t("common:actions.cancel")}
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -367,7 +395,7 @@ export function ManaPaymentUI() {
   return (
     <AnimatePresence>
       <motion.div
-        className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex justify-center pb-4"
+        className="game-board-x pointer-events-none fixed bottom-0 z-40 flex justify-center pb-4"
         initial={{ y: 80, opacity: 0 }}
         animate={{ y: 0, opacity: 1 }}
         exit={{ y: 80, opacity: 0 }}
@@ -515,7 +543,7 @@ export function ManaPaymentUI() {
                           {payLife ? (
                             <>
                               <span aria-label="heart">&#x2764;</span>
-                              <span>2 life</span>
+                              <span>{t("mana.lifeAmount")}</span>
                             </>
                           ) : (
                             <ManaSymbol shard={shard} size="sm" />
@@ -525,7 +553,7 @@ export function ManaPaymentUI() {
                     })}
                     {lifeCost > 0 && (
                       <span className="text-xs text-red-400">
-                        ({lifeCost} life)
+                        {t("mana.lifeCostSummary", { count: lifeCost })}
                       </span>
                     )}
                   </div>
@@ -652,12 +680,14 @@ export function ManaPaymentUI() {
             >
               {t("mana.pay")}
             </button>
-            <button
-              onClick={handleCancel}
-              className={gameButtonClass({ tone: "slate", size: "md" })}
-            >
-              {t("common:actions.cancel")}
-            </button>
+            {canCancel && (
+              <button
+                onClick={handleCancel}
+                className={gameButtonClass({ tone: "slate", size: "md" })}
+              >
+                {t("common:actions.cancel")}
+              </button>
+            )}
           </div>
         </div>
       </motion.div>
@@ -696,7 +726,7 @@ export function ManaSourceSelectionUI() {
   const { t } = useTranslation("game");
   const waitingFor = useGameStore((s) => s.waitingFor);
   const gameState = useGameStore((s) => s.gameState);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
   const canAct = useCanActForWaitingState();
 
   if (waitingFor?.type !== "ManaSourceSelection" || !canAct) return null;

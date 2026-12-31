@@ -14,6 +14,7 @@ import {
 
 export const AXIS_I18N_KEY = {
   game_changers: "bracket.axis.gameChangers",
+  permanent_fast_mana: "bracket.axis.permanentFastMana",
   mass_land_denial: "bracket.axis.massLandDenial",
   extra_turns: "bracket.axis.extraTurns",
   efficient_tutors: "bracket.axis.efficientTutors",

@@ -2,6 +2,7 @@
 //! the individual mana unit through payment and permanent entry.
 
 use engine::game::commander::record_commander_cast;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::Effect;
@@ -143,7 +144,7 @@ fn opal_palace_grant_counts_the_current_command_zone_cast_at_entry() {
         .assert_zone(&[commander], Zone::Battlefield);
     assert_eq!(
         runner.state().objects[&commander]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or_default(),
@@ -211,7 +212,7 @@ fn cast_and_count_counters(runner: &mut GameRunner, creature: ObjectId) -> u32 {
         "the {{G}} cost must be paid from the pooled mana"
     );
     runner.state().objects[&creature]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or_default()

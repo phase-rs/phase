@@ -15,9 +15,9 @@
 //! the graveyard, and the damaged survivor's own later death is exiled. Bouncer's Beatdown, the
 //! both-modes test and the planeswalker test (0 loyalty, CR 704.5i) have their own setups.
 //!
-//! Deliberately NOT covered: "If a creature dealt damage this way would die ..." faces
-//! (Pillar of Flame, Annihilating Fire, ...). Their rider is not gated on damage having
-//! actually been dealt (CR 615.6 prevention), so their census rows stay.
+//! Not covered here: "If a creature dealt damage this way would die ..." faces
+//! (Pillar of Flame, ...), whose rider follows the actual damage recipients
+//! (CR 615.6, CR 614.9); see `anger_of_the_gods_die_exile.rs`.
 
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::identifiers::ObjectId;

@@ -1,3 +1,4 @@
+import { paymentFrame } from "../../adapter/__tests__/resolutionPaymentFixture";
 /**
  * Issue #459 — P0 softlock regression test.
  *
@@ -27,7 +28,7 @@
  * `OptionalEffectModal` appears. The class under test is "two seats
  * dispatching the same action type across a multi-stage prompt sequence".
  */
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -71,7 +72,7 @@ function baseState(waitingFor: WaitingFor, stack: GameState["stack"]): GameState
     active_player: 0,
     phase: "PreCombatMain",
     players: buildPlayers([{ id: 0, life: 20 }, { id: 1, life: 20 }]),
-    priority_player: 0,
+    priority_player: waitingFor.type === "Priority" ? waitingFor.data.player : 0,
     objects: buildObjectMap(
       buildGameObjectWithCoreTypes(["Creature"], {
         id: OB_NIXILIS_ID,
@@ -120,7 +121,7 @@ const EMPTY_LEGAL: LegalActionsResult = {
  * records every (action, actor) pair the dispatch layer actually delivers —
  * so the test can prove the AI's pass was NOT dropped.
  */
-function scriptedAdapter(): {
+function scriptedAdapter(last = baseState(OPTIONAL_EFFECT_CHOICE, TWO_TRIGGERS_ON_STACK)): {
   adapter: EngineAdapter;
   delivered: { action: GameAction; actor: number }[];
 } {
@@ -129,7 +130,7 @@ function scriptedAdapter(): {
   const sequence: GameState[] = [
     baseState(PRIORITY_P0, TWO_TRIGGERS_ON_STACK), // ← initial (P0 intervening priority)
     baseState(PRIORITY_P1, TWO_TRIGGERS_ON_STACK), // ← after human PassPriority
-    baseState(OPTIONAL_EFFECT_CHOICE, TWO_TRIGGERS_ON_STACK), // ← after AI PassPriority
+    last, // ← after AI PassPriority
   ];
   let step = 0;
 
@@ -163,6 +164,7 @@ function scriptedAdapter(): {
  */
 function GameDialogHarness() {
   const waitingFor = useGameStore((s) => s.waitingFor);
+  const presentation = useGameStore(s => s.gameState?.derived?.choice_presentation);
   const objects = useGameStore((s) => s.gameState?.objects);
   const canActForWaitingState = useCanActForWaitingState();
 
@@ -174,7 +176,8 @@ function GameDialogHarness() {
           <OptionalEffectModalContent
             waitingFor={waitingFor}
             objects={objects}
-            dispatch={() => {}}
+            presentation={presentation}
+            dispatch={action => dispatchAction(action, 0)}
           />
         )}
     </DialogHost>
@@ -218,18 +221,65 @@ describe("issue #459 — optional + targeted landfall trigger prompt sequence", 
     });
   });
 
+  it("mounts the payment after both seats pass priority", async () => {
+    const { wait, view } = paymentFrame("Dawn");
+    const last = baseState(wait, []);
+    last.derived = { ...last.derived, choice_presentation: view } as GameState["derived"];
+    const script = scriptedAdapter(last);
+    useGameStore.setState({ adapter: script.adapter });
+    render(<GameDialogHarness />);
+    await act(async () => {
+      await dispatchAction({ type: "PassPriority" }, 0);
+      await dispatchAction({ type: "PassPriority" }, 1);
+    });
+    expect(script.delivered.map(row => row.actor)).toEqual([0, 1]);
+    expect(screen.getByRole("button", { name: "Pay 2 to draw a card" })).toBeInTheDocument();
+    const show = (frame: ReturnType<typeof paymentFrame>) => {
+      const state = baseState(frame.wait, []);
+      state.derived = { ...state.derived, choice_presentation: frame.view } as GameState["derived"];
+      act(() => { useGameStore.setState({ gameState: state, waitingFor: frame.wait }); });
+    };
+    const plain = paymentFrame("Dawn");
+    Object.assign(plain.view.question, { consequence: null });
+    show(plain);
+    expect(screen.getByRole("button", { name: "Pay 2" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /to draw/ })).toBeNull();
+    const broken = paymentFrame("Dawn");
+    Reflect.deleteProperty(broken.view.question, "consequence");
+    show(broken);
+    expect(screen.getByRole("button", { name: "Yes" })).toBeInTheDocument();
+    expect(document.querySelector("[aria-current=step]")).toBeNull();
+    act(() => { useGameStore.setState({ gameState: baseState(PRIORITY_P0, []), waitingFor: PRIORITY_P0 }); });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const next = paymentFrame("TitheLocal");
+    next.view.interaction_id = "payment.0.2" as typeof next.view.interaction_id;
+    show(next);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: /create a Treasure token/ })); });
+    expect(script.delivered.slice(2)).toEqual([{ actor: 0, action: { type: "DecideOptionalEffect", data: { accept: false } } }]);
+  });
+
   it("delivers both seats' PassPriority across the intervening priority round", async () => {
     render(<GameDialogHarness />);
 
-    // The human passes priority (actor 0), then — before the engine has
-    // settled — the AI controller passes priority for its own seat (actor 1).
-    // Both are textually `{ type: "PassPriority" }`; the de-dup must not
-    // collapse them because they are different seats' decisions.
+    // React to seat 1's committed prompt synchronously. Seat 0 still holds
+    // the dispatch mutex inside commitEngineSnapshot, so the identical pass
+    // must survive de-duplication and queue drain, not just two serial calls.
     await act(async () => {
-      await Promise.all([
-        dispatchAction({ type: "PassPriority" } as GameAction, 0),
-        dispatchAction({ type: "PassPriority" } as GameAction, 1),
-      ]);
+      let secondPass: Promise<void> | undefined;
+      const unsubscribe = useGameStore.subscribe(
+        (store) => store.waitingFor,
+        (prompt) => {
+          if (prompt?.type === "Priority" && prompt.data.player === 1) {
+            secondPass = dispatchAction({ type: "PassPriority" }, 1);
+          }
+        },
+      );
+      try {
+        await dispatchAction({ type: "PassPriority" }, 0);
+        await secondPass;
+      } finally {
+        unsubscribe();
+      }
     });
 
     // Discriminating precondition: BOTH passes must reach the engine. On the

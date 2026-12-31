@@ -235,7 +235,7 @@ pub fn preview_auto_payment_sources(
     // Auto-pass is a convenience setting for future priority windows, not part
     // of casting payment. A preview must stop at the cast transaction rather
     // than continuing through unrelated automatic passes.
-    sim.auto_pass.clear();
+    crate::game::priority::clear_pass_automation_for_probe(&mut sim);
     let result = apply_for_simulation(&mut sim, actor, action.clone())?;
     // CR 107.3g: Before this card is cast, its unannounced {X} is 0. Preserve
     // that drag-time view by advancing the throwaway cast simulation at X=0.
@@ -293,6 +293,7 @@ mod tests {
     use super::*;
     use crate::game::combat::AttackTarget;
     use crate::game::game_object::GameObject;
+    use crate::game::object_reads::Reader;
     use crate::game::scenario::{GameScenario, P0, P1};
     use crate::types::counter::CounterType;
     use crate::types::identifiers::CardId;
@@ -390,7 +391,7 @@ mod tests {
         crate::game::layers::evaluate_layers(runner.state_mut());
         for bears in [first, second] {
             assert_eq!(
-                runner.state().objects[&bears].power,
+                runner.state().objects[&bears].power(Reader::Outside),
                 Some(i32::MAX),
                 "reach guard: Grizzly Bears' power with u32::MAX counters"
             );

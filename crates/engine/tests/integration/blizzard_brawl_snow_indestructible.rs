@@ -14,6 +14,7 @@
 //! other target is illegal.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::zones::move_to_zone;
 use engine::types::ability::EffectKind;
@@ -122,12 +123,12 @@ fn make_snow(runner: &mut GameRunner, id: ObjectId) {
 
 fn power(runner: &GameRunner, id: ObjectId) -> i32 {
     runner.state().objects[&id]
-        .power
+        .power(Reader::Outside)
         .expect("creature must have a power")
 }
 
 fn damage(runner: &GameRunner, id: ObjectId) -> i32 {
-    runner.state().objects[&id].damage_marked as i32
+    runner.state().objects[&id].damage_marked(Reader::Outside) as i32
 }
 
 fn has_indestructible(runner: &GameRunner, id: ObjectId) -> bool {

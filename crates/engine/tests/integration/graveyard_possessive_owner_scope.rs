@@ -19,6 +19,7 @@
 //! ability is hosted on an enchantment; tokens are made with `is_token`; Bloodchief
 //! Ascension's three quest counters are placed with `with_counter`.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::Effect;
 use engine::types::actions::GameAction;
@@ -619,7 +620,7 @@ fn s3_batched_your_graveyard_trigger_reads_the_owner() {
     drain(&mut runner);
     assert_eq!(
         runner.state().objects[&brood]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         None
     );
@@ -631,7 +632,7 @@ fn s3_batched_your_graveyard_trigger_reads_the_owner() {
     drain(&mut runner);
     assert_eq!(
         runner.state().objects[&brood]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1),
         "Brood gets one +1/+1 counter"
@@ -1157,11 +1158,12 @@ fn r9a_bloodchief_two_quest_counters_do_not_trigger_the_third_does() {
         .objects
         .get_mut(&ascension)
         .expect("Bloodchief Ascension is on the battlefield")
-        .counters
+        .counters_mut(Reader::Outside)
         .entry(CounterType::Generic("quest".into()))
         .or_insert(0) += 1;
     assert_eq!(
-        runner.state().objects[&ascension].counters[&CounterType::Generic("quest".into())],
+        runner.state().objects[&ascension].counters(Reader::Outside)
+            [&CounterType::Generic("quest".into())],
         3,
         "Bloodchief Ascension now has three quest counters"
     );

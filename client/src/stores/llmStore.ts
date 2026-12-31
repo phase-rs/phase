@@ -103,6 +103,7 @@ const KNOWN_PROVIDERS: readonly LlmProviderId[] = [
   "Gemini",
   "DeepSeek",
   "OpenRouter",
+  "Opper",
   "OpenAiCompatible",
   "Jev",
 ] as const;
@@ -132,9 +133,13 @@ function normalizeNullableString(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
 
-/** A finite positive number, or `null`. Rejects NaN, Infinity and strings. */
-function normalizePositiveNumber(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+export const MAX_OUTPUT_TOKENS = 0xffff_ffff;
+
+/** The engine accepts a positive u32 or null for its default. */
+export function normalizeMaxOutputTokens(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= MAX_OUTPUT_TOKENS
+    ? value
+    : null;
 }
 
 function normalizeFiniteNumber(value: unknown): number | null {
@@ -187,7 +192,7 @@ function readPersistedProfiles(value: unknown): LlmProfile[] {
         // hand-edited record must not smuggle one back in.
         apiKey: "",
         model: normalizeString(record.model),
-        maxOutputTokens: normalizePositiveNumber(record.maxOutputTokens),
+        maxOutputTokens: normalizeMaxOutputTokens(record.maxOutputTokens),
         temperature: normalizeFiniteNumber(record.temperature),
         decisionContext: normalizeDecisionContext(record.decisionContext),
         // Never restored from localStorage: credentials and tab-scoped opt-in
@@ -323,7 +328,6 @@ export const useLlmStore = create<LlmState>()(
           baseUrl: null,
           apiKey: "",
           model: "",
-          maxOutputTokens: null,
           temperature: null,
           // Message threads are opt-in, per profile.
           decisionContext: "selfContained",
@@ -336,6 +340,7 @@ export const useLlmStore = create<LlmState>()(
           // Opt-in only: off by default.
           rememberApiKey: false,
           ...partial,
+          maxOutputTokens: normalizeMaxOutputTokens(partial?.maxOutputTokens),
         };
         set((state) => ({ profiles: [...state.profiles, profile] }));
         return id;
@@ -346,6 +351,9 @@ export const useLlmStore = create<LlmState>()(
           profiles: state.profiles.map((profile) => {
             if (profile.id !== id) return profile;
             const next = { ...profile, ...patch };
+            if ("maxOutputTokens" in patch) {
+              next.maxOutputTokens = normalizeMaxOutputTokens(patch.maxOutputTokens);
+            }
             // A credential is scoped to the ENDPOINT it was issued for, which is
             // the provider and the base URL together. Either one changing points
             // the key at a different server: switching provider would send an

@@ -33,6 +33,7 @@ fn keyed_optional_effect_exposes_and_resolves_remember_choices() {
     state.waiting_for = WaitingFor::OptionalEffectChoice {
         player: PlayerId(0),
         source_id,
+        source_display_name: Default::default(),
         decision_subject_id: None,
         description: None,
         may_trigger_key: Some(key.clone()),
@@ -49,13 +50,16 @@ fn keyed_optional_effect_exposes_and_resolves_remember_choices() {
     );
     ability.optional = true;
     state.push_optional_effect_frame(engine::types::OptionalEffectFrame {
+        completed_look: Default::default(),
         parked_poll: None,
         ability: Box::new(ability),
         trigger_event: None,
         trigger_events: Vec::new(),
         trigger_match_count: None,
+        damage_total: None,
         return_result_occurrence: None,
         replacement_action: None,
+        prompt_owner: engine::types::OptionalEffectPromptOwner::Frame,
     });
 
     let accept = GameAction::DecideOptionalEffectAndRemember {

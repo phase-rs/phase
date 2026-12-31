@@ -101,14 +101,9 @@ export function AmountInput({
             tone: "neutral",
             size: "xs",
             disabled: decDisabled,
-            // 44px REAL size, not a 36px box with an expanded `::before`. The pseudo-element
-            // trick (as in `board/ManualManaToggle`) measured 42px here, not 44: `gameButtonClass`
-            // adds `border`, and an absolutely positioned pseudo resolves against its ancestor's
-            // PADDING box (36 − 2×1 = 34), so `-inset-1` yields 34 + 8. It works in
-            // `ManualManaToggle` only because that control uses `ring-1`, which adds no layout
-            // border. A size that must be derived to be checked is a size that will silently
-            // regress; these steppers are the only non-typing recovery path out of an invalid
-            // entry, so they get the boring, directly-readable 44px.
+            // Use a real 44px box: an absolute hit-area pseudo-element resolves
+            // against the padding box, not the border box. On a 36px button
+            // with a 1px border, `-inset-1` reaches only 34 + 8 = 42px.
             // No `px-0`: `SIZE_CLASSES.xs` emits `px-2.5` later in the compiled sheet and wins,
             // so a `px-0` here would read as load-bearing while doing nothing. `w-11` pins the
             // border box at 44px regardless of padding (border-box sizing).
@@ -167,14 +162,9 @@ export function AmountInput({
             tone: "neutral",
             size: "xs",
             disabled: incDisabled,
-            // 44px REAL size, not a 36px box with an expanded `::before`. The pseudo-element
-            // trick (as in `board/ManualManaToggle`) measured 42px here, not 44: `gameButtonClass`
-            // adds `border`, and an absolutely positioned pseudo resolves against its ancestor's
-            // PADDING box (36 − 2×1 = 34), so `-inset-1` yields 34 + 8. It works in
-            // `ManualManaToggle` only because that control uses `ring-1`, which adds no layout
-            // border. A size that must be derived to be checked is a size that will silently
-            // regress; these steppers are the only non-typing recovery path out of an invalid
-            // entry, so they get the boring, directly-readable 44px.
+            // Use a real 44px box: an absolute hit-area pseudo-element resolves
+            // against the padding box, not the border box. On a 36px button
+            // with a 1px border, `-inset-1` reaches only 34 + 8 = 42px.
             // No `px-0`: `SIZE_CLASSES.xs` emits `px-2.5` later in the compiled sheet and wins,
             // so a `px-0` here would read as load-bearing while doing nothing. `w-11` pins the
             // border box at 44px regardless of padding (border-box sizing).

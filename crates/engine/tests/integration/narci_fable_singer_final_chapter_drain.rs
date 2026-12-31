@@ -1,4 +1,4 @@
-//! CR 714.2e + CR 714.4 + CR 608.2k — Narci, Fable Singer's final-chapter
+//! CR 715.2e + CR 715.4 + CR 608.2k — Narci, Fable Singer's final-chapter
 //! drain, driven end-to-end through the production Saga pipeline.
 //!
 //! Oracle: `Whenever the final chapter ability of a Saga you control resolves,
@@ -13,6 +13,7 @@
 //! permanent that no longer exists. A test that only checked the AST would pass
 //! while X resolved to 0.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::actions::GameAction;
@@ -37,12 +38,16 @@ fn lore_count(runner: &GameRunner, saga_id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&saga_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Lore).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Lore)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
 /// Park the game at the end of P0's turn so the next `advance_to_phase` walks
-/// through P1's turn and back into a fresh P0 precombat main — the CR 714.3c
+/// through P1's turn and back into a fresh P0 precombat main — the CR 715.3c
 /// turn-based action that adds the Saga's next lore counter.
 fn park_for_next_p0_precombat_main(runner: &mut GameRunner) {
     let state = runner.state_mut();
@@ -97,9 +102,9 @@ fn narci_drains_for_the_sagas_mana_value_when_its_final_chapter_resolves() {
         .with_mana_cost(ManaCost::generic(3))
         .from_oracle_text(SAGA_ORACLE)
         .id();
-    // CR 714.3a: scenario seeding bypasses the ETB pipeline, so stand in for the
+    // CR 715.3a: scenario seeding bypasses the ETB pipeline, so stand in for the
     // lore counter the Saga would have entered with. The next precombat main's
-    // turn-based action (CR 714.3c) then takes it to its FINAL chapter.
+    // turn-based action (CR 715.3c) then takes it to its FINAL chapter.
     scenario.with_counter(saga_id, CounterType::Lore, 1);
 
     let mut runner = scenario.build();
@@ -107,7 +112,7 @@ fn narci_drains_for_the_sagas_mana_value_when_its_final_chapter_resolves() {
     let p0_life_before = runner.state().players[P0.0 as usize].life;
     let p1_life_before = runner.state().players[P1.0 as usize].life;
 
-    // CR 714.3c: the next precombat main adds the second (final) lore counter.
+    // CR 715.3c: the next precombat main adds the second (final) lore counter.
     park_for_next_p0_precombat_main(&mut runner);
     runner.advance_to_phase(Phase::PreCombatMain);
     runner.pass_both_players();
@@ -116,7 +121,7 @@ fn narci_drains_for_the_sagas_mana_value_when_its_final_chapter_resolves() {
     assert_eq!(
         lore_count(&runner, saga_id),
         2,
-        "CR 714.3c must add the Saga's final lore counter"
+        "CR 715.3c must add the Saga's final lore counter"
     );
 
     drain_stack(&mut runner);
@@ -144,7 +149,7 @@ fn narci_drains_for_the_sagas_mana_value_when_its_final_chapter_resolves() {
     );
 }
 
-/// CR 714.2e: a NON-final chapter ability resolving must not fire the trigger.
+/// CR 715.2e: a NON-final chapter ability resolving must not fire the trigger.
 /// Without the chapter/final-chapter comparison this test drains on chapter I
 /// as well, which would double Narci's output on every multi-chapter Saga.
 #[test]
@@ -175,7 +180,7 @@ II — Create a 1/1 white Soldier creature token.\n\
 III — Create a 1/1 white Soldier creature token.",
         )
         .id();
-    // CR 714.3a stand-in, as above: the advance below reaches chapter II.
+    // CR 715.3a stand-in, as above: the advance below reaches chapter II.
     scenario.with_counter(saga_id, CounterType::Lore, 1);
 
     let mut runner = scenario.build();
@@ -426,7 +431,7 @@ fn final_chapter_does_not_trigger_narci_at_its_search_prompt() {
     let saga = s.add_real_card(P0, "Urza's Saga", Zone::Battlefield, db);
     let ring = s.add_real_card(P0, "Sol Ring", Zone::Library, db);
     s.add_real_card(P0, "Shuko", Zone::Library, db);
-    // CR 714.3a + CR 714.3c: setup already applied the entry lore counter.
+    // CR 715.3a + CR 715.3c: setup already applied the entry lore counter.
     s.with_counter(saga, CounterType::Lore, 1);
     let mut r = s.build();
     assert_eq!(lore_count(&r, saga), 2);
@@ -476,7 +481,7 @@ fn narci_returned_by_the_final_chapter_observes_its_completion() {
     let narci = s.add_real_card(P0, "Narci, Fable Singer", Zone::Graveyard, db);
     s.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
     s.with_library_top(P0, &["Island", "Forest", "Plains"]);
-    // CR 714.3a + CR 714.3c: add one to the entry counter, not two.
+    // CR 715.3a + CR 715.3c: add one to the entry counter, not two.
     s.with_counter(saga, CounterType::Lore, 1);
     let mut r = s.build();
     assert_eq!(lore_count(&r, saga), 2);
@@ -506,7 +511,7 @@ fn narci_returned_by_the_final_chapter_observes_its_completion() {
     let completed = r.act(GameAction::ChooseBranch { index: 0 }).unwrap();
     assert_eq!(
         r.state().objects[&narci]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
@@ -522,7 +527,7 @@ fn narci_returned_by_the_final_chapter_observes_its_completion() {
             .count(),
         1
     );
-    // CR 608.2p + CR 714.4 + CR 603.3b: chapter completion and the Saga's
+    // CR 608.2p + CR 715.4 + CR 603.3b: chapter completion and the Saga's
     // sacrifice trigger Narci's drain and draw together, before priority.
     let WaitingFor::OrderTriggers { player, triggers } = &completed.waiting_for else {
         panic!(

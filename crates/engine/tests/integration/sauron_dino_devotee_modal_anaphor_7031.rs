@@ -33,6 +33,7 @@
 use engine::game::combat::AttackTarget;
 use engine::game::derived::derive_display_state;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::types::ability::TargetRef;
@@ -53,7 +54,10 @@ fn saurian() -> CounterType {
 /// integration-test helper pattern, e.g. `heroic_defiance_recipient_color_4590`).
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let obj = runner.state().objects.get(&id).expect("object present");
-    (obj.power.unwrap_or(0), obj.toughness.unwrap_or(0))
+    (
+        obj.power(Reader::Outside).unwrap_or(0),
+        obj.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 fn saurian_counters(runner: &GameRunner, id: ObjectId) -> u32 {
@@ -62,7 +66,7 @@ fn saurian_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .expect("object present")
-        .counters
+        .counters(Reader::Outside)
         .get(&saurian())
         .copied()
         .unwrap_or(0)
@@ -187,7 +191,7 @@ fn sauron_mode_two_animates_mode_target_and_duration_is_live() {
         .objects
         .get_mut(&foe_bear)
         .expect("Foe Bear present")
-        .counters
+        .counters_mut(Reader::Outside)
         .remove(&saurian());
     evaluate_layers(runner.state_mut());
     derive_display_state(runner.state_mut());
@@ -281,8 +285,10 @@ fn sauron_mode_two_illegal_without_another_creature() {
                 // CR 700.2b: the targetless mode is surfaced as unavailable.
                 assert_eq!(
                     unavailable_modes,
-                    vec![1],
-                    "mode 2 must be unavailable with no other creature on the battlefield"
+                    vec![engine::types::game_state::UnavailableMode::no_legal_target(
+                        1
+                    )],
+                    "mode 2 must be unavailable (NoLegalTarget) with no other creature on the battlefield"
                 );
                 // The engine must also REJECT an attempt to choose it.
                 assert!(

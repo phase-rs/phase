@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameObject } from "../../../adapter/types.ts";
@@ -158,10 +158,12 @@ function renderCreatureOverview() {
         blockableAttackerIds: new Set(),
         boardChoiceObjectIds: new Set(),
         committedAttackerIds: new Set(),
+        committedBlockerIds: new Set<number>(),
         incomingAttackerCounts: new Map(),
         manaTappableObjectIds: new Set(),
         selectableSacrificeObjectIds: new Set(),
         selectableManaCostCreatureIds: new Set(),
+        showActivationRings: true,
         undoableTapObjectIds: new Set(),
         validAttackerIds: new Set(),
         validTargetObjectIds: new Set(),
@@ -214,15 +216,19 @@ describe("issue #11118: informational tooltips open on a tap and close on the ne
     expectTapToToggle(badge, screen.getByRole("tooltip", { hidden: true }));
   });
 
-  it("the creature overview's power summary shows its totals", () => {
+  it("the creature drawer's power summary shows its totals", () => {
     // A desktop-sized window, as BattlefieldZoneOverflow.test.tsx lays it out.
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1200 });
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
     renderCreatureOverview();
+    fireEvent.click(screen.getByRole("button", { name: /open creatures drawer/i }));
 
-    const summary = screen.getByText("26/39").closest(".group");
+    // The crowded row's header carries the same chip.
+    const drawer = within(screen.getByRole("dialog"));
+    const summary = drawer.getByText("26/39").closest(".group");
     if (!summary) throw new Error("the power summary has no tooltip trigger");
-    expectTapToToggle(summary, screen.getByText("26/39 total power and toughness"));
+    // Tooltips are portalled to the page; the drawer's is the later of the two.
+    expectTapToToggle(summary, screen.getAllByText("26/39 total power and toughness").at(-1)!);
   });
 
   it("an inert emblem chip shows what the emblem does", () => {

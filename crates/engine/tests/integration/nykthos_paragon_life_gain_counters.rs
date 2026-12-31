@@ -7,6 +7,7 @@
 //! limit is spent only when the player takes the indicated action.
 
 use crate::support::shared_card_db;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -85,7 +86,7 @@ fn assert_counters(runner: &GameRunner, expected: [(ObjectId, u32); 3]) {
     for (creature, count) in expected {
         assert_eq!(
             runner.state().objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),

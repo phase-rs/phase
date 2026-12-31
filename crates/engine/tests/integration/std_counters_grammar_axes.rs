@@ -32,6 +32,7 @@
 //!   - CR 608.2d: the counter-kind choice is announced at resolution.
 
 use super::rules::{GameRunner, GameScenario, Phase, WaitingFor, Zone, P0};
+use engine::game::object_reads::Reader;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -49,7 +50,7 @@ fn counters(runner: &GameRunner, id: ObjectId, ct: &CounterType) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(ct).copied())
+        .and_then(|o| o.counters(Reader::Outside).get(ct).copied())
         .unwrap_or(0)
 }
 
@@ -60,7 +61,12 @@ fn distinct_counter_kinds(runner: &GameRunner, id: ObjectId) -> usize {
         .state()
         .objects
         .get(&id)
-        .map(|o| o.counters.values().filter(|&&c| c > 0).count())
+        .map(|o| {
+            o.counters(Reader::Outside)
+                .values()
+                .filter(|&&c| c > 0)
+                .count()
+        })
         .unwrap_or(0)
 }
 
@@ -145,7 +151,7 @@ fn reluctant_role_model_choose_counter_kind_places_chosen_keyword() {
         1,
         "choosing the lifelink branch must place exactly one lifelink counter; \
          counters: {:?}",
-        runner.state().objects[&role_model].counters
+        runner.state().objects[&role_model].counters(Reader::Outside)
     );
     assert_eq!(
         counters(
@@ -253,7 +259,7 @@ fn selfless_police_captain_moves_only_named_counter_kind() {
         0,
         "the charge counter must NOT move — only the named +1/+1 kind transfers \
          (CR 122.8); receiver counters: {:?}",
-        runner.state().objects[&receiver].counters
+        runner.state().objects[&receiver].counters(Reader::Outside)
     );
     assert_eq!(
         distinct_counter_kinds(&runner, receiver),
@@ -380,6 +386,6 @@ fn scenario_set_counter(runner: &mut GameRunner, id: ObjectId, ct: CounterType, 
         .objects
         .get_mut(&id)
         .expect("object present")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(ct, count);
 }

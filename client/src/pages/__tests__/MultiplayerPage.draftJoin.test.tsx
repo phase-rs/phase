@@ -363,28 +363,6 @@ describe("MultiplayerPage draft join routing", () => {
     );
   });
 
-  it("refuses a non-P2P draft row without contacting the broker", async () => {
-    harness.lobbyAction = (props) => {
-      (
-        props.onJoinGame as (
-          code: string,
-          origin: LobbySource,
-          password: string | undefined,
-          format: undefined,
-          context: LobbyGame,
-        ) => void
-      )("ABC123", ORIGIN, undefined, undefined, { ...p2pDraftRow, is_p2p: undefined });
-    };
-
-    renderPage();
-
-    await waitFor(() => {
-      expect(toastMessages()).toContain("Server-hosted draft pods can't be joined from the lobby.");
-    });
-    expect(resolveGuest).not.toHaveBeenCalled();
-    expect(connectionMocks.joinRoom).not.toHaveBeenCalled();
-  });
-
   it("refuses to join while already in a live draft pod", async () => {
     useMultiplayerDraftStore.setState({ role: "host", phase: "lobby" });
     harness.lobbyAction = (props) => {
@@ -489,35 +467,14 @@ describe("MultiplayerPage draft join routing", () => {
       expect(connectionMocks.joinRoom).toHaveBeenCalled();
     });
 
-    expect(lookupJoinTarget).toHaveBeenCalledWith("ABC123", ORIGIN, undefined);
+    expect(lookupJoinTarget).toHaveBeenCalledWith("ABC123", ORIGIN, undefined, {
+      signal: expect.any(AbortSignal),
+    });
     expect(resolveGuest).toHaveBeenCalledWith("ABC123", ORIGIN, undefined);
     expect(connectionMocks.joinRoom).toHaveBeenCalledTimes(1);
     expect(connectionMocks.joinRoom.mock.calls[0][0]).toBe("ABCDE");
     expect(harness.myDecksModes).toEqual([]);
     expect(harness.navigate).not.toHaveBeenCalledWith(expect.stringContaining("/game/"));
-  });
-
-  it("refuses a typed code of a server-hosted draft with no local lobby row", async () => {
-    lookupJoinTarget.mockResolvedValue({
-      ok: true,
-      info: {
-        is_p2p: false,
-        format_config: null,
-        draft_metadata: { setCode: "MKM", draftKind: "Premier" },
-      },
-    });
-    harness.lobbyAction = (props) => {
-      (props.onJoinGame as (code: string, origin: LobbySource) => void)("ABC123", ORIGIN);
-    };
-
-    renderPage();
-
-    await waitFor(() => {
-      expect(toastMessages()).toContain("Server-hosted draft pods can't be joined from the lobby.");
-    });
-    expect(resolveGuest).not.toHaveBeenCalled();
-    expect(connectionMocks.joinRoom).not.toHaveBeenCalled();
-    expect(harness.myDecksModes).toEqual([]);
   });
 
   it("forwards the entered password when resolving a typed draft code's password_required retry", async () => {
@@ -543,7 +500,9 @@ describe("MultiplayerPage draft join routing", () => {
     });
 
     expect(lookupJoinTarget).toHaveBeenCalledTimes(2);
-    expect(lookupJoinTarget).toHaveBeenNthCalledWith(2, "ABC123", ORIGIN, "pw2");
+    const lookupOptions = lookupJoinTarget.mock.calls[0][3];
+    expect(lookupOptions).toEqual({ signal: expect.any(AbortSignal) });
+    expect(lookupJoinTarget).toHaveBeenNthCalledWith(2, "ABC123", ORIGIN, "pw2", lookupOptions);
     expect(resolveGuest).toHaveBeenCalledWith("ABC123", ORIGIN, "pw2");
     expect(connectionMocks.joinRoom.mock.calls[0][0]).toBe("ABCDE");
     expect(harness.myDecksModes).toEqual([]);

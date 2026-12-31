@@ -25,7 +25,7 @@ const wasm = vi.hoisted(() => ({
   })(),
   default: vi.fn(async () => undefined),
   start_quick_draft: vi.fn(),
-  load_card_database: vi.fn(() => 0),
+  load_card_database: vi.fn((_cardData: Uint8Array) => 0),
   set_draft_pick_enhancements: vi.fn(),
   submit_pick: vi.fn(),
   submit_pick_with_draft_effect: vi.fn(),
@@ -36,6 +36,7 @@ const wasm = vi.hoisted(() => ({
   local_fifo_select: vi.fn(),
   local_fifo_auto_select: vi.fn(),
   local_fifo_submit_deck: vi.fn(),
+  resolve_deck_registration: vi.fn((_json: string): unknown => null),
 }));
 
 const persistence = vi.hoisted(() => ({
@@ -83,6 +84,7 @@ vi.mock("../../components/draft/DraftIntro", () => ({
 }));
 
 import { useDraftStore } from "../../stores/draftStore";
+import { resolveDeckRegistrationFake } from "../../test/helpers/draftWorkspaceEngineFake";
 import { DraftPage } from "../DraftPage";
 
 function card(instanceId: string): DraftCardInstance {
@@ -174,7 +176,7 @@ async function renderDraft(initialView = view()) {
   wasm.start_quick_draft.mockReturnValue({ owner: 7, view: initialView });
   await useDraftStore.getState().startDraft("pool", "TST", "Test", 2);
   expect(fetch).toHaveBeenCalledWith(__CARD_DATA_URL__);
-  expect(wasm.load_card_database).toHaveBeenLastCalledWith("{}");
+  expect(new TextDecoder().decode(wasm.load_card_database.mock.lastCall![0])).toBe("{}");
   render(<MemoryRouter><DraftPage /></MemoryRouter>);
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await screen.findByTestId("pack-sequence");
@@ -209,6 +211,7 @@ describe("DraftPage production pick integration", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     formatGate.evaluate.mockReset();
+    wasm.resolve_deck_registration.mockImplementation((json) => resolveDeckRegistrationFake(JSON.parse(json)));
     useDraftStore.getState().reset();
     vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (input) => {
       expect(input).toBe(__CARD_DATA_URL__);
@@ -362,16 +365,19 @@ describe("DraftPage production pick integration", () => {
   const preExistingPicked = { ...card("picked"), cmc: 0 };
 
   it.each([
-    ["pre-existing", [preExistingPicked], [preExistingPicked], "deck"],
+    ["pre-existing", [preExistingPicked], [preExistingPicked], "sideboard"],
     ["duplicate", [], [card("picked"), card("picked")], undefined],
     ["missing", [], [card("other")], undefined],
     ["unchanged", [card("existing")], [card("existing")], undefined],
   ] as const)("rejects_%s_adapter_acknowledgment_through_the_real_page", async (label, beforePool, afterPool, existingZone) => {
     const pack = [label === "pre-existing" ? preExistingPicked : card("picked")];
+    // The board groups by color, and a colorless card's column is the last of six. A drag to the
+    // collapsed sideboard keeps the column a card already has; a new card starts in the first.
+    const column = label === "pre-existing" ? 5 : 0;
     wasm.local_fifo_select.mockReturnValue(view({ pool: [...afterPool], pack }));
     await renderDraft(view({ pool: [...beforePool], pack }));
     if (label === "pre-existing") {
-      expect(useDraftStore.getState().workspaceState?.placements.picked).toMatchObject({ zone: "deck", column: 0 });
+      expect(useDraftStore.getState().workspaceState?.placements.picked).toMatchObject({ zone: "sideboard", column });
     }
     const workspaceBefore = useDraftStore.getState().workspaceState;
     const intents: unknown[] = [];
@@ -386,7 +392,7 @@ describe("DraftPage production pick integration", () => {
     await waitFor(() => expect(document.querySelector('[data-instance-id="picked"]')?.getAttribute("data-visual-state")).toBe("failure-restored"));
     unsubscribe();
 
-    expect(intents).toContainEqual({ kind: "pick", instanceIds: ["picked"], destination: "sideboard", placementHint: { column: 0 } });
+    expect(intents).toContainEqual({ kind: "pick", instanceIds: ["picked"], destination: "sideboard", placementHint: { column } });
     expect(release).toHaveBeenCalledTimes(1);
     expect(useDraftStore.getState()).toMatchObject({ pickInteractionLocked: false, pendingPickIntent: null });
     expect(useDraftStore.getState().workspaceState).toBe(workspaceBefore);

@@ -250,6 +250,7 @@ fn park_prompt(
     library_position: Option<LibraryPosition>,
 ) {
     runner.state_mut().waiting_for = WaitingFor::EffectZoneChoice {
+        prior_choices: Default::default(),
         performed_by: None,
         player: P0,
         cards,
@@ -279,6 +280,7 @@ fn park_prompt(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     };
 }
 

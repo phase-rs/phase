@@ -1,14 +1,16 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
+use engine::database::removed_cards::is_removed_offensive_card;
 use engine::types::card_printing::CardPrinting;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
 use crate::pack_source::PackSource;
 use crate::set_pool::{
-    LimitedSetPool, PackVariant, SheetCard, SheetDefinition, WeightedSheetChoice,
+    LimitedSetPool, PackSlot, PackVariant, SheetCard, SheetDefinition, WeightedSheetChoice,
 };
 use crate::types::{entry_for_pack, DraftCardInstance, DraftError, DraftPack};
+use crate::workspace::land_kind_for_type_line;
 
 /// Generates draft packs from `LimitedSetPool`s using weighted random selection.
 /// Set-specific exceptions (bonus sheets, Mystical Archive, etc.) are expressed
@@ -245,18 +247,196 @@ impl PackGenerator {
 
     /// Largest non-foil, non-empty sheet referenced by `variant` — the sheet to
     /// pull a replacement card from when another slot's sheet came up short.
+    /// The last reference wins when eligible sheets have the same row count.
     fn backfill_sheet<'a>(
-        &self,
         pool: &'a LimitedSetPool,
         variant: &PackVariant,
-    ) -> Option<&'a SheetDefinition> {
+    ) -> Option<(&'a str, &'a SheetDefinition)> {
         variant
             .contents
             .iter()
             .flat_map(|slot| slot.choices.iter())
-            .filter_map(|choice| pool.sheets.get(&choice.sheet))
-            .filter(|sheet| !sheet.foil && !sheet.cards.is_empty())
-            .max_by_key(|sheet| sheet.cards.len())
+            .filter_map(|choice| pool.sheets.get_key_value(&choice.sheet))
+            .filter(|(_, sheet)| !sheet.foil && !sheet.cards.is_empty())
+            .max_by_key(|(_, sheet)| sheet.cards.len())
+            .map(|(name, sheet)| (name.as_str(), sheet))
+    }
+}
+
+/// Catalog exclusion for a set pool. It lives beside the generator because
+/// its validation mirrors the generator's draw modes and backfill choice.
+impl LimitedSetPool {
+    /// Remove every officially removed card (`engine::database::removed_cards`)
+    /// from this pool's prints and booster sheets, then prove each sheet the
+    /// removal changed can still fill the slots that draw from it. Every path
+    /// that turns a pool into packs calls this: generation, native server load,
+    /// and draft-wasm admission. Unchanged sheets are not re-validated, so a
+    /// clean pool returns `Ok` untouched.
+    pub fn exclude_removed_cards(&mut self) -> Result<(), String> {
+        self.prints
+            .retain(|print| !is_removed_offensive_card(&print.name));
+        let mut changed = BTreeSet::new();
+        for (name, sheet) in &mut self.sheets {
+            let original_len = sheet.cards.len();
+            sheet
+                .cards
+                .retain(|card| !is_removed_offensive_card(&card.name));
+            if sheet.cards.len() == original_len {
+                continue;
+            }
+            sheet.total_weight = sheet
+                .cards
+                .iter()
+                .try_fold(0u64, |total, card| total.checked_add(card.weight))
+                .ok_or_else(|| format!("Sheet {name} has overflowing weights"))?;
+            changed.insert(name.clone());
+        }
+        validate_pruned_sheets(self, &changed)
+    }
+}
+
+fn validate_pruned_sheets(pool: &LimitedSetPool, changed: &BTreeSet<String>) -> Result<(), String> {
+    if changed.is_empty() {
+        return Ok(());
+    }
+    for name in changed {
+        if pool.sheets[name].cards.is_empty() {
+            return Err(format!("Sheet {name} is empty"));
+        }
+    }
+
+    let references_changed = |slot: &PackSlot| {
+        slot.choices
+            .iter()
+            .any(|choice| changed.contains(choice.sheet.as_str()))
+    };
+    if let Some(slot) = pool
+        .pack_variants
+        .iter()
+        .flat_map(|variant| &variant.contents)
+        .find(|slot| references_changed(slot))
+    {
+        let total: u64 = pool
+            .pack_variants
+            .iter()
+            .map(|variant| u64::from(variant.weight))
+            .sum();
+        if total == 0 || total != u64::from(pool.pack_variants_total_weight) {
+            return Err(format!(
+                "Invalid pack variant weights for slot {}",
+                slot.slot
+            ));
+        }
+    }
+
+    for variant in pool
+        .pack_variants
+        .iter()
+        .filter(|variant| variant.weight > 0 && variant.contents.iter().any(references_changed))
+    {
+        for slot in variant
+            .contents
+            .iter()
+            .filter(|slot| references_changed(slot))
+        {
+            let sole_choice = slot.choices.len() == 1;
+            if !sole_choice && slot.choices.iter().all(|choice| choice.weight == 0) {
+                return Err(format!("Slot {} has no positive choice weights", slot.slot));
+            }
+            for choice in slot
+                .choices
+                .iter()
+                .filter(|choice| sole_choice || choice.weight > 0)
+            {
+                if changed.contains(choice.sheet.as_str())
+                    && !pruned_sheet_fills_slot(&pool.sheets[&choice.sheet], slot.count)
+                {
+                    return Err(format!(
+                        "Sheet {} cannot fill slot {} ({} cards)",
+                        choice.sheet, slot.slot, slot.count
+                    ));
+                }
+            }
+        }
+        validate_pruned_backfill(pool, variant)?;
+    }
+    Ok(())
+}
+
+fn validate_pruned_backfill(pool: &LimitedSetPool, variant: &PackVariant) -> Result<(), String> {
+    let Some((name, backfill)) = PackGenerator::backfill_sheet(pool, variant) else {
+        return Ok(());
+    };
+
+    let available: BTreeSet<_> = backfill
+        .cards
+        .iter()
+        .filter(|card| card.weight > 0)
+        .map(|card| (card.set_code.as_str(), card.collector_number.as_str()))
+        .collect();
+    let mut needs_backfill = false;
+    let mut required = 0;
+    for slot in &variant.contents {
+        let count = usize::from(slot.count);
+        // Bound the demand per slot across every selectable sheet. Direct
+        // draws from any sheet can consume backfill identities, including foil
+        // draws of the same printing and draws from earlier slots.
+        required += slot
+            .choices
+            .iter()
+            .filter(|choice| slot.choices.len() == 1 || choice.weight > 0)
+            .map(|choice| {
+                let Some(sheet) = pool.sheets.get(&choice.sheet) else {
+                    needs_backfill |= count > 0;
+                    return count;
+                };
+                let positive = sheet.cards.iter().filter(|card| card.weight > 0);
+                let drawn = if sheet.fixed {
+                    // Weights are wire-supplied u64s (draft-wasm admits client
+                    // pools) and usize is 32 bits on wasm32. Saturate rather
+                    // than truncate or overflow: `drawn` only feeds
+                    // `count.saturating_sub(drawn)` and `drawn.min(overlap)`,
+                    // so any total past those bounds yields the same result.
+                    positive.clone().fold(0usize, |total, card| {
+                        total.saturating_add(usize::try_from(card.weight).unwrap_or(usize::MAX))
+                    })
+                } else if sheet.allow_duplicates && positive.clone().next().is_some() {
+                    count
+                } else {
+                    count.min(positive.clone().count())
+                };
+                let deficit = count.saturating_sub(drawn);
+                needs_backfill |= deficit > 0;
+                let overlap = sheet
+                    .cards
+                    .iter()
+                    .filter(|card| {
+                        available
+                            .contains(&(card.set_code.as_str(), card.collector_number.as_str()))
+                    })
+                    .count();
+                deficit + drawn.min(overlap)
+            })
+            .max()
+            .unwrap_or_default();
+    }
+    if needs_backfill && required > available.len() {
+        return Err(format!("Sheet {name} cannot backfill pack variant"));
+    }
+    Ok(())
+}
+
+// Mirror the generator's three draw modes. Each slot must fill independently
+// because backfill can run out of distinct printings.
+fn pruned_sheet_fills_slot(sheet: &SheetDefinition, count: u8) -> bool {
+    if sheet.fixed {
+        sheet.total_weight == u64::from(count)
+    } else if count == 0 {
+        true
+    } else if sheet.allow_duplicates {
+        sheet.total_weight > 0
+    } else {
+        sheet.cards.iter().filter(|card| card.weight > 0).count() >= usize::from(count)
     }
 }
 
@@ -291,7 +471,7 @@ impl PackSource for PackGenerator {
             // (every variant has a `common` slot whose printings live in the
             // set's own file). If it ever happened, the pack would stay short;
             // the `draft-wasm` empty-pack `continue` is the bot-side backstop.
-            if let Some(sheet) = self.backfill_sheet(pool, variant) {
+            if let Some((_, sheet)) = Self::backfill_sheet(pool, variant) {
                 let shortfall = target_size - picks.len();
                 let extra = {
                     let used: HashSet<(&str, &str)> = picks
@@ -329,6 +509,9 @@ impl PackSource for PackGenerator {
                 colors: card.colors.clone(),
                 cmc: card.cmc,
                 type_line: card.type_line.clone(),
+                // CR 205.4c: from the card's own type line, never from the set's
+                // `basic_lands` names, which a cached older export gets wrong.
+                land_kind: land_kind_for_type_line(&card.type_line),
                 draft_effect: card.draft_effect,
             })
             .collect();
@@ -451,6 +634,8 @@ mod tests {
 
     use super::*;
     use crate::set_pool::{PackSlot, Rarity, SheetCard};
+    use crate::types::DraftWorkspaceLandKind;
+    use crate::workspace::{resolve_workspace_policy, DraftWorkspacePolicyRequest};
 
     fn make_sheet_cards(
         prefix: &str,
@@ -1107,6 +1292,42 @@ mod tests {
     }
 
     #[test]
+    fn pruned_backfill_saturates_fixed_sheet_weights_past_usize() {
+        let mut pool = test_pool();
+        pool.sheets
+            .get_mut("common")
+            .unwrap()
+            .cards
+            .push(SheetCard {
+                name: "Crusade".to_string(),
+                ..make_sheet_cards("TST_removed", "TST", 1, Rarity::Common, 1).remove(0)
+            });
+        pool.sheets.get_mut("common").unwrap().total_weight = 21;
+        // An unchanged fixed sheet whose weights sum past `usize::MAX` on any
+        // target; the removal in "common" makes validation reach it.
+        let mut fixed_cards = make_sheet_cards("TST_fixed", "TST", 2, Rarity::Common, 1);
+        fixed_cards[0].weight = u64::MAX;
+        pool.sheets.insert(
+            "fixed".to_string(),
+            SheetDefinition {
+                total_weight: u64::MAX,
+                fixed: true,
+                cards: fixed_cards,
+                ..Default::default()
+            },
+        );
+        pool.pack_variants[0].contents.push(PackSlot {
+            slot: "fixed".to_string(),
+            count: 7,
+            choices: single_choice("fixed"),
+        });
+
+        assert_eq!(pool.exclude_removed_cards(), Ok(()));
+        assert_eq!(pool.sheets["common"].cards.len(), 20);
+        assert_eq!(pool.sheets["common"].total_weight, 20);
+    }
+
+    #[test]
     fn duplicate_permitting_sheet_can_repeat_a_card() {
         let sheet = SheetDefinition {
             cards: vec![SheetCard {
@@ -1288,6 +1509,160 @@ mod tests {
                     "every Unglued pack must contain 2 uncommons"
                 );
             }
+        }
+    }
+
+    /// The land's copy opened from a one-sheet booster of `pool`, and what a
+    /// guest's workspace policy says about it with no card database installed.
+    fn opened_land_and_guest_policy(
+        pool: LimitedSetPool,
+    ) -> (
+        Option<DraftWorkspaceLandKind>,
+        Option<DraftWorkspaceLandKind>,
+    ) {
+        let mut rng = ChaCha8Rng::seed_from_u64(1);
+        let pack = PackGenerator::new(pool).generate_pack(&mut rng, 0, 0);
+        let [land] = pack.0.as_slice() else {
+            panic!("the booster holds one land: {pack:?}");
+        };
+        let policy = resolve_workspace_policy(&DraftWorkspacePolicyRequest {
+            addable_cards: vec!["Island".into()],
+            drafted_deck: vec![land.name.clone()],
+            deck_basic_lands: pack
+                .0
+                .iter()
+                .filter(|card| card.land_kind == Some(DraftWorkspaceLandKind::Basic))
+                .map(|card| card.name.clone())
+                .collect(),
+            ..Default::default()
+        });
+        assert_eq!(policy.deck_counts.len(), 1);
+        (land.land_kind, policy.deck_counts[0].land_kind)
+    }
+
+    /// An exported one-sheet pool, read as a client reads `draft-pools.json`.
+    fn exported_pool(code: &str, card: serde_json::Value, basic_lands: &[&str]) -> LimitedSetPool {
+        serde_json::from_value(serde_json::json!({
+            "code": code,
+            "name": code,
+            "release_date": null,
+            "pack_variants": [{
+                "contents": [{
+                    "slot": "land",
+                    "count": 1,
+                    "choices": [{ "sheet": "land", "weight": 1 }],
+                }],
+                "weight": 1,
+            }],
+            "pack_variants_total_weight": 1,
+            "sheets": {
+                "land": {
+                    "cards": [card],
+                    "total_weight": 1,
+                    "foil": false,
+                    "balance_colors": false,
+                },
+            },
+            "prints": [],
+            "basic_lands": basic_lands,
+        }))
+        .expect("exported pool reads")
+    }
+
+    /// The pool the current extraction makes from a set file holding `card`.
+    fn regenerated_pool(code: &str, card: serde_json::Value) -> LimitedSetPool {
+        let file = serde_json::json!({
+            "data": {
+                "code": code,
+                "name": code,
+                "booster": {
+                    "draft": {
+                        "sheets": {
+                            "land": { "cards": { "land-1": 1 }, "totalWeight": 1 },
+                        },
+                        "boosters": [{ "contents": { "land": 1 }, "weight": 1 }],
+                        "boostersTotalWeight": 1,
+                    },
+                },
+                "cards": [card],
+            },
+        });
+        crate::extraction::extract_set_pool(&file.to_string())
+            .expect("set file extracts")
+            .expect("the set has a booster")
+    }
+
+    /// CR 205.4c: a drafted copy carries its own card's land classification, so
+    /// a guest without card data never takes a Dragon's Maze Guildgate for a
+    /// basic land, from a cached export that lists it in `basic_lands` or from a
+    /// regenerated one, and still recognizes a drafted basic, whether or not the
+    /// set lists it.
+    #[test]
+    fn drafted_land_kind_comes_from_the_card_not_the_pool_basic_land_list() {
+        let guildgate = |type_line: &str| {
+            serde_json::json!({
+                "name": "Dimir Guildgate", "set_code": "DGM", "collector_number": "148",
+                "rarity": "common", "weight": 23, "colors": [], "cmc": 0, "type_line": type_line,
+            })
+        };
+        let legacy_dgm_basics = ["Azorius Guildgate", "Dimir Guildgate", "Simic Guildgate"];
+        let nonbasic = (Some(DraftWorkspaceLandKind::Nonbasic), None);
+        let basic = (
+            Some(DraftWorkspaceLandKind::Basic),
+            Some(DraftWorkspaceLandKind::Basic),
+        );
+        for (case, pool, expected) in [
+            (
+                "Guildgate from a legacy Dragon's Maze export",
+                exported_pool("DGM", guildgate("Land — Gate"), &legacy_dgm_basics),
+                nonbasic,
+            ),
+            (
+                "Guildgate from a regenerated Dragon's Maze export",
+                regenerated_pool(
+                    "DGM",
+                    serde_json::json!({
+                        "uuid": "land-1", "name": "Dimir Guildgate", "setCode": "DGM",
+                        "number": "148", "rarity": "common", "type": "Land — Gate",
+                        "supertypes": [],
+                    }),
+                ),
+                nonbasic,
+            ),
+            (
+                "Guildgate from an export without type lines",
+                exported_pool("DGM", guildgate(""), &legacy_dgm_basics),
+                (None, None),
+            ),
+            (
+                // Gatecrash boosters open Return to Ravnica's basics, so the
+                // set's own list is empty.
+                "Forest from a legacy Gatecrash export",
+                exported_pool(
+                    "GTC",
+                    serde_json::json!({
+                        "name": "Forest", "set_code": "RTR", "collector_number": "272",
+                        "rarity": "common", "weight": 1, "colors": [], "cmc": 0,
+                        "type_line": "Basic Land — Forest",
+                    }),
+                    &[],
+                ),
+                basic,
+            ),
+            (
+                "Snow-Covered Forest from a regenerated Kaldheim export",
+                regenerated_pool(
+                    "KHM",
+                    serde_json::json!({
+                        "uuid": "land-1", "name": "Snow-Covered Forest", "setCode": "KHM",
+                        "number": "284", "rarity": "common", "type": "Basic Snow Land — Forest",
+                        "supertypes": ["Basic", "Snow"],
+                    }),
+                ),
+                basic,
+            ),
+        ] {
+            assert_eq!(opened_land_and_guest_policy(pool), expected, "{case}");
         }
     }
 }

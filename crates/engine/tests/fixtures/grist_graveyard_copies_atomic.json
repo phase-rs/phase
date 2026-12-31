@@ -1,0 +1,481 @@
+{
+  "meta": {
+    "date": "2026-11-23",
+    "version": "5.3.0+20261123"
+  },
+  "data": {
+    "Doom Blade": [
+      {
+        "name": "Doom Blade",
+        "layout": "normal",
+        "type": "Instant",
+        "types": [
+          "Instant"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "manaCost": "{1}{B}",
+        "manaValue": 2.0,
+        "text": "Destroy target nonblack creature.",
+        "colors": [
+          "B"
+        ],
+        "colorIdentity": [
+          "B"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "59e7f2ae-4535-4191-98be-3e65b6b2befa"
+        }
+      }
+    ],
+    "Grist, the Hunger Tide": [
+      {
+        "name": "Grist, the Hunger Tide",
+        "layout": "normal",
+        "type": "Legendary Planeswalker — Grist",
+        "types": [
+          "Planeswalker"
+        ],
+        "subtypes": [
+          "Grist"
+        ],
+        "supertypes": [
+          "Legendary"
+        ],
+        "manaCost": "{1}{B}{G}",
+        "manaValue": 3.0,
+        "loyalty": "3",
+        "text": "As long as Grist isn't on the battlefield, it's a 1/1 Insect creature in addition to its other types.\n[+1]: Create a 1/1 black and green Insect creature token, then mill a card. If an Insect card was milled this way, put a loyalty counter on Grist and repeat this process.\n[−2]: You may sacrifice a creature. When you do, destroy target creature or planeswalker.\n[−5]: Each opponent loses life equal to the number of creature cards in your graveyard.",
+        "colors": [
+          "B",
+          "G"
+        ],
+        "colorIdentity": [
+          "B",
+          "G"
+        ],
+        "keywords": [
+          "Mill"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "0efb0d7e-dea0-4817-a243-15066e9ef333"
+        }
+      }
+    ],
+    "Grist, Voracious Larva // Grist, the Plague Swarm": [
+      {
+        "name": "Grist, Voracious Larva // Grist, the Plague Swarm",
+        "faceName": "Grist, Voracious Larva",
+        "layout": "transform",
+        "side": "a",
+        "type": "Legendary Creature — Insect",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Insect"
+        ],
+        "supertypes": [
+          "Legendary"
+        ],
+        "manaCost": "{G}",
+        "manaValue": 1.0,
+        "faceManaValue": 1.0,
+        "power": "1",
+        "toughness": "2",
+        "text": "Deathtouch\nWhenever Grist or another creature you control enters, if it entered from your graveyard or you cast it from your graveyard, you may pay {G}. If you do, exile Grist, then return it to the battlefield transformed under its owner's control.",
+        "colors": [
+          "G"
+        ],
+        "colorIdentity": [
+          "B",
+          "G"
+        ],
+        "keywords": [
+          "Deathtouch",
+          "Mill",
+          "Transform"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "196f8f13-d4df-4740-8746-8fed3bc71840"
+        }
+      },
+      {
+        "name": "Grist, Voracious Larva // Grist, the Plague Swarm",
+        "faceName": "Grist, the Plague Swarm",
+        "layout": "transform",
+        "side": "b",
+        "type": "Legendary Planeswalker — Grist",
+        "types": [
+          "Planeswalker"
+        ],
+        "subtypes": [
+          "Grist"
+        ],
+        "supertypes": [
+          "Legendary"
+        ],
+        "manaValue": 1.0,
+        "faceManaValue": 0.0,
+        "loyalty": "3",
+        "text": "[+1]: Create a 1/1 black and green Insect creature token, then mill two cards. Put a deathtouch counter on the token if a black card was milled this way.\n[−2]: Destroy target artifact or enchantment.\n[−6]: For each creature card in your graveyard, create a token that's a copy of it, except it's a 1/1 black and green Insect.",
+        "colors": [
+          "B",
+          "G"
+        ],
+        "colorIdentity": [
+          "B",
+          "G"
+        ],
+        "keywords": [
+          "Deathtouch",
+          "Mill",
+          "Transform"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "196f8f13-d4df-4740-8746-8fed3bc71840"
+        }
+      }
+    ],
+    "Grizzly Bears": [
+      {
+        "name": "Grizzly Bears",
+        "layout": "normal",
+        "type": "Creature — Bear",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Bear"
+        ],
+        "supertypes": [],
+        "manaCost": "{1}{G}",
+        "manaValue": 2.0,
+        "power": "2",
+        "toughness": "2",
+        "colors": [
+          "G"
+        ],
+        "colorIdentity": [
+          "G"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "14c8f55d-d177-4c25-a931-ebeb9e6062a0"
+        }
+      }
+    ],
+    "Halving Season": [
+      {
+        "name": "Halving Season",
+        "layout": "normal",
+        "type": "Enchantment",
+        "types": [
+          "Enchantment"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "manaCost": "{4}{B}",
+        "manaValue": 5.0,
+        "text": "If an opponent would create one or more tokens, they create half that many of each of those kinds of tokens instead, rounded down.\nIf an opponent would put one or more counters on a permanent or player, they put half that many of each of those kinds of counters on that permanent or player instead, rounded down.",
+        "colors": [
+          "B"
+        ],
+        "colorIdentity": [
+          "B"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "4d4ad5b2-b22d-497f-bd9a-282bf5c33947"
+        }
+      }
+    ],
+    "Hornet Nest": [
+      {
+        "name": "Hornet Nest",
+        "layout": "normal",
+        "type": "Creature — Insect",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Insect"
+        ],
+        "supertypes": [],
+        "manaCost": "{2}{G}",
+        "manaValue": 3.0,
+        "power": "0",
+        "toughness": "2",
+        "text": "Defender (This creature can't attack.)\nWhenever this creature is dealt damage, create that many 1/1 green Insect creature tokens with flying and deathtouch. (Any amount of damage a creature with deathtouch deals to a creature is enough to destroy it.)",
+        "colors": [
+          "G"
+        ],
+        "colorIdentity": [
+          "G"
+        ],
+        "keywords": [
+          "Defender"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "123d2b6e-114e-4767-860d-50790382ca4a"
+        }
+      }
+    ],
+    "Myrkul, Lord of Bones": [
+      {
+        "name": "Myrkul, Lord of Bones",
+        "layout": "normal",
+        "type": "Legendary Creature — God",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "God"
+        ],
+        "supertypes": [
+          "Legendary"
+        ],
+        "manaCost": "{4}{W}{B}{G}",
+        "manaValue": 7.0,
+        "power": "7",
+        "toughness": "5",
+        "text": "As long as your life total is less than or equal to half your starting life total, Myrkul has indestructible.\nWhenever another nontoken creature you control dies, you may exile it. If you do, create a token that's a copy of that card, except it's an enchantment and loses all other card types.",
+        "colors": [
+          "B",
+          "G",
+          "W"
+        ],
+        "colorIdentity": [
+          "B",
+          "G",
+          "W"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "11329dd8-b10b-4659-b747-fbdbecf16308"
+        }
+      }
+    ],
+    "Opalescence": [
+      {
+        "name": "Opalescence",
+        "layout": "normal",
+        "type": "Enchantment",
+        "types": [
+          "Enchantment"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "manaCost": "{2}{W}{W}",
+        "manaValue": 4.0,
+        "text": "Each other non-Aura enchantment is a creature in addition to its other types and has base power and base toughness each equal to its mana value.",
+        "colors": [
+          "W"
+        ],
+        "colorIdentity": [
+          "W"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "59489b46-9d02-4f3c-bcd0-884e7605e9a5"
+        }
+      }
+    ],
+    "Ornithopter": [
+      {
+        "name": "Ornithopter",
+        "layout": "normal",
+        "type": "Artifact Creature — Thopter",
+        "types": [
+          "Artifact",
+          "Creature"
+        ],
+        "subtypes": [
+          "Thopter"
+        ],
+        "supertypes": [],
+        "manaCost": "{0}",
+        "manaValue": 0.0,
+        "power": "0",
+        "toughness": "2",
+        "text": "Flying",
+        "colors": [],
+        "colorIdentity": [],
+        "keywords": [
+          "Flying"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "a3a98bc9-caa0-49b7-951c-fe4e4f54e4ba"
+        }
+      }
+    ],
+    "Parallel Lives": [
+      {
+        "name": "Parallel Lives",
+        "layout": "normal",
+        "type": "Enchantment",
+        "types": [
+          "Enchantment"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "manaCost": "{3}{G}",
+        "manaValue": 4.0,
+        "text": "If an effect would create one or more tokens under your control, it creates twice that many of those tokens instead.",
+        "colors": [
+          "G"
+        ],
+        "colorIdentity": [
+          "G"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "84dc94b2-95fb-4d53-aaa2-191cb645639f"
+        }
+      }
+    ],
+    "Peregrin Took": [
+      {
+        "name": "Peregrin Took",
+        "layout": "normal",
+        "type": "Legendary Creature — Halfling Citizen",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Halfling",
+          "Citizen"
+        ],
+        "supertypes": [
+          "Legendary"
+        ],
+        "manaCost": "{2}{G}",
+        "manaValue": 3.0,
+        "power": "2",
+        "toughness": "3",
+        "text": "If one or more tokens would be created under your control, those tokens plus an additional Food token are created instead. (It's an artifact with \"{2}, {T}, Sacrifice this token: You gain 3 life.\")\nSacrifice three Foods: Draw a card.",
+        "colors": [
+          "G"
+        ],
+        "colorIdentity": [
+          "G"
+        ],
+        "keywords": [
+          "Food"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "188da0ad-8524-4fb2-915e-1876dc9df89f"
+        }
+      }
+    ],
+    "Shivan Dragon": [
+      {
+        "name": "Shivan Dragon",
+        "layout": "normal",
+        "type": "Creature — Dragon",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Dragon"
+        ],
+        "supertypes": [],
+        "manaCost": "{4}{R}{R}",
+        "manaValue": 6.0,
+        "power": "5",
+        "toughness": "5",
+        "text": "Flying\n{R}: This creature gets +1/+0 until end of turn.",
+        "colors": [
+          "R"
+        ],
+        "colorIdentity": [
+          "R"
+        ],
+        "keywords": [
+          "Flying"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "711eea87-0fa3-46e0-a42b-fa5a86455f04"
+        }
+      }
+    ],
+    "Snapping Voidcraw": [
+      {
+        "name": "Snapping Voidcraw",
+        "layout": "normal",
+        "type": "Creature — Eldrazi Turtle",
+        "types": [
+          "Creature"
+        ],
+        "subtypes": [
+          "Eldrazi",
+          "Turtle"
+        ],
+        "supertypes": [],
+        "manaCost": "{1}{G}{U}",
+        "manaValue": 3.0,
+        "power": "1",
+        "toughness": "3",
+        "text": "Devoid (This card has no color.)\n{T}: Add {C}{C}.\n{3}{C}, {T}: Draw a card.",
+        "colors": [],
+        "colorIdentity": [
+          "G",
+          "U"
+        ],
+        "keywords": [
+          "Devoid"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "e495033b-f727-41e3-b7fc-7f5fa8abdd87"
+        }
+      }
+    ],
+    "Universal Automaton": [
+      {
+        "name": "Universal Automaton",
+        "layout": "normal",
+        "type": "Artifact Creature — Shapeshifter",
+        "types": [
+          "Artifact",
+          "Creature"
+        ],
+        "subtypes": [
+          "Shapeshifter"
+        ],
+        "supertypes": [],
+        "manaCost": "{1}",
+        "manaValue": 1.0,
+        "power": "1",
+        "toughness": "1",
+        "text": "Changeling (This card is every creature type.)",
+        "colors": [],
+        "colorIdentity": [],
+        "keywords": [
+          "Changeling"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "d50b1d2e-1825-432a-ab73-068fdc356f50"
+        }
+      }
+    ],
+    "Unnatural Selection": [
+      {
+        "name": "Unnatural Selection",
+        "layout": "normal",
+        "type": "Enchantment",
+        "types": [
+          "Enchantment"
+        ],
+        "subtypes": [],
+        "supertypes": [],
+        "manaCost": "{1}{U}",
+        "manaValue": 2.0,
+        "text": "{1}: Choose a creature type other than Wall. Target creature becomes that type until end of turn.",
+        "colors": [
+          "U"
+        ],
+        "colorIdentity": [
+          "U"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "0be10525-09dc-4970-b495-2db7d4d3c3e7"
+        }
+      }
+    ]
+  }
+}

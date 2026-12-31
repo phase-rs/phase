@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { WaitingFor } from "../../../adapter/types.ts";
+import { getPlayerDisplayName, useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
@@ -11,8 +12,37 @@ import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 
 const dispatchMock = vi.fn();
 
+// Alphabetical, as card-names.json is. Eleven names that merely contain
+// "dragon" sort ahead of the names that start with it — more than the search
+// shows at once.
+const { CONTAINS_DRAGON_BEFORE_PREFIX, CARD_NAMES } = vi.hoisted(() => {
+  const containsDragon = [
+    "Ancient Brass Dragon",
+    "Ancient Copper Dragon",
+    "Ancient Gold Dragon",
+    "Ancient Silver Dragon",
+    "Archwing Dragon",
+    "Avaricious Dragon",
+    "Balefire Dragon",
+    "Bogardan Dragonheart",
+    "Broodmate Dragon",
+    "Clockwork Dragon",
+    "Covetous Dragon",
+  ];
+  return {
+    CONTAINS_DRAGON_BEFORE_PREFIX: containsDragon,
+    CARD_NAMES: [
+      ...containsDragon,
+      "Dragonlord Atarka",
+      "Dragonlord Ojutai",
+      "Grizzly Bears",
+      "Runeclaw Bear",
+    ],
+  };
+});
+
 vi.mock("../../../services/cardNames.ts", () => ({
-  getCardNames: () => Promise.resolve(["Grizzly Bears", "Runeclaw Bear"]),
+  getCardNames: () => Promise.resolve(CARD_NAMES),
 }));
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -37,6 +67,34 @@ afterEach(() => {
 });
 
 describe("NamedChoiceModal", () => {
+  it("explains that the selected teammate answers next", ({ onTestFinished }) => {
+    const { playerNames } = useMultiplayerStore.getState();
+    onTestFinished(() => {
+      useMultiplayerStore.setState({ playerNames });
+    });
+    useMultiplayerStore.setState({ playerNames: new Map() });
+
+    const data: NamedChoiceData = {
+      player: 0,
+      purpose: "PerPlayerChoiceOrder",
+      choice_type: "Player",
+      options: ["0", "1"],
+    };
+    render(<NamedChoiceModal data={data} />);
+
+    expect(screen.getByText("Choose Next Player")).toBeInTheDocument();
+    expect(screen.getByText("Choose whose selection comes next.")).toBeInTheDocument();
+    const teammate = screen.getByRole("button", { name: "Seat 2" });
+    expect(teammate).toHaveTextContent("Seat 2");
+    expect(screen.queryByText("Opp 2")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Opp 2" })).not.toBeInTheDocument();
+    fireEvent.click(teammate);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({
+      type: "ChooseOption", data: { choice: "1" },
+    });
+  });
+
   describe("creature type suggestions", () => {
     const options = ["Bear", "Dragon", "Druid", "Elf", "Faerie", "Goblin", "Human", "Merfolk", "Rogue", "Scout", "Shapeshifter", "Warrior", "Wizard"];
     const data: NamedChoiceData = {
@@ -142,6 +200,46 @@ describe("NamedChoiceModal", () => {
     });
   });
 
+  it("requires a fresh color selection after answering for another seat", () => {
+    const data: NamedChoiceData = {
+      player: 2,
+      persist_player: 1,
+      choice_type: { Color: { excluded: [] } },
+      options: ["White", "Blue", "Black", "Red", "Green"],
+    };
+    setGameStoreForTest({
+      gameState: buildGameState({ derived: { waiting_for_identity: "color-for-player-1" } }),
+    });
+    const { rerender } = render(<NamedChoiceModal data={data} />);
+    const delegated = `Choose for ${getPlayerDisplayName(1, undefined, "seat")}.`;
+    expect(screen.getByText(delegated)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "White" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(dispatchMock).toHaveBeenNthCalledWith(1, {
+      type: "ChooseOption", data: { choice: "White" },
+    });
+
+    setGameStoreForTest({
+      gameState: buildGameState({ derived: { waiting_for_identity: "color-for-player-2" } }),
+    });
+    rerender(
+      <NamedChoiceModal
+        data={{ ...data, persist_player: 2, prior_quality_choices: [[1, "White"]] }}
+      />,
+    );
+    expect(screen.queryByText(delegated)).not.toBeInTheDocument();
+    expect(screen.getByText("Select one option")).toBeInTheDocument();
+    const confirm = screen.getByRole("button", { name: "Confirm" });
+    expect(confirm).toBeDisabled();
+    fireEvent.click(confirm);
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Green" }));
+    fireEvent.click(confirm);
+    expect(dispatchMock).toHaveBeenNthCalledWith(2, {
+      type: "ChooseOption", data: { choice: "Green" },
+    });
+  });
+
   // CR 608.2c + CR 608.2d: Dack Fayden's "for each of those permanents, choose
   // a different opponent" publishes the permanent each prompt assigns, and the
   // prompt shows it through the shared card display.
@@ -204,6 +302,23 @@ describe("NamedChoiceModal", () => {
       type: "ChooseOption",
       data: { choice: "Black Lotus" },
     });
+  });
+
+  // The open card-name prompt ranks suggestions from the loaded catalog.
+  it("lists names that start with the query ahead of names that only contain it", async () => {
+    render(<NamedChoiceModal data={{ player: 0, choice_type: "CardName", options: [] }} />);
+
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "dragon" } });
+
+    // Read text content: the highlighted match splits each accessible name.
+    const results = () => screen.getAllByRole("button")
+      .map((button) => button.textContent)
+      .filter((label) => label !== "Confirm");
+    await waitFor(() => expect(results()).toEqual([
+      "Dragonlord Atarka",
+      "Dragonlord Ojutai",
+      ...CONTAINS_DRAGON_BEFORE_PREFIX.slice(0, 8),
+    ]));
   });
 
   it("does not fade in every option in a searchable long list", () => {

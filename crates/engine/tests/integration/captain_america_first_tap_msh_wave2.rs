@@ -5,8 +5,8 @@
 //!
 //! Building-block coverage for the first-tap-this-turn intervening-if class
 //! (CR 701.26 tap/untap + CR 603.4 intervening-if). The new
-//! `TriggerCondition::FirstTimeObjectTappedThisTurn` reads a per-object tap-count
-//! ledger (`GameState.object_tap_count_this_turn`) that is incremented at the
+//! `TriggerCondition::FirstTimeObjectTappedThisTurn` reads a per-incarnation
+//! tap-count ledger (`GameState.object_tap_count_this_turn`) that is incremented at the
 //! single trigger-collection chokepoint (`observe_object_taps`), so combat,
 //! effect, and crew taps all count uniformly.
 //!

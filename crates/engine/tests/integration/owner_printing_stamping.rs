@@ -888,6 +888,7 @@ fn engine_replay_preserves_per_id_choices_including_submitted_dandan() {
         list.opponent.printings = vec![choice(DeckSection::MainDeck, "Forest", 2, "opponent")];
         let count = 2 + list.ai_decks.len() as u8;
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config: format.clone(),
             match_config: Default::default(),
             player_count: count,
@@ -1688,7 +1689,7 @@ mod post_load_creators {
     use engine::game::engine::start_game_with_starting_player;
     use engine::game::scenario::{GameRunner, P0, P1};
     use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
-    use engine::types::ability::{Effect, OutsideGameSourcePool};
+    use engine::types::ability::{BasicLandType, Effect, OutsideGameSourcePool};
     use engine::types::ability_visit::visit_ability_def;
     use engine::types::actions::{GameAction, MulliganChoice, OutsideGameSelection};
     use engine::types::card::CardFace;
@@ -1978,7 +1979,7 @@ mod post_load_creators {
                 main_deck: names(&[("Plains", 10), ("Swamp", 10)]),
                 commander: names(&[(WERNOG, 1)]),
                 companion: vec![key.clone()],
-                // Dropped from the pool by `SideboardPolicy::Forbidden` (CR 903.5e), but its
+                // Dropped from the pool by `SideboardPolicy::Forbidden` (CR 903.5f), but its
                 // row is normalized against the payload and retained.
                 sideboard: vec![LURRUS.to_string()],
                 printings: vec![decoy.clone(), companion_row.clone()],
@@ -3010,7 +3011,8 @@ mod post_load_creators {
         );
     }
 
-    // CR 400.11a + CR 400.11b: offer the ordinary sideboard copy, then create it in hand.
+    // CR 400.11a + CR 400.11b + MTR 7.2: offer the ordinary sideboard copy and
+    // the Limited basic-land supply, then create the chosen sideboard copy in hand.
     fn wish_for(
         runner: &mut GameRunner,
         name: &str,
@@ -3043,13 +3045,40 @@ mod post_load_creators {
             runner,
             OutsideGameSelection::Sideboard { sideboard_index: 0 },
             |choices| {
-                let [choice] = choices else {
-                    panic!("expected one offer, got {choices:?}")
-                };
+                let mut sideboard_offer = None;
+                let mut limited_lands = Vec::new();
+                for choice in choices {
+                    match &choice.source {
+                        OutsideGameChoiceSource::Sideboard {
+                            sideboard_index: 0, ..
+                        } => {
+                            assert!(
+                                sideboard_offer.replace(choice).is_none(),
+                                "expected one sideboard offer, got {choices:?}"
+                            );
+                        }
+                        OutsideGameChoiceSource::LimitedBasicLand { land_type, .. } => {
+                            limited_lands.push((choice.name.as_str(), *land_type, choice.count));
+                        }
+                        _ => panic!("unexpected Living Wish offer: {choices:?}"),
+                    }
+                }
+                let choice = sideboard_offer.expect("the sideboard slot must be offered");
                 assert_eq!(choice.count, count);
                 assert_eq!(choice.name, name);
                 assert!(
                     matches!(&choice.source, OutsideGameChoiceSource::Sideboard { sideboard_index: 0, card } if card.scryfall_oracle_id.as_ref() == Some(&expected_oracle))
+                );
+                assert_eq!(
+                    limited_lands,
+                    [
+                        ("Plains", BasicLandType::Plains, 1),
+                        ("Island", BasicLandType::Island, 1),
+                        ("Swamp", BasicLandType::Swamp, 1),
+                        ("Mountain", BasicLandType::Mountain, 1),
+                        ("Forest", BasicLandType::Forest, 1),
+                    ],
+                    "Limited Living Wish must offer only the five basic lands besides the sideboard copy"
                 );
             },
         );
@@ -4092,6 +4121,7 @@ fn basic_art_replay_preserves_literal_copy_mapping_and_land_action() {
     let mut live = load_art_reference(&db, &list);
     assert_art_reference(&live, &expected);
     let mut log = ReplayLog::new(ReplayHeader {
+        accepted_registrations: None,
         format_config: FormatConfig::freeform(),
         match_config: Default::default(),
         player_count: 2,

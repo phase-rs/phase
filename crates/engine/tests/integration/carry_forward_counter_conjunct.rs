@@ -26,6 +26,7 @@
 //!   - CR 606.4: the cost of a loyalty ability is putting on / removing
 //!     loyalty counters, paid at activation.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::EngineError;
@@ -130,7 +131,7 @@ fn resolve_stack(runner: &mut GameRunner) -> WaitingFor {
 
 fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -138,7 +139,7 @@ fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
 
 fn loyalty_count(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Loyalty)
         .copied()
         .unwrap_or(0)
@@ -146,15 +147,20 @@ fn loyalty_count(runner: &GameRunner, id: ObjectId) -> u32 {
 
 fn power_toughness(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
     let object = &runner.state().objects[&id];
-    (object.power.unwrap_or(0), object.toughness.unwrap_or(0))
+    (
+        object.power(Reader::Outside).unwrap_or(0),
+        object.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 /// Scenario-setup loyalty override (the `activation_manual_mana_payment`
 /// pattern): keeps `loyalty` and `counters[Loyalty]` in sync (CR 306.5b).
 fn set_loyalty(runner: &mut GameRunner, id: ObjectId, loyalty: u32) {
     let object = runner.state_mut().objects.get_mut(&id).expect("the walker");
-    object.loyalty = Some(loyalty);
-    object.counters.insert(CounterType::Loyalty, loyalty);
+    object.set_loyalty(Some(loyalty));
+    object
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, loyalty);
 }
 
 /// Index of the printed loyalty ability with the given loyalty cost
@@ -468,14 +474,17 @@ fn ajani_unyielding_minus_nine_pumps_creatures_and_other_walkers_only() {
     set_loyalty(&mut runner, ajani, 10);
     // Fixture reach-guards: `add_real_card` applied the printed loyalty
     // (CR 306.5b) to the two untouched walkers.
-    assert_eq!(runner.state().objects[&ajani].loyalty, Some(10));
     assert_eq!(
-        runner.state().objects[&chandra].loyalty,
+        runner.state().objects[&ajani].loyalty(Reader::Outside),
+        Some(10)
+    );
+    assert_eq!(
+        runner.state().objects[&chandra].loyalty(Reader::Outside),
         Some(4),
         "Chandra, Torch of Defiance's printed loyalty is 4"
     );
     assert_eq!(
-        runner.state().objects[&jace].loyalty,
+        runner.state().objects[&jace].loyalty(Reader::Outside),
         Some(3),
         "Jace, the Mind Sculptor's printed loyalty is 3"
     );
@@ -490,7 +499,7 @@ fn ajani_unyielding_minus_nine_pumps_creatures_and_other_walkers_only() {
 
     // CR 606.4: the cost leaves at activation; the counters land at resolution.
     assert_eq!(
-        runner.state().objects[&ajani].loyalty,
+        runner.state().objects[&ajani].loyalty(Reader::Outside),
         Some(1),
         "the [−9] cost is paid at activation (10 - 9)"
     );
@@ -518,13 +527,13 @@ fn ajani_unyielding_minus_nine_pumps_creatures_and_other_walkers_only() {
         "CR 122.1a: 2/2 plus five counters"
     );
     assert_eq!(
-        runner.state().objects[&chandra].loyalty,
+        runner.state().objects[&chandra].loyalty(Reader::Outside),
         Some(9),
         "the OTHER planeswalker gains exactly five loyalty counters (4 + 5)"
     );
     assert_eq!(loyalty_count(&runner, chandra), 9);
     assert_eq!(
-        runner.state().objects[&ajani].loyalty,
+        runner.state().objects[&ajani].loyalty(Reader::Outside),
         Some(1),
         "Ajani paid nine and, being the source (\"each OTHER planeswalker\"), gained none of the five"
     );
@@ -542,7 +551,7 @@ fn ajani_unyielding_minus_nine_pumps_creatures_and_other_walkers_only() {
         "no counter modified its P/T"
     );
     assert_eq!(
-        runner.state().objects[&jace].loyalty,
+        runner.state().objects[&jace].loyalty(Reader::Outside),
         Some(3),
         "the opponent's planeswalker is untouched"
     );

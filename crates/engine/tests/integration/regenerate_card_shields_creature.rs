@@ -10,6 +10,7 @@
 //! installed and the assertion fails — i.e. this is a behavioral regression
 //! test, not a parsed-AST-shape assertion.
 
+use engine::game::object_reads::Reader;
 use engine::game::sba::check_state_based_actions;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::ShieldKind;
@@ -80,7 +81,7 @@ fn regenerate_card_installs_shield_on_target_creature() {
         .objects
         .get_mut(&bear)
         .unwrap()
-        .damage_marked = 4;
+        .set_damage_marked(4);
     let mut events = Vec::new();
     check_state_based_actions(runner.state_mut(), &mut events);
 
@@ -90,7 +91,11 @@ fn regenerate_card_installs_shield_on_target_creature() {
         Zone::Battlefield,
         "the target creature must survive the first lethal damage",
     );
-    assert_eq!(bear_obj.damage_marked, 0, "regeneration clears damage");
+    assert_eq!(
+        bear_obj.damage_marked(Reader::Outside),
+        0,
+        "regeneration clears damage"
+    );
     assert!(bear_obj.tapped, "regeneration taps the permanent");
     assert!(
         bear_obj.replacement_definitions[0].is_consumed,
@@ -110,7 +115,7 @@ fn regenerate_card_installs_shield_on_target_creature() {
         .objects
         .get_mut(&bear)
         .unwrap()
-        .damage_marked = 4;
+        .set_damage_marked(4);
     let mut second_events = Vec::new();
     check_state_based_actions(runner.state_mut(), &mut second_events);
 

@@ -15,6 +15,7 @@
 //!   (b) the cast spell is the object exiled;
 //!   (c) the exiled spell carries 4 time counters (CR 702.62).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -164,7 +165,7 @@ fn taigam_exiles_cast_spell_not_itself_with_time_counters() {
     // (c) The exiled cast spell carries four time counters (CR 702.62), parsed
     // from "four" — not Taigam, and not zero.
     let time_counters = bolt2_obj
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Time)
         .copied()
         .unwrap_or(0);

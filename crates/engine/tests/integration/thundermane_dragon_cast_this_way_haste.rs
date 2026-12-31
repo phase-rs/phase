@@ -341,69 +341,86 @@ fn hand_cast_gains_no_haste() {
     );
 }
 
-/// V5 — CR 400.7h + CR 118.9: with Thundermane Dragon and Bolas's
-/// Citadel both admitting the same top card, the rider follows the permission
-/// actually used. Citadel's alternative cost makes the used permission
-/// observable: a cast paid with mana (life unchanged) was Thundermane's and has
-/// haste; a cast paid with life (mana unspent) was Citadel's and has none. The
-/// test asserts this coupling on both battlefield orders, never which
-/// permission is elected; at least one order must elect Thundermane.
+/// V5 — CR 400.7h + CR 118.9 + CR 601.2b: with Thundermane Dragon and Bolas's
+/// Citadel both admitting the same top card, the caster announces which
+/// permission the cast uses, and the rider follows that permission. Citadel's
+/// alternative cost makes the used permission observable: Citadel's cast pays
+/// Craw Wurm's mana value in life (mana unspent) and has no haste;
+/// Thundermane's pays {4}{G}{G} (life unchanged) and has haste. Each
+/// permission is elected on both battlefield orders.
 #[test]
 fn rider_follows_the_permission_used() {
-    let mut boards_with_haste = 0;
     for thundermane_first in [true, false] {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        if thundermane_first {
-            add_thundermane(&mut scenario);
-            add_citadel(&mut scenario);
-        } else {
-            add_citadel(&mut scenario);
-            add_thundermane(&mut scenario);
+        for elect_thundermane in [true, false] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let (thundermane, citadel) = if thundermane_first {
+                let thundermane = add_thundermane(&mut scenario);
+                (thundermane, add_citadel(&mut scenario))
+            } else {
+                let citadel = add_citadel(&mut scenario);
+                (add_thundermane(&mut scenario), citadel)
+            };
+            let top = add_craw_wurm_to_library_top(&mut scenario);
+            scenario.with_mana_pool(P0, six_green());
+            scenario.with_life(P0, 20);
+            let mut runner = scenario.build();
+            let elected = if elect_thundermane {
+                thundermane
+            } else {
+                citadel
+            };
+            let context = format!(
+                "thundermane_first = {thundermane_first}, elect_thundermane = {elect_thundermane}"
+            );
+
+            let commit = runner.cast(top).library_permission(elected).commit();
+            let announced = commit
+                .selected_casting_variant()
+                .and_then(|option| option.library_permission.as_ref())
+                .map(|latch| latch.source);
+            assert_eq!(
+                announced,
+                Some(elected),
+                "reach guard ({context}): the cast is announced under the elected permission"
+            );
+            let outcome = commit.resolve();
+            assert!(
+                spell_cast_event_for(outcome.events(), top),
+                "reach guard ({context}): the top card must be cast"
+            );
+            assert_eq!(outcome.zone_of(top), Zone::Battlefield, "{context}");
+            assert!(runner.state().stack.is_empty(), "{context}");
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+                "{context}"
+            );
+
+            let life = runner.life(P0);
+            let pool = outcome.mana_pool_total(P0);
+            if elect_thundermane {
+                assert_eq!(
+                    (life, pool),
+                    (20, 0),
+                    "Thundermane's cast pays {{4}}{{G}}{{G}} ({context})"
+                );
+                assert!(
+                    has_haste(&runner, top),
+                    "a creature cast through Thundermane gains haste ({context})"
+                );
+            } else {
+                assert_eq!(
+                    (life, pool),
+                    (14, 6),
+                    "Citadel's cast pays 6 life rather than its mana cost ({context})"
+                );
+                assert!(
+                    !has_haste(&runner, top),
+                    "a creature cast through Citadel gains no haste ({context})"
+                );
+            }
         }
-        let top = add_craw_wurm_to_library_top(&mut scenario);
-        scenario.with_mana_pool(P0, six_green());
-        scenario.with_life(P0, 20);
-        let mut runner = scenario.build();
-
-        let outcome = runner.cast(top).resolve();
-        assert!(
-            spell_cast_event_for(outcome.events(), top),
-            "reach guard (thundermane_first = {thundermane_first}): the top card must be cast"
-        );
-        assert_eq!(outcome.zone_of(top), Zone::Battlefield);
-        assert!(runner.state().stack.is_empty());
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::Priority { .. }
-        ));
-
-        let haste = has_haste(&runner, top);
-        let life = runner.life(P0);
-        let pool = outcome.mana_pool_total(P0);
-        let paid_with_mana = life == 20 && pool == 0;
-        let paid_with_life = life == 14 && pool == 6;
-        assert!(
-            paid_with_mana || paid_with_life,
-            "the cast must be paid by exactly one permission's terms \
-             (thundermane_first = {thundermane_first}): life {life}, pool {pool}"
-        );
-        assert_eq!(
-            haste, paid_with_mana,
-            "haste iff the cast used Thundermane's permission (mana paid, life unchanged) \
-             (thundermane_first = {thundermane_first}): life {life}, pool {pool}"
-        );
-        assert_eq!(
-            !haste, paid_with_life,
-            "no haste iff the cast used Citadel's permission (life paid, mana unspent) \
-             (thundermane_first = {thundermane_first}): life {life}, pool {pool}"
-        );
-        boards_with_haste += usize::from(haste);
     }
-    assert!(
-        boards_with_haste >= 1,
-        "reach guard: at least one board order must elect Thundermane's permission"
-    );
 }
 
 /// V5b — CR 400.7h + CR 118.9: Thundermane Dragon entered first, but with no

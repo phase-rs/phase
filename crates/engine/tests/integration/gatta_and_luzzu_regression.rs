@@ -52,6 +52,7 @@
 //! `effects::bind_detached_continuation_to_parent` — is exercised end to end.
 
 use engine::game::effects;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::{
@@ -126,6 +127,7 @@ fn build_gatta_prevention_chain(
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: engine::types::ability::RedirectionLifetime::Continuous,
         },
         vec![TargetRef::Object(chosen)],
         gatta,
@@ -230,11 +232,12 @@ fn gatta_and_luzzu_prevents_three_damage_events_and_accumulates_counters() {
         expected_counters += dmg as u32;
         let chosen_obj = state.objects.get(&chosen).unwrap();
         assert_eq!(
-            chosen_obj.damage_marked, 0,
+            chosen_obj.damage_marked(Reader::Outside),
+            0,
             "no damage should be marked after prevention (dmg={dmg})"
         );
         let counters = chosen_obj
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0);
@@ -248,14 +251,14 @@ fn gatta_and_luzzu_prevents_three_damage_events_and_accumulates_counters() {
     let chosen_obj = state.objects.get(&chosen).unwrap();
     assert_eq!(
         chosen_obj
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
         12,
         "total accumulated P1P1 counters must equal total prevented damage"
     );
-    assert_eq!(chosen_obj.damage_marked, 0);
+    assert_eq!(chosen_obj.damage_marked(Reader::Outside), 0);
 
     // Shield must STILL be present after all three events — `Prevention { All }`
     // is duration-bound, not depletion-bound (CR 615.1a).
@@ -324,7 +327,7 @@ fn gatta_and_luzzu_pinwheel_one_event_vs_split_events_yield_same_total() {
             .objects
             .get(&chosen)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)

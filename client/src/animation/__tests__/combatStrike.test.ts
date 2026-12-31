@@ -31,7 +31,7 @@ const PLAYER = 1;
 function creature(id: number, power: number | null): GameObject {
   return gameObjectFactory
     .withId(id)
-    .named(`Creature ${id}`)
+    .named(`Imaginary Strike Body ${id}`)
     .creature(2, 2)
     .onBattlefield()
     .withPower(power)
@@ -48,8 +48,17 @@ function combatHit(sourceId: number, target: TargetRef, isCombat = true): GameEv
   return { type: "DamageDealt", data: { source_id: sourceId, target, amount: 2, is_combat: isCombat } };
 }
 
-function lifeChanged(amount = -2, newTotal = 18): GameEvent {
-  return { type: "LifeChanged", data: { player_id: PLAYER, amount, new_total: newTotal } };
+/** The life loss that `sourceId`'s damage causes (CR 120.3a), reported before it. */
+function lifeLoss(sourceId: number, amount = -2, newTotal = 18): GameEvent {
+  return {
+    type: "LifeChanged",
+    data: { player_id: PLAYER, amount, new_total: { total: newTotal }, damage_source: sourceId },
+  };
+}
+
+/** The gain seat 0 gets from `sourceId`'s lifelink damage (CR 120.3f), named for that source. */
+function namedGain(sourceId: number, amount = 2, newTotal = 22): GameEvent {
+  return { type: "LifeChanged", data: { player_id: 0, amount, new_total: { total: newTotal }, damage_source: sourceId } };
 }
 
 function durationFor(band: CombatStrikeBand): number {
@@ -142,6 +151,46 @@ describe("normalizeEvents combat strike timing", () => {
     }
   });
 
+  function combatState() {
+    const state = preState(5, 1);
+    state.combat = {
+      attackers: [{ object_id: ATTACKER, defending_player: PLAYER, attack_target: { type: "Player", data: PLAYER } }],
+      blocker_assignments: { [ATTACKER]: [DEFENDER] },
+      blocker_to_attacker: { [DEFENDER]: [ATTACKER] },
+      blockers_declared_by: [PLAYER], pending_blocker_declaration_events: [],
+      damage_assignments: {}, pending_damage: [], first_strike_done: false,
+      damage_step_index: null, regular_damage_done: false,
+    };
+    return { ...state, combat: state.combat };
+  }
+
+  it("keeps report order for reciprocal damage between two attackers", () => {
+    const state = combatState();
+    state.combat.attackers.push({ object_id: DEFENDER, defending_player: PLAYER, attack_target: { type: "Player", data: PLAYER } });
+    state.combat.blocker_assignments = {};
+    state.combat.blocker_to_attacker = {};
+    const events = [combatHit(DEFENDER, { Object: ATTACKER }), combatHit(ATTACKER, { Object: DEFENDER })];
+    const [step] = normalizeEvents(events, { preEventState: state });
+    expect(step.effects.map((effect) => effect.event)).toEqual(events);
+    expect(step.effects[1].strikeBand).toEqual(COMBAT_STRIKE_BANDS.light);
+  });
+
+  it("leads with the declared attacker when the blocker deals damage first", () => {
+    const state = combatState();
+    const block = combatHit(DEFENDER, { Object: ATTACKER });
+    const attack = combatHit(ATTACKER, { Object: DEFENDER });
+    const events = [block, attack];
+    const [step] = normalizeEvents(events, { preEventState: state });
+    expect(step.effects.map((effect) => effect.event)).toEqual([attack, block]);
+    expect(events).toEqual([block, attack]);
+    for (const hit of step.effects) {
+      expect(hit.strikeBand).toEqual(COMBAT_STRIKE_BANDS.heavy);
+      expect(hit.duration).toBe(durationFor(COMBAT_STRIKE_BANDS.heavy));
+    }
+    expect(step.duration).toBe(durationFor(COMBAT_STRIKE_BANDS.heavy));
+    expect(compileStepsToBeats([step])[0].impactAtMs).toBe(COMBAT_STRIKE_BANDS.heavy.flightMs);
+  });
+
   it("paired blocker damage keeps the slamming direction's band and duration", () => {
     const steps = normalizeEvents(
       [
@@ -187,7 +236,7 @@ describe("normalizeEvents combat strike timing", () => {
 
   it("makes the life change land with the strike it follows", () => {
     const steps = normalizeEvents(
-      [combatHit(ATTACKER, { Player: PLAYER }), lifeChanged()],
+      [lifeLoss(ATTACKER), combatHit(ATTACKER, { Player: PLAYER })],
       { preEventState: preState(8) },
     );
 
@@ -197,10 +246,46 @@ describe("normalizeEvents combat strike timing", () => {
     expect(lifeChangeImpactDelayMs(lifeEffect!, effects, PLAYER)).toBe(COMBAT_STRIKE_BANDS.colossal.flightMs);
   });
 
+  it("times a hit's loss by its own hit, not the first hit on the seat", () => {
+    const first = { event: combatHit(ATTACKER, { Player: PLAYER }), duration: 900, strikeBand: COMBAT_STRIKE_BANDS.colossal };
+    const own = { event: combatHit(DEFENDER, { Player: PLAYER }), duration: 900 };
+    const loss = { event: lifeLoss(DEFENDER), duration: 300 };
+
+    expect(lifeChangeImpactDelayMs(loss, [first, own, loss], PLAYER)).toBe(CARD_SLAM_FLIGHT_MS);
+    expect(COMBAT_STRIKE_BANDS.colossal.flightMs).not.toBe(CARD_SLAM_FLIGHT_MS);
+  });
+
+  it("C10: times a lifelink gain by its own source's hits, not by another source's slower strike", () => {
+    // Seat 0's two attackers hit seat 1. The heavy one is unrelated to the gain; the
+    // lifelinker is the DEFENDER id here, with the fixed slam.
+    const heavy = { event: combatHit(ATTACKER, { Player: PLAYER }), duration: 900, strikeBand: COMBAT_STRIKE_BANDS.colossal };
+    const lifelinker = { event: combatHit(DEFENDER, { Player: PLAYER }), duration: 900 };
+    const named = { event: namedGain(DEFENDER), duration: 300 };
+    const unnamed = { event: { type: "LifeChanged", data: { player_id: 0, amount: 2 } } as GameEvent, duration: 300 };
+
+    expect(lifeChangeImpactDelayMs(named, [heavy, lifelinker, named], 0)).toBe(CARD_SLAM_FLIGHT_MS);
+    // An unnamed gain keeps today's delay: the latest landing of any damage in the step.
+    expect(lifeChangeImpactDelayMs(unnamed, [heavy, lifelinker, unnamed], 0))
+      .toBe(COMBAT_STRIKE_BANDS.colossal.flightMs);
+    expect(COMBAT_STRIKE_BANDS.colossal.flightMs).not.toBe(CARD_SLAM_FLIGHT_MS);
+  });
+
+  it("C10b: a named gain whose source has no hit in the step waits for every hit, not the first hit on its seat", () => {
+    // A resumed gain: its source's hits were reported by an earlier action. An unrelated
+    // quick hit on the gaining seat must not time the sound; the step's slowest landing does.
+    const quickOnSeat = { event: combatHit(DEFENDER, { Player: 0 }), duration: 900 };
+    const heavyElsewhere = { event: combatHit(ATTACKER, { Player: PLAYER }), duration: 900, strikeBand: COMBAT_STRIKE_BANDS.colossal };
+    const resumed = { event: namedGain(999), duration: 300 };
+
+    expect(lifeChangeImpactDelayMs(resumed, [quickOnSeat, heavyElsewhere, resumed], 0))
+      .toBe(COMBAT_STRIKE_BANDS.colossal.flightMs);
+    expect(COMBAT_STRIKE_BANDS.colossal.flightMs).not.toBe(CARD_SLAM_FLIGHT_MS);
+  });
+
   it("keeps the flurry's own impact timing (it does not use applyCardSlam)", () => {
     const sources = Array.from({ length: 12 }, (_, index) => index + 1);
     const steps = normalizeEvents(
-      sources.flatMap((sourceId) => [combatHit(sourceId, { Player: PLAYER }), lifeChanged()]),
+      sources.flatMap((sourceId) => [lifeLoss(sourceId), combatHit(sourceId, { Player: PLAYER })]),
       { preEventState: preState(8) },
     );
 

@@ -286,6 +286,7 @@ fn for_each_role_tokens_enchant_their_own_iteration_host() {
 
 fn role_token_effect(attach_to: TargetFilter) -> Effect {
     Effect::Token {
+        attack_requirement: None,
         enters_blocking: None,
         name: "Monster Role".to_string(),
         power: PtValue::Fixed(0),
@@ -320,6 +321,7 @@ fn role_token_effect(attach_to: TargetFilter) -> Effect {
 /// restriction the Aura has no stated player host and cannot legally enchant one.
 fn curse_token_effect(attach_to: TargetFilter) -> Effect {
     Effect::Token {
+        attack_requirement: None,
         enters_blocking: None,
         name: "Selenia's Curse".to_string(),
         power: PtValue::Fixed(0),
@@ -687,7 +689,7 @@ fn selenias_curse_enchants_the_targeted_opponent() {
         .objects
         .get_mut(&selenia)
         .expect("Selenia is on the battlefield")
-        .damage_marked = 99;
+        .set_damage_marked(99);
     let mut events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut events);
     assert_eq!(

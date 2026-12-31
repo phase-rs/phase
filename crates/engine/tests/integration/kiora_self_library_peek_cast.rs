@@ -7,6 +7,7 @@
 use engine::game::casting::spell_objects_available_to_cast;
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -1171,6 +1172,70 @@ fn perception_bobblehead_excludes_mana_value_four() {
     assert_eq!(runner.state().objects[&mana_value_four].zone, Zone::Library);
 }
 
+fn accept_top_card_cast(
+    source: &str,
+    ability: usize,
+    mana: usize,
+) -> (GameRunner, ObjectId, ObjectId) {
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let artifact = s.add_real_card(P0, source, Zone::Battlefield, db);
+    let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let island = s.add_real_card(P0, "Island", Zone::Library, db);
+    s.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]); mana],
+    );
+    let mut r = s.build();
+    r.activate(artifact, ability).stop_at_optional().resolve();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ));
+    assert_eq!(r.state().last_revealed_ids, vec![bolt]);
+    r.act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    (r, bolt, island)
+}
+
+fn cancel_bolt(r: &mut GameRunner, bolt: ObjectId) -> Vec<ObjectId> {
+    assert!(matches!(&r.state().waiting_for,
+        WaitingFor::TargetSelection { player: P0, pending_cast, .. }
+            if pending_cast.object_id == bolt));
+    r.act(GameAction::CancelCast).unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0, .. }
+    ));
+    assert!(r.state().stack.is_empty());
+    assert!(r.state().resolving_stack_entry.is_none());
+    assert!(r.state().active_ability_continuation().is_none());
+    assert!(r.state().exile.is_empty());
+    assert_eq!(r.state().objects[&bolt].zone, Zone::Library);
+    assert!(r.state().objects[&bolt].casting_permissions.is_empty());
+    r.state().players[0].library.iter().copied().collect()
+}
+
+// CR 734.1 + CR 608.2c: with one Bobblehead, the only card goes to the bottom.
+#[test]
+fn perception_bobblehead_bottoms_the_only_pick_on_cancel() {
+    let (mut r, bolt, island) = accept_top_card_cast("Perception Bobblehead", 1, 3);
+    assert!(matches!(&r.state().waiting_for,
+        WaitingFor::EffectZoneChoice { player: P0, zone: Zone::Library, cards, .. }
+            if cards == &[bolt]));
+    r.act(GameAction::SelectCards { cards: vec![bolt] })
+        .unwrap();
+    assert_eq!(cancel_bolt(&mut r, bolt), [island, bolt]);
+}
+
+// CR 734.1 + CR 608.2c: Planetarium casts "that card" and leaves it on top on cancel.
+#[test]
+fn planetarium_cancel_keeps_the_top_card_in_place() {
+    let (mut r, bolt, island) = accept_top_card_cast("Planetarium of Wan Shi Tong", 0, 1);
+    assert_eq!(cancel_bolt(&mut r, bolt), [bolt, island]);
+}
+
 #[test]
 fn velomachus_power_constraint_is_frozen_before_the_library_choice() {
     let mut scenario = GameScenario::new();
@@ -1200,6 +1265,9 @@ fn velomachus_power_constraint_is_frozen_before_the_library_choice() {
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![velomachus],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(P1)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -1444,7 +1512,9 @@ fn epic_experiment_decline_still_runs_its_uncast_cleanup() {
 /// It also pins that the trigger runs to completion: the damage lands
 /// (CR 120.3a — proof the chain reached the cast clause) and the MANDATORY
 /// trailing instruction, "You put a card from among them that wasn't cast this
-/// way into your hand", still moves the batch out of exile (CR 608.2c).
+/// way into your hand", still runs: the controller chooses exactly ONE card from
+/// the exiled batch, which goes to hand while the other two stay exiled
+/// (CR 608.2c + CR 608.2d).
 ///
 /// KNOWN RESIDUALS, deliberately asserted *around* rather than locked in:
 ///
@@ -1460,8 +1530,8 @@ fn epic_experiment_decline_still_runs_its_uncast_cleanup() {
 ///   target list reached `grant_lingering_permissions` and stamped nothing) — it
 ///   merely also cost the controller a meaningless prompt, which is what this
 ///   change removes. Binding the cast anaphor to the tracked set is a separate
-///   fix; the assertions below say the batch leaves exile without saying WHICH
-///   mechanism offered it, so they will not need rewriting when that lands.
+///   fix; should the window open, the loop below casts nothing, so the
+///   one-card hand assertions will not need rewriting when that lands.
 /// * `free_cast_from_zones::resolve` would offer the window to the ability's
 ///   controller, not to the damaged opponent the card names ("**they** may
 ///   cast"). Also pre-existing, also untouched here.
@@ -1500,8 +1570,30 @@ fn itazura_raises_no_redundant_optional_prompt_and_still_runs_its_hand_instructi
     runner.auto_advance_to_main_phase();
 
     let mut chose_a_number = false;
+    let mut hand_choices = Vec::new();
     for _ in 0..256 {
         match runner.state().waiting_for.clone() {
+            // CR 608.2d: "You put a card from among them … into your hand" —
+            // one card, chosen from the exiled batch as the instruction runs.
+            WaitingFor::EffectZoneChoice {
+                player,
+                cards,
+                count,
+                destination,
+                ..
+            } => {
+                assert_eq!(
+                    (player, count, destination),
+                    (P0, 1, Some(Zone::Hand)),
+                    "the controller puts exactly one card into their hand"
+                );
+                hand_choices.push(cards);
+                runner
+                    .act(GameAction::SelectCards {
+                        cards: vec![exiled[0]],
+                    })
+                    .expect("choosing one exiled card must succeed");
+            }
             WaitingFor::NamedChoice {
                 player,
                 options,
@@ -1571,16 +1663,28 @@ fn itazura_raises_no_redundant_optional_prompt_and_still_runs_its_hand_instructi
         "P1 chose 3 and takes exactly that much"
     );
 
-    // CR 608.2c: the mandatory trailing instruction runs whether or not anything
-    // was cast.
+    // CR 608.2c + CR 608.2d: the mandatory trailing instruction runs whether or
+    // not anything was cast, and moves exactly the one chosen card.
+    assert_eq!(
+        hand_choices.len(),
+        1,
+        "the hand instruction offers exactly one choice"
+    );
+    let mut offered = hand_choices[0].clone();
+    offered.sort();
+    let mut batch = exiled.clone();
+    batch.sort();
+    assert_eq!(offered, batch, "the choice is among the exiled batch");
+    assert_eq!(runner.state().objects[&exiled[0]].zone, Zone::Hand);
+    for card in &exiled[1..] {
+        assert_eq!(
+            runner.state().objects[card].zone,
+            Zone::Exile,
+            "\"a card from among them\" moves one card; the rest stay exiled"
+        );
+    }
     for card in &exiled {
         let object = &runner.state().objects[card];
-        assert_ne!(
-            object.zone,
-            Zone::Exile,
-            "the mandatory \"put a card from among them … into your hand\" \
-             instruction must move the batch out of exile"
-        );
         assert!(
             object.casting_permissions.is_empty(),
             "a resolution-scoped grant must leave no standing casting permission \
@@ -1825,6 +1929,9 @@ fn velomachus_does_not_offer_a_creature_inside_its_mana_value_ceiling() {
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![velomachus],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(P1)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -2457,16 +2564,18 @@ fn exile_then_cast_chain_without_uncast_cleanup(oracle: &str) -> AbilityDefiniti
 }
 
 /// True for a chain made only of "put the uncast cards somewhere" instructions
-/// (`PutAtLibraryPosition`, or a mass move to the graveyard).
+/// (`PutAtLibraryPosition`, the current-batch random-bottom move, or a mass move
+/// to the graveyard).
 fn is_uncast_cleanup(def: &AbilityDefinition) -> bool {
-    matches!(
+    (matches!(
         def.effect.as_ref(),
         Effect::PutAtLibraryPosition { .. }
             | Effect::ChangeZoneAll {
                 destination: Zone::Graveyard,
                 ..
             }
-    ) && def.sub_ability.as_deref().is_none_or(is_uncast_cleanup)
+    ) || def.effect.is_random_bottom_from_exile())
+        && def.sub_ability.as_deref().is_none_or(is_uncast_cleanup)
         && def.else_ability.as_deref().is_none_or(is_uncast_cleanup)
 }
 

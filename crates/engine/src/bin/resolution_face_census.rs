@@ -396,7 +396,7 @@ fn enumerate_identities(raw: &[u8]) -> Result<(Vec<Identity>, Vec<String>), Stri
         });
         let audited_faces: Vec<_> = faces
             .iter()
-            .filter(|face| matches!(face.layout.as_str(), "modal_dfc" | "split"))
+            .filter(|face| matches!(face.layout.as_str(), "modal_dfc" | "split" | "aftermath"))
             .collect();
         if audited_faces.len() != 2 {
             diagnostics.push(format!(
@@ -679,7 +679,7 @@ fn place_candidate(
     object.zone = origin.zone();
     if alt_hand {
         let keyword = Keyword::Suspend {
-            count: 1,
+            count: engine::types::keywords::SuspendCount::Fixed(1),
             cost: ManaCost::Cost {
                 shards: vec![ManaCostShard::Blue],
                 generic: 2,
@@ -1608,7 +1608,7 @@ fn hand_fuse_section(
         place_candidate(&mut state, identity, Origin::Hand, db, false, P0)?;
         state.stack.clear();
         state.resolving_stack_entry = None;
-        state.waiting_for = WaitingFor::Priority { player: P0 };
+        state.set_waiting_for(WaitingFor::Priority { player: P0 });
         state.priority_player = P0;
         if public_hand_cast_eligible(&mut state)? {
             eligible.push((identity.oracle_id.clone(), identity.canonical_name.clone()));

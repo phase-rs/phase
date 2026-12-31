@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -9,10 +9,9 @@ use engine::game::deck_validation::{companion_eligibility_for_deck, GrantableCom
 
 use crate::types::DeckAddableCards;
 
-/// Standard basic land names that are always available in unlimited quantity.
-/// CR 100.2a: basic lands are exempt from copy limits. All cards with the
-/// Basic supertype are listed here (five originals, Wastes, and all
-/// Snow-Covered variants).
+/// Standard basic land names authorized by default under
+/// `DeckAddableCardPolicy::StandardBasics`.
+/// CR 100.2a: basic lands are exempt from copy limits.
 pub const STANDARD_BASIC_LANDS: &[&str] = &[
     "Plains",
     "Island",
@@ -25,6 +24,38 @@ pub const STANDARD_BASIC_LANDS: &[&str] = &[
     "Snow-Covered Swamp",
     "Snow-Covered Mountain",
     "Snow-Covered Forest",
+];
+
+/// Built-in fallback names of basic lands (CR 205.4c), separate from
+/// [`STANDARD_BASIC_LANDS`] which lists the lands an event offers by default.
+/// The stateless workspace policy recognizes these by name before card details
+/// load. The list is not every printed basic land: any other one (Barry's Land)
+/// is recognized through the drafted copy's carried `land_kind`.
+pub const BASIC_LAND_NAMES: &[&str] = &[
+    "Plains",
+    "Island",
+    "Swamp",
+    "Mountain",
+    "Forest",
+    "Wastes",
+    "Snow-Covered Plains",
+    "Snow-Covered Island",
+    "Snow-Covered Swamp",
+    "Snow-Covered Mountain",
+    "Snow-Covered Forest",
+    "Snow-Covered Wastes",
+];
+
+/// CR 305.6 + CR 205.4g: each basic land type's two standard basic lands, the
+/// plain basic and its snow-covered basic. Snow is a supertype, so both carry
+/// the basic land type and with it the intrinsic "{T}: Add [mana symbol]": an
+/// event that authorizes only one of them still offers that color's source.
+pub const BASIC_LAND_TYPE_SOURCES: [[&str; 2]; 5] = [
+    ["Plains", "Snow-Covered Plains"],
+    ["Island", "Snow-Covered Island"],
+    ["Swamp", "Snow-Covered Swamp"],
+    ["Mountain", "Snow-Covered Mountain"],
+    ["Forest", "Snow-Covered Forest"],
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
@@ -156,6 +187,50 @@ pub fn companion_has_drafted_copy_outside_deck(
     count(pool) > count(main_deck)
 }
 
+/// One drafted copy of a seat's pool, identified by its instance.
+pub trait DraftedPoolCopy {
+    fn pool_instance_id(&self) -> &str;
+}
+
+impl DraftedPoolCopy for crate::types::DraftCardInstance {
+    fn pool_instance_id(&self) -> &str {
+        &self.instance_id
+    }
+}
+
+/// CR 100.4b: "all cards in a player's card pool not included in their deck
+/// are in that player's sideboard." The drafted copies of `pool` the main deck
+/// does not hold, in pool order, given the instances `main_copies` the main
+/// deck is bound to (an id outside the pool claims nothing).
+///
+/// The one authority for sideboard membership by exact copy: a submission's
+/// accepted partition (`prepare_deck_submission`) and the workspace's deck
+/// registration (`resolve_deck_registration`) both partition through it, so
+/// the deck a player exports or saves holds outside it exactly the copies the
+/// accepted deck does.
+pub fn drafted_copies_outside_deck<'pool, 'id, C: DraftedPoolCopy>(
+    pool: &'pool [C],
+    main_copies: impl IntoIterator<Item = &'id str>,
+) -> Vec<&'pool C> {
+    let used: HashSet<&str> = main_copies.into_iter().collect();
+    pool.iter()
+        .filter(|copy| !used.contains(copy.pool_instance_id()))
+        .collect()
+}
+
+/// CR 903.13e: how many more copies of a granted filler a player may still add
+/// once `added` copies have been added on top of the drafted pool. `None` when
+/// `added` already exceeds the grant -- the deck is then illegal -- and
+/// `Some(0)` at exactly the cap, which is legal but leaves no room.
+///
+/// The single cap comparison shared by submission (`validate_limited_deck`,
+/// whose `added` is the deck count above the pool count) and the deck
+/// workspace (`workspace::resolve_workspace_policy`, whose `added` is the
+/// virtual additions it holds), so the two can never disagree about the cap.
+pub fn remaining_grant_copies(grant: &GrantableCommanderFiller, added: u32) -> Option<u32> {
+    grant.max_copies.checked_sub(added)
+}
+
 /// Validate a Limited deck against the drafted pool.
 ///
 /// Rules (per MTG Limited):
@@ -267,7 +342,7 @@ pub(crate) fn validate_limited_deck_with_companion_ownership(
         {
             let pooled = pool_counts.get(card_name).copied().unwrap_or(0);
             let added = requested.saturating_sub(pooled);
-            if added > filler.max_copies {
+            if remaining_grant_copies(filler, added).is_none() {
                 errors.push(LimitedDeckError::FillerExceedsGrant {
                     name: card_name.to_string(),
                     pooled,

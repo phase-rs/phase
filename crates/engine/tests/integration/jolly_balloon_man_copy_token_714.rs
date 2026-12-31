@@ -13,6 +13,7 @@
 
 use crate::support::{advance_until_stack_empty_and_collect_events, shared_card_db};
 use engine::ai_support::{legal_actions, legal_actions_full};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -179,7 +180,7 @@ fn copy_keeps_the_creature_but_is_a_1_1_red_balloon_with_flying_and_haste() {
 
     // CR 707.9b: The exceptions modify the copy's characteristics.
     assert_eq!(
-        (copy.power, copy.toughness),
+        (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
         (Some(1), Some(1)),
         "copy power and toughness"
     );
@@ -200,7 +201,13 @@ fn copy_keeps_the_creature_but_is_a_1_1_red_balloon_with_flying_and_haste() {
     assert!(copy.keywords.contains(&Keyword::Flying));
     assert!(copy.keywords.contains(&Keyword::Haste));
     assert_eq!(bears.zone, Zone::Battlefield);
-    assert_eq!((bears.power, bears.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            bears.power(Reader::Outside),
+            bears.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     assert_eq!(bears.color, [ManaColor::Green]);
     assert!(!bears
         .card_types
@@ -245,7 +252,10 @@ fn the_balloon_man_copies_an_animated_artifact_as_an_artifact_land_creature() {
     // CR 707.2 and CR 707.9b: Ensoul's animation stays on the original.
     // The copy exception supplies the token's creature type and base P/T.
     assert_eq!(copy.name, "Darksteel Citadel");
-    assert_eq!((copy.power, copy.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
+        (Some(1), Some(1))
+    );
     assert_eq!(copy.color, [ManaColor::Red]);
     for core_type in [CoreType::Artifact, CoreType::Land, CoreType::Creature] {
         assert!(
@@ -279,7 +289,7 @@ fn the_copy_is_sacrificed_at_the_next_end_step() {
 
     // CR 701.21a and CR 111.7: P0 sacrifices the token, which then ceases to exist.
     assert!(events.iter().any(|event| matches!(
-        event, GameEvent::PermanentSacrificed { object_id, player_id: P0 } if *object_id == token
+        event, GameEvent::PermanentSacrificed { object_id, player_id: P0, .. } if *object_id == token
     )), "P0 sacrificed the copy");
     assert!(!runner.state().objects.contains_key(&token));
     assert_eq!(

@@ -77,6 +77,7 @@
 //! detection. No printed card observes this change, and these rows claim no
 //! reader-level discrimination.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::combat::AttackTarget;
@@ -395,7 +396,14 @@ fn assert_pridemate_counters(runner: &GameRunner, expected: u32) {
         .values()
         .find(|object| object.name == "Ajani's Pridemate")
         .expect("the surviving printed life-gain observer exists");
-    assert_eq!(observer.counters.values().copied().sum::<u32>(), expected);
+    assert_eq!(
+        observer
+            .counters(Reader::Outside)
+            .values()
+            .copied()
+            .sum::<u32>(),
+        expected
+    );
 }
 
 fn activated_index(runner: &GameRunner, source: ObjectId) -> usize {
@@ -483,7 +491,7 @@ fn strategic_betrayal_mass_leg_records_the_subject() {
     }
 }
 
-/// CR 608.2c + CR 730.3: Strategic Betrayal when the creature the
+/// CR 608.2c + CR 731.3: Strategic Betrayal when the creature the
 /// opponent exiles is a merged permanent made by a printed mutate cast, all
 /// through public actions and the runner's turn advance. In P0's main phase P0
 /// casts Gemrazer (real card data) for its mutate cost onto P0's own printed
@@ -2010,7 +2018,10 @@ fn rona_damage_trigger_random_pick_records_the_damage_source_controller() {
         "Rona's actual printed optional land tail must be offered to P0; got {:?}",
         outcome.final_waiting_for()
     );
-    assert_eq!(runner.state().objects[&rona].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&rona].damage_marked(Reader::Outside),
+        3
+    );
     assert_eq!(zone(&runner, bolt), Zone::Graveyard);
     let exiled: Vec<_> = candidates
         .into_iter()

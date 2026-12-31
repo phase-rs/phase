@@ -1,7 +1,8 @@
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction } from "../../../adapter/types.ts";
+import { dispatchAction } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
@@ -10,6 +11,11 @@ import { PlayerHand } from "../PlayerHand.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: () => ({ src: "card.png", isLoading: false, isRotated: false, isFlip: false }),
+}));
+vi.mock("../../../game/dispatch.ts", () => ({
+  dispatchAction: vi.fn(),
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
+  dispatchInteraction: vi.fn(),
 }));
 
 const RING = "shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]";
@@ -60,6 +66,15 @@ describe("PlayerHand activation-confirm ring", () => {
     expect(ringIn(bolt)).toBeNull();
   });
 
+  it("matches the slim-hand chooser ring to the visible card corners", () => {
+    const { container, getByAltText } = render(<PlayerHand slimBar />);
+    const bolt = container.querySelector(`[data-hand-card][data-object-id="${HAND_CARD}"]`);
+    act(() => useUiStore.getState().setPendingAbilityChoice({ objectId: HAND_CARD, actions: [castSpell(HAND_CARD)] }));
+
+    expect(getByAltText("Lightning Bolt")).toHaveClass("hand-fan-radius");
+    expect(ringIn(bolt)).toHaveClass("hand-fan-radius", RING);
+  });
+
   it("rings a flashback fan card from the graveyard", () => {
     const { container } = render(<PlayerHand />);
     const souls = container.querySelector(`[data-zone-fan-card][data-object-id="${GRAVEYARD_CARD}"]`);
@@ -80,5 +95,80 @@ describe("PlayerHand activation-confirm ring", () => {
       useUiStore.getState().setAbilityChoicePeeked(true);
     });
     expect(ringIn(bolt)).not.toBeNull();
+  });
+});
+
+describe("PlayerHand foretell confirmation (#11675)", () => {
+  // Saw It Coming — {1}{U}{U} Instant, "Counter target spell. Foretell {1}{U}".
+  function seedHand(actions: GameAction[]): void {
+    const sawItComing = gameObjectFactory
+      .instant()
+      .inHand()
+      .withId(HAND_CARD)
+      .named("Saw It Coming")
+      .withCost(["Blue", "Blue"], 1)
+      .colored("Blue")
+      .foretell(["Blue"], 1)
+      .build();
+    const gameState = gameStateFactory
+      .withPlayers({ id: 0, hand: [HAND_CARD] }, 1)
+      .withObjects(sawItComing)
+      .activePlayer(0)
+      .inPhase("PreCombatMain")
+      .priority(0)
+      .build();
+    useGameStore.setState({
+      gameMode: "local",
+      gameState,
+      waitingFor: gameState.waiting_for,
+      spellCosts: {},
+      legalActions: actions,
+      legalActionsByObject: { [String(HAND_CARD)]: actions },
+    });
+  }
+
+  const doubleClickHandCard = (container: HTMLElement) =>
+    fireEvent.doubleClick(
+      container.querySelector(`[data-hand-card][data-object-id="${HAND_CARD}"]`) as HTMLElement,
+    );
+
+  afterEach(() => {
+    cleanup();
+    vi.mocked(dispatchAction).mockReset();
+    useUiStore.setState({ pendingAbilityChoice: null });
+    useGameStore.setState({
+      gameMode: null,
+      gameState: null,
+      waitingFor: null,
+      spellCosts: {},
+      legalActions: [],
+      legalActionsByObject: {},
+    });
+  });
+
+  // CR 702.143a: foretelling pays {2} and exiles the card face down, so a lone
+  // Foretell opens the chooser instead of firing on the double-click.
+  it("asks before foretelling when Foretell is the card's only action", () => {
+    const foretell: GameAction = { type: "Foretell", data: { object_id: HAND_CARD, card_id: HAND_CARD } };
+    seedHand([foretell]);
+
+    const { container } = render(<PlayerHand />);
+    doubleClickHandCard(container);
+
+    expect(dispatchAction).not.toHaveBeenCalled();
+    expect(useUiStore.getState().pendingAbilityChoice).toEqual({ objectId: HAND_CARD, actions: [foretell] });
+  });
+
+  // Reach guard: the same seeding with a lone cast dispatches it, so the
+  // double-click above does reach `playCard`.
+  it("still casts directly when CastSpell is the card's only action", () => {
+    const cast = castSpell(HAND_CARD);
+    seedHand([cast]);
+
+    const { container } = render(<PlayerHand />);
+    doubleClickHandCard(container);
+
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(cast);
+    expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
   });
 });

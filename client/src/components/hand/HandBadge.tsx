@@ -3,27 +3,41 @@ import { useTranslation } from "react-i18next";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { useHandArea } from "../../hooks/useHandArea.ts";
 
 /**
  * Hand-size chip that opens the full hand. `compact` (short landscape screens)
  * drops the "Hand" word so the chip reads as the icon plus the count; the
- * accessible name still says what the button does.
+ * accessible name still says what the button does. With nothing to open it is
+ * gone at once; `keepsPlace` leaves its room, unseen and out of reach, for a rail whose
+ * height the battlefield lays its cards out beside.
  */
 export function HandBadge({
   className,
   compact = false,
-}: { className?: string; compact?: boolean } = {}) {
+  keepsPlace = false,
+}: { className?: string; compact?: boolean; keepsPlace?: boolean } = {}) {
   const { t } = useTranslation("game");
   const playerId = usePerspectivePlayerId();
   const handSize = useGameStore((s) => s.gameState?.players[playerId]?.hand.length ?? 0);
+  const outOfGame = useGameStore((s) => s.gameState?.players[playerId]?.is_eliminated ?? false);
   const setMobileHandOpen = useUiStore((s) => s.setMobileHandOpen);
+  // The drawer also lists the castable wings and the companion, so an empty hand with any of them still needs the way in.
+  const { hand: _hand, ...others } = useHandArea(playerId);
 
-  if (handSize === 0) return null;
+  const wingCount = Object.values(others).reduce((sum, cards) => sum + cards.length, 0);
+
+  const empty = handSize === 0 && wingCount === 0;
+  if (empty && (!keepsPlace || outOfGame)) return null;
+  const label = t("hand.viewFullHand", { count: handSize });
 
   return (
     <button
-      aria-label={t("hand.viewFullHand", { count: handSize })}
-      className={`flex items-center justify-center gap-1.5 rounded-full border border-cyan-400/20 bg-slate-950/64 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-300 ring-1 ring-cyan-400/15 backdrop-blur-xl transition-all duration-200 hover:border-cyan-300/40 hover:text-white hover:ring-cyan-300/30 lg:px-3.5 lg:py-1.5 lg:text-[11px] ${compact ? "px-2" : "px-3"} ${className ?? ""}`}
+      // "+N" is the castable graveyard and exile cards and the companion, which the drawer also lists.
+      aria-label={wingCount > 0 ? `${label} +${wingCount}` : label}
+      // On a phone on its side the status controls sit 6px under this one, so its
+      // tap area reaches mostly upward and leaves them their own taps.
+      className={`phone-hit touch-phone:landscape:before:!-top-[16px] touch-phone:landscape:before:!-bottom-[6px] touch-phone:relative flex items-center justify-center gap-1.5 rounded-full border border-cyan-400/20 bg-slate-950/64 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-300 ring-1 ring-cyan-400/15 backdrop-blur-xl hover:border-cyan-300/40 hover:text-white hover:ring-cyan-300/30 lg:px-3.5 lg:py-1.5 lg:text-[11px] touch-tablet:min-h-11 ${compact ? "px-2" : "px-3"} ${empty ? "invisible" : "transition-all duration-200"} ${className ?? ""}`}
       onClick={() => setMobileHandOpen(true)}
     >
       <svg
@@ -40,6 +54,7 @@ export function HandBadge({
         <path d="M9 7l11 3-3 11-7-2" />
       </svg>
       {compact ? handSize : t("hand.handLabel", { count: handSize })}
+      {wingCount > 0 && <span className="text-cyan-300">+{wingCount}</span>}
     </button>
   );
 }

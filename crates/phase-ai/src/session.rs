@@ -9,15 +9,21 @@
 //! cheap (a refcount bump).
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, RwLock};
 
 use engine::ai_support::{CertifiedFetchFollowUp, CertifiedFetchPrompt, CertifiedPactPlan};
+use engine::analysis::decision_template::PinnedDecision::{self, MayChoice};
+use engine::analysis::decision_template::{IterationCount::Fixed, MayChoiceOption::Take};
+use engine::analysis::resource::{PeriodObjects, ResourceAxis, ResourceVector};
 use engine::game::bracket_estimate::EffectiveBracketTier;
 use engine::game::DeckEntry;
 use engine::types::actions::GameAction;
-use engine::types::game_state::GameState;
+use engine::types::card_type::CoreType;
+use engine::types::game_state::{GameState, WaitingFor, YieldTarget};
+use engine::types::identifiers::ObjectId;
+use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::util::Deadline;
 
@@ -26,7 +32,7 @@ use crate::deck_knowledge::{pool_holder, pool_seats};
 use crate::deck_profile::DeckProfile;
 use crate::features::DeckFeatures;
 use crate::plan::{derive_snapshot, PlanSnapshot};
-use crate::planner::quick_state_hash;
+use crate::planner::cached_position_hash;
 use crate::policies::registry::PolicyId;
 #[cfg(test)]
 use crate::policies::PolicyRegistry;
@@ -44,7 +50,7 @@ const COMMANDER_ANALYSIS_WEIGHT: u32 = 4;
 pub const REACHABLE_LINES_CACHE_MAX: usize = 512;
 
 /// `ProjectionKey` minus the projection-specific axes. The turn/active-player
-/// fields are both a cheap collision guard on the 64-bit `quick_state_hash`
+/// fields are both a cheap collision guard on the 64-bit `cached_position_hash`
 /// digest and what makes staleness unreachable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ReachableLinesKey {
@@ -94,7 +100,8 @@ pub struct AiSession {
     pub(crate) prospective_fetch_prompt: Arc<RwLock<HashMap<PlayerId, CertifiedFetchPrompt>>>,
     /// One exact cast unlocked by a redeemed prospective fetch prompt. The
     /// engine validates the complete post-selection state before yielding it.
-    pub(crate) prospective_fetch_follow_up: Arc<RwLock<HashMap<PlayerId, CertifiedFetchFollowUp>>>,
+    pub(crate) prospective_fetch_follow_up:
+        Arc<RwLock<HashMap<PlayerId, OwedSteps<CertifiedFetchFollowUp>>>>,
     /// Root-scoring proposals awaiting the same decision's final action. The
     /// chosen proposal is moved into `prospective_fetch_prompt`; all others
     /// are discarded immediately.
@@ -106,6 +113,15 @@ pub struct AiSession {
     /// Scoring drafts awaiting root selection. These are never durable routes:
     /// selection atomically transfers only the chosen root's certificate.
     pub(crate) pact_proposals: Arc<RwLock<PactPlanProposals>>,
+    /// CR 733.2c: the answer a responder that shortened to its zero place plays there, one action
+    /// per decision.
+    pub(crate) zero_place_stop: Arc<RwLock<HashMap<PlayerId, OwedSteps<GameAction>>>>,
+    /// Casts taken back this turn. An AI-pathology safeguard, not a game rule: the
+    /// engine's own list clears on the next pass, and the same cast would be tried and
+    /// taken back again in every later window of the turn.
+    reversed_casts: Arc<RwLock<HashSet<ReversedCast>>>,
+    /// Loops the AI seats declared this step: an AI-pathology safeguard, not a game rule.
+    declared_loops: Arc<RwLock<Vec<DeclaredLoop>>>,
     #[cfg(test)]
     pub(crate) policy_registry_override: Option<Arc<PolicyRegistry>>,
 }
@@ -133,7 +149,207 @@ impl std::fmt::Debug for AiSession {
             )
             .field("pact_routes", &self.pact_routes)
             .field("pact_proposals", &self.pact_proposals)
+            .field("zero_place_stop", &self.zero_place_stop)
+            .field("reversed_casts", &self.reversed_casts)
+            .field("declared_loops", &self.declared_loops)
             .finish()
+    }
+}
+
+/// A cast `player` took back, and how many lands it had played that turn. The next
+/// land it plays can make the cast payable, so the record no longer matches then.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ReversedCast {
+    turn: u32,
+    player: PlayerId,
+    lands_played: u8,
+    spell: ObjectId,
+}
+
+impl ReversedCast {
+    fn now(state: &GameState, player: PlayerId, spell: ObjectId) -> Self {
+        Self {
+            turn: state.turn_number,
+            player,
+            lands_played: state.players[player.0 as usize].lands_played_this_turn,
+            spell,
+        }
+    }
+}
+
+/// Casts this turn by seat, types and name; activations by seat and source name, with no types.
+type Plays = BTreeMap<(PlayerId, Vec<CoreType>, String), u32>;
+
+/// Leaves room for the engine's next offer and for what the play itself adds.
+const REPETITIONS_AFTER_A_PLAY: i64 = 3;
+
+/// A loop `seat` declared, and per axis it raises the level it reaches and one repetition's gain.
+#[derive(Debug, Clone)]
+struct DeclaredLoop {
+    step: (u32, Phase),
+    seat: PlayerId,
+    objects: PeriodObjects,
+    choices: Vec<PinnedDecision>,
+    rising: Vec<ResourceAxis>,
+    count: u32,
+    reaches: BTreeMap<ResourceAxis, (i64, i64)>,
+    plays: Plays,
+}
+
+impl DeclaredLoop {
+    /// Whether the offer is this loop, again unbounded; a card it returns is new in its choices.
+    fn is_offered(&self, state: &GameState) -> bool {
+        matches!(
+            &state.waiting_for,
+            WaitingFor::LoopShortcut { certificate, .. }
+                if certificate.period_objects == self.objects
+                    && certificate.rising == self.rising
+                    && (certificate.per_cycle.as_ref()).is_some_and(|s| s.bounding().is_none())
+        )
+    }
+
+    /// The plays made since, without the loop's own, which it makes once a repetition or more.
+    fn played(&self, state: &GameState) -> Plays {
+        let mut played = plays(state);
+        played.retain(|play, made| {
+            let since = made.saturating_sub(*self.plays.get(play).unwrap_or(&0));
+            (1..self.count).contains(&since)
+        });
+        played
+    }
+
+    /// Whether `action` asks for no more than this loop already gave: its offer at a count no
+    /// higher, or, with more already held, its own "may" (CR 603.5).
+    fn is_repeated_by(&self, state: &GameState, action: &GameAction) -> bool {
+        let holds = |more: i64, times: i64| {
+            let held = levels(state, self.seat);
+            move |(axis, (level, gain)): (&ResourceAxis, &(i64, i64))| {
+                held.get(axis) >= Some(&(level + more + times * gain))
+            }
+        };
+        match (&state.waiting_for, action) {
+            _ if self.step != (state.turn_number, state.phase) => false,
+            (_, GameAction::DeclareShortcut { count, .. }) => {
+                // The seat's own permanent joins the loop, making another one, or rarely adds to it.
+                matches!(count, Fixed(count) if *count <= self.count)
+                    && self.is_offered(state)
+                    && self.reaches.iter().all(holds(0, 0))
+                    && !self.played(state).keys().any(|(seat, types, _)| {
+                        *seat != self.seat || !types.iter().any(|kind| kind.is_permanent_type())
+                    })
+            }
+            (
+                WaitingFor::OptionalEffectChoice { source_id, .. },
+                GameAction::DecideOptionalEffect { accept: true },
+            ) => {
+                // A source that also chose a target can do something new here, and one answered no
+                // does not carry the loop on. An opponent's source can make "no" cost something.
+                let own = |pin: &&PinnedDecision| {
+                    matches!(&pin.slot().source,
+                        YieldTarget::ThisObject { source_id: id, .. } if id == source_id)
+                };
+                let choices: Vec<_> = self.choices.iter().filter(own).collect();
+                !choices.is_empty()
+                    && (choices.iter()).all(|pin| matches!(pin, MayChoice { take: Take, .. }))
+                    && (state.objects.get(source_id)).is_some_and(|one| one.controller == self.seat)
+                    // Each repetition raises one of the loop's resources, so one gets this far.
+                    && (self.reaches.iter().any(holds(1, REPETITIONS_AFTER_A_PLAY))
+                        || self.reaches.iter().all(holds(1, 0)) && self.played(state).is_empty())
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The plays on record (CR 117.1): no special action, mana ability, crew, saddle or station.
+fn plays(state: &GameState) -> Plays {
+    let mut plays = Plays::new();
+    // A spell still on the stack has changed nothing yet; its cast is the last with its id.
+    let mut waiting: HashSet<_> = state.stack.iter().map(|one| Some(one.id)).collect();
+    let casts = (state.spells_cast_this_turn_by_player.iter())
+        .flat_map(|(seat, casts)| casts.iter().rev().map(move |cast| (*seat, cast)))
+        .filter(|(_, cast)| !waiting.remove(&cast.spell_object_id))
+        .map(|(seat, cast)| (seat, cast.core_types.clone(), cast.name.clone()));
+    let used = (state.abilities_activated_this_turn_by_player.values()).flatten();
+    for play in casts.chain(used.map(|one| (one.activator, vec![], one.source_lki.name.clone()))) {
+        *plays.entry(play).or_default() += 1;
+    }
+    plays
+}
+
+/// What a snapshot reads, with `seat`'s tokens, which it does not count.
+fn levels(state: &GameState, seat: PlayerId) -> BTreeMap<ResourceAxis, i64> {
+    let mut held = ResourceVector::snapshot(state);
+    let tokens = (state.battlefield.iter())
+        .filter_map(|id| state.objects.get(id))
+        .filter(|object| object.is_token && object.controller == seat);
+    held.tokens_created.insert(seat, tokens.count() as i64);
+    held.axis_components().into_iter().collect()
+}
+
+/// Steps a session owes a seat, one per decision. The front stays owed until the engine applies
+/// the action it was handed out as, so a proposal whose token never applied is handed out again.
+#[derive(Debug, Clone)]
+pub(crate) struct OwedSteps<T> {
+    steps: VecDeque<T>,
+    handed: Option<GameAction>,
+}
+
+impl<T> OwedSteps<T> {
+    pub(crate) fn new(steps: impl Into<VecDeque<T>>) -> Self {
+        Self {
+            steps: steps.into(),
+            handed: None,
+        }
+    }
+
+    /// Hands out the owed step as the action `issue` makes of it.
+    pub(crate) fn hand_out(
+        &mut self,
+        issue: impl FnOnce(&T) -> Option<GameAction>,
+    ) -> Option<GameAction> {
+        self.handed = self.steps.front().and_then(issue);
+        self.handed.clone()
+    }
+
+    /// Whether anything is still owed after the engine applied `action`.
+    fn applied(&mut self, action: &GameAction) -> bool {
+        if self.handed.as_ref() == Some(action) {
+            self.handed = None;
+            self.steps.pop_front();
+        }
+        !self.steps.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn owed(&self) -> &VecDeque<T> {
+        &self.steps
+    }
+}
+
+/// The engine's answer to an action an AI seat submitted.
+#[derive(Debug, Clone, Copy)]
+pub enum SubmissionOutcome<'a> {
+    Applied(&'a GameAction),
+    Rejected,
+}
+
+fn settle<T>(
+    owed: &RwLock<HashMap<PlayerId, OwedSteps<T>>>,
+    seat: PlayerId,
+    outcome: SubmissionOutcome<'_>,
+) {
+    let Ok(mut owed) = owed.write() else {
+        return;
+    };
+    let still_owed = match outcome {
+        SubmissionOutcome::Applied(action) => {
+            (owed.get_mut(&seat)).is_some_and(|steps| steps.applied(action))
+        }
+        SubmissionOutcome::Rejected => false,
+    };
+    if !still_owed {
+        owed.remove(&seat);
     }
 }
 
@@ -141,6 +357,104 @@ impl AiSession {
     /// Construct a neutral session with no per-player data.
     pub fn empty() -> Self {
         Self::default()
+    }
+
+    /// Settles what `seat` owes once the engine answered its submitted action: the step handed
+    /// out as an applied action is done, and a rejected action drops what the seat owes.
+    pub fn settle_owed_steps(&self, seat: PlayerId, outcome: SubmissionOutcome<'_>) {
+        settle(&self.zero_place_stop, seat, outcome);
+        settle(&self.prospective_fetch_follow_up, seat, outcome);
+    }
+
+    /// Records the casts `player` took back since its last pass. Called at every
+    /// decision, because the engine's list clears on a pass and on a land play.
+    pub(crate) fn note_reversed_casts(&self, state: &GameState, player: PlayerId) {
+        if state.cancelled_casts.is_empty() {
+            return;
+        }
+        if let Ok(mut reversed) = self.reversed_casts.write() {
+            reversed.retain(|cast| cast.turn == state.turn_number);
+            reversed.extend(
+                state
+                    .cancelled_casts
+                    .iter()
+                    .map(|&spell| ReversedCast::now(state, player, spell)),
+            );
+        }
+    }
+
+    /// Whether `action` casts a spell `player` took back this turn, with no land played since.
+    pub(crate) fn repeats_reversed_cast(
+        &self,
+        state: &GameState,
+        player: PlayerId,
+        action: &GameAction,
+    ) -> bool {
+        let GameAction::CastSpell { object_id, .. } = action else {
+            return false;
+        };
+        self.reversed_casts
+            .read()
+            .is_ok_and(|reversed| reversed.contains(&ReversedCast::now(state, player, *object_id)))
+    }
+
+    /// Records an unbounded take; any offer to a seat moves its levels up and uses up the plays.
+    pub(crate) fn note_declared_loop(&self, state: &GameState, action: &GameAction) {
+        let WaitingFor::LoopShortcut {
+            proposer,
+            certificate,
+            period,
+            ..
+        } = &state.waiting_for
+        else {
+            return;
+        };
+        let Ok(mut loops) = self.declared_loops.write() else {
+            return;
+        };
+        let signature = certificate.per_cycle.as_ref();
+        let count = match action {
+            GameAction::DeclareShortcut {
+                count: Fixed(n), ..
+            } => *n,
+            _ => 0,
+        };
+        let mut gains = signature.map_or_else(Default::default, |s| s.period.total_over(count));
+        gains.tokens_created.retain(|maker, _| maker == proposer);
+        gains.mana.retain(|(owner, _), _| owner == proposer);
+        gains.life.retain(|gainer, _| gainer == proposer);
+        gains.energy.retain(|owner, _| owner == proposer);
+        let gains = BTreeMap::from_iter(gains.axis_components());
+        let held = levels(state, *proposer);
+        let after = |axis: &_| held.get(axis).unwrap_or(&0) + gains.get(axis).unwrap_or(&0);
+        for known in loops.iter_mut().filter(|one| one.seat == *proposer) {
+            known.plays.extend(known.played(state));
+            (known.reaches.iter_mut())
+                .for_each(|(axis, (level, _))| *level = (*level).max(after(axis) - 1));
+        }
+        if count == 0 || signature.is_none_or(|s| s.bounding().is_some()) {
+            return;
+        }
+        loops.retain(|one| one.step == (state.turn_number, state.phase) && !one.is_offered(state));
+        loops.push(DeclaredLoop {
+            step: (state.turn_number, state.phase),
+            seat: *proposer,
+            objects: certificate.period_objects.clone(),
+            choices: period.choices().to_vec(),
+            rising: certificate.rising.clone(),
+            count,
+            reaches: (gains.iter())
+                .filter(|(axis, gain)| **gain > 0 && certificate.rising.contains(axis))
+                .map(|(axis, gain)| (*axis, (after(axis), gain / i64::from(count))))
+                .collect(),
+            plays: plays(state),
+        });
+    }
+
+    /// Whether `action` only repeats a declared loop that still pays its seat in full.
+    pub(crate) fn repeats_declared_loop(&self, state: &GameState, action: &GameAction) -> bool {
+        (self.declared_loops.read())
+            .is_ok_and(|loops| loops.iter().any(|one| one.is_repeated_by(state, action)))
     }
 
     /// Build a session from the current game state — populates per-player
@@ -184,6 +498,9 @@ impl AiSession {
             prospective_fetch_proposals: Arc::default(),
             pact_routes: Arc::default(),
             pact_proposals: Arc::default(),
+            zero_place_stop: Arc::default(),
+            reversed_casts: Arc::default(),
+            declared_loops: Arc::default(),
             #[cfg(test)]
             policy_registry_override: None,
             #[cfg(test)]
@@ -217,6 +534,33 @@ impl AiSession {
     /// Convenience constructor returning an `Arc<AiSession>` directly.
     pub fn arc_from_game(state: &GameState) -> Arc<Self> {
         Arc::new(Self::from_game(state))
+    }
+
+    /// This session's deck analysis and state-keyed memos, without what it learned or owes in
+    /// the game it played.
+    pub fn without_game_state(&self) -> Self {
+        Self {
+            deck_profile: self.deck_profile.clone(),
+            features: self.features.clone(),
+            plan: self.plan.clone(),
+            strategy: self.strategy.clone(),
+            synergy: self.synergy.clone(),
+            memory: Arc::default(),
+            projection_cache: Arc::clone(&self.projection_cache),
+            reachable_lines_cache: Arc::clone(&self.reachable_lines_cache),
+            prospective_fetch_prompt: Arc::default(),
+            prospective_fetch_follow_up: Arc::default(),
+            prospective_fetch_proposals: Arc::default(),
+            pact_routes: Arc::default(),
+            pact_proposals: Arc::default(),
+            zero_place_stop: Arc::default(),
+            reversed_casts: Arc::default(),
+            declared_loops: Arc::default(),
+            #[cfg(test)]
+            policy_registry_override: self.policy_registry_override.clone(),
+            #[cfg(test)]
+            projection_deadline_log: Arc::clone(&self.projection_deadline_log),
+        }
     }
 
     /// Populate per-player features on demand. No-op if already populated.
@@ -294,7 +638,7 @@ impl AiSession {
         }
 
         let key = ProjectionKey {
-            state_hash: quick_state_hash(base),
+            state_hash: cached_position_hash(base),
             turn_number: base.turn_number,
             active_player: base.active_player,
             ai_player,
@@ -332,7 +676,7 @@ impl AiSession {
         compute: impl FnOnce() -> Vec<(ComboLineId, ComboReachability)>,
     ) -> ReachableLines {
         let key = ReachableLinesKey {
-            state_hash: quick_state_hash(state),
+            state_hash: cached_position_hash(state),
             turn_number: state.turn_number,
             active_player: state.active_player,
             ai_player,
@@ -376,7 +720,7 @@ impl AiSession {
         horizon: ProjectionHorizon,
     ) -> Option<Arc<Projection>> {
         let key = ProjectionKey {
-            state_hash: quick_state_hash(base),
+            state_hash: cached_position_hash(base),
             turn_number: base.turn_number,
             active_player: base.active_player,
             ai_player,
@@ -449,6 +793,13 @@ impl SessionCache {
 
     pub fn clear(&mut self) {
         self.entry = None;
+    }
+
+    /// Keeps the cached deck analysis for another game state installed over the same decks.
+    pub fn forget_game_state(&mut self) {
+        if let Some((_, session)) = &mut self.entry {
+            *session = Arc::new(session.without_game_state());
+        }
     }
 }
 

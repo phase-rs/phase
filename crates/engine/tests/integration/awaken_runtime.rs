@@ -14,6 +14,7 @@
 //! printed/awaken mana costs are stamped via the scenario CardBuilder.
 
 use engine::game::keywords::object_has_effective_keyword_kind;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Duration, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
@@ -142,7 +143,7 @@ fn drive_to_settled(runner: &mut GameRunner, land: ObjectId, creature: ObjectId)
 
 fn land_counters(runner: &GameRunner, land: ObjectId) -> u32 {
     runner.state().objects[&land]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

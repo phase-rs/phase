@@ -1,0 +1,31 @@
+{
+  "autoPass": {
+    "0": {
+      "type": "UntilTurnBoundary",
+      "until": "EndOfCurrentTurn"
+    }
+  },
+  "scenario": "armed Pass turn, window passed to the opponent",
+  "viewer": 0,
+  "viewerInteraction": {
+    "attachmentFans": {},
+    "attachmentViews": {},
+    "authorizedSubmitters": [
+      1
+    ],
+    "autoPassRecommended": false,
+    "availability": {
+      "type": "waiting"
+    },
+    "canSubmit": false,
+    "opportunities": [],
+    "passTurnCancelSeats": [
+      0
+    ],
+    "waitingForKind": {
+      "code": "choose",
+      "simultaneous": null,
+      "terminal": false
+    }
+  }
+}

@@ -15,6 +15,7 @@
 
 use engine::game::combat::{AttackTarget, BlockHistoryPair};
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -155,7 +156,7 @@ fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
 }
 
 fn damage(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 /// Assert each creature is still on the battlefield with no damage marked.

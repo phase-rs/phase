@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Loop-shortcut certificate and proposal per_cycle signatures gain the Unbounded scope: unbounded-road and draw offers publish their per-repetition signature, which an older peer cannot parse"
+}

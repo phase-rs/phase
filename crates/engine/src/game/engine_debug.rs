@@ -1,3 +1,4 @@
+use crate::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use crate::types::ability::{
@@ -12,7 +13,7 @@ use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     ActionResult, DebugCardEntrySource, GameState, LiminalEntry, PendingDebugCardEntries,
-    WaitingFor,
+    SettleWitness, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId};
 use crate::types::player::{PlayerCounterKind, PlayerId};
@@ -164,8 +165,9 @@ pub fn apply_debug_action(
                     ));
                 }
                 super::sacrifice::SacrificeOutcome::NeedsReplacementChoice(player) => {
-                    state.waiting_for =
-                        super::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(super::replacement::replacement_choice_waiting_for(
+                        player, state,
+                    ));
                 }
             }
         }
@@ -253,10 +255,10 @@ pub fn apply_debug_action(
         } => {
             let obj = validate_object_mut(state, object_id)?;
             if let Some(p) = power {
-                obj.base_power = Some(p);
+                obj.set_copiable_base_power(Some(p));
             }
             if let Some(t) = toughness {
-                obj.base_toughness = Some(t);
+                obj.set_copiable_base_toughness(Some(t));
             }
             crate::game::layers::mark_layers_full(state);
         }
@@ -268,37 +270,44 @@ pub fn apply_debug_action(
         } => {
             let obj = validate_object_mut(state, object_id)?;
             if delta > 0 {
-                *obj.counters.entry(counter_type.clone()).or_insert(0) += delta as u32;
+                *obj.counters_mut(Reader::Outside)
+                    .entry(counter_type.clone())
+                    .or_insert(0) += delta as u32;
             } else if delta < 0 {
-                let remove_counter = if let Some(entry) = obj.counters.get_mut(&counter_type) {
-                    *entry = entry.saturating_sub(delta.unsigned_abs());
-                    *entry == 0
-                } else {
-                    false
-                };
+                let remove_counter =
+                    if let Some(entry) = obj.counters_mut(Reader::Outside).get_mut(&counter_type) {
+                        *entry = entry.saturating_sub(delta.unsigned_abs());
+                        *entry == 0
+                    } else {
+                        false
+                    };
                 if remove_counter {
-                    obj.counters.remove(&counter_type);
+                    obj.counters_mut(Reader::Outside).remove(&counter_type);
                 }
             }
             // Sync derived fields with counter map
             if matches!(counter_type, CounterType::Loyalty) {
                 let val = obj
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Loyalty)
                     .copied()
                     .unwrap_or(0);
-                obj.loyalty = Some(val);
+                obj.set_loyalty(Some(val));
             }
             if matches!(counter_type, CounterType::Defense) {
                 let val = obj
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Defense)
                     .copied()
                     .unwrap_or(0);
-                obj.defense = Some(val);
+                obj.set_defense(Some(val));
             }
             if matches!(counter_type, CounterType::Lore) && obj.class_level.is_some() {
-                let lore = obj.counters.get(&CounterType::Lore).copied().unwrap_or(0);
+                let lore = obj
+                    .counters(Reader::Outside)
+                    .get(&CounterType::Lore)
+                    .copied()
+                    .unwrap_or(0);
                 obj.class_level = Some((lore as u8).max(1));
             }
             crate::game::layers::mark_layers_full(state);
@@ -319,7 +328,7 @@ pub fn apply_debug_action(
             object_id,
             prepared,
         } => {
-            // CR 722.3a/b: Route through the single authority so the
+            // CR 723.3a/b: Route through the single authority so the
             // prepare-face gate and Became(Un)Prepared events are honored
             // instead of writing `obj.prepared` directly.
             validate_object_mut(state, object_id)?;
@@ -403,8 +412,8 @@ pub fn apply_debug_action(
                     // BASE-face snapshot (a live snapshot bakes active
                     // continuous modifications into the restored card), keeps a
                     // flipped permanent's stashed normal half, refuses
-                    // double-faced and melded permanents (CR 712.16 /
-                    // CR 730.2j), and emits the `TurnedFaceDown` event the
+                    // double-faced and melded permanents (CR 712.13 / CR 713.7 /
+                    // CR 731.2j), and emits the `TurnedFaceDown` event the
                     // triggers observe.
                     //
                     // CR 708.2b — "A face-down permanent can't be turned face
@@ -413,7 +422,7 @@ pub fn apply_debug_action(
                     // `was_face_down` guard rather than being re-asserted.
                     (true, false) if on_battlefield => {
                         // The guard already excludes the face-down case, so a
-                        // refusal here is the CR 712.16 / CR 730.2j class.
+                        // refusal here is the CR 712.13 / CR 713.7 / CR 731.2j class.
                         // Report it, mirroring the face-up arm's error stance,
                         // rather than silently doing nothing.
                         if !crate::game::effects::turn_face_down::turn_permanent_face_down(
@@ -425,7 +434,7 @@ pub fn apply_debug_action(
                         ) {
                             return Err(EngineError::InvalidAction(
                                 "Debug: a double-faced or melded permanent can't be turned \
-                                 face down (CR 712.16 / CR 730.2j)"
+                                 face down (CR 712.13 / CR 713.7 / CR 731.2j)"
                                     .to_string(),
                             ));
                         }
@@ -524,6 +533,9 @@ pub fn apply_debug_action(
                 .life;
             // CR 119.5: setting life gains or loses the exact difference from the player's own
             // stored field. In a shared-life format the writer applies it to the team's total.
+            if life < current_life {
+                crate::game::game_record::note_life_loss(state, player_id, None);
+            }
             apply_final_life_change(state, player_id, i64::from(life) - i64::from(current_life));
         }
 
@@ -594,11 +606,8 @@ pub fn apply_debug_action(
             validate_player(state, player_id)?;
             if enabled {
                 // Delegate to the single write authority; record the six Mana axes.
-                state.mark_unbounded_loop(
-                    player_id,
-                    &super::mana_payment::INFINITE_MANA_AXES,
-                    &super::mana_payment::INFINITE_MANA_AXES,
-                );
+                let axes = super::mana_payment::infinite_mana_axes(player_id);
+                state.mark_unbounded_loop(player_id, &axes, &axes);
                 // CR 500.5 debug exemption marker: tag this player's Mana axes as the debug
                 // toggle so the end-of-step keep-gate suppresses the empty for them only (a
                 // loop-backed Mana axis, absent from this set, drains and de-realizes instead).
@@ -624,9 +633,9 @@ pub fn apply_debug_action(
             // CR 701.20a: every reveal lease is bound to a stack entry that
             // this jump just removed.
             state.release_all_stack_bound_reveals();
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: active_player,
-            };
+            });
         }
 
         DebugAction::RunStateBasedActions => {
@@ -696,6 +705,7 @@ pub fn apply_debug_action(
             // engine-driven token creation — debug spawns can give bodies the
             // counters they need to survive SBA without bypassing CR 614.
             let spec = crate::types::proposed_event::TokenSpec {
+                required_attack: None,
                 script_name: characteristics.display_name.clone(),
                 characteristics,
                 static_abilities: Vec::new(),
@@ -709,6 +719,8 @@ pub fn apply_debug_action(
                 attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
+                copied_face: None,
+                blocking_choice: Default::default(),
             };
             let proposed = ProposedEvent::CreateToken {
                 redirected_to: None,
@@ -763,8 +775,9 @@ pub fn apply_debug_action(
                 }
                 super::replacement::ReplacementResult::Prevented => {}
                 super::replacement::ReplacementResult::NeedsChoice(player) => {
-                    state.waiting_for =
-                        super::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(super::replacement::replacement_choice_waiting_for(
+                        player, state,
+                    ));
                 }
             }
         }
@@ -869,7 +882,7 @@ fn apply_debug_life_change(
                 false,
                 false,
             )?;
-            state.waiting_for = waiting_for;
+            state.set_waiting_for(waiting_for);
         }
         // CR 616.1: the authority installed the replacement-order prompt; its
         // resume path owns the event's triggers and SBAs.
@@ -972,7 +985,7 @@ fn apply_debug_counter_gain(
         false,
         false,
     )?;
-    state.waiting_for = waiting_for;
+    state.set_waiting_for(waiting_for);
     Ok(())
 }
 
@@ -1175,6 +1188,7 @@ fn enter_battlefield_with_etb(
         enter_transformed: false,
         face_down_profile: None,
         with_entry_effect: None,
+        host_restriction: None,
         co_entrants: None,
         merged_departure: None,
         face_down_in_exile: crate::types::ability::ExileConcealment::Public,
@@ -1218,7 +1232,7 @@ fn enter_battlefield_with_etb(
         }
         ReplacementResult::Prevented => {}
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
         }
     }
 }
@@ -1258,7 +1272,9 @@ fn route_debug_token_to_battlefield(
         staged.base_defense,
     );
     let copy = CopyTokenSpec {
+        required_attack: None,
         blocking_attacker: None,
+        blocking_choice: Default::default(),
         values: Box::new(values.clone()),
         display: super::game_object::DisplayIdentity {
             token_art: None,
@@ -1297,6 +1313,7 @@ fn route_debug_token_to_battlefield(
     state.liminal_entries.insert(
         object_id,
         LiminalEntry {
+            required_attack: None,
             blocking_attacker: None,
             copy_settlement: None,
             object: crate::types::game_state::LiminalEntrant::Token(
@@ -1345,7 +1362,9 @@ fn route_debug_token_to_battlefield(
                     state.liminal_entries.remove(&object_id);
                 }
                 ReplacementResult::NeedsChoice(player) => {
-                    state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(replacement::replacement_choice_waiting_for(
+                        player, state,
+                    ));
                 }
             }
         }
@@ -1498,6 +1517,8 @@ pub fn create_debug_cards(
         );
         ActionResult::applied(events, state.waiting_for.clone())
     };
+    // CR 117.5: the created cards may change what the last settle found.
+    state.settle_witness = SettleWitness::default();
     result.events.push(GameEvent::DebugActionUsed {
         player_id: actor,
         description,
@@ -1574,7 +1595,7 @@ fn drain_debug_card_entries(
         pending.remaining -= 1;
         let entry = route_debug_create_to_battlefield(state, object_id, true, pending.attach_to);
         events.extend(entry.events);
-        state.waiting_for = entry.waiting_for;
+        state.set_waiting_for(entry.waiting_for);
 
         if !matches!(state.waiting_for, WaitingFor::Priority { .. })
             || state.resolution_stack.capture_child_boundary() > child_stack_start
@@ -2372,8 +2393,8 @@ mod tests {
             .expect("TokenCreated event should fire");
         let token = state.objects.get(&token_id).expect("token remains live");
 
-        assert_eq!(token.power, Some(4));
-        assert_eq!(token.toughness, Some(5));
+        assert_eq!(token.power(Reader::Outside), Some(4));
+        assert_eq!(token.toughness(Reader::Outside), Some(5));
     }
 
     #[test]
@@ -2427,7 +2448,9 @@ mod tests {
             .expect("token should still exist on battlefield after SBA");
         assert_eq!(obj.zone, Zone::Battlefield);
         assert_eq!(
-            obj.counters.get(&CounterType::Plus1Plus1).copied(),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
             Some(2),
             "token should carry the 2 +1/+1 counters supplied at create-time",
         );
@@ -2501,7 +2524,7 @@ mod tests {
             .objects
             .get_mut(&object_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Plus1Plus1, 1);
 
         let result = crate::game::engine::apply(
@@ -2538,10 +2561,10 @@ mod tests {
         let source = state.objects.get_mut(&source_id).unwrap();
         source.base_card_types.core_types.push(CoreType::Creature);
         source.card_types.core_types.push(CoreType::Creature);
-        source.base_power = Some(2);
-        source.power = Some(2);
-        source.base_toughness = Some(3);
-        source.toughness = Some(3);
+        source.set_copiable_base_power(Some(2));
+        source.set_power(Some(2));
+        source.set_copiable_base_toughness(Some(3));
+        source.set_toughness(Some(3));
 
         let result = crate::game::engine::apply(
             &mut state,
@@ -2581,8 +2604,8 @@ mod tests {
         assert!(token.is_token);
         assert_eq!(token.controller, PlayerId(1));
         assert_eq!(token.name, "Copy Source");
-        assert_eq!(token.power, Some(2));
-        assert_eq!(token.toughness, Some(3));
+        assert_eq!(token.power(Reader::Outside), Some(2));
+        assert_eq!(token.toughness(Reader::Outside), Some(3));
     }
 
     #[test]
@@ -2928,7 +2951,7 @@ mod tests {
         let obj = &state.objects[&staged];
         assert_eq!(obj.zone, Zone::Battlefield);
         assert!(
-            obj.counters.is_empty(),
+            obj.counters(Reader::Outside).is_empty(),
             "a debug-staged entry must not receive delivery-tail counters"
         );
         assert_eq!(
@@ -3032,7 +3055,7 @@ mod tests {
             .objects
             .get_mut(&object_id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Generic("test".to_string()), 1);
 
         crate::game::engine::apply(
@@ -3046,7 +3069,9 @@ mod tests {
         )
         .expect("the largest representable decrement must saturate safely");
 
-        assert!(state.objects[&object_id].counters.is_empty());
+        assert!(state.objects[&object_id]
+            .counters(Reader::Outside)
+            .is_empty());
     }
 
     #[test]
@@ -3315,7 +3340,7 @@ mod tests {
 
         pub(super) fn p1p1(runner: &GameRunner, id: ObjectId) -> u32 {
             runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -3378,7 +3403,8 @@ mod tests {
                         player_id,
                         amount,
                         new_total,
-                    } => Some((*player_id, *amount, new_total.0)),
+                        ..
+                    } => Some((*player_id, *amount, new_total.total())),
                     _ => None,
                 })
                 .collect()
@@ -3600,7 +3626,7 @@ mod tests {
         fn assert_shadow_toughness_one(runner: &mut GameRunner, shadow: ObjectId) {
             crate::game::layers::evaluate_layers(runner.state_mut());
             assert_eq!(
-                runner.state().objects[&shadow].toughness,
+                runner.state().objects[&shadow].toughness(Reader::Outside),
                 Some(1),
                 "reach guard: Death's Shadow is 1 toughness at 12 life"
             );
@@ -5974,7 +6000,7 @@ mod tests {
             }
 
             /// S1: every player-counter kind and energy lands as one real
-            /// placement event (CR 122.1; CR 728.1 rad; CR 107.14 energy).
+            /// placement event (CR 122.1; CR 729.1 rad; CR 107.14 energy).
             #[test]
             fn s01_every_counter_kind_and_energy_lands_as_a_placement_event() {
                 let mut runner = debug_runner(scenario());

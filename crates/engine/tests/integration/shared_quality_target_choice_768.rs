@@ -1,5 +1,6 @@
 //! Announcement of multi-target declarations with a shared-quality restriction.
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeSet;
 
 use engine::ai_support::{candidate_actions, legal_actions};
@@ -229,7 +230,12 @@ fn unbury_excludes_mode_without_a_pair_and_keeps_single_target_mode() {
     };
     assert_eq!(*player, P0);
     // CR 601.2c: the mode with no legal pair is unavailable.
-    assert_eq!(unavailable_modes, &[1]);
+    assert_eq!(
+        unavailable_modes,
+        &[engine::types::game_state::UnavailableMode::no_legal_target(
+            1
+        )]
+    );
     select_mode(&mut runner, 0);
     offers(&runner, 0, &[goblin, elf]);
     choose(&mut runner, elf);
@@ -725,7 +731,10 @@ fn rivals_duel_resolution(give_shared_type: bool) {
     if give_shared_type {
         assert_eq!(fought, [false, false], "the Duel didn't resolve");
         for id in [goblin, elf] {
-            assert_eq!(runner.state().objects[&id].damage_marked, 0);
+            assert_eq!(
+                runner.state().objects[&id].damage_marked(Reader::Outside),
+                0
+            );
         }
     } else {
         assert_eq!(fought, [true, true], "the Piker and the Elves fought");

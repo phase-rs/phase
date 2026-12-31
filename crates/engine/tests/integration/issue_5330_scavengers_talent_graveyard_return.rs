@@ -5,6 +5,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/5330
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::targeting::find_legal_targets;
 use engine::parser::parse_oracle_text;
@@ -238,7 +239,7 @@ fn scavengers_talent_level3_end_step_returns_creature_with_finality() {
             .state()
             .objects
             .get(&gy_creature)
-            .and_then(|o| o.counters.get(&CounterType::Finality))
+            .and_then(|o| o.counters(Reader::Outside).get(&CounterType::Finality))
             .copied(),
         Some(1),
         "returned creature must enter with a finality counter"

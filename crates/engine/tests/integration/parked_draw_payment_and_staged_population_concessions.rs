@@ -15,6 +15,7 @@
 //! is replaced by an opponent's skip effect, as the Vortex tests it reuses.
 
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -130,7 +131,7 @@ fn a_concession_inside_a_parked_draw_payment_then_one_inside_a_population_each_s
         .objects
         .get_mut(&vortex)
         .expect("Psychic Vortex exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Age, 1);
     for (aura, host) in [
         (p2_hyena, p2_creature),

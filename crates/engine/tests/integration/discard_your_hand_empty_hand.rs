@@ -1022,3 +1022,92 @@ fn miasma_demon_empty_hand_discard_triggers_no_reflexive() {
         "the -2/-2 killed the 2/2"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Flux — the per-seat "discards any number of cards" prompt (discard only).
+// ---------------------------------------------------------------------------
+
+const FLUX: &str =
+    "Each player discards any number of cards, then draws that many cards.\nDraw a card.";
+
+/// CR 107.1c + CR 101.4: "any number" lets each player choose zero (Flux
+/// rulings: "Each player chooses how many cards they would like to discard.
+/// That number may be 0." and "The discard is forced even though you choose how
+/// many to discard."). Each seat's prompt carries no floor (`min_count` 0, absent
+/// on the wire), so P0's empty answer is accepted and P1's one-card answer
+/// discards that card.
+///
+/// Scope: this test covers only the per-seat discard prompt and the discards.
+/// It makes no claim about the cards Flux draws afterwards.
+#[test]
+fn flux_each_player_may_discard_zero() {
+    assert_zero_unimplemented(FLUX, "Flux", &["Sorcery"]);
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let flux = scenario
+        .add_spell_to_hand_from_oracle(P0, "Flux", false, FLUX)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let p0_kept = [
+        scenario.add_card_to_hand(P0, "P0 Held A"),
+        scenario.add_card_to_hand(P0, "P0 Held B"),
+    ];
+    let p1_cards = [
+        scenario.add_card_to_hand(P1, "P1 Held A"),
+        scenario.add_card_to_hand(P1, "P1 Held B"),
+    ];
+    with_named_library(&mut scenario, P0, &library_names("P0", 4));
+    with_named_library(&mut scenario, P1, &library_names("P1", 4));
+    let mut runner = scenario.build();
+
+    cast(&mut runner, flux);
+    runner.advance_until_stack_empty();
+    let mut p0_prompted = false;
+    let mut p1_prompted = false;
+    for _ in 0..4 {
+        let WaitingFor::DiscardChoice {
+            player,
+            up_to,
+            min_count,
+            ..
+        } = runner.state().waiting_for.clone()
+        else {
+            break;
+        };
+        assert!(up_to, "\"any number\" is an up-to choice");
+        assert_eq!(min_count, 0, "\"any number\" has no floor");
+        let wire = serde_json::to_string(&runner.state().waiting_for).unwrap();
+        assert!(
+            !wire.contains("\"min_count\""),
+            "a floor of 0 is absent on the wire: {wire}"
+        );
+        let cards = if player == P0 {
+            p0_prompted = true;
+            vec![]
+        } else {
+            p1_prompted = true;
+            vec![p1_cards[0]]
+        };
+        runner
+            .act(GameAction::SelectCards { cards })
+            .expect("each player's chosen number is accepted, zero included");
+        runner.advance_until_stack_empty();
+    }
+    assert!(p0_prompted && p1_prompted, "both seats chose (not a no-op)");
+    assert_settled_priority(&runner, "Flux resolved");
+
+    assert_eq!(zone(&runner, flux), Zone::Graveyard, "reach: Flux resolved");
+    for card in p0_kept {
+        assert_eq!(zone(&runner, card), Zone::Hand, "P0 discarded zero");
+    }
+    assert_eq!(
+        zone(&runner, p1_cards[0]),
+        Zone::Graveyard,
+        "P1 discarded the chosen card"
+    );
+    assert_eq!(
+        zone(&runner, p1_cards[1]),
+        Zone::Hand,
+        "P1 kept the unchosen card"
+    );
+}

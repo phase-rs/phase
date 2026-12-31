@@ -15,6 +15,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones;
 use engine::types::ability::{ChosenAttribute, EffectKind, ResolvedAbility, TargetRef};
@@ -78,8 +79,11 @@ fn karn_stand_in_has_its_printed_loyalty() {
         let r = sc.build();
         let object = &r.state().objects[&id];
         assert_eq!(object.base_loyalty, Some(loyalty));
-        assert_eq!(object.loyalty, Some(loyalty));
-        assert_eq!(object.counters[&CounterType::Loyalty], loyalty);
+        assert_eq!(object.loyalty(Reader::Outside), Some(loyalty));
+        assert_eq!(
+            object.counters(Reader::Outside)[&CounterType::Loyalty],
+            loyalty
+        );
     }
 }
 
@@ -99,20 +103,21 @@ fn make_into_siege(r: &mut GameRunner, id: ObjectId, protector: PlayerId, defens
     obj.card_types.core_types.push(CoreType::Battle);
     obj.card_types.subtypes = vec!["Siege".to_string()];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
-    obj.defense = Some(defense);
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
+    obj.set_defense(Some(defense));
     obj.base_defense = Some(defense);
-    obj.counters.insert(CounterType::Defense, defense);
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Defense, defense);
     obj.chosen_attributes
         .push(ChosenAttribute::Player(protector));
 }
 
 fn loyalty(r: &GameRunner, karn: ObjectId) -> u32 {
     r.state().objects[&karn]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Loyalty)
         .copied()
         .unwrap_or(0)
@@ -281,7 +286,7 @@ fn battlesphere_attacks_player_with_no_planeswalker_on_board() {
     let seen = settle(&mut r, &mut ev, true, 3);
     assert!(seen.optional && seen.tap_prompt && !seen.target_prompt);
     assert_eq!(tapped(&r, &myr), 3);
-    assert_eq!(r.state().objects[&sphere].power, Some(7));
+    assert_eq!(r.state().objects[&sphere].power(Reader::Outside), Some(7));
     assert_eq!(life(&r, P1), 17);
     assert_eq!(damage_from(&ev, sphere), vec![(TargetRef::Player(P1), 3)]);
 }
@@ -304,7 +309,7 @@ fn battlesphere_attacks_planeswalker_damages_the_planeswalker_not_its_controller
     let seen = settle(&mut r, &mut ev, true, 2);
     assert!(seen.optional && seen.tap_prompt && !seen.target_prompt);
     assert_eq!(tapped(&r, &myr), 2);
-    assert_eq!(r.state().objects[&sphere].power, Some(6));
+    assert_eq!(r.state().objects[&sphere].power(Reader::Outside), Some(6));
     assert_eq!(loyalty(&r, karn), 3);
     assert_eq!(loyalty(&r, decoy), 5);
     assert_eq!((life(&r, P0), life(&r, P1), life(&r, P2)), (20, 20, 20));
@@ -328,10 +333,17 @@ fn battlesphere_attacks_battle_pumps_but_damages_nothing() {
     let seen = settle(&mut r, &mut ev, true, 3);
     assert!(seen.optional && seen.tap_prompt && !seen.target_prompt);
     assert_eq!(tapped(&r, &myr), 3);
-    assert_eq!(r.state().objects[&sphere].power, Some(7), "pump happened");
+    assert_eq!(
+        r.state().objects[&sphere].power(Reader::Outside),
+        Some(7),
+        "pump happened"
+    );
     assert_eq!(deal_damage_resolutions(&ev, sphere), 1);
     assert_eq!(damage_from(&ev, sphere), vec![]);
-    assert_eq!(r.state().objects[&siege].counters[&CounterType::Defense], 5);
+    assert_eq!(
+        r.state().objects[&siege].counters(Reader::Outside)[&CounterType::Defense],
+        5
+    );
     assert_eq!(loyalty(&r, karn), 5);
     assert_eq!((life(&r, P0), life(&r, P1), life(&r, P2)), (20, 20, 20));
 }
@@ -391,7 +403,11 @@ fn battlesphere_returned_as_a_new_object_gets_no_pump() {
     // Positive control: the damage still reached the player the old object was attacking.
     assert_eq!(life(&r, P1), 18);
     r.state_mut().layers_dirty.mark_full();
-    assert_eq!(r.state().objects[&sphere].power, Some(4), "no leaked +X");
+    assert_eq!(
+        r.state().objects[&sphere].power(Reader::Outside),
+        Some(4),
+        "no leaked +X"
+    );
 }
 
 /// The prompt is shown and answered with an empty selection. X = 0.
@@ -406,7 +422,7 @@ fn battlesphere_tap_zero_pumps_and_damages_nothing() {
     let seen = settle(&mut r, &mut ev, true, 0);
     assert!(seen.optional && seen.tap_prompt);
     assert_eq!(tapped(&r, &myr), 0);
-    assert_eq!(r.state().objects[&sphere].power, Some(4));
+    assert_eq!(r.state().objects[&sphere].power(Reader::Outside), Some(4));
     assert_eq!(life(&r, P1), 20);
     assert_eq!(damage_from(&ev, sphere), vec![]);
 }
@@ -1018,8 +1034,8 @@ fn printed_recipient_mutations_respect_live_and_departure_timing() {
                 if blink {
                     // CR 306.5b + CR 306.5c: the returned incarnation has fresh printed loyalty.
                     assert_eq!(object.base_loyalty, Some(5));
-                    assert_eq!(object.loyalty, Some(5));
-                    assert_eq!(object.counters[&CounterType::Loyalty], 5);
+                    assert_eq!(object.loyalty(Reader::Outside), Some(5));
+                    assert_eq!(object.counters(Reader::Outside)[&CounterType::Loyalty], 5);
                 }
                 assert!(!b
                     .r
@@ -1096,8 +1112,8 @@ fn recipient_retirement_ends_every_incoming_attack_but_keeps_a_player_attack() {
         assert_eq!(object.incarnation != pin.incarnation, blink);
         if blink {
             assert_eq!(object.base_loyalty, Some(5));
-            assert_eq!(object.loyalty, Some(5));
-            assert_eq!(object.counters[&CounterType::Loyalty], 5);
+            assert_eq!(object.loyalty(Reader::Outside), Some(5));
+            assert_eq!(object.counters(Reader::Outside)[&CounterType::Loyalty], 5);
         }
         assert!(b
             .r
@@ -1209,7 +1225,7 @@ fn printed_battlesphere_with_no_untapped_myr_reaches_optional_without_damage() {
     let mut events = Vec::new();
     let seen = settle(&mut r, &mut events, true, 0);
     assert!(seen.optional && !seen.tap_prompt);
-    assert_eq!(r.state().objects[&sphere].power, Some(4));
+    assert_eq!(r.state().objects[&sphere].power(Reader::Outside), Some(4));
     assert_eq!(damage_from(&events, sphere), vec![]);
     assert_eq!((life(&r, P0), life(&r, P1), life(&r, P2)), (20, 20, 20));
 }
@@ -1424,7 +1440,10 @@ fn interactive_excess_and_candidates_use_the_current_exact_recipient() {
                     assert!(outcome.state().objects[&b.attacker]
                         .attachments
                         .contains(&b.rancor));
-                    assert_eq!(b.r.state().objects[&b.attacker].power, Some(6));
+                    assert_eq!(
+                        b.r.state().objects[&b.attacker].power(Reader::Outside),
+                        Some(6)
+                    );
                     assert!(b.r.state().objects[&b.attacker]
                         .has_keyword(&engine::types::keywords::Keyword::Trample));
                 }
@@ -1617,7 +1636,10 @@ fn blocked_trampler_with_no_blocker_and_no_attacked_planeswalker_assigns_nothing
     let mut b = damage_authority_board(false, false, 10);
     let outcome = b.r.cast(b.rancor).target_object(b.attacker).resolve();
     outcome.assert_zone(&[b.rancor], Zone::Battlefield);
-    assert_eq!(b.r.state().objects[&b.attacker].power, Some(6));
+    assert_eq!(
+        b.r.state().objects[&b.attacker].power(Reader::Outside),
+        Some(6)
+    );
     assert!(
         b.r.state().objects[&b.attacker].has_keyword(&engine::types::keywords::Keyword::Trample)
     );
@@ -1990,7 +2012,10 @@ fn raid_bombardment_deals_damage_only_for_the_creature_attacking_a_player() {
     settle(&mut r, &mut ev, true, 0);
     assert_eq!(deal_damage_resolutions(&ev, ench), 2);
     assert_eq!(damage_from(&ev, ench), vec![(TargetRef::Player(P1), 1)]);
-    assert_eq!(r.state().objects[&siege].counters[&CounterType::Defense], 5);
+    assert_eq!(
+        r.state().objects[&siege].counters(Reader::Outside)[&CounterType::Defense],
+        5
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2075,7 +2100,13 @@ fn animated_cavalcade_attacking_damages_what_the_triggering_creature_attacks() {
                 .contains(&CoreType::Creature),
             "reach guard: Opalescence animates Cavalcade"
         );
-        assert_eq!((cavalcade.power, cavalcade.toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (
+                cavalcade.power(Reader::Outside),
+                cavalcade.toughness(Reader::Outside)
+            ),
+            (Some(2), Some(2))
+        );
     }
     attack(
         &mut r,

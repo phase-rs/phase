@@ -97,8 +97,10 @@ and persisted `ja-JP` normalization use the existing preferences store.
 This catalog localizes UI text, not card identity, Oracle text, engine-authored
 messages, or rules execution. Japanese card content uses the existing MTGJSON/Scryfall display-data pipeline:
 `oracle-gen --sidecar-dir client/public` emits `card-data.ja.json`, and
-`scripts/gen-scryfall-locale-images.sh` emits `scryfall-images.v2.ja.json`.
-Both files are in `data-files.json` for publication alongside other locales.
+`scripts/gen-scryfall-locale-images.sh` emits the per-oracle art shards
+`scryfall-images.v2.ja.shard-<prefix>.json`, projected from a whole map it
+keeps unpublished in `data/scryfall-locale-images/`. The text sidecar and the
+shard family are in `data-files.json` for publication alongside other locales.
 Regenerate and publish these assets when enabling Japanese; UI catalogs alone
 do not provide card content. Names and printed text currently cover single-faced
 cards, following the existing exporter restriction. Art keeps the chosen printing

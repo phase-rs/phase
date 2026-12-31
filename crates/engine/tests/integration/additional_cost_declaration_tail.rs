@@ -13,6 +13,7 @@
 //!
 //! Oracle text below is from Scryfall.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -1163,8 +1164,14 @@ fn escaped_divided_spell_keeps_its_division() {
     assert_eq!(pool(&runner), 0, "X=3 plus {{R}}{{R}}");
     runner.act(GameAction::PassPriority).expect("P0 passes");
     runner.act(GameAction::PassPriority).expect("P1 passes");
-    assert_eq!(runner.state().objects[&ogre].damage_marked, 2);
-    assert_eq!(runner.state().objects[&bear].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&ogre].damage_marked(Reader::Outside),
+        2
+    );
+    assert_eq!(
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
+        1
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2917,7 +2924,6 @@ const EVERFLOWING_CHALICE: &str = "Multikicker {2} (You may pay an additional {2
 const FIST_OF_SUNS: &str =
     "You may pay {W}{U}{B}{R}{G} rather than pay the mana cost for spells you cast.";
 const KRRIK_GRANT: &str = "For each {B} in a cost, you may pay 2 life rather than pay that mana.";
-const ENSLAVE: &str = "Enchant creature\nYou control enchanted creature.\nAt the beginning of your upkeep, enchanted creature deals 1 damage to its owner.";
 
 fn board() -> GameScenario {
     let mut scenario = GameScenario::new();
@@ -3042,6 +3048,20 @@ fn finish_payment(runner: &mut GameRunner, spell: ObjectId) -> bool {
 fn verdict(runner: &GameRunner, spell: ObjectId) -> engine::game::ReservationVerdict {
     engine::game::oracle_alternative_reservation_verdict(runner.state(), P0, spell)
         .expect("reach: the spell has an Oracle alternative")
+}
+
+fn verdict_with_budget(
+    runner: &GameRunner,
+    spell: ObjectId,
+    budget: usize,
+) -> engine::game::ReservationVerdict {
+    engine::game::oracle_alternative_reservation_verdict_with_budget(
+        runner.state(),
+        P0,
+        spell,
+        budget,
+    )
+    .expect("reach: the spell has an Oracle alternative")
 }
 
 /// Demon of Death's Gate in hand, `corpses` Walking Corpses, Ashnod's Altar,
@@ -3301,10 +3321,16 @@ fn altar_without_spare_fuel_cant_pay_the_floor() {
 
 /// CR 118.3 + CR 601.2h: Blood Pets ("Sacrifice this creature: Add {B}.") the
 /// alternative sacrifices can't also make its floored {3}: with exactly three
-/// it isn't offered; with six, three pay the leg and three the mana.
+/// it isn't offered; with six, three pay the leg and three the mana. Manually,
+/// the player activates the three spare Pets; under automatic payment
+/// (CR 118.10) the planner skips the three held Pets and spends the spares.
 #[test]
 fn self_sacrificing_fuel_held_for_the_leg_cant_pay_the_floor() {
-    for (pets, offered_now) in [(3, false), (6, true)] {
+    for (pets, offered_now, payment_mode) in [
+        (3, false, CastPaymentMode::Auto),
+        (6, true, CastPaymentMode::Manual),
+        (6, true, CastPaymentMode::Auto),
+    ] {
         let mut scenario = board();
         add_trinisphere(&mut scenario);
         let pets = creatures(
@@ -3318,16 +3344,27 @@ fn self_sacrificing_fuel_held_for_the_leg_cant_pay_the_floor() {
         let mut runner = scenario.build();
         assert_eq!(offered(&runner, demon), offered_now, "{} Pets", pets.len());
 
-        let trail = cast(
-            &mut runner,
-            demon,
-            &Answers {
-                picks: pets[..3].to_vec(),
-                ..ACCEPT_BOTH
-            },
-        );
+        let answers = Answers {
+            picks: pets[..3].to_vec(),
+            ..ACCEPT_BOTH
+        };
+        let trail = if payment_mode == CastPaymentMode::Manual {
+            manual_cast(&mut runner, demon, &answers)
+        } else {
+            cast(&mut runner, demon, &answers)
+        };
 
-        if offered_now {
+        if offered_now && payment_mode == CastPaymentMode::Auto {
+            assert!(
+                trail.events.iter().any(
+                    |e| matches!(e, GameEvent::SpellCast { object_id, .. } if *object_id == demon)
+                ),
+                "automatic payment commits with the spare Pets: {:?}",
+                trail.prompts
+            );
+            assert_eq!(life(&runner), 14);
+            assert!(pets.iter().all(|&p| zone(&runner, p) == Zone::Graveyard));
+        } else if offered_now {
             // CR 605.3a: sacrificial mana is the player's to activate.
             for &pet in &pets[3..] {
                 runner
@@ -3669,7 +3706,7 @@ fn chalices_then_zahid(kicks: [u32; 2]) -> (GameRunner, ObjectId, Vec<ObjectId>)
         runner.pass_both_players();
         assert_eq!(
             runner.state().objects[&chalice]
-                .counters
+                .counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Generic(
                     "charge".into()
                 ))
@@ -3767,17 +3804,80 @@ fn summoning_sick_flyers_are_held_without_a_search() {
 /// Twenty active Birds and nineteen Spheres: {19}{W} is payable with nothing
 /// held, but every hold of four leaves sixteen mana. C(20, 4) = 4,845
 /// assignments exceed the budget, so the alternative stays offered.
+///
+/// This act path is what pins the production budget: no assignment pays here
+/// (every hold leaves 16 of the 20 mana, so a Witness is impossible), so the
+/// offer reaches OptionalCostChoice only if the search at
+/// `RESERVATION_PROBE_BUDGET` ends Exhausted. A Rejected verdict would withdraw
+/// the alternative and the cast would not reach the choice. The compile-time
+/// guard holds the budget under C(20, 4). The act path alone does not tell
+/// Exhausted from a Witness, but no hold pays on this board. The same search is
+/// asserted Exhausted at a small budget on small boards
+/// (`a_small_reservation_budget_is_exhausted_by_seventy_holds`,
+/// `the_production_reservation_budget_settles_a_search_a_small_one_exhausts`).
+/// This test no longer calls the verdict directly, so it runs the 4,096-probe
+/// search only inside the cast.
 #[test]
 fn reservation_search_past_its_budget_keeps_the_offer() {
     let (mut runner, sephara, _) = sephara_with_birds(20, false, 19, &[]);
     const { assert!(engine::game::RESERVATION_PROBE_BUDGET < 4_845) };
-    assert_eq!(
-        verdict(&runner, sephara),
-        engine::game::ReservationVerdict::Exhausted
-    );
     let first = cast_action(&runner, sephara);
     runner.act(first).expect("the cast starts");
     assert_eq!(runner.waiting_for_kind(), "OptionalCostChoice");
+}
+
+/// Eight active Birds and seven Spheres: {7}{W} is payable with nothing held (a
+/// Bird makes the {W}), but every hold of four leaves four Birds, making four of
+/// the eight mana.
+/// The search tries C(8, 4) = 70 holds, each refused, and runs out of budget when
+/// the count passes it: 64 and 69 are Exhausted, 70 finishes with every hold
+/// refused. The same `assign_reserved_legs` search runs as at the production
+/// budget; only the budget differs, and the verdict depends only on whether the
+/// hold count exceeds it, so this board is the 20-Bird one in miniature.
+#[test]
+fn a_small_reservation_budget_is_exhausted_by_seventy_holds() {
+    let (runner, sephara, birds) = sephara_with_birds(8, false, 7, &[]);
+    assert_eq!(birds.len(), 8, "reach: all eight Birds are in play");
+    for (budget, expected) in [
+        (64, engine::game::ReservationVerdict::Exhausted),
+        (69, engine::game::ReservationVerdict::Exhausted),
+        // Reach: the search is not cut short and refuses all 70 holds, so the
+        // Exhausted verdicts above come from the budget, not from the fixture.
+        (70, engine::game::ReservationVerdict::Rejected),
+    ] {
+        assert_eq!(
+            verdict_with_budget(&runner, sephara, budget),
+            expected,
+            "budget {budget}"
+        );
+    }
+}
+
+/// Ten active Birds and nine Spheres: C(10, 4) = 210 holds, all refused. A budget
+/// of 64 runs out, while the production entry, which passes
+/// `RESERVATION_PROBE_BUDGET`, finishes the 210 and rejects. Together with the
+/// compile-time guard on the 20-Bird test this pins the production budget between
+/// 210 and 4,844; equality with the constant holds because the wrapper
+/// `reserved_alternative_verdict` is one line forwarding it.
+#[test]
+fn the_production_reservation_budget_settles_a_search_a_small_one_exhausts() {
+    const { assert!(engine::game::RESERVATION_PROBE_BUDGET >= 210) };
+    let (runner, sephara, _) = sephara_with_birds(10, false, 9, &[]);
+    for (budget, expected) in [
+        (64, engine::game::ReservationVerdict::Exhausted),
+        (209, engine::game::ReservationVerdict::Exhausted),
+        (210, engine::game::ReservationVerdict::Rejected),
+    ] {
+        assert_eq!(
+            verdict_with_budget(&runner, sephara, budget),
+            expected,
+            "budget {budget}"
+        );
+    }
+    assert_eq!(
+        verdict(&runner, sephara),
+        engine::game::ReservationVerdict::Rejected
+    );
 }
 
 /// CR 118.9a: Bringer's own {W}{U}{B}{R}{G} and Fist of Suns' grant are one
@@ -3841,23 +3941,23 @@ fn declining_every_alternative_reaches_the_printed_cost_once_each() {
 /// it is, for exactly 7.
 #[test]
 fn imposed_life_and_defiler_life_are_held_from_life_for_mana() {
-    for (start, cast_now) in [(5, false), (8, true)] {
+    for (start, defiler, cast_now) in [(5, false, false), (5, true, false), (8, true, true)] {
         let mut scenario = board();
         scenario.with_life(P0, start);
-        add_defiler_of_flesh(&mut scenario);
-        add_krrik_grant(&mut scenario);
-        let terror = scenario
-            .add_creature(P1, "Terror of the Peaks", 5, 4)
-            .from_oracle_text_with_keywords(&["Flying"], TERROR_OF_THE_PEAKS)
-            .id();
-        let enslave = scenario
-            .add_spell_to_hand(P0, "Enslave", false)
-            .as_enchantment()
-            .with_subtypes(vec!["Aura"])
-            .with_mana_cost(cost(4, &[ManaCostShard::Black, ManaCostShard::Black]))
-            .with_color(vec![ManaColor::Black])
-            .from_oracle_text_with_keywords(&["Enchant"], ENSLAVE)
-            .id();
+        use engine::game::scenario_db::GameScenarioDbExt;
+        let db = crate::support::shared_card_db().unwrap();
+        // Include the two cost modifiers without their unrelated cast triggers.
+        for (name, power, toughness) in [
+            ("Defiler of Flesh", 4, 4),
+            ("K'rrik, Son of Yawgmoth", 2, 2),
+        ] {
+            let mut source = scenario.add_creature(P0, name, power, toughness);
+            for ability in &db.get_face_by_name(name).unwrap().static_abilities {
+                source.with_static_definition(ability.clone());
+            }
+        }
+        let terror = scenario.add_real_card(P1, "Terror of the Peaks", Zone::Battlefield, db);
+        let enslave = scenario.add_real_card(P0, "Enslave", Zone::Hand, db);
         scenario.with_mana_pool(P0, mana(&[(ManaType::Colorless, 4)]));
         let mut runner = scenario.build();
 
@@ -3865,6 +3965,7 @@ fn imposed_life_and_defiler_life_are_held_from_life_for_mana() {
             &mut runner,
             enslave,
             &Answers {
+                defiler,
                 targets: vec![terror],
                 ..ACCEPT_BOTH
             },
@@ -3874,13 +3975,38 @@ fn imposed_life_and_defiler_life_are_held_from_life_for_mana() {
             assert_cast_completes(&runner, enslave, &trail);
             assert_eq!((life(&runner), pool(&runner)), (1, 0));
         } else {
-            // Both Defiler answers are refused as unpayable; nothing is paid.
-            assert!(trail.refused, "{:?}", trail.prompts);
-            assert_eq!(trail.prompts, ["TargetSelection", "DefilerPayment"]);
-            assert!(runner
-                .act(GameAction::DecideOptionalCost { index: 1 })
-                .is_err());
-            assert_eq!((zone(&runner, enslave), life(&runner)), (Zone::Hand, 5));
+            // CR 601.2h + CR 734.1: choosing life for the black shards
+            // leaves too little for the imposed cost. Reverse the entire cast.
+            assert_eq!(
+                trail.prompts,
+                ["TargetSelection", "DefilerPayment", "PhyrexianPayment"]
+            );
+            // The automatic attempt leaves its sources untouched. Confirm
+            // the same election manually to exercise the reversal.
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::ManaPayment { player: P0, .. }
+            ));
+            assert_eq!(
+                runner.state().pending_cast.as_ref().unwrap().payment_mode,
+                CastPaymentMode::Manual
+            );
+            assert_eq!(
+                (life(&runner), pool(&runner)),
+                (if defiler { 3 } else { 5 }, 4)
+            );
+            let retry = drive(&mut runner, GameAction::PassPriority, &ACCEPT_BOTH);
+            assert_eq!(retry.prompts, ["PhyrexianPayment"]);
+            assert!(!retry.refused);
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+            assert!(runner.state().pending_cast.is_none());
+            assert_eq!(
+                (zone(&runner, enslave), life(&runner), pool(&runner)),
+                (Zone::Hand, 5, 4)
+            );
         }
     }
 }
@@ -4380,15 +4506,9 @@ fn asmo_after_discard_can_be_paid_with_skirge_familiar_in_the_mana_window() {
                 payment_mode: CastPaymentMode::Auto,
             })
             .unwrap();
-        let WaitingFor::PayCost { choices, .. } = &runner.state().waiting_for else {
-            panic!("missing discard selection")
-        };
-        assert_eq!(choices, &[fodder]);
-        runner
-            .act(GameAction::SelectCards {
-                cards: vec![fodder],
-            })
-            .unwrap();
+        // CR 701.9b + CR 400.2: the Swamp is the only card in hand (Asmo is the
+        // spell being cast), so the discard is forced and no PayCost surfaces.
+        assert_eq!(runner.waiting_for_kind(), "ManaPayment");
         assert_eq!(zone(&runner, fodder), Zone::Graveyard);
         assert_eq!(pool(&runner), 1);
         runner.act(GameAction::PassPriority).unwrap();

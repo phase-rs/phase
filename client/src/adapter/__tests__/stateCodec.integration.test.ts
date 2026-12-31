@@ -8,7 +8,7 @@
  *   --config vitest.integration.config.ts --coverage.enabled=false \
  *   src/adapter/__tests__/stateCodec.integration.test.ts
  * STATE_CODEC_CORPUS must be absolute. Unset visibly skips; configured missing
- * inputs fail. Requires generated engine_wasm.js/engine_wasm_bg.wasm and the
+ * inputs fail. Requires generated engine_wasm.js/engine_wasm_bg.wasm, draft_wasm_bg.wasm and the
  * committed integration_cards/. No generated card data or mocks.
  * Limits: 64 MiB corpus, 64 accepted actions, five checkpoints/four audiences.
  */
@@ -54,6 +54,7 @@ const ENABLED = CORPUS_PATH !== undefined;
 const MAX_BYTES = 64 * 1024 * 1024;
 const WASM_JS = resolve(__dirname, "../../wasm/engine_wasm.js");
 const WASM_BINARY = resolve(__dirname, "../../wasm/engine_wasm_bg.wasm");
+const DRAFT_WASM_BINARY = resolve(__dirname, "../../wasm/draft_wasm_bg.wasm");
 const MILESTONES = [
   "initial",
   "post_mulligan",
@@ -103,7 +104,7 @@ describe.skipIf(!ENABLED)("stateCodec — native / real WASM portability", () =>
     if (!CORPUS_PATH || !isAbsolute(CORPUS_PATH)) {
       throw new Error("STATE_CODEC_CORPUS must be a nonempty absolute path");
     }
-    for (const path of [CORPUS_PATH, WASM_JS, WASM_BINARY]) {
+    for (const path of [CORPUS_PATH, WASM_JS, WASM_BINARY, DRAFT_WASM_BINARY]) {
       if (!existsSync(path)) throw new Error(`Required portability input missing: ${path}`);
       if (!statSync(path).isFile()) throw new Error(`Required portability input is not a file: ${path}`);
     }
@@ -134,7 +135,12 @@ describe.skipIf(!ENABLED)("stateCodec — native / real WASM portability", () =>
     wasm = await import("@wasm/engine");
     const module = await WebAssembly.compile(await readFile(WASM_BINARY));
     await wasm.default({ module_or_path: module });
-    expect(wasm.load_card_database(await readIntegrationCardsJson())).toBeGreaterThan(0);
+    // ServerDraftAdapter loads the draft engine before it dials (#12129). Initialize the real one from disk: its
+    // own `init()` call then returns at once instead of fetching the file from a server this test does not have.
+    const draftEngine = await import("@wasm/draft");
+    await draftEngine.default({ module_or_path: await WebAssembly.compile(await readFile(DRAFT_WASM_BINARY)) });
+    expect(wasm.load_card_database(new TextEncoder().encode(await readIntegrationCardsJson())))
+      .toBeGreaterThan(0);
   }, 300_000);
 
   it("independently replays accepted actions across every milestone and audience", () => {
@@ -739,6 +745,7 @@ describe.skipIf(!ENABLED)("stateCodec — native / real WASM portability", () =>
         player_token: "integration-draft-match",
         your_player: 0,
         opponent_name: "Opponent",
+        opponent_player: 1,
       },
     }));
     draftSocket.deliver(frameText(stream.started));
@@ -938,7 +945,7 @@ describe.skipIf(!ENABLED)("stateCodec — native / real WASM portability", () =>
       type: "DraftMatchStart",
       data: {
         match_id: "r1-t0", round: 1, game_code: FULL_KEY.game_code, full_key: FULL_KEY,
-        player_token: "integration-draft-match", your_player: 0, opponent_name: "Opponent",
+        player_token: "integration-draft-match", your_player: 0, opponent_name: "Opponent", opponent_player: 1,
       },
     }));
     socket.deliver(frameText(stream.started));

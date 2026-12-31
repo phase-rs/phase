@@ -7,6 +7,7 @@
 //! > tokens, then lose that much life.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{DamageKindFilter, Effect, EffectKind, TargetFilter, TargetRef};
@@ -214,6 +215,7 @@ fn kain_resolve_chain_transfers_control_from_damage_dealt_event() {
         Zone::Battlefield,
     );
     state.current_trigger_event = Some(GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: kain,
         target: TargetRef::Player(PlayerId(1)),
         amount: 2,
@@ -299,6 +301,7 @@ fn kain_stack_trigger_resolution_transfers_control_and_rewards_attacker() {
     state.trigger_index.add(kain, &defs, false);
 
     let event = GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: kain,
         target: TargetRef::Player(PlayerId(1)),
         amount: 2,
@@ -702,7 +705,7 @@ fn kain_phased_out_before_trigger_resolves_pays_no_rider() {
     let obj = &runner.state().objects[&kain];
     assert!(obj.is_phased_out() && obj.zone == Zone::Battlefield);
     assert_eq!(
-        obj.counters
+        obj.counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .copied(),
         Some(1)

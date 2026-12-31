@@ -18,6 +18,7 @@
 //! the condition recognition (which makes the `else` branch fire unconditionally)
 //! fails the "if" branch's assertion.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::GameScenario;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -87,7 +88,7 @@ fn counters_on(runner: &engine::game::scenario::GameRunner, id: ObjectId, ct: Co
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(&ct).copied())
+        .and_then(|o| o.counters(Reader::Outside).get(&ct).copied())
         .unwrap_or(0)
 }
 
@@ -956,7 +957,7 @@ fn bogardan_phoenix_with_death_counter_is_exiled_only() {
         .objects
         .get_mut(&phoenix)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Generic("death".to_string()), 1);
 
     runner.cast(destroy).target_object(phoenix).resolve();

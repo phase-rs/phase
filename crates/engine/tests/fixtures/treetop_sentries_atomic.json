@@ -1,0 +1,148 @@
+{
+  "meta": {
+    "date": "2026-12-12",
+    "version": "5.3.0+20261212"
+  },
+  "data": {
+    "Treetop Sentries": [
+      {
+        "colorIdentity": [
+          "G"
+        ],
+        "colors": [
+          "G"
+        ],
+        "convertedManaCost": 4.0,
+        "edhrecRank": 12268,
+        "edhrecSaltiness": 0.0,
+        "firstPrinting": "BLB",
+        "foreignData": [
+          {
+            "language": "French",
+            "name": "Sentinelles des cimes",
+            "skuIds": {
+              "foil": "1e855254-7eeb-52a5-95ef-578d562c39ad",
+              "nonfoil": "8ba9aa0b-0cb5-56e4-81d8-bdefdcc18d2a"
+            },
+            "text": "Portée\nQuand la Sentinelles des cimes arrive, vous pouvez fourrager. Si vous faites ainsi, piochez une carte. (Pour fourrager, exilez trois cartes de votre cimetière ou sacrifiez une nourriture.)",
+            "type": "Créature — écureuil et archer"
+          },
+          {
+            "language": "German",
+            "name": "Baumwipfelwächter",
+            "skuIds": {
+              "foil": "0e6aa4bb-8964-5465-80c0-b607e6918daf",
+              "nonfoil": "146da0ee-686c-59c7-b8c7-fc18b5b82979"
+            },
+            "text": "Reichweite\nWenn die Baumwipfelwächter ins Spiel kommen, kannst du hamstern. Falls du dies tust, ziehe eine Karte. (Um zu hamstern, schicke drei Karten aus deinem Friedhof ins Exil oder opfere eine Speise.)",
+            "type": "Kreatur — Eichhörnchen, Bogenschütze"
+          },
+          {
+            "language": "Italian",
+            "name": "Sentinelle delle Fronde",
+            "skuIds": {
+              "foil": "e8cc4ac0-8013-55ab-9a70-b09cf2f1b60d",
+              "nonfoil": "18c81c58-8614-5099-8d98-9a2c0c39e521"
+            },
+            "text": "Raggiungere\nQuando le Sentinelle delle Fronde entrano, puoi foraggiare. Se lo fai, pesca una carta. (Per foraggiare, esilia tre carte dal tuo cimitero o sacrifica un Cibo.)",
+            "type": "Creatura — Arciere Scoiattolo"
+          },
+          {
+            "language": "Japanese",
+            "name": "樹上の哨兵",
+            "skuIds": {
+              "foil": "22807761-b146-5c4d-9440-82c53a0b252f",
+              "nonfoil": "b84a54aa-8b08-5e1d-846f-f33ee4ac6d94"
+            },
+            "text": "到達\n樹上の哨兵が戦場に出たとき、給餌してもよい。そうしたなら、カード１枚を引く。（給餌するとは、あなたの墓地にあるカード３枚を追放するか食物１つを生け贄に捧げることである。）",
+            "type": "クリーチャー — リス・射手"
+          },
+          {
+            "language": "Spanish",
+            "name": "Vigías en lo alto",
+            "skuIds": {
+              "foil": "529327bb-0285-5c0d-a383-3fa469602aa6",
+              "nonfoil": "2ff81c40-8e2d-5184-b42d-a90e7131b5b4"
+            },
+            "text": "Alcance.\nCuando los Vigías en lo alto entren, puedes rebuscar. Si lo haces, roba una carta. (Para rebuscar, exilia tres cartas de tu cementerio o sacrifica una Comida.)",
+            "type": "Criatura — Arquero ardilla"
+          }
+        ],
+        "identifiers": {
+          "scryfallOracleId": "5bf5739a-6322-4e6e-b41e-e7bdbb11b1ce"
+        },
+        "keywords": [
+          "Forage",
+          "Reach"
+        ],
+        "layout": "normal",
+        "legalities": {
+          "alchemy": "Legal",
+          "brawl": "Legal",
+          "commander": "Legal",
+          "competitivebrawl": "Legal",
+          "duel": "Legal",
+          "gladiator": "Legal",
+          "historic": "Legal",
+          "legacy": "Legal",
+          "modern": "Legal",
+          "oathbreaker": "Legal",
+          "pauper": "Legal",
+          "paupercommander": "Legal",
+          "pioneer": "Legal",
+          "standard": "Legal",
+          "standardbrawl": "Legal",
+          "timeless": "Legal",
+          "vintage": "Legal"
+        },
+        "manaCost": "{3}{G}",
+        "manaValue": 4.0,
+        "name": "Treetop Sentries",
+        "power": "2",
+        "printings": [
+          "BLB"
+        ],
+        "purchaseUrls": {
+          "cardKingdom": "https://mtgjson.com/links/4bd87500b76d2bed",
+          "cardKingdomFoil": "https://mtgjson.com/links/8b2f8797fa8d70e1",
+          "cardmarket": "https://mtgjson.com/links/9b1103e394e35e2c",
+          "cardmarketFoil": "https://mtgjson.com/links/ab6f998d2aa52ceb",
+          "tcgplayer": "https://mtgjson.com/links/e82e7ba3bbddefac"
+        },
+        "rulings": [
+          {
+            "date": "2024-07-26",
+            "text": "If you don't have enough cards in your graveyard or a Food on the battlefield, you can't choose to forage."
+          },
+          {
+            "date": "2024-07-26",
+            "text": "Once you announce that you're casting a spell or activating an ability, players can't take actions until you've finished doing so. Notably, opponents can't try to remove cards from your graveyard or Foods you control to stop you from foraging."
+          },
+          {
+            "date": "2024-11-08",
+            "text": "Food is an artifact type. Even though it appears on some creatures, it's never a creature type."
+          },
+          {
+            "date": "2024-11-08",
+            "text": "Whatever you do, don't eat the delicious cards."
+          },
+          {
+            "date": "2024-11-08",
+            "text": "You can't sacrifice a Food to pay multiple costs. For example, you can't sacrifice a Food token to activate its own ability and also to activate Maraleaf Rider's ability."
+          }
+        ],
+        "subtypes": [
+          "Squirrel",
+          "Archer"
+        ],
+        "supertypes": [],
+        "text": "Reach\nWhen this creature enters, you may forage. If you do, draw a card. (To forage, exile three cards from your graveyard or sacrifice a Food.)",
+        "toughness": "4",
+        "type": "Creature — Squirrel Archer",
+        "types": [
+          "Creature"
+        ]
+      }
+    ]
+  }
+}

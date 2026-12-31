@@ -17,6 +17,7 @@
 
 use engine::database::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, OptionalPolicy, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChoiceType, Effect, ReplacementDefinition, TargetFilter, TargetRef};
@@ -404,7 +405,7 @@ fn delayed(r: &GameRunner) -> usize {
 
 fn counters(r: &GameRunner, id: ObjectId, kind: CounterType) -> u32 {
     r.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&kind)
         .copied()
         .unwrap_or(0)
@@ -536,12 +537,12 @@ fn seat_library_top(r: &mut GameRunner, ids: &[ObjectId]) {
 
 /// Set the Saga's lore counters directly: entry through `add_real_card` is not a lore-counter event.
 fn set_lore(r: &mut GameRunner, saga: ObjectId, lore: u32) {
-    let counters = &mut r
+    let counters = r
         .state_mut()
         .objects
         .get_mut(&saga)
         .expect("Saga on the battlefield")
-        .counters;
+        .counters_mut(Reader::Outside);
     if lore == 0 {
         counters.remove(&CounterType::Lore);
     } else {
@@ -550,7 +551,7 @@ fn set_lore(r: &mut GameRunner, saga: ObjectId, lore: u32) {
 }
 
 /// A printed Saga at P0's draw step; two passes reach the main phase, where the turn-based action
-/// adds the next lore counter (CR 714.3c) and the chapter ability triggers (CR 714.2b).
+/// adds the next lore counter (CR 715.3c) and the chapter ability triggers (CR 715.2b).
 fn saga_board(name: &str) -> (GameScenario, ObjectId) {
     let mut s = GameScenario::new();
     s.at_phase(Phase::Draw);
@@ -581,8 +582,8 @@ fn pass_to_own_turn(r: &mut GameRunner, script: Vec<Ask>) {
     );
 }
 
-/// Pigment Wrangler // Striking Palette: the creature enters prepared (CR 722.3a); its prepared copy
-/// is cast with `CastPreparedCopy` (CR 722.3c), and the resolving Palette creates the delayed copy.
+/// Pigment Wrangler // Striking Palette: the creature enters prepared (CR 723.3a); its prepared copy
+/// is cast with `CastPreparedCopy` (CR 723.3c), and the resolving Palette creates the delayed copy.
 fn cast_prepared_palette(r: &mut GameRunner, wrangler: ObjectId) {
     assert!(
         r.state().objects[&wrangler].prepared.is_some(),
@@ -1699,7 +1700,7 @@ fn strionic_resonator_copy_of_kumano_rider_installs_for_a_spell_still_on_the_sta
 
 /// A creature spell that merges (mutate) never enters the battlefield, so its pinned rider never
 /// applies: after the merged permanent is bounced, the recast Gemrazer is a new object with no
-/// counter (CR 730.2b, CR 400.7).
+/// counter (CR 731.2b, CR 400.7).
 #[test]
 fn kumano_counter_rider_is_spent_by_a_mutate_merge() {
     let (mut s, saga) = saga_board("Kumano Faces Kakkazan");
@@ -1741,7 +1742,7 @@ fn kumano_counter_rider_is_spent_by_a_mutate_merge() {
     );
     assert!(
         !entry_riders(r.state(), gemrazer)[0].is_consumed,
-        "CR 730.2b: the merged spell never takes a Stack->Battlefield move, so its rider never applies"
+        "CR 731.2b: the merged spell never takes a Stack->Battlefield move, so its rider never applies"
     );
     fund(&mut r, P0, ManaType::Blue, 1);
     // The merged permanent is the only creature, so Unsummon's target is announced by the engine.
@@ -1755,7 +1756,7 @@ fn kumano_counter_rider_is_spent_by_a_mutate_merge() {
 }
 
 /// A merge spends ONLY the merging spell's own rider: another creature spell waiting below it on
-/// the stack keeps its pinned rider and enters with its counter (CR 730.2b, CR 400.7, CR 614.1c).
+/// the stack keeps its pinned rider and enters with its counter (CR 731.2b, CR 400.7, CR 614.1c).
 ///
 /// The lower spell (Kumano II's one-counter rider) is cast first; Vedalken Orrery's "as though
 /// they had flash" then lets Gemrazer's mutate cast be announced in response, where Yuna's
@@ -1855,7 +1856,7 @@ fn mutate_merge_spends_only_the_merging_spells_counter_rider() {
     );
     assert!(
         !entry_riders(r.state(), gemrazer)[0].is_consumed,
-        "CR 730.2b: the merging spell never enters, so nothing consumes its rider"
+        "CR 731.2b: the merging spell never enters, so nothing consumes its rider"
     );
     assert!(
         entry_rider_installed(r.state(), bears),
@@ -2231,8 +2232,11 @@ fn gadwicks_first_duel_chapter_one_attaches_a_cursed_role() {
         .objects
         .values()
         .any(|o| o.name == "Cursed Role" && o.zone == Zone::Battlefield));
-    assert_eq!(r.state().objects[&giant].power, Some(1));
-    assert_eq!(r.state().objects[&giant].toughness, Some(1));
+    assert_eq!(r.state().objects[&giant].power(Reader::Outside), Some(1));
+    assert_eq!(
+        r.state().objects[&giant].toughness(Reader::Outside),
+        Some(1)
+    );
     assert_idle(&r);
 }
 
@@ -2247,7 +2251,9 @@ fn magus_lucea_kane_copies_the_next_x_activation() {
     let mut r = s.build();
     activate(&mut r, magus, 0, vec![]);
     assert_eq!(delayed(&r), 1);
-    let power = r.state().objects[&magus].power.expect("power");
+    let power = r.state().objects[&magus]
+        .power(Reader::Outside)
+        .expect("power");
     activate(
         &mut r,
         wolf_run,
@@ -2262,7 +2268,7 @@ fn magus_lucea_kane_copies_the_next_x_activation() {
     );
     engine::game::layers::evaluate_layers(r.state_mut());
     assert_eq!(
-        r.state().objects[&magus].power,
+        r.state().objects[&magus].power(Reader::Outside),
         Some(power + 4),
         "the activation and its copy"
     );

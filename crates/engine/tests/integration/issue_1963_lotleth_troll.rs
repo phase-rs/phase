@@ -1,6 +1,7 @@
 //! Issue #1963 — Lotleth Troll's activated ability cost must only accept creature
 //! cards from hand, not any card type.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::parser::oracle_cost::parse_oracle_cost;
 use engine::types::ability::{
@@ -87,6 +88,8 @@ fn lotleth_discard_creature_puts_counter_on_troll() {
 
     let mut runner = scenario.build();
 
+    // CR 701.9b + CR 400.2 (#11684): the creature card is the whole discardable
+    // hand, so the discard is paid without a prompt.
     runner
         .act(GameAction::ActivateAbility {
             source_id: troll_id,
@@ -94,12 +97,15 @@ fn lotleth_discard_creature_puts_counter_on_troll() {
             payment_mode: engine::types::game_state::CastPaymentMode::Auto,
         })
         .expect("activate discard ability");
-
-    runner
-        .act(GameAction::SelectCards {
-            cards: vec![creature_in_hand],
-        })
-        .expect("discard creature card to pay cost");
+    assert!(
+        !matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }),
+        "a forced discard surfaces no prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner.state().objects.get(&creature_in_hand).unwrap().zone,
+        Zone::Graveyard
+    );
 
     runner.advance_until_stack_empty();
 
@@ -109,7 +115,7 @@ fn lotleth_discard_creature_puts_counter_on_troll() {
             .objects
             .get(&troll_id)
             .unwrap()
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

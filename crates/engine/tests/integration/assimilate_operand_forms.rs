@@ -30,6 +30,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::TargetRef;
@@ -88,7 +89,7 @@ fn relayer(runner: &mut GameRunner) {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -257,10 +258,10 @@ fn borg_cube_exiles_when_it_cannot_assimilate_then_assimilates_that_card() {
         let obj = runner.state_mut().objects.get_mut(&cube).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(6);
-        obj.toughness = Some(6);
-        obj.base_power = Some(6);
-        obj.base_toughness = Some(6);
+        obj.set_power(Some(6));
+        obj.set_toughness(Some(6));
+        obj.set_copiable_base_power(Some(6));
+        obj.set_copiable_base_toughness(Some(6));
     }
     attack_with(&mut runner, cube);
 
@@ -360,20 +361,20 @@ fn gift_of_perfection_assimilates_one_revealed_creature_and_bottoms_the_rest() {
 
 fn lore_count(runner: &GameRunner, saga: ObjectId) -> u32 {
     runner.state().objects[&saga]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0)
 }
 
-/// CR 714.3c: start P0's next turn at upkeep and advance into precombat main,
+/// CR 715.3c: start P0's next turn at upkeep and advance into precombat main,
 /// where the lore counter is added and the next chapter triggers; resolve it.
 fn fire_next_chapter(runner: &mut GameRunner, saga: ObjectId) {
     start_next_chapter(runner, saga);
     resolve_all(runner);
 }
 
-/// CR 714.3c: start P0's next turn at upkeep and advance into precombat main,
+/// CR 715.3c: start P0's next turn at upkeep and advance into precombat main,
 /// where the lore counter is added and the next chapter triggers. The chapter
 /// ability is left for the caller to handle.
 fn start_next_chapter(runner: &mut GameRunner, saga: ObjectId) {
@@ -700,7 +701,7 @@ fn the_best_of_both_worlds_old_chapter_one_after_a_blink_leaves_the_new_record_a
     let old_incarnation = runner.state().objects[&saga].incarnation;
 
     // In response, Flicker of Fate blinks the Saga. The returned Saga's
-    // chapter I (CR 714.3a) targets the Elf and resolves first.
+    // chapter I (CR 715.3a) targets the Elf and resolves first.
     runner.cast(flicker).target_objects(&[saga]).commit();
     let mut new_chapter_targeted = false;
     for _ in 0..64 {

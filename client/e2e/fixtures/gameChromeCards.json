@@ -1,0 +1,969 @@
+{
+  "nightveil specter": {
+    "name": "Nightveil Specter",
+    "mana_cost": {
+      "type": "Cost",
+      "shards": [
+        "BlueBlack",
+        "BlueBlack",
+        "BlueBlack"
+      ],
+      "generic": 0
+    },
+    "card_type": {
+      "supertypes": [],
+      "core_types": [
+        "Creature"
+      ],
+      "subtypes": [
+        "Specter"
+      ]
+    },
+    "power": {
+      "type": "Fixed",
+      "value": 2
+    },
+    "toughness": {
+      "type": "Fixed",
+      "value": 3
+    },
+    "loyalty": null,
+    "defense": null,
+    "oracle_text": "Flying\nWhenever this creature deals combat damage to a player, that player exiles the top card of their library.\nYou may play lands and cast spells from among cards exiled with this creature.",
+    "non_ability_text": null,
+    "flavor_name": null,
+    "keywords": [
+      "Flying"
+    ],
+    "abilities": [],
+    "triggers": [
+      {
+        "mode": "DamageDone",
+        "execute": {
+          "kind": "Spell",
+          "effect": {
+            "type": "ExileTop",
+            "player": {
+              "type": "TriggeringPlayer"
+            },
+            "count": {
+              "type": "Fixed",
+              "value": 1
+            },
+            "position": {
+              "type": "Top"
+            },
+            "actor": "LibraryPlayer"
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false
+        },
+        "valid_card": null,
+        "origin": null,
+        "destination": null,
+        "trigger_zones": [
+          "Battlefield"
+        ],
+        "phase": null,
+        "optional": false,
+        "damage_kind": "CombatOnly",
+        "secondary": false,
+        "valid_target": {
+          "type": "Player"
+        },
+        "valid_source": {
+          "type": "SelfRef"
+        },
+        "description": "Whenever ~ deals combat damage to a player, that player exiles the top card of their library.",
+        "constraint": null,
+        "condition": null,
+        "batched": false
+      }
+    ],
+    "static_abilities": [
+      {
+        "mode": {
+          "ExileCastPermission": {
+            "frequency": "Unlimited",
+            "play_mode": "Play",
+            "cost": "PayNormalCost",
+            "pool": "Persistent",
+            "timing": "AnyTime"
+          }
+        },
+        "affected": {
+          "type": "Any"
+        },
+        "modifications": [],
+        "condition": null,
+        "affected_zone": null,
+        "effect_zone": null,
+        "active_zones": [],
+        "characteristic_defining": false,
+        "description": "You may play lands and cast spells from among cards exiled with ~."
+      }
+    ],
+    "replacements": [],
+    "color_override": [
+      "Black",
+      "Blue"
+    ],
+    "color_identity": [
+      "Black",
+      "Blue"
+    ],
+    "scryfall_oracle_id": "4ce83f8c-b27e-4e5b-b19b-76b66aaa904b",
+    "metadata": {
+      "source_printing_ids": [
+        "762e1528-52d7-46fc-a035-e2af6b4676b8",
+        "e3754b8c-16d2-41e3-b41b-4b2e70833e82"
+      ]
+    },
+    "legalities": {
+      "brawl": "legal",
+      "commander": "legal",
+      "duel": "legal",
+      "historic": "legal",
+      "legacy": "legal",
+      "modern": "legal",
+      "oathbreaker": "legal",
+      "pioneer": "legal",
+      "timeless": "legal",
+      "vintage": "legal"
+    },
+    "printings": [
+      "GK1",
+      "GTC",
+      "PGTC",
+      "PIO",
+      "PRM"
+    ],
+    "rulings": [
+      {
+        "date": "2013-01-24",
+        "text": "Nightveil Specter’s last ability applies to cards exiled with that specific Nightveil Specter, not any other creature named Nightveil Specter. You should keep cards exiled by different Nightveil Specters separate."
+      },
+      {
+        "date": "2013-01-24",
+        "text": "Playing a card exiled with Nightveil Specter follows all the normal rules for playing that card. You must pay its costs, and you must follow all timing restrictions, for example."
+      },
+      {
+        "date": "2013-01-24",
+        "text": "The card is exiled face up. All players may look at it."
+      }
+    ],
+    "rarities": [
+      "rare"
+    ]
+  },
+  "sorin, lord of innistrad": {
+    "name": "Sorin, Lord of Innistrad",
+    "mana_cost": {
+      "type": "Cost",
+      "shards": [
+        "White",
+        "Black"
+      ],
+      "generic": 2
+    },
+    "card_type": {
+      "supertypes": [
+        "Legendary"
+      ],
+      "core_types": [
+        "Planeswalker"
+      ],
+      "subtypes": [
+        "Sorin"
+      ]
+    },
+    "power": null,
+    "toughness": null,
+    "loyalty": "3",
+    "defense": null,
+    "oracle_text": "[+1]: Create a 1/1 black Vampire creature token with lifelink.\n[−2]: You get an emblem with \"Creatures you control get +1/+0.\"\n[−6]: Destroy up to three target creatures and/or other planeswalkers. Return each card put into a graveyard this way to the battlefield under your control.",
+    "non_ability_text": null,
+    "flavor_name": null,
+    "keywords": [],
+    "abilities": [
+      {
+        "kind": "Activated",
+        "effect": {
+          "type": "Token",
+          "name": "Vampire",
+          "power": {
+            "type": "Fixed",
+            "value": 1
+          },
+          "toughness": {
+            "type": "Fixed",
+            "value": 1
+          },
+          "types": [
+            "Creature",
+            "Vampire"
+          ],
+          "colors": [
+            "Black"
+          ],
+          "keywords": [
+            "Lifelink"
+          ],
+          "tapped": false,
+          "count": {
+            "type": "Fixed",
+            "value": 1
+          },
+          "owner": {
+            "type": "Controller"
+          },
+          "enters_attacking": false
+        },
+        "cost": {
+          "type": "Loyalty",
+          "amount": 1
+        },
+        "sub_ability": null,
+        "duration": null,
+        "description": "[+1]: Create a 1/1 black Vampire creature token with lifelink.",
+        "target_prompt": null,
+        "activation_restrictions": [
+          {
+            "type": "AsSorcery"
+          }
+        ],
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false
+      },
+      {
+        "kind": "Activated",
+        "effect": {
+          "type": "CreateEmblem",
+          "statics": [
+            {
+              "mode": "Continuous",
+              "affected": {
+                "type": "Typed",
+                "type_filters": [
+                  "Creature"
+                ],
+                "controller": "You",
+                "properties": []
+              },
+              "modifications": [
+                {
+                  "type": "AddPower",
+                  "value": 1
+                },
+                {
+                  "type": "AddToughness",
+                  "value": 0
+                }
+              ],
+              "condition": null,
+              "affected_zone": null,
+              "effect_zone": null,
+              "active_zones": [
+                "Command"
+              ],
+              "characteristic_defining": false,
+              "description": "Creatures you control get +1/+0"
+            }
+          ],
+          "triggers": []
+        },
+        "cost": {
+          "type": "Loyalty",
+          "amount": -2
+        },
+        "sub_ability": null,
+        "duration": null,
+        "description": "[−2]: You get an emblem with \"Creatures you control get +1/+0.\"",
+        "target_prompt": null,
+        "activation_restrictions": [
+          {
+            "type": "AsSorcery"
+          }
+        ],
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false
+      },
+      {
+        "kind": "Activated",
+        "effect": {
+          "type": "Destroy",
+          "target": {
+            "type": "Typed",
+            "type_filters": [
+              "Creature"
+            ],
+            "controller": null,
+            "properties": []
+          },
+          "cant_regenerate": false
+        },
+        "cost": {
+          "type": "Loyalty",
+          "amount": -6
+        },
+        "sub_ability": {
+          "kind": "Spell",
+          "effect": {
+            "type": "Unimplemented",
+            "name": "unparsed_verb_arguments",
+            "description": "Return each card put into a graveyard this way to the battlefield under your control"
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false,
+          "sub_link": "SequentialSibling"
+        },
+        "duration": null,
+        "description": "[−6]: Destroy up to three target creatures and/or other planeswalkers. Return each card put into a graveyard this way to the battlefield under your control.",
+        "target_prompt": null,
+        "activation_restrictions": [
+          {
+            "type": "AsSorcery"
+          }
+        ],
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "multi_target": {
+          "min": 0,
+          "max": {
+            "type": "Fixed",
+            "value": 3
+          }
+        },
+        "forward_result": false
+      }
+    ],
+    "triggers": [],
+    "static_abilities": [],
+    "replacements": [],
+    "color_override": [
+      "Black",
+      "White"
+    ],
+    "color_identity": [
+      "Black",
+      "White"
+    ],
+    "scryfall_oracle_id": "5c780dda-ee76-482a-a610-53c321c4fdec",
+    "brawl_commander": true,
+    "is_oathbreaker": true,
+    "metadata": {
+      "related_token_ids": [
+        "83ddb31f-6e19-5aa7-beec-547c0f85f039",
+        "d22c8edf-740f-5145-9b41-f1f786a968c2"
+      ],
+      "source_printing_ids": [
+        "27bb371f-d49f-41bd-bbe0-d5e1e2067e36",
+        "329b9f70-2c35-4fec-813a-5b7f26d34c8e",
+        "ab98caf7-cc24-4027-ad8a-026150b61858"
+      ],
+      "confirmed_misparse": "wrong_object"
+    },
+    "legalities": {
+      "commander": "legal",
+      "duel": "legal",
+      "legacy": "legal",
+      "modern": "legal",
+      "oathbreaker": "legal",
+      "vintage": "legal"
+    },
+    "printings": [
+      "DDK",
+      "DKA",
+      "LCC"
+    ],
+    "rulings": [
+      {
+        "date": "2011-01-22",
+        "text": "If Sorin, Lord of Innistrad somehow becomes a creature, it can be chosen as a target of its own third ability. If Sorin, Lord of Innistrad is still on the battlefield when that ability resolves, it will then destroy Sorin and return him to the battlefield under your control."
+      },
+      {
+        "date": "2011-01-22",
+        "text": "If a creature with undying is destroyed by Sorin, Lord of Innistrad's third ability, the undying ability will trigger, but the creature will already have been returned to the battlefield by Sorin. The undying ability won't do anything when it resolves."
+      },
+      {
+        "date": "2011-01-22",
+        "text": "The emblems are cumulative. If you get two of them, creatures you control will get +2/+0."
+      },
+      {
+        "date": "2011-01-22",
+        "text": "You can target a token creature with Sorin, Lord of Innistrad's third ability, but it won't return to the battlefield."
+      }
+    ],
+    "rarities": [
+      "mythic"
+    ]
+  },
+  "baylen, the haymaker": {
+    "name": "Baylen, the Haymaker",
+    "mana_cost": {
+      "type": "Cost",
+      "shards": [
+        "Red",
+        "Green",
+        "White"
+      ],
+      "generic": 0
+    },
+    "card_type": {
+      "supertypes": [
+        "Legendary"
+      ],
+      "core_types": [
+        "Creature"
+      ],
+      "subtypes": [
+        "Rabbit",
+        "Warrior"
+      ]
+    },
+    "power": {
+      "type": "Fixed",
+      "value": 4
+    },
+    "toughness": {
+      "type": "Fixed",
+      "value": 3
+    },
+    "loyalty": null,
+    "defense": null,
+    "oracle_text": "Tap two untapped tokens you control: Add one mana of any color.\nTap three untapped tokens you control: Draw a card.\nTap four untapped tokens you control: Put three +1/+1 counters on Baylen. It gains trample until end of turn.",
+    "non_ability_text": null,
+    "flavor_name": null,
+    "keywords": [],
+    "abilities": [
+      {
+        "kind": "Activated",
+        "effect": {
+          "type": "Mana",
+          "produced": {
+            "type": "AnyOneColor",
+            "count": {
+              "type": "Fixed",
+              "value": 1
+            },
+            "color_options": [
+              "White",
+              "Blue",
+              "Black",
+              "Red",
+              "Green"
+            ]
+          }
+        },
+        "cost": {
+          "type": "TapCreatures",
+          "requirement": {
+            "requirement": "count",
+            "count": 2
+          },
+          "filter": {
+            "type": "Typed",
+            "type_filters": [],
+            "controller": "You",
+            "properties": [
+              {
+                "type": "Token"
+              }
+            ]
+          }
+        },
+        "sub_ability": null,
+        "duration": null,
+        "description": "Tap two untapped tokens you control: Add one mana of any color.",
+        "target_prompt": null,
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false,
+        "is_mana_ability": true
+      },
+      {
+        "kind": "Activated",
+        "effect": {
+          "type": "Draw",
+          "count": {
+            "type": "Fixed",
+            "value": 1
+          },
+          "target": {
+            "type": "Controller"
+          }
+        },
+        "cost": {
+          "type": "TapCreatures",
+          "requirement": {
+            "requirement": "count",
+            "count": 3
+          },
+          "filter": {
+            "type": "Typed",
+            "type_filters": [],
+            "controller": "You",
+            "properties": [
+              {
+                "type": "Token"
+              }
+            ]
+          }
+        },
+        "sub_ability": null,
+        "duration": null,
+        "description": "Tap three untapped tokens you control: Draw a card.",
+        "target_prompt": null,
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false
+      },
+      {
+        "kind": "Activated",
+        "effect": {
+          "type": "PutCounter",
+          "counter_type": "P1P1",
+          "count": {
+            "type": "Fixed",
+            "value": 3
+          },
+          "target": {
+            "type": "SelfRef"
+          }
+        },
+        "cost": {
+          "type": "TapCreatures",
+          "requirement": {
+            "requirement": "count",
+            "count": 4
+          },
+          "filter": {
+            "type": "Typed",
+            "type_filters": [],
+            "controller": "You",
+            "properties": [
+              {
+                "type": "Token"
+              }
+            ]
+          }
+        },
+        "sub_ability": {
+          "kind": "Spell",
+          "effect": {
+            "type": "GenericEffect",
+            "static_abilities": [
+              {
+                "mode": "Continuous",
+                "affected": {
+                  "type": "SelfRef"
+                },
+                "modifications": [
+                  {
+                    "type": "AddKeyword",
+                    "keyword": "Trample"
+                  }
+                ],
+                "condition": null,
+                "affected_zone": null,
+                "effect_zone": null,
+                "active_zones": [],
+                "characteristic_defining": false,
+                "description": "gain trample"
+              }
+            ],
+            "duration": "UntilEndOfTurn",
+            "target": null
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": "UntilEndOfTurn",
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false,
+          "sub_link": "SequentialSibling"
+        },
+        "duration": null,
+        "description": "Tap four untapped tokens you control: Put three +1/+1 counters on ~. It gains trample until end of turn.",
+        "target_prompt": null,
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false
+      }
+    ],
+    "triggers": [],
+    "static_abilities": [],
+    "replacements": [],
+    "color_override": [
+      "Green",
+      "Red",
+      "White"
+    ],
+    "color_identity": [
+      "Green",
+      "Red",
+      "White"
+    ],
+    "scryfall_oracle_id": "73dc28a7-37ac-4b16-aa00-967c9c44d979",
+    "brawl_commander": true,
+    "is_commander": true,
+    "metadata": {
+      "source_printing_ids": [
+        "00e93be2-e06b-4774-8ba5-ccf82a6da1d8",
+        "08580488-686a-48cd-9a15-757fa0e4ff83",
+        "0b511524-e628-41d4-b0dc-d98961d4e9e1"
+      ]
+    },
+    "legalities": {
+      "brawl": "legal",
+      "commander": "legal",
+      "duel": "legal",
+      "historic": "legal",
+      "legacy": "legal",
+      "modern": "legal",
+      "oathbreaker": "legal",
+      "pioneer": "legal",
+      "standard": "legal",
+      "standardbrawl": "legal",
+      "timeless": "legal",
+      "vintage": "legal"
+    },
+    "printings": [
+      "BLB",
+      "PBLB",
+      "SLD"
+    ],
+    "rulings": [
+      {
+        "date": "2024-07-26",
+        "text": "Baylen's first ability is a mana ability. It doesn't use the stack and can't be responded to."
+      },
+      {
+        "date": "2024-07-26",
+        "text": "You may tap any untapped tokens you control to activate Baylen's abilities, including creature tokens that entered this turn, even if they don't have haste."
+      }
+    ],
+    "rarities": [
+      "rare"
+    ]
+  },
+  "restless reef": {
+    "name": "Restless Reef",
+    "mana_cost": {
+      "type": "NoCost"
+    },
+    "card_type": {
+      "supertypes": [],
+      "core_types": [
+        "Land"
+      ],
+      "subtypes": []
+    },
+    "power": null,
+    "toughness": null,
+    "loyalty": null,
+    "defense": null,
+    "oracle_text": "This land enters tapped.\n{T}: Add {U} or {B}.\n{2}{U}{B}: Until end of turn, this land becomes a 4/4 blue and black Shark creature with deathtouch. It's still a land.\nWhenever this land attacks, target player mills four cards.",
+    "non_ability_text": null,
+    "flavor_name": null,
+    "keywords": [],
+    "abilities": [
+      {
+        "kind": "Activated",
+        "effect": {
+          "type": "Mana",
+          "produced": {
+            "type": "AnyOneColor",
+            "count": {
+              "type": "Fixed",
+              "value": 1
+            },
+            "color_options": [
+              "Blue",
+              "Black"
+            ]
+          }
+        },
+        "cost": {
+          "type": "Tap"
+        },
+        "sub_ability": null,
+        "duration": null,
+        "description": "{T}: Add {U} or {B}.",
+        "target_prompt": null,
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false,
+        "is_mana_ability": true
+      },
+      {
+        "kind": "Activated",
+        "effect": {
+          "type": "GenericEffect",
+          "static_abilities": [
+            {
+              "mode": "Continuous",
+              "affected": {
+                "type": "SelfRef"
+              },
+              "modifications": [
+                {
+                  "type": "SetPower",
+                  "value": 4
+                },
+                {
+                  "type": "SetToughness",
+                  "value": 4
+                },
+                {
+                  "type": "SetColor",
+                  "colors": [
+                    "Blue",
+                    "Black"
+                  ]
+                },
+                {
+                  "type": "AddKeyword",
+                  "keyword": "Deathtouch"
+                },
+                {
+                  "type": "AddType",
+                  "core_type": "Creature"
+                },
+                {
+                  "type": "RemoveAllSubtypes",
+                  "set": "Creature"
+                },
+                {
+                  "type": "AddSubtype",
+                  "subtype": "Shark"
+                }
+              ],
+              "condition": null,
+              "affected_zone": null,
+              "effect_zone": null,
+              "active_zones": [],
+              "characteristic_defining": false,
+              "description": "become a 4/4 blue and black Shark creature with deathtouch"
+            }
+          ],
+          "duration": "UntilEndOfTurn",
+          "target": null
+        },
+        "cost": {
+          "type": "Mana",
+          "cost": {
+            "type": "Cost",
+            "shards": [
+              "Blue",
+              "Black"
+            ],
+            "generic": 2
+          }
+        },
+        "sub_ability": {
+          "kind": "Spell",
+          "effect": {
+            "type": "GenericEffect",
+            "static_abilities": [
+              {
+                "mode": "Continuous",
+                "affected": {
+                  "type": "SelfRef"
+                },
+                "modifications": [
+                  {
+                    "type": "AddType",
+                    "core_type": "Land"
+                  }
+                ],
+                "condition": null,
+                "affected_zone": null,
+                "effect_zone": null,
+                "active_zones": [],
+                "characteristic_defining": false,
+                "description": "It's still a land"
+              }
+            ],
+            "duration": "UntilEndOfTurn",
+            "target": null
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": "UntilEndOfTurn",
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false,
+          "sub_link": "SequentialSibling"
+        },
+        "duration": "UntilEndOfTurn",
+        "description": "{2}{U}{B}: Until end of turn, ~ becomes a 4/4 blue and black Shark creature with deathtouch. It's still a land.",
+        "target_prompt": null,
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false
+      }
+    ],
+    "triggers": [
+      {
+        "mode": "Attacks",
+        "execute": {
+          "kind": "Spell",
+          "effect": {
+            "type": "Mill",
+            "count": {
+              "type": "Fixed",
+              "value": 4
+            },
+            "target": {
+              "type": "Player"
+            },
+            "destination": "Graveyard"
+          },
+          "declares_chosen_group": 2147483648,
+          "cost": null,
+          "sub_ability": null,
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false
+        },
+        "valid_card": {
+          "type": "SelfRef"
+        },
+        "origin": null,
+        "destination": null,
+        "trigger_zones": [
+          "Battlefield"
+        ],
+        "phase": null,
+        "optional": false,
+        "damage_kind": "Any",
+        "secondary": false,
+        "valid_target": {
+          "type": "Player"
+        },
+        "valid_source": null,
+        "description": "Whenever ~ attacks, target player mills four cards.",
+        "constraint": null,
+        "condition": null,
+        "batched": false
+      }
+    ],
+    "static_abilities": [],
+    "replacements": [
+      {
+        "event": "Moved",
+        "execute": {
+          "kind": "Spell",
+          "effect": {
+            "type": "SetTapState",
+            "target": {
+              "type": "SelfRef"
+            },
+            "scope": {
+              "type": "Single"
+            },
+            "state": {
+              "type": "Tap"
+            }
+          },
+          "cost": null,
+          "sub_ability": null,
+          "duration": null,
+          "description": null,
+          "target_prompt": null,
+          "condition": null,
+          "optional_targeting": false,
+          "optional": false,
+          "forward_result": false
+        },
+        "mode": {
+          "type": "Mandatory"
+        },
+        "valid_card": {
+          "type": "SelfRef"
+        },
+        "description": "~ enters tapped.",
+        "condition": null,
+        "destination_zone": "Battlefield"
+      }
+    ],
+    "color_override": null,
+    "color_identity": [
+      "Black",
+      "Blue"
+    ],
+    "scryfall_oracle_id": "df20f85b-5f81-4ee4-8487-55d90109ac36",
+    "metadata": {
+      "source_printing_ids": [
+        "8315e121-cf10-4442-91c0-036ca5bbc652",
+        "8a8121c9-2480-419c-aa9c-5b8b55f65014"
+      ]
+    },
+    "legalities": {
+      "brawl": "legal",
+      "commander": "legal",
+      "duel": "legal",
+      "historic": "legal",
+      "legacy": "legal",
+      "modern": "legal",
+      "oathbreaker": "legal",
+      "pioneer": "legal",
+      "standard": "legal",
+      "standardbrawl": "legal",
+      "timeless": "legal",
+      "vintage": "legal"
+    },
+    "printings": [
+      "LCI",
+      "PLCI"
+    ],
+    "rulings": [
+      {
+        "date": "2023-11-10",
+        "text": "If this becomes a creature because of an effect other than its own ability, its last ability will still trigger whenever it attacks."
+      },
+      {
+        "date": "2023-11-10",
+        "text": "If this becomes a creature but you haven't controlled it continuously since your most recent turn began, you won't be able to activate its mana ability or attack with it that turn."
+      }
+    ],
+    "rarities": [
+      "rare"
+    ]
+  }
+}

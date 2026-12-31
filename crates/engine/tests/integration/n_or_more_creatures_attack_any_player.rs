@@ -38,6 +38,7 @@
 //! Cyclops (opponent-scoped subject, controller-scoped gate) never fired.
 
 use engine::game::combat::can_block_pair;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::ability::TargetRef;
@@ -160,7 +161,7 @@ fn has_double_strike(runner: &GameRunner, id: ObjectId) -> bool {
 
 fn oil_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("oil".to_string()))
         .copied()
         .unwrap_or(0)
@@ -191,6 +192,9 @@ fn open_two_headed_giant_declaration(runner: &mut GameRunner, valid_attacker_ids
     state.turn_number = 2;
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
+        declarer_valid_attacker_ids: valid_attacker_ids.clone(),
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attacker_ids,
         valid_attack_targets: vec![AttackTarget::Player(P2), AttackTarget::Player(P3)],
         valid_attack_targets_by_attacker: None,
@@ -626,6 +630,11 @@ fn argent_dais_two_headed_giant_single_attacker_no_counter() {
 
     open_two_headed_giant_declaration(&mut runner, vec![own, teammate]);
     declare(&mut runner, &[own], P2);
+    // CR 805.10b: P0 staged only their share, so P1 is prompted next and
+    // stages empty; the merged single-attacker declaration then commits.
+    runner
+        .declare_attackers(&[])
+        .expect("teammate stages an empty share");
     drive_attack_triggers(&mut runner, None, true);
 
     // Reach-guard: the declaration happened (paired positive: R5).
@@ -674,6 +683,11 @@ fn flummoxed_cyclops_two_headed_giant_single_attacker_can_block() {
 
     open_two_headed_giant_declaration(&mut runner, vec![a, b]);
     declare(&mut runner, &[a], P2);
+    // CR 805.10b: P0 staged only their share, so P1 is prompted next and
+    // stages empty; the merged single-attacker declaration then commits.
+    runner
+        .declare_attackers(&[])
+        .expect("teammate stages an empty share");
     drive_attack_triggers(&mut runner, None, true);
 
     assert_eq!(declared_attackers(&runner), 1);

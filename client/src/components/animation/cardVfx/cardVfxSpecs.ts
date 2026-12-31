@@ -1,4 +1,4 @@
-import type { GameState, ManaColor, ObjectId, PlayerId, TargetRef } from "../../../adapter/types.ts";
+import type { ManaColor, ObjectId, PlayerId, TargetRef } from "../../../adapter/types.ts";
 import {
   type DamageCause,
   damageCauseOf,
@@ -6,14 +6,14 @@ import {
   resolvingSourceOf,
 } from "../../../animation/damageCause.ts";
 import type { AnimationEvent } from "../../../animation/types.ts";
-import { useAnimationStore } from "../../../stores/animationStore.ts";
-import { useGameStore } from "../../../stores/gameStore.ts";
-import { type AnimationImageSnapshot, visibleAnimationImageSnapshot } from "../ResolvedAnimationImage.tsx";
+import { pairBattlefieldDepartures, quietRemovalFor } from "../../../animation/quietRemoval.ts";
+import { quietRemovalSurfaces } from "../../../animation/presenters/quietRemovalVeil.ts";
+import { type AnimationImageSnapshot, paintedPermanentSnapshot, visibleAnimationImageSnapshot } from "../ResolvedAnimationImage.tsx";
 import {
   type CardFlightSpec,
   type CardFlightSpecContext,
+  type RemovalFlightLifetime,
   cardFlightSpecFor,
-  counterLeaveMs,
   flightPresents,
   type RippleLook,
   rippleLookFor,
@@ -21,6 +21,8 @@ import {
   type SweepSpec,
 } from "./cardFlightSpecs.ts";
 import type { CounterChange } from "./tallyEffects.ts";
+import type { CardPose } from "./cardAnchors.ts";
+import type { PresentingBounds } from "../../../utils/visibleRect.ts";
 
 /** A permanent broken apart where it lies. */
 export interface CardShatterSpec {
@@ -51,6 +53,7 @@ export interface ExileDissolveSpec {
   owningStepMs: number;
   /** As `CardFlightSpec.snapshotSeq`. */
   snapshotSeq: number;
+  removal?: RemovalFlightLifetime & { delayMs: number };
 }
 
 /** A card VFX that happens to a permanent where it lies on the board. */
@@ -70,14 +73,20 @@ export interface DamageStrikeSpec {
   origin: ResolvingOrigin;
   target: DamageStrikeTarget;
   amount: number;
+  /** All of it was prevented: the strike ends at the shield and marks nothing. */
+  caught?: true;
   pace: number;
   owningStepMs: number;
+  /** True while this hit has not landed. */
+  awaited?(): boolean;
 }
 
 /** A creature's blow landing where its slam strikes; the slam itself is the
  *  DOM's, and a struck permanent's knockback is a `DamageKnockbackSpec`. */
 export interface DamageBlowSpec {
   kind: "blow";
+  /** Viewport point already selected for the slam and its damage number. */
+  impactPosition?: { x: number; y: number };
   /** The striking creature; `null` for a flurry of hits from many. */
   sourceId: ObjectId | null;
   target: TargetRef;
@@ -87,6 +96,8 @@ export interface DamageBlowSpec {
   startMs: number;
   /** When the slam lands, after `startMs`, already paced. */
   impactDelayMs: number;
+  /** Only a blow no slam draws has it: whether the hit still waits to be shown. */
+  awaited?(): boolean;
 }
 
 /** A permanent a creature's slam strikes, rocking back from the blow; the
@@ -116,9 +127,6 @@ export interface CounterRippleSpec {
   targetId: ObjectId;
   look: RippleLook;
   pace: number;
-  /** When the countering spell may leave the stack, after the ripple sets
-   *  out: once the spell it counters has washed out. */
-  leaveMs: number;
 }
 
 /** A player's life total changing other than by damage a strike or blow shows. */
@@ -147,6 +155,37 @@ export interface CoveredSpec {
   objectId: ObjectId;
 }
 
+/** What a started pile card calls back, and what it must keep off. */
+export interface PileCardHooks {
+  /** Its first frame is on the canvas. */
+  onFirstFrame(): void;
+  /** The layer dropped it, before or after that frame. */
+  onLost(): void;
+  /** It has played to its end. */
+  onDone(): void;
+  cancelled(): boolean;
+  /** Viewport boxes it may not paint in, where any lie within its reach. */
+  keepClear?: () => readonly PresentingBounds[];
+}
+
+/** Breaks or dissolves the card at `pose` (viewport px); false when the layer
+ *  can no longer draw it. */
+export type StartPileCard = (pose: CardPose, hooks: PileCardHooks) => boolean;
+
+/** The one card shown leaving a pile. It breaks beside the pile, where no
+ *  permanent lies, so the layer only prepares it and its owner starts it. */
+export interface PileCardSpec {
+  kind: "pileCard";
+  look: "shatter" | "exile" | "sacrifice";
+  /** The pile's card, whose surface the copy repeats. */
+  source: HTMLElement;
+  face: AnimationImageSnapshot | null;
+  pace: number;
+  owningStepMs: number;
+  /** The face is loaded. The owner calls one of the two, once. */
+  ready(start: StartPileCard, discard: () => void): void;
+}
+
 /** Everything the card VFX layer presents, by `kind`. */
 export type CardVfxSpec =
   | CardFlightSpec
@@ -157,35 +196,21 @@ export type CardVfxSpec =
   | CounterRippleSpec
   | LifeChangeSpec
   | CounterChangeSpec
-  | CoveredSpec;
+  | CoveredSpec
+  | PileCardSpec;
 
-/** The pre-event state `damageCauseOf` reads, when a card VFX layer presents
- *  damage causes; `null` when every hit presents Classic. Hit timing reads it
- *  too, so a life total ticks when the strike lands. */
-export function damageCauseState(): GameState | null {
-  return useAnimationStore.getState().cardVfxReady ? useGameStore.getState().gameState : null;
-}
-
-/** Where the step reports `objectId` moving off the battlefield, if it does:
- *  the normalizer keeps a destruction's or sacrifice's move in its step. */
-function battlefieldExit(objectId: ObjectId, stepEvents: readonly AnimationEvent[]) {
-  for (const event of stepEvents) {
-    if (event.type === "ZoneChanged" && event.data.object_id === objectId && event.data.from === "Battlefield") {
-      return event.data.to;
-    }
-  }
-  return null;
-}
 
 // CR 701.8a / CR 701.21a: a destroyed or sacrificed permanent moves to its
 // owner's graveyard, unless a replacement (CR 614.1a) sends it elsewhere. Its
 // move to exile then dissolves, and to a hand or library flies. A token so
-// moved may have ceased to exist since (CR 111.7), so the move is read from
-// the step rather than from where the object ended.
-function coveredSpecFor(event: AnimationEvent, { pace, stepEvents }: CardFlightSpecContext): CoveredSpec | null {
+// moved may have ceased to exist since (CR 111.7), so use the paired report,
+// not where the object ended.
+function coveredSpecFor(event: AnimationEvent, { pace, stepEvents, reportedBattlefieldExit }: CardFlightSpecContext): CoveredSpec | null {
   if (pace <= 0 || (event.type !== "CreatureDestroyed" && event.type !== "PermanentSacrificed")) return null;
   const objectId = event.data.object_id;
-  const to = battlefieldExit(objectId, stepEvents);
+  const to = reportedBattlefieldExit === undefined
+    ? pairBattlefieldDepartures(stepEvents).get(event)?.move.data.to ?? null
+    : reportedBattlefieldExit;
   const presented = to === "Exile" || (to !== null && flightPresents("Battlefield", to));
   return presented ? { kind: "covered", objectId } : null;
 }
@@ -253,13 +278,16 @@ function cardShatterSpecFor(
 // holds it (the engine's linked-exile view) is where its flakes go.
 function exileDissolveSpecFor(
   event: AnimationEvent,
-  { pre, post, pace, owningStepMs, snapshotSeq }: CardFlightSpecContext,
+  { pre, post, pace, owningStepMs, snapshotSeq, stepEvents, quietRemoval, quietRemovalPacing, removalSignal, removalBounds, onQuietRemovalLanded }: CardFlightSpecContext,
 ): ExileDissolveSpec | null {
   if (pace <= 0 || event.type !== "ZoneChanged") return null;
   const { object_id: objectId, from, to } = event.data;
   if (from !== "Battlefield" || to !== "Exile") return null;
+  const quiet = quietRemovalFor(event, stepEvents, quietRemoval);
+  const timeScale = pace * (quiet ? quietRemovalPacing ?? 1 : 1);
+  if (!(timeScale > 0)) return null;
   const object = pre?.objects[objectId];
-  if (!object) return null;
+  if (!object || (quiet && object.zone !== from)) return null;
   const links = Object.entries(post?.derived?.linked_exile_ids ?? {});
   const holder = links.find(([, exiled]) => exiled.includes(objectId))?.[0];
   return {
@@ -268,15 +296,22 @@ function exileDissolveSpecFor(
     objectId,
     face: visibleAnimationImageSnapshot(object),
     holderId: holder === undefined ? null : Number(holder),
-    pace,
+    pace: timeScale,
     owningStepMs,
     snapshotSeq,
+    ...(quiet && { removal: {
+      ...quietRemovalSurfaces(from, object, post?.objects[objectId]),
+      ...(removalBounds && { bounds: removalBounds }),
+      signal: removalSignal,
+      delayMs: quiet.staggerMs * timeScale,
+      onLanded: onQuietRemovalLanded,
+    } }),
   };
 }
 
 function damageStrikeSpecFor(
   event: AnimationEvent,
-  { pre, pace, owningStepMs, snapshotSeq }: CardFlightSpecContext,
+  { pre, pace, owningStepMs, snapshotSeq, prevented }: CardFlightSpecContext,
 ): DamageStrikeSpec | null {
   if (pace <= 0 || event.type !== "DamageDealt") return null;
   const cause = damageCauseOf(event, pre);
@@ -288,9 +323,13 @@ function damageStrikeSpecFor(
   } else {
     const object = pre?.objects[ref.Object];
     if (!object) return null;
-    target = { kind: "permanent", objectId: ref.Object, face: visibleAnimationImageSnapshot(object) };
+    target = { kind: "permanent", objectId: ref.Object, face: paintedPermanentSnapshot(object) };
   }
-  return { kind: "damage", ...cause, target, amount, pace, owningStepMs, snapshotSeq };
+  const strike = { kind: "damage" as const, ...cause, target, pace, owningStepMs, snapshotSeq };
+  // What was prevented sizes the strike that would have dealt it: the largest shield it shows.
+  return amount === 0 && prevented && prevented.length > 0
+    ? { ...strike, amount: Math.max(...prevented), caught: true }
+    : { ...strike, amount };
 }
 
 // CR 701.6a: to counter a spell or ability is to cancel it, removing it from
@@ -301,7 +340,7 @@ function counterRippleSpecFor(event: AnimationEvent, { pre, pace }: CardFlightSp
   if (!resolving) return null;
   const { source, origin } = resolving;
   const look = rippleLookFor(source.color);
-  return { kind: "ripple", origin, targetId: event.data.object_id, look, pace, leaveMs: counterLeaveMs(pace) };
+  return { kind: "ripple", origin, targetId: event.data.object_id, look, pace };
 }
 
 // CR 122.1: a counter is a marker placed on an object; it plays where the

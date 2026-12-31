@@ -19,6 +19,7 @@
 //! `NoLeadingIf` and the gate is dropped again — the counter applies
 //! unconditionally and R2's `assert_counters(.., 0)` fails.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{AbilityDefinition, Effect};
@@ -199,7 +200,9 @@ fn assert_enters_with_condition_fails_closed(
         "{name} must resolve onto the battlefield"
     );
     assert!(
-        outcome.state().objects[&creature].counters.is_empty(),
+        outcome.state().objects[&creature]
+            .counters(Reader::Outside)
+            .is_empty(),
         "{name} must not receive any counters from an unsupported enters-with condition"
     );
 }
@@ -620,7 +623,7 @@ fn silverflame_ritual_three_white_grants_vigilance() {
     let (runner, bear) = cast_silverflame_ritual(&[(ManaType::White, 3), (ManaType::Colorless, 1)]);
     let obj = &runner.state().objects[&bear];
     assert_eq!(
-        obj.counters
+        obj.counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -646,7 +649,7 @@ fn silverflame_ritual_one_white_does_not_grant_vigilance() {
     let (runner, bear) = cast_silverflame_ritual(&[(ManaType::White, 1), (ManaType::Colorless, 3)]);
     let obj = &runner.state().objects[&bear];
     assert_eq!(
-        obj.counters
+        obj.counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -667,7 +670,7 @@ fn silverflame_ritual_one_white_three_blue_does_not_grant_vigilance() {
     let (runner, bear) = cast_silverflame_ritual(&[(ManaType::White, 1), (ManaType::Blue, 3)]);
     let obj = &runner.state().objects[&bear];
     assert_eq!(
-        obj.counters
+        obj.counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

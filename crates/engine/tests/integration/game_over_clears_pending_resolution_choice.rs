@@ -35,6 +35,7 @@
 
 use engine::game::engine::apply;
 use engine::game::match_flow::apply_trusted_match_forfeit;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::move_to_zone;
@@ -687,7 +688,8 @@ fn optional_sacrifice_spell(
         },
     );
     payoff.condition = Some(AbilityCondition::effect_performed());
-    payoff.declares_return_result = return_result;
+    payoff.declares_return_result =
+        return_result.map(engine::types::ability::InstructionResultDeclaration::ZoneChanges);
     let mut continuation = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::LoseLife {
@@ -2268,7 +2270,9 @@ fn a_loop_draw_retires_a_survivors_deferred_trigger() {
         .players
         .iter()
         .all(|player| !player.is_eliminated));
-    assert!(runner.state().objects[&doctor].counters.is_empty());
+    assert!(runner.state().objects[&doctor]
+        .counters(Reader::Outside)
+        .is_empty());
     assert_finished_game_retired_its_resolution(&runner, None);
 }
 
@@ -2289,7 +2293,7 @@ fn a_nonterminal_pact_keeps_its_deferred_trigger() {
     runner.advance_until_stack_empty();
     assert_eq!(
         runner.state().objects[&doctor]
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Time),
         Some(&1)
     );

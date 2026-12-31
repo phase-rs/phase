@@ -32,6 +32,7 @@
 //! `PayCost` prompt → `PassPriority`), with the card's verbatim Oracle text —
 //! Kicker line included — parsed by the production parser.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{
     AbilityCost, AbilityKind, AdditionalCost, AdditionalCostRepeatability, CardSelectionMode,
@@ -256,7 +257,7 @@ fn cast_and_resolve(board: &mut PetBoard, discard: Option<ObjectId>) -> usize {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

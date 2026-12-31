@@ -2,10 +2,12 @@
 //! The player activates mana abilities while paying, so an activation in
 //! `CastPaymentMode::Manual` stops in `ManaPayment` once its X and targets
 //! are announced, exactly as a manual cast does, and nothing is tapped for the
-//! player. Cancelling there reverses the whole activation (CR 733.1).
+//! player. Cancelling there reverses the whole activation (CR 734.1).
 //!
 //! https://github.com/phase-rs/phase/issues/6016
 
+use engine::game::object_reads::Reader;
+use engine::types::game_state::CounterRemovalResponse;
 use std::collections::BTreeMap;
 
 use crate::support::shared_card_db;
@@ -26,7 +28,7 @@ use engine::types::casting_costs::{ActivationCostLock, ActivationCostLockPoint};
 use engine::types::counter::CounterType;
 use engine::types::events::{BoundActivationCost, GameEvent};
 use engine::types::game_state::{
-    CastPaymentMode, CounterRemoveChoice, PayCostKind, PersistedGameState,
+    CastPaymentMode, CounterCostChoice, PayCostKind, PersistedGameState,
     PersistedRestoreFinalization, ShardChoice, ShardOptions, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
@@ -119,12 +121,15 @@ fn tap_land_for_mana(runner: &mut GameRunner, land: ObjectId) {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the engine offers the land's mana ability while paying");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("tap the land");
 }
 
@@ -268,11 +273,11 @@ fn a_manual_x_activation_is_paid_with_the_mana_abilities_the_player_chooses() {
     assert!(tapped(&runner, candelabra), "{{T}} was paid");
 }
 
-/// CR 733.1 + CR 733.2: cancelling an activation during its manual payment
+/// CR 734.1 + CR 734.2: cancelling an activation during its manual payment
 /// reverses the whole activation, exactly as cancelling a manual cast does:
 /// nothing is on the stack, nothing is attached and the activation is not
 /// counted. The mana ability activated while paying is the player's to keep
-/// (CR 733.1 lets them reverse it, it does not make them), so its mana floats
+/// (CR 734.1 lets them reverse it, it does not make them), so its mana floats
 /// and pays for the activation when the player redoes it.
 #[test]
 fn cancelling_a_manual_activation_during_payment_reverses_it() {
@@ -298,7 +303,7 @@ fn cancelling_a_manual_activation_during_payment_reverses_it() {
         .waiting_for;
     assert!(
         matches!(waiting_for, WaitingFor::Priority { player } if player == P0),
-        "CR 733.2: the player who had priority retains it, got {waiting_for:?}"
+        "CR 734.2: the player who had priority retains it, got {waiting_for:?}"
     );
     assert!(runner.state().stack.is_empty(), "the activation is gone");
     assert!(runner.state().pending_cast.is_none());
@@ -321,7 +326,7 @@ fn cancelling_a_manual_activation_during_payment_reverses_it() {
         "the Mountain's mana floats, as after a cancelled manual cast"
     );
 
-    // CR 733.2: the player may redo the reversed action legally; the floating
+    // CR 734.2: the player may redo the reversed action legally; the floating
     // mana pays for it.
     activate(&mut runner, bonesplitter, CastPaymentMode::Manual);
     choose_targets(&mut runner, &[bears]);
@@ -360,7 +365,7 @@ fn valiant_board() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&engine::types::counter::CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -387,7 +392,7 @@ fn a_targeting_trigger_survives_the_manual_payment_window() {
         .contains(&bonesplitter));
 }
 
-/// CR 733.1: no abilities trigger as a result of an undone action, so a
+/// CR 734.1: no abilities trigger as a result of an undone action, so a
 /// cancelled manual activation leaves its targeting trigger behind with it.
 #[test]
 fn a_cancelled_manual_activation_triggers_nothing() {
@@ -483,14 +488,14 @@ fn is_priority(waiting_for: &WaitingFor) -> bool {
 
 fn set_loyalty(runner: &mut GameRunner, id: ObjectId, loyalty: u32) {
     let object = runner.state_mut().objects.get_mut(&id).expect("the walker");
-    object.loyalty = Some(loyalty);
+    object.set_loyalty(Some(loyalty));
     object
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(engine::types::counter::CounterType::Loyalty, loyalty);
 }
 
 fn loyalty(runner: &GameRunner, id: ObjectId) -> Option<u32> {
-    runner.state().objects[&id].loyalty
+    runner.state().objects[&id].loyalty(Reader::Outside)
 }
 
 /// CR 702.29a + CR 602.2b + CR 601.2g: Remote Isle's Cycling {2} discards the
@@ -706,7 +711,7 @@ fn taxed_jace_board() -> (GameRunner, ObjectId, ObjectId) {
     (runner, jace, island)
 }
 
-/// CR 601.2f + CR 601.2g + CR 733.1: the untargeted +2 asks for the tax first;
+/// CR 601.2f + CR 601.2g + CR 734.1: the untargeted +2 asks for the tax first;
 /// cancelling there leaves the loyalty where it was.
 #[test]
 fn a_manual_taxed_untargeted_loyalty_activation_waits_for_the_tax() {
@@ -1246,7 +1251,7 @@ fn ability_index_of(runner: &GameRunner, source: ObjectId, text_fragment: &str) 
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -1935,7 +1940,7 @@ fn resolve_hex_removing_one(
     other: ObjectId,
 ) {
     let other_before = plus_counters(runner, other);
-    let power_before = runner.state().objects[&hex].power;
+    let power_before = runner.state().objects[&hex].power(Reader::Outside);
     let mut guard = 0;
     while !matches!(
         runner.state().waiting_for,
@@ -1950,22 +1955,23 @@ fn resolve_hex_removing_one(
         pass(runner);
     }
     let WaitingFor::RemoveCountersChoice {
-        source_id,
+        available,
         max_total,
         ..
     } = runner.state().waiting_for.clone()
     else {
         unreachable!()
     };
-    assert_eq!(source_id, chosen, "the declared target");
+    assert!(available.iter().all(|row| row.object_id == chosen));
     assert_eq!(max_total, Some(1), "up to X = 1 counter");
     act(
         runner,
         GameAction::ChooseCountersToRemove {
-            selections: vec![CounterRemoveChoice {
+            response: CounterRemovalResponse::Remove(vec![CounterCostChoice {
+                object_id: chosen,
                 counter_type: CounterType::Plus1Plus1,
                 count: 1,
-            }],
+            }]),
         },
     );
     let mut guard = 0;
@@ -1985,7 +1991,7 @@ fn resolve_hex_removing_one(
         "the other target is unchanged"
     );
     assert_eq!(
-        runner.state().objects[&hex].power,
+        runner.state().objects[&hex].power(Reader::Outside),
         power_before.map(|power| power + 1),
         "+1/+0 for the one counter removed this way"
     );
@@ -2081,7 +2087,7 @@ fn manual_hex_parasite_zero_x_life_intent_needs_no_mana_window() {
         );
         assert_eq!(board.runner.state().stack.len(), 1, "zirda {zirda}");
         // CR 608.2d: up to X = 0 counters leaves no choice; nothing is removed.
-        let power_before = board.runner.state().objects[&board.hex].power;
+        let power_before = board.runner.state().objects[&board.hex].power(Reader::Outside);
         while !board.runner.state().stack.is_empty() {
             let waiting_for = pass(&mut board.runner);
             assert!(
@@ -2100,7 +2106,7 @@ fn manual_hex_parasite_zero_x_life_intent_needs_no_mana_window() {
             "zirda {zirda}"
         );
         assert_eq!(
-            board.runner.state().objects[&board.hex].power,
+            board.runner.state().objects[&board.hex].power(Reader::Outside),
             power_before,
             "zirda {zirda}: no counter, no boost"
         );
@@ -2274,9 +2280,10 @@ fn manual_hex_parasite_life_paid_after_mana_ability_life_gain() {
     resolve_hex_removing_one(&mut runner, hex, chosen, other);
 }
 
-/// B3's negative: the same one-life announcement is accepted, but with no life
-/// gained in the window the payment cannot be made (CR 119.4 + CR 118.3): it is
-/// refused, the window stays and nothing is placed. A three-life sibling pays.
+/// B3's negative: the same one-life announcement is accepted, since the Talisman
+/// could gain the second life, but with no life gained in the window the payment
+/// cannot be made (CR 119.4 + CR 118.3): it is refused, the window stays and
+/// nothing is placed. A three-life sibling pays.
 #[test]
 fn manual_hex_parasite_life_intent_without_the_life_is_refused_at_payment() {
     for (life_total, payable) in [(1, false), (3, true)] {
@@ -2285,6 +2292,7 @@ fn manual_hex_parasite_life_intent_without_the_life_is_refused_at_payment() {
         let hex = add(&mut scenario, P0, "Hex Parasite", Zone::Battlefield);
         let chosen = add(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
         let wastes = add(&mut scenario, P0, "Wastes", Zone::Battlefield);
+        add(&mut scenario, P0, "Pristine Talisman", Zone::Battlefield);
         let mut runner = build(scenario);
 
         activate_index(&mut runner, hex, 0, CastPaymentMode::Manual);
@@ -2696,7 +2704,7 @@ fn a_mixed_phyrexian_announcement_keeps_its_window_route_at_one_life() {
         runner.advance_until_stack_empty();
         assert_eq!(
             runner.state().objects[&zopandrel]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Keyword(KeywordKind::Indestructible))
                 .copied(),
             Some(1),
@@ -2781,7 +2789,7 @@ fn typed_manual_only_activation_raises_its_cost_election() {
     }
 }
 
-/// CR 733.1: the announcement prompt can be cancelled — nothing was paid — and
+/// CR 734.1: the announcement prompt can be cancelled — nothing was paid — and
 /// so can the window after it; the redo pays once.
 #[test]
 fn manual_hex_parasite_cancels_from_the_announcement_and_from_the_window() {
@@ -4615,14 +4623,13 @@ fn a_manual_activation_is_funded_by_sacrificing_another_mana_source() {
     assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
     assert_eq!(pool_total(&runner), 2);
 
-    // Pass out of mana window and pay the discard cost
+    // Leaving the mana window pays the discard with the only card in hand.
     let waiting_for = pass(&mut runner);
-    assert!(
-        is_cost_prompt(&waiting_for, |kind| *kind == PayCostKind::Discard),
-        "{waiting_for:?}"
-    );
-    let waiting_for = select_cards(&mut runner, &[discard]);
     assert!(is_priority(&waiting_for), "{waiting_for:?}");
+    assert!(
+        in_zone(&runner, discard, Zone::Graveyard),
+        "the card was discarded"
+    );
     assert_eq!(
         pool_total(&runner),
         1,
@@ -4701,12 +4708,9 @@ fn a_manual_activation_may_sacrifice_its_own_source_for_mana() {
     );
     assert_eq!(pool_total(&runner), 2);
 
+    // The only card in hand pays the discard as the window closes.
+    assert!(in_zone(&runner, discard, Zone::Hand), "not discarded yet");
     let waiting_for = pass(&mut runner);
-    assert!(
-        is_cost_prompt(&waiting_for, |kind| *kind == PayCostKind::Discard),
-        "the discard follows the window: {waiting_for:?}"
-    );
-    let waiting_for = select_cards(&mut runner, &[discard]);
     assert!(is_priority(&waiting_for), "{waiting_for:?}");
     assert!(
         in_zone(&runner, discard, Zone::Graveyard),
@@ -5199,7 +5203,7 @@ fn treasures(runner: &GameRunner) -> usize {
         .count()
 }
 
-/// CR 601.2g + CR 118.10 + CR 733.1 (#10190 second review): an offer stands
+/// CR 601.2g + CR 118.10 + CR 734.1 (#10190 second review): an offer stands
 /// only on a finished search. With one creature, The Golden Throne's "{T},
 /// Sacrifice a creature: Add three mana in any combination of colors." can
 /// make Phyrexian Vault's {2} only by sacrificing the creature its "Sacrifice
@@ -5407,7 +5411,10 @@ fn one_phyrexian_altar_pays_two_colored_symbols_with_two_sacrifices() {
     resolve_stack(&mut runner);
     let mage_obj = &runner.state().objects[&mage];
     assert_eq!(
-        (mage_obj.power, mage_obj.toughness),
+        (
+            mage_obj.power(Reader::Outside),
+            mage_obj.toughness(Reader::Outside)
+        ),
         (Some(4), Some(4)),
         "the pump resolved"
     );
@@ -5675,8 +5682,8 @@ fn immolating_souleater_is_not_offered_on_a_colorless_window_that_could_gain_lif
     resolve_stack(&mut runner);
     assert_eq!(
         (
-            runner.state().objects[&souleater].power,
-            runner.state().objects[&souleater].toughness
+            runner.state().objects[&souleater].power(Reader::Outside),
+            runner.state().objects[&souleater].toughness(Reader::Outside)
         ),
         (Some(3), Some(2)),
         "the pump resolved"
@@ -5734,8 +5741,8 @@ fn altar_mana_enables_manaforge_cinders_color_for_figure_of_destiny() {
     resolve_stack(&mut runner);
     assert_eq!(
         (
-            runner.state().objects[&figure].power,
-            runner.state().objects[&figure].toughness
+            runner.state().objects[&figure].power(Reader::Outside),
+            runner.state().objects[&figure].toughness(Reader::Outside)
         ),
         (Some(2), Some(2)),
         "the animation resolved"
@@ -5947,12 +5954,11 @@ fn tapped_producers_leave_the_automatons_altar_offer_reachable() {
             2,
             "{producer}: the Altar made {{C}}{{C}}"
         );
-        let waiting_for = pass(&mut runner);
         assert!(
-            is_cost_prompt(&waiting_for, |kind| *kind == PayCostKind::Discard),
-            "{producer}: the discard follows the window: {waiting_for:?}"
+            in_zone(&runner, discard, Zone::Hand),
+            "{producer}: the discard follows the window"
         );
-        let waiting_for = select_cards(&mut runner, &[discard]);
+        let waiting_for = pass(&mut runner);
         assert!(is_priority(&waiting_for), "{producer}: {waiting_for:?}");
         assert!(in_zone(&runner, fodder, Zone::Graveyard));
         assert!(in_zone(&runner, discard, Zone::Graveyard));
@@ -6110,8 +6116,8 @@ fn chicago_loops_announced_speed_funds_figure_of_destiny() {
     resolve_stack(&mut runner);
     assert_eq!(
         (
-            runner.state().objects[&figure].power,
-            runner.state().objects[&figure].toughness
+            runner.state().objects[&figure].power(Reader::Outside),
+            runner.state().objects[&figure].toughness(Reader::Outside)
         ),
         (Some(2), Some(2)),
         "the animation resolved"
@@ -6251,8 +6257,8 @@ fn lions_eye_diamond_funds_no_payment_window_but_pays_from_priority() {
     resolve_stack(&mut runner);
     assert_eq!(
         (
-            runner.state().objects[&figure].power,
-            runner.state().objects[&figure].toughness
+            runner.state().objects[&figure].power(Reader::Outside),
+            runner.state().objects[&figure].toughness(Reader::Outside)
         ),
         (Some(2), Some(2)),
         "the animation resolved"
@@ -7436,17 +7442,18 @@ fn spent_snapshot_board(mages: usize) -> (GameRunner, ObjectId, usize, Vec<Objec
     let mages = add_azure_mages(&mut scenario, mages);
     add_distinct_bodies(&mut scenario);
     let mut runner = build(scenario);
-    runner.state_mut().objects.get_mut(&drum).expect("Drum").tapped = true;
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&drum)
+        .expect("Drum")
+        .tapped = true;
     let index = ability_index_of(&runner, automaton, "Discard a card");
     (runner, automaton, index, mages)
 }
 
 /// Whether `actions` keep the Automaton's discard ability for a manual payment.
-fn keeps_manual_automaton(
-    actions: &[CandidateAction],
-    automaton: ObjectId,
-    index: usize,
-) -> bool {
+fn keeps_manual_automaton(actions: &[CandidateAction], automaton: ObjectId, index: usize) -> bool {
     actions.iter().any(|candidate| {
         matches!(
             candidate.action,
@@ -8098,10 +8105,10 @@ fn a_manual_signet_during_an_unless_payment_opens_its_own_window_and_returns() {
 }
 
 /// The automatic sibling at the same prompt pays itself without a window, and
-/// withdrawing the manual window (CR 733.1) returns to the unless prompt with
+/// withdrawing the manual window (CR 734.1) returns to the unless prompt with
 /// the Signet untapped and the pool as it was.
 /// The automatic sibling at the same prompt pays itself without a window, and
-/// withdrawing the manual window (CR 733.1) returns to the unless prompt with
+/// withdrawing the manual window (CR 734.1) returns to the unless prompt with
 /// the Signet untapped and the pool as it was.
 #[test]
 fn an_auto_or_withdrawn_signet_during_an_unless_payment_returns_to_the_prompt() {
@@ -8202,10 +8209,10 @@ fn confirming_an_unpayable_manual_signet_is_refused_and_the_window_stays() {
     assert!(!tapped(&runner, signet) && !tapped(&runner, mountain));
 }
 
-/// CR 733.1: withdrawing a manual Signet at its window reverses the
+/// CR 734.1: withdrawing a manual Signet at its window reverses the
 /// activation: the Signet is untapped, the pool is as it was, and its pins are
 /// gone with it.
-/// CR 733.1: withdrawing a manual Signet at its window reverses the
+/// CR 734.1: withdrawing a manual Signet at its window reverses the
 /// activation: the Signet is untapped, the pool is as it was, and its pins are
 /// gone with it.
 #[test]
@@ -8256,7 +8263,7 @@ fn a_manual_signet_refuses_a_pin_on_mana_it_cannot_spend() {
     let restricted_tap = grouped[&temple]
         .iter()
         .find(|action| {
-            matches!(action, GameAction::TapLandForMana { selection } if !selection.restrictions.is_empty())
+            matches!(action, GameAction::TapLandForMana { selection, .. } if !selection.restrictions.is_empty())
         })
         .cloned()
         .expect("the Temple's restricted {C}{C} ability is offered");
@@ -8735,4 +8742,86 @@ fn sacrificing_the_ouphe_unlocks_the_sol_rings_for_sphinx_tutelage() {
     // Ability resolves: draw a card, then discard a card
     resolve_stack(&mut runner);
     assert_eq!(hand_size(&runner, P0), hand_before, "draw then discard = net zero");
+}
+
+/// CR 602.2b + CR 734.1: Prodigal Pyromancer ("{T}: This creature deals 1
+/// damage to any target.") cancelled at target choice emits no
+/// `SpellCastCancelled`, because an ability has no card to return. Cancelling a
+/// Lightning Bolt cast in the same game does emit one, so the silence is a
+/// decision about abilities and not an event that is never sent.
+#[test]
+fn cancelling_an_ability_emits_no_event_but_cancelling_a_spell_does() {
+    let db = shared_card_db().expect("the checked-in fixture contains the cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let pyromancer = scenario.add_real_card(P0, "Prodigal Pyromancer", Zone::Battlefield, db);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    let mut runner = scenario.build();
+    rehydrate_game_from_card_db(runner.state_mut(), db);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&pyromancer)
+        .unwrap()
+        .summoning_sick = false;
+    let bolt_card = runner.state().objects[&bolt].card_id;
+    runner
+        .state_mut()
+        .add_mana_to_pool(
+            P0,
+            engine::types::mana::ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+        )
+        .expect("the player has a mana pool");
+
+    let cancelled_casts = |events: &[GameEvent]| {
+        events
+            .iter()
+            .filter(|event| matches!(event, GameEvent::SpellCastCancelled { .. }))
+            .count()
+    };
+
+    let activated = runner
+        .act(GameAction::ActivateAbility {
+            source_id: pyromancer,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Prodigal Pyromancer should announce its ability");
+    assert!(
+        matches!(activated.waiting_for, WaitingFor::TargetSelection { .. }),
+        "the activation reached target choice, got {:?}",
+        activated.waiting_for
+    );
+    let cancel_ability = runner
+        .act(GameAction::CancelCast)
+        .expect("cancelling the activation is legal");
+    assert_eq!(
+        cancelled_casts(&cancel_ability.events),
+        0,
+        "cancelling an ability reports no cancelled cast: {:?}",
+        cancel_ability.events
+    );
+
+    let announced = runner
+        .act(GameAction::CastSpell {
+            object_id: bolt,
+            card_id: bolt_card,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Lightning Bolt should announce");
+    assert!(
+        matches!(announced.waiting_for, WaitingFor::TargetSelection { .. }),
+        "the spell reached target choice, got {:?}",
+        announced.waiting_for
+    );
+    let cancel_spell = runner
+        .act(GameAction::CancelCast)
+        .expect("cancelling the spell is legal");
+    assert_eq!(
+        cancelled_casts(&cancel_spell.events),
+        1,
+        "cancelling the spell reports it once"
+    );
 }
