@@ -653,7 +653,7 @@ for (const { width, height } of PHONES) {
       await openScene(page, "target", 4);
       await settled(page);
       const chip = page.getByRole("button", { name: /^Current phase:/ }).filter({ visible: true }).first();
-      await expect(chip).toBeVisible();
+      await expect(chip).toHaveCSS("clip-path", "none");
       const box = (await chip.boundingBox())!;
       // The lowest point of the chip's face that no choice's face lies over: where a choice's tap area
       // would grow over it.
@@ -678,13 +678,13 @@ for (const { width, height } of PHONES) {
         await expect(choices).toHaveCount(5);
         const chip = page.locator("[data-testid='action-rail-status-row'] button[aria-label^='Current phase:']");
         const sheet = page.getByRole("dialog", { name: "Turn phases" });
-        await expect(chip).toHaveCSS("visibility", "hidden");
+        await expect(chip).toHaveCSS("clip-path", "inset(50%)");
 
         await row.getByRole("button", { name: action, exact: true }).tap();
         await expect(choices).toHaveCount(0);
         await expect.poll(async () => (await savedGame(page)).stack.map((entry) =>
           entry.kind.type === "Spell" ? entry.kind.data.ability?.targets : undefined)).toEqual(targets);
-        await expect(chip).toBeVisible();
+        await expect(chip).toHaveCSS("clip-path", "none");
         await chip.tap();
         await expect(sheet).toBeVisible();
       });
@@ -706,7 +706,7 @@ test.describe("phone 568x320: a choice over the phase button", () => {
     await openScene(page, "target", 4);
     await settled(page);
     const chip = page.locator("[data-testid='action-rail-status-row'] button[aria-label^='Current phase:']");
-    await expect(chip).toHaveCSS("visibility", "hidden");
+    await expect(chip).toHaveCSS("clip-path", "inset(50%)");
     const cancel = page.locator("[data-board-choice-actions]").getByRole("button", { name: "Cancel", exact: true });
     const [over, under] = [(await cancel.boundingBox())!, (await chip.boundingBox())!];
     const [left, right] = [Math.max(over.x, under.x), Math.min(over.x + over.width, under.x + under.width)];
@@ -731,7 +731,7 @@ test.describe("phone 812x375: board choices", () => {
     await expect(choices.getByRole("button", { name: /^Choose:/ })).toHaveCount(0);
     await expect(confirm).toHaveAccessibleName("Confirm Tap (0/2)");
     await expect(confirm).toBeDisabled();
-    await expect(chip).toHaveCSS("visibility", "hidden");
+    await expect(chip).toHaveCSS("clip-path", "inset(50%)");
 
     // Merfolk of the Pearl Trident and Storm Crow are the two blue creatures in the save.
     // The choice buttons cover part of these creatures, as on main, so the test taps a part of the card they leave free.
@@ -758,7 +758,7 @@ test.describe("phone 812x375: board choices", () => {
     await expect(confirm).toBeDisabled();
     await tapCard(5, "Confirm Tap (2/2)");
     await expect(confirm).toBeEnabled();
-    await expect(chip).toHaveCSS("visibility", "hidden");
+    await expect(chip).toHaveCSS("clip-path", "inset(50%)");
     await confirm.tap();
 
     // Both creatures paid, and Ghastly Discovery (object 3) is still being cast.
@@ -767,26 +767,25 @@ test.describe("phone 812x375: board choices", () => {
       return [game.objects[4].tapped, game.objects[5].tapped, game.stack.some((entry) => entry.source_id === 3)];
     }).toEqual([true, true, true]);
     await expect(choices.locator(":scope > button")).toHaveCount(0);
-    await expect(chip).toBeVisible();
+    await expect(chip).toHaveCSS("clip-path", "none");
   });
 
-  test("the phase button keeps keyboard focus when choice buttons appear", async ({ page }) => {
-    await openEntersTargetScene(page, "murderous redcap");
+  test("Tab reaches the hidden phase button during a choice and shows it, and Enter opens phase stops", async ({ page }) => {
+    await openSave(page, BOLT_SAVE);
+    const choices = page.locator("[data-board-choice-actions] > button");
+    await expect(choices).toHaveCount(5);
     const chip = page.locator("[data-testid='action-rail-status-row'] button[aria-label^='Current phase:']");
-    const resolve = page.getByRole("button", { name: "Resolve", exact: true });
-    await expect(resolve).toBeEnabled();
-    await page.keyboard.press("Tab");
-    await chip.focus();
-    await expect(chip.and(page.locator(":focus-visible"))).toBeFocused();
+    await expect(chip).toHaveCSS("clip-path", "inset(50%)");
 
-    // Resolve through the action's click handler without a pointer press moving focus away from the chip.
-    await resolve.dispatchEvent("click");
-    await expect(page.locator("[data-board-choice-actions] > button")).toHaveCount(2);
+    for (let press = 0; press < 60 && !(await chip.evaluate((el) => el === document.activeElement)); press++) {
+      await page.keyboard.press("Tab");
+    }
     await expect(chip).toBeFocused();
-    await expect(chip).toBeVisible();
+    await expect(chip).toHaveCSS("clip-path", "none");
 
-    await page.keyboard.press("Tab");
-    await expect(chip).toHaveCSS("visibility", "hidden");
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("dialog", { name: "Turn phases" })).toBeVisible();
+    await expect(choices).toHaveCount(5);
   });
 
   test("the phase button opens phase stops when a creature target prompt has no choice buttons", async ({ page }) => {
@@ -798,7 +797,7 @@ test.describe("phone 812x375: board choices", () => {
     await expect.poll(async () => (await savedGame(page)).waiting_for.type).toBe("TriggerTargetSelection");
 
     const chip = page.locator("[data-testid='action-rail-status-row'] button[aria-label^='Current phase:']");
-    await expect(chip).toBeVisible();
+    await expect(chip).toHaveCSS("clip-path", "none");
     await chip.tap();
     await expect(page.getByRole("dialog", { name: "Turn phases" })).toBeVisible();
   });
@@ -889,7 +888,7 @@ test.describe("not a phone: 812x375 mouse window", () => {
     await expect(choices.getByRole("button", { name: /^Choose:/ })).toHaveCount(4);
     await expect(choices.getByRole("button", { name: "Choose: Ajani", exact: true })).toBeVisible();
     await expect(choices.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: /^Current phase:/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Current phase:/ })).toHaveCSS("clip-path", "none");
   });
 });
 
@@ -1041,15 +1040,18 @@ test.describe("not a phone: mouse 1024x600", () => {
   });
 });
 
-test.describe("not a phone: 960x720 touch window", () => {
-  test.use({ viewport: { width: 960, height: 720 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+// 699px is the last phone height, 700px the first larger screen.
+for (const [height, clip, outcome] of [[699, "inset(50%)", "hidden"], [700, "none", "shown"]] as const) {
+  test.describe(`960x${height} touch window`, () => {
+    test.use({ viewport: { width: 960, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
 
-  test("the phase button stays visible during target choice on a larger touch screen held sideways", async ({ page }) => {
-    await openSave(page, BOLT_SAVE);
-    await expect(page.locator("[data-board-choice-actions] > button")).toHaveCount(5);
-    await expect(page.getByRole("button", { name: /^Current phase:/ })).toBeVisible();
+    test(`the phase button is ${outcome} during target choice`, async ({ page }) => {
+      await openSave(page, BOLT_SAVE);
+      await expect(page.locator("[data-board-choice-actions] > button")).toHaveCount(5);
+      await expect(page.getByRole("button", { name: /^Current phase:/ })).toHaveCSS("clip-path", clip);
+    });
   });
-});
+}
 
 // Tablets and desktops keep what they have: the phone-only rules never apply to a screen over 700px each way.
 const LARGER = [
