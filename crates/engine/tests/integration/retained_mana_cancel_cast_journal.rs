@@ -19,7 +19,7 @@
 //! - Mind Stone ({2}): "{T}: Add {C}.\n{1}, {T}, Sacrifice this artifact: Draw a card."
 //!
 //! CR references (verified against docs/MagicCompRules.txt):
-//!   - CR 106.4: unspent mana empties as steps and phases end unless an effect keeps it.
+//!   - CR 106.4: each player's mana pool empties at the end of each step and phase; Upwelling's effect keeps it.
 //!   - CR 734.1: an undone action is reversed and any payments already made are canceled.
 
 use crate::support::shared_card_db;
