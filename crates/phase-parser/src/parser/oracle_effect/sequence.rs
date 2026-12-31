@@ -490,6 +490,9 @@ fn has_conditional_search_result_destination(lower: &str) -> bool {
                     tag("into your hand"),
                 ),
             ),
+            // CR 608.2c: the complementary "if it's greater" branch gives the
+            // same found card a second, paid route (Transmute Artifact).
+            value((), tag(". if it's greater, ")),
         ))
         .parse(input)
     }
@@ -13385,6 +13388,72 @@ mod tests {
         assert!(has_conditional_search_result_destination(
             "search your library for a creature or land card and reveal it. put it onto the battlefield tapped if it's a land card. then shuffle."
         ), "the existing trailing type tail does not require otherwise");
+        assert!(has_conditional_search_result_destination(
+            "search your library for an artifact card. if that card's mana value is less than or equal to the sacrificed artifact's mana value, put it onto the battlefield. if it's greater, you may pay {x}, where x is the difference. then shuffle."
+        ), "a complementary greater branch owns the other outcome");
+    }
+
+    /// SHAPE: CR 608.2c + CR 608.2g: the greater branch is gated, its payment
+    /// is the difference, and both riders stay inside that gate.
+    #[test]
+    fn difference_payment_is_gated_scaled_and_keeps_its_riders() {
+        let parsed = super::super::parse_effect_chain(
+            "Sacrifice an artifact. If you do, search your library for an artifact card. If that card's mana value is less than or equal to the sacrificed artifact's mana value, put it onto the battlefield. If it's greater, you may pay {X}, where X is the difference. If you do, put it onto the battlefield. If you don't, put it into its owner's graveyard. Then shuffle.",
+            AbilityKind::Spell,
+        );
+        let free = parsed
+            .sub_ability
+            .as_deref()
+            .and_then(|search| search.sub_ability.as_deref())
+            .expect("sacrifice, search, free put");
+        assert!(
+            matches!(
+                &free.condition,
+                Some(AbilityCondition::QuantityCheck {
+                    comparator: Comparator::LE,
+                    ..
+                })
+            ),
+            "no ungated default put: {parsed:?}"
+        );
+        let tail = free.sub_ability.as_deref().expect("shuffle after free put");
+        assert!(matches!(tail.effect.as_ref(), Effect::Shuffle { .. }));
+        assert!(tail.sub_ability.is_none());
+
+        let mut nodes = vec![free.else_ability.as_deref().expect("greater branch")];
+        while let Some(next) = nodes.last().and_then(|node| node.sub_ability.as_deref()) {
+            nodes.push(next);
+        }
+        assert_eq!(nodes.len(), 4, "pay, put, graveyard, shuffle: {parsed:?}");
+        let Some(AbilityCondition::QuantityCheck { comparator, .. }) = &nodes[0].condition else {
+            panic!("greater gate: {parsed:?}");
+        };
+        assert_eq!(*comparator, Comparator::GT);
+        assert!(nodes[0].optional);
+        assert!(matches!(
+            nodes[0].effect.as_ref(),
+            Effect::PayCost {
+                scale: Some(QuantityExpr::Difference { .. }),
+                ..
+            }
+        ));
+        for rider in &nodes[1..3] {
+            assert!(
+                matches!(&rider.condition, Some(AbilityCondition::And { conditions }) if conditions.len() == 2),
+                "{rider:?}"
+            );
+        }
+        assert!(matches!(nodes[3].effect.as_ref(), Effect::Shuffle { .. }));
+        for unbound in [
+            "You may pay {X}, where X is the difference.",
+            "Draw a card. If it's greater, you may pay {1}.",
+        ] {
+            let parsed = super::super::parse_effect_chain(unbound, AbilityKind::Spell);
+            assert!(
+                crate::parser::oracle::has_unimplemented(&parsed),
+                "{parsed:?}"
+            );
+        }
     }
 
     /// SHAPE: negatives have a real search head and a retained legitimate
@@ -13416,6 +13485,8 @@ mod tests {
             "put a counter onto the battlefield. otherwise, put it into your hand",
             "put it into your hand. otherwise, put it into your hand",
             "otherwise, put it into your hand",
+            "if you control an artifact, put it onto the battlefield. then shuffle",
+            "put it onto the battlefield. if you do, you gain 1 life",
             "put the card onto the battlefield. otherwise, put the card into your hand",
         ] {
             assert!(!has_conditional_search_result_destination(text), "{text}");
