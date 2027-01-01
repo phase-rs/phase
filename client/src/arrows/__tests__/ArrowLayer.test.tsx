@@ -1056,9 +1056,10 @@ describe("ArrowLayer", () => {
         expect(strength("5-6"), "the arrows are still being drawn").toBeGreaterThan(0);
       }],
     ])("goes round an arrow across its way only while that one counts: %s", (_, bends, arrange) => {
-      place("objectId", 1, 100, 100);
-      const first = place("objectId", 2, 700, 500);
-      place("objectId", 3, 700, 100);
+      // A short level arrow, and a steep one that would cross it near its end: a bend passes outside.
+      place("objectId", 1, 120, 240);
+      const first = place("objectId", 2, 340, 240);
+      place("objectId", 3, 60, 440);
       // A third, out of the way, that the focus keeps to be seen longest.
       place("objectId", 5, 100, 700);
       place("objectId", 6, 400, 700);
@@ -1070,7 +1071,7 @@ describe("ArrowLayer", () => {
       const view = render(plane({}));
       settle();
       arrange({ show: (shown) => view.rerender(plane(shown)), lose: () => { first.remove(); moved(); } });
-      place("objectId", 4, 100, 500);
+      place("objectId", 4, 460, 40);
       moved();
       frame();
       if (bends) expect(Math.abs(bend("3-4"))).toBeGreaterThan(0.02);
