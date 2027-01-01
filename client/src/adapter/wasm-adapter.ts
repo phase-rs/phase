@@ -83,7 +83,7 @@ import type { DeckSignals } from "../types/deckSignals";
 import { isDeckSignals } from "../types/deckSignals";
 import { boundedSleeveInput } from "./sleeve-input";
 import { EngineWorkerClient } from "./engine-worker-client";
-import { clearLocalInstallationInline, LocalInstallationSuperseded, resumeLocalGameInline, runLocalMutationInline } from "./types";
+import { clearLocalInstallationInline, LocalInstallationSuperseded, restoreGameStateInline, resumeLocalGameInline, runLocalMutationInline } from "./types";
 import {
   ENGINE_QUERIES,
   runEngineQuery,
@@ -94,7 +94,7 @@ import {
 } from "./engine-queries";
 import { isMemoryConstrainedDevice } from "../utils/device";
 import { classifyInitFailure } from "./init-envelope";
-import { isIncompatibleSaveRefusal } from "./restore-refusal";
+import { callLocalRestore, CardDatabaseUnavailable, EngineRestoreRefusal, isIncompatibleSaveRefusal } from "./restore-refusal";
 import { AiWorkerPool } from "./ai-worker-pool";
 import type { AiCardDataMode, AiPoolCardDbPlan } from "./card-db-subset";
 import {
@@ -1202,7 +1202,7 @@ export class WasmAdapter
     if (!this.cardDbLoaded) {
       // `new Error(msg, { cause })` is ES2022 and this bundle targets ES2020,
       // so the cause is attached the way `network/connection.ts` does it.
-      const error = new Error(
+      const error = new CardDatabaseUnavailable(
         `Card database failed to load${describeCardDbError(this.cardDbError)}`,
       );
       Object.assign(error, { cause: this.cardDbError });
@@ -1325,7 +1325,9 @@ export class WasmAdapter
       }
       return { kind: "installed", result: { ...result, snapshot, persistence } };
     } catch (error) {
-      const normalized = normalizeRestoreError(error);
+      const normalized = error instanceof EngineRestoreRefusal || isIncompatibleSaveRefusal(error)
+        ? normalizeRestoreError(error)
+        : error;
       if (admitted && normalized instanceof AdapterError && normalized.code === AdapterErrorCode.ENGINE_OCCUPIED) {
         execution = { kind: "occupied" };
       }
@@ -2411,10 +2413,12 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
     exportState: () => enqueue(() => wasm.export_game_state_json()),
 
     restoreState: (stateJson: string, source?: GameRestoreSource) =>
-      enqueue(() => {
-        if (source === "external") return wasm.import_game_state(stateJson);
-        return wasm.restore_game_state(stateJson);
-      }),
+      enqueue(() => restoreGameStateInline(
+        source,
+        () => wasm.restore_game_state(stateJson),
+        () => wasm.import_game_state(stateJson),
+        () => wasm.clear_game_state(),
+      )),
 
     captureLocalCheckpoint: (expectedPosition?: string) =>
       enqueue(() => wasm.capture_local_checkpoint(expectedPosition) as LocalCaptureWire),
@@ -2427,12 +2431,13 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
         return resumeLocalGameInline(
           () => {
             onAdmitted?.();
-            wasm.restore_game_state(stateJson!);
+            callLocalRestore(() => wasm.restore_game_state(stateJson!));
           },
-          () => wasm.resume_restored_game_state() as RestoredStackAutomationPresentation,
+          () => callLocalRestore(() => wasm.resume_restored_game_state()) as RestoredStackAutomationPresentation,
           (position) => readLocalSnapshot(viewerId, position),
           () => wasm.eligible_local_checkpoints(checkpoints) as number[],
           (position) => wasm.capture_local_checkpoint(position) as LocalCaptureWire,
+          () => { if (!wasm.is_multiplayer_mode()) wasm.clear_game_state(); },
           recovery && {
             intent: recovery, hasTrustedState: stateJson !== null,
             position: () => wasm.local_game_position() as LocalGamePosition | null,
