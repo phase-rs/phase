@@ -271,20 +271,27 @@ fn spore_cloud_follows_a_creature_to_its_new_controller() {
 
 #[test]
 fn spore_cloud_is_used_up_by_a_step_that_finds_the_creature_untapped() {
-    let mut game = game("Spore Cloud", "{1}{G}{G}", SPORE_CLOUD);
-    let (attacker, still_tapped) = (game.attacker, game.idle);
-    let set_tapped = |game: &mut Game, id, tapped| {
-        let object = game.runner.state_mut().objects.get_mut(&id);
-        object.unwrap().tapped = tapped;
-    };
-    set_tapped(&mut game, still_tapped, false);
-    game.attack_with(&[attacker, still_tapped]);
-    game.cast_fog();
-    game.advance_to_next_upkeep_of(P1);
-    set_tapped(&mut game, attacker, false);
-    game.advance_to_next_upkeep_of(P0);
-    assert!(game.tapped(still_tapped), "the effect held this attacker");
-    set_tapped(&mut game, attacker, true);
-    game.advance_to_next_upkeep_of(P0);
-    assert!(!game.tapped(attacker));
+    for untap_first_attacker in [true, false] {
+        let mut game = game("Spore Cloud", "{1}{G}{G}", SPORE_CLOUD);
+        let (already_untapped, still_tapped) = if untap_first_attacker {
+            (game.attacker, game.idle)
+        } else {
+            (game.idle, game.attacker)
+        };
+        let set_tapped = |game: &mut Game, id, tapped| {
+            game.runner.state_mut().objects.get_mut(&id).unwrap().tapped = tapped;
+        };
+
+        let idle = game.idle;
+        set_tapped(&mut game, idle, false);
+        game.attack_with(&[game.attacker, game.idle]);
+        game.cast_fog();
+        game.advance_to_next_upkeep_of(P1);
+        set_tapped(&mut game, already_untapped, false);
+        game.advance_to_next_upkeep_of(P0);
+        assert!(game.tapped(still_tapped), "the effect held this attacker");
+        set_tapped(&mut game, already_untapped, true);
+        game.advance_to_next_upkeep_of(P0);
+        assert!(!game.tapped(already_untapped));
+    }
 }
