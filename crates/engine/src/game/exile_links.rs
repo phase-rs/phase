@@ -1274,6 +1274,29 @@ fn restore_copiable_triggers(
                 }
             }
         }
+        // CR 708.2a + CR 708.8: a face-down permanent has no printed card to refresh, and
+        // gets back the abilities of the face stored here when it is turned face up.
+        for face in object
+            .back_face
+            .iter_mut()
+            .chain(object.double_faced_token_alternative.iter_mut())
+        {
+            for slot in 0..face.trigger_definitions.len() {
+                let card = if face.trigger_printed_origins.is_empty() {
+                    face.printed_ref.as_ref()
+                } else {
+                    face.trigger_printed_origins
+                        .get(slot)
+                        .and_then(Option::as_ref)
+                        .map(|origin| &origin.printed_ref)
+                };
+                if let Some(instructions) = created_token_instructions(card, db) {
+                    let restored =
+                        instructions.restore_trigger(&mut face.trigger_definitions[slot]);
+                    found.extend(restored.into_iter().map(|restored| (*id, restored)));
+                }
+            }
+        }
     }
     for effect in state.transient_continuous_effects.iter_mut() {
         for modification in &mut effect.modifications {
@@ -1339,6 +1362,10 @@ fn restore_stored_triggers(
                     // CR 707.2: an object that shows its own card does not list origins.
                     None if triggers == "base_trigger_definitions" => {
                         serde_json::from_value(fields.get("base_printed_ref")?.clone()).ok()
+                    }
+                    // CR 708.8: so does the stored face of a face-down permanent.
+                    None if triggers == "trigger_definitions" => {
+                        serde_json::from_value(fields.get("printed_ref")?.clone()).ok()
                     }
                     None => None,
                 };

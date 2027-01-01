@@ -627,6 +627,70 @@ fn an_older_save_gives_a_departed_artisans_its_current_ability() {
     assert_eq!(soldiers(&runner), made);
 }
 
+/// CR 708.8: Faerie Artisans is face down in the older save, manifested by Soul Summons or turned
+/// face down by Cyber Conversion. Turned face up after the load, it exiles only its own tokens.
+#[test]
+fn an_older_save_gives_a_face_down_artisans_its_current_ability() {
+    for hider in ["Soul Summons", "Cyber Conversion"] {
+        let manifested = hider == "Soul Summons";
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        // The first card added is the top card of the library.
+        let zone = if manifested {
+            Zone::Library
+        } else {
+            Zone::Battlefield
+        };
+        let artisans = scenario.add_real_card(P0, ARTISANS, zone, db());
+        for player in [P0, P1] {
+            for _ in 0..4 {
+                scenario.add_real_card(player, "Plains", Zone::Library, db());
+            }
+        }
+        let ixidor =
+            scenario.add_real_card(P0, "Ixidor, Reality Sculptor", Zone::Battlefield, db());
+        scenario.add_real_card(P0, hider, Zone::Hand, db());
+        scenario.add_real_card(P0, "Raise the Alarm", Zone::Hand, db());
+        let bears = scenario.add_real_card(P1, BEARS, Zone::Hand, db());
+        let giant = scenario.add_real_card(P1, GIANT, Zone::Hand, db());
+        let mut runner = scenario.build();
+        install_card_db(runner.state_mut(), Arc::clone(db()));
+        p0_casts(&mut runner, hider, (!manifested).then_some(artisans));
+        let hidden = &runner.state().objects[&artisans];
+        assert!(
+            hidden.face_down && on_battlefield(&runner, artisans),
+            "reach: {hider}"
+        );
+
+        let mut runner = restore(&as_old_writer(&save(&runner))).expect("the older save restores");
+        assert!(runner.state().objects[&artisans].face_down);
+        p0_casts(&mut runner, "Raise the Alarm", None);
+        let made = soldiers(&runner);
+        fund(&mut runner, P0);
+        if manifested {
+            runner
+                .act(GameAction::TurnFaceUp {
+                    object_id: artisans,
+                    x: Some(0),
+                })
+                .expect("P0 turns the manifested card face up for its mana cost");
+        } else {
+            runner.activate(ixidor, 0).target_object(artisans).resolve();
+        }
+        settle(&mut runner);
+        assert_eq!(runner.state().objects[&artisans].name, ARTISANS, "{hider}");
+
+        play_until(&mut runner, P1, Phase::PreCombatMain);
+        for (spell, name, other) in [(bears, BEARS, GIANT), (giant, GIANT, BEARS)] {
+            fund(&mut runner, P1);
+            cast(&mut runner, P1, spell, None);
+            assert_eq!(tokens(&runner, P0, name).len(), 1, "{hider}: {name}");
+            assert_eq!(tokens(&runner, P0, other).len(), 0, "{hider}: {other}");
+            assert_eq!(soldiers(&runner), made, "{hider}: {name}");
+        }
+    }
+}
+
 #[test]
 fn recovered_links_survive_the_next_save() {
     let board = stairwell_board(&released_stairwell());
