@@ -174,7 +174,7 @@ test("each setup history entry shows and clears its own resume refusal", async (
   await page.goForward();
   await expect(first).toBeVisible();
   await page.getByRole("button", { name: /^Format:/ }).click();
-  await page.getByRole("dialog").getByRole("button", { name: /^Commander/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /^Commander 100-card/ }).click();
   await expect(first).toHaveCount(0);
   await page.goBack();
   await expect(page.getByRole("button", { name: /Format.*Commander/ })).toBeVisible();
