@@ -1375,7 +1375,7 @@ fn declaration_offerable_with_payment_root(
                     player,
                     pending.object_id,
                     &owed,
-                    &mana_payable,
+                    mana_payable,
                 ))
     };
     let variable_choice = variable_choice_cost
