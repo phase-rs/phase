@@ -781,6 +781,36 @@ describe("local GameProvider resume with usable installed state", () => {
     expect(io.controllerStart).not.toHaveBeenCalled();
   });
 
+  it.each(["before", "after"] as const)("leaves the engine empty when the successor's save cannot be read (first reply %s the failed read)", async (reply) => {
+    const gameId = "superseded-before-unreadable";
+    const successorId = "unreadable-successor";
+    const { savedKey, saved } = seedSavedGame(gameId);
+    const { worker, admitted } = installWorkerBackend();
+    const app = render(<GameProvider gameId={gameId} mode="local"><div /></GameProvider>);
+    await waitFor(() => expect(admitted).toHaveBeenCalledOnce());
+    const [post] = worker.commands("resumeLocalGame");
+    // The worker takes messages in order: a reset runs after the resume ahead of it.
+    worker.holdReset = true;
+    let rejectRead!: (error: Error) => void;
+    const successorRead = vi.fn(() => new Promise((_, reject) => { rejectRead = reject; }));
+    io.get.mockImplementation(async (key: string) => key === GAME_KEY_PREFIX + successorId ? successorRead() : io.records.get(key));
+    const onResumeFailed = vi.fn();
+    app.rerender(<GameProvider gameId={successorId} mode="local" onResumeFailed={onResumeFailed}><div /></GameProvider>);
+    await waitFor(() => expect(successorRead).toHaveBeenCalledOnce());
+    const answer = outcome(7, "valid");
+    const install = () => act(async () => { worker.install(post, answer); });
+
+    if (reply === "before") await install();
+    await act(async () => { rejectRead(new Error("read failed")); });
+    await waitFor(() => expect(onResumeFailed).toHaveBeenCalledExactlyOnceWith("The saved game could not be read."));
+    if (reply === "after") await install();
+
+    expect(worker.sent.map((command) => command.type)).toEqual(["resumeLocalGame", "resetGame"]);
+    await act(async () => { worker.finishReset(worker.commands("resetGame")[0]); });
+    expect(worker.live).toBeNull();
+    expect(io.records.get(savedKey)).toBe(saved);
+  });
+
   it.each(["provider effect", "engine claim"] as const)("does not issue a deferred reset after a successor %s", async (successor) => {
     const gameId = "late-before-next-provider";
     const successorId = "next-provider";

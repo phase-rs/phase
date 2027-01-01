@@ -2151,7 +2151,11 @@ export function GameProvider({
         savedState = verifiedSave ?? (fresh ? null : await loadGameStrict(gameId));
       } catch (error) {
         if (soloDraft) reportLocalSetupError(error);
-        else reportLocalResumeError(error, "saveUnreadable");
+        else {
+          // A resume this one superseded may have installed its game and skipped its cleanup.
+          if (!cancelled) void adapter.resetGameState();
+          reportLocalResumeError(error, "saveUnreadable");
+        }
         return;
       }
       if (cancelled) return;

@@ -979,7 +979,8 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
           ));
           break;
         }
-        clear_game_state();
+        // Only a host's release may clear a hosted game, and it turns the flag off first.
+        if (!is_multiplayer_mode()) clear_game_state();
         result(msg.id, null);
         break;
       }

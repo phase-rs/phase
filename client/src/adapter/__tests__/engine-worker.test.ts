@@ -28,6 +28,7 @@ const wasm = vi.hoisted(() => ({
   import_game_state: vi.fn(),
   clear_game_state: vi.fn(),
   is_multiplayer_mode: vi.fn(),
+  set_multiplayer_mode: vi.fn(),
   load_card_database: vi.fn(),
   initialize_draft_match_game: vi.fn(),
   initialize_draft_match_host_game: vi.fn(),
@@ -179,6 +180,23 @@ describe("engine worker — requests", () => {
         message: "restore_game_state refused: undo is disabled in multiplayer sessions",
       });
       expect(wasm.clear_game_state).not.toHaveBeenCalled();
+    });
+
+    it("spares a hosted game from an unowned reset, and lets the host's release clear it", async () => {
+      let hosted = false;
+      wasm.set_multiplayer_mode.mockImplementation((enabled: boolean) => { hosted = enabled; });
+      wasm.is_multiplayer_mode.mockImplementation(() => hosted);
+      const send = async (data: Record<string, unknown>) =>
+        (fakeSelf.onmessage as (e: unknown) => unknown)({ data });
+
+      await send({ type: "setMultiplayerMode", id: 947, enabled: true });
+      await send({ type: "resetGame", id: 948 });
+      expect(wasm.clear_game_state).not.toHaveBeenCalled();
+
+      // The release order: the flag goes off, then the reset.
+      await send({ type: "setMultiplayerMode", id: 949, enabled: false });
+      await send({ type: "resetGame", id: 950 });
+      expect(wasm.clear_game_state).toHaveBeenCalledOnce();
     });
 
     it("tags a continuation refusal after restore_game_state installed the save", async () => {
