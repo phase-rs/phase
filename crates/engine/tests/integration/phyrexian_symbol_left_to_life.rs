@@ -803,6 +803,9 @@ fn mana_for_the_life_total_is_counted_before_a_tax_is_paid() {
     let paid =
         cast_beside_trinisphere(&mut dismember, &[ManaOrLife, ManaOnly], &[PayLife, PayMana]);
     assert_eq!(paid, (3, 5));
+    // At 5 life, black mana from the Sanctum and the 3 life of the tax pay for it.
+    let dismember = board_with_sanctum("Dismember", 5, "Terror of the Peaks", &[]);
+    assert_eq!(dismember.least_life(), Some(3));
     // Tapped, it makes none. Two Forests and 2 life would pay {2}{R/P}, but not three mana.
     let forests = ["Forest", "Forest"];
     let mut shot = board_with_sanctum("Gut Shot", 20, "Grizzly Bears", &forests);
@@ -1566,6 +1569,9 @@ fn artifacts_and_creatures_tapped_for_a_spell_leave_its_life() {
     let sources = ["Trinisphere", "Inspiring Statuary", "Ancient Tomb"];
     assert!(board("Gut Shot", &sources, 3).offer().is_none());
     assert_eq!(board("Gut Shot", &sources, 5).least_life(), Some(4));
+    // With two more artifacts the Tomb isn't needed.
+    let sources = [&sources[..], &["Memnite", "Ornithopter"]].concat();
+    assert_eq!(board("Gut Shot", &sources, 3).least_life(), Some(2));
     // Vault Skirge costs {1}{B/P}, and a creature is tapped for {1}.
     let skirge = |life| {
         let mut skirge = board_with(&["Trinisphere", "Ancient Tomb"], |scenario| {
@@ -1607,6 +1613,23 @@ fn a_symbol_of_a_color_that_no_source_makes_is_left_to_life() {
         "Elvish Mystic",
     ];
     board("Gut Shot", &elves, 20).cast_to_prompt(&[LifeOnly]);
+    // So it is where three Forests pay after the announcement.
+    let sources = [&elves[..], &["Forest"; 3]].concat();
+    board("Gut Shot", &sources, 20).cast_to_prompt(&[LifeOnly]);
+}
+
+#[test]
+fn the_spell_itself_is_not_discarded_for_its_mana() {
+    // Skirge Familiar: "Discard a card: Add {B}." Two Forests and a discarded card pay for Gut
+    // Shot, but Gut Shot itself is on the stack by then.
+    let sources = ["Trinisphere", "Skirge Familiar", "Forest", "Forest"];
+    assert!(board("Gut Shot", &sources, 20).offer().is_none());
+    let with_a_card = board_with(&sources, |scenario| {
+        let db = shared_card_db().expect("the card fixture is committed");
+        scenario.add_real_card(P0, "Island", Zone::Hand, db);
+        scenario.add_real_card(P0, "Gut Shot", Zone::Hand, db)
+    });
+    assert!(with_a_card.offer().is_some());
 }
 
 #[test]
