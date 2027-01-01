@@ -763,6 +763,8 @@ describe("a card that moves under a still pointer", () => {
     animating();
     under = cardEl(ATTACKER_A);
     act(() => { move(window, 200); });
+    // The card is still under the pointer at the first checks, and leaves later with no event.
+    await frames();
     expect(mainLine()?.getAttribute("stroke")).toBe(BLUE);
     under = null;
     await frames();
@@ -775,12 +777,20 @@ describe("a card that moves under a still pointer", () => {
     under = cardEl(ATTACKER_A);
     stubUnder(() => under);
     animating();
-    press(cardEl(BLOCKER));
-    act(() => { move(cardEl(BLOCKER), 40); });
-    expect(mainLine()?.getAttribute("stroke")).toBe(BLUE);
-    under = null;
-    await frames();
-    expect(mainLine()?.getAttribute("stroke")).toBe(GREY);
+    // No mutation announces anything, so only the drag's own start can plan the first check.
+    const observer = window.MutationObserver;
+    Reflect.set(window, "MutationObserver", undefined);
+    try {
+      press(cardEl(BLOCKER));
+      act(() => { move(cardEl(BLOCKER), 40); });
+      await frames();
+      expect(mainLine()?.getAttribute("stroke")).toBe(BLUE);
+      under = null;
+      await frames();
+      expect(mainLine()?.getAttribute("stroke")).toBe(GREY);
+    } finally {
+      Reflect.set(window, "MutationObserver", observer);
+    }
   });
 
   it("asks once more when its own line is redrawn without a shaft", async () => {
