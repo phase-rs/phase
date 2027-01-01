@@ -245,7 +245,8 @@ fn queue_room_trigger(
     // CR 309.4c: Build the room's actual effect from the dungeon definition.
     let (mut room_ability, target_constraints) =
         dungeon::room_effects(dungeon, room, source_id, player);
-    room_ability.set_trigger_source_recursive(dungeon::room_ability_source(state, dungeon, player));
+    let source = dungeon::room_ability_source(state, dungeon, player);
+    room_ability.set_trigger_source_recursive(source);
 
     // CR 601.2d + CR 603.3d: dividing rooms (Baldur's Gate Wilderness
     // "Githyanki Crèche") announce their division while the trigger goes on

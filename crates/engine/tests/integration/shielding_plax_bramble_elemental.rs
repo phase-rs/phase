@@ -3340,7 +3340,7 @@ struct Storeroom {
     goblin: ObjectId,
     /// P0's Acererak the Archlich, in hand after each venture.
     acererak: ObjectId,
-    /// P0's Painter's Servant.
+    /// Painter's Servant, P0's unless another player paints.
     painter: ObjectId,
     /// P0's Shatter.
     shatter: ObjectId,
@@ -3349,7 +3349,12 @@ struct Storeroom {
 }
 
 fn venture_to_storeroom(paint_green: bool) -> Storeroom {
-    let mut scenario = GameScenario::new();
+    venture_to_storeroom_in(GameScenario::new(), paint_green.then_some(P0))
+}
+
+/// The same with the other cards of `scenario`, after `painted_by` names green with their
+/// Painter's Servant.
+fn venture_to_storeroom_in(mut scenario: GameScenario, painted_by: Option<PlayerId>) -> Storeroom {
     scenario.at_phase(Phase::PreCombatMain);
     let revenge = scenario
         .add_creature_from_oracle(P1, "Gaea's Revenge", 8, 5, GAEAS_REVENGE)
@@ -3360,16 +3365,21 @@ fn venture_to_storeroom(paint_green: bool) -> Storeroom {
         .add_creature_to_hand_from_oracle(P0, "Acererak the Archlich", 5, 5, ACERERAK)
         .with_mana_cost(ManaCost::generic(0))
         .id();
-    scenario
-        .add_creature(P0, "Leyline of Anticipation", 0, 0)
-        .as_enchantment()
-        .from_oracle_text(LEYLINE_OF_ANTICIPATION);
-    let painter = painters_servant(&mut scenario, P0);
+    for player in [P0, P1] {
+        scenario
+            .add_creature(player, "Leyline of Anticipation", 0, 0)
+            .as_enchantment()
+            .from_oracle_text(LEYLINE_OF_ANTICIPATION);
+    }
+    let painter = painters_servant(&mut scenario, painted_by.unwrap_or(P0));
     let shatter = free_instant(&mut scenario, P0, "Shatter", ManaColor::Red, SHATTER);
     let bolt_bend = free_instant(&mut scenario, P0, "Bolt Bend", ManaColor::Red, BOLT_BEND);
     let mut runner = scenario.build();
-    if paint_green {
-        cast_painter(&mut runner, P0, painter, "green");
+    if let Some(player) = painted_by {
+        while runner.state().priority_player != player {
+            runner.act(GameAction::PassPriority).unwrap();
+        }
+        cast_painter(&mut runner, player, painter, "green");
     }
 
     // Cave Entrance, then Goblin Lair, then Storeroom.
@@ -3419,11 +3429,18 @@ fn venture_to_storeroom(paint_green: bool) -> Storeroom {
     }
 }
 
-/// P0 casts Acererak and both players pass once, so it enters and its ability triggers.
+/// Each player passes once, so the top of the stack resolves.
+fn pass_around(runner: &mut GameRunner) {
+    for _ in 0..runner.state().players.len() {
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+}
+
+/// P0 casts Acererak and every player passes once, so it enters and its ability triggers.
 fn cast_acererak(runner: &mut GameRunner, acererak: ObjectId) {
     let waiting = runner.state().stack.len();
     runner.cast(acererak).commit();
-    runner.pass_both_players();
+    pass_around(runner);
     assert_eq!(runner.state().objects[&acererak].zone, Zone::Battlefield);
     assert_eq!(runner.state().stack.len(), waiting + 1);
 }
@@ -3431,7 +3448,7 @@ fn cast_acererak(runner: &mut GameRunner, acererak: ObjectId) {
 /// P0 ventures into the dungeon: Acererak enters and returns to P0's hand.
 fn venture(runner: &mut GameRunner, acererak: ObjectId) {
     cast_acererak(runner, acererak);
-    runner.pass_both_players();
+    pass_around(runner);
     assert_eq!(runner.state().objects[&acererak].zone, Zone::Hand);
 }
 
@@ -3606,32 +3623,112 @@ fn a_waiting_dungeon_room_keeps_its_own_card_when_the_dungeon_is_entered_again()
     assert_eq!(room.counters_after_resolving(room.revenge), 1);
 }
 
-/// How often continuous effects are applied, in the game or a copy of it, while Acererak
-/// enters and `waiting` of P0's room abilities are on the stack.
-fn layer_passes_with_waiting_rooms(waiting: usize, paint_green: bool) -> u64 {
-    let mut room = venture_to_storeroom(paint_green);
+/// CR 800.4a + CR 608.2b: P0 leaves the game with the dungeon card, which P1's Painter's
+/// Servant made green. P2's copy of Storeroom stays on the stack, and its source is still that
+/// green card once Painter's Servant is gone, so Gaea's Revenge is still a legal target.
+#[test]
+fn a_copied_dungeon_room_keeps_its_green_card_when_the_owner_leaves() {
+    let db = crate::support::shared_card_db().expect("the checked-in fixture contains the cards");
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    fund(&mut scenario, p2, &[ManaType::Red; 3]);
+    let favor = scenario.add_real_card(p2, "Return the Favor", Zone::Hand, db);
+    let shatter = free_instant(&mut scenario, P1, "Shatter", ManaColor::Red, SHATTER);
+    let mut room = venture_to_storeroom_in(scenario, Some(P1));
+    room.choose(room.revenge).unwrap();
+    let ability = room.runner.state().stack[0].id;
+
+    while room.runner.state().priority_player != p2 {
+        room.runner.act(GameAction::PassPriority).unwrap();
+    }
+    room.runner
+        .cast(favor)
+        .modes(&[0])
+        .target_object(ability)
+        .commit();
+    room.runner.resolve_top();
+    let WaitingFor::CopyRetarget { player, .. } = room.runner.state().waiting_for else {
+        panic!(
+            "expected the copy's target, got {:?}",
+            room.runner.state().waiting_for
+        )
+    };
+    assert_eq!(player, p2);
+    room.choose(room.revenge).unwrap();
+
+    room.runner
+        .act(GameAction::Concede { player_id: P0 })
+        .unwrap();
+    assert!(room.runner.state().players[0].is_eliminated);
+    let stack = &room.runner.state().stack;
+    assert_eq!(stack.len(), 1, "only P2's copy is left");
+    assert_eq!(stack[0].controller, p2);
+
+    while room.runner.state().priority_player != P1 {
+        room.runner.act(GameAction::PassPriority).unwrap();
+    }
+    room.runner
+        .cast(shatter)
+        .target_object(room.painter)
+        .commit();
+    room.runner.resolve_top();
+    assert_eq!(
+        room.runner.state().objects[&room.painter].zone,
+        Zone::Graveyard
+    );
+    assert_eq!(room.runner.state().stack.len(), 1);
+    assert_eq!(room.counters_after_resolving(room.revenge), 1);
+}
+
+/// What applying continuous effects costs each time one of three Shatters destroys an
+/// Ornithopter while `waiting` of P0's room abilities are on the stack: the full and
+/// incremental passes, in the game or a copy of it, and the copies of the game.
+fn layer_work_with_waiting_rooms(waiting: usize, paint_green: bool) -> [(u64, u64, u64); 3] {
+    let mut scenario = GameScenario::new();
+    let pairs = [(); 3].map(|()| {
+        let ornithopter = scenario
+            .add_creature(P1, "Ornithopter", 0, 2)
+            .as_artifact_creature()
+            .id();
+        let shatter = free_instant(&mut scenario, P0, "Shatter", ManaColor::Red, SHATTER);
+        (shatter, ornithopter)
+    });
+    let mut room = venture_to_storeroom_in(scenario, paint_green.then_some(P0));
     room.choose(room.goblin).unwrap();
     match waiting {
-        0 => room.runner.pass_both_players(),
+        0 => pass_around(&mut room.runner),
         1 => {}
         _ => venture(&mut room.runner, room.acererak),
     }
-    assert_eq!(room.runner.state().stack.len(), waiting);
-    perf_counters::reset();
-    cast_acererak(&mut room.runner, room.acererak);
-    let counted = perf_counters::snapshot();
-    counted.layers_full_eval + counted.layers_incremental
+    pairs.map(|(shatter, ornithopter)| {
+        assert_eq!(room.runner.state().stack.len(), waiting);
+        room.runner
+            .cast(shatter)
+            .target_object(ornithopter)
+            .commit();
+        perf_counters::reset();
+        perf_counters::reset_take_cost();
+        pass_around(&mut room.runner);
+        let passes = perf_counters::snapshot();
+        let copies = perf_counters::take_cost_snapshot().state_copies;
+        let state = room.runner.state();
+        assert_eq!(state.objects[&ornithopter].zone, Zone::Graveyard);
+        assert!(state.command_zone.is_empty());
+        (passes.layers_full_eval, passes.layers_incremental, copies)
+    })
 }
 
-/// Waiting room abilities cost no extra pass unless an effect reaches the command zone.
-/// Then their card is read in one pass over a copy of the game, however many there are.
+/// CR 613.1: waiting room abilities read their dungeon card in the pass the game makes
+/// anyway. However many wait and however often continuous effects are applied again, they
+/// cost no pass and no copy of the game, with Painter's Servant reaching the card too.
 #[test]
-fn waiting_dungeon_rooms_read_their_card_once() {
-    let unpainted = [0, 1, 2].map(|waiting| layer_passes_with_waiting_rooms(waiting, false));
-    assert!(unpainted[0] > 0);
-    assert_eq!(unpainted, [unpainted[0]; 3]);
-
-    let [none, one, two] = [0, 1, 2].map(|waiting| layer_passes_with_waiting_rooms(waiting, true));
-    assert!(one > none, "{one} {none}");
-    assert_eq!(one, two);
+fn waiting_dungeon_rooms_cost_no_layer_pass_and_no_copy() {
+    for paint_green in [false, true] {
+        let none = layer_work_with_waiting_rooms(0, paint_green);
+        assert!(none.iter().all(|(full, ..)| *full > 0), "{none:?}");
+        for waiting in [1, 2] {
+            let work = layer_work_with_waiting_rooms(waiting, paint_green);
+            assert_eq!(work, none, "{waiting} waiting, painted {paint_green}");
+        }
+    }
 }

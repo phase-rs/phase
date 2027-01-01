@@ -524,13 +524,28 @@ pub fn dungeon_sentinel_id(player: PlayerId) -> crate::types::identifiers::Objec
 /// CR 309.4c + CR 113.7: the dungeon card `owner` owns in the command zone, as the
 /// source of its room abilities. The engine keeps no object for that card, so each
 /// room ability carries this record of it.
+///
+/// CR 613.1: continuous effects that reach the command zone (Painter's Servant) apply to a
+/// dungeon card like to any other, so with one in play the card is there for a layer pass.
 pub(crate) fn room_ability_source(
-    state: &GameState,
+    state: &mut GameState,
     dungeon: DungeonId,
     owner: PlayerId,
 ) -> TriggerSourceContext {
+    use crate::game::layers;
+    use crate::game::triggers::trigger_source_context_for_latch;
+
     let card = dungeon_card(state, dungeon, owner);
-    room_ability_sources(state, vec![card]).remove(0)
+    if !layers::continuous_effects_may_reach_zone(state, Zone::Command) {
+        return trigger_source_context_for_latch(state, &card);
+    }
+    let id = card.id;
+    place_card(state, card);
+    layers::mark_layers_full(state);
+    layers::flush_layers(state);
+    let source = trigger_source_context_for_latch(state, &state.objects[&id]);
+    remove_cards(state, &[id]);
+    source
 }
 
 /// The dungeon card by itself. With no mana cost, it is colorless (CR 202.2b) and has mana
@@ -556,76 +571,84 @@ fn dungeon_card(state: &GameState, dungeon: DungeonId, owner: PlayerId) -> GameO
     card
 }
 
-/// CR 613.1: the records of `cards` as they are in the command zone. Continuous effects that
-/// reach that zone (Painter's Servant) apply to a dungeon card like to any other, so with
-/// one in play all the cards are read off one copy of the game that has them there.
-fn room_ability_sources(state: &GameState, cards: Vec<GameObject>) -> Vec<TriggerSourceContext> {
-    use crate::game::layers;
-    use crate::game::triggers::trigger_source_context_for_latch;
+/// Puts `card` in the command zone for the length of a layer pass.
+fn place_card(state: &mut GameState, card: GameObject) {
+    // allow-raw-zone: the card is in that zone already (CR 309.2b); only its object is new.
+    state.command_zone.push_back(card.id);
+    state.objects.insert(card.id, card);
+}
 
-    if !layers::continuous_effects_may_reach_zone(state, Zone::Command) {
-        return cards
-            .iter()
-            .map(|card| trigger_source_context_for_latch(state, card))
-            .collect();
+/// Undoes [`place_card`], with what the pass recorded about the cards.
+fn remove_cards(state: &mut GameState, cards: &[ObjectId]) {
+    if cards.is_empty() {
+        return;
     }
-    let ids: Vec<ObjectId> = cards.iter().map(|card| card.id).collect();
-    let mut with_cards = state.clone();
-    // The copy needs no records of its own.
-    with_cards.stack.retain(|entry| room_of(entry).is_none());
-    for card in cards {
-        // allow-raw-zone: a copy made to read the dungeon card; nothing moves in the game.
-        with_cards.command_zone.push_back(card.id);
-        with_cards.objects.insert(card.id, card);
+    // allow-raw-zone: the cards stay in that zone (CR 309.2b); only their objects go.
+    state.command_zone.retain(|id| !cards.contains(id));
+    for id in cards {
+        state.objects.remove(id);
+        state.attribution.remove(id);
+        state.remote_type_layer_recipients.remove(id);
+        state.remote_ability_layer_recipients.remove(id);
     }
-    layers::mark_layers_full(&mut with_cards);
-    layers::flush_layers(&mut with_cards);
-    ids.iter()
-        .map(|id| trigger_source_context_for_latch(&with_cards, &with_cards.objects[id]))
+}
+
+/// The room abilities on the stack whose dungeon card is still in the command zone.
+/// CR 800.4a: a player who leaves the game takes the card with them.
+fn rooms_with_their_card(state: &GameState) -> Vec<(ObjectId, WaitingRoom)> {
+    state
+        .stack
+        .iter()
+        .filter_map(|entry| Some((entry.id, room_of(entry)?)))
+        .filter(|(_, room)| {
+            crate::game::players::is_alive(state, room.owner)
+                && state
+                    .dungeon_progress
+                    .get(&room.owner)
+                    .is_some_and(|progress| {
+                        progress.current_dungeon == Some(room.dungeon)
+                            && progress.card_incarnation == room.card.incarnation
+                    })
+        })
         .collect()
 }
 
-/// CR 113.7a: a room ability on the stack reads its dungeon card as it is now while the
-/// card is in the command zone, and as it last existed there afterwards. So whenever
-/// continuous effects are applied again, the record is taken again until the card is gone.
-pub(crate) fn refresh_room_ability_sources(state: &mut GameState) {
-    // CR 309.3: a player owns one dungeon card in the command zone at a time.
-    let mut cards: BTreeMap<ObjectId, GameObject> = BTreeMap::new();
-    let mut waiting: Vec<(ObjectId, ObjectId)> = Vec::new();
-    for entry in state.stack.iter() {
-        let Some(room) = room_of(entry) else {
-            continue;
-        };
-        let is_current = state
-            .dungeon_progress
-            .get(&room.owner)
-            .is_some_and(|progress| {
-                progress.current_dungeon == Some(room.dungeon)
-                    && progress.card_incarnation == room.card.incarnation
-            });
-        if is_current {
-            cards
-                .entry(room.card.object_id)
-                .or_insert_with(|| dungeon_card(state, room.dungeon, room.owner));
-            waiting.push((entry.id, room.card.object_id));
+/// CR 613.1: puts the dungeon cards that waiting room abilities read into the command zone,
+/// so that the layer pass about to run over the game applies to them too. Returns the cards
+/// that [`refresh_room_ability_sources`] is to remove after that pass.
+pub(crate) fn place_waiting_dungeon_cards(state: &mut GameState) -> Vec<ObjectId> {
+    let mut placed = Vec::new();
+    for (_, room) in rooms_with_their_card(state) {
+        // CR 309.3: a player owns one dungeon card in the command zone at a time.
+        if !state.objects.contains_key(&room.card.object_id) {
+            let card = dungeon_card(state, room.dungeon, room.owner);
+            place_card(state, card);
+            placed.push(room.card.object_id);
         }
     }
-    if waiting.is_empty() {
-        return;
-    }
-    let sources: BTreeMap<ObjectId, TriggerSourceContext> =
-        room_ability_sources(state, cards.into_values().collect())
-            .into_iter()
-            .map(|source| (source.identity.reference.object_id, source))
-            .collect();
-    for (id, card) in waiting {
-        let source = &sources[&card];
+    placed
+}
+
+/// CR 113.7a: a room ability on the stack reads its dungeon card as it is now while the
+/// card is in the command zone, and as it last existed there afterwards. So after each full
+/// layer pass the record is taken again until the card is gone. An incremental pass changes
+/// no object but the ones that entered.
+pub(crate) fn refresh_room_ability_sources(state: &mut GameState, placed: &[ObjectId]) {
+    use crate::game::triggers::trigger_source_context_for_latch;
+
+    let mut sources: BTreeMap<ObjectId, TriggerSourceContext> = BTreeMap::new();
+    for (id, room) in rooms_with_their_card(state) {
+        let card = room.card.object_id;
+        let source = sources
+            .entry(card)
+            .or_insert_with(|| trigger_source_context_for_latch(state, &state.objects[&card]));
         crate::game::stack::edit_stack_entry(state, id, |entry| {
             if let Some(ability) = entry.ability_mut() {
                 relatch_source(ability, source);
             }
         });
     }
+    remove_cards(state, placed);
 }
 
 /// CR 400.7: the number that tells a dungeon card `owner` brings into the game now apart
@@ -2150,9 +2173,9 @@ mod tests {
     /// CR 309.4c + CR 202.2b + CR 205.3p: a room ability's source is its dungeon card.
     #[test]
     fn room_ability_source_is_the_dungeon_card() {
-        let state = GameState::new_two_player(42);
+        let mut state = GameState::new_two_player(42);
         for id in ALL_DUNGEONS {
-            let source = room_ability_source(&state, id, PlayerId(1));
+            let source = room_ability_source(&mut state, id, PlayerId(1));
             assert_eq!(
                 source.identity.reference.object_id,
                 dungeon_sentinel_id(PlayerId(1))

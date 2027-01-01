@@ -6696,7 +6696,7 @@ fn flush_layers_with_retirement_owner(
         LayersDirty::Clean => flush_lapsed_durations(state, retirement_owner),
         LayersDirty::Full => {
             super::perf_counters::record_layers_full_eval();
-            evaluate_layers_with_retirement_owner(state, retirement_owner);
+            evaluate_settling_layers(state, retirement_owner);
             super::public_state::mark_public_state_all_dirty(state);
             record_settle_point(state, retirement_owner);
         }
@@ -6721,11 +6721,19 @@ fn flush_layers_with_retirement_owner(
     }
 }
 
+/// CR 613.1: a full pass that settles the board. The dungeon cards that waiting room abilities
+/// have as their source have no object of their own, so they are in the command zone for this
+/// pass, and the abilities read them as it leaves them (CR 113.7a).
+fn evaluate_settling_layers(state: &mut GameState, retirement_owner: StateDurationRetirementOwner) {
+    let dungeon_cards = super::dungeon::place_waiting_dungeon_cards(state);
+    evaluate_layers_with_retirement_owner(state, retirement_owner);
+    super::dungeon::refresh_room_ability_sources(state, &dungeon_cards);
+}
+
 /// CR 613.1: journals where derived characteristics were settled between commands, after the
 /// settle, so every retirement it journaled precedes the point. So does a waiting room
-/// ability's new reading of its dungeon card, which the settle may have changed.
+/// ability's new reading of its dungeon card ([`evaluate_settling_layers`]).
 fn record_settle_point(state: &mut GameState, retirement_owner: StateDurationRetirementOwner) {
-    super::dungeon::refresh_room_ability_sources(state);
     match retirement_owner {
         StateDurationRetirementOwner::LayerSettlement => {
             state.resolved_rules_journal.record_settle();
@@ -6756,7 +6764,7 @@ fn flush_entered_objects(
     } else {
         super::perf_counters::record_layers_escalated();
         super::perf_counters::record_layers_full_eval();
-        evaluate_layers_with_retirement_owner(state, retirement_owner);
+        evaluate_settling_layers(state, retirement_owner);
         super::public_state::mark_public_state_all_dirty(state);
     }
 }
