@@ -1041,6 +1041,11 @@ function makeHost(
   return { adapter, emitConnection };
 }
 
+/** Puts a host past Start without dealing a game, for tests of what a started host does. */
+function markStarted(adapter: P2PHostAdapter): void {
+  (adapter as unknown as { commitStart: () => void }).commitStart();
+}
+
 function makeResumedHost(sessionOverrides: Partial<PersistedP2PHostSession> = {}) {
   const { peer, onGuestConnected, emitConnection } = createFakePeer();
   const hostDeck = {
@@ -1870,6 +1875,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     const hostEvents: P2PAdapterEvent[] = [];
     adapter.onEvent((event) => hostEvents.push(event));
     await adapter.initialize();
+    markStarted(adapter);
     const rejection = {
       code: "invalid_action" as const,
       disposition: "invalid" as const,
@@ -1903,6 +1909,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     const events: P2PAdapterEvent[] = [];
     adapter.onEvent((event) => events.push(event));
     await adapter.initialize();
+    markStarted(adapter);
     events.length = 0;
     const committed = {
       ...remoteState("WASM Concede committed"),
@@ -1931,6 +1938,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     const events: P2PAdapterEvent[] = [];
     adapter.onEvent((event) => events.push(event));
     await adapter.initialize();
+    markStarted(adapter);
     events.length = 0;
     mockGetState.mockResolvedValue(remoteState("WASM Concede did not commit"));
     mockSubmitAction.mockRejectedValueOnce(new Error("response lost after send"));
@@ -1954,6 +1962,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     const events: P2PAdapterEvent[] = [];
     adapter.onEvent((event) => events.push(event));
     await adapter.initialize();
+    markStarted(adapter);
     events.length = 0;
     mockSubmitAction.mockRejectedValueOnce(new Error("response lost after send"));
     mockGetState.mockRejectedValueOnce(new Error("snapshot unavailable"));
@@ -1987,6 +1996,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       const events: P2PAdapterEvent[] = [];
       adapter.onEvent((event) => events.push(event));
       await adapter.initialize();
+      markStarted(adapter);
       events.length = 0;
       mockSubmitAction.mockRejectedValueOnce(new Error("response lost after send"));
       mockGetState.mockRejectedValueOnce(new Error("snapshot unavailable"));
@@ -2111,6 +2121,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     const events: P2PAdapterEvent[] = [];
     adapter.onEvent((event) => events.push(event));
     await adapter.initialize();
+    markStarted(adapter);
 
     const committedState = { ...remoteState("Concede committed"), eliminated_players: [1] } as GameState;
     const snapshot: EngineSnapshot = {
@@ -2175,6 +2186,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     const events: P2PAdapterEvent[] = [];
     adapter.onEvent((event) => events.push(event));
     await adapter.initialize();
+    markStarted(adapter);
 
     const liveState = remoteState("Concede did not commit");
     const snapshot: EngineSnapshot = {
@@ -2229,6 +2241,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     nativeWebSocketMocks.initializePregame.mockResolvedValue(NATIVE_HOST_ATTACHMENT);
     const { adapter } = makeNativeHost(3, { gameId: "unknown-concede-retry", roomCode: "ABCDE" });
     await adapter.initialize();
+    markStarted(adapter);
 
     const snapshot: EngineSnapshot = {
       state: remoteState("prior Concede definitely did not commit"),
@@ -2607,6 +2620,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     const events: P2PAdapterEvent[] = [];
     adapter.onEvent((event) => events.push(event));
     await adapter.initialize();
+    markStarted(adapter);
 
     const fullKey = { game_code: "native-game", generation: 1 };
     const finalView = (playerId: number): GameState => ({
@@ -5346,6 +5360,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   it("keeps a host zero-count debug create out of transition side effects", async () => {
     const { adapter } = makeHost(2);
     await adapter.initialize();
+    markStarted(adapter);
     const revisionBefore = (adapter as unknown as { authoritativeRevision: number })
       .authoritativeRevision;
 
@@ -5992,6 +6007,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   it.each([false, true])("keeps unknown outcome fenced without authority proof (disposed=%s)", async (disposeWhilePending) => {
     const { adapter } = makeHost(2);
     await adapter.initialize();
+    markStarted(adapter);
     if (!disposeWhilePending) {
       mockGetState.mockRejectedValueOnce(new Error("WASM snapshot unavailable"));
     }
@@ -6262,6 +6278,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   it("resumes a manual pause only after the last disconnected seat is resolved", async () => {
     const { adapter } = makeHost(2, 5_000);
     await adapter.initialize();
+    markStarted(adapter);
     const events: P2PAdapterEvent[] = [];
     adapter.onEvent((event) => events.push(event));
     adapter.requestPause();
@@ -9233,6 +9250,112 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       expect(mocks.clearHostedGame).not.toHaveBeenCalled();
     });
 
+    it("admits no play until Start is final, then the same guest can play", async () => {
+      const { adapter, emitConnection } = makeHost(3, undefined, undefined, { gameId: "provisional-start", roomCode: "ABCDE" });
+      const events = vi.fn();
+      adapter.onEvent(events);
+      await adapter.initialize();
+      const guest = await joinGuest(emitConnection, EMPTY_DECK);
+      const other = await joinGuest(emitConnection, EMPTY_DECK);
+      const view = deferred<void>();
+      const answer = mocks.getViewerTransitionSnapshot.getMockImplementation()!;
+      mocks.getViewerTransitionSnapshot.mockClear();
+      mocks.getViewerTransitionSnapshot.mockImplementationOnce(async (...args) => { await view.promise; return answer(...args); });
+
+      const start = pressStart(adapter);
+      await vi.waitFor(() => expect(mocks.getViewerTransitionSnapshot).toHaveBeenCalledOnce());
+      const previewManaPayment = vi.fn(async () => []);
+      Object.assign((adapter as unknown as { wasm: object }).wasm, { previewManaPayment });
+      const engine = [
+        mockSubmitAction, mocks.submitInteraction, previewManaPayment, mocks.previewInteraction,
+        mocks.requestTakeback, mocks.respondTakeback, mocks.cancelTakeback, mocks.exportPersistenceState,
+      ];
+      const saves = [persistenceMocks.saveGame, persistenceMocks.saveP2PHostSession];
+      for (const call of [...engine, ...saves, events]) call.mockClear();
+      const sentTypes = async (to: FakeOpenableConnection) =>
+        (await to.getSentMessages()).map((message) => (message as P2PMessage).type);
+      const sentToGuest = (await sentTypes(guest)).length;
+      const sentToOther = (await sentTypes(other)).length;
+
+      const pass = { type: "action", senderPlayerId: 1, action: { type: "PassPriority" } } as const;
+      const loopKey = { type: "SetLoopRecordingKey", data: { key: "Released" } } as const;
+      const interaction = { interactionId: "i", response: { type: "choose", data: { choiceId: "a" } } } as never;
+      for (const message of [
+        pass,
+        { ...pass, action: loopKey },
+        { type: "interaction", senderPlayerId: 1, submission: interaction },
+        { type: "preview_mana_payment", requestId: 1, action: pass.action },
+        { type: "preview_interaction", request: { requestId: 2, submission: interaction } },
+        { type: "concede" },
+        { type: "request_takeback" },
+        { type: "respond_takeback", approve: true },
+        { type: "cancel_takeback" },
+      ]) await guest.simulateData(message as never);
+      await expect(adapter.submitAction(pass.action, 0)).rejects.toThrow("not-started");
+      await adapter.sendConcede();
+      await adapter.kickPlayer(1);
+      adapter.holdForReconnect(1);
+      adapter.requestResume();
+      await flushPromises(20);
+
+      for (const call of [...engine, ...saves, events]) expect(call).not.toHaveBeenCalled();
+      expect((await sentTypes(guest)).slice(sentToGuest)).toEqual([
+        "action_failed", "action_failed", "action_failed", "mana_payment_preview_failed", "interaction_preview",
+      ]);
+      expect((await sentTypes(other)).slice(sentToOther)).toEqual([]);
+
+      view.resolve();
+      await start;
+      await guest.simulateData(pass);
+      await vi.waitFor(() => expect(mockSubmitAction.mock.calls).toEqual([[pass.action, 1]]));
+      await vi.waitFor(async () => expect(await sentTypes(other)).toContain("state_update"));
+      await vi.waitFor(() => expect(persistenceMocks.saveGame).toHaveBeenCalled());
+      adapter.dispose();
+    });
+
+    it("sends a later guest's setup while the first guest's is still being sent", async () => {
+      const { adapter, emitConnection } = makeHost(3);
+      await adapter.initialize();
+      await joinGuest(emitConnection, EMPTY_DECK);
+      const second = await joinGuest(emitConnection, EMPTY_DECK);
+      const sending = deferred<void>();
+      const sessions = (adapter as unknown as {
+        guestSessions: Map<number, { send: (message: P2PMessage) => Promise<boolean> }>;
+      }).guestSessions;
+      const first = sessions.get(1)!;
+      const send = first.send.bind(first);
+      const held = vi.fn();
+      first.send = async (message) => {
+        if (message.type === "game_setup") { held(); await sending.promise; }
+        return send(message);
+      };
+
+      let started = false;
+      const start = pressStart(adapter).then(() => { started = true; });
+      await vi.waitFor(async () => expect(await second.getSentMessages()).toContainEqual(
+        expect.objectContaining({ type: "game_setup", assignedPlayerId: 2 }),
+      ));
+      expect(held).toHaveBeenCalledOnce();
+      expect(started).toBe(false);
+      sending.resolve();
+      await start;
+      adapter.dispose();
+    });
+
+    it("gives a returning guest no view of a resumed lobby's start before it is final", async () => {
+      const { adapter, emitConnection } = makeResumedHost({ gameStarted: false });
+      await adapter.initialize();
+      const host = adapter as unknown as { gameRunState: string };
+      expect(host.gameRunState).toBe("not-started");
+      mocks.getViewerSnapshot.mockClear();
+      const guest = await joinGuest(emitConnection, { type: "reconnect", playerToken: "guest-token" });
+      await vi.waitFor(async () => expect(await guest.getSentMessages()).toContainEqual(
+        expect.objectContaining({ type: "reconnect_rejected" }),
+      ));
+      expect(mocks.getViewerSnapshot).not.toHaveBeenCalled();
+      adapter.dispose();
+    });
+
     it("can start again after the seat view of a start fails", async () => {
       const { adapter, emitConnection } = makeHost(2);
       await adapter.initialize();
@@ -9515,7 +9638,7 @@ describe("P2PHostAdapter — bound draft match concession", () => {
 
     expect(supportsMatchConcede(adapter)).toBe(true);
     await adapter.initialize();
-    (adapter as unknown as { gameStarted: boolean }).gameStarted = true;
+    markStarted(adapter);
     adapter.sendMatchConcede();
     adapter.sendMatchConcede();
     expect(onConcede).toHaveBeenCalledTimes(1);
@@ -14161,6 +14284,7 @@ describe("P2PHostAdapter — contest input", () => {
         deckData: { player: { main_deck: ["Plains"], sideboard: [] } },
       });
       await flushPromises(20);
+      markStarted(adapter);
       return { adapter, guest };
     }
 

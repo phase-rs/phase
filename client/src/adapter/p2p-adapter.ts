@@ -1373,8 +1373,10 @@ function isDeckListPlayerShape(x: unknown): x is DeckListPayload["player"] {
  *   disconnect dialog, or an explicit pause request). Released by host or by
  *   the dropped player reconnecting (see plan §6 DisconnectChoiceDialog
  *   semantics). Blocks `submitAction`.
+ * - `not-started`: the lobby, and a browser game whose Start may yet be taken back. No play
+ *   reaches the engine until `commitStart` (or resuming a started game) ends it.
  */
-type GameRunState = "running" | "paused-disconnect" | "paused-manual" | "terminal";
+type GameRunState = "not-started" | "running" | "paused-disconnect" | "paused-manual" | "terminal";
 
 interface BrowserTransition {
   result: SubmitResult;
@@ -1908,7 +1910,7 @@ export class P2PHostAdapter implements EngineAdapter {
   // A later explicit departure request must recheck Full authority before it
   // can submit another Concede after an unresolved transport outcome.
   private uncertainConcedeSeats = new Set<PlayerId>();
-  private gameRunState: GameRunState = "running";
+  private gameRunState: GameRunState = "not-started";
   /** Monotonic authority revision for WASM hosts; native hosts replace this
    * with the local phase-server's revision before fan-out. */
   private authoritativeRevision = 0;
@@ -2271,12 +2273,12 @@ export class P2PHostAdapter implements EngineAdapter {
       this.armResumeGrace(pid);
     }
     // Mid-game resume: the game is paused until at least one guest
-    // reconnects. Pre-game resume (lobby): state stays "running" since
+    // reconnects. Pre-game resume (lobby): state stays "not-started" since
     // `initializeGame` hasn't been called yet.
     if (this.nativeAiDriverFault !== null) {
       this.gameRunState = "terminal";
-    } else if (this.gameStarted && this.disconnectedSeats.size > 0) {
-      this.gameRunState = "paused-disconnect";
+    } else if (this.gameStarted) {
+      this.gameRunState = this.disconnectedSeats.size > 0 ? "paused-disconnect" : "running";
     }
   }
 
@@ -2522,9 +2524,9 @@ export class P2PHostAdapter implements EngineAdapter {
 
   // CR 733.1 + CR 733.2a: a key edge is not a game choice (an action or a pass), so a pause that holds plays admits it.
   private runStateRefusal(action: GameAction, message: string): AdapterError | null {
-    if (this.gameRunState === "running"
-      || (action.type === "SetLoopRecordingKey" && this.gameRunState !== "terminal")) return null;
-    const code = action.type === "CancelAutoPass" && this.gameRunState !== "terminal"
+    const paused = this.gameRunState === "paused-disconnect" || this.gameRunState === "paused-manual";
+    if (this.gameRunState === "running" || (action.type === "SetLoopRecordingKey" && paused)) return null;
+    const code = action.type === "CancelAutoPass" && paused
       ? AdapterErrorCode.ACTION_NOT_SENT
       : "P2P_PAUSED";
     return new AdapterError(code, message, true);
@@ -3850,32 +3852,25 @@ export class P2PHostAdapter implements EngineAdapter {
     }
   }
 
-  /**
-   * Reads what the started game sends, then checks for dropped guests, so nothing yields between
-   * that check and the commit. A guest without `game_setup` has no token to come back with: one
-   * who dropped by now must be let out of the lobby, not held as away in a started game. So any
-   * failure here takes the installed game back, and the lobby can start again.
-   */
-  private async prepareStart(transition: BrowserTransition, owner: HostSessionOwner): Promise<PreparedStart> {
-    try {
-      const prepared = await this.readStart(transition);
-      if (!this.ownsAuthority()) throw new AdapterError("P2P_ERROR", "Host session superseded", true);
-      this.assertNotDisposed();
-      this.assertSeatedGuestsConnected();
-      return prepared;
-    } catch (err) {
-      // `dispose()` saw the claim and already handed the engine back. Clearing it again could
-      // destroy a newer game.
-      if (this.disposed) throw new AdapterError("P2P_ERROR", "Host session disposed during start", true);
-      if (sharedEngineHost === this.engineClaim) sharedEngineHost = null;
-      if (this.wasmHostOwner === owner) this.wasmHostOwner = null;
-      this.pendingBrowserTerminalTransition = null;
-      await this.wasm.clearHostedGame(owner);
-      throw err;
-    }
+  /** Takes an installed browser game back, so the lobby can start again. */
+  private async takeBackStart(owner: HostSessionOwner): Promise<void> {
+    // `dispose()` saw the claim and already handed the engine back. Clearing it again could
+    // destroy a newer game.
+    if (this.disposed) throw new AdapterError("P2P_ERROR", "Host session disposed during start", true);
+    if (sharedEngineHost === this.engineClaim) sharedEngineHost = null;
+    if (this.wasmHostOwner === owner) this.wasmHostOwner = null;
+    this.pendingBrowserTerminalTransition = null;
+    await this.wasm.clearHostedGame(owner);
   }
 
-  /** A failed view is kept for its seat: it must not cost the other guests theirs. */
+  /** The lobby is over and plays are admitted. */
+  private commitStart(): void {
+    this.gameStarted = true;
+    this.pregameSeatState.gameStarted = true;
+    this.gameRunState = "running";
+  }
+
+  /** Reads what the started game sends. A failed view is kept for its seat: it must not cost the other guests theirs. */
   private async readStart(transition: BrowserTransition): Promise<PreparedStart> {
     const seatView = await this.wasm.projectSeatView(
       JSON.stringify({ ...this.pregameSeatState, gameStarted: true }),
@@ -3961,7 +3956,7 @@ export class P2PHostAdapter implements EngineAdapter {
           throw err;
         }
         // Nothing yields from here until the bridge sends Start.
-        this.gameStarted = true;
+        this.commitStart();
         this.nativeInitialSetupPending = true;
 
         const allNames = this.playerNamesForSeats();
@@ -4099,7 +4094,7 @@ export class P2PHostAdapter implements EngineAdapter {
         throw new AdapterError("P2P_ERROR", "Host session superseded", true);
       }
       sharedEngineHost = this.engineClaim;
-      const prepared = this.draftRoom ? null : await this.prepareStart(transition, owner);
+      let prepared: PreparedStart | null = null;
       if (this.draftRoom) {
         const snapshot = this.buildPersistedSession();
         if (!snapshot) throw new Error("Draft room has no persistence binding");
@@ -4108,9 +4103,21 @@ export class P2PHostAdapter implements EngineAdapter {
           ...snapshot, gameStarted: true,
           seatState: { ...this.pregameSeatState, gameStarted: true },
         }, () => this.ownsAuthority() && !this.disposed, state);
+      } else {
+        try {
+          prepared = await this.readStart(transition);
+          // Nothing yields from these checks to the commit. A guest without `game_setup` has no
+          // token to come back with: one who dropped by now must be let out of the lobby, not
+          // held as away in a started game.
+          if (!this.ownsAuthority()) throw new AdapterError("P2P_ERROR", "Host session superseded", true);
+          this.assertNotDisposed();
+          this.assertSeatedGuestsConnected();
+        } catch (err) {
+          await this.takeBackStart(owner);
+          throw err;
+        }
       }
-      this.gameStarted = true;
-      this.pregameSeatState.gameStarted = true;
+      this.commitStart();
       if (this.draftRoom && !this.guestSessions.has(1)) {
         this.armResumeGrace(1);
         this.gameRunState = "paused-disconnect";
@@ -6288,6 +6295,7 @@ export class P2PHostAdapter implements EngineAdapter {
 
   /** Run one browser takeback call for `pid` and publish what the engine replied. */
   private async answerTakeback(pid: PlayerId, call: () => Promise<TakebackReply>): Promise<void> {
+    if (this.gameRunState === "not-started") return;
     let reply: TakebackReply;
     try {
       reply = await call();
@@ -7049,7 +7057,7 @@ export class P2PHostAdapter implements EngineAdapter {
         // machine rejects anything stale, duplicate, early or late — so a guest can
         // claim neither a win nor a timestamp. An eliminated or paused seat's click
         // is simply dropped.
-        if (this.eliminatedSeats.has(pid)) return;
+        if (this.eliminatedSeats.has(pid) || this.gameRunState === "not-started") return;
         if (this.nativeBridge) {
           // The native server owns the contest: relay on the seat's own authenticated
           // loopback socket, after the same well-formedness gate the engine relies on.
@@ -7577,6 +7585,10 @@ export class P2PHostAdapter implements EngineAdapter {
         throw hostDisposedError();
       }
     }
+    // A resumed lobby's guest can dial back while Start is still undecided.
+    if (this.gameRunState === "not-started") {
+      throw new AdapterError("P2P_ERROR", "Game has not started", true);
+    }
     while (this.ownsAuthority()) {
       const revision = this.authoritativeRevision;
       const generation = this.browserMutationGeneration;
@@ -7671,7 +7683,7 @@ export class P2PHostAdapter implements EngineAdapter {
     origin: "kick" | "conceded",
   ): Promise<"committed" | "definite_non_commit" | "unknown" | "in_progress" | "inactive"> {
     if (this.disposed || !this.ownsAuthority()) return "inactive";
-    if (this.eliminatedSeats.has(pid)) return "inactive";
+    if (this.gameRunState === "not-started" || this.eliminatedSeats.has(pid)) return "inactive";
     const retryingUncertain = this.uncertainConcedeSeats.has(pid);
     if (this.concedingSeats.has(pid) && !retryingUncertain) return "in_progress";
     // Consume the single retry permit before the first await, so an overlapping
@@ -7899,6 +7911,8 @@ export class P2PHostAdapter implements EngineAdapter {
    */
   async kickPlayer(pid: PlayerId, reason: string = "Kicked by host"): Promise<void> {
     if (!this.ownsAuthority()) return;
+    // A lobby seat is emptied by a seat mutation; only a draft room closes on a kick before Start.
+    if (this.gameRunState === "not-started" && !this.draftRoom) return;
     if (this.concedingSeats.has(pid) && !this.uncertainConcedeSeats.has(pid)) return;
     if (this.draftRoom) await this.closeDraftRoomReservation();
     const token = this.playerTokens.get(pid);
@@ -7949,7 +7963,7 @@ export class P2PHostAdapter implements EngineAdapter {
    * fires; only the auto-concede timer is cancelled.
    */
   holdForReconnect(pid: PlayerId): void {
-    if (!this.ownsAuthority()) return;
+    if (!this.ownsAuthority() || this.gameRunState === "not-started") return;
     const grace = this.disconnectedSeats.get(pid);
     if (grace) {
       if (grace.timer !== null) clearTimeout(grace.timer);
