@@ -175,8 +175,10 @@ fn firebombers_still_credits_a_keeper_who_concedes_during_the_next_choice() {
     );
 }
 
-/// CR 107.1c: "any number" and "up to" allow keeping nothing, and that answer is
-/// public too. A player with no creature is not asked and gets no entry.
+/// CR 101.4b: keeping nothing is an answer later players know too. Slaughter the
+/// Strong's "any number" includes zero (CR 107.1c), and Covetous Elegy's ruling
+/// lets a player choose fewer than two. A player with no creature is not asked
+/// and gets no entry.
 #[test]
 fn keeping_nothing_is_shown_to_the_later_choosers() {
     use ManaType::{Black, Colorless, White};
