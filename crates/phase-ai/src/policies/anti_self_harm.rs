@@ -662,8 +662,10 @@ fn card_move_still_enters(state: &GameState, source: &GameObject, face: ReturnFa
 /// - An activation is an entrant only when the exact activated ability (printed,
 ///   or runtime-granted from the graveyard, in the engine's activation index
 ///   space) moves its source onto the battlefield or makes a legendary token copy
-///   of it — see [`own_permanent_entry`]. The root-only walk matches how an
-///   activation is announced (CR 700.2a).
+///   of it — see [`own_permanent_entry`]. The walk is root-only because the engine
+///   offers the activation before any mode is chosen: modes are chosen as part of
+///   activating the ability (CR 700.2a), at the engine's later `AbilityModeChoice`
+///   prompt, which `score_selected_modes` scores.
 /// - An activation that transforms its own battlefield source (CR 701.27a) makes
 ///   the source show its other face. That face is the entrant when the transform
 ///   is unconditional (CR 608.2c).
@@ -926,10 +928,13 @@ fn own_permanent_entry(effect: &Effect, source: &GameObject) -> Option<EntryFace
             Some(EntryFace::ReturnedTransformed)
         }
         // CR 702.84a: Unearth / graveyard self-return puts the card onto the
-        // battlefield, under the ability's controller (CR 110.2a). A battlefield
-        // source's untransformed return is a new object (CR 400.7) with the same
-        // face up; its only same-name partner is the source, which has left. A
-        // self-transform, which is the same permanent rather than a new one
+        // battlefield, under the ability's controller (CR 110.2a). This arm judges
+        // only a source off the battlefield. A battlefield source's untransformed
+        // return is a new object (CR 400.7) that enters front face up by default
+        // (CR 712.11). When the source shows its front face, the source itself,
+        // which has left, is its only same-name partner. A source showing its back
+        // face returns under its front face's name, and that return is not judged
+        // here. A self-transform, which is the same permanent rather than a new one
         // (CR 701.27c), is judged by its own arm below. CR 712.11a: a transformed
         // return enters back face up, so the back face's name and supertype are
         // compared.
