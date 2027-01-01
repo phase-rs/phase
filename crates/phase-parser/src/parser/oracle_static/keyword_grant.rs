@@ -1627,18 +1627,14 @@ pub(super) fn parse_continuous_modifications_for(
         });
     }
 
-    // CR 702.73a + CR 205.3 + CR 613.1d: Conjunctive "is/are every creature
-    // type" predicate — the Changeling-class type grant when it appears as
-    // one conjunct in an Aura/Equipment compound static ("Enchanted creature
-    // gets +2/+2, has reach, and is every creature type", "Equipped creature
-    // gets +1/+1 and is every creature type"). The top-level grant form
-    // ("Creatures you control are every creature type", "~ is every creature
-    // type") is owned by `parse_all_creature_types_grant` and never reaches
-    // this helper. Both copulas are scanned because subject number drives
-    // verb agreement at the outer parser layer.
-    if nom_primitives::scan_contains(unquoted_lower.as_str(), "is every creature type")
-        || nom_primitives::scan_contains(unquoted_lower.as_str(), "are every creature type")
-    {
+    // CR 604.2 + CR 205.3m + CR 613.1d: "every creature type" and "all creature
+    // types" add the same layer-4 change to the continuous effect. Keep is/are
+    // predicates before keyword grants in the serialized list (Arachnoform).
+    let creature_type_verb = nom_primitives::scan_at_word_boundaries(
+        &unquoted_lower,
+        parse_all_creature_types_grant_conjunct,
+    );
+    if matches!(creature_type_verb, Some(CreatureTypeVerb::Copula)) {
         modifications.push(ContinuousModification::AddAllCreatureTypes);
     }
 
@@ -1834,16 +1830,10 @@ pub(super) fn parse_continuous_modifications_for(
         }
     }
 
-    // CR 604.2 + CR 205.3m + CR 613.1d: "is/are all creature types" adds
-    // a layer-4 type change to the same continuous effect as the P/T bonus.
-    // Scan the whole predicate for this and interior grants (Wings of Velis
-    // Vel). The keyword list above can already capture a trailing grant.
-    if !modifications.contains(&ContinuousModification::AddAllCreatureTypes)
-        && nom_primitives::scan_at_word_boundaries(
-            &unquoted_lower,
-            parse_all_creature_types_grant_conjunct,
-        )
-        .is_some()
+    // Recover interior grants (Wings of Velis Vel) after keyword extraction.
+    // A trailing grant may already have been emitted by the keyword list.
+    if matches!(creature_type_verb, Some(CreatureTypeVerb::Grant))
+        && !modifications.contains(&ContinuousModification::AddAllCreatureTypes)
     {
         modifications.push(ContinuousModification::AddAllCreatureTypes);
     }
@@ -1891,22 +1881,28 @@ pub(super) fn parse_continuous_modifications_for(
     modifications
 }
 
-/// Match "gain(s)/has/have/is/are all creature types" at a conjunct boundary.
-/// Requiring a positive verb keeps "loses all creature types" out.
-fn parse_all_creature_types_grant_conjunct(input: &str) -> OracleResult<'_, ()> {
-    let (input, _) = alt((
-        tag("gains "),
-        tag("gain "),
-        tag("has "),
-        tag("have "),
-        tag("is "),
-        tag("are "),
+#[derive(Clone, Copy)]
+enum CreatureTypeVerb {
+    Copula,
+    Grant,
+}
+
+/// Only "is/are" takes both spellings. A positive verb excludes type loss.
+fn parse_all_creature_types_grant_conjunct(input: &str) -> OracleResult<'_, CreatureTypeVerb> {
+    let copula = alt((tag("is "), tag("are ")));
+    let grant = alt((tag("gains "), tag("gain "), tag("has "), tag("have ")));
+    let all = || tag("all creature types");
+    let (input, verb) = alt((
+        value(
+            CreatureTypeVerb::Copula,
+            preceded(copula, alt((all(), tag("every creature type")))),
+        ),
+        value(CreatureTypeVerb::Grant, preceded(grant, all())),
     ))
     .parse(input)?;
-    let (input, _) = tag("all creature types").parse(input)?;
     let (input, _) =
         peek(alt((tag(","), tag(" and "), tag(" until "), tag("."), eof))).parse(input)?;
-    Ok((input, ()))
+    Ok((input, verb))
 }
 
 /// The clause-probe recipe the by-reference grant match evaluates: lowercase →

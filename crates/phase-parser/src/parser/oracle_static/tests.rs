@@ -24355,27 +24355,22 @@ fn creatures_you_control_every_creature_type_maskwood_nexus() {
 
 #[test]
 fn conjunctive_every_creature_type_arachnoform() {
-    // CR 702.73a + CR 613.1d: Aura compound static — Arachnoform.
-    // "is every creature type" must not be silently dropped from the
-    // modification chain. The +2/+2 and reach modifications are also
-    // preserved.
+    // SHAPE: Preserve the serialized order of the Aura's modifications.
     let def =
         parse_static_line("Enchanted creature gets +2/+2, has reach, and is every creature type.")
             .unwrap();
     assert_eq!(def.mode, StaticMode::Continuous);
-    assert!(def
-        .modifications
-        .contains(&ContinuousModification::AddPower { value: 2 }));
-    assert!(def
-        .modifications
-        .contains(&ContinuousModification::AddToughness { value: 2 }));
-    assert!(def
-        .modifications
-        .iter()
-        .any(|m| matches!(m, ContinuousModification::AddKeyword { .. })));
-    assert!(def
-        .modifications
-        .contains(&ContinuousModification::AddAllCreatureTypes));
+    assert_eq!(
+        def.modifications,
+        [
+            ContinuousModification::AddPower { value: 2 },
+            ContinuousModification::AddToughness { value: 2 },
+            ContinuousModification::AddAllCreatureTypes,
+            ContinuousModification::AddKeyword {
+                keyword: Keyword::Reach,
+            },
+        ]
+    );
 }
 
 #[test]
@@ -24399,6 +24394,13 @@ fn conjunctive_all_creature_types_keeps_the_pump_subject_and_condition() {
     use crate::parser::oracle::parse_oracle_text;
     use crate::types::ability::{AbilityCost, AbilityTag};
 
+    let runed = parse_oracle_text(
+        "Equipped creature gets +1/+1 and is every creature type.\nEquip {2}",
+        "Runed Stalactite",
+        &["Equip".into()],
+        &["Artifact".into()],
+        &["Equipment".into()],
+    );
     let dagger = parse_oracle_text(
         "When this Equipment enters, create a 1/1 colorless Shapeshifter creature token with changeling. (It's every creature type.)\n\
          Equipped creature gets +1/+1 and is all creature types.\n\
@@ -24419,7 +24421,7 @@ fn conjunctive_all_creature_types_keeps_the_pump_subject_and_condition() {
 
     // SHAPE: CR 604.2 + CR 604.3a: a grant to another object or a conditional
     // self-grant is one continuous effect, with no characteristic-defining ability.
-    for (parsed, value) in [(&dagger, 1), (&skrull, 2)] {
+    for (parsed, value) in [(&runed, 1), (&dagger, 1), (&skrull, 2)] {
         assert_eq!(parsed.statics.len(), 1);
         let def = &parsed.statics[0];
         assert_eq!(def.mode, StaticMode::Continuous);
@@ -24435,8 +24437,13 @@ fn conjunctive_all_creature_types_keeps_the_pump_subject_and_condition() {
     }
 
     // CR 604.4: only the attached creature receives the static grant.
-    assert_eq!(dagger.statics[0].affected, Some(equipped_creature_filter()));
-    assert_eq!(dagger.statics[0].condition, None);
+    for equipment in [&runed, &dagger] {
+        assert_eq!(
+            equipment.statics[0].affected,
+            Some(equipped_creature_filter())
+        );
+        assert_eq!(equipment.statics[0].condition, None);
+    }
     assert_eq!(dagger.triggers.len(), 1);
     let trigger = &dagger.triggers[0];
     assert_eq!(trigger.mode, TriggerMode::ChangesZone);
@@ -24474,20 +24481,26 @@ fn conjunctive_all_creature_types_keeps_the_pump_subject_and_condition() {
 
 #[test]
 fn conjunctive_all_creature_types_requires_a_boundary_after_types() {
-    // SHAPE: Stalactite Dagger prints the singular. No card prints the plural
-    // conjunct, so exercise both agreement forms directly in the grammar.
+    // SHAPE: Runed Stalactite and Stalactite Dagger print "is". Exercise
+    // plural agreement and partial words directly in the grammar.
     for (pump, copula) in [("gets", "is"), ("get", "are")] {
-        let text = format!("{pump} +1/+1 and {copula} all creature types");
-        let mut expected = vec![
-            ContinuousModification::AddPower { value: 1 },
-            ContinuousModification::AddToughness { value: 1 },
-        ];
-        assert_eq!(
-            parse_continuous_modifications(&format!("{text}etter")),
-            expected
-        );
-        expected.push(ContinuousModification::AddAllCreatureTypes);
-        assert_eq!(parse_continuous_modifications(&text), expected);
+        for (phrase, suffix) in [
+            ("all creature types", "etter"),
+            ("every creature type", "setter"),
+        ] {
+            let text = format!("{pump} +1/+1 and {copula} {phrase}");
+            let mut expected = vec![
+                ContinuousModification::AddPower { value: 1 },
+                ContinuousModification::AddToughness { value: 1 },
+            ];
+            assert_eq!(
+                parse_continuous_modifications(&format!("{text}{suffix}")),
+                expected,
+                "{text}{suffix}"
+            );
+            expected.push(ContinuousModification::AddAllCreatureTypes);
+            assert_eq!(parse_continuous_modifications(&text), expected, "{text}");
+        }
     }
 }
 
