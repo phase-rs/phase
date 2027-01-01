@@ -9,7 +9,7 @@ import { CardSearch } from "./CardSearch";
 import type { CardSearchFilters } from "./CardSearch";
 import { hasSearchCriteria } from "./searchFilters";
 import { CardGrid } from "./CardGrid";
-import { buildSearchScopeKey, isStaleResultScope, type SearchScopeReadiness } from "./searchFilters";
+import { isStaleResultScope, normalizeSearchScope } from "./searchFilters";
 import { DeckStack } from "./DeckStack";
 import type { DeckEntry } from "../../services/deckParser";
 import { useCardOracleId, useDeckEntryPrinting, useHasAlternatePrintings, type DeckCardTarget } from "./deckGrouping";
@@ -387,30 +387,28 @@ export function DeckBuilder({
   // the one committed render between a filter change and the clear effect,
   // or the debounce window before the replacement search lands). Anything
   // that does not match the current scope is stale.
-  // The live scope key, via the same definition CardSearch stamps batches
-  // and invalidates with. The identity filter and readiness only apply in the
-  // deck's own Legal mode (mirroring CardSearch's inLegalMode gate), so other
-  // modes stamp empty — but the deck format still differs, so a pinned
-  // format-only batch (e.g. Commander results browsed under an active Modern
-  // deck) never matches a later Legal-mode key for the same browse format.
-  const searchScopeInLegalMode = searchFilters.browseFormat === format;
-  // F2: readiness drives both the live key (an exiting tile cannot add while
+  // The live scope key, via the same normalization CardSearch uses for the
+  // engine query inputs, the batch stamp, and the invalidation key — one
+  // call supplies all four, so the sites cannot diverge on the Legal-mode
+  // gate, the readiness mapping, or the identity/wildcard gating. The
+  // identity filter and readiness only apply in the deck's own Legal mode,
+  // so other modes stamp empty — but the deck format still differs, so a
+  // pinned format-only batch (e.g. Commander results browsed under an active
+  // Modern deck) never matches a later Legal-mode key for the same browse
+  // format.
+  // Readiness drives both the live key (an exiting tile cannot add while
   // Legal is pending or failed) and the visible results header below, so the
   // two cannot disagree about whether the scope is usable.
-  const searchScopeReadiness: SearchScopeReadiness = !searchScopeInLegalMode
-    ? "ready"
-    : searchColorIdentityFailed
-      ? "failed"
-      : searchColorIdentityPending
-        ? "pending"
-        : "ready";
-  const searchScopeKey = buildSearchScopeKey({
+  const searchScope = normalizeSearchScope({
     browseFormat: searchFilters.browseFormat,
     deckFormat: format,
-    colorIdentity: searchScopeInLegalMode ? legalColorIdentity : undefined,
-    wildcards: searchScopeInLegalMode ? legalWildcards : undefined,
-    readiness: searchScopeReadiness,
+    colorIdentity: legalColorIdentity,
+    wildcards: legalWildcards,
+    pending: searchColorIdentityPending,
+    failed: searchColorIdentityFailed,
   });
+  const searchScopeKey = searchScope.scopeKey;
+  const searchScopeReadiness = searchScope.readiness;
   const searchScopeRef = useRef(searchScopeKey);
   searchScopeRef.current = searchScopeKey;
   const handleGridAddCard = useCallback((card: ScryfallCard, scope?: string) => {
@@ -565,7 +563,11 @@ export function DeckBuilder({
               <div className="flex items-center gap-2">
                 {searchScopeReadiness === "failed" ? (
                   <span className="text-xs text-red-400">{t("search.searchFailed")}</span>
-                ) : searchScopeReadiness === "pending" ? (
+                ) : searchScopeReadiness === "pending" || searchResultsScope !== searchScopeKey ? (
+                  // No batch for the live scope has landed yet (the scope
+                  // change cleared the old results and the fresh query is
+                  // still debounced or in flight): report search progress,
+                  // not the cleared array's zero count.
                   <span className="text-xs text-slate-400">{t("search.searching")}</span>
                 ) : (
                   <span className="text-xs text-slate-400">{t("search.results", { count: searchResults.length })}</span>

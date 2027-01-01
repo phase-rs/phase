@@ -304,7 +304,9 @@ describe("CardSearch deck-legality defaults and toggle", () => {
     );
 
     // Switching All cards -> Legal changes scope: the All-scope red result
-    // must clear at once, before the debounced Legal search resolves.
+    // must clear at once, before the debounced Legal search resolves. The
+    // cleared results keep the previous (All) scope's stamp, so the stored
+    // stamp disagrees with the live key until the fresh batch lands.
     rerender(
       <CardSearch
         onResults={onResults}
@@ -315,7 +317,7 @@ describe("CardSearch deck-legality defaults and toggle", () => {
         legalColorIdentity={["Red"]}
       />,
     );
-    expect(onResults).toHaveBeenLastCalledWith([], 0, "Commander|Commander|Red||ready");
+    expect(onResults).toHaveBeenLastCalledWith([], 0, "all|Commander|||ready");
 
     await flushSearch();
     expect(searchCardsMock).toHaveBeenLastCalledWith(

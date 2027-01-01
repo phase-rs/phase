@@ -683,4 +683,143 @@ describe("DeckBuilder scope transitions", () => {
       expect(within(listSurface).getByText("1 Brainstorm")).toBeInTheDocument();
     });
   });
+
+  it("a ready colorless result cannot add while Legal is pending after loading another deck in the same format", async () => {
+    // F1 (round-6): both decks are Commander — the format never changes — so
+    // the refusal must come from the readiness transition (ready → pending),
+    // not from a deck-format segment. Karn fixes colorless with no remaining
+    // choice, so the pre-load batch stamps Commander|Commander||0|ready and
+    // the post-load pending scope stamps Commander|Commander||0|pending:
+    // every segment matches except readiness.
+    const user = userEvent.setup();
+    const SOL_RING = scryfallCard("Sol Ring", []);
+    seedDeck("Karn Deck", [{ name: "Wastes", count: 60 }], ["Karn, Silver Golem"]);
+    seedDeck("Piper Mountains", [{ name: "Mountain", count: 99 }], ["The Prismatic Piper"]);
+    compatMock.mockResolvedValue(fixedNoChoiceAnswer([]));
+    engineMocks.searchCards.mockImplementation(async () => ({ cards: [SOL_RING], total: 1 }));
+
+    render(
+      <Harness
+        initialDeckName="Karn Deck"
+        initialFilters={{ text: "sol", colors: [], type: "", sets: [], browseFormat: "Commander" }}
+      />,
+    );
+    await screen.findByRole("button", { name: /Sol Ring/ }, { timeout: 8000 });
+
+    // Control: the ready tile adds in its original scope.
+    fireEvent.click(screen.getByRole("button", { name: /Sol Ring/ }));
+    act(() => {
+      setFiltersRef.current!(() => ({ text: "", colors: [], type: "", sets: [], browseFormat: "Commander" }));
+    });
+    const listAfterControl = await screen.findByLabelText("List surface");
+    await waitFor(() => {
+      expect(within(listAfterControl).getByText("1 Sol Ring")).toBeInTheDocument();
+    });
+
+    // Hold compatibility from here on; the load's evaluation stays pending.
+    const heldCompatResolvers: ((value: DeckCompatibilityResult) => void)[] = [];
+    let holdCompat = false;
+    compatMock.mockImplementation(async () => {
+      if (holdCompat) {
+        return new Promise<DeckCompatibilityResult>((resolve) => {
+          heldCompatResolvers.push(resolve);
+        });
+      }
+      return fixedNoChoiceAnswer([]);
+    });
+    holdCompat = true;
+
+    // Back to the search, then load the Piper deck (Discard the dirty deck).
+    act(() => {
+      setFiltersRef.current!(() => ({ text: "sol", colors: [], type: "", sets: [], browseFormat: "Commander" }));
+    });
+    await screen.findByRole("button", { name: /Sol Ring/ }, { timeout: 8000 });
+    await user.click(screen.getByRole("button", { name: "Load deck..." }));
+    await user.click(screen.getByRole("option", { name: "Piper Mountains" }));
+    await user.click(await screen.findByRole("button", { name: "Discard" }));
+    await screen.findByDisplayValue("Piper Mountains", undefined, { timeout: 8000 });
+
+    // The exiting ready tile no longer matches Legal under the pending Piper
+    // scope: the guard must see exactly that readiness mismatch and refuse.
+    staleCalls.length = 0;
+    fireEvent.click(screen.getByRole("button", { name: /Sol Ring/ }));
+    expect(staleCalls.at(-1)).toEqual([
+      "Commander|Commander||0|ready",
+      "Commander|Commander||0|pending",
+    ]);
+
+    // The post-load evaluation fires after the debounce — wait for it to take
+    // the held response before resolving with the spent red scope.
+    await waitFor(() => {
+      const sawMountainEval = compatMock.mock.calls.some(([request]) =>
+        mainNames(request).includes("Mountain"),
+      );
+      expect(sawMountainEval).toBe(true);
+    });
+    act(() => {
+      heldCompatResolvers.at(-1)!(spentChoiceAnswer(["Red"]));
+    });
+    await waitFor(() => {
+      expect(engineMocks.searchCards).toHaveBeenCalledWith(
+        expect.objectContaining({ colorIdentityWithin: ["Red"] }),
+      );
+    });
+
+    // Back to the deck: the loaded Mountains list never received Sol Ring —
+    // the control copy lived in the discarded Karn deck, and the stale click
+    // added nothing.
+    act(() => {
+      setFiltersRef.current!(() => ({ text: "", colors: [], type: "", sets: [], browseFormat: "Commander" }));
+    });
+    const listSurface = await screen.findByLabelText("List surface");
+    await waitFor(() => {
+      expect(within(listSurface).getByText("99 Mountain")).toBeInTheDocument();
+    });
+    expect(within(listSurface).queryByText(/Sol Ring/)).toBeNull();
+  }, 30000);
+
+  it("the results header shows search progress until the empty batch lands with the panel closed", async () => {
+    // F2 (round-6): resolving compatibility is not enough — the fresh query
+    // is still debounced/in flight after the scope change clears the old
+    // results. The header must not report "0 results" until the empty batch
+    // for the live scope arrives. Compat-failure coverage stays in the
+    // neighboring test.
+    seedDeck("Krenko Deck", [{ name: "Mountain", count: 1 }], ["Krenko, Mob Boss"]);
+    // Hold the real query: the first searchCards call stays pending until
+    // released; any later call resolves empty at once.
+    let resolveQuery!: (value: { cards: ScryfallCard[]; total: number }) => void;
+    engineMocks.searchCards
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ cards: ScryfallCard[]; total: number }>((resolve) => {
+            resolveQuery = resolve;
+          }),
+      )
+      .mockImplementation(async () => ({ cards: [], total: 0 }));
+    compatMock.mockResolvedValue(fixedNoChoiceAnswer(["Red"]));
+    render(
+      <Harness
+        initialDeckName="Krenko Deck"
+        initialFilters={{ text: "zzz-no-match", colors: [], type: "", sets: [], browseFormat: "Commander" }}
+      />,
+    );
+
+    // Compatibility resolves quickly but the query stays held: the header
+    // checks instead of reporting a zero count.
+    await waitFor(
+      () => {
+        expect(engineMocks.searchCards).toHaveBeenCalled();
+      },
+      { timeout: 10000 },
+    );
+    await findVisibleText("Searching...");
+    expect(queryVisibleText("0 results")).toHaveLength(0);
+
+    // Releasing the empty batch flips the header to the zero count.
+    act(() => {
+      resolveQuery({ cards: [], total: 0 });
+    });
+    await findVisibleText("0 results", { timeout: 8000 });
+    expect(queryVisibleText("Searching...")).toHaveLength(0);
+  }, 30000);
 });

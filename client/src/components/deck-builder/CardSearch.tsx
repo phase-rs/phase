@@ -5,7 +5,7 @@ import { searchCards } from "../../services/engineRuntime";
 import type { GameFormat, ManaColor } from "../../adapter/types";
 import { DECK_CONSTRUCTION_FORMATS, formatMetadata } from "../../data/formatRegistry";
 import { useSetList } from "../../hooks/useSetList";
-import { buildSearchScopeKey, hasSearchCriteria } from "./searchFilters";
+import { hasSearchCriteria, normalizeSearchScope } from "./searchFilters";
 import { MenuSelect } from "../ui/MenuSelect";
 
 const DEBOUNCE_MS = 300;
@@ -158,19 +158,28 @@ export function CardSearch({
     deckFormat
       && (scryfallLegalityKey(deckFormat) || formatMetadata(deckFormat)?.default_config.uses_commander),
   );
-  const effectiveColorIdentity =
-    deckFormat && filters.browseFormat === deckFormat
-      ? legalColorIdentity
-      : undefined;
-  const effectiveWildcards =
-    deckFormat && filters.browseFormat === deckFormat
-      ? legalColorIdentityWildcards
-      : undefined;
-  const colorIdentityKey = effectiveColorIdentity?.join(",");
+  // One normalization supplies the engine query inputs, the batch stamp,
+  // and the invalidation key (shared with DeckBuilder's add-guard live key),
+  // so the three cannot diverge on the Legal-mode gate, the readiness
+  // mapping, or the identity/wildcard gating.
+  const searchScope = normalizeSearchScope({
+    browseFormat: filters.browseFormat,
+    deckFormat,
+    colorIdentity: legalColorIdentity,
+    wildcards: legalColorIdentityWildcards,
+    pending: Boolean(legalColorIdentityPending),
+    failed: Boolean(legalColorIdentityFailed),
+  });
+  const colorIdentityKey = searchScope.identity?.join(",");
   const stableColorIdentity = useMemo(
     () => (colorIdentityKey === undefined ? undefined : (colorIdentityKey ? (colorIdentityKey.split(",") as ManaColor[]) : [])),
     [colorIdentityKey],
   );
+  // Destructured so the scheduling effect below can depend on the primitive
+  // scope outputs (key + readiness + wildcards) instead of the per-render
+  // normalization object — the effect must refire on scope changes, not on
+  // every render.
+  const { readiness: scopeReadiness, wildcards: scopeWildcards } = searchScope;
 
   const doSearch = useCallback(
     async (
@@ -280,30 +289,18 @@ export function CardSearch({
     };
   }, []);
 
-  const inLegalMode =
-    deckFormat !== undefined && filters.browseFormat === deckFormat;
-  const legalPending = Boolean(legalColorIdentityPending) && inLegalMode;
-  const legalFailed = Boolean(legalColorIdentityFailed) && inLegalMode;
-
-  // The search scope, via the single definition in searchFilters: browse
-  // format plus the deck format it ran under plus the identity filter plus
-  // readiness. When it changes, the old results belong to the previous scope
-  // and must stop being actionable at once — the debounce must not leave
-  // them addable from the new scope. Readiness is part of the key: a ready
-  // search with no commander and a pending search with a stale Piper answer
-  // can otherwise share every other segment.
-  const scopeReadiness = legalFailed ? "failed" as const : legalPending ? "pending" as const : "ready" as const;
-  const scopeKey = buildSearchScopeKey({
-    browseFormat: filters.browseFormat,
-    deckFormat,
-    colorIdentity: effectiveColorIdentity,
-    wildcards: effectiveWildcards,
-    readiness: scopeReadiness,
-  });
+  // The search scope, via the shared normalization: browse format plus the
+  // deck format it ran under plus the identity filter plus readiness. When
+  // it changes, the old results belong to the previous scope and must stop
+  // being actionable at once — the debounce must not leave them addable
+  // from the new scope. Readiness is part of the key: a ready search with no
+  // commander and a pending search with a stale Piper answer can otherwise
+  // share every other segment.
+  const scopeKey = searchScope.scopeKey;
   const prevScopeKeyRef = useRef(scopeKey);
 
   useEffect(() => {
-    if (legalPending || legalFailed) {
+    if (scopeReadiness === "pending" || scopeReadiness === "failed") {
       // Commander identity unresolved (pending) or rejected after retries
       // (failed): withhold results instead of searching unrestricted. The
       // loading indicator surfaces checking; the error surfaces failure.
@@ -311,24 +308,28 @@ export function CardSearch({
       if (timerRef.current) clearTimeout(timerRef.current);
       onResults([], 0, scopeKey);
       setResultCount(null);
-      setError(legalFailed ? t("search.searchFailed") : null);
-      setLoading(!legalFailed);
+      setError(scopeReadiness === "failed" ? t("search.searchFailed") : null);
+      setLoading(scopeReadiness !== "failed");
       prevScopeKeyRef.current = scopeKey;
       return;
     }
     if (prevScopeKeyRef.current !== scopeKey && hasSearchCriteria(filters)) {
       // Scope changed: drop the previous scope's results immediately so a
       // stale card (e.g. off-color under a previous All-cards search) can
-      // never be added from Legal while the fresh search is debounced.
+      // never be added from Legal while the fresh search is debounced. The
+      // cleared results keep the previous scope's stamp, so the stored stamp
+      // disagrees with the live key until the fresh batch lands — the grid
+      // tiles (none, while empty) and the results header both read the gap
+      // as "search in progress" rather than "empty answer".
       abortRef.current?.abort();
       if (timerRef.current) clearTimeout(timerRef.current);
-      onResults([], 0, scopeKey);
+      onResults([], 0, prevScopeKeyRef.current);
       setResultCount(null);
       setError(null);
     }
     prevScopeKeyRef.current = scopeKey;
-    scheduleSearch(filters, scopeKey, stableColorIdentity, effectiveWildcards);
-  }, [filters, deckFormat, stableColorIdentity, effectiveWildcards, scheduleSearch, legalPending, legalFailed, onResults, scopeKey, t]);
+    scheduleSearch(filters, scopeKey, stableColorIdentity, scopeWildcards);
+  }, [filters, deckFormat, stableColorIdentity, scopeReadiness, scopeWildcards, scheduleSearch, onResults, scopeKey, t]);
 
   const handleTextChange = (value: string) => {
     onFiltersChange({

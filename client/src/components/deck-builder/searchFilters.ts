@@ -48,6 +48,61 @@ export function buildSearchScopeKey(parts: SearchScopeParts): string {
   return `${parts.browseFormat}|${parts.deckFormat ?? ""}|${parts.colorIdentity?.join(",") ?? ""}|${parts.wildcards ?? ""}|${parts.readiness}`;
 }
 
+export interface SearchScopeInputs<I extends readonly string[]> {
+  browseFormat: string;
+  deckFormat: string | undefined;
+  colorIdentity: I | undefined;
+  wildcards: number | undefined;
+  pending: boolean;
+  failed: boolean;
+}
+
+export interface NormalizedSearchScope<I extends readonly string[]> {
+  /** Browse format follows the deck format (Legal mode). */
+  inLegalMode: boolean;
+  readiness: SearchScopeReadiness;
+  /** Identity and wildcards actually constraining the scope (Legal mode only). */
+  identity: I | undefined;
+  wildcards: number | undefined;
+  scopeKey: string;
+}
+
+/**
+ * Single normalization for Legal search scope. The engine query inputs, the
+ * batch stamp, the invalidation key, and the add-guard live key all derive
+ * from one call, so the sites cannot supply different inputs: the Legal-mode
+ * gate, the pending/failed-to-readiness mapping, and the identity/wildcard
+ * gating live here, not at each call site.
+ */
+export function normalizeSearchScope<I extends readonly string[]>(
+  inputs: SearchScopeInputs<I>,
+): NormalizedSearchScope<I> {
+  const inLegalMode =
+    inputs.deckFormat !== undefined && inputs.browseFormat === inputs.deckFormat;
+  const readiness: SearchScopeReadiness = !inLegalMode
+    ? "ready"
+    : inputs.failed
+      ? "failed"
+      : inputs.pending
+        ? "pending"
+        : "ready";
+  const identity = inLegalMode ? inputs.colorIdentity : undefined;
+  const wildcards = inLegalMode ? inputs.wildcards : undefined;
+  return {
+    inLegalMode,
+    readiness,
+    identity,
+    wildcards,
+    scopeKey: buildSearchScopeKey({
+      browseFormat: inputs.browseFormat,
+      deckFormat: inputs.deckFormat,
+      colorIdentity: identity,
+      wildcards,
+      readiness,
+    }),
+  };
+}
+
 export function hasSearchCriteria(filters: CardSearchFilters): boolean {
   return Boolean(
     // `text` is the raw, untrimmed input box value, so a whitespace-only query
