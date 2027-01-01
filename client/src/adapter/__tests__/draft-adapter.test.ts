@@ -31,6 +31,8 @@ const wasm = vi.hoisted(() => ({
   import_draft_session: vi.fn(),
   export_local_fifo_session: vi.fn(),
   import_local_fifo_session: vi.fn(),
+  export_multiplayer_session: vi.fn(),
+  import_multiplayer_session: vi.fn(),
   apply_draft_action_at: vi.fn(),
   advance_draft_clock: vi.fn(),
   freeze_draft_clock: vi.fn(),
@@ -103,7 +105,7 @@ describe("DraftAdapter engine coordinator", () => {
   });
 
   it("keeps the complete Commander operation surface behind one lease", async () => {
-    wasm.create_multiplayer_draft.mockReturnValue({ status: "Lobby" });
+    wasm.create_multiplayer_draft.mockReturnValue({ owner: 5, view: { status: "Lobby" } });
     wasm.submit_pick_for_seat.mockReturnValue({ status: "Drafting" });
     wasm.submit_deck.mockReturnValue({ status: "Deckbuilding" });
     wasm.submit_deck_for_seat.mockReturnValue({ status: "Deckbuilding" });
@@ -115,6 +117,7 @@ describe("DraftAdapter engine coordinator", () => {
     });
     const adapter = new DraftAdapter();
 
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_234);
     await adapter.createMultiplayerDraft(
       { type: "Set", data: { set_pool_json: "{}" } },
       [],
@@ -128,6 +131,7 @@ describe("DraftAdapter engine coordinator", () => {
       // from a cell that was already Medium.
       3,
     );
+    now.mockRestore();
     await adapter.submitPickForSeat(2, ["first", "second"]);
     await adapter.submitDeck(["Island"], ["Commander"]);
     await adapter.submitDeckForSeat(2, ["Island"], ["Commander"]);
@@ -142,11 +146,14 @@ describe("DraftAdapter engine coordinator", () => {
       "DRAFT",
       "Swiss",
       "Competitive",
-      // LAST, and exact-args: the engine reads this boundary positionally, so
-      // an argument inserted anywhere but the end silently shifts every one
-      // after it. This assertion is what makes that a red test rather than a
-      // draft created with the wrong kind or seed.
+      // The last required argument, and exact-args: the engine reads this
+      // boundary positionally, so an argument inserted anywhere before the
+      // optional ones silently shifts every one after it. This assertion is
+      // what makes that a red test rather than a draft created with the wrong
+      // kind or seed.
       3,
+      undefined,
+      JSON.stringify({ now_ms: 1_234 }),
     );
     expect(wasm.draft_procedure).toHaveBeenCalledWith(4, "Swiss");
     expect(wasm.submit_pick_for_seat).toHaveBeenCalledWith(2, '["first","second"]');
@@ -280,7 +287,7 @@ describe("DraftAdapter engine coordinator", () => {
     ).rejects.toThrow("pool rejected before mutation");
     expect(lobbyOnInvalidated).not.toHaveBeenCalled();
     expect(lobbyBound.isCurrent()).toBe(true);
-    wasm.create_multiplayer_draft.mockReturnValueOnce({ status: "Drafting" });
+    wasm.create_multiplayer_draft.mockReturnValueOnce({ owner: 5, view: { status: "Drafting" } });
     await expect(
       lobbyBound.createMultiplayerDraft(
         { type: "Set", data: { set_pool_json: "{}" } },
@@ -296,7 +303,7 @@ describe("DraftAdapter engine coordinator", () => {
     expect(lobbyOnInvalidated).not.toHaveBeenCalled();
 
     // Bound adapter A creates a multiplayer draft and self-replaces without retiring itself
-    wasm.create_multiplayer_draft.mockReturnValueOnce({ status: "Drafting" });
+    wasm.create_multiplayer_draft.mockReturnValueOnce({ owner: 6, view: { status: "Drafting" } });
     await boundA.createMultiplayerDraft(
       { type: "Set", data: { set_pool_json: "{}" } },
       [],
@@ -312,18 +319,18 @@ describe("DraftAdapter engine coordinator", () => {
     await expect(boundA.getViewForSeat(0)).resolves.toEqual({ status: "Drafting", pick_number: 1 });
     expect(onInvalidatedA).not.toHaveBeenCalled();
 
-    wasm.export_draft_session.mockReturnValue('{"pod":"A-v1"}');
-    wasm.import_draft_session.mockReturnValueOnce({ status: "Drafting", pick_number: 2 });
+    wasm.export_multiplayer_session.mockReturnValue('{"pod":"A-v1"}');
+    wasm.import_multiplayer_session.mockReturnValueOnce({ owner: 7, view: { status: "Drafting", pick_number: 2 } });
     await boundA.importSession('{"pod":"A-v2"}', 2);
     expect(onInvalidatedA).not.toHaveBeenCalled();
     expect(boundA.isCurrent()).toBe(true);
 
     // Failed external replace after mutating singleton restores checkpoint and retires A
     let currentSingleton = '{"pod":"A-v2"}';
-    wasm.export_draft_session.mockImplementation(() => currentSingleton);
-    wasm.import_draft_session.mockImplementation((json: string) => {
+    wasm.export_multiplayer_session.mockImplementation(() => currentSingleton);
+    wasm.import_multiplayer_session.mockImplementation((json: string) => {
       currentSingleton = json;
-      return { status: "Drafting" };
+      return { owner: 8, view: { status: "Drafting" } };
     });
     wasm.start_sealed_draft.mockImplementationOnce(() => {
       currentSingleton = '{"corrupted":true}';
@@ -332,7 +339,7 @@ describe("DraftAdapter engine coordinator", () => {
     await expect(
       new DraftAdapter().initializeSealed({ pools: [], sequence: ["DOM"] }, 2, 99),
     ).rejects.toThrow("sealed failed mid-init");
-    expect(wasm.import_draft_session).toHaveBeenCalledWith('{"pod":"A-v2"}', 2);
+    expect(wasm.import_multiplayer_session).toHaveBeenCalledWith('{"pod":"A-v2"}', 2);
     expect(currentSingleton).toBe('{"pod":"A-v2"}');
     expect(onInvalidatedA).toHaveBeenCalledOnce();
     await expect(boundA.getViewForSeat(0)).rejects.toThrow("Stale draft engine binding");
@@ -340,7 +347,7 @@ describe("DraftAdapter engine coordinator", () => {
     // External unbound Quick replacement invalidates a newly bound adapter
     const onInvalidatedB = vi.fn();
     const boundB = new DraftAdapter({ onInvalidated: onInvalidatedB });
-    wasm.create_multiplayer_draft.mockReturnValueOnce({ status: "Drafting" });
+    wasm.create_multiplayer_draft.mockReturnValueOnce({ owner: 9, view: { status: "Drafting" } });
     await boundB.createMultiplayerDraft(
       { type: "Set", data: { set_pool_json: "{}" } },
       [],
@@ -362,12 +369,17 @@ describe("DraftAdapter engine coordinator", () => {
     let fifoJson = '{"pod":"fifo-1"}';
     wasm.create_multiplayer_draft.mockImplementation(() => {
       legacyJson = '{"pod":"legacy-1"}';
-      return { status: "Drafting" };
+      return { owner: 3, view: { status: "Drafting" } };
     });
     wasm.export_draft_session.mockImplementation(() => legacyJson);
     wasm.import_draft_session.mockImplementation((json: string) => {
       legacyJson = json;
       return { status: "Drafting" };
+    });
+    wasm.export_multiplayer_session.mockImplementation(() => legacyJson);
+    wasm.import_multiplayer_session.mockImplementation((json: string) => {
+      legacyJson = json;
+      return { owner: 4, view: { status: "Drafting" } };
     });
     wasm.start_quick_draft.mockImplementation(() => {
       fifoJson = '{"pod":"fifo-1"}';
@@ -400,6 +412,7 @@ describe("DraftAdapter engine coordinator", () => {
       const restored = inst.restore();
       expect(restored).toBe(priorOwner);
       expect(wasm.import_draft_session).not.toHaveBeenCalled();
+      expect(wasm.import_multiplayer_session).not.toHaveBeenCalled();
     });
 
     // Mutated legacy installation restore imports exact checkpoint and mints a fresh owner
@@ -409,7 +422,7 @@ describe("DraftAdapter engine coordinator", () => {
       lease.importSession('{"pod":"provisional"}', 2);
       expect(legacyJson).toBe('{"pod":"provisional"}');
       const restoredOwner = inst.restore();
-      expect(wasm.import_draft_session).toHaveBeenCalledWith('{"pod":"legacy-1"}', 2);
+      expect(wasm.import_multiplayer_session).toHaveBeenCalledWith('{"pod":"legacy-1"}', 2);
       expect(restoredOwner).not.toBeNull();
       expect(restoredOwner).not.toBe(priorOwner);
       hostAdapter.rebind(restoredOwner);
@@ -463,13 +476,12 @@ describe("DraftAdapter engine coordinator", () => {
   it("latches blocked authority when installation restore throws or block() is invoked", async () => {
     vi.resetModules();
     const fresh = await import("../draft-adapter");
-    wasm.create_multiplayer_draft.mockReturnValueOnce({ status: "Drafting" });
-    wasm.export_draft_session.mockReturnValue('{"pod":"before"}');
-    wasm.import_draft_session
-      .mockReturnValueOnce({ status: "Drafting" })
-      .mockImplementationOnce(() => {
-        throw new Error("wasm restore failed");
-      });
+    wasm.create_multiplayer_draft.mockReturnValueOnce({ owner: 3, view: { status: "Drafting" } });
+    wasm.export_multiplayer_session.mockReturnValue('{"pod":"before"}');
+    wasm.import_draft_session.mockReturnValueOnce({ status: "Drafting" });
+    wasm.import_multiplayer_session.mockImplementationOnce(() => {
+      throw new Error("wasm restore failed");
+    });
 
     await fresh.withDraftEngineOperation((lease) => {
       lease.createMultiplayerDraft(
@@ -510,9 +522,9 @@ describe("DraftAdapter engine coordinator", () => {
     let currentJson = '{"pod":"bound-live"}';
     wasm.create_multiplayer_draft.mockImplementationOnce(() => {
       currentJson = '{"pod":"bound-live"}';
-      return { status: "Drafting" };
+      return { owner: 3, view: { status: "Drafting" } };
     });
-    wasm.export_draft_session.mockImplementation(() => currentJson);
+    wasm.export_multiplayer_session.mockImplementation(() => currentJson);
 
     const onInvalidated = vi.fn();
     const bound = new fresh.DraftAdapter({ onInvalidated });
@@ -527,7 +539,7 @@ describe("DraftAdapter engine coordinator", () => {
       2,
     );
 
-    wasm.import_draft_session.mockImplementationOnce(() => {
+    wasm.import_multiplayer_session.mockImplementationOnce(() => {
       currentJson = '{"pod":"corrupt"}';
       throw new Error("primary replace error");
     }).mockImplementationOnce(() => {
@@ -543,13 +555,14 @@ describe("DraftAdapter engine coordinator", () => {
   });
 
   it("forwards optional draftSettings as the 9th argument to create_multiplayer_draft", async () => {
-    wasm.create_multiplayer_draft.mockReturnValue({ status: "Drafting" });
+    wasm.create_multiplayer_draft.mockReturnValue({ owner: 3, view: { status: "Drafting" } });
     const adapter = new DraftAdapter();
     const settings = {
       selection_policy: { burns_per_pick: 0, discard_threshold: 0 },
       review_seconds: 0,
     };
 
+    const now = vi.spyOn(Date, "now").mockReturnValue(5_678);
     await adapter.createMultiplayerDraft(
       { type: "Set", data: { set_pool_json: "{}" } },
       [],
@@ -561,6 +574,7 @@ describe("DraftAdapter engine coordinator", () => {
       2,
       settings,
     );
+    now.mockRestore();
 
     expect(wasm.create_multiplayer_draft).toHaveBeenCalledWith(
       JSON.stringify({ type: "Set", data: { set_pool_json: "{}" } }),
@@ -572,7 +586,136 @@ describe("DraftAdapter engine coordinator", () => {
       "Competitive",
       2,
       JSON.stringify(settings),
+      JSON.stringify({ now_ms: 5_678 }),
     );
+  });
+
+  it("passes a typed context after settings and records the issued owner", async () => {
+    const NOW = 2_468;
+    const OWNER = 41;
+    wasm.create_multiplayer_draft.mockReturnValueOnce({ owner: OWNER, view: { status: "Drafting" } });
+    wasm.export_multiplayer_session.mockReturnValueOnce('{"pod":"owned"}');
+    const adapter = new DraftAdapter();
+
+    const now = vi.spyOn(Date, "now").mockReturnValue(NOW);
+    const created = await adapter.createMultiplayerDraft(
+      { type: "Set", data: { set_pool_json: "{}" } },
+      [],
+      "Premier",
+      1,
+      "POD-CONTEXT",
+      "Swiss",
+      "Competitive",
+      2,
+    );
+    now.mockRestore();
+
+    const create = wasm.create_multiplayer_draft;
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0][9]).toBe(JSON.stringify({ now_ms: NOW }));
+    expect(create.mock.calls[0]).toHaveLength(10);
+    expect(create.mock.calls[0][8]).toBeUndefined();
+    expect(Object.keys(JSON.parse(create.mock.calls[0][9] as string))).toEqual(["now_ms"]);
+    expect(created).toEqual({ status: "Drafting" });
+    await expect(adapter.exportSession()).resolves.toBe('{"pod":"owned"}');
+    expect(wasm.export_multiplayer_session).toHaveBeenCalledWith(OWNER);
+  });
+
+  it("exports a multiplayer session under its owner", async () => {
+    const OWNER = 43;
+    wasm.create_multiplayer_draft.mockReturnValueOnce({ owner: OWNER, view: { status: "Drafting" } });
+    wasm.export_multiplayer_session.mockReturnValueOnce('{"pod":"owned"}');
+    const adapter = new DraftAdapter();
+    await adapter.createMultiplayerDraft(
+      { type: "Set", data: { set_pool_json: "{}" } },
+      [],
+      "Premier",
+      1,
+      "POD-EXPORT",
+      "Swiss",
+      "Competitive",
+      2,
+    );
+
+    const exported = await adapter.exportSession();
+    expect(wasm.export_multiplayer_session).toHaveBeenCalledWith(OWNER);
+    expect(wasm.export_draft_session).not.toHaveBeenCalled();
+    expect(exported).toBe('{"pod":"owned"}');
+
+    // A restored Quick draft has no owner: its export stays the public one.
+    wasm.import_draft_session.mockReturnValueOnce({ status: "Deckbuilding" });
+    wasm.export_draft_session.mockReturnValueOnce('{"pod":"quick"}');
+    await withDraftEngineOperation((lease) => {
+      lease.importSession('{"pod":"quick"}', 2);
+      expect(lease.quickSession({ kind: "legacy" }).exportSession()).toBe('{"pod":"quick"}');
+    });
+    expect(wasm.export_draft_session).toHaveBeenCalledOnce();
+    expect(wasm.export_multiplayer_session).toHaveBeenCalledOnce();
+  });
+
+  it("restores a host session through the owned import", async () => {
+    const json = '{"pod":"saved"}';
+    wasm.import_multiplayer_session.mockReturnValueOnce({
+      owner: 52,
+      view: { status: "Drafting", pick_number: 3 },
+    });
+
+    const view = await new DraftAdapter().importSession(json, 2);
+    expect(wasm.import_multiplayer_session).toHaveBeenCalledWith(json, 2);
+    expect(wasm.import_draft_session).not.toHaveBeenCalled();
+    expect(view).toEqual({ status: "Drafting", pick_number: 3 });
+
+    // The Quick route's restore keeps the public import.
+    wasm.import_draft_session.mockReturnValueOnce({ status: "Drafting" });
+    await withDraftEngineOperation((lease) => {
+      lease.importSession('{"pod":"quick"}', 2);
+    });
+    expect(wasm.import_draft_session).toHaveBeenCalledWith('{"pod":"quick"}', 2);
+    expect(wasm.import_multiplayer_session).toHaveBeenCalledOnce();
+  });
+
+  it("a failed replacement restores a multiplayer checkpoint under a new owner", async () => {
+    vi.resetModules();
+    const fresh = await import("../draft-adapter");
+    let currentJson = '{"pod":"owned-live"}';
+    wasm.create_multiplayer_draft.mockImplementationOnce(() => {
+      currentJson = '{"pod":"owned-live"}';
+      return { owner: 61, view: { status: "Drafting" } };
+    });
+    wasm.export_multiplayer_session.mockImplementation(() => currentJson);
+    wasm.import_multiplayer_session.mockImplementationOnce((json: string) => {
+      currentJson = json;
+      return { owner: 62, view: { status: "Drafting" } };
+    });
+    wasm.start_sealed_draft.mockImplementationOnce(() => {
+      currentJson = '{"corrupted":true}';
+      throw new Error("sealed failed mid-init");
+    });
+
+    const bound = new fresh.DraftAdapter({ onInvalidated: vi.fn() });
+    await bound.createMultiplayerDraft(
+      { type: "Set", data: { set_pool_json: "{}" } },
+      [],
+      "Premier",
+      1,
+      "POD-RESTORE",
+      "Swiss",
+      "Competitive",
+      2,
+    );
+    await expect(
+      new fresh.DraftAdapter().initializeSealed({ pools: [], sequence: ["DOM"] }, 2, 99),
+    ).rejects.toThrow("sealed failed mid-init");
+
+    expect(wasm.import_multiplayer_session).toHaveBeenCalledTimes(1);
+    expect(wasm.import_multiplayer_session).toHaveBeenCalledWith('{"pod":"owned-live"}', 2);
+    expect(currentJson).toBe('{"pod":"owned-live"}');
+    await fresh.withDraftEngineOperation((lease) => {
+      expect(() => lease.currentOwner()).not.toThrow();
+      expect(lease.exportSession()).toBe('{"pod":"owned-live"}');
+    });
+    expect(wasm.export_multiplayer_session).toHaveBeenLastCalledWith(62);
+    wasm.export_multiplayer_session.mockReset();
   });
 
   it("validates explicit-time and seat inputs, forwards BigInt timestamps, and enforces lease/binding", async () => {
@@ -683,8 +826,10 @@ function mockLocalEngine(): void {
   wasm.import_local_fifo_session.mockReturnValue({ owner: 24, view: localView });
   wasm.import_draft_session.mockReturnValue(localView);
   wasm.local_fifo_set_llm_drafting.mockReturnValue(localView);
-  wasm.create_multiplayer_draft.mockReturnValue({ status: "Lobby" });
+  wasm.create_multiplayer_draft.mockReturnValue({ owner: 30, view: { status: "Lobby" } });
   wasm.export_draft_session.mockReturnValue('{"pod":"legacy"}');
+  wasm.export_multiplayer_session.mockReturnValue('{"pod":"multiplayer"}');
+  wasm.import_multiplayer_session.mockReturnValue({ owner: 31, view: localView });
 }
 
 // Enter an installation that replaces the session, then roll it back.
@@ -936,16 +1081,7 @@ describe("local runtime restoration", () => {
   it("redeclares_nothing_for_a_legacy_or_unmutated_restore", async () => {
     const legacy = await loadAdapter();
     await legacy.withDraftEngineOperation((lease) => {
-      lease.createMultiplayerDraft(
-        { type: "Set", data: { set_pool_json: "{}" } },
-        [],
-        "Premier",
-        1,
-        "POD-LEGACY",
-        "Swiss",
-        "Competitive",
-        2,
-      );
+      lease.importSession('{"pod":"legacy"}', 2);
       const installation = lease.beginInstallation();
       lease.importSession('{"pod":"other"}', 2);
       wasm.import_draft_session.mockClear();
@@ -953,6 +1089,27 @@ describe("local runtime restoration", () => {
       installation.restore();
 
       expect(wasm.import_draft_session).toHaveBeenCalledWith('{"pod":"legacy"}', 2);
+      expect(wasm.local_fifo_set_llm_drafting).not.toHaveBeenCalled();
+    });
+
+    const multiplayer = await loadAdapter();
+    await multiplayer.withDraftEngineOperation((lease) => {
+      lease.createMultiplayerDraft(
+        { type: "Set", data: { set_pool_json: "{}" } },
+        [],
+        "Premier",
+        1,
+        "POD-MULTI",
+        "Swiss",
+        "Competitive",
+        2,
+      );
+      const installation = lease.beginInstallation();
+      lease.importSession('{"pod":"other"}', 2);
+
+      installation.restore();
+
+      expect(wasm.import_multiplayer_session).toHaveBeenCalledWith('{"pod":"multiplayer"}', 2);
       expect(wasm.local_fifo_set_llm_drafting).not.toHaveBeenCalled();
     });
 
@@ -998,7 +1155,7 @@ describe("local runtime restoration", () => {
     const onInvalidated = vi.fn();
     const bound = new fresh.DraftAdapter({ onInvalidated });
     await bound.initialize({ pools: [{ code: "TST" }], sequence: ["TST"] }, 3, 7, "LlmSeats", 1000);
-    wasm.import_draft_session.mockImplementationOnce(() => {
+    wasm.import_multiplayer_session.mockImplementationOnce(() => {
       exported = '{"pod":"half-replaced"}';
       throw new Error("replace failed");
     });
