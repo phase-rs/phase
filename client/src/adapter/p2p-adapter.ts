@@ -3870,11 +3870,15 @@ export class P2PHostAdapter implements EngineAdapter {
     this.gameRunState = "running";
   }
 
-  /** Reads what the started game sends. A failed view is kept for its seat: it must not cost the other guests theirs. */
-  private async readStart(transition: BrowserTransition): Promise<PreparedStart> {
-    const seatView = await this.wasm.projectSeatView(
+  private async readStartedSeatView(): Promise<SeatView> {
+    return await this.wasm.projectSeatView(
       JSON.stringify({ ...this.pregameSeatState, gameStarted: true }),
     ) as SeatView;
+  }
+
+  /** Reads what the started game sends. A failed view is kept for its seat: it must not cost the other guests theirs. */
+  private async readStart(transition: BrowserTransition): Promise<PreparedStart> {
+    const seatView = await this.readStartedSeatView();
     const setups: PreparedStart["setups"] = new Map();
     for (const pid of [...this.guestSessions.keys()]) {
       try {
@@ -4094,10 +4098,12 @@ export class P2PHostAdapter implements EngineAdapter {
         throw new AdapterError("P2P_ERROR", "Host session superseded", true);
       }
       sharedEngineHost = this.engineClaim;
-      let prepared: PreparedStart | null = null;
+      let prepared: PreparedStart;
       if (this.draftRoom) {
         const snapshot = this.buildPersistedSession();
         if (!snapshot) throw new Error("Draft room has no persistence binding");
+        // A draft room holds its guest's seat, so that guest's first view is read when it is sent.
+        prepared = { seatView: await this.readStartedSeatView(), setups: new Map() };
         const state = JSON.parse(await this.wasm.exportPersistenceState()) as PersistedGameState;
         await saveDraftRoomHostStrict({
           ...snapshot, gameStarted: true,
@@ -4117,14 +4123,14 @@ export class P2PHostAdapter implements EngineAdapter {
           throw err;
         }
       }
+      // Nothing yields from here until `game_setup` is queued.
       this.commitStart();
       if (this.draftRoom && !this.guestSessions.has(1)) {
         this.armResumeGrace(1);
         this.gameRunState = "paused-disconnect";
         this.announceSeatAway(1);
       }
-      if (prepared) this.pregameSeatView = prepared.seatView;
-      else await this.refreshPregameSeatView();
+      this.pregameSeatView = prepared.seatView;
       this.saveSession();
 
       const allNames = this.playerNamesForSeats();
@@ -4143,7 +4149,7 @@ export class P2PHostAdapter implements EngineAdapter {
         await Promise.all([...this.guestSessions].map(async ([pid, session]) => {
           const token = this.playerTokens.get(pid)!;
           try {
-            const setup = prepared?.setups.get(pid);
+            const setup = prepared.setups.get(pid);
             if (setup && "error" in setup) throw setup.error;
             const projected = setup?.projected ?? await this.projectTransitionForViewer(
               pid,
