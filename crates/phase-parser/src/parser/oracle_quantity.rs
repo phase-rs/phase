@@ -1729,6 +1729,11 @@ fn parse_for_each_opponent_player_attribute_clause(clause: &str) -> Option<Quant
             map(parse_battlefield_entries_attr_clause, |(a, n)| {
                 (a, Comparator::GE, QuantityExpr::Fixed { value: n })
             }),
+            // CR 122.1: "opponent who has / with N or more <kind> counters"
+            // (Geth's Summons, Wurmquake) — the whole player-counter kind class.
+            map(parse_player_counter_attr_clause, |(a, n)| {
+                (a, Comparator::GE, QuantityExpr::Fixed { value: n })
+            }),
         ))
         .parse(input)?;
         Ok((input, (relation, attr, comparator, value_expr)))
@@ -1914,12 +1919,12 @@ fn parse_player_population(input: &str) -> OracleResult<'_, PlayerRelation> {
     .parse(input)
 }
 
-/// CR 122.1 + CR 122.2: "who have/has N or more <kind> counters" → the candidate's
-/// named player-counter total. Delegates kind recognition to the shared
-/// `parse_player_counter_kind` grammar so poison / rad / experience / ticket are
-/// all covered.
+/// CR 122.1: "who have/has N or more <kind> counters" or
+/// "with N or more <kind> counters" → the candidate's named player-counter total.
+/// Delegates kind recognition to the shared `parse_player_counter_kind` grammar so
+/// poison / rad / experience / ticket are all covered.
 fn parse_player_counter_attr_clause(input: &str) -> OracleResult<'_, (QuantityRef, i32)> {
-    let (input, _) = alt((tag("who have "), tag("who has "))).parse(input)?;
+    let (input, _) = alt((tag("who have "), tag("who has "), tag("with "))).parse(input)?;
     let (input, n) = nom_primitives::parse_number(input)?;
     let (input, _) = tag(" or more ").parse(input)?;
     let (input, kind) = nom_quantity::parse_player_counter_kind(input)?;
@@ -4475,6 +4480,7 @@ mod tests {
         RoundingMode, SubtypeExclusion, TypeFilter, TypedFilter,
     };
     use crate::types::mana::ManaColor;
+    use crate::types::player::PlayerCounterKind;
 
     #[test]
     fn event_context_mana_produced_by_self() {
@@ -6861,6 +6867,80 @@ mod tests {
                 }
                 other => panic!("Expected PlayerAttribute({phrase}), got {other:?}"),
             }
+        }
+    }
+
+    fn opponents_with_counters(kind: PlayerCounterKind, n: i32) -> QuantityRef {
+        QuantityRef::PlayerCount {
+            filter: PlayerFilter::PlayerAttribute {
+                relation: PlayerRelation::Opponent,
+                attr: Box::new(QuantityRef::PlayerCounter {
+                    kind,
+                    scope: CountScope::ScopedPlayer,
+                }),
+                comparator: Comparator::GE,
+                value: Box::new(QuantityExpr::Fixed { value: n }),
+            },
+        }
+    }
+
+    // CR 122.1: the for-each population arm reads the player-counter
+    // attribute in both "with" (Wurmquake) and "who has" (Geth's Summons)
+    // wording, for every player-counter kind; a non-counter tail is not
+    // swallowed.
+    #[test]
+    fn for_each_opponent_with_n_poison_counters_is_player_attribute_count() {
+        let expected = opponents_with_counters(PlayerCounterKind::Poison, 3);
+        assert_eq!(
+            parse_for_each_clause("opponent with three or more poison counters"),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            parse_for_each_clause("opponent who has three or more poison counters"),
+            Some(expected)
+        );
+        // Synthetic: no printed card says "for each opponent with N or more rad
+        // counters"; the nearest printed clause is Wurmquake's poison count. The
+        // kind comes from the shared player-counter grammar, not a poison literal.
+        assert_eq!(
+            parse_for_each_clause("opponent with two or more rad counters"),
+            Some(opponents_with_counters(PlayerCounterKind::Rad, 2))
+        );
+        // Synthetic negative: no printed card counts opponents "with N or more
+        // cards in library"; the nearest printed clause is Wurmquake's poison count.
+        assert_eq!(
+            parse_for_each_clause("opponent with three or more cards in library"),
+            None
+        );
+    }
+
+    // CR 122.1: the "with" wording cascades into the "the number of …"
+    // population predicate for every player-counter kind. Synthetic text: no
+    // printed card counts opponents "with N or more rad counters"; the nearest
+    // printed cards are Wurmquake ("with") and Glissa's Retriever ("the number
+    // of opponents who have three or more poison counters").
+    #[test]
+    fn parse_quantity_ref_opponents_with_n_rad_counters() {
+        match parse_quantity_ref("the number of opponents with two or more rad counters") {
+            Some(QuantityRef::PlayerCount {
+                filter:
+                    PlayerFilter::PlayerAttribute {
+                        relation: PlayerRelation::Opponent,
+                        attr,
+                        comparator: Comparator::GE,
+                        value,
+                    },
+            }) => {
+                assert_eq!(
+                    *attr,
+                    QuantityRef::PlayerCounter {
+                        kind: PlayerCounterKind::Rad,
+                        scope: CountScope::ScopedPlayer,
+                    }
+                );
+                assert_eq!(*value, QuantityExpr::Fixed { value: 2 });
+            }
+            other => panic!("Expected PlayerAttribute(rad), got {other:?}"),
         }
     }
 

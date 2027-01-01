@@ -60620,6 +60620,9 @@ fn parse_effect_chain_ir_body(
                 Some(TargetFilter::ParentTarget),
             )
         } else {
+            // CR 601.2c: a declared-target fanout's "as you cast this spell"
+            // qualifier restates its announcement-time target count.
+            let text = lower::strip_target_fanout_announce_lock(&text).unwrap_or(text);
             let reference_target = for_each_clause_target_controller_filter(&text);
             let (repeat_for, difference, text) =
                 lower::strip_for_each_prefix_with_difference(&text);

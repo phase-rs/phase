@@ -556,6 +556,7 @@ mod nature_shields_its_own;
 mod necrobloom_dredge;
 mod necrodominance_pay_any_life_draw;
 mod negated_turn_spell_cost_reduction;
+mod nested_per_player_fanout_assignment;
 mod nesting_grounds_counter_kind_choice;
 mod nettling_imp_continuity_target;
 mod new_master_of_arms_tapped_blocker_prevention;

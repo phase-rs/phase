@@ -19,9 +19,10 @@ use crate::types::ability::{
     ControllerRef, DamageReplacementTargetRole, DeclaredPlayerTargetSlot, EachDamageRecipient,
     Effect, EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
     ModalSelectionConstraint, MultiTargetSpec, ObjectProperty, ObjectScope,
-    ParentTargetMissingReason, PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef,
-    RedirectionLifetime, ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
+    ParentTargetMissingReason, PlayerFilter, PlayerRelation, PreventionAmount, PtValue,
+    QuantityExpr, QuantityRef, RedirectionLifetime, ResolvedAbility, SharedQuality,
+    SharedQualityRelation, SpellContext, SubAbilityLink, TargetChoiceTiming, TargetFilter,
+    TargetReadOrigin, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{
@@ -4071,7 +4072,7 @@ pub fn assign_targets_in_chain(
             "Unused selected targets".to_string(),
         ));
     }
-    debug_assert_eq!(declared_targets_in_chain(ability), targets);
+    debug_assert_eq!(announced_answers_in_chain(ability), targets);
     stamp_other_batch_source_targets(ability);
     ability.capture_target_incarnations_recursive(state);
     restamp_chosen_group_targets(ability);
@@ -4212,7 +4213,7 @@ fn assign_cleared_selected_slots(
         ));
     }
     debug_assert_eq!(
-        declared_targets_in_chain(ability),
+        announced_answers_in_chain(ability),
         selected_slots.iter().flatten().cloned().collect::<Vec<_>>()
     );
     stamp_other_batch_source_targets(ability);
@@ -4514,6 +4515,33 @@ pub fn declared_targets_in_chain(ability: &ResolvedAbility) -> Vec<TargetRef> {
         .into_iter()
         .map(|entry| entry.target)
         .collect()
+}
+
+/// CR 601.2c + CR 115.10a: every answer an assignment consumed, in
+/// announcement order — each declared target, and each fanout seat's binder
+/// answer ahead of its object. Not a target list: binders are not targets.
+fn announced_answers_in_chain(ability: &ResolvedAbility) -> Vec<TargetRef> {
+    let mut answers = Vec::new();
+    walk_declared_slots(
+        ability,
+        DeclaredNumbering::of(ability),
+        &mut |node, _, declared| {
+            let Some(declared) = declared else {
+                return;
+            };
+            if per_player_target_fanout_population(node).is_some() {
+                answers.extend(node.targets.iter().cloned());
+            } else {
+                answers.extend(
+                    declared
+                        .positions
+                        .iter()
+                        .map(|&position| node.targets[position].clone()),
+                );
+            }
+        },
+    );
+    answers
 }
 
 /// CR 601.2c + CR 400.7: one declared target slot, with the announcement pin
@@ -10350,6 +10378,9 @@ pub(crate) fn per_player_target_fanout_population(
     }
 
     // Shape B preserves the legacy opponent-only repeat with an implicit controller.
+    // CR 601.2c: an opponent population narrowed by a player attribute (e.g. poison
+    // counters, CR 122.1: "for each opponent who has three or more poison counters
+    // as you cast this spell" — Geth's Summons) is read as the targets are announced.
     match (controller, maximum, ability.repeat_for.as_ref()) {
         (
             None | Some(ControllerRef::You),
@@ -10357,12 +10388,29 @@ pub(crate) fn per_player_target_fanout_population(
             Some(QuantityExpr::Ref {
                 qty:
                     QuantityRef::PlayerCount {
-                        filter: population @ PlayerFilter::Opponent,
+                        filter:
+                            population @ (PlayerFilter::Opponent
+                            | PlayerFilter::PlayerAttribute {
+                                relation: PlayerRelation::Opponent,
+                                ..
+                            }),
                     },
             }),
         ) => Some(population),
         _ => None,
     }
+}
+
+/// CR 601.2c: once the number of targets is determined it doesn't change, even if the
+/// information used to determine it does. A fanout population defined by a
+/// player attribute is fixed at announcement, so the instruction resolves once
+/// over its announced targets. Plain Opponent and All fanouts retain their
+/// existing live-population behavior.
+pub(crate) fn per_player_target_fanout_fixes_population(ability: &ResolvedAbility) -> bool {
+    matches!(
+        per_player_target_fanout_population(ability),
+        Some(PlayerFilter::PlayerAttribute { .. })
+    )
 }
 
 /// CR 115.1: Order the available seats for presentation, active seat first.
@@ -10399,6 +10447,38 @@ fn per_player_fanout_players_for(
         .collect()
 }
 
+/// CR 601.2c: the seats of a fanout whose targets are already announced — on
+/// resolution (CR 608.2b) and when its targets change (CR 115.7d). A population
+/// narrowed by a player attribute ("each opponent who has three or more poison
+/// counters as you cast this spell") was fixed as the targets were announced:
+/// its seats are the announced headers. Neither the attribute nor the relation
+/// is read again, so a later controller of the spell, or of a copy of it
+/// (CR 707.10), keeps every seat, even its own. Any other population is read
+/// live, as `controller` counts it.
+fn per_player_fanout_announced_seats(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    controller: PlayerId,
+) -> Vec<PlayerId> {
+    if !per_player_target_fanout_fixes_population(ability) {
+        return per_player_fanout_players_for(state, ability, controller);
+    }
+    let announced: Vec<PlayerId> = ability
+        .targets
+        .iter()
+        .filter_map(|target| match target {
+            TargetRef::Player(seat) => Some(*seat),
+            TargetRef::Object(_) => None,
+        })
+        .collect();
+    players::apnap_order_from(state, None, controller)
+        .into_iter()
+        .filter(|id| announced.contains(id) && players::player_exists_for_choice(state, *id))
+        .collect()
+}
+
+/// CR 601.2c + CR 115.10a: while the targets are announced, a binder slot's
+/// only legal answer is its own seat in the live population.
 fn per_player_fanout_constraint_targets(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -10522,7 +10602,10 @@ fn legal_object_targets_for_fanout_seat(
 ///
 /// A target may change to any of those seats' objects, because only the final
 /// set of targets must hold at most one per seat
-/// ([`reseat_changed_fanout_targets`]).
+/// ([`reseat_changed_fanout_targets`]). A seat-bound fanout
+/// ([`FanoutSeatMoves::WithinSeat`]) offers only the seats it announced a
+/// target for, and each position only its own seat's objects
+/// ([`FanoutPosition::seat_after`]).
 /// The `You`/unbound controller in the printed filter must not be read against
 /// the retargeting spell's `pool_controller` (that offers the caster's own
 /// permanents), so each seat's objects are found with that seat bound.
@@ -10532,11 +10615,7 @@ pub(crate) fn per_player_fanout_retarget_options(
     controller: PlayerId,
     trigger_context: Option<targeting::StackTriggerContext<'_>>,
 ) -> Vec<TargetRef> {
-    FanoutSeats::of(state, ability, controller, trigger_context)
-        .0
-        .into_iter()
-        .flat_map(|(_, targets)| targets)
-        .collect()
+    FanoutSeats::of(state, ability, controller, trigger_context).all_objects()
 }
 
 /// CR 115.7d: the objects of `seat` that are legal new targets for a fanout
@@ -10561,6 +10640,28 @@ fn fanout_seat_retarget_objects(
     )
 }
 
+/// CR 601.2c + CR 115.6: the seats that announce a binder/object pair, with
+/// each seat's object pool. An "up to one" seat with no legal object announces
+/// nothing. Slots, specs and both assigners read this one list.
+///
+/// CR 115.1 + CR 115.6: omitting both the player slot and the object slot of
+/// an "up to one" seat with no legal target avoids presenting the player with
+/// an empty selection step they cannot act on, and keeps specs and slots in
+/// lockstep.
+fn per_player_fanout_seat_pools(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    object_filter: &TargetFilter,
+) -> Vec<(PlayerId, Vec<TargetRef>)> {
+    per_player_fanout_players(state, ability)
+        .into_iter()
+        .filter_map(|seat| {
+            let pool = legal_object_targets_for_fanout_seat(state, ability, object_filter, seat);
+            (!(pool.is_empty() && ability.targeting_is_optional())).then_some((seat, pool))
+        })
+        .collect()
+}
+
 fn collect_per_player_target_fanout_slots(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -10571,17 +10672,8 @@ fn collect_per_player_target_fanout_slots(
         return Err(EngineError::ActionNotAllowed("No legal targets available".to_string()).into());
     };
 
-    for player in per_player_fanout_players(state, ability) {
-        let legal_targets =
-            legal_object_targets_for_fanout_seat(state, ability, &object_filter, player);
+    for (player, legal_targets) in per_player_fanout_seat_pools(state, ability, &object_filter) {
         if legal_targets.is_empty() {
-            if ability.targeting_is_optional() {
-                // CR 115.1 + CR 603.3d: "Up to one" per-player fanout — a
-                // player with no legal targets contributes no slots. Omitting
-                // both the player slot and the creature slot avoids presenting
-                // the player with an empty selection step they cannot act on.
-                continue;
-            }
             // CR 603.3d: this player's required slot has no legal target.
             return Err(no_legal_target_slots());
         }
@@ -10614,16 +10706,7 @@ fn collect_per_player_target_fanout_specs(
         return;
     };
 
-    for player in per_player_fanout_players(state, ability) {
-        // CR 115.1 + CR 603.3d: Mirror the slot-builder: skip seats whose
-        // object pool is empty when targeting is optional so specs and slots
-        // stay in lockstep.
-        if ability.targeting_is_optional()
-            && legal_object_targets_for_fanout_seat(state, ability, &object_filter, player)
-                .is_empty()
-        {
-            continue;
-        }
+    for (player, _) in per_player_fanout_seat_pools(state, ability, &object_filter) {
         // CR 601.2c + CR 115.10a: give the binder and object slot independent
         // selection identities. Only the object slot announces a target.
         let instance = |role| TargetInstanceId::Fanout {
@@ -10697,8 +10780,10 @@ fn validate_per_player_target_fanout_targets(
     // ability's current controller (CR 109.5). A copy keeps the original's
     // targets (CR 707.10) and its controller may leave them unchanged even if
     // illegal (CR 707.10c), so a header can name the copy controller's teammate
-    // or the copy controller.
-    let seats = per_player_fanout_players(state, ability);
+    // or the copy controller. An attribute-gated population was settled as the
+    // targets were announced, so its headers stay seats whoever controls the
+    // ability now (`per_player_fanout_announced_seats`, CR 601.2c).
+    let seats = per_player_fanout_announced_seats(state, ability, ability.controller);
     let mut current_player = None;
     ability
         .targets
@@ -12075,9 +12160,8 @@ fn build_target_selection_progress_with_specs(
     }
 
     // CR 115.10a: the player's seat is a binder for the following object
-    // slot, not a target. Auto-fill it only when targeting starts at a
-    // fanout root; a fanout under another instruction still publishes its
-    // binder step.
+    // slot, not a target; the engine announces it wherever the fanout sits
+    // (the binder's own node, as legal_targets_for_selected_slot reads it).
     //
     // CR 115.6: `!slot.optional` — declining an optional slot is a real choice the
     // controller owns ("may allow zero targets to be chosen"), so an optional slot
@@ -12085,22 +12169,25 @@ fn build_target_selection_progress_with_specs(
     // CR 601.2c + CR 115.1: `chooser.is_none()` — a slot announced by another player
     // is not the controller's to auto-resolve.
     if !slot.optional && slot.chooser.is_none() {
-        if let Some(TargetSlotSpec {
-            instance:
-                TargetInstanceId::Fanout {
-                    seat,
-                    role: FanoutSlotRole::Binder,
-                    ..
-                },
-            ..
-        }) = specs.get(current_slot)
+        if let Some(
+            spec @ TargetSlotSpec {
+                instance:
+                    TargetInstanceId::Fanout {
+                        seat,
+                        role: FanoutSlotRole::Binder,
+                        ..
+                    },
+                ..
+            },
+        ) = specs.get(current_slot)
         {
             // `TargetRef` is NOT `Copy`, so `== [pinned]` would MOVE `pinned` into
             // the array literal and make the `push` below E0382. `from_ref`
             // borrows instead, and allocates nothing.
             let pinned = TargetRef::Player(*seat);
             if current_legal_targets == std::slice::from_ref(&pinned)
-                && per_player_target_fanout_population(ability).is_some()
+                && node_at(ability, &spec.path)
+                    .is_some_and(|node| per_player_target_fanout_population(node).is_some())
             {
                 let mut bound_slots = selected_slots;
                 bound_slots.push(Some(pinned));
@@ -13654,6 +13741,15 @@ fn assign_targets_recursive(
         }
     }
 
+    // CR 601.2c + CR 115.10a: a fanout under a preceding instruction consumes,
+    // per announced seat, the seat's binder answer (a structural header, not a
+    // target) and its object answer, onto its own node — the layout the root
+    // early-out writes. CR 115.6: an "up to one" object answer may be declined.
+    if per_player_target_fanout_population(ability).is_some() {
+        assign_per_player_fanout_targets(state, ability, targets, next_target)?;
+        return assign_sub_chain_targets(state, ability, targets, next_target);
+    }
+
     // CR 109.4 + CR 115.1: Mirror the companion-player slot pushed by
     // `collect_target_slots` for effects whose filters reference
     // `ControllerRef::TargetPlayer` (DamageAll, PutCounterAll, etc.). The
@@ -13784,6 +13880,59 @@ fn assign_targets_recursive(
         }
     }
     assign_sub_chain_targets(state, ability, targets, next_target)
+}
+
+/// The per-player fanout half of [`assign_targets_recursive`], for a fanout
+/// under a preceding instruction (the root early-out writes a root fanout).
+/// `targets` is either the `SelectTargets` bulk list in compact declared order
+/// (unlisted trailing seats are declined) or a compacted completion from
+/// [`assign_target_completion_in_chain`], which drops every declined `None`,
+/// mid-vector ones included. Coin chains never reach here: they are assigned
+/// slot-wise against the announced groups. Residual: in a compacted completion,
+/// a declined object on the last seat followed by a later node's declared object
+/// target is ambiguous (the next node's Object reads as this seat's answer); no
+/// printed card has a nested fanout followed by a targeted instruction.
+fn assign_per_player_fanout_targets(
+    state: &GameState,
+    ability: &mut ResolvedAbility,
+    targets: &[TargetRef],
+    next_target: &mut usize,
+) -> Result<(), EngineError> {
+    let Some(object_filter) = per_player_fanout_object_filter(ability) else {
+        // The slot builder refused this node, so no announcement reached here.
+        return Err(announced_partition_mismatch());
+    };
+    for (seat, _) in per_player_fanout_seat_pools(state, ability, &object_filter) {
+        let Some(binder) = targets.get(*next_target) else {
+            if ability.targeting_is_optional() {
+                // The remaining seats are unlisted, so declined.
+                break;
+            }
+            return Err(EngineError::InvalidAction(
+                "Missing required target".to_string(),
+            ));
+        };
+        if *binder != TargetRef::Player(seat) {
+            return Err(announced_partition_mismatch());
+        }
+        // CR 115.10a: the seat is a structural header, not a target.
+        ability.push_target(binder.clone());
+        *next_target += 1;
+        // CR 115.6: a compacted completion drops a declined "up to one"
+        // object, so only an Object entry answers the seat's object slot.
+        // Binder answers are always players and each seat's pool holds objects
+        // only (`legal_object_targets_for_fanout_seat`), so a Player entry is
+        // the next seat's binder.
+        if let Some(object @ TargetRef::Object(_)) = targets.get(*next_target) {
+            ability.push_chosen_target(object.clone());
+            *next_target += 1;
+        } else if !ability.targeting_is_optional() {
+            return Err(EngineError::InvalidAction(
+                "Missing required target".to_string(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The sub-chain half of [`assign_targets_recursive`]: hand the remaining
@@ -14091,6 +14240,27 @@ fn assign_selected_slots_recursive(
         *next_slot += 1;
     }
 
+    // CR 601.2c + CR 115.10a: a fanout under a preceding instruction consumes,
+    // per announced seat, the seat's binder answer (a structural header, not a
+    // target) and its object answer, onto its own node — the layout the root
+    // early-out writes. CR 115.6: an "up to one" object answer may be declined.
+    if per_player_target_fanout_population(ability).is_some() {
+        assign_per_player_fanout_selected_slots(
+            state,
+            ability,
+            selected_slots,
+            next_slot,
+            announced,
+        )?;
+        return assign_sub_chain_selected_slots(
+            state,
+            ability,
+            selected_slots,
+            next_slot,
+            announced,
+        );
+    }
+
     // CR 109.4 + CR 115.1: Mirror the companion-player slot pushed by
     // `collect_target_slots` for `ControllerRef::TargetPlayer` filters
     // (DamageAll, PutCounterAll, etc.). See `assign_targets_recursive`.
@@ -14293,6 +14463,61 @@ fn assign_selected_slots_recursive(
         }
     }
     assign_sub_chain_selected_slots(state, ability, selected_slots, next_slot, announced)
+}
+
+/// Slot-walk mirror of [`assign_per_player_fanout_targets`]: one binder slot
+/// and one object slot per announced seat, the layout
+/// `collect_per_player_target_fanout_slots` built. In a coin chain the
+/// announced group must span exactly those slots.
+fn assign_per_player_fanout_selected_slots(
+    state: &GameState,
+    ability: &mut ResolvedAbility,
+    selected_slots: &[Option<TargetRef>],
+    next_slot: &mut usize,
+    announced: Option<&AnnouncedGroupEnds>,
+) -> Result<(), EngineError> {
+    let Some(object_filter) = per_player_fanout_object_filter(ability) else {
+        // The slot builder refused this node, so no prompt reached here.
+        return Err(announced_partition_mismatch());
+    };
+    let seats = per_player_fanout_seat_pools(state, ability, &object_filter);
+    if announced
+        .and_then(|table| table.group_end(ability))
+        .is_some_and(|end| end != *next_slot + 2 * seats.len())
+    {
+        return Err(announced_partition_mismatch());
+    }
+    for (seat, _) in seats {
+        match selected_slots.get(*next_slot) {
+            Some(Some(TargetRef::Player(player))) if *player == seat => {}
+            Some(_) => return Err(announced_partition_mismatch()),
+            None => {
+                return Err(EngineError::InvalidAction(
+                    "Missing target selection".to_string(),
+                ));
+            }
+        }
+        // CR 115.10a: the seat is a structural header, not a target.
+        ability.push_target(TargetRef::Player(seat));
+        *next_slot += 1;
+        match selected_slots.get(*next_slot) {
+            Some(Some(target)) => ability.push_chosen_target(target.clone()),
+            // CR 115.6: an "up to one" seat's object may be declined.
+            Some(None) if ability.targeting_is_optional() => {}
+            Some(None) => {
+                return Err(EngineError::InvalidAction(
+                    "Missing required target".to_string(),
+                ));
+            }
+            None => {
+                return Err(EngineError::InvalidAction(
+                    "Missing target selection".to_string(),
+                ));
+            }
+        }
+        *next_slot += 1;
+    }
+    Ok(())
 }
 
 /// Slot-walk mirror of [`assign_sub_chain_targets`]: an inheriting rider takes a
@@ -15440,10 +15665,30 @@ fn fanout_seat_of(node: &ResolvedAbility, slot: usize) -> Option<PlayerId> {
     }
 }
 
+/// How a fanout target may change seats when its targets change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FanoutSeatMoves {
+    /// A new target may belong to any seat of the population, so long as the
+    /// final set holds one target per seat.
+    AcrossSeats,
+    /// CR 115.7a + CR 601.2c: a new target stays with its own seat. A
+    /// population narrowed by a player attribute "as you cast this spell"
+    /// announces one target for each seated opponent, and each target is the
+    /// one for "that player": another player's object is not a legal target
+    /// for it, and a seat announced without a target gains none (the number of
+    /// targets doesn't change).
+    WithinSeat,
+}
+
 /// The objects each player of a fanout's population offers as a new target
 /// ("for each opponent, ... target creature that player controls"), read for
-/// the player who controls the spell or ability now (CR 109.5).
-struct FanoutSeats(Vec<(PlayerId, Vec<TargetRef>)>);
+/// the player who controls the spell or ability now (CR 109.5). An
+/// attribute-gated population keeps the seats it announced a target for
+/// (CR 601.2c), and each of its targets changes only within its own seat.
+struct FanoutSeats {
+    seats: Vec<(PlayerId, Vec<TargetRef>)>,
+    moves: FanoutSeatMoves,
+}
 
 impl FanoutSeats {
     fn of(
@@ -15452,22 +15697,67 @@ impl FanoutSeats {
         controller: PlayerId,
         trigger_context: Option<targeting::StackTriggerContext<'_>>,
     ) -> Self {
-        Self(
-            per_player_fanout_players_for(state, node, controller)
-                .into_iter()
-                .filter_map(|seat| {
-                    let targets = fanout_seat_retarget_objects(
-                        state,
-                        node,
-                        seat,
-                        controller,
-                        trigger_context,
-                    )?;
-                    Some((seat, targets))
-                })
-                .collect(),
-        )
+        let moves = if per_player_target_fanout_fixes_population(node) {
+            FanoutSeatMoves::WithinSeat
+        } else {
+            FanoutSeatMoves::AcrossSeats
+        };
+        let held: Vec<PlayerId> = chain_node_positions(node)
+            .into_iter()
+            .filter_map(|slot| fanout_seat_of(node, slot))
+            .collect();
+        let seats = per_player_fanout_announced_seats(state, node, controller)
+            .into_iter()
+            .filter(|seat| moves == FanoutSeatMoves::AcrossSeats || held.contains(seat))
+            .filter_map(|seat| {
+                let targets =
+                    fanout_seat_retarget_objects(state, node, seat, controller, trigger_context)?;
+                Some((seat, targets))
+            })
+            .collect();
+        Self { seats, moves }
     }
+
+    /// The objects `seat` offers; empty for a seat outside the population.
+    fn objects_of(&self, seat: PlayerId) -> Vec<TargetRef> {
+        self.seats
+            .iter()
+            .find(|(candidate, _)| *candidate == seat)
+            .map(|(_, targets)| targets.clone())
+            .unwrap_or_default()
+    }
+
+    /// Every object a target of the fanout may change to.
+    fn all_objects(&self) -> Vec<TargetRef> {
+        self.seats
+            .iter()
+            .flat_map(|(_, targets)| targets.iter().cloned())
+            .collect()
+    }
+
+    /// The new targets the position announced for `announced` may take.
+    fn objects_for_position(&self, announced: PlayerId) -> Vec<TargetRef> {
+        match self.moves {
+            FanoutSeatMoves::AcrossSeats => self.all_objects(),
+            FanoutSeatMoves::WithinSeat => self.objects_of(announced),
+        }
+    }
+}
+
+/// CR 115.7d: the new targets the fanout position at `slot` of `node` may
+/// take, as `controller` counts the seats. Empty when `slot` is not a fanout
+/// object position.
+fn per_player_fanout_position_retarget_options(
+    state: &GameState,
+    node: &ResolvedAbility,
+    slot: usize,
+    controller: PlayerId,
+    trigger_context: Option<targeting::StackTriggerContext<'_>>,
+) -> Vec<TargetRef> {
+    let Some(announced) = fanout_seat_of(node, slot) else {
+        return Vec::new();
+    };
+    FanoutSeats::of(state, node, controller, trigger_context).objects_for_position(announced)
 }
 
 /// CR 115.7d + CR 115.7e: one object position of a fanout as the final set of
@@ -15484,13 +15774,22 @@ impl FanoutPosition {
     /// The seat this position fills in the final set. A kept target (`None`)
     /// stays the target announced for its player, whoever controls it now
     /// (CR 115.7d); a new one is the target for the player it belongs to.
-    /// `None` when a new target belongs to no player of the population.
+    /// `None` when a new target belongs to no player of the population, or,
+    /// for a seat-bound fanout ([`FanoutSeatMoves::WithinSeat`]), to another
+    /// player than the one it was announced for.
     pub(crate) fn seat_after(&self, new_target: Option<&TargetRef>) -> Option<PlayerId> {
         let Some(new_target) = new_target else {
             return Some(self.announced);
         };
+        if !self
+            .seats
+            .objects_for_position(self.announced)
+            .contains(new_target)
+        {
+            return None;
+        }
         self.seats
-            .0
+            .seats
             .iter()
             .find_map(|(seat, targets)| targets.contains(new_target).then_some(*seat))
     }
@@ -16589,8 +16888,9 @@ pub(crate) fn declared_position_addresses(
 /// instead reads an earlier object a declaring ancestor holds
 /// ([`retarget_prior_object_referent`]) is widened the same way, with each
 /// referent bound as at announcement (`resolved_ability_with_bound_object_target`).
-/// A per-player fanout position offers the objects of every player in the
-/// population, and [`reseat_changed_fanout_targets`] is the exact check. Pools of
+/// An attribute-gated fanout position offers objects from its announced seat.
+/// Other fanout positions offer objects across the population, and
+/// [`reseat_changed_fanout_targets`] checks the final assignment. Pools of
 /// positions whose filter reads neither, or reads several declared slots, are
 /// left untouched.
 pub(crate) fn widen_dependent_retarget_pools(
@@ -16613,6 +16913,18 @@ pub(crate) fn widen_dependent_retarget_pools(
         // CR 115.7e + CR 707.10c: a fanout target may change to one of another
         // player its current controller counts, so every position of the node
         // offers the whole population's objects.
+        // CR 115.7a + CR 601.2c: a seat-bound fanout's position offers only
+        // its own seat's objects.
+        if per_player_target_fanout_fixes_population(node) {
+            pools[i] = per_player_fanout_position_retarget_options(
+                state,
+                node,
+                bindings[i].address.slot,
+                pool_controller,
+                trigger_context,
+            );
+            continue;
+        }
         if per_player_target_fanout_population(node).is_some() {
             let same_node = bindings[..i]
                 .iter()
@@ -28684,6 +28996,340 @@ mod tests {
                 .legal_targets
                 .contains(&TargetRef::Object(controller_permanent))),
             "the controller's own permanents are never offered by an opponent's slot"
+        );
+    }
+
+    /// "opponent who has three or more poison counters" — the Shape B
+    /// population Geth's Summons lowers to.
+    fn poisoned_opponent_population() -> PlayerFilter {
+        PlayerFilter::PlayerAttribute {
+            relation: PlayerRelation::Opponent,
+            attr: Box::new(QuantityRef::PlayerCounter {
+                kind: crate::types::player::PlayerCounterKind::Poison,
+                scope: crate::types::ability::CountScope::ScopedPlayer,
+            }),
+            comparator: Comparator::GE,
+            value: Box::new(QuantityExpr::Fixed { value: 3 }),
+        }
+    }
+
+    /// CR 115.1: a player-attribute opponent population seats
+    /// only the opponents meeting the attribute; the controller is never seated.
+    #[test]
+    fn per_opponent_attribute_fanout_seats_only_matching_opponents() {
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        state.players[1].poison_counters = 3;
+        state.players[2].poison_counters = 2;
+        state.players[0].poison_counters = 5;
+        let opp_one_creature = create_creature(&mut state, PlayerId(1), CardId(2), "Opp One");
+        let _opp_two_creature = create_creature(&mut state, PlayerId(2), CardId(3), "Opp Two");
+        let mut ability = repeated_per_opponent_object_choice(
+            TargetFilter::Typed(TypedFilter::permanent()),
+            TargetChoiceTiming::Stack,
+        );
+        ability.repeat_for = Some(QuantityExpr::Ref {
+            qty: QuantityRef::PlayerCount {
+                filter: poisoned_opponent_population(),
+            },
+        });
+
+        let slots = build_target_slots(&state, &ability).expect("target slots should build");
+        assert_eq!(
+            slots.len(),
+            2,
+            "one header + object pair for the poisoned opponent"
+        );
+        assert_eq!(slots[0].legal_targets, vec![TargetRef::Player(PlayerId(1))]);
+        assert_eq!(
+            slots[1].legal_targets,
+            vec![TargetRef::Object(opp_one_creature)]
+        );
+    }
+
+    /// CR 601.2c: only a player-attribute Shape B population is fixed at
+    /// announcement; the bare Opponent Shape B and the Shape A populations keep
+    /// the live repeat count.
+    #[test]
+    fn per_player_target_fanout_fixes_population_only_for_attribute_population() {
+        let opponent_shape_b = repeated_per_opponent_object_choice(
+            TargetFilter::Typed(TypedFilter::permanent()),
+            TargetChoiceTiming::Stack,
+        );
+        assert_eq!(
+            per_player_target_fanout_population(&opponent_shape_b),
+            Some(&PlayerFilter::Opponent),
+            "reach guard: the Opponent fixture is a Shape B fanout"
+        );
+        assert!(!per_player_target_fanout_fixes_population(
+            &opponent_shape_b
+        ));
+
+        let mut attribute_shape_b = opponent_shape_b.clone();
+        attribute_shape_b.repeat_for = Some(QuantityExpr::Ref {
+            qty: QuantityRef::PlayerCount {
+                filter: poisoned_opponent_population(),
+            },
+        });
+        assert!(per_player_target_fanout_fixes_population(
+            &attribute_shape_b
+        ));
+
+        let mut shape_a = per_opponent_gain_control_ability();
+        shape_a.target_choice_timing = TargetChoiceTiming::Stack;
+        assert_eq!(
+            per_player_target_fanout_population(&shape_a),
+            Some(&PlayerFilter::Opponent)
+        );
+        assert!(!per_player_target_fanout_fixes_population(&shape_a));
+    }
+
+    /// A per-opponent fanout under a preceding instruction: the root declares
+    /// one target creature its controller controls, and its `sub_ability` is
+    /// "for each opponent, choose up to one target permanent that player
+    /// controls" (the class of Geth's Summons, Tasha, the Witch Queen's +1 and
+    /// Mega Flare).
+    fn root_with_nested_per_opponent_fanout() -> ResolvedAbility {
+        let mut root = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+            },
+            vec![],
+            ObjectId(900),
+            PlayerId(0),
+        );
+        root.target_choice_timing = TargetChoiceTiming::Stack;
+        root.sub_ability = Some(Box::new(repeated_per_opponent_object_choice(
+            TargetFilter::Typed(TypedFilter::permanent()),
+            TargetChoiceTiming::Stack,
+        )));
+        root
+    }
+
+    /// Three players; P0 controls `mine`, P1 controls `c1`, and P2 controls
+    /// `c2` unless `p2_controls_nothing`.
+    fn nested_fanout_board(
+        p2_controls_nothing: bool,
+    ) -> (GameState, ObjectId, ObjectId, Option<ObjectId>) {
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        let mine = create_creature(&mut state, PlayerId(0), CardId(1), "Mine");
+        let c1 = create_creature(&mut state, PlayerId(1), CardId(2), "Opp One");
+        let c2 = (!p2_controls_nothing)
+            .then(|| create_creature(&mut state, PlayerId(2), CardId(3), "Opp Two"));
+        (state, mine, c1, c2)
+    }
+
+    fn nested_fanout_node(chain: &ResolvedAbility) -> &ResolvedAbility {
+        chain.sub_ability.as_deref().expect("the fanout is the sub")
+    }
+
+    /// UT-A — CR 601.2c + CR 115.10a: the slot-wise assigner writes a nested
+    /// fanout's binder and object answers onto the fanout's own node; the
+    /// binders are structural, so only the objects are declared targets.
+    #[test]
+    fn nested_fanout_slot_wise_assignment_lands_on_its_own_node() {
+        let (state, mine, c1, _) = nested_fanout_board(false);
+        let mut chain = root_with_nested_per_opponent_fanout();
+        assert!(per_player_target_fanout_population(nested_fanout_node(&chain)).is_some());
+        assert_eq!(
+            build_target_slots(&state, &chain)
+                .expect("target slots should build")
+                .len(),
+            5,
+            "reach: root slot plus a binder/object pair per opponent"
+        );
+        let (p1, p2) = (
+            TargetRef::Player(PlayerId(1)),
+            TargetRef::Player(PlayerId(2)),
+        );
+
+        assign_selected_slots_in_chain(
+            &state,
+            &mut chain,
+            &[
+                Some(TargetRef::Object(mine)),
+                Some(p1.clone()),
+                Some(TargetRef::Object(c1)),
+                Some(p2.clone()),
+                None,
+            ],
+        )
+        .expect("a nested fanout's answers are assigned");
+
+        assert_eq!(chain.targets, vec![TargetRef::Object(mine)]);
+        assert_eq!(
+            nested_fanout_node(&chain).targets,
+            vec![p1, TargetRef::Object(c1), p2]
+        );
+        assert_eq!(
+            declared_targets_in_chain(&chain),
+            vec![TargetRef::Object(mine), TargetRef::Object(c1)],
+            "the binders are not declared targets (CR 115.10a)"
+        );
+    }
+
+    /// UT-B — CR 601.2c + CR 115.6: the positional assigner reads both of its
+    /// input forms: the `SelectTargets` bulk list (a trailing seat unlisted is
+    /// declined) and a compacted completion, whose declined mid-vector object
+    /// is absent, so a `Player` entry is the next seat's binder.
+    #[test]
+    fn nested_fanout_positional_assignment_reads_bulk_and_compacted_lists() {
+        let (state, mine, c1, c2) = nested_fanout_board(false);
+        let c2 = c2.expect("P2 controls c2");
+        let (mine, c1, c2) = (
+            TargetRef::Object(mine),
+            TargetRef::Object(c1),
+            TargetRef::Object(c2),
+        );
+        let (p1, p2) = (
+            TargetRef::Player(PlayerId(1)),
+            TargetRef::Player(PlayerId(2)),
+        );
+        assert_eq!(
+            build_target_slots(&state, &root_with_nested_per_opponent_fanout())
+                .expect("target slots should build")
+                .len(),
+            5,
+            "reach: root slot plus a binder/object pair per opponent"
+        );
+
+        let cases: [(&[TargetRef], Vec<TargetRef>, Vec<TargetRef>); 4] = [
+            (
+                &[mine.clone(), p1.clone(), c1.clone(), p2.clone(), c2.clone()],
+                vec![p1.clone(), c1.clone(), p2.clone(), c2.clone()],
+                vec![mine.clone(), c1.clone(), c2.clone()],
+            ),
+            (
+                &[mine.clone(), p1.clone(), c1.clone()],
+                vec![p1.clone(), c1.clone()],
+                vec![mine.clone(), c1.clone()],
+            ),
+            (
+                &[mine.clone(), p1.clone(), p2.clone(), c2.clone()],
+                vec![p1.clone(), p2.clone(), c2.clone()],
+                vec![mine.clone(), c2.clone()],
+            ),
+            (
+                &[mine.clone(), p1.clone(), p2.clone()],
+                vec![p1.clone(), p2.clone()],
+                vec![mine.clone()],
+            ),
+        ];
+        for (targets, fanout_targets, declared) in cases {
+            let mut chain = root_with_nested_per_opponent_fanout();
+            assign_targets_in_chain(&state, &mut chain, targets)
+                .unwrap_or_else(|error| panic!("{targets:?} is assigned: {error:?}"));
+            assert_eq!(chain.targets, vec![mine.clone()], "{targets:?}");
+            assert_eq!(
+                nested_fanout_node(&chain).targets,
+                fanout_targets,
+                "{targets:?}"
+            );
+            assert_eq!(
+                declared_targets_in_chain(&chain),
+                declared,
+                "{targets:?}: no binder is declared (CR 115.10a)"
+            );
+        }
+    }
+
+    /// UT-C — CR 601.2c: a binder answer naming another seat is refused.
+    #[test]
+    fn nested_fanout_refuses_a_binder_answer_for_the_wrong_seat() {
+        let (state, mine, c1, c2) = nested_fanout_board(false);
+        let c2 = c2.expect("P2 controls c2");
+        let mut chain = root_with_nested_per_opponent_fanout();
+
+        let result = assign_selected_slots_in_chain(
+            &state,
+            &mut chain,
+            &[
+                Some(TargetRef::Object(mine)),
+                Some(TargetRef::Player(PlayerId(2))),
+                Some(TargetRef::Object(c1)),
+                Some(TargetRef::Player(PlayerId(1))),
+                Some(TargetRef::Object(c2)),
+            ],
+        );
+
+        assert!(
+            matches!(
+                &result,
+                Err(EngineError::InvalidAction(message))
+                    if *message == "Target selection does not match the announced target slots"
+            ),
+            "{result:?}"
+        );
+    }
+
+    /// CR 601.2c: when the fanout's object targets are required, a bulk list
+    /// that leaves a seat unlisted is refused rather than read as a decline.
+    #[test]
+    fn nested_fanout_positional_assignment_refuses_an_unlisted_required_seat() {
+        let (state, mine, c1, c2) = nested_fanout_board(false);
+        assert!(c2.is_some(), "reach: P2 controls a legal object");
+        let mut chain = root_with_nested_per_opponent_fanout();
+        let fanout = chain
+            .sub_ability
+            .as_deref_mut()
+            .expect("the fanout is the sub");
+        fanout.multi_target = Some(MultiTargetSpec::bounded(
+            1,
+            QuantityExpr::Fixed { value: 1 },
+        ));
+        assert!(
+            !fanout.targeting_is_optional(),
+            "reach: the fanout is required"
+        );
+        assert!(per_player_target_fanout_population(fanout).is_some());
+
+        let result = assign_targets_in_chain(
+            &state,
+            &mut chain,
+            &[
+                TargetRef::Object(mine),
+                TargetRef::Player(PlayerId(1)),
+                TargetRef::Object(c1),
+            ],
+        );
+
+        assert!(
+            matches!(
+                &result,
+                Err(EngineError::InvalidAction(message)) if *message == "Missing required target"
+            ),
+            "{result:?}"
+        );
+    }
+
+    /// UT-D — CR 115.6: the assigner reads the announced seats, the same list
+    /// the slot builder used, so an "up to one" seat with no legal object has
+    /// no slot pair to consume.
+    #[test]
+    fn nested_fanout_assignment_skips_a_seat_with_no_legal_object() {
+        let (state, mine, c1, _) = nested_fanout_board(true);
+        let mut chain = root_with_nested_per_opponent_fanout();
+        assert_eq!(
+            build_target_slots(&state, &chain)
+                .expect("target slots should build")
+                .len(),
+            3,
+            "reach: P2 announces no slot pair"
+        );
+
+        assign_selected_slots_in_chain(
+            &state,
+            &mut chain,
+            &[
+                Some(TargetRef::Object(mine)),
+                Some(TargetRef::Player(PlayerId(1))),
+                Some(TargetRef::Object(c1)),
+            ],
+        )
+        .expect("the announced seats are assigned");
+
+        assert_eq!(
+            nested_fanout_node(&chain).targets,
+            vec![TargetRef::Player(PlayerId(1)), TargetRef::Object(c1)]
         );
     }
 

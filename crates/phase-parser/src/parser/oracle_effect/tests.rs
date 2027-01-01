@@ -136489,3 +136489,151 @@ fn damage_anaphor_slot_binding_is_limited_to_spell_instructions() {
         );
     }
 }
+
+const GETHS_SUMMONS: &str = "Return up to one target creature card from your graveyard to the battlefield.\nCorrupted — For each opponent who has three or more poison counters as you cast this spell, put up to one target creature card from that player's graveyard onto the battlefield under your control.";
+const WURMQUAKE: &str = "Corrupted — Create an X/X green Phyrexian Wurm creature token with trample and toxic 1, where X is the amount of mana spent to cast this spell. Then for each opponent with three or more poison counters, you create another one of those tokens.\nFlashback {8}{G}{G} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
+
+fn poisoned_opponent_count() -> QuantityExpr {
+    QuantityExpr::Ref {
+        qty: QuantityRef::PlayerCount {
+            filter: PlayerFilter::PlayerAttribute {
+                relation: PlayerRelation::Opponent,
+                attr: Box::new(QuantityRef::PlayerCounter {
+                    kind: PlayerCounterKind::Poison,
+                    scope: CountScope::ScopedPlayer,
+                }),
+                comparator: Comparator::GE,
+                value: Box::new(QuantityExpr::Fixed { value: 3 }),
+            },
+        },
+    }
+}
+
+/// CR 601.2c + CR 115.1a: Geth's Summons' Corrupted sentence lowers
+/// to the per-opponent declared-target graveyard fanout over the poisoned
+/// opponents, with the announcement qualifier consumed by the fanout.
+#[test]
+fn geths_summons_corrupted_lowers_to_poisoned_opponent_graveyard_fanout() {
+    let parsed = parse_oracle_text(
+        GETHS_SUMMONS,
+        "Geth's Summons",
+        &[],
+        &["Sorcery".into()],
+        &[],
+    );
+    assert!(
+        outer_gap_names(&parsed).is_empty(),
+        "no gap may remain, got {:?}",
+        outer_gap_names(&parsed)
+    );
+    assert_eq!(parsed.abilities.len(), 2, "two spell instructions");
+    let fanout = &parsed.abilities[1];
+    match &*fanout.effect {
+        Effect::ChangeZone {
+            origin,
+            destination,
+            enters_under,
+            ..
+        } => {
+            assert_eq!(*origin, Some(Zone::Graveyard));
+            assert_eq!(*destination, Zone::Battlefield);
+            assert_eq!(*enters_under, Some(ControllerRef::You));
+        }
+        other => panic!("expected ChangeZone, got {other:?}"),
+    }
+    assert_eq!(
+        fanout.multi_target,
+        Some(MultiTargetSpec::fixed(0, 1)),
+        "up to one target per seat"
+    );
+    assert_eq!(fanout.repeat_for, Some(poisoned_opponent_count()));
+}
+
+/// CR 601.2c: an untargeted body does not consume the announcement qualifier,
+/// so the clause stays an honest gap rather than a live per-opponent count.
+/// Synthetic text: no printed card has a leading "for each <players> … as you
+/// cast this spell," clause with an untargeted body, nor the qualifier-free
+/// control "For each opponent who has three or more poison counters, draw a
+/// card." The nearest printed cards are Geth's Summons (targeted body),
+/// Wurmquake ("for each opponent with three or more poison counters, you create
+/// another one of those tokens") and Lethal Exploit ("for each modified creature
+/// you controlled as you cast this spell", a trailing count).
+#[test]
+fn for_each_poisoned_opponent_as_you_cast_untargeted_body_stays_unimplemented() {
+    // Reach guard: without the qualifier the same population and body parse
+    // cleanly, so the gap below comes from the kept qualifier, not from the
+    // poisoned-opponent population failing to parse.
+    let control = parse_oracle_text(
+        "For each opponent who has three or more poison counters, draw a card.",
+        "Announce Lock Control",
+        &[],
+        &["Sorcery".into()],
+        &[],
+    );
+    assert!(
+        outer_gap_names(&control).is_empty(),
+        "the poisoned-opponent population must parse without the qualifier"
+    );
+    let parsed = parse_oracle_text(
+        "For each opponent who has three or more poison counters as you cast this spell, draw a card.",
+        "Announce Lock Negative",
+        &[],
+        &["Sorcery".into()],
+        &[],
+    );
+    assert!(
+        !outer_gap_names(&parsed).is_empty(),
+        "the qualifier must not be silently dropped"
+    );
+}
+
+/// CR 608.2c + CR 111.1: Wurmquake's "Then for each opponent with
+/// three or more poison counters, you create another one of those tokens"
+/// restates the Wurm and folds the count into one token batch.
+#[test]
+fn wurmquake_another_one_of_those_tokens_folds_poisoned_opponent_count() {
+    let parsed = parse_oracle_text(
+        WURMQUAKE,
+        "Wurmquake",
+        &["Flashback".into()],
+        &["Sorcery".into()],
+        &[],
+    );
+    assert!(
+        outer_gap_names(&parsed).is_empty(),
+        "no gap may remain, got {:?}",
+        outer_gap_names(&parsed)
+    );
+    let spell = parsed
+        .abilities
+        .iter()
+        .find(|ability| matches!(*ability.effect, Effect::Token { .. }))
+        .expect("the first Wurm creation");
+    let Effect::Token {
+        name: first_name,
+        power: first_power,
+        ..
+    } = &*spell.effect
+    else {
+        unreachable!()
+    };
+    let copies = spell
+        .sub_ability
+        .as_deref()
+        .expect("the copies instruction");
+    match &*copies.effect {
+        Effect::Token {
+            name, power, count, ..
+        } => {
+            assert_eq!(name, first_name);
+            assert_eq!(name, "Phyrexian Wurm");
+            assert_eq!(power, first_power);
+            assert_eq!(*count, poisoned_opponent_count());
+        }
+        other => panic!("expected Token copies, got {other:?}"),
+    }
+    assert_eq!(
+        copies.repeat_for, None,
+        "one batch, not a per-opponent loop"
+    );
+}

@@ -851,8 +851,10 @@ fn legal_new_targets_for_entry(
 
     // CR 115.1 + CR 115.7d: the flat fanout pool is the union of the legal
     // object pools for the seats in the fanout, as the entry's current
-    // controller counts them (CR 109.5). Each position offers this same pool;
-    // the retarget validator keeps the final set to one target per seat (CR
+    // controller counts them (CR 109.5), or the announced seats of an
+    // attribute-gated fanout (CR 601.2c), whose positions are narrowed to their
+    // own seat afterwards. Each other fanout position offers this same pool; the
+    // retarget validator keeps the final set to one target per seat (CR
     // 115.7e). An empty union still belongs to this branch so the generic
     // filter cannot offer unrelated objects.
     if crate::game::ability_utils::per_player_target_fanout_population(active_ability).is_some() {
