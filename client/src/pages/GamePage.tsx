@@ -86,6 +86,7 @@ import { CardTurnLayer } from "../components/animation/CardTurnLayer.tsx";
 import { AttachLayer } from "../components/animation/AttachLayer.tsx";
 import { MeldPictureProbes } from "../components/animation/MeldPictureProbes.tsx";
 import { TargetsIllegalAnnouncer } from "../components/stack/TargetsIllegalAnnouncer.tsx";
+import { MomentAnnouncer } from "../components/hud/MomentAnnouncer.tsx";
 import { TargetsIllegalNoticeLayer } from "../components/stack/TargetsIllegalNoticeLayer.tsx";
 import { PreventionShieldLayer } from "../components/animation/PreventionShieldLayer.tsx";
 import { clearTargetsIllegalCues } from "../animation/targetsIllegalCues.ts";
@@ -920,13 +921,15 @@ export function GamePage() {
     navigate("/");
   }, [navigate, sourceParam, draftIdParam]);
 
+  const handleResumeFailed = useCallback((reason: string) => {
+    navigate("/setup", {
+      state: { setupError: reason },
+      replace: navigationType !== "PUSH",
+    });
+  }, [navigate, navigationType]);
+
   const handleCardDataMissing = useCallback(() => {
     setShowCardDataMissing(true);
-  }, []);
-
-  const [resumeResetReason, setResumeResetReason] = useState<string | null>(null);
-  const handleResumeReset = useCallback((reason: string) => {
-    setResumeResetReason(reason);
   }, []);
 
   const routesWsEvents = mode === "ai" || mode === "online" || mode === "spectate";
@@ -973,10 +976,10 @@ export function GamePage() {
       }
       onCardDataMissing={handleCardDataMissing}
       onNoDeck={handleNoDeck}
+      onResumeFailed={handleResumeFailed}
       onDraftMatchReturn={({ cleanup, destinationVisit }) => navigate(DRAFT_POD_PATH, {
         state: { draftRoomCleanup: cleanup, draftDestinationVisit: destinationVisit },
       })}
-      onResumeReset={handleResumeReset}
     >
       <GamePageContent
         gameId={gameId}
@@ -991,8 +994,6 @@ export function GamePage() {
         connectionLostExit={nativeMatchLost ? "draftSeat" : "menu"}
         showCardDataMissing={showCardDataMissing}
         onDismissCardDataMissing={() => setShowCardDataMissing(false)}
-        resumeResetReason={resumeResetReason}
-        onDismissResumeReset={() => setResumeResetReason(null)}
         showConcedeDialog={showConcedeDialog}
         onShowConcedeDialog={() => setShowConcedeDialog(true)}
         onHideConcedeDialog={() => setShowConcedeDialog(false)}
@@ -1055,8 +1056,6 @@ interface GamePageContentProps {
   connectionLostExit: ConnectionLostExit;
   showCardDataMissing: boolean;
   onDismissCardDataMissing: () => void;
-  resumeResetReason: string | null;
-  onDismissResumeReset: () => void;
   showConcedeDialog: boolean;
   onShowConcedeDialog: () => void;
   onHideConcedeDialog: () => void;
@@ -1139,8 +1138,6 @@ function GamePageContent({
   connectionLostExit,
   showCardDataMissing,
   onDismissCardDataMissing,
-  resumeResetReason,
-  onDismissResumeReset,
   showConcedeDialog,
   onShowConcedeDialog,
   onHideConcedeDialog,
@@ -2005,7 +2002,6 @@ function GamePageContent({
     preferencesOpen == null &&
     boardContextMenu == null &&
     !showCardDataMissing &&
-    resumeResetReason == null &&
     !showConcedeDialog &&
     disconnectChoice == null &&
     pauseReason == null &&
@@ -2026,7 +2022,6 @@ function GamePageContent({
     preferencesOpen == null &&
     boardContextMenu == null &&
     !showCardDataMissing &&
-    resumeResetReason == null &&
     !showConcedeDialog &&
     disconnectChoice == null &&
     pauseReason == null &&
@@ -2049,7 +2044,6 @@ function GamePageContent({
     preferencesOpen == null &&
     boardContextMenu == null &&
     !showCardDataMissing &&
-    resumeResetReason == null &&
     !showConcedeDialog &&
     disconnectChoice == null &&
     pauseReason == null &&
@@ -2715,29 +2709,6 @@ function GamePageContent({
             </div>
           )}
 
-          {/* Resume-failed banner */}
-          <AnimatePresence>
-            {resumeResetReason && (
-              <motion.div
-                className="game-board-center-x fixed top-4 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg bg-amber-950 px-4 py-3 shadow-2xl ring-1 ring-amber-700/50"
-                initial={{ opacity: 0, y: -20 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -20 }}
-                transition={{ duration: 0.25 }}
-              >
-                <span className="text-sm text-amber-200">
-                  {t("gamePage.resumeReset.message", { reason: resumeResetReason })}
-                </span>
-                <button
-                  onClick={onDismissResumeReset}
-                  className="rounded bg-amber-800 px-2.5 py-1 text-xs font-semibold text-amber-100 transition hover:bg-amber-700"
-                >
-                  {t("gamePage.actions.ok")}
-                </button>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
           {/* Overlay layers */}
           <DebugPanel
             aiDecisionDiagnosticsAvailable={supportsAiDecisionDiagnostics(adapter)}
@@ -2791,6 +2762,7 @@ function GamePageContent({
           <TargetsIllegalNoticeLayer />
           <PreventionShieldLayer />
           <TargetsIllegalAnnouncer />
+          <MomentAnnouncer />
           {/* Multi-card top-of-library reveal (CR 701.20b), e.g. Lead the Stampede */}
           <RevealOverlay />
           <TurnBanner />
@@ -3373,6 +3345,73 @@ function MulliganPanel({
   );
 }
 
+/** Decorative fade and chevron over a card row edge: no pointer events, no focus stop.
+ *  Kept below the selected (z-40) and hovered (z-50) cards so the selection badge stays clear. */
+function RowEdgeHint({ side }: { side: "left" | "right" }) {
+  return (
+    <div
+      aria-hidden="true"
+      data-card-row-edge={side}
+      className={`pointer-events-none absolute inset-y-0 z-30 hidden w-10 items-center touch-phone:flex ${
+        side === "left"
+          ? "left-0 justify-start bg-gradient-to-r from-[#0b1020] to-transparent pl-1"
+          : "right-0 justify-end bg-gradient-to-l from-[#0b1020] to-transparent pr-1"
+      }`}
+    >
+      <svg viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4 text-white/75">
+        <path
+          fillRule="evenodd"
+          clipRule="evenodd"
+          d={side === "left"
+            ? "M11.78 5.22a.75.75 0 0 1 0 1.06L8.06 10l3.72 3.72a.75.75 0 1 1-1.06 1.06l-4.25-4.25a.75.75 0 0 1 0-1.06l4.25-4.25a.75.75 0 0 1 1.06 0Z"
+            : "M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 1 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z"}
+        />
+      </svg>
+    </div>
+  );
+}
+
+/** The frame matches the scroll viewport's edges, without the modal card area's padding. */
+function OpeningHandCardRow({ children, scrollerClassName = "" }: {
+  children: React.ReactNode;
+  scrollerClassName?: string;
+}) {
+  const row = useRef<HTMLDivElement>(null);
+  const [left, setLeft] = useState(false);
+  const [right, setRight] = useState(false);
+
+  // Track overflow at any size; only the CSS variant decides when hints are visible.
+  useEffect(() => {
+    const el = row.current;
+    if (!el) return;
+    const update = () => {
+      // The row's own padding holds no card.
+      const inset = 1 + parseFloat(getComputedStyle(el.firstElementChild ?? el).paddingLeft);
+      setLeft(el.scrollLeft > inset);
+      setRight(el.scrollLeft < el.scrollWidth - el.clientWidth - inset);
+    };
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    if (observer) {
+      observer.observe(el);
+      for (const child of Array.from(el.children)) observer.observe(child);
+    }
+    return () => {
+      el.removeEventListener("scroll", update);
+      observer?.disconnect();
+    };
+  }, []);
+
+  return (
+    <div className="relative w-full min-w-0">
+      <div ref={row} className={`overflow-x-auto ${scrollerClassName}`}>{children}</div>
+      {left && <RowEdgeHint side="left" />}
+      {right && <RowEdgeHint side="right" />}
+    </div>
+  );
+}
+
 function MulliganDecisionPrompt({
   playerId,
   mulliganCount,
@@ -3558,7 +3597,7 @@ function MulliganDecisionPrompt({
       }
     >
       <div
-        className="modal-card-area flex min-h-0 flex-1 items-center justify-center"
+        className="modal-card-area relative flex min-h-0 flex-1 items-center justify-center"
         style={
           {
             "--card-w": "clamp(140px, 18vw, 257px)",
@@ -3566,7 +3605,7 @@ function MulliganDecisionPrompt({
           } as React.CSSProperties
         }
       >
-        <div className="relative w-full overflow-x-auto">
+        <OpeningHandCardRow scrollerClassName="relative">
           <div data-draw-review-hand={playerId} className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
             {handObjects.map((obj, index) => (
               <motion.div
@@ -3603,7 +3642,7 @@ function MulliganDecisionPrompt({
               </motion.div>
             ))}
           </div>
-        </div>
+        </OpeningHandCardRow>
       </div>
     </MulliganPanel>
   );
@@ -3658,7 +3697,7 @@ function CompanionRevealPrompt({
       }
     >
       <div
-        className="modal-card-area flex min-h-0 flex-1 items-center justify-center"
+        className="modal-card-area relative flex min-h-0 flex-1 items-center justify-center"
         style={
           {
             "--card-w": "clamp(140px, 18vw, 257px)",
@@ -3666,7 +3705,7 @@ function CompanionRevealPrompt({
           } as React.CSSProperties
         }
       >
-        <div className="w-full overflow-x-auto">
+        <OpeningHandCardRow>
           <div className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
             {eligibleCompanions.map((choice, index) => (
               <motion.div
@@ -3696,7 +3735,7 @@ function CompanionRevealPrompt({
               </motion.div>
             ))}
           </div>
-        </div>
+        </OpeningHandCardRow>
       </div>
     </MulliganPanel>
   );
@@ -3845,7 +3884,7 @@ function MulliganBottomCardsPrompt({
       }
     >
       <div
-        className="modal-card-area flex min-h-0 flex-1 items-center justify-center"
+        className="modal-card-area relative flex min-h-0 flex-1 items-center justify-center"
         style={
           {
             "--card-w": "clamp(140px, 18vw, 257px)",
@@ -3853,7 +3892,7 @@ function MulliganBottomCardsPrompt({
           } as React.CSSProperties
         }
       >
-        <div className="w-full overflow-x-auto">
+        <OpeningHandCardRow>
           <div className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
             {handObjects.map((obj, index) => {
               const position = order.indexOf(obj.id) + 1;
@@ -3898,7 +3937,7 @@ function MulliganBottomCardsPrompt({
               );
             })}
           </div>
-        </div>
+        </OpeningHandCardRow>
       </div>
       <PlacementOrderStrip order={order} onReorder={reorder} end="mulliganBottom" />
     </MulliganPanel>
@@ -4162,7 +4201,10 @@ export function GameOverScreen({
     // the config the engine actually played with, on the same router-state
     // channel `GameSetupPage` uses to start a game.
     navigate(`/game/${newId}?${params.toString()}`, {
-      state: { formatConfig: gameState?.format_config, freshAiGameId: mode === "ai" ? newId : undefined },
+      state: {
+        formatConfig: gameState?.format_config,
+        freshAiGameId: seatMode === "ai" || seatMode === "local" ? newId : undefined,
+      },
     });
   };
 

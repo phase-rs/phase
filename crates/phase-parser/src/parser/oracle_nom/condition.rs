@@ -636,6 +636,10 @@ fn parse_remaining_state_presence_conditions(input: &str) -> OracleResult<'_, St
         parse_that_player_controls_more_comparison,
         parse_no_opponent_comparison_conditions,
         parse_triggering_player_has_unattacked_opponent,
+        // CR 603.4: "one or more players being attacked are poisoned" — an
+        // existential count over a live player population, rechecked on
+        // resolution when used as an intervening-if (Norn's Decree).
+        parse_existential_player_predicate_condition,
         parse_opponent_comparison_conditions,
         parse_a_graveyard_size_condition,
         parse_a_library_size_condition,
@@ -2314,8 +2318,28 @@ fn parse_player_poisoned_condition(input: &str) -> OracleResult<'_, StaticCondit
         ),
     ))
     .parse(input)?;
-    let (rest, _) = alt((tag("are poisoned"), tag("is poisoned"))).parse(rest)?;
+    let (rest, _) = parse_poisoned_predicate(rest)?;
     Ok((rest, StaticCondition::PlayerIsPoisoned { player }))
+}
+
+/// CR 122.1f + CR 810.10d: "is/are poisoned" — the player has one or more
+/// poison counters (the team's total under shared poison; the runtime scalar
+/// reader owns that axis). Shared predicate slot for every "<player(s)> is/are
+/// poisoned" condition.
+fn parse_poisoned_predicate(input: &str) -> OracleResult<'_, PlayerFilter> {
+    value(
+        PlayerFilter::PlayerAttribute {
+            relation: PlayerRelation::All,
+            attr: Box::new(QuantityRef::PlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                scope: CountScope::ScopedPlayer,
+            }),
+            comparator: Comparator::GE,
+            value: Box::new(QuantityExpr::Fixed { value: 1 }),
+        },
+        alt((tag("are poisoned"), tag("is poisoned"))),
+    )
+    .parse(input)
 }
 
 fn parse_opponent_poison_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
@@ -3454,6 +3478,21 @@ fn parse_has_counters_axes(
     Ok((rest, (subject, counters, minimum, maximum)))
 }
 
+/// CR 122.1: "it has N [kind] counters on it", as (kind, minimum, maximum). Only the bare
+/// pronoun matches: `~` and "that creature" name other objects.
+pub(crate) fn parse_it_has_counters(
+    input: &str,
+) -> OracleResult<'_, (CounterMatch, u32, Option<u32>)> {
+    map_opt(
+        parse_has_counters_axes,
+        |(subject, counters, minimum, maximum)| {
+            matches!(subject, CounterConditionSubject::RecipientPronoun)
+                .then_some((counters, minimum, maximum))
+        },
+    )
+    .parse(input)
+}
+
 /// CR 122.1 + CR 608.2c: identifies only a leading `if it has … counter on it,`
 /// condition. The generic counter-condition parser resolves bare `it` to the
 /// source by default; effect-chain parsing uses this narrow lexical fact to
@@ -3463,9 +3502,9 @@ fn parse_has_counters_axes(
 pub(crate) fn is_leading_if_bare_recipient_counter_condition(input: &str) -> bool {
     let lower = input.to_lowercase();
     nom_on_lower(input, &lower, |i| {
-        terminated(preceded(tag("if "), parse_has_counters_axes), tag(",")).parse(i)
+        terminated(preceded(tag("if "), parse_it_has_counters), tag(",")).parse(i)
     })
-    .is_some_and(|((subject, ..), _)| matches!(subject, CounterConditionSubject::RecipientPronoun))
+    .is_some()
 }
 
 /// Subject axis for counter-has conditions. Accepts the canonical
@@ -5159,24 +5198,37 @@ fn parse_they_possess_count_ge(input: &str) -> OracleResult<'_, StaticCondition>
 /// plus the life-total suffix family ("N or less life" / "N or more life")
 /// used by Ezio Auditore da Firenze's combat-damage trigger. Graveyard
 /// variants will compose in here as more cards exercise them.
+///
+/// The subject may also be "[the] defending player" (CR 508.5), rechecked on
+/// resolution under CR 603.4.
 fn parse_that_player_has_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
     // CR 115.1 + CR 603.4: "that/target player/opponent has" decomposes the
     // reference axis ("that" vs. "target") from the subject noun
     // ("player" vs. "opponent"). "That" binds to the scoped event/iteration
     // player; "target" binds to the first player target of the ability.
+    // CR 508.5: "[the] defending player has" binds to the source attacker's
+    // live attack relation.
     let (rest, player) = alt((
-        value(
-            PlayerScope::ScopedPlayer,
+        preceded(
             tag::<_, _, OracleError<'_>>("that "),
+            value(
+                PlayerScope::ScopedPlayer,
+                alt((tag("player "), tag("opponent "))),
+            ),
         ),
-        value(PlayerScope::Target, tag::<_, _, OracleError<'_>>("target ")),
+        preceded(
+            tag("target "),
+            value(PlayerScope::Target, alt((tag("player "), tag("opponent ")))),
+        ),
+        value(
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            (opt(tag("the ")), tag("defending player ")),
+        ),
     ))
     .parse(input)?;
-    let (rest, _) = alt((
-        tag::<_, _, OracleError<'_>>("player has "),
-        tag::<_, _, OracleError<'_>>("opponent has "),
-    ))
-    .parse(rest)?;
+    let (rest, _) = tag::<_, _, OracleError<'_>>("has ").parse(rest)?;
 
     if let Some((rest, cond)) = parse_hand_size_predicate(rest, player.clone()) {
         return Ok((rest, cond));
@@ -7743,6 +7795,26 @@ fn parse_offered_card_mana_value_comparison(input: &str) -> OracleResult<'_, Sta
             rhs,
         },
     ))
+}
+
+/// CR 107.3a + CR 107.3i: "X is/was N or more/greater/less/fewer", asked about the
+/// value announced for the object's own X. "Was" (Delve too Deep) asks the same
+/// question as "is": X keeps its announced value while the spell is on the stack.
+///
+/// Deliberately not an arm of `parse_inner_condition`: whether X is the X of the
+/// object's own cost depends on the ability it is printed in (CR 107.3f), so each
+/// caller that knows it is opts in.
+pub(crate) fn parse_announced_x_threshold(input: &str) -> OracleResult<'_, (Comparator, u32)> {
+    let (rest, _) = alt((tag("x is "), tag("x was "))).parse(input)?;
+    let (rest, amount) = parse_number(rest)?;
+    let (rest, comparator) = alt((
+        value(Comparator::GE, tag(" or more")),
+        value(Comparator::LE, tag(" or less")),
+        value(Comparator::GE, tag(" or greater")),
+        value(Comparator::LE, tag(" or fewer")),
+    ))
+    .parse(rest)?;
+    Ok((rest, (comparator, amount)))
 }
 
 fn parse_quantity_quantity_comparison(input: &str) -> OracleResult<'_, StaticCondition> {
@@ -12381,6 +12453,48 @@ fn parse_triggering_player_has_unattacked_opponent(
     ))
 }
 
+/// CR 508.6 + CR 506.4: the players being attacked — each player a creature is
+/// attacking right now ("attacking [a player]"); an attacker removed from
+/// combat no longer counts. Population slot for
+/// `parse_existential_player_predicate_condition`.
+fn parse_players_being_attacked(input: &str) -> OracleResult<'_, PlayerFilter> {
+    value(
+        PlayerFilter::BeingAttacked,
+        (alt((tag("players"), tag("player"))), tag(" being attacked")),
+    )
+    .parse(input)
+}
+
+/// "<count threshold> <player population> <player predicate>" →
+/// `PlayerCount(AllOf[population, predicate]) <cmp> N`. The population and the
+/// predicate are independent single-`alt` slots, so further populations or
+/// predicates extend a slot without permuting the full phrase.
+fn parse_existential_player_predicate_condition(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, ((n, comparator), population, _, predicate)) = (
+        parse_count_threshold,
+        parse_players_being_attacked,
+        tag(" "),
+        parse_poisoned_predicate,
+    )
+        .parse(input)?;
+    Ok((
+        rest,
+        StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::AllOf {
+                        filters: vec![population, predicate],
+                    },
+                },
+            },
+            comparator,
+            rhs: QuantityExpr::Fixed {
+                value: i32::try_from(n).unwrap_or(i32::MAX),
+            },
+        },
+    ))
+}
+
 /// Parse "an opponent controls more [type] than you" → QuantityComparison.
 /// Also handles "an opponent has more life/cards in hand than you".
 ///
@@ -15054,6 +15168,64 @@ mod tests {
         }
     }
 
+    /// CR 122.1f + CR 508.6 + CR 603.4: Norn's Decree's intervening-if "one or
+    /// more players being attacked are poisoned" composes the count threshold,
+    /// the live `BeingAttacked` population and the shared poisoned predicate
+    /// into `PlayerCount(AllOf[BeingAttacked, poison >= 1]) >= 1`, consuming
+    /// the whole phrase through the `parse_inner_condition` authority.
+    #[test]
+    fn parse_inner_condition_players_being_attacked_are_poisoned() {
+        let expected = StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::AllOf {
+                        filters: vec![
+                            PlayerFilter::BeingAttacked,
+                            PlayerFilter::PlayerAttribute {
+                                relation: PlayerRelation::All,
+                                attr: Box::new(QuantityRef::PlayerCounter {
+                                    kind: PlayerCounterKind::Poison,
+                                    scope: CountScope::ScopedPlayer,
+                                }),
+                                comparator: Comparator::GE,
+                                value: Box::new(QuantityExpr::Fixed { value: 1 }),
+                            },
+                        ],
+                    },
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        };
+        let (rest, cond) =
+            parse_inner_condition("one or more players being attacked are poisoned").unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(cond, expected);
+
+        // Hostile: a different predicate on the same population is not the
+        // poisoned composition.
+        let hostile = parse_inner_condition("one or more players being attacked are tapped");
+        assert!(
+            !matches!(hostile, Ok(("", ref c)) if *c == expected),
+            "non-poison predicate must not produce the poisoned count: {hostile:?}"
+        );
+
+        // Preservation: the factored predicate keeps the singular player form.
+        for (text, player) in [
+            ("that player is poisoned", PlayerScope::ScopedPlayer),
+            (
+                "an opponent is poisoned",
+                PlayerScope::Opponent {
+                    aggregate: AggregateFunction::Max,
+                },
+            ),
+        ] {
+            let (rest, cond) = parse_inner_condition(text).unwrap();
+            assert_eq!(rest, "", "unconsumed remainder for {text:?}");
+            assert_eq!(cond, StaticCondition::PlayerIsPoisoned { player });
+        }
+    }
+
     /// CR 108.3 + CR 109.4 + CR 603.4: "you control N or more permanents you
     /// don't own" — the bare negated-ownership suffix must be consumed by the
     /// type-phrase parser so the whole count condition is recognized (Agent of
@@ -15853,6 +16025,40 @@ mod tests {
             }
             _ => panic!("expected QuantityComparison"),
         }
+    }
+
+    /// CR 508.5 + CR 603.4: "defending player has", with and without "the".
+    #[test]
+    fn test_parse_condition_defending_player_has_more_cards() {
+        for text in [
+            "if defending player has more cards in hand than you",
+            "if the defending player has more cards in hand than you",
+        ] {
+            let (rest, c) = parse_condition(text).unwrap();
+            assert_eq!(rest, "", "{text}");
+            let StaticCondition::QuantityComparison {
+                lhs, comparator, ..
+            } = c
+            else {
+                panic!("expected QuantityComparison, got {c:?}");
+            };
+            assert_eq!(
+                lhs,
+                QuantityExpr::Ref {
+                    qty: QuantityRef::HandSize {
+                        player: PlayerScope::DefendingPlayer {
+                            reading: AttackRelationReading::Current,
+                        },
+                    },
+                },
+            );
+            assert_eq!(comparator, Comparator::GT);
+        }
+        // "no cards with ..." is a different predicate and stays unparsed.
+        assert!(!matches!(
+            parse_condition("if defending player has no cards with the chosen name in their hand"),
+            Ok(("", _))
+        ));
     }
 
     /// CR 603.2b + CR 603.4 + CR 102.1: "if that player has no cards in hand" — the

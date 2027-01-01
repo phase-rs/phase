@@ -2,9 +2,9 @@
 //! `confirmed-misparses.toml` in batch 11: Aim for the Head, Vessel of
 //! Malignity, and Witness the End. Perfect Intimidation and Mind Swords are NOT
 //! released and keep their `confirmed-misparses.toml` rows. Perfect
-//! Intimidation's "choose one or both" with a deferred-target hand mode trips
-//! the ability_utils.rs:1059 modal slot-map invariant (a pre-existing engine
-//! gap), so only a non-claiming single-mode parse+resolve witness is kept here.
+//! Intimidation's two-mode cast is covered in
+//! `modal_deferred_choice_keeps_later_targets.rs`; its row waits for a full
+//! card-data export to confirm the release.
 //! Mind Swords is fenced because its per-seat fan-out delivers the first seat's
 //! exile before the second seat chooses, which the review read against CR
 //! 101.4's simultaneous-choice requirement; only its counted hand pick is
@@ -259,10 +259,7 @@ fn aim_for_the_head_zombie_mode_exiles_only_the_zombie() {
     assert_eq!(zone(&runner, held), Zone::Hand, "no hand card is exiled");
 }
 
-// CR 402.3: NON-CLAIMING count witness only; Perfect Intimidation stays fenced
-// and keeps its confirmed-misparses row. "Choose one or both" with a
-// deferred-target hand mode trips the ability_utils.rs:1059 modal slot-map
-// invariant (a pre-existing gap), so only the single hand mode is driven here.
+// CR 608.2d: the targeted opponent, not the caster, picks the two cards on resolution.
 #[test]
 fn perfect_intimidation_hand_mode_witnesses_the_count_without_claiming() {
     let mut scenario = GameScenario::new_n_player(3, 42);
