@@ -81,14 +81,7 @@ function setupDefaults(format: GameFormat): FormatConfig | null {
 
 // --- Component ---
 
-/** Each history entry gets its own form: Back and Forward between two setup
- * entries then show that entry's reason, with no dialog left open over it. */
 export function GameSetupPage() {
-  const { key } = useLocation();
-  return <GameSetupForm key={key} />;
-}
-
-function GameSetupForm() {
   const { t } = useTranslation(["game", "common"]);
   const navigate = useNavigate();
   const location = useLocation();
@@ -151,10 +144,17 @@ function GameSetupForm() {
     setPileFormat(selectedFormat);
     setPile(DEFAULT_PILE_CHOICE);
   }
-  const [setupError, setSetupError] = useState<string | null>(() => {
-    const state = location.state as { setupError?: string } | null;
-    return state?.setupError ?? null;
-  });
+  // The reason is the shown history entry's: Back and Forward between two setup
+  // entries keep this page mounted. A format pick hides it until the entry changes.
+  const [reasonHidden, setReasonHidden] = useState(false);
+  const [reasonKey, setReasonKey] = useState(location.key);
+  if (reasonKey !== location.key) {
+    setReasonKey(location.key);
+    setReasonHidden(false);
+  }
+  const setupError = reasonHidden
+    ? null
+    : (location.state as { setupError?: string } | null)?.setupError ?? null;
 
   // Preferences (persisted)
   const lastFormat = usePreferencesStore((s) => s.lastFormat);
@@ -224,7 +224,7 @@ function GameSetupForm() {
       setMatchType("Bo1");
       setLastMatchType("Bo1");
     }
-    setSetupError(null);
+    setReasonHidden(true);
   }
 
   function handleHordeDeckChange(deck: ChallengeDeck) {

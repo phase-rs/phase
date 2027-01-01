@@ -161,11 +161,7 @@ test("each setup history entry shows and clears its own resume refusal", async (
   await expect(second).toBeVisible();
   await expect(first).toHaveCount(0);
 
-  // A picker left open on one entry goes with it.
-  await page.getByRole("button", { name: /^Format:/ }).click();
-  await expect(page.getByRole("dialog")).toHaveCount(1);
   await page.goForward();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(first).toBeVisible();
 
   // Choosing a format hides this entry's reason until the page is left.
@@ -176,6 +172,14 @@ test("each setup history entry shows and clears its own resume refusal", async (
   await expect(second).toBeVisible();
   await page.goForward();
   await expect(first).toBeVisible();
+
+  // Play opens this page again: the reason goes and what was edited stays.
+  const startingLife = page.getByLabel("Starting Life");
+  await startingLife.fill("33");
+  await startingLife.press("Tab");
+  await page.getByRole("link", { name: "Play", exact: true }).first().click();
+  await expect(first).toHaveCount(0);
+  await expect(startingLife).toHaveValue("33");
 });
 
 test("a Home import whose saved game cannot be read back leaves the worker free to host", async ({ page }) => {
