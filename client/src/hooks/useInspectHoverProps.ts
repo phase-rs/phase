@@ -40,6 +40,8 @@ import type { ObjectId } from "../adapter/types.ts";
  *
  *   <div {...hoverProps(name, `face-up:${index}`)} />
  *
+ * A surface that closes its own hover preview, with `closePreviewOf`, passes that owner third.
+ *
  * For per-card components (where useCardHover is callable), prefer useCardHover.
  */
 export function useInspectHoverProps(
@@ -84,7 +86,7 @@ export function useInspectHoverProps(
   const cancelLongPress = longPressHandlers.onPointerLeave;
 
   return useCallback(
-    (target: ObjectId | string, surface: ObjectId | string = target) => ({
+    (target: ObjectId | string, surface: ObjectId | string = target, owner?: string) => ({
       // Spread first so the composed handlers below deterministically win the
       // `onPointerDown` / `onPointerLeave` key collisions.
       ...longPressHandlers,
@@ -109,7 +111,7 @@ export function useInspectHoverProps(
         const placement = e.currentTarget.closest("[data-card-preview-dock='side']") ? "side" : "cursor";
         // A card-selection prompt opts into passive mouse previews. Other
         // surfaces retain their own mobile and keyboard inspection behavior.
-        if (source) inspectObject(target, undefined, "hover", placement, source);
+        if (source || owner) inspectObject(target, undefined, "hover", placement, source, owner);
         else inspectObject(target, undefined, "hover", placement);
       },
       onPointerLeave: (e: React.PointerEvent) => {

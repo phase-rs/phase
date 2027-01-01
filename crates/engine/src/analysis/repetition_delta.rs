@@ -4519,6 +4519,7 @@ impl AdvanceOperands for SpellContext {
             attach_target_bindings: _,
             target_damage_source: _,
             triggering_spell,
+            triggering_spell_target,
             source_ability_provenance: _,
             announced_this_ability: _,
             copied_face: _,
@@ -4544,6 +4545,7 @@ impl AdvanceOperands for SpellContext {
         alt_cost_grant_source.operands(f);
         chain_root_targets.operands(f);
         triggering_spell.operands(f);
+        triggering_spell_target.operands(f);
         linked_exile_reader.operands(f);
         pending_choice_member.operands(f);
         for tapped in cost_tapped_permanents.iter_mut().flatten() {
@@ -4607,6 +4609,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             controller: _,
             original_controller: _,
             scoped_player: _,
+            scoped_player_target_slot: _,
             kind: _,
             sub_ability,
             else_ability,
@@ -4635,6 +4638,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             forward_result: _,
             unless_pay: _,
             distribution,
+            distribution_order: _,
             distribute: _,
             player_scope: _,
             starting_with: _,

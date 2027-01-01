@@ -31,15 +31,18 @@ import {
   hasExactDraftDeckIntent,
   ownerArtRows,
   DRAFT_PROTOCOL_VERSION,
+  isDraftFifoMessage,
   type DraftReconnectRejectionKind,
 } from "../network/draftProtocol";
 import type {
   AcceptedDraftDeckOwner,
   DraftDeckExactIntent,
   DraftCommanderLaunch,
+  DraftFifoCarriedView,
+  DraftFifoMessage,
   DraftMatchLaunch,
   DraftMatchSettlement,
-  DraftP2PMessage,
+  DraftReceivedMessage,
   DraftPauseReason,
 } from "../network/draftProtocol";
 import {
@@ -66,6 +69,7 @@ import {
   validateWorkspaceState,
   type DraftWorkspaceState,
 } from "../components/draft/workspace/types";
+import { assertNever } from "../utils/assertNever";
 
 // ── Types ──────────────────────────────────────────────────────────────
 
@@ -172,6 +176,8 @@ function reconnectFailureForRejection(
 
 interface DraftHandshake {
   session: DraftPeerSession;
+  /** The admission this session's first contact asked for. */
+  admission: RecoveryAdmission;
   route: GuestRecoveryRoute;
   resolve: () => void;
   reject: (reason: Error) => void;
@@ -365,6 +371,7 @@ export class P2PDraftGuest {
       signal?.addEventListener("abort", onAbort, { once: true });
       this.handshake = {
         session,
+        admission: reconnect ? "reconnect" : "welcome",
         route,
         resolve,
         reject,
@@ -392,6 +399,15 @@ export class P2PDraftGuest {
       draftToken: this.draftToken,
       draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
     });
+  }
+
+  /**
+   * Whether an acknowledgement answers the first contact this session still
+   * waits on. A repeated one, or one of the kind it did not ask for, changes
+   * nothing.
+   */
+  private answersFirstContact(session: DraftPeerSession, admission: RecoveryAdmission): boolean {
+    return this.handshake?.session === session && this.handshake.admission === admission;
   }
 
   private resolveHandshake(session: DraftPeerSession): void {
@@ -745,7 +761,49 @@ export class P2PDraftGuest {
     this.emit({ type: "viewUpdated", view, ...(acceptedDeckOwner ? { acceptedDeckOwner, ...(confirmDeckOwner ? { confirmDeckOwner } : {}) } : {}) });
   }
 
-  private async handleHostMessage(msg: DraftP2PMessage, session: DraftPeerSession): Promise<void> {
+  /** Gives the typed refusal for a FIFO carrier: its view's, or the one the decoder left in its place. */
+  private refuseFifoCarriedView(carried: DraftFifoCarriedView, session: DraftPeerSession): void {
+    if (carried.refusal === undefined) {
+      this.rejectIncompatibleView(carried.view, session);
+      return;
+    }
+    this.rejectIncompatibleDelivery(session, new Draft27IncompatibilityError(carried.refusal));
+  }
+
+  /**
+   * This guest does not admit FIFO. A FIFO view reaches the typed refusal; a
+   * result without a view changes nothing, because this guest never sends a
+   * selection, so no pending command owns it.
+   */
+  private refuseFifoHostMessage(msg: DraftFifoMessage, session: DraftPeerSession): void {
+    switch (msg.type) {
+      case "draft_fifo_snapshot":
+        this.refuseFifoCarriedView(msg, session);
+        return;
+      case "draft_fifo_selection_result":
+        switch (msg.outcome.type) {
+          case "Accepted":
+            this.refuseFifoCarriedView(msg.outcome.data, session);
+            return;
+          case "Rejected":
+          case "ResultUnsaved":
+            return;
+          default:
+            return assertNever(msg.outcome);
+        }
+      case "draft_fifo_select":
+        return;
+      default:
+        assertNever(msg);
+    }
+  }
+
+  private async handleHostMessage(msg: DraftReceivedMessage, session: DraftPeerSession): Promise<void> {
+    // Classified before any effect, the version check included.
+    if (isDraftFifoMessage(msg)) {
+      this.refuseFifoHostMessage(msg, session);
+      return;
+    }
     // Protocol version check on first-contact messages
     if (msg.type === "draft_welcome" || msg.type === "draft_reconnect_ack") {
       if (msg.draftProtocolVersion !== DRAFT_PROTOCOL_VERSION) {
@@ -763,7 +821,9 @@ export class P2PDraftGuest {
 
     switch (msg.type) {
       case "draft_welcome": {
+        // Classified first, so a refused view reaches its typed refusal whatever it answers.
         if (this.rejectIncompatibleView(msg.view, session)) break;
+        if (!this.answersFirstContact(session, "welcome")) break;
         this.seatIndex = msg.seatIndex;
         this.draftToken = msg.draftToken;
         this.draftCode = msg.draftCode;
@@ -798,6 +858,7 @@ export class P2PDraftGuest {
 
       case "draft_reconnect_ack": {
         if (this.rejectIncompatibleView(msg.view, session)) break;
+        if (!this.answersFirstContact(session, "reconnect")) break;
         this.seatIndex = msg.seatIndex;
         this.draftCode = msg.draftCode;
         this.currentView = msg.view;
