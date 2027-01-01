@@ -2,7 +2,8 @@
 // Game states for the phone-layout spec, built from the serialized adapter contracts and loaded through the
 // shipped "Load Game State" UI into the real WASM engine. Names, costs, types, stats and Oracle text are the
 // printed ones; the typed ability arrays are left empty.
-// The exceptions are Courser of Kruphix and Ravenous Chupacabra, taken from the engine's committed card export.
+// The exceptions are Courser of Kruphix, Ravenous Chupacabra and the cast of `castBolt`, taken from the engine's
+// committed card export.
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 import { type CardType, type GameState, type ManaCost, type PersistedGameState, persistedGameStateView } from "../src/adapter/types";
@@ -16,7 +17,7 @@ const envelope = readJson("../../fixtures/adapter-contract/state_update.json");
 const nativeDefaults = Object.fromEntries(Object.entries((envelope.data as { state: object }).state));
 const nativeObjectDefaults = readJson("../../fixtures/adapter-contract/game_object.json");
 const nativePlayerDefaults = Object.fromEntries(Object.entries((nativeDefaults.players as object[])[0]));
-const targetSave = readJson("./fixtures/gameChromeTargetSave.json") as { state: { stack: object[]; waiting_for: { data: { pending_cast: object } } } };
+const targetSave = readJson("./fixtures/gameChromeTargetSave.json") as { state: { waiting_for: { data: { pending_cast: object } } } };
 // Two saves the engine wrote (see each .provenance), loaded as they are where a case checks what the engine does with
 // a tap: a four-seat Free-for-All choosing Lightning Bolt's target, and a Planechase game paused on Susan Foreman's
 // planar-deck choice.
@@ -216,16 +217,24 @@ export async function openScene(page: Page, scene: PhoneScene, seats: number, la
   await openSave(page, JSON.stringify(sceneState(scene, seats)), layout, preferences);
 }
 
-/** The four-seat target scene with the cast's Lightning Bolt really in hand and on the stack, so Cancel clears the pending cast and its stack entry. */
-export async function openPayableTargetScene(page: Page): Promise<void> {
-  const state = sceneState("target", 4) as ReturnType<typeof buildState>["state"] & {
-    objects: Record<number, object>; players: { hand: number[] }[];
-  };
-  // The save the pending cast comes from casts object 1, card 14; it takes the place of the scene's Bolt in hand.
-  delete state.objects[900];
-  state.objects[1] = objectFor("lightning bolt", 1, 0, "Hand", { card_id: 14 });
-  state.players[0].hand[0] = 1;
-  await openSave(page, JSON.stringify({ ...state, stack: targetSave.state.stack, has_pending_cast: true }));
+/** A card of the engine's committed card export, with its parsed abilities. */
+const exported = (file: string, key: string) => (JSON.parse(readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${file}.jsonl`, import.meta.url), "utf8")
+  .split("\n").find((line) => line.startsWith(`{"key":"${key}",`))!) as { card: { abilities: object[] } }).card;
+
+/** The four-seat board, with Lightning Bolt cast from hand in the real engine: the target prompt and its targets are the engine's. */
+export async function castBolt(page: Page): Promise<void> {
+  const cards = { "lightning bolt": exported("l", "lightning bolt"), mountain: exported("m", "mountain") };
+  const { state } = buildState(4);
+  const objects = state.objects as Record<number, object>;
+  const parsed = (key: keyof typeof cards) => ({ abilities: cards[key].abilities, base_abilities: cards[key].abilities });
+  // Seat 0's Bolt in hand, and its untapped Mountain to pay for it.
+  objects[900] = objectFor("lightning bolt", 900, 0, "Hand", parsed("lightning bolt"));
+  objects[102] = objectFor("mountain", 102, 0, "Battlefield", parsed("mountain"));
+  // The app reads the cards again from the card database when it loads a save, so they are there too.
+  await openSave(page, JSON.stringify(state), "auto", {}, { ...database, ...cards });
+  await page.getByRole("button", { name: /^View full hand/ }).first().tap();
+  await page.locator('[data-drawer-card="900"]').tap();
+  await expect.poll(async () => (await savedGame(page)).waiting_for.type).toBe("TargetSelection");
 }
 
 /** One pass from resolving a real creature spell whose entrance asks for a target. */
@@ -244,9 +253,9 @@ export async function openChupacabraScene(page: Page): Promise<void> {
 }
 
 /** Load a saved game through the same UI. */
-export async function openSave(page: Page, save: string, layout: "auto" | "split" = "auto", preferences: object = {}): Promise<void> {
+export async function openSave(page: Page, save: string, layout: "auto" | "split" = "auto", preferences: object = {}, cards: object = database): Promise<void> {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: cards }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));

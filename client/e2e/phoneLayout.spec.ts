@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { expectReach44 } from "./hitTargetReach";
-import { BOLT_SAVE, openChupacabraScene, openPayableTargetScene, openSave, openScene, PLANAR_SAVE, savedGame } from "./phoneLayoutState";
+import { BOLT_SAVE, castBolt, openChupacabraScene, openSave, openScene, PLANAR_SAVE, savedGame } from "./phoneLayoutState";
 
 // Phone layout at the four phone gate sizes, touch, real WASM engine and real layout. Two things are checked:
 // - what a phone player must reach is on screen and is at least 44x44 to a finger (a control's hit area may reach past
@@ -678,18 +678,40 @@ for (const { width, height } of PHONES) {
 const phaseChip = (page: Page) => page.locator("[data-testid='action-rail-status-row'] button[aria-label^='Current phase:']");
 const phaseSheet = (page: Page) => page.getByRole("dialog", { name: "Turn phases" });
 
-/** Whether any of nine sampled points lands on the control; one clipped to nothing is hit at none of them. */
-const hitsSomewhere = (control: Locator) => control.evaluate((el) => {
+/** The first of nine sampled points, middle first, that lands on the control; one clipped to nothing has none. */
+const hitPoint = (control: Locator) => control.evaluate((el): [number, number] | null => {
   const { left, top, width, height } = el.getBoundingClientRect();
-  return [0.1, 0.5, 0.9].some((x) => [0.2, 0.5, 0.8].some((y) =>
-    el.contains(document.elementFromPoint(left + width * x, top + height * y))));
+  return [0.5, 0.1, 0.9].flatMap((x) => [0.5, 0.2, 0.8].map((y): [number, number] => [left + width * x, top + height * y]))
+    .find((point) => el.contains(document.elementFromPoint(...point))) ?? null;
 });
+const hitsSomewhere = async (control: Locator) => (await hitPoint(control)) !== null;
 
 test.describe("phone 568x320: a choice over the phase button", () => {
   test.use({ viewport: { width: 568, height: 320 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
 
+  test("a tap where the phase button was during a target choice opens no phase stops", async ({ page }) => {
+    await castBolt(page);
+    const choices = page.locator("[data-board-choice-actions] > button");
+    await expect(choices).toHaveCount(5);
+    await settled(page);
+    // A point that is the button's own when nothing clips it, outside every choice: there main opens the phase sheet.
+    const chip = phaseChip(page);
+    await chip.evaluate((el: HTMLElement) => el.style.setProperty("clip-path", "none", "important"));
+    const point = await hitPoint(chip);
+    await chip.evaluate((el: HTMLElement) => el.style.removeProperty("clip-path"));
+    expect(point).not.toBeNull();
+    const before = await savedGame(page);
+
+    await page.touchscreen.tap(...point!);
+    await settled(page);
+
+    await expect(phaseSheet(page)).toBeHidden();
+    await expect(choices).toHaveCount(5);
+    expect(await savedGame(page)).toEqual(before);
+  });
+
   test("the phase button gives way to Cancel where they overlap, and works again after", async ({ page }) => {
-    await openPayableTargetScene(page);
+    await castBolt(page);
     const choices = page.locator("[data-board-choice-actions] > button");
     await expect(choices).toHaveCount(5);
     await settled(page);
@@ -737,10 +759,10 @@ test.describe("phone 568x320: a choice over the phase button", () => {
     await choices.evaluateAll((buttons) => buttons.forEach((button) => button.removeAttribute("disabled")));
 
     await page.touchscreen.tap(...overlap);
-    // Object 1 is the Lightning Bolt being cast: cancelling leaves it in hand, with nothing on the stack.
+    // Object 900 is the Lightning Bolt being cast: cancelling leaves it in hand, with nothing on the stack.
     await expect.poll(async () => {
       const game = await savedGame(page);
-      return [game.waiting_for.type, game.stack.length, game.has_pending_cast, game.players[0].hand.includes(1)];
+      return [game.waiting_for.type, game.stack.length, game.has_pending_cast, game.players[0].hand.includes(900)];
     }).toEqual(["Priority", 0, false, true]);
     await expect(choices).toHaveCount(0);
     await expect.poll(() => hitsSomewhere(chip)).toBe(true);
