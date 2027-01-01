@@ -59,9 +59,9 @@ export function useLongPress(
   // started the press whose timer fired.
   const pointerTypeRef = useRef("mouse");
   const dragRef = useRef<DragPress | null>(null);
-  // A drag's own lift must not click its card. Only that click follows the lift with no pointer event in between:
-  // every other real click has a pointer event of its own first, and the keyboard's and a script's carry `detail` 0.
-  // A tap delivered late has had its pointer events, so the click's own pointer is asked too, where it names one.
+  // A drag's own lift must not click its card. That click follows the lift with no pointer event in between, so any
+  // pointer event ends the wait, and the keyboard's and a script's clicks carry `detail` 0. A tap whose pointer events
+  // came before the lift can still click after it: the click's own pointer is asked too, where it names one.
   // Holds the drag's pointer while its click is still to come. Apart from the hold's own bit.
   const dragClick = useRef<number | null>(null);
   const stopDragClick = useRef<(() => void) | null>(null);
