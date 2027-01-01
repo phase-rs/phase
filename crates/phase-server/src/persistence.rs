@@ -58,6 +58,9 @@ pub struct GameDb {
     failing_active_loads: Mutex<usize>,
     #[cfg(test)]
     full_currency_entry: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
+    /// Run once, by the next active-key read, before it takes the connection.
+    #[cfg(test)]
+    active_key_read_pause: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// CPU-prepared SQL inputs. The full game snapshot is released before I/O.
@@ -196,6 +199,8 @@ impl GameDb {
             failing_active_loads: Mutex::new(0),
             #[cfg(test)]
             full_currency_entry: Mutex::new(None),
+            #[cfg(test)]
+            active_key_read_pause: Mutex::new(None),
         })
     }
 
@@ -212,6 +217,12 @@ impl GameDb {
     #[cfg(test)]
     pub(crate) fn set_terminal_prepare_hook(&self, hook: TerminalPrepareHook) {
         *self.terminal_prepare_hook.lock().unwrap() = Some(hook);
+    }
+
+    /// Test pause: the next active-key read runs `pause` before it reads.
+    #[cfg(test)]
+    pub(crate) fn pause_next_active_key_read(&self, pause: Box<dyn FnOnce() + Send>) {
+        *self.active_key_read_pause.lock().unwrap() = Some(pause);
     }
 
     /// Test fault: the next `count` active-session loads fail.
@@ -511,6 +522,13 @@ impl GameDb {
         &self,
         game_code: &str,
     ) -> rusqlite::Result<Option<FullSessionKey>> {
+        #[cfg(test)]
+        {
+            let pause = self.active_key_read_pause.lock().unwrap().take();
+            if let Some(pause) = pause {
+                pause();
+            }
+        }
         let conn = self.conn.lock().unwrap();
         conn.query_row(
             "SELECT generation FROM game_sessions WHERE game_code = ?1 AND retired = 0",
