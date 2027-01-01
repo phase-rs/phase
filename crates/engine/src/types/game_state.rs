@@ -27590,10 +27590,8 @@ fn reject_zero_bound_shortcut_offer(state: &GameState) -> Result<(), String> {
 ///     `format!("Failed to deserialize GameState: {error}")`. A **Rust** frame.
 ///   - `gameProvider.resumeReset.restoreFailed` —
 ///     `"Could not restore saved game: {{error}}"`, interpolated from
-///     `err.message` by the resume `catch` in
+///     `error.message` by `reportLocalResumeError` in
 ///     `client/src/providers/GameProvider.tsx`.
-///   - `gamePage.resumeReset.message` — `"{{reason}} A new game was started."`,
-///     rendered by `client/src/pages/GamePage.tsx` in a dismissible notice.
 ///
 /// **That list is scoped to that route and is NOT asserted complete for any
 /// other.** Other ingests wrap differently (`GameSession::from_persisted` in
@@ -27603,8 +27601,8 @@ fn reject_zero_bound_shortcut_offer(state: &GameState) -> Result<(), String> {
 ///
 /// So this sentence must read correctly BOTH standing alone (a future caller
 /// may drop the Rust prefix) and inside those frames: it must neither repeat
-/// "could not restore" nor announce that a new game is starting, because the
-/// two locale frames already say those. Write for a player; keep seat numbers
+/// "could not restore", which the locale frame already says, nor announce that
+/// a new game is starting, because none is. Write for a player; keep seat numbers
 /// and engine vocabulary out of it. The engine-wasm prefix contributes its own
 /// duplicated register and the noun `GameState`; that residue belongs to that
 /// frame, is knowingly accepted here, and is NOT a reason to reword this

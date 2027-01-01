@@ -9916,17 +9916,25 @@ pub(super) fn apply_pending_next_spell_stack_grants(
             && matches!(entry.modifier, NextSpellModifier::CantBeCountered)
     });
     if stamp_cant_be_countered {
-        if let Some(obj) = state.objects.get_mut(&spell_id) {
-            if !obj
-                .static_definitions
-                .iter_all()
-                .any(|sd| sd.mode == StaticMode::CantBeCountered)
-            {
-                obj.static_definitions.push(
-                    StaticDefinition::new(StaticMode::CantBeCountered).resolution_installed(),
-                );
-            }
-        }
+        grant_cant_be_countered(state, spell_id);
+    }
+}
+
+/// CR 101.2 + CR 113.6g: "that spell can't be countered", granted once by an effect
+/// outside the spell. The spell's own gated prohibition (Banefire's "If X is 5 or more,
+/// …") doesn't stand in for the grant, because it stops nothing while its condition is
+/// false.
+fn grant_cant_be_countered(state: &mut GameState, spell_id: ObjectId) {
+    let Some(obj) = state.objects.get_mut(&spell_id) else {
+        return;
+    };
+    let already_unconditional = obj
+        .static_definitions
+        .iter_all()
+        .any(|sd| sd.mode == StaticMode::CantBeCountered && sd.condition.is_none());
+    if !already_unconditional {
+        obj.static_definitions
+            .push(StaticDefinition::new(StaticMode::CantBeCountered).resolution_installed());
     }
 }
 
@@ -33974,18 +33982,7 @@ fn apply_mana_spell_grants(
     });
 
     if has_cant_be_countered {
-        if let Some(obj) = state.objects.get_mut(&spell_id) {
-            // Only add if not already present (idempotent).
-            if !obj
-                .static_definitions
-                .iter_all()
-                .any(|sd| sd.mode == StaticMode::CantBeCountered)
-            {
-                obj.static_definitions.push(
-                    StaticDefinition::new(StaticMode::CantBeCountered).resolution_installed(),
-                );
-            }
-        }
+        grant_cant_be_countered(state, spell_id);
     }
 
     let spell_meta = build_spell_meta(state, caster, spell_id);

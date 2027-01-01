@@ -15,214 +15,23 @@
 //! All gameplay uses GameRunner actions and printed cards from the shared
 //! fixture. The fresh parse check ties those runtime witnesses to Oracle text.
 
-use crate::support::shared_card_db;
-use engine::game::combat::AttackTarget;
+use crate::support::damage_census::{
+    activation, attack, card, choose, decide, exact, finish, marked, next_main, priority, round,
+    start, table, tap, targets, three, zone, P2,
+};
+use crate::support::{assert_complete, shared_card_db};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{ChosenAttribute, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
-
-const P2: PlayerId = PlayerId(2);
-
-fn card(s: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
-    s.add_real_card(
-        player,
-        name,
-        zone,
-        shared_card_db().expect("printed fixture"),
-    )
-}
-
-fn fund(s: &mut GameScenario, player: PlayerId) {
-    let mana = [
-        ManaType::White,
-        ManaType::Blue,
-        ManaType::Black,
-        ManaType::Red,
-        ManaType::Green,
-        ManaType::Colorless,
-    ]
-    .into_iter()
-    .flat_map(|kind| (0..12).map(move |_| ManaUnit::new(kind, ObjectId(0), false, vec![])))
-    .collect();
-    s.with_mana_pool(player, mana);
-}
-
-fn table() -> GameScenario {
-    funded_table(GameScenario::new())
-}
-
-fn funded_table(mut s: GameScenario) -> GameScenario {
-    s.at_phase(Phase::PreCombatMain);
-    fund(&mut s, P0);
-    fund(&mut s, P1);
-    s
-}
-
-fn settled(r: &GameRunner) {
-    assert!(r.state().stack.is_empty(), "{:?}", r.state().stack);
-    assert!(
-        matches!(r.state().waiting_for, WaitingFor::Priority { .. }),
-        "{:?}",
-        r.state().waiting_for
-    );
-}
-
-fn zone(r: &GameRunner, id: ObjectId) -> Zone {
-    r.state().objects[&id].zone
-}
-
-fn activation(source_id: ObjectId, ability_index: usize) -> GameAction {
-    GameAction::ActivateAbility {
-        source_id,
-        ability_index,
-        payment_mode: CastPaymentMode::Auto,
-    }
-}
-
-fn choose(r: &mut GameRunner, target: TargetRef) {
-    r.act(GameAction::ChooseTarget {
-        target: Some(target),
-    })
-    .expect("choose the legal target");
-}
-
-fn three() -> GameScenario {
-    let mut s = funded_table(GameScenario::new_n_player(3, 42));
-    fund(&mut s, P2);
-    s
-}
-
-fn exact<T: PartialEq + std::fmt::Debug>(actual: &[T], expected: &[T]) {
-    assert_eq!(actual.len(), expected.len(), "{actual:?} vs {expected:?}");
-    for item in expected {
-        assert!(actual.contains(item), "{item:?} missing from {actual:?}");
-    }
-}
-
-fn start(r: &mut GameRunner, object_id: ObjectId) {
-    r.act(GameAction::CastSpell {
-        object_id,
-        card_id: r.state().objects[&object_id].card_id,
-        targets: vec![],
-        payment_mode: CastPaymentMode::Auto,
-    })
-    .expect("announce spell");
-}
-
-fn targets(r: &GameRunner, expected: &[TargetRef]) {
-    let slots = match &r.state().waiting_for {
-        WaitingFor::TriggerTargetSelection {
-            player: P0,
-            target_slots,
-            ..
-        }
-        | WaitingFor::TargetSelection {
-            player: P0,
-            target_slots,
-            ..
-        } => target_slots,
-        other => panic!("expected P0's targets, got {other:?}"),
-    };
-    assert_eq!(slots.len(), 1);
-    assert!(!slots[0].optional);
-    exact(&slots[0].legal_targets, expected);
-}
-
-fn priority(r: &mut GameRunner, who: PlayerId) {
-    for _ in 0..r.state().players.len() {
-        if matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == who) {
-            return;
-        }
-        r.pass_holding_team().expect("rotate priority");
-    }
-    panic!("no priority for {who:?}");
-}
-
-fn round(r: &mut GameRunner) {
-    for _ in 0..r.state().players.len() {
-        r.pass_holding_team().expect("pass around the table");
-    }
-}
-
-fn next_main(r: &mut GameRunner) {
-    let turn = r.state().turn_number;
-    // Empty attacks are automatic when nobody can attack. Stop at the first
-    // main phase of the next turn even if no declaration prompt appeared.
-    for _ in 0..32 {
-        if r.state().turn_number != turn && r.state().phase == Phase::PreCombatMain {
-            break;
-        }
-        match r.state().waiting_for {
-            WaitingFor::Priority { .. } => {
-                r.pass_holding_team().expect("advance to next main");
-            }
-            WaitingFor::DeclareAttackers { player: P0, .. } => {
-                r.declare_attackers(&[]).unwrap();
-            }
-            ref other => panic!("unexpected prompt before next main: {other:?}"),
-        }
-    }
-    assert_eq!(r.state().turn_number, turn + 1);
-    assert_eq!(r.state().phase, Phase::PreCombatMain);
-    settled(r);
-}
-
-fn tap(r: &mut GameRunner, land: ObjectId) {
-    let (_, _, actions) = engine::ai_support::legal_actions_full(r.state());
-    let action = actions[&land]
-        .iter()
-        .find(|a| matches!(a, GameAction::TapLandForMana { .. }))
-        .unwrap()
-        .clone();
-    r.act(action).unwrap();
-}
-
-fn finish(r: &mut GameRunner) {
-    r.advance_until_stack_empty();
-    settled(r);
-}
-
-fn marked(r: &GameRunner, id: ObjectId) -> u32 {
-    r.state().objects[&id].damage_marked(Reader::Outside)
-}
-
-fn attack(r: &mut GameRunner, attackers: &[ObjectId], defender: PlayerId) {
-    r.advance_to_combat();
-    let attacks: Vec<_> = attackers
-        .iter()
-        .map(|&id| (id, AttackTarget::Player(defender)))
-        .collect();
-    r.declare_attackers(&attacks).unwrap();
-    round(r);
-    assert!(
-        matches!(r.state().waiting_for, WaitingFor::DeclareBlockers { player, .. } if player == defender),
-        "{:?}",
-        r.state().waiting_for
-    );
-}
-
-fn decide(r: &mut GameRunner, accept: bool) {
-    assert!(
-        matches!(
-            r.state().waiting_for,
-            WaitingFor::OptionalEffectChoice { player: P0, .. }
-        ),
-        "{:?}",
-        r.state().waiting_for
-    );
-    r.act(GameAction::DecideOptionalEffect { accept }).unwrap();
-}
 
 // SHAPE: compare the freshly parsed spell, activation or trigger to the
 // definition actually exercised below. Melee adds a separate attack trigger
@@ -286,19 +95,19 @@ fn festival_draws_once_and_spends_only_the_announced_x() {
         let mut r = s.build();
         let top = r.state().library_of(P0)[0];
         r.cast(festival).x(x).resolve().assert_hand_drawn(P0, 1);
-        settled(&r);
+        assert_complete(r.state());
         assert_eq!(zone(&r, top), Zone::Hand);
         r.cast(other).target_player(P1).resolve();
-        settled(&r);
+        assert_complete(r.state());
         r.cast(creature).target_object(body).resolve();
-        settled(&r);
+        assert_complete(r.state());
         assert_eq!((r.life(P1), marked(&r, body)), (18, 2));
         for (spell, total) in [(first, 2), (second, 4), (bolt, 7)] {
             if spell == bolt {
                 priority(&mut r, P1);
             }
             r.cast(spell).target_player(P0).resolve();
-            settled(&r);
+            assert_complete(r.state());
             assert_eq!(
                 r.life(P0),
                 20 - (total - x as i32).max(0),
@@ -322,17 +131,17 @@ fn festival_expires_with_all_or_some_points_left() {
         }
         let mut r = s.build();
         r.cast(festival).x(3).resolve().assert_hand_drawn(P0, 1);
-        settled(&r);
+        assert_complete(r.state());
         if used {
             r.cast(before).target_player(P0).resolve();
-            settled(&r);
+            assert_complete(r.state());
             assert_eq!(zone(&r, before), Zone::Graveyard);
         }
         assert_eq!(r.life(P0), 20);
         next_main(&mut r);
         tap(&mut r, land);
         r.cast(after).target_player(P0).resolve();
-        settled(&r);
+        assert_complete(r.state());
         assert_eq!(r.life(P0), 18);
     }
 }
@@ -354,15 +163,15 @@ fn lancers_redirects_one_point_once_or_expires_unused() {
         card(&mut s, P1, "Forest", Zone::Library);
         let mut r = s.build();
         r.cast(steal).target_object(guard).resolve();
-        settled(&r);
+        assert_complete(r.state());
         assert_eq!(r.state().objects[&guard].controller, P0);
         assert!(r.state().objects[&lancers].has_keyword(&Keyword::Trample));
         r.act(activation(lancers, 0)).unwrap();
-        targets(&r, &[lancers, guard, other].map(TargetRef::Object));
+        targets(&r, &[lancers, guard, other].map(TargetRef::Object), false);
         choose(&mut r, TargetRef::Object(guard));
         finish(&mut r);
         r.cast(stray).target_object(other).resolve();
-        settled(&r);
+        assert_complete(r.state());
         assert_eq!((marked(&r, other), marked(&r, guard)), (2, 0));
         if expire {
             next_main(&mut r);
@@ -388,7 +197,7 @@ fn lancers_redirects_one_point_once_or_expires_unused() {
         if !expire {
             priority(&mut r, P1);
             r.activate(ping, 0).target_object(lancers).resolve();
-            settled(&r);
+            assert_complete(r.state());
             assert_eq!((marked(&r, lancers), marked(&r, guard)), (2, 1));
         }
     }
@@ -417,7 +226,7 @@ fn flames_hits_only_the_other_creatures_of_the_targets_controller_at_four_power(
         let mut r = s.build();
         assert_eq!(r.state().objects[&own].power(Reader::Outside), Some(power));
         start(&mut r, spell);
-        targets(&r, &[target, a, b, third].map(TargetRef::Object));
+        targets(&r, &[target, a, b, third].map(TargetRef::Object), false);
         choose(&mut r, TargetRef::Object(target));
         priority(&mut r, P1);
         start(&mut r, theft);
@@ -453,23 +262,21 @@ fn resolve_hits(r: &mut GameRunner, source: ObjectId, expected: &[(TargetRef, u3
     assert_eq!(r.state().stack.len(), 1);
     assert_eq!(r.state().stack[0].source_id, source);
     let mut hits = vec![];
-    for _ in 0..r.state().players.len() {
-        for event in r.pass_holding_team().unwrap() {
-            if let GameEvent::DamageDealt {
-                source_id,
-                target,
-                amount,
-                is_combat,
-                ..
-            } = event
-            {
-                assert_eq!(source_id, source);
-                assert!(!is_combat);
-                hits.push((target, amount));
-            }
+    for event in round(r) {
+        if let GameEvent::DamageDealt {
+            source_id,
+            target,
+            amount,
+            is_combat,
+            ..
+        } = event
+        {
+            assert_eq!(source_id, source);
+            assert!(!is_combat);
+            hits.push((target, amount));
         }
     }
-    settled(r);
+    assert_complete(r.state());
     exact(&hits, expected);
 }
 
@@ -501,6 +308,7 @@ fn opponent_or_walker(
             TargetRef::Object(walkers[0]),
             TargetRef::Object(walkers[1]),
         ],
+        false,
     );
     let before = lives(r);
     choose(r, target.clone());
@@ -570,7 +378,7 @@ fn fireblade_artist_targets_only_after_a_chosen_sacrifice() {
             };
             opponent_or_walker(&mut r, artist, pair, target);
         } else {
-            settled(&r);
+            assert_complete(r.state());
             assert_eq!(zone(&r, fodder), Zone::Battlefield);
             assert_eq!(lives(&r), [20; 3]);
             assert_eq!(
@@ -591,11 +399,11 @@ fn fireblade_artist_attacks_on_entry() {
     card(&mut s, P1, "Squire", Zone::Battlefield);
     let mut r = s.build();
     r.cast(artist).resolve();
-    settled(&r);
+    assert_complete(r.state());
     attack(&mut r, &[artist], P1);
     r.declare_blockers(&[]).unwrap();
     r.combat_damage();
-    settled(&r);
+    assert_complete(r.state());
     assert_eq!(r.life(P1), 18);
 }
 
@@ -613,12 +421,12 @@ fn deathspitter_reacts_once_to_combat_or_noncombat_damage_to_itself() {
         let pair = walkers(&mut s);
         let mut r = s.build();
         r.cast(ray).target_object(dino).resolve();
-        settled(&r);
+        assert_complete(r.state());
         assert_eq!(r.state().objects[&dino].controller, P0);
         r.cast(self_hit).target_player(P0).resolve();
-        settled(&r);
+        assert_complete(r.state());
         r.cast(other).target_object(body).resolve();
-        settled(&r);
+        assert_complete(r.state());
         assert_eq!((r.life(P0), marked(&r, body)), (18, 2));
         if combat {
             attack(&mut r, &[dino], P1);
@@ -694,7 +502,7 @@ fn artist_and_deathspitter_exclude_battles_from_their_damage_targets() {
     select(&mut r, artist);
     assert_eq!(zone(&r, artist), Zone::Graveyard);
     let legal = [TargetRef::Player(P1), TargetRef::Object(walker)];
-    targets(&r, &legal);
+    targets(&r, &legal, false);
     choose(&mut r, TargetRef::Object(walker));
     resolve_hit(&mut r, artist, TargetRef::Object(walker), 2);
     assert_eq!(r.state().objects[&walker].loyalty(Reader::Outside), Some(1));
@@ -703,7 +511,7 @@ fn artist_and_deathspitter_exclude_battles_from_their_damage_targets() {
     choose(&mut r, TargetRef::Object(dino));
     round(&mut r);
     assert_eq!(marked(&r, dino), 1);
-    targets(&r, &legal);
+    targets(&r, &legal, false);
     choose(&mut r, TargetRef::Player(P1));
     resolve_hit(&mut r, dino, TargetRef::Player(P1), 2);
     assert_eq!(r.life(P1), 18);
@@ -740,10 +548,10 @@ fn jeska_and_kamahl_taps_for_two_to_exactly_the_printed_target_classes() {
             _ => TargetRef::Object(battle.unwrap()),
         };
         r.cast(source).resolve();
-        settled(&r);
+        assert_complete(r.state());
         assert!(r.state().objects[&source].has_keyword(&Keyword::FirstStrike));
         r.act(activation(source, 0)).unwrap();
-        targets(&r, &legal);
+        targets(&r, &legal, false);
         choose(&mut r, target.clone());
         assert!(r.state().objects[&source].tapped);
         resolve_hit(&mut r, source, target.clone(), 2);
@@ -791,14 +599,14 @@ fn ill_gotten_inheritance_drains_each_opponent_then_only_the_chosen_one() {
         r.advance_to_upkeep();
         assert_eq!(r.state().phase, Phase::Upkeep);
         if controller == P1 {
-            settled(&r);
+            assert_complete(r.state());
             assert_eq!(lives(&r), [20; 3]);
             r.advance_to_phase(Phase::PreCombatMain);
             for land in blue {
                 tap(&mut r, land);
             }
             r.cast(steal).target_object(source).resolve();
-            settled(&r);
+            assert_complete(r.state());
             assert_eq!(r.state().objects[&source].controller, P0);
         } else {
             assert_eq!(r.state().stack.len(), 1);
@@ -817,7 +625,7 @@ fn ill_gotten_inheritance_drains_each_opponent_then_only_the_chosen_one() {
         }
         assert_eq!(r.state().players[0].mana_pool.total(), 6);
         r.act(activation(source, 0)).unwrap();
-        targets(&r, &[TargetRef::Player(P1), TargetRef::Player(P2)]);
+        targets(&r, &[TargetRef::Player(P1), TargetRef::Player(P2)], false);
         choose(&mut r, TargetRef::Player(P2));
         assert_eq!(r.state().players[0].mana_pool.total(), 0);
         assert_eq!(zone(&r, source), Zone::Graveyard);
@@ -838,7 +646,7 @@ fn hakka_does_not_trigger_on_its_own_noncombat_damage() {
     }
     let mut r = s.build();
     r.cast(gift).target_object(source).resolve();
-    settled(&r);
+    assert_complete(r.state());
     r.act(activation(source, 0)).unwrap();
     choose(&mut r, TargetRef::Player(P2));
     resolve_hit(&mut r, source, TargetRef::Player(P2), 1);
@@ -886,7 +694,7 @@ fn stolen_hakka_returns_before_its_controller_scries_only_on_a_player_hit() {
         }
         let mut r = s.build();
         r.cast(ray).target_object(raven).resolve();
-        settled(&r);
+        assert_complete(r.state());
         let obj = &r.state().objects[&raven];
         assert_eq!((obj.owner, obj.controller), (P1, P0));
         // "A player" includes Hakka's controller.
@@ -914,7 +722,7 @@ fn stolen_hakka_returns_before_its_controller_scries_only_on_a_player_hit() {
         assert_eq!(zone(&r, bear), Zone::Battlefield);
         assert_eq!(zone(&r, raven), Zone::Battlefield);
         if blocked {
-            settled(&r);
+            assert_complete(r.state());
             assert_eq!(marked(&r, spider), 2);
             assert_eq!(marked(&r, raven), 2);
             continue;
@@ -930,7 +738,7 @@ fn stolen_hakka_returns_before_its_controller_scries_only_on_a_player_hit() {
         };
         assert_eq!(cards, &deck[..2]);
         select(&mut r, deck[1]);
-        settled(&r);
+        assert_complete(r.state());
         assert_eq!(
             r.state().library_of(P0).iter().copied().collect::<Vec<_>>(),
             [deck[1], deck[2], deck[0]]
@@ -979,7 +787,7 @@ fn intervention_hits_each_creature_at_both_combat_beginnings_then_expires() {
     assert_eq!(zone(&r, spell), Zone::Graveyard);
     // The affected creatures aren't fixed when the delayed ability is created.
     r.cast(small).resolve();
-    settled(&r);
+    assert_complete(r.state());
     assert_eq!([a, b, small].map(|id| marked(&r, id)), [0; 3]);
     assert_eq!(zone(&r, small), Zone::Battlefield);
     for damage in [3, 6] {
@@ -989,7 +797,7 @@ fn intervention_hits_each_creature_at_both_combat_beginnings_then_expires() {
                 tap(&mut r, land);
             }
             r.cast(extra).resolve();
-            settled(&r);
+            assert_complete(r.state());
         }
         r.advance_to_phase(Phase::BeginCombat);
         assert_eq!(r.state().turn_number, turn);
@@ -1014,7 +822,7 @@ fn intervention_hits_each_creature_at_both_combat_beginnings_then_expires() {
     next_main(&mut r);
     r.advance_to_phase(Phase::BeginCombat);
     assert_eq!(r.state().phase, Phase::BeginCombat);
-    settled(&r);
+    assert_complete(r.state());
     assert_eq!([a, b].map(|id| marked(&r, id)), [0; 2]);
 }
 
@@ -1031,7 +839,11 @@ fn flames_checks_power_after_harms_way_redirects_wither_damage() {
         let others = ["Hill Giant", "Giant Spider"].map(|n| card(&mut s, P1, n, Zone::Battlefield));
         let mut r = s.build();
         start(&mut r, flames);
-        targets(&r, &[target, others[0], others[1]].map(TargetRef::Object));
+        targets(
+            &r,
+            &[target, others[0], others[1]].map(TargetRef::Object),
+            false,
+        );
         choose(&mut r, TargetRef::Object(target));
         priority(&mut r, P1);
         r.cast(way).target_object(own).commit();
@@ -1085,7 +897,7 @@ fn hakka_scries_without_returning_the_flickered_front_face_to_hand() {
     let deck = ["Forest", "Island", "Mountain"].map(|n| card(&mut s, P0, n, Zone::Library));
     let mut r = s.build();
     r.cast(raven).modal_back_face(true).resolve();
-    settled(&r);
+    assert_complete(r.state());
     assert_eq!(r.state().objects[&raven].name, "Hakka, Whispering Raven");
     let original = r.state().objects[&raven].incarnation;
     attack(&mut r, &[raven], P1);
@@ -1116,7 +928,7 @@ fn hakka_scries_without_returning_the_flickered_front_face_to_hand() {
     assert_eq!(cards, &deck[..2]);
     assert_eq!(zone(&r, raven), Zone::Battlefield);
     select(&mut r, deck[1]);
-    settled(&r);
+    assert_complete(r.state());
     assert_eq!(
         r.state().library_of(P0).iter().copied().collect::<Vec<_>>(),
         [deck[1], deck[2], deck[0]]
