@@ -700,14 +700,31 @@ test.describe("phone 568x320: a choice over the phase button", () => {
     const point = await hitPoint(chip);
     await chip.evaluate((el: HTMLElement) => el.style.removeProperty("clip-path"));
     expect(point).not.toBeNull();
-    const before = await savedGame(page);
+    // Every action sent to the engine from here on, whether or not the engine accepts it.
+    await page.evaluate(() => {
+      const sent: string[] = [];
+      Object.assign(window, { sent });
+      const send = Worker.prototype.postMessage as (this: Worker, ...args: unknown[]) => void;
+      Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+        const message = args[0] as { action?: { type: string }; request?: { command?: { action?: { type: string } } } } | null;
+        const action = message?.request?.command?.action ?? message?.action;
+        if (action) sent.push(action.type);
+        send.apply(this, args);
+      } as typeof Worker.prototype.postMessage;
+    });
+    const sent = () => page.evaluate(() => (window as unknown as { sent: string[] }).sent);
 
     await page.touchscreen.tap(...point!);
+    // Start the stillness wait over: the one before the tap would let this one return at once.
+    await page.evaluate(() => { delete (window as unknown as { still?: unknown }).still; });
     await settled(page);
 
     await expect(phaseSheet(page)).toBeHidden();
     await expect(choices).toHaveCount(5);
-    expect(await savedGame(page)).toEqual(before);
+    expect(await sent()).toEqual([]);
+    // The watch does see a send: Cancel's.
+    await page.locator("[data-board-choice-actions]").getByRole("button", { name: "Cancel", exact: true }).tap();
+    await expect.poll(sent).toEqual(["CancelCast"]);
   });
 
   test("the phase button gives way to Cancel where they overlap, and works again after", async ({ page }) => {
