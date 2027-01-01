@@ -3851,10 +3851,32 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   /**
-   * Reads what the started game sends, so nothing yields between the last check for dropped
-   * guests and the commit. A failed view is kept for its seat: it must not cost the others theirs.
+   * Reads what the started game sends, then checks for dropped guests, so nothing yields between
+   * that check and the commit. A guest without `game_setup` has no token to come back with: one
+   * who dropped by now must be let out of the lobby, not held as away in a started game. So any
+   * failure here takes the installed game back, and the lobby can start again.
    */
-  private async prepareStart(transition: BrowserTransition): Promise<PreparedStart> {
+  private async prepareStart(transition: BrowserTransition, owner: HostSessionOwner): Promise<PreparedStart> {
+    try {
+      const prepared = await this.readStart(transition);
+      if (!this.ownsAuthority()) throw new AdapterError("P2P_ERROR", "Host session superseded", true);
+      this.assertNotDisposed();
+      this.assertSeatedGuestsConnected();
+      return prepared;
+    } catch (err) {
+      // `dispose()` saw the claim and already handed the engine back. Clearing it again could
+      // destroy a newer game.
+      if (this.disposed) throw new AdapterError("P2P_ERROR", "Host session disposed during start", true);
+      if (sharedEngineHost === this.engineClaim) sharedEngineHost = null;
+      if (this.wasmHostOwner === owner) this.wasmHostOwner = null;
+      this.pendingBrowserTerminalTransition = null;
+      await this.wasm.clearHostedGame(owner);
+      throw err;
+    }
+  }
+
+  /** A failed view is kept for its seat: it must not cost the other guests theirs. */
+  private async readStart(transition: BrowserTransition): Promise<PreparedStart> {
     const seatView = await this.wasm.projectSeatView(
       JSON.stringify({ ...this.pregameSeatState, gameStarted: true }),
     ) as SeatView;
@@ -3870,13 +3892,6 @@ export class P2PHostAdapter implements EngineAdapter {
       }
     }
     return { seatView, setups };
-  }
-
-  /** Takes an installed game back before any guest heard of it. The lobby can start again. */
-  private async withdrawInstalledGame(owner: HostSessionOwner): Promise<void> {
-    this.pendingBrowserTerminalTransition = null;
-    await this.wasm.clearHostedGame(owner);
-    if (this.wasmHostOwner === owner) this.wasmHostOwner = null;
   }
 
   private async startPregameGameInner(): Promise<SubmitResult> {
@@ -4070,15 +4085,6 @@ export class P2PHostAdapter implements EngineAdapter {
         if (this.wasmHostOwner === owner) this.wasmHostOwner = null;
         throw err;
       }
-      let prepared: PreparedStart | null = null;
-      let prepareFailure: unknown = null;
-      if (!this.draftRoom) {
-        try {
-          prepared = await this.prepareStart(transition);
-        } catch (err) {
-          prepareFailure = err;
-        }
-      }
       // The engine now holds this game. Record the claim only now: claiming
       // before the engine accepted would let a refused call's teardown clear
       // state this session never owned.
@@ -4092,16 +4098,8 @@ export class P2PHostAdapter implements EngineAdapter {
         if (this.wasmHostOwner === owner) this.wasmHostOwner = null;
         throw new AdapterError("P2P_ERROR", "Host session superseded", true);
       }
-      // A guest without `game_setup` has no token to come back with, so one who dropped by
-      // now must be let out of the lobby, not held as away in a started game.
-      try {
-        if (prepareFailure !== null) throw prepareFailure;
-        this.assertSeatedGuestsConnected();
-      } catch (err) {
-        await this.withdrawInstalledGame(owner);
-        throw err;
-      }
       sharedEngineHost = this.engineClaim;
+      const prepared = this.draftRoom ? null : await this.prepareStart(transition, owner);
       if (this.draftRoom) {
         const snapshot = this.buildPersistedSession();
         if (!snapshot) throw new Error("Draft room has no persistence binding");

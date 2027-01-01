@@ -9211,6 +9211,42 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       adapter.dispose();
     });
 
+    it("hands the engine back once when the host leaves while the first views are read", async () => {
+      const { adapter, emitConnection } = makeHost(2);
+      await adapter.initialize();
+      await joinGuest(emitConnection, EMPTY_DECK);
+      const view = deferred<void>();
+      const answer = mocks.getViewerTransitionSnapshot.getMockImplementation()!;
+      mocks.getViewerTransitionSnapshot.mockClear();
+      mocks.getViewerTransitionSnapshot.mockImplementationOnce(async (...args) => { await view.promise; return answer(...args); });
+      for (const release of [mocks.releaseHostSession, mocks.clearHostedGame]) release.mockClear();
+
+      const start = expect(pressStart(adapter)).rejects.toThrow("disposed during start");
+      await vi.waitFor(() => expect(mocks.getViewerTransitionSnapshot).toHaveBeenCalledOnce());
+      adapter.dispose();
+      view.resolve();
+      await start;
+
+      expect(mocks.releaseHostSession.mock.calls).toEqual([[true, expect.any(Symbol)]]);
+      expect(mocks.clearHostedGame).not.toHaveBeenCalled();
+    });
+
+    it("can start again after the seat view of a start fails", async () => {
+      const { adapter, emitConnection } = makeHost(2);
+      await adapter.initialize();
+      const guest = await joinGuest(emitConnection, EMPTY_DECK);
+      await vi.waitFor(() => expect(adapter.getPlayerSlots()[1].kind.type).toBe("JoinedHuman"));
+      mocks.clearHostedGame.mockClear();
+      mockProjectSeatView.mockRejectedValueOnce(new Error("seat view failed"));
+
+      await expect(pressStart(adapter)).rejects.toThrow("seat view failed");
+      expect(mocks.clearHostedGame).toHaveBeenCalledOnce();
+
+      await pressStart(adapter);
+      expect(await guest.getSentMessages()).toContainEqual(expect.objectContaining({ type: "game_setup" }));
+      adapter.dispose();
+    });
+
     it("rejects a guest's illegal deck at the seat it moved to before the check ran", async () => {
       const { adapter, joinSecond, openSeatOne, removeSeatOne } = await archenemyLobby();
       // The host opens and removes seat 1 while the second guest is still joining, so both
