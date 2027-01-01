@@ -32,7 +32,7 @@ fn venerated_loxodon_counters_go_to_its_convokers() {
     });
     let loxodon = scenario.add_real_card(P0, "Venerated Loxodon", Zone::Hand, db);
     let mut runner = scenario.build();
-    // The printed {4}{W} becomes {1}{W} so the two convokers pay all of it.
+    // The printed {4}{W} becomes {1}{W}: the convoker pays {W} and a land pays the generic {1}.
     let cost = ManaCost::Cost {
         shards: vec![ManaCostShard::White],
         generic: 1,
@@ -323,4 +323,150 @@ fn a_pending_spell_that_ignores_its_convokers_restores_with_a_bare_record() {
         assert!(restored.state().objects[&bears[0]].is_phased_out());
         assert!(!restored.state().objects[&bears[1]].is_phased_out());
     }
+}
+
+/// CR 608.2h + CR 616.1 + CR 702.51c: a counter replacement choice that pauses a
+/// resolving *triggered* ability (not the spell-resolution frame) has already bound
+/// its recipients, so an old-format save with bare convoke ids loads and the choice
+/// still completes. Before recipient selection the same save still refuses.
+const WINDING_CONSTRICTOR: &str =
+    "If one or more counters would be put on an artifact or creature you control, that many plus one of each of those kinds of counters are put on that permanent instead.";
+const BRANCHING_EVOLUTION: &str =
+    "If one or more +1/+1 counters would be put on a creature you control, twice that many +1/+1 counters are put on that creature instead.";
+
+#[test]
+fn a_paused_counter_replacement_on_a_resolving_trigger_restores_with_bare_records() {
+    let db = shared_card_db().expect("printed integration cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears =
+        [(); 2].map(|()| scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db));
+    scenario.add_creature_from_oracle(P0, "Winding Constrictor", 2, 3, WINDING_CONSTRICTOR);
+    scenario.add_enchantment_from_oracle(P0, "Branching Evolution", BRANCHING_EVOLUTION);
+    let loxodon = scenario.add_real_card(P0, "Venerated Loxodon", Zone::Hand, db);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    let mut runner = scenario.build();
+
+    // The printed {4}{W} becomes {1}{W}: the convoker pays {W} and a land pays the generic {1}.
+    let cost = ManaCost::Cost {
+        shards: vec![ManaCostShard::White],
+        generic: 1,
+    };
+    {
+        let object = runner.state_mut().objects.get_mut(&loxodon).unwrap();
+        object.mana_cost = cost.clone();
+        object.base_mana_cost = cost;
+    }
+    runner.cast(loxodon).convoke_with(&[bears[0]]).commit();
+    resolve_one(&mut runner); // the spell resolves; its enters trigger is on the stack
+
+    // Before recipient selection the bare record still cannot be trusted.
+    for (_, older) in saves(runner.state()) {
+        assert!(
+            restore(older).is_err(),
+            "a save with the pending trigger still refuses"
+        );
+    }
+
+    resolve_one(&mut runner); // resolving the trigger pauses on the first counter placement
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "reach: the resolving trigger paused on the replacement-order choice"
+    );
+
+    let current = serde_json::to_value(runner.state()).unwrap();
+    let mut older = current.clone();
+    to_bare_convoke_ids(&mut older);
+    let restored_state = restore(older).expect("the paused replacement restores with bare ids");
+    let mut restored = GameRunner::from_state(restored_state);
+    assert!(matches!(
+        restored.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+
+    // Choosing Constrictor first (the "+1" replacement) then doubling yields four
+    // counters on the convoker and none on the non-convoker; the consumed
+    // recipients still drive the continuation.
+    for _ in 0..16 {
+        if matches!(
+            restored.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ) {
+            restored
+                .act(GameAction::ChooseReplacement { index: 0 })
+                .unwrap();
+        } else if restored.state().stack.is_empty() {
+            break;
+        } else {
+            restored.act(GameAction::PassPriority).unwrap();
+        }
+    }
+    assert_eq!(
+        bears.map(|id| plus_ones(restored.state(), id)),
+        [4, 0],
+        "the latched continuation still owns the counter recipients"
+    );
+}
+
+/// CR 113.7a + CR 702.51c + CR 400.7: a pending trigger outlives its source
+/// blinking. The trigger's latched source carries the convoke snapshot the live
+/// re-entered object no longer has, so the checked-restore guard must read the
+/// latched record to refuse a bare-id save; dropping that lookup would let the
+/// old-format save through via the live fallback.
+#[test]
+fn a_pending_trigger_after_its_source_blinks_refuses_bare_via_the_latched_source() {
+    let LoxodonBoard {
+        mut runner,
+        loxodon,
+        bears,
+        ephemerate,
+    } = loxodon_board();
+    runner.cast(loxodon).convoke_with(&bears).commit();
+    resolve_one(&mut runner); // the spell resolves; its enters trigger is on the stack
+
+    // Blink the source while its trigger is still pending (CR 113.7a).
+    runner.cast(ephemerate).target_object(loxodon).commit();
+    resolve_one(&mut runner); // resolve Ephemerate only; the Loxodon trigger stays pending
+    assert_eq!(runner.state().objects[&loxodon].zone, Zone::Battlefield);
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "the original trigger stays pending and the re-entry adds its own"
+    );
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == loxodon),
+        "the original trigger must still be pending"
+    );
+
+    let current = serde_json::to_value(runner.state()).unwrap();
+    let mut older = current.clone();
+    to_bare_convoke_ids(&mut older);
+
+    // The current (typed) save restores, keeping the pending trigger intact.
+    let restored = GameRunner::from_state(restore(current).expect("the current save restores"));
+    assert_eq!(restored.state().stack.len(), 2);
+    assert!(
+        restored
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == loxodon),
+        "the current save keeps the original trigger pending"
+    );
+
+    // The old-format save is refused: the latched source is the only record and
+    // it is unreadable in bare form.
+    assert!(
+        restore(older).is_err(),
+        "the old-format save refuses when the latched source is the sole record"
+    );
 }
