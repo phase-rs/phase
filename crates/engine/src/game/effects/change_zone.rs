@@ -4357,6 +4357,7 @@ fn open_arranger_election(
         purpose: ZoneOpponentChooserPurpose::SubstituteArranger,
         outside_game_subset: None,
         suspended_vote: None,
+        suspended_auction: None,
     });
     state.pending_mass_library_order_choice = Some(pending);
     election.elector

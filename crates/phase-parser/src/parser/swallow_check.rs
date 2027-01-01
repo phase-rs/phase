@@ -2903,7 +2903,8 @@ fn def_tree_has_apnap_ordering(def: &AbilityDefinition) -> bool {
     }
     // CR 701.38a: a Vote always carries `starting_with` as a non-optional field, so the
     // variant's presence IS the ordering fact.
-    if matches!(&*def.effect, Effect::Vote { .. }) {
+    // CR 608.2c: BidLife orders each round starting after the high bidder.
+    if matches!(&*def.effect, Effect::Vote { .. } | Effect::BidLife { .. }) {
         return true;
     }
     if let Effect::CreateDelayedTrigger { effect, .. } = &*def.effect {
@@ -5447,7 +5448,19 @@ fn detect_condition_if(
     // CR 701.38a: the "If <choice> gets more votes[ or the vote is tied], …"
     // sentences of a scope-free top-tally vote are the `Effect::Vote`'s own
     // per-choice branches and tie breaker, not swallowed conditions.
-    let stripped = strip_represented_vote_threshold_sentences(&stripped, parsed);
+    let mut stripped = strip_represented_vote_threshold_sentences(&stripped, parsed);
+    // CR 608.2c: BidLife represents only the bidding stop condition.
+    if evidence.any_effect(|effect| matches!(effect, Effect::BidLife { .. })) {
+        use crate::parser::oracle_effect::auction::bidding_end;
+        use nom::Offset;
+        if let Some(sentence) = split_sentence_units(&stripped)
+            .into_iter()
+            .find_map(|s| all_consuming(bidding_end).parse(s).ok().map(|(_, end)| end))
+        {
+            let start = stripped.as_str().offset(sentence);
+            stripped.replace_range(start..start + sentence.len(), "");
+        }
+    }
     // CR 608.2h: the "if it has <quality>" of a recipient-qualified grant list is
     // each definition's affected filter, not a swallowed condition.
     let stripped = strip_represented_recipient_qualified_grants(&stripped, parsed, evidence);
@@ -7938,6 +7951,31 @@ mod tests {
             parsed.parse_warnings
         );
         found[0]
+    }
+
+    #[test]
+    fn life_auctions_only_exempt_the_bidding_stop_condition() {
+        let text = "Each player may bid life. You start the bidding with a bid of any number. In turn order, each player may top the high bid. The bidding ends if the high bid stands. The high bidder loses life equal to the high bid and draws four cards.";
+        let parsed = parse(text, &["Sorcery"]);
+        let evidence = UnitEvidence::of(&parsed);
+        assert!(evidence.any_effect(|effect| matches!(effect, Effect::BidLife { .. })));
+        assert!(swallows_for(&parsed, "Condition_If").is_empty());
+        let mut warnings = Vec::new();
+        let extra = format!("{text} If all your commanders have been revealed, gain 1 life.");
+        super::detect_condition_if(
+            &extra.to_lowercase(),
+            &extra,
+            &evidence,
+            &parsed,
+            &mut warnings,
+        );
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            warnings[0].gap(),
+            Some(&ClauseGap::Condition {
+                guard: "all your commanders have been revealed".into()
+            })
+        );
     }
 
     /// `Condition_If` reports the first `if`-guard its ladder rejects, in both

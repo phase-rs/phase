@@ -3271,6 +3271,17 @@
     "reportTitle": "未処理のWaitingFor：{{type}}",
     "reportWhatHappened": "**何が起きたか**\n_何をしていたかを簡潔に説明_\n\n**診断**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "ライフの競り",
+    "opening": "最初の入札額を決めてください",
+    "substitute": "{{player}}の最初の入札額を決めてください",
+    "high": "最高入札額：{{amount}}（{{player}}）",
+    "outstanding": "回答待ち：{{players}}",
+    "minimum": "{{min}}以上の数を入力してください",
+    "cannotRaise": "これ以上高い額は入札できません。",
+    "bid": "入札する",
+    "decline": "パスする"
+  },
   "voteChoice": {
     "doneVoting": "投票を終える",
     "subjectName": "プレイヤー{{number}}",
@@ -3428,6 +3439,8 @@
     "waitingFor": "<player/>を待機中",
     "waitingForReason": "<player/>を待機中 — {{reason}}",
     "reason": {
+      "openingBid": "最初の入札額を選択中",
+      "bidding": "入札中（最高額：{{amount}}）",
       "declareAttackers": "攻撃クリーチャーを指定中",
       "declareBlockers": "ブロック・クリーチャーを指定中",
       "assigningDamage": "戦闘ダメージを割り振り中",
@@ -3444,6 +3457,8 @@
       "thinking": "判断中"
     },
     "seat": {
+      "openingBid": "最初の入札額を選択中",
+      "bidding": "入札中（最高額：{{amount}}）",
       "declareAttackers": "攻撃クリーチャーを指定中",
       "declareBlockers": "ブロック・クリーチャーを指定中",
       "assigningDamage": "ダメージを割り振り中",

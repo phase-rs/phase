@@ -3245,6 +3245,17 @@
     "reportTitle": "WaitingFor non gestito: {{type}}",
     "reportWhatHappened": "**Cosa è successo**\n_descrivi brevemente cosa stavi facendo_\n\n**Diagnostica**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Asta di punti vita",
+    "opening": "Scegli la tua offerta iniziale",
+    "substitute": "Scegli l’offerta iniziale per {{player}}",
+    "high": "Offerta più alta: {{amount}} di {{player}}",
+    "outstanding": "In attesa di risposta: {{players}}",
+    "minimum": "Offri almeno {{min}}",
+    "cannotRaise": "Non è possibile superare questa offerta.",
+    "bid": "Offri",
+    "decline": "Passa"
+  },
   "voteChoice": {
     "doneVoting": "Termina il voto",
     "subjectName": "Giocatore {{number}}",
@@ -3446,6 +3457,8 @@
     "waitingFor": "In attesa di <player/>",
     "waitingForReason": "In attesa di <player/> — {{reason}}",
     "reason": {
+      "openingBid": "scelta dell’offerta iniziale",
+      "bidding": "offerta (massima: {{amount}})",
       "declareAttackers": "attaccanti da dichiarare",
       "declareBlockers": "bloccanti da dichiarare",
       "assigningDamage": "assegnazione del danno da combattimento",
@@ -3462,6 +3475,8 @@
       "thinking": "decisione"
     },
     "seat": {
+      "openingBid": "Scelta dell’offerta iniziale",
+      "bidding": "Offerta (massima: {{amount}})",
       "declareAttackers": "Attaccanti",
       "declareBlockers": "Bloccanti",
       "assigningDamage": "Assegnazione del danno",

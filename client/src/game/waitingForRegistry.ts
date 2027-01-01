@@ -204,6 +204,7 @@ export const HANDLED_WAITING_FOR_TYPES: ReadonlySet<WaitingFor["type"]> =
     "UnlessBlightChoice",
     "RevealUntilKeptChoice",
     "RepeatDecision",
+    "AuctionBid",
     "VoteChoice",
     "SeparatePilesChooseOpponent",
     "SeparatePilesPartition",
@@ -263,6 +264,8 @@ export type WaitingReasonId =
   | "priorityCombat"
   | "priorityMain"
   | "priority"
+  | "openingBid"
+  | "bidding"
   | "thinking";
 
 /** A localized-reason descriptor: a reason id plus optional interpolation params. */
@@ -291,6 +294,10 @@ export function waitingForReason(
   if (!waitingFor || waitingFor.type === "GameOver") return null;
 
   switch (waitingFor.type) {
+    case "AuctionBid":
+      return waitingFor.data.high === null
+        ? { id: "openingBid" }
+        : { id: "bidding", params: { amount: waitingFor.data.high.amount } };
     case "DeclareAttackers":
       return { id: "declareAttackers" };
     case "DeclareBlockers":

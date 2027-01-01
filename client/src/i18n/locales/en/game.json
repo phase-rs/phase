@@ -3289,6 +3289,17 @@
     "reportTitle": "Unhandled WaitingFor: {{type}}",
     "reportWhatHappened": "**What happened**\n_briefly describe what you were doing_\n\n**Diagnostic**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Life auction",
+    "opening": "Choose your opening bid",
+    "substitute": "Choose the opening bid for {{player}}",
+    "high": "High bid: {{amount}} by {{player}}",
+    "outstanding": "Still to respond: {{players}}",
+    "minimum": "Bid at least {{min}}",
+    "cannotRaise": "This bid cannot be topped.",
+    "bid": "Bid",
+    "decline": "Decline"
+  },
   "voteChoice": {
     "doneVoting": "Done voting",
     "subjectName": "Player {{number}}",
@@ -3446,6 +3457,8 @@
     "waitingFor": "Waiting for <player/>",
     "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
+      "openingBid": "choosing the opening bid",
+      "bidding": "bidding (high bid: {{amount}})",
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",
       "assigningDamage": "assigning combat damage",
@@ -3462,6 +3475,8 @@
       "thinking": "deciding"
     },
     "seat": {
+      "openingBid": "Choosing the opening bid",
+      "bidding": "Bidding (high bid: {{amount}})",
       "declareAttackers": "Declaring attackers",
       "declareBlockers": "Declaring blockers",
       "assigningDamage": "Assigning damage",

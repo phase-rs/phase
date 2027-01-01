@@ -1145,6 +1145,10 @@ pub enum GameAction {
     SetLoopRecordingKey {
         key: LoopRecordingKey,
     },
+    /// CR 608.2d: None declines a standing bid. The opening is mandatory.
+    SubmitBid {
+        amount: Option<u32>,
+    },
 }
 
 /// One representative's explicit Resolve All decision.
@@ -2326,6 +2330,7 @@ impl ObjectRefs for GameAction {
             | Self::ChooseStartingPlayer { player: _ }
             | Self::ChooseDrawStepPlayer { player: _ }
             | Self::ChooseOption { choice: _ }
+            | Self::SubmitBid { amount: _ }
             | Self::SubmitVoteCandidate { candidate_index: _ }
             | Self::SubmitSpellbookDraft { card: _ }
             | Self::ChoosePile { pile: _ }
@@ -3184,6 +3189,7 @@ impl GameAction {
             | GameAction::ChooseStartingPlayer { .. }
             | GameAction::ChooseDrawStepPlayer { .. }
             | GameAction::ChooseOption { .. }
+            | GameAction::SubmitBid { .. }
             | GameAction::SubmitVoteCandidate { .. }
             | GameAction::SubmitSpellbookDraft { .. }
             | GameAction::SubmitPilePartition { .. }

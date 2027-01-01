@@ -3800,6 +3800,17 @@ export type WaitingFor =
   // GameAction here — the host (server, or the local driver) stamps clicks and ticks the
   // engine's state machine. See `ContestState`.
   | { type: "PhysicalContest"; data: { contest: ContestState; source_id: ObjectId } }
+  // CR 608.2c + CR 608.2d: a life auction. `high` is null at the opening, which cannot be
+  // declined; `raise` is null when the standing bid cannot be topped.
+  | { type: "AuctionBid"; data: {
+      player: PlayerId;
+      high: { bidder: PlayerId; amount: number } | null;
+      raise: FreeEntry | null;
+      outstanding: PlayerId[];
+      bidders: PlayerId[];
+      controller: PlayerId;
+      source_id: ObjectId;
+    } }
   | { type: "VoteChoice"; data: {
       player: PlayerId;
       remaining_votes: number;
@@ -4273,6 +4284,7 @@ export type GameAction =
   | { type: "ChooseStartingPlayer"; data: { player: PlayerId } }
   | { type: "ChooseDrawStepPlayer"; data: { player: PlayerId } }
   | { type: "ChooseOption"; data: { choice: string } }
+  | { type: "SubmitBid"; data: { amount: number | null } }
   // CR 701.38b: Cast a vote for one object candidate in an object-pool vote.
   // `candidate_index` indexes the active object or player list.
   | { type: "SubmitVoteCandidate"; data: { candidate_index: number } }
