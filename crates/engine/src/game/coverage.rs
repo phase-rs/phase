@@ -4813,6 +4813,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             d.push(("mv limit".into(), format!("{:?}", mana_value_limit)));
             d.push(("player".into(), format!("{player:?}")));
         }
+        Effect::BidLife { bidders, opening } => {
+            d.push(("bidders".into(), format!("{bidders:?}")));
+            d.push(("opening".into(), format!("{opening:?}")));
+        }
         Effect::PhysicalContest { kind, contestant } => {
             d.push(("contest".into(), format!("{kind:?}")));
             d.push(("contestant".into(), format!("{contestant:?}")));

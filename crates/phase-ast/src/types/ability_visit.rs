@@ -1031,6 +1031,7 @@ where
         | Effect::EndCombatPhase
         | Effect::Populate
         | Effect::Clash
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Behold { .. }
         | Effect::SwitchPT { .. }
