@@ -68,9 +68,11 @@ pub struct SpellslingerProwessFeature {
     pub instant_sorcery_count: u32,
     /// Cards with `Keyword::Prowess`. CR 702.108a.
     pub prowess_count: u32,
-    /// Cast-payoff triggers: SpellCast/SpellCastOrCopy/SpellAbilityCast/
-    /// SpellAbilityCopy scoped to the caster (valid_target = None or Controller)
-    /// with a valid_card filter that permits Instant/Sorcery (or unset).
+    /// Cast-payoff triggers, as `is_cast_payoff_parts` classifies them:
+    /// SpellCast/SpellCastOrCopy/SpellAbilityCast/SpellAbilityCopy, or an
+    /// origin-unconstrained PlayCard (CR 601.1a), scoped to the caster
+    /// (valid_target = None or Controller) with a valid_card filter that
+    /// permits Instant/Sorcery (or unset).
     /// CR 601.2i + CR 603.1. Includes magecraft-shaped triggers.
     pub cast_payoff_count: u32,
     /// Cast triggers with the fire-time `TriggerConstraint::NthSpellThisTurn`.
