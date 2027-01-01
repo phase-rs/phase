@@ -19501,6 +19501,12 @@ fn free_resolution_cast_passes(
     );
     let check_payment = !prepared.mana_cost.is_without_paying_mana()
         || has_required_cost
+        // CR 118.9d + CR 702.172a + CR 702.183a: a free cast still pays for its
+        // chosen Spree or Tiered mode, so the trial looks for one it can pay for.
+        || prepared
+            .modal
+            .as_ref()
+            .is_some_and(|modal| !modal.mode_costs.is_empty())
         || !spell_cost_modifiers_are_stable_before_targets(
             state, player, object_id, prepared.casting_variant,
         )

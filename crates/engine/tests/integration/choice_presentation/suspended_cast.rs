@@ -393,6 +393,74 @@ fn a_cast_that_lost_its_only_target_is_not_named() {
     }
 }
 
+// CR 702.172a + CR 601.2h: both Spree modes cost {1}, which only Exotic Orchard
+// can still pay, and only while P1's Mountain is there.
+#[test]
+fn a_spree_cast_is_named_only_while_a_mode_can_be_paid() {
+    let favor = |orchard: bool| {
+        let mut s = setup(3, Phase::PreCombatMain);
+        card(&mut s, P0, "Island", Zone::Battlefield);
+        card(&mut s, P1, "Mountain", Zone::Battlefield);
+        let orchard = orchard.then(|| card(&mut s, P0, "Exotic Orchard", Zone::Battlefield));
+        let clock = card(&mut s, P0, "Clockspinning", Zone::Hand);
+        let (mut r, id) = jhoira_suspend(s, "Return the Favor");
+        // The upkeep trigger stays on the stack, a legal target for the first mode.
+        start_upkeep(&mut r, id);
+        let upkeep = r.state().stack.back().unwrap().id;
+        r.cast(clock).target_object(id).commit().resolve();
+        r.act(GameAction::ChooseBranch { index: 0 }).unwrap();
+        resolve(&mut r, id);
+        (r, id, upkeep, orchard)
+    };
+
+    // CR 608.2d: a cast that can't be paid for is never offered.
+    let (r, id, upkeep, _) = favor(false);
+    priority(&r);
+    assert_eq!(r.state().stack.back().unwrap().id, upkeep);
+    assert_eq!(r.state().objects[&id].zone, Zone::Exile);
+
+    let (r, id, upkeep, orchard) = favor(true);
+    let orchard = orchard.unwrap();
+    assert!(!r.state().objects[&orchard].tapped);
+    let offer = named(&r, id, P0);
+    assert_eq!(offer["question"]["card"]["name"], "Return the Favor");
+
+    let mut paid = fork(&r);
+    decide(&mut paid, true);
+    paid.act(GameAction::SelectModes { indices: vec![0] })
+        .unwrap();
+    let spell = paid.state().stack.back().unwrap();
+    assert_eq!(spell.source_id, id);
+    assert_eq!(
+        spell.ability().unwrap().targets,
+        [TargetRef::Object(upkeep)]
+    );
+    assert!(paid.state().objects[&orchard].tapped);
+    priority(&paid);
+
+    // CR 800.4a: the Mountain leaves with P1 while the offer is open.
+    let mut unpayable = r;
+    unpayable
+        .act(GameAction::Concede { player_id: P1 })
+        .unwrap();
+    generic(&unpayable, P0);
+    decide(&mut unpayable, true);
+    assert_eq!(unpayable.state().objects[&id].zone, Zone::Exile);
+    assert_eq!(unpayable.state().stack.back().unwrap().id, upkeep);
+    priority(&unpayable);
+}
+
+// CR 702.183a: Fire Magic's first mode costs {0}.
+#[test]
+fn a_tiered_cast_with_a_free_mode_is_named() {
+    let (mut r, id) = jhoira_offer(setup(2, Phase::PreCombatMain), "Fire Magic");
+    named(&r, id, P0);
+    decide(&mut r, true);
+    r.act(GameAction::SelectModes { indices: vec![0] }).unwrap();
+    assert_eq!(r.state().objects[&id].zone, Zone::Stack);
+    priority(&r);
+}
+
 // CR 724.5: the controlling player makes the decision for the active player.
 #[test]
 fn mindslaver_controls_the_answer_only() {
@@ -556,6 +624,44 @@ fn targeted_graveyard_cast_stays_generic() {
     }
     resolve(&mut r, gearhulk);
     targeting(&generic_cast(r, shock), shock);
+}
+
+// CR 702.172a + CR 608.2d: Final Showdown's cheapest mode costs {1}. The spell's
+// payment doesn't look for Simian Spirit Guide in hand, so that isn't an offer.
+#[test]
+fn a_spree_card_in_a_graveyard_is_offered_only_while_a_mode_can_be_paid() {
+    for source in [
+        None,
+        Some(("Simian Spirit Guide", Zone::Hand)),
+        Some(("Plains", Zone::Battlefield)),
+    ] {
+        let mut s = setup(2, Phase::PreCombatMain);
+        let gearhulk = card(&mut s, P0, "Torrential Gearhulk", Zone::Hand);
+        let showdown = card(&mut s, P0, "Final Showdown", Zone::Graveyard);
+        if let Some((name, zone)) = source {
+            card(&mut s, P0, name, zone);
+        }
+        mana(&mut s, ManaType::Blue, 6);
+        let mut r = build(s);
+        r.cast(gearhulk).commit();
+        resolve(&mut r, gearhulk);
+        if matches!(
+            r.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ) {
+            choose(&mut r, gearhulk, showdown);
+        }
+        resolve(&mut r, gearhulk);
+        if source.is_none_or(|(name, _)| name != "Plains") {
+            assert_eq!(r.state().objects[&showdown].zone, Zone::Graveyard);
+            finished(&r);
+            continue;
+        }
+        let mut r = generic_cast(r, showdown);
+        r.act(GameAction::SelectModes { indices: vec![0] }).unwrap();
+        assert_eq!(r.state().objects[&showdown].zone, Zone::Stack);
+        priority(&r);
+    }
 }
 
 #[test]
