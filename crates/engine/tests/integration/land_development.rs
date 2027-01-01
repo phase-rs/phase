@@ -465,7 +465,7 @@ fn entrant_facts() {
     }
 
     fn check_entry(state: &GameState, id: ObjectId, name: &str, tapped: bool, life: i32) {
-        // CR 712.9 + CR 117.3c: the elected face enters and the actor regains priority.
+        // CR 712.12 + CR 117.3c: the elected face enters and the actor regains priority.
         let obj = &state.objects[&id];
         assert_eq!(obj.zone, Zone::Battlefield);
         assert_eq!(obj.controller, P0);
