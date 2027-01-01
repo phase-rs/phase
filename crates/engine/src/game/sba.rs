@@ -598,8 +598,9 @@ fn run_state_based_action_iterations(
             );
         }
 
-        // CR 704.3 + CR 613.1: whatever came unattached stops applying before the
-        // repeated check. Once per check, so this check read one board throughout.
+        // CR 704.3 + CR 613.1: an attachment this check left on the battlefield
+        // unattached stops applying before the repeated check. Once per check, so this
+        // check read one board throughout. The CR 704.5m graveyard arm asks for no flush.
         if unattached {
             flush_layers_reporting_pt_changes(state, events);
             if departures == DepartureTriggers::PlacedByPass {
@@ -2653,7 +2654,7 @@ fn check_zero_defense(
 /// flushes layers on entry, so a type change made by the action that led to this
 /// check (e.g. `GameState::end_continuous_effect` marking layers full) is
 /// visible on the first iteration. Within the loop, layers are flushed again only
-/// after an iteration that unattached something.
+/// after an iteration that left an attachment on the battlefield unattached.
 fn check_illegal_attachment_unattach(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
