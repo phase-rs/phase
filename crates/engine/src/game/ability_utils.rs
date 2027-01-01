@@ -399,8 +399,8 @@ fn instead_override_reads_parent_targets(sub: &ResolvedAbility) -> bool {
 /// Fields from `sub`: effect, duration, sub_ability, else_ability,
 /// player_scope, optional, optional_for, optional_targeting, multi_target,
 /// target_constraints, target_choice_timing, description, repeat_for, repeat_timing,
-/// min_x_value, forward_result, unless_pay, distribution, distribute,
-/// target_selection_mode, entry_onset.
+/// min_x_value, forward_result, unless_pay, distribution, distribution_order,
+/// distribute, target_selection_mode, entry_onset.
 ///
 /// Fields preserved from `parent`: controller, source_id, kind, context,
 /// original_controller, scoped_player, chosen_x, cost_paid_object,
@@ -461,6 +461,7 @@ pub(crate) fn apply_instead_swap(
     overridden.forward_result = sub.forward_result;
     overridden.unless_pay = sub.unless_pay.clone();
     overridden.distribution = sub.distribution.clone();
+    overridden.distribution_order = sub.distribution_order;
     overridden.distribute = sub.distribute.clone();
     overridden.target_selection_mode = sub.target_selection_mode;
     overridden.target_chooser = sub.target_chooser.clone();
@@ -1052,24 +1053,12 @@ pub fn additional_cost_instead_spell_has_legal_targets(
 /// modes' slots.
 ///
 /// The resulting slots are slot-for-slot identical (order and count) to the
-/// whole-chain `build_target_slots(&build_chained_resolved(...))` pass for every
-/// current card, which the resolver relies on because it consumes the COMBINED
-/// chain and maps selected targets back by slot index. ExchangeControl,
-/// ExchangeLifeTotals and Fight head modes descend through the shared child
-/// routing, so later modes retain their declarations.
-///
-/// One divergence remains: a deferred-effect-head mode
-/// (Scry/Dig/Surveil/Choose/ChooseCard/SearchLibrary/RevealHand)
-/// immediately followed in sorted order by a
-///      targeting skip-stack mode (ChangeZone/Shuffle/PutAtLibraryPosition): the
-///      whole-chain pass routes the following mode through
-///      `collect_target_slots_after_deferred_effect` (applying
-///      `skips_stack_targets_after_deferred_effect`), but this per-mode build
-///      collects it via plain `collect_target_slots`, so it may surface one
-///      extra slot. (0 cards.)
-///
-/// A `debug_assert_eq!` below catches that divergence should a mode
-/// combination reach it.
+/// whole-chain `build_target_slots(&build_chained_resolved(...))` pass, which
+/// the resolver relies on because it consumes the COMBINED chain and maps
+/// selected targets back by slot index. ExchangeControl, ExchangeLifeTotals and
+/// Fight head modes descend through the shared child routing, and
+/// `announcement_route` restarts the walk at each mode, so later modes retain
+/// their declarations. A `debug_assert_eq!` below checks that the counts agree.
 ///
 /// Indices are sorted (printed order, CR 608.2c) to match
 /// `build_chained_resolved`; duplicate indices (CR 700.2d) repeat the mode.
@@ -1148,9 +1137,8 @@ pub fn build_target_slots_labelled(
     // CR 700.2c: The resolver consumes the COMBINED chain and maps selected
     // targets back by slot index, so this per-mode slot count MUST equal the
     // whole-chain `build_target_slots(&build_chained_resolved(...))` count.
-    // The remaining documented divergence (deferred-effect head followed by a
-    // skip-stack mode) is unreachable today; this detection-only assert makes
-    // a newly reachable combination fail loudly in test/debug builds.
+    // This detection-only assert makes a combination that breaks it fail loudly
+    // in test/debug builds.
     // Release builds do not pay the double-build cost, and an Err from the
     // comparison build cannot change the returned slots or labels.
     #[cfg(debug_assertions)]
@@ -1165,7 +1153,7 @@ pub fn build_target_slots_labelled(
                 debug_assert_eq!(
                     acc.slots.len(),
                     combined_slots.len(),
-                    "build_target_slots_labelled slot count diverged from whole-chain build — a deferred-effect + skip-stack modal combination is now reachable; see CR 700.2 slot-mapping invariant"
+                    "build_target_slots_labelled slot count diverged from whole-chain build; see CR 700.2 slot-mapping invariant"
                 );
             }
         }
@@ -1974,9 +1962,10 @@ fn modal_assignment_for_indices(
     }
 }
 
-/// The face-a-dilemma rule (absent from the pinned rules edition) counts one
-/// dilemma for the mode chooser under CR 700.2a, CR 700.2b, or CR 700.2e, and
-/// none when zero modes are chosen (CR 603.3c removes a zero-mode trigger).
+/// CR 700.17: a player faces a dilemma whenever they choose one or more modes
+/// for a spell or ability. That is one dilemma for the mode chooser under CR
+/// 700.2a, CR 700.2b, or CR 700.2e, and none when zero modes are chosen (CR
+/// 603.3c removes a zero-mode trigger).
 ///
 /// The selection procedure does not change the chooser: a "choose one at
 /// random" trigger (Cult of Skaro) is still the controller's mode choice.
@@ -4390,6 +4379,30 @@ pub(crate) fn declared_group_player_slots(
     found
 }
 
+/// CR 601.2c + CR 608.2b: the slot number of the first player target `node`
+/// announced, as [`declared_targets_in_chain`] numbers `root`'s chain. `node` is a
+/// node of that chain; `None` when it announced no player.
+pub(crate) fn declared_player_slot_of(
+    root: &ResolvedAbility,
+    node: &ResolvedAbility,
+) -> Option<usize> {
+    let mut found = None;
+    walk_declared_slots(
+        root,
+        DeclaredNumbering::of(root),
+        &mut |visited, _, declared| {
+            if std::ptr::eq(visited, node) {
+                found = declared.and_then(|declared| {
+                    declared.slots().find_map(|(position, slot)| {
+                        matches!(visited.targets[position], TargetRef::Player(_)).then_some(slot)
+                    })
+                });
+            }
+        },
+    );
+    found
+}
+
 /// The groups declared by the nodes of `root`'s chain, first-seen order, distinct.
 pub(crate) fn declared_groups_in_chain(
     root: &ResolvedAbility,
@@ -4968,16 +4981,68 @@ pub(crate) fn flatten_specified_targets_in_chain(ability: &ResolvedAbility) -> V
     out
 }
 
-/// CR 601.2d: The node whose effect divides damage/counters among its own
-/// targets. Mirrors `extract_distribution_total`, which inspects only the
-/// top-level `ability.effect`; a divided effect only reaches the
-/// `WaitingFor::DistributeAmong` sites when it is the top-level node.
-fn distributing_node(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
-    matches!(
-        ability.effect,
-        Effect::DealDamage { .. } | Effect::PutCounter { .. }
-    )
-    .then_some(ability)
+/// CR 601.2d: The amount an effect divides among its targets: damage, counters, or
+/// a counted prevention (CR 615.7; Remedy). `None` for an effect with no such amount.
+pub(super) fn divided_pool(effect: &Effect) -> Option<QuantityExpr> {
+    match effect {
+        Effect::DealDamage { amount, .. } => Some(amount.clone()),
+        Effect::PutCounter { count, .. } => Some(count.clone()),
+        Effect::PreventDamage {
+            amount,
+            amount_dynamic,
+            ..
+        } => amount_dynamic.clone().or(match amount {
+            PreventionAmount::Next(n) => Some(QuantityExpr::Fixed {
+                value: i32::try_from(*n).unwrap_or(i32::MAX),
+            }),
+            PreventionAmount::All | PreventionAmount::AllBut(_) => None,
+        }),
+        _ => None,
+    }
+}
+
+/// CR 601.2c + CR 702.33g: The paid "instead" override of `ability` that declares
+/// its own targets (kicked Pollen Remedy).
+fn paid_override_with_targets(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
+    paid_instead_delegate(ability).filter(|sub| node_has_stack_target_declaration(sub))
+}
+
+/// CR 601.2c + CR 601.2d: The node whose effect is divided among its own targets:
+/// the root, or the paid "instead" override it delegates to when that override
+/// declares its own targets. `None` when that node's effect divides nothing
+/// (`divided_pool`).
+pub(super) fn distributing_node(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
+    let node = paid_override_with_targets(ability).unwrap_or(ability);
+    divided_pool(&node.effect).is_some().then_some(node)
+}
+
+/// CR 601.2d: Stores an announced division on the node that divides, where
+/// resolution and a target change (CR 115.7f) read it.
+pub(super) fn record_announced_division(
+    ability: &mut ResolvedAbility,
+    division: Vec<(TargetRef, u32)>,
+) {
+    let override_divides = paid_override_with_targets(ability).is_some();
+    match ability
+        .sub_ability
+        .as_deref_mut()
+        .filter(|_| override_divides)
+    {
+        Some(node) => node.announce_division(division),
+        None => ability.announce_division(division),
+    }
+}
+
+/// CR 601.2d: The unit of a division still to be announced. `None` once the
+/// dividing node holds its division, or when it has no targets to divide among.
+pub(super) fn unannounced_division(
+    ability: &ResolvedAbility,
+    distribute: Option<&DistributionUnit>,
+) -> Option<DistributionUnit> {
+    let node = distributing_node(ability)?;
+    distribute
+        .filter(|_| node.distribution.is_none() && !distribution_targets(ability).is_empty())
+        .cloned()
 }
 
 /// CR 601.2d: The targets a division is distributed among — the distributing
@@ -5021,7 +5086,8 @@ pub(crate) fn resolution_time_division(
     // choice, so it is not classified as one (fail closed, not silently).
     match unit {
         DistributionUnit::Damage => Some(unit),
-        DistributionUnit::Counters(_)
+        DistributionUnit::Prevention
+        | DistributionUnit::Counters(_)
         | DistributionUnit::Life
         | DistributionUnit::EvenSplitDamage => None,
     }
@@ -7540,9 +7606,10 @@ fn collect_target_slots_inner(
 /// `sub_ability` descent. Moving only the second would delete the first for
 /// every generic caller.
 ///
-/// The gate inside is unchanged and load-bearing: a sub whose targets are
-/// chosen at resolution (`defers_conditional_target_selection`, e.g. Arteeoh's
-/// "When you do…" reflexive body) surfaces NO slot here, and one that inherits
+/// The gate inside is load-bearing: a sub whose targets are chosen at
+/// resolution (`defers_conditional_target_selection`, e.g. Arteeoh's "When you
+/// do…" reflexive body) surfaces NO slot here, though a later chosen mode below
+/// it still does (`announcement_route`), and one that inherits
 /// the parent's creature target (`rider_entries_are_inherited`)
 /// surfaces none either. See the plan's §Newly Reachable Descent: all nine
 /// paired-with-sub_ability corpus chains were MEASURED to surface the same
@@ -7556,11 +7623,12 @@ fn collect_sub_chain_slots(
     // descends, so this offset is the end of its multi-target window; in a coin
     // chain the assignment window ends exactly here.
     acc.record_group_end(ability);
-    for (edge, child, disposition) in announced_child_links(ability) {
-        let enters_coin = matches!(edge, ChainStep::CoinFlipBranch { .. });
+    for (route, child, disposition) in announced_child_links(ability) {
+        let enters_coin = matches!(route.edge, ChainStep::CoinFlipBranch { .. });
         let track_path = acc.declarations.is_some() || acc.departure_origins.is_some();
+        let depth = acc.path.len();
         if track_path {
-            acc.path.push(edge);
+            acc.path.extend(route.steps());
         }
         acc.coin_depth += usize::from(enters_coin);
         let result = match disposition {
@@ -7572,7 +7640,7 @@ fn collect_sub_chain_slots(
         };
         acc.coin_depth -= usize::from(enters_coin);
         if track_path {
-            acc.path.pop();
+            acc.path.truncate(depth);
         }
         result?;
     }
@@ -7631,15 +7699,14 @@ pub(crate) struct MultiTargetBounds {
     pub max: usize,
 }
 
-/// CR 601.2d: When a spell or ability divides an effect (damage, counters)
+/// CR 601.2d: When a spell or ability divides an effect (damage, counters, prevention)
 /// among its targets, each chosen target must receive at least one unit. The
 /// pool to divide is therefore an upper bound on how many targets may legally be
 /// chosen — picking more targets than units leaves at least one target with
 /// nothing, which the rules forbid. Returns the resolved pool size for a
 /// distributing ability, peeling any outer "up to" wrapper so the structural
-/// maximum (not the cap) drives the bound. Returns `None` when the pool amount
-/// is not a damage/counter count (e.g. life-distribution stubs that don't
-/// surface a divisible amount), in which case no pool cap applies.
+/// maximum (not the cap) drives the bound. Returns `None` when the dividing node
+/// has no divisible amount (`divided_pool`), in which case no pool cap applies.
 ///
 /// `distribute` is the distribution-unit flag carried on the originating
 /// `AbilityDefinition` / `PendingCast` (the runtime `ResolvedAbility` does not
@@ -7650,15 +7717,12 @@ pub(crate) fn distribution_pool_cap(
     distribute: Option<&crate::types::game_state::DistributionUnit>,
 ) -> Option<usize> {
     distribute?;
-    let amount = match &ability.effect {
-        Effect::DealDamage { amount, .. } => amount,
-        Effect::PutCounter { count, .. } => count,
-        _ => return None,
-    };
+    let node = distributing_node(ability)?;
+    let amount = divided_pool(&node.effect)?;
     // CR 601.2d: "up to N divided as you choose" still divides the *resolved*
     // amount; peel the cap so the pool is the concrete number to distribute.
     let (inner, _) = amount.peel_up_to();
-    Some(resolve_quantity_with_targets(state, inner, ability).max(0) as usize)
+    Some(resolve_quantity_with_targets(state, inner, node).max(0) as usize)
 }
 
 /// CR 601.2c + CR 601.2d: Truncate `target_slots` so a divided spell offers at
@@ -8047,6 +8111,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
         | FilterProp::HasXInManaCost
@@ -8417,6 +8482,7 @@ fn filter_prop_contains_chosen_x_ref(prop: &FilterProp) -> bool {
         FilterProp::CanEnchant { target } => target_filter_contains_chosen_x_ref(target),
         FilterProp::DifferentNameFrom { filter }
         | FilterProp::TargetsOnly { filter }
+        | FilterProp::CastWithManaFrom { filter }
         | FilterProp::Targets { filter } => target_filter_contains_chosen_x_ref(filter),
         FilterProp::SharesQuality { reference, .. } => reference
             .as_deref()
@@ -8431,7 +8497,7 @@ fn quantity_expr_has_unresolved_x(ability: &ResolvedAbility, expr: &QuantityExpr
     ability.chosen_x.is_none() && expr.contains_x()
 }
 
-/// CR 601.2c + CR 601.2d: True when `ability` divides a damage/counter pool
+/// CR 601.2c + CR 601.2d: True when `ability` divides a pool (`divided_pool`)
 /// whose amount still references an unannounced X. The number of targets such a
 /// spell may have is `min(printed cap, pool)`, so the pool — and therefore X —
 /// must be known before target slots are built. Used to route Shatterskull-class
@@ -8444,13 +8510,12 @@ fn ability_distribution_pool_needs_chosen_x(
     if distribute.is_none() {
         return false;
     }
-    let amount = match &ability.effect {
-        Effect::DealDamage { amount, .. } => amount,
-        Effect::PutCounter { count, .. } => count,
-        _ => return false,
-    };
-    let (inner, _) = amount.peel_up_to();
-    quantity_expr_has_unresolved_x(ability, inner)
+    distributing_node(ability).is_some_and(|node| {
+        divided_pool(&node.effect).is_some_and(|amount| {
+            let (inner, _) = amount.peel_up_to();
+            quantity_expr_has_unresolved_x(node, inner)
+        })
+    })
 }
 
 /// CR 109.4 + CR 102.2 / CR 102.3: opponent-constrained sibling of
@@ -9834,11 +9899,11 @@ fn collect_sub_chain_slot_specs(
     next_instance: &mut usize,
     pools: TargetSpecPools<'_>,
 ) {
-    for (edge, child, disposition) in announced_child_links(ability) {
+    for (route, child, disposition) in announced_child_links(ability) {
         let start = specs.len();
         let pools = TargetSpecPools {
             coin_depth: pools.coin_depth
-                + usize::from(matches!(edge, ChainStep::CoinFlipBranch { .. })),
+                + usize::from(matches!(route.edge, ChainStep::CoinFlipBranch { .. })),
             ..pools
         };
         match disposition {
@@ -9859,7 +9924,7 @@ fn collect_sub_chain_slot_specs(
             }
         }
         for spec in &mut specs[start..] {
-            spec.path.insert(0, edge);
+            spec.path.splice(0..0, route.steps());
         }
     }
 }
@@ -11257,7 +11322,10 @@ enum AnnouncementDisposition {
 }
 
 fn after_deferred_disposition(node: &ResolvedAbility) -> Option<AnnouncementDisposition> {
-    if defers_conditional_target_selection(node) {
+    // CR 700.2c: the next chosen mode is not part of the deferred instruction.
+    if super::effects::crosses_modal_boundary(node) {
+        Some(AnnouncementDisposition::Declare)
+    } else if defers_conditional_target_selection(node) {
         None
     } else if skips_stack_targets_after_deferred_effect(&node.effect) {
         Some(AnnouncementDisposition::AfterDeferred)
@@ -11295,23 +11363,69 @@ fn announcement_child_disposition(
     }
 }
 
+/// The steps from a node to the next node its announcement walk visits: the
+/// child edge, then every `sub_ability` link passed over on the way.
+#[derive(Clone, Copy)]
+struct AnnouncementRoute {
+    edge: ChainStep,
+    passed_over: usize,
+}
+
+impl AnnouncementRoute {
+    fn steps(self) -> impl Iterator<Item = ChainStep> {
+        std::iter::once(self.edge)
+            .chain(std::iter::repeat_n(ChainStep::SubAbility, self.passed_over))
+    }
+}
+
+/// CR 601.2c + CR 700.2c: where the announcement walk goes from `parent` along
+/// `edge`. An instruction whose choices wait until resolution ends the walk only
+/// for the mode it belongs to. The targets of every later chosen mode are still
+/// announced, so the walk passes over the rest of that mode and declares the
+/// next one, just as it would declare that mode chosen alone.
+fn announcement_route(
+    parent: &ResolvedAbility,
+    edge: ChainStep,
+    child: &ResolvedAbility,
+) -> Option<(AnnouncementRoute, AnnouncementDisposition)> {
+    let direct = announcement_child_disposition(parent, edge, child);
+    let chain = || std::iter::successors(Some(child), |node| node.sub_ability.as_deref());
+    let walk_ends = match direct {
+        Some(AnnouncementDisposition::Declare | AnnouncementDisposition::Inherited) => false,
+        Some(AnnouncementDisposition::AfterDeferred) => chain()
+            .map(after_deferred_disposition)
+            .find(|next| *next != Some(AnnouncementDisposition::AfterDeferred))
+            .is_some_and(|next| next.is_none()),
+        None => edge == ChainStep::SubAbility,
+    };
+    let (passed_over, disposition) = if walk_ends {
+        let next_mode = chain().position(super::effects::crosses_modal_boundary)?;
+        (next_mode, AnnouncementDisposition::Declare)
+    } else {
+        (0, direct?)
+    };
+    Some((AnnouncementRoute { edge, passed_over }, disposition))
+}
+
 fn announced_child_links(
     ability: &ResolvedAbility,
-) -> impl Iterator<Item = (ChainStep, &ResolvedAbility, AnnouncementDisposition)> {
+) -> impl Iterator<Item = (AnnouncementRoute, &ResolvedAbility, AnnouncementDisposition)> {
     ability.child_links().filter_map(move |(edge, child)| {
-        announcement_child_disposition(ability, edge, child)
-            .map(|disposition| (edge, child, disposition))
+        let (route, disposition) = announcement_route(ability, edge, child)?;
+        let node = std::iter::successors(Some(child), |node| node.sub_ability.as_deref())
+            .nth(route.passed_over)?;
+        Some((route, node, disposition))
     })
 }
 
 fn announced_child_links_mut(
     ability: &mut ResolvedAbility,
-) -> impl Iterator<Item = (ChainStep, &mut ResolvedAbility, AnnouncementDisposition)> {
+) -> impl Iterator<Item = (&mut ResolvedAbility, AnnouncementDisposition)> {
     let disposition = |edge| {
         ability
             .child_links()
             .find(|(candidate, _)| *candidate == edge)
-            .and_then(|(_, child)| announcement_child_disposition(ability, edge, child))
+            .and_then(|(_, child)| announcement_route(ability, edge, child))
     };
     let won = disposition(ChainStep::CoinFlipBranch {
         result: crate::types::ability::CoinFlipResult::Won,
@@ -11331,7 +11445,12 @@ fn announced_child_links_mut(
             ChainStep::SubAbility => sub,
             ChainStep::ElseAbility => None,
         };
-        disposition.map(|disposition| (edge, child, disposition))
+        let (route, disposition) = disposition?;
+        let mut node = child;
+        for _ in 0..route.passed_over {
+            node = node.sub_ability.as_deref_mut()?;
+        }
+        Some((node, disposition))
     })
 }
 
@@ -11365,10 +11484,11 @@ pub(crate) fn walk_announced_nodes<'a>(
         if disposition == AnnouncementDisposition::Declare {
             visit(node, path);
         }
-        for (edge, child, disposition) in announced_child_links(node) {
-            path.push(edge);
+        for (route, child, disposition) in announced_child_links(node) {
+            let depth = path.len();
+            path.extend(route.steps());
             go(child, path, disposition, visit);
-            path.pop();
+            path.truncate(depth);
         }
     }
     go(
@@ -11405,7 +11525,7 @@ pub(crate) fn walk_announced_nodes_mut(
         if disposition == AnnouncementDisposition::Declare {
             visit(node);
         }
-        for (_, child, disposition) in announced_child_links_mut(node) {
+        for (child, disposition) in announced_child_links_mut(node) {
             go(child, disposition, visit);
         }
     }
@@ -13684,7 +13804,7 @@ fn assign_sub_chain_targets(
         TargetRef::Object(id) => Some(TargetRef::Object(*id)),
         TargetRef::Player(_) => None,
     });
-    for (_, child, disposition) in announced_child_links_mut(ability) {
+    for (child, disposition) in announced_child_links_mut(ability) {
         match disposition {
             AnnouncementDisposition::Declare => {
                 assign_targets_recursive(state, child, targets, next_target)?
@@ -14191,7 +14311,7 @@ fn assign_sub_chain_selected_slots(
         TargetRef::Object(id) => Some(TargetRef::Object(*id)),
         TargetRef::Player(_) => None,
     });
-    for (_, child, disposition) in announced_child_links_mut(ability) {
+    for (child, disposition) in announced_child_links_mut(ability) {
         match disposition {
             AnnouncementDisposition::Declare => {
                 assign_selected_slots_recursive(state, child, selected_slots, next_slot, announced)?
@@ -15562,9 +15682,9 @@ fn descend_retarget_slots(
     bindings: &mut Vec<RetargetSlotBinding>,
     next_run: &mut usize,
 ) {
-    for (edge, child, disposition) in announced_child_links(ability) {
+    for (route, child, disposition) in announced_child_links(ability) {
         let mut child_path = path.to_vec();
-        child_path.push(edge);
+        child_path.extend(route.steps());
         match disposition {
             AnnouncementDisposition::Declare => {
                 emit_node(child, &child_path, false, declared, bindings, next_run);
@@ -15772,8 +15892,9 @@ pub(crate) fn live_target_pin(
 }
 
 /// CR 115.7f: the announced division can't be changed, so a share stays with
-/// its position when that position's target changes. `moved` lists each changed
-/// position as its address, old target and new target. A division belongs to
+/// its position when that position's target changes. `set_target_at` already moved the
+/// shares stored by target; this moves those that only name a recipient. `moved` lists
+/// each changed position as its address, old target and new target. A division belongs to
 /// its own node's targets (`distribution_targets`), so only changes written at
 /// that node move its shares; another instruction's target that names the same
 /// object (CR 115.3) leaves them alone. All of a node's changes apply at once.
@@ -15786,7 +15907,8 @@ pub(crate) fn move_distribution_shares(
         path: &mut Vec<ChainStep>,
         moved: &[(RetargetSlotAddress, TargetRef, TargetRef)],
     ) {
-        if let Some(distribution) = node.distribution.as_mut() {
+        let by_recipient = !node.shares_follow_targets();
+        if let Some(distribution) = node.distribution.as_mut().filter(|_| by_recipient) {
             for (target, _) in distribution.iter_mut() {
                 if let Some((_, _, new)) = moved
                     .iter()
@@ -16928,9 +17050,10 @@ pub(crate) fn retarget_slot_violation(
 fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usize {
     // CR 601.2c + CR 603.3d: only resolution-time choices avoid reserving slots
     // from an earlier multi-target sibling. Ordinary conditional and paid-cost
-    // continuations still announce their targets while the ability is stacked.
+    // continuations still announce their targets while the ability is stacked,
+    // and so do the instructions announced below a mode that waits.
     if defers_conditional_target_selection(ability) {
-        return 0;
+        return minimum_targets_below(state, ability);
     }
     // CR 608.2c + CR 115.10a: a plural chosen-group reader consumes the
     // already-announced group and therefore owns no local target slot. Its
@@ -17429,8 +17552,10 @@ mod tests {
 
     use super::DistributionCoverage::{AnySubset, EveryRecipient};
     use super::*;
+    use crate::game::quantity::resolve_quantity_with_targets_and_recipient;
     use crate::game::scenario::{GameScenario, P0, P1};
     use crate::game::zones::create_object;
+    use crate::types::ability::PossessionAxis;
     use crate::types::ability::{
         AttachCardinality, AttachmentReferent, CoinFlipResult, CopyRecipient, ManaProduction,
         ManaTargetRole, PreventionAmount, PreventionScope,
@@ -17438,6 +17563,7 @@ mod tests {
     use crate::types::ability::{BlockPairDirection, CombatRelation, CombatRelationSubject};
     use crate::types::game_state::DistributionUnit;
     use crate::types::phase::Phase;
+    use crate::types::player::PlayerCounterKind;
 
     /// CR 102.3 + CR 602.2a + CR 702.16k: filter scope may be a teammate of
     /// Absolute Virtue's controller while the activated ability belongs to an opponent.
@@ -18503,6 +18629,273 @@ mod tests {
         assert!(node_has_stack_target_declaration(&explicit));
         assert_eq!(build_target_slots(state, &explicit).unwrap().len(), 1);
         assert_eq!(minimum_targets_in_chain(state, &explicit), 1);
+    }
+
+    /// CR 601.2c + CR 700.2c: every chosen mode's targets are announced, also
+    /// behind a mode that leaves a choice for its resolution. The expected
+    /// targets are written out from the card texts, one per printed "target".
+    #[test]
+    fn modal_announcement_walkers_agree_past_a_deferring_mode() {
+        const WITHERBLOOM_COMMAND: &str = "Choose two —\n\
+            • Target player mills three cards, then you return a land card from your graveyard to your hand.\n\
+            • Destroy target noncreature, nonland permanent with mana value 2 or less.\n\
+            • Target creature gets -3/-1 until end of turn.\n\
+            • Target opponent loses 2 life and you gain 2 life.";
+        const PERFECT_INTIMIDATION: &str = "Choose one or both —\n\
+            • Target opponent exiles two cards from their hand.\n\
+            • Remove all counters from target creature.";
+        const OBSCURA_CONFLUENCE: &str = "Choose three. You may choose the same mode more than once.\n\
+            • Until end of turn, target creature loses all abilities and has base power and toughness 1/1.\n\
+            • Target creature connives. (Draw a card, then discard a card. If you discarded a nonland card, put a +1/+1 counter on that creature.)\n\
+            • Target player returns a creature card from their graveyard to their hand.";
+        const SCOUR_FOR_SCRAP: &str = "Choose one or both —\n\
+            • Search your library for an artifact card, reveal it, put it into your hand, then shuffle.\n\
+            • Return target artifact card from your graveyard to your hand.";
+        const COSMIUM_CONFLUENCE: &str = "Choose three. You may choose the same mode more than once.\n\
+            • Search your library for a Cave card, put it onto the battlefield tapped, then shuffle.\n\
+            • Put three +1/+1 counters on a Cave you control. It becomes a 0/0 Elemental creature with haste. It's still a land.\n\
+            • Destroy target enchantment.";
+        const TITAN_OF_INDUSTRY: &str = "Reach, trample\n\
+            When this creature enters, choose two —\n\
+            • Destroy target artifact or enchantment.\n\
+            • Target player gains 5 life.\n\
+            • Create a 4/4 green Rhino Warrior creature token.\n\
+            • Put a shield counter on a creature you control.";
+
+        let mut scenario = GameScenario::new();
+        let baloth = scenario.add_creature(P1, "Rumbling Baloth", 4, 4).id();
+        let mind_stone = scenario
+            .add_artifact_from_oracle(
+                P1,
+                "Mind Stone",
+                "{T}: Add {C}.\n{1}, {T}, Sacrifice this artifact: Draw a card.",
+            )
+            .with_mana_cost(crate::types::mana::ManaCost::generic(2))
+            .id();
+        let anthem = scenario
+            .add_enchantment_from_oracle(P1, "Glorious Anthem", "Creatures you control get +1/+1.")
+            .with_mana_cost(crate::types::mana::ManaCost::generic(3))
+            .id();
+        let relic = scenario
+            .add_artifact_to_graveyard(P0, "Darksteel Relic")
+            .id();
+        let runner = scenario.build();
+        let state = runner.state();
+        let player = TargetRef::Player;
+        let object = TargetRef::Object;
+
+        // Everything each kind of printed target may legally choose here.
+        let players = [player(P0), player(P1)];
+        let opponents = [player(P1)];
+        let creatures = [object(baloth)];
+        let cheap_noncreatures = [object(mind_stone)];
+        let enchantments = [object(anthem)];
+        let artifacts_or_enchantments = [object(mind_stone), object(anthem)];
+        let graveyard_artifacts = [object(relic)];
+
+        // Chosen modes, then each announced target with its mode's position and
+        // all of that slot's legal targets.
+        type Selection<'a> = (Vec<usize>, Vec<(usize, TargetRef, &'a [TargetRef])>);
+        let cards: [(&str, &str, &str, Vec<Selection>); 6] = [
+            (
+                "Witherbloom Command",
+                "Sorcery",
+                WITHERBLOOM_COMMAND,
+                vec![
+                    (
+                        vec![0, 1],
+                        vec![
+                            (0, player(P0), &players),
+                            (1, object(mind_stone), &cheap_noncreatures),
+                        ],
+                    ),
+                    (
+                        vec![0, 2],
+                        vec![(0, player(P1), &players), (1, object(baloth), &creatures)],
+                    ),
+                    (
+                        vec![0, 3],
+                        vec![(0, player(P0), &players), (1, player(P1), &opponents)],
+                    ),
+                ],
+            ),
+            (
+                "Perfect Intimidation",
+                "Sorcery",
+                PERFECT_INTIMIDATION,
+                vec![(
+                    vec![0, 1],
+                    vec![(0, player(P1), &opponents), (1, object(baloth), &creatures)],
+                )],
+            ),
+            (
+                "Obscura Confluence",
+                "Instant",
+                OBSCURA_CONFLUENCE,
+                vec![
+                    (
+                        vec![0, 2, 2],
+                        vec![
+                            (0, object(baloth), &creatures),
+                            (1, player(P0), &players),
+                            (2, player(P1), &players),
+                        ],
+                    ),
+                    (
+                        vec![2, 2, 2],
+                        vec![
+                            (0, player(P1), &players),
+                            (1, player(P0), &players),
+                            (2, player(P1), &players),
+                        ],
+                    ),
+                ],
+            ),
+            (
+                "Scour for Scrap",
+                "Instant",
+                SCOUR_FOR_SCRAP,
+                vec![(vec![0, 1], vec![(1, object(relic), &graveyard_artifacts)])],
+            ),
+            (
+                "Cosmium Confluence",
+                "Sorcery",
+                COSMIUM_CONFLUENCE,
+                vec![
+                    (vec![0, 1, 2], vec![(2, object(anthem), &enchantments)]),
+                    (vec![1, 1, 2], vec![(2, object(anthem), &enchantments)]),
+                    // Negative sibling: neither mode has a target.
+                    (vec![0, 1, 1], vec![]),
+                ],
+            ),
+            // Outside the class: the last selected mode chooses a creature on
+            // resolution, and no mode follows it.
+            (
+                "Titan of Industry",
+                "Creature",
+                TITAN_OF_INDUSTRY,
+                vec![(
+                    vec![0, 3],
+                    vec![(0, object(anthem), &artifacts_or_enchantments)],
+                )],
+            ),
+        ];
+
+        for (name, card_type, oracle, selections) in cards {
+            let parsed =
+                crate::parser::parse_oracle_text(oracle, name, &[], &[card_type.into()], &[]);
+            let (modes, modal) = match parsed.modal.as_ref() {
+                Some(modal) => (&parsed.abilities, modal),
+                None => parsed
+                    .triggers
+                    .iter()
+                    .filter_map(|trigger| trigger.execute.as_deref())
+                    .find_map(|execute| Some((&execute.mode_abilities, execute.modal.as_ref()?)))
+                    .expect("a modal spell or a modal trigger"),
+            };
+            for (chosen, expected) in selections {
+                let context = format!("{name} modes {chosen:?}");
+                let targets: Vec<TargetRef> = expected
+                    .iter()
+                    .map(|(_, target, _)| target.clone())
+                    .collect();
+                let held_by_mode: Vec<(usize, TargetRef)> = expected
+                    .iter()
+                    .map(|(ordinal, target, _)| (*ordinal, target.clone()))
+                    .collect();
+                let root = build_chained_resolved(modes, &chosen, ObjectId(99), P0).unwrap();
+
+                let (slots, labels) = build_target_slots_labelled(
+                    state,
+                    modes,
+                    &chosen,
+                    &modal.mode_descriptions,
+                    ObjectId(99),
+                    P0,
+                    &SpellContext::default(),
+                    None,
+                )
+                .unwrap();
+                assert_eq!(
+                    slots
+                        .iter()
+                        .map(|slot| slot.legal_targets.as_slice())
+                        .collect::<Vec<_>>(),
+                    expected
+                        .iter()
+                        .map(|(_, _, legal)| *legal)
+                        .collect::<Vec<_>>(),
+                    "{context}"
+                );
+                assert_eq!(
+                    labels,
+                    expected
+                        .iter()
+                        .map(|(ordinal, _, _)| Some(
+                            modal.mode_descriptions[chosen[*ordinal]].clone()
+                        ))
+                        .collect::<Vec<_>>(),
+                    "{context}"
+                );
+                let combined = build_target_slots(state, &root).unwrap();
+                assert_eq!(slots, combined, "{context}");
+                assert_eq!(
+                    target_slot_specs(state, &root).len(),
+                    expected.len(),
+                    "{context}"
+                );
+                assert_eq!(
+                    minimum_targets_in_chain(state, &root),
+                    expected.len(),
+                    "{context}"
+                );
+                assert_eq!(
+                    chain_has_target_sink(&root),
+                    !expected.is_empty(),
+                    "{context}"
+                );
+                assert_eq!(
+                    find_first_target_filter_in_chain(&root).is_some(),
+                    !expected.is_empty(),
+                    "{context}"
+                );
+
+                let mut flat = root.clone();
+                assign_targets_in_chain(state, &mut flat, &targets).unwrap();
+                let mut slotted = root;
+                assign_selected_slots_in_chain(
+                    state,
+                    &mut slotted,
+                    &targets.iter().cloned().map(Some).collect::<Vec<_>>(),
+                )
+                .unwrap();
+                for ability in [&flat, &slotted] {
+                    // Every node's targets, by the mode it belongs to.
+                    let mut held = Vec::new();
+                    let mut ordinal = None;
+                    let mut next = Some(ability);
+                    while let Some(node) = next {
+                        ordinal = node.modal_instruction_ordinal.or(ordinal);
+                        held.extend(
+                            node.targets
+                                .iter()
+                                .map(|target| (ordinal.unwrap(), target.clone())),
+                        );
+                        next = node.sub_ability.as_deref();
+                    }
+                    assert_eq!(held, held_by_mode, "{context}");
+
+                    let retargets: Vec<_> = chain_retarget_slots(ability)
+                        .into_iter()
+                        .map(|binding| {
+                            let node = node_at(ability, &binding.address.path).unwrap();
+                            (node.modal_instruction_ordinal.unwrap(), binding.current)
+                        })
+                        .collect();
+                    assert_eq!(retargets, held_by_mode, "{context}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -31645,17 +32038,15 @@ mod tests {
         );
     }
 
-    /// CR 122.1f + CR 109.4 + CR 115.1: `QuantityRef::TargetControllerCounter`
-    /// reads the poison counters on the controller of the ability's first object
-    /// target — "if its controller is poisoned" (Corrupted Resolve) — never the
-    /// ability's own controller. Discriminating: the caster (P0) is heavily
+    /// CR 122.1f + CR 109.4 + CR 115.1: `QuantityRef::SinglePlayerCounter`
+    /// scoped to `ParentObjectTarget { Controller }` reads the poison counters
+    /// on the controller of the ability's first object target — "if its
+    /// controller is poisoned" (Corrupted Resolve) — never the ability's own
+    /// controller. Discriminating: the caster (P0) is heavily
     /// poisoned while the countered spell's controller (P1) is not, so a
     /// controller-scoped misread would return a nonzero count.
     #[test]
     fn target_controller_poison_reads_object_target_controller_not_caster() {
-        use crate::types::ability::{QuantityExpr, QuantityRef};
-        use crate::types::player::PlayerCounterKind;
-
         let mut state = GameState::new_two_player(42);
         let stack_id = ObjectId(77);
         let source_id = ObjectId(12);
@@ -31680,8 +32071,11 @@ mod tests {
         // Corrupted Resolve cast by P0 (controller), targeting P1's stacked spell.
         let corrupted_resolve = make_simple_ability(vec![TargetRef::Object(stack_id)], ObjectId(0));
         let poisoned_check = QuantityExpr::Ref {
-            qty: QuantityRef::TargetControllerCounter {
+            qty: QuantityRef::SinglePlayerCounter {
                 kind: PlayerCounterKind::Poison,
+                player: PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                },
             },
         };
 
@@ -31719,10 +32113,6 @@ mod tests {
     /// counter's condition to false.
     #[test]
     fn target_controller_poison_reads_team_total_in_two_headed_giant() {
-        use crate::types::ability::{QuantityExpr, QuantityRef};
-        use crate::types::format::FormatConfig;
-        use crate::types::player::PlayerCounterKind;
-
         // 2HG teams: {P0, P1} and {P2, P3}.
         let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
         let stack_id = ObjectId(77);
@@ -31752,8 +32142,11 @@ mod tests {
 
         let ability = make_simple_ability(vec![TargetRef::Object(stack_id)], ObjectId(0));
         let poisoned_check = QuantityExpr::Ref {
-            qty: QuantityRef::TargetControllerCounter {
+            qty: QuantityRef::SinglePlayerCounter {
                 kind: PlayerCounterKind::Poison,
+                player: PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                },
             },
         };
         assert_eq!(
@@ -31764,6 +32157,61 @@ mod tests {
             ),
             1,
             "2HG: reads the target controller's TEAM poison (P0=0 + teammate P1=1), not P0's individual 0"
+        );
+    }
+
+    /// CR 109.4 + CR 810.10a: `SinglePlayerCounter` scoped to
+    /// `RecipientController` reads the poison of the affected creature's
+    /// controller, as the team total — "for each poison counter its controller
+    /// has" (Phyresis Outbreak). Discriminating in Two-Headed Giant: the ability
+    /// controller (P0) has 5, the recipient's controller (P2) has 0, and P2's
+    /// teammate (P3) has 2. A controller misread gives 5 and an individual
+    /// read gives 0; only the recipient's team total gives 2. The sibling
+    /// shows the scope, not the recipient, chooses the player.
+    #[test]
+    fn single_player_counter_recipient_controller_reads_recipient_team_poison() {
+        // 2HG teams: {P0, P1} and {P2, P3}.
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        let creature = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(2),
+            "Opposing Creature".to_string(),
+            Zone::Battlefield,
+        );
+        state.players[0].poison_counters = 5;
+        state.players[2].poison_counters = 0;
+        state.players[3].poison_counters = 2;
+        let ability = make_simple_ability(vec![], ObjectId(0));
+        let read = |player| QuantityExpr::Ref {
+            qty: QuantityRef::SinglePlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                player,
+            },
+        };
+
+        assert_eq!(
+            resolve_quantity_with_targets_and_recipient(
+                &state,
+                &read(PlayerScope::RecipientController),
+                &ability,
+                creature,
+            ),
+            2,
+            "reads the recipient controller's TEAM poison (P2=0 + teammate P3=2), \
+             not the ability controller's 5 or P2's individual 0"
+        );
+        assert_eq!(
+            resolve_quantity_with_targets_and_recipient(
+                &state,
+                &read(PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                }),
+                &ability,
+                creature,
+            ),
+            0,
+            "the parent-target scope ignores the recipient: no target, no player"
         );
     }
 
@@ -32598,6 +33046,85 @@ mod tests {
                 .all(|l| l.as_deref() == Some("Tap a creature.")),
             "every fanned-out slot inherits the mode label"
         );
+    }
+
+    /// CR 601.2c + CR 700.2c: an instruction that waits until resolution to
+    /// choose ends the announcement of its own mode only. A later chosen mode
+    /// still announces its target, and the rest of the waiting mode does not.
+    /// The second mode here is a single waiting instruction.
+    ///
+    /// The modes are synthetic so that one chain holds every case: a waiting
+    /// instruction with a targeting instruction after it in the same mode, one
+    /// that follows a scry, and one that is a whole mode. No single printed card
+    /// has them all; Obscura Confluence and Scour for Scrap are played in
+    /// `integration/modal_modes_bind_their_own_player.rs`.
+    #[test]
+    fn resolution_choice_in_one_mode_keeps_the_next_modes_target() {
+        let mut state = crate::types::game_state::GameState::new_two_player(42);
+        spawn_creatures(&mut state, PlayerId(0), 2);
+        let creature = || TargetFilter::Typed(TypedFilter::creature());
+        let tap = || {
+            single_target_mode(Effect::SetTapState {
+                target: creature(),
+                scope: EffectScope::Single,
+                state: TapStateChange::Tap,
+            })
+        };
+        let destroy = || {
+            single_target_mode(Effect::Destroy {
+                target: creature(),
+                cant_regenerate: false,
+            })
+        };
+        let waiting = || {
+            let mut waiting = destroy();
+            waiting.target_choice_timing = TargetChoiceTiming::Resolution;
+            waiting.sub_ability = Some(Box::new(tap()));
+            Box::new(waiting)
+        };
+
+        let mut after_target = tap();
+        after_target.sub_ability = Some(waiting());
+        let mut shuffle = single_target_mode(Effect::Shuffle {
+            target: TargetFilter::Controller,
+        });
+        shuffle.sub_ability = Some(waiting());
+        let mut after_scry = single_target_mode(Effect::Scry {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        });
+        after_scry.sub_ability = Some(Box::new(shuffle));
+
+        let mut waiting_mode = destroy();
+        waiting_mode.target_choice_timing = TargetChoiceTiming::Resolution;
+
+        for (first_mode, announced, last_mode_depth) in [(after_target, 2, 4), (after_scry, 1, 5)] {
+            let abilities = vec![first_mode, waiting_mode.clone(), destroy()];
+            let mut chain =
+                build_chained_resolved(&abilities, &[0, 1, 2], ObjectId(10), PlayerId(0)).unwrap();
+            assert_eq!(minimum_targets_in_chain(&state, &chain), announced);
+            let slots =
+                build_target_slots(&state, &chain).expect("both targeting modes have targets");
+            assert_eq!(slots.len(), announced);
+
+            let mut last_path = Vec::new();
+            walk_announced_nodes(&chain, &mut |_, path| last_path = path.to_vec());
+            assert_eq!(last_path, vec![ChainStep::SubAbility; last_mode_depth]);
+
+            let chosen: Vec<_> = slots
+                .iter()
+                .filter_map(|slot| slot.legal_targets.last().cloned())
+                .collect();
+            let selected: Vec<_> = chosen.iter().cloned().map(Some).collect();
+            let mut by_slot = chain.clone();
+            assign_selected_slots_in_chain(&state, &mut by_slot, &selected).expect("slots assign");
+            assign_targets_in_chain(&state, &mut chain, &chosen).expect("targets assign");
+            for mut assigned in [chain, by_slot] {
+                let last_mode = node_at_mut(&mut assigned, &last_path).expect("last mode");
+                assert_eq!(last_mode.modal_instruction_ordinal, Some(2));
+                assert_eq!(last_mode.targets, chosen[announced - 1..]);
+            }
+        }
     }
 
     /// A single chosen index with no matching `mode_descriptions` entry yields a

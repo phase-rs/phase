@@ -832,6 +832,18 @@ pub fn resolve(
         && recipient_scope == EffectScope::Single;
     if host_on_targets {
         for selected_target in &targets_to_host {
+            let mut shield = shield.clone();
+            // CR 601.2d + CR 615.7: a divided prevention gives each target a shield
+            // of its announced share (Remedy).
+            if let Some(division) = &ability.distribution {
+                let Some((_, share)) = division
+                    .iter()
+                    .find(|(target, _)| target == selected_target)
+                else {
+                    continue;
+                };
+                shield = shield.prevention_shield(PreventionAmount::Next(*share));
+            }
             match selected_target {
                 TargetRef::Object(obj_id) => {
                     if !ability.target_pin_is_current(*obj_id, state) {

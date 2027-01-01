@@ -1429,6 +1429,7 @@ fn is_census_publisher(effect: &Effect) -> bool {
         | Effect::GivePlayerCounter { .. }
         | Effect::LoseAllPlayerCounters { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -1777,6 +1778,7 @@ pub(super) fn reconcile_mutate_choice(state: &mut GameState, events: &mut Vec<Ga
 }
 
 /// CR 702.140c + CR 731.2a: complete the pinned merge only for its current controller.
+/// CR 608.3d: a completed merge also settles the mutating spell.
 pub fn handle_mutate_merge_choice(
     state: &mut GameState,
     player: PlayerId,
@@ -1805,9 +1807,12 @@ pub fn handle_mutate_merge_choice(
                 .expect("active mutate choice")
                 .expect("active mutate choice");
             super::stack::report_mutate_merge(pending, events);
-            Ok(crate::types::game_state::WaitingFor::Priority {
-                player: super::engine::living_priority_seat(state),
-            })
+            // CR 608.3d + CR 702.140c + CR 117.3b: the merge is the last step of the mutating
+            // spell's resolution, so the spell settles here and the active player gets priority.
+            let player = super::engine::living_priority_seat(state);
+            state.set_waiting_for(crate::types::game_state::WaitingFor::Priority { player });
+            super::engine::settle_resolving_stack_entry_after_continuation_resume(state);
+            Ok(state.waiting_for.clone())
         }
         MutateChoiceStatus::Choose(_) => Err(EngineError::ActionNotAllowed(
             "The mutate spell's controller changed".into(),
