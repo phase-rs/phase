@@ -1,4 +1,4 @@
-use crate::game::casting::{self, ResolutionFaceAction};
+use crate::game::casting::ResolutionFaceAction;
 use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest};
 use crate::types::ability::{
     graveyard_destination_rider, is_graveyard_exile_rider_subability, AbilityCondition,
@@ -796,9 +796,8 @@ pub(crate) fn free_play_only_casts_showing_face(
     ability: &ResolvedAbility,
     card: ObjectId,
 ) -> bool {
-    let request = resolution_play_request_for_single_target(state, ability, card);
-    casting::preview_resolution_election(state, ability.controller, card, &request)
-        .is_ok_and(|faces| faces.front == Some(ResolutionFaceAction::Cast) && faces.back.is_none())
+    let faces = resolution_play_face_legality(state, ability, card);
+    faces.front == Some(ResolutionFaceAction::Cast) && faces.back.is_none()
 }
 
 /// CR 608.2g: whether a free instruction bound to the single card `object` casts it (or,
