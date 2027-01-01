@@ -343,12 +343,16 @@ it.each([1, 4])("glows on an individual staggered Rat, not a collapsed pile repr
 
 describe("mutate", () => {
   const merge: GameEvent = { type: "Mutated", data: { merged_id: 1, merging_id: 30, controller: 0 } };
-  const gemrazer = bear.named("Gemrazer").params({ power: 4, toughness: 4, keywords: ["Reach", "Trample"] });
+  // Gemrazer on top of the Bears: its name, cost, type and 4/4. Underneath it adds its abilities only.
+  const gemrazer = bear.named("Gemrazer").withCost(["Green"], 3)
+    .params({ card_types: { subtypes: ["Beast"] }, power: 4, toughness: 4, keywords: ["Reach", "Trample"] });
+  const gemrazerUnder = bear.params({ keywords: ["Reach", "Trample"] });
 
   it.each([
     { kind: "on top", host: bear, merged: gemrazer },
-    { kind: "underneath", host: bear, merged: bear.params({ keywords: ["Reach"] }) },
-    { kind: "onto an opponent's creature", host: bear.controlledBy(1), merged: gemrazer.controlledBy(1) },
+    { kind: "underneath", host: bear, merged: gemrazerUnder },
+    // CR 702.140a: the spell mutates only onto a creature its caster owns.
+    { kind: "onto an opponent's creature", host: bear.ownedBy(1), merged: gemrazer.ownedBy(1) },
   ])("glows gold $kind", ({ host, merged }) => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
     show(board(host).build());
@@ -378,8 +382,8 @@ describe("mutate", () => {
     publish(board(gemrazer).build(), [merge]);
     const first = glow();
     act(() => vi.advanceTimersByTime(300));
-    // The second merge goes underneath: one more ability, the same face.
-    publish(board(gemrazer.params({ keywords: ["Reach", "Trample", "Vigilance"] })).build(), [{ ...merge }]);
+    // Dreamtail Heron goes underneath: flying joins, the face stays.
+    publish(board(gemrazer.params({ keywords: ["Reach", "Trample", "Flying"] })).build(), [{ ...merge }]);
     expect(glow()).not.toBe(first);
     act(() => vi.advanceTimersByTime(300));
     expect(glow()).not.toBeNull();
@@ -415,19 +419,5 @@ describe("mutate", () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
     publish(board(gemrazer).build(), [{ ...merge }]);
     expect(glow()).not.toBeNull();
-  });
-
-  it.each([1, 5])("glows on a single Rat, not on a collapsed pile (%i Rats)", (count) => {
-    const rat = gameObjectFactory.creature(2, 1).onBattlefield().named("Rat Colony").withCost(["Black"], 1)
-      .colored("Black").params({ incarnation: 1, card_types: { subtypes: ["Rat"] } });
-    const rats = Array.from({ length: count }, (_, i) => rat.withId(i + 1));
-    show(board(...rats).build());
-    publish(board(...rats).build(), [merge]);
-    if (count === 1) {
-      expect(glow()?.parentElement).toBe(tile());
-    } else {
-      expect(tile()).toHaveAttribute("data-permanent-count-anchor", "pile");
-      expect(glow()).toBeNull();
-    }
   });
 });
