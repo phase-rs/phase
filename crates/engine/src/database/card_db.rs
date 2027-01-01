@@ -564,7 +564,9 @@ impl CardDatabase {
             // One printed face can also be stored under a hidden `[<oracle id>]` key.
             // Only the record under the printed name speaks for its alternate names, or
             // the copy would make them look claimed by two cards.
-            if entry.face.header().name.to_lowercase() == storage_key {
+            if !entry.alternate_names.is_empty()
+                && entry.face.header().name.to_lowercase() == storage_key
+            {
                 alternate_names.extend(
                     entry
                         .alternate_names

@@ -2313,12 +2313,21 @@ pub fn load_horde_library(
 pub fn net_command_zone(main: &[DeckEntry], command: &[&[DeckEntry]]) -> Vec<DeckEntry> {
     let mut netted = main.to_vec();
     for entry in command.iter().copied().flatten() {
-        let Some(target) = netted
-            .iter_mut()
-            .find(|m| m.card.name.eq_ignore_ascii_case(&entry.card.name))
+        // CR 712.6a: the main deck may list the card by its other face, which shares
+        // the oracle id; the deck validator counts both faces as that card.
+        let same_name = |m: &DeckEntry| m.card.name.eq_ignore_ascii_case(&entry.card.name);
+        let same_card = |m: &DeckEntry| {
+            entry.card.scryfall_oracle_id.is_some()
+                && m.card.scryfall_oracle_id == entry.card.scryfall_oracle_id
+        };
+        let Some(index) = netted
+            .iter()
+            .position(same_name)
+            .or_else(|| netted.iter().position(same_card))
         else {
             continue;
         };
+        let target = &mut netted[index];
         target.count = target.count.saturating_sub(entry.count);
     }
     netted
@@ -4817,6 +4826,29 @@ mod tests {
             1,
             "the card is still in the command zone — netted, not deleted"
         );
+    }
+
+    /// CR 712.6a + CR 903.5a: the deck validator counts both faces of a card as that
+    /// card, so the loader must net a commander listed under its other face too.
+    #[test]
+    fn load_deck_nets_a_commander_listed_under_its_other_face() {
+        let face = |name: &str| {
+            let mut card = make_creature_face();
+            card.name = name.to_string();
+            card.scryfall_oracle_id = Some("tovolar".to_string());
+            DeckEntry { card, count: 1 }
+        };
+        let instants = DeckEntry {
+            card: make_instant_face(),
+            count: 2,
+        };
+        let main = [face("Tovolar, Dire Overlord"), instants];
+        let commander = [face("Tovolar, the Midnight Scourge")];
+        let counts = net_command_zone(&main, &[&commander])
+            .iter()
+            .map(|entry| entry.count)
+            .collect::<Vec<_>>();
+        assert_eq!(counts, [0, 2]);
     }
 
     #[test]

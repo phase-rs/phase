@@ -83,4 +83,23 @@ describe.skipIf(!INPUTS_PRESENT)("canonicalCardNames — over the real engine", 
       },
     ]);
   }, 300_000);
+
+  // FCA has no token set, so only the masterpiece selection in
+  // scripts/fetch-token-sets.sh puts this name into the card data.
+  it("resolves an alternate name printed only in a masterpiece set", async () => {
+    const { canonicalizeDeckNames } = await import("../canonicalCardNames");
+    const { parseMtgaDeck } = await import("../deckParser");
+
+    const result = await canonicalizeDeckNames(
+      parseMtgaDeck("1 Vaan, Aspiring Sky Pirate (FCA) 38"),
+    );
+
+    expect(result.main).toEqual([
+      {
+        count: 1,
+        name: "Captain Lannery Storm",
+        sourcePrinting: { setCode: "fca", collectorNumber: "38" },
+      },
+    ]);
+  }, 300_000);
 });

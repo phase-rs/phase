@@ -4177,11 +4177,11 @@ fn evaluate_selected_format(
 }
 
 fn evaluate_deck_coverage(db: &CardDatabase, request: &DeckCompatibilityRequest) -> DeckCoverage {
-    // One canonical key drives all three outputs — the copy counts, the unique
-    // set, and `total_unique`. `canonical_deck_count_key` is the single
-    // copy-count authority in this module (shared with `combined_copy_counts`,
-    // and therefore with the CR 100.2a copy-limit verdict), so coverage and
-    // copy limits can never bucket the same card differently. Keying by
+    // One key drives all three outputs — the copy counts, the unique set, and
+    // `total_unique`. Support is judged per face, so the key is the named face
+    // (`named_face_key`), not the whole card `canonical_deck_count_key` counts
+    // for copy limits: one key for both faces would judge only the first listed
+    // and could hide the other's gap. Keying by
     // `lookup_key` here instead would diverge for the ~30 cards `oracle-gen`
     // stores under a hidden `[oracle-id]` key (minted by
     // `oracle_gen::insert_hidden_multiface`, preserved by
@@ -4195,11 +4195,11 @@ fn evaluate_deck_coverage(db: &CardDatabase, request: &DeckCompatibilityRequest)
     let mut copy_counts: HashMap<String, usize> = HashMap::new();
     let mut unique_names: HashMap<String, &str> = HashMap::new();
     // Every requested spelling per canonical key, keyed by the same
-    // `canonical_deck_count_key` as `unique_names`, so an unsupported card can
+    // `named_face_key` as `unique_names`, so an unsupported card can
     // state the spellings the deck editor must key its reason lookup by.
     let mut spellings: HashMap<String, BTreeSet<String>> = HashMap::new();
     for name in all_deck_cards(request) {
-        let canonical = canonical_deck_count_key(db, name);
+        let canonical = named_face_key(db, name);
         *copy_counts.entry(canonical.clone()).or_insert(0) += 1;
         spellings
             .entry(canonical.clone())
@@ -4702,10 +4702,10 @@ fn card_is_known(db: &CardDatabase, name: &str) -> bool {
 
 /// Single authority for "are these two decklist entries the same card?".
 ///
-/// Two spellings denote the same card when they resolve to the same database
-/// key, which is what `CardDatabase::lookup_key` decides — composite multi-face
-/// names (`"Front // Back"`, spaced or glued) collapse to their front face, and
-/// unaccented aliases fold to the indexed name.
+/// Two spellings denote the same card when [`canonical_deck_count_key`] gives them
+/// one key — composite multi-face names (`"Front // Back"`, spaced or glued) and the
+/// name of any other face collapse to the front face, and unaccented aliases fold to
+/// the indexed name.
 ///
 /// CR 709.2 (although split cards have two castable halves, each split card is
 /// only one card) and CR 712.1 + CR 712.6a (a double-faced card is one card
@@ -4729,7 +4729,7 @@ fn card_is_known(db: &CardDatabase, name: &str) -> bool {
 /// and commander-legality-skip decision routes through here so the module can
 /// never resolve a name two different ways.
 fn same_card(db: &CardDatabase, left: &str, right: &str) -> bool {
-    db.lookup_key(left) == db.lookup_key(right)
+    canonical_deck_count_key(db, left) == canonical_deck_count_key(db, right)
 }
 
 /// CR 903.5a / CR 709.2 / CR 712.1: how many entries of one command-zone slot
@@ -4843,15 +4843,28 @@ fn is_commander_entry(db: &CardDatabase, request: &DeckCompatibilityRequest, nam
 /// both count PHYSICAL cards, so the bucket must be one per physical card. A
 /// multi-face card is one card — CR 709.2 for split cards, CR 712.1 + CR 712.6a
 /// for double-faced cards, which have only their front face's characteristics
-/// in every deck-construction zone — so both of its spellings key to one
-/// bucket. That collapse comes from the one-card rule, NOT from CR 201.3:
-/// a split card has two names (CR 709.4a) and a DFC's back face is a separately
-/// choosable name (CR 201.4d), so these faces are not interchangeable names in
-/// the CR 201.3 sense (which requires a printed indicator per CR 201.3c).
+/// in every deck-construction zone — so its composite spelling and the name of
+/// either face key to one bucket, the front face's. That collapse comes from the
+/// one-card rule, NOT from CR 201.3: a split card has two names (CR 709.4a) and a
+/// DFC's back face is a separately choosable name (CR 201.4d), so these faces are
+/// not interchangeable names in the CR 201.3 sense (which requires a printed
+/// indicator per CR 201.3c).
 ///
 /// Uses the indexed face name when the card resolves so alias spellings
 /// ("Nazgul" vs "Nazgûl") merge into one bucket for copy-limit checks.
 fn canonical_deck_count_key(db: &CardDatabase, name: &str) -> String {
+    let resolved = db.lookup_key(name);
+    db.get_face_by_name(&resolved)
+        .map(|face| {
+            let front = db.canonical_front_face_of(face).unwrap_or(face);
+            front.name.to_lowercase()
+        })
+        .unwrap_or(resolved)
+}
+
+/// The lowercased printed name of the face `name` resolves to, so every spelling
+/// of one face shares a key and a card's two faces do not.
+fn named_face_key(db: &CardDatabase, name: &str) -> String {
     let resolved = db.lookup_key(name);
     db.get_face_by_name(&resolved)
         .map(|face| face.name.to_lowercase())
@@ -11707,6 +11720,69 @@ mod tests {
         );
     }
 
+    /// CR 712.6a + CR 903.5b: outside the battlefield and stack a double-faced card is
+    /// only its front face, so its two face names, printed or alternate (CR 201.6), are
+    /// two copies of one card. Secret Lair printing 1502 names both faces.
+    #[test]
+    fn the_two_face_names_of_one_card_are_two_copies_of_it() {
+        let mut export: Value = serde_json::from_str(&basic_supertype_test_db()).unwrap();
+        for (order, name, alternate) in [
+            (0, "Search for Azcanta", "Heart of the Explorer"),
+            (1, "Azcanta, the Sunken Ruin", "The Lost Valley"),
+        ] {
+            let mut face = export["llanowar elves"].clone();
+            face["name"] = name.into();
+            face["alternate_names"] = serde_json::json!([alternate]);
+            face["scryfall_oracle_id"] = "azcanta".into();
+            face["layout"] = "transform".into();
+            face["face_index"] = order.into();
+            export[name.to_lowercase()] = face;
+        }
+        let db = CardDatabase::from_json_str(&export.to_string()).unwrap();
+        let request = |names: &[&str]| {
+            let mut main: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+            main.extend(expand("Plains", 99 - names.len()));
+            DeckCompatibilityRequest {
+                main_deck: main,
+                commander: vec!["Legal Commander".to_string()],
+                selected_format: Some(SelectedFormat::Tag(GameFormat::Commander)),
+                player_count: default_player_count(),
+                ..Default::default()
+            }
+        };
+
+        for name in [
+            "Search for Azcanta",
+            "Azcanta, the Sunken Ruin",
+            "Heart of the Explorer",
+            "The Lost Valley",
+        ] {
+            let one = evaluate_deck_compatibility(&db, &request(&[name]));
+            assert_eq!(one.unknown_cards, Vec::<String>::new(), "{name}");
+            assert!(
+                one.commander.compatible,
+                "{name}: {:?}",
+                one.commander.reasons
+            );
+        }
+        for pair in [
+            ["Heart of the Explorer", "The Lost Valley"],
+            ["Search for Azcanta", "Azcanta, the Sunken Ruin"],
+            ["The Lost Valley", "Search for Azcanta"],
+        ] {
+            let both = evaluate_deck_compatibility(&db, &request(&pair));
+            assert!(!both.commander.compatible, "{pair:?}");
+            assert!(
+                both.commander
+                    .reasons
+                    .iter()
+                    .any(|reason| reason.to_lowercase().contains("search for azcanta")),
+                "{pair:?}: {:?}",
+                both.commander.reasons
+            );
+        }
+    }
+
     #[test]
     fn commander_singleton_permits_mixed_basic_variants() {
         let db = CardDatabase::from_json_str(&basic_supertype_test_db()).unwrap();
@@ -12696,6 +12772,44 @@ mod tests {
         );
     }
 
+    /// Both faces of a card count toward one copy limit, but each face has its own
+    /// support, so a listed unsupported face is reported whatever is listed first.
+    #[test]
+    fn deck_coverage_reports_an_unsupported_face_listed_beside_its_front() {
+        let (front, back) = ("Search for Azcanta", "Azcanta, the Sunken Ruin");
+        let mut cards = Map::new();
+        for (order, name) in [front, back].into_iter().enumerate() {
+            let mut face = planechase_card_json(name, &["Legendary"], &["Enchantment"]);
+            face["scryfall_oracle_id"] = "azcanta".into();
+            face["layout"] = "transform".into();
+            face["face_index"] = order.into();
+            if name == back {
+                face["abilities"] =
+                    serde_json::to_value(vec![crate::types::AbilityDefinition::new(
+                        crate::types::AbilityKind::Activated,
+                        crate::types::Effect::unimplemented("deck_coverage_test", "unsupported"),
+                    )])
+                    .unwrap();
+            }
+            cards.insert(name.to_lowercase(), face);
+        }
+        let db = CardDatabase::from_json_str(&Value::Object(cards).to_string()).unwrap();
+        for listed in [[front, back], [back, front]] {
+            let request = DeckCompatibilityRequest {
+                main_deck: listed.map(str::to_string).to_vec(),
+                ..Default::default()
+            };
+            let coverage = evaluate_deck_coverage(&db, &request);
+            let unsupported: Vec<_> = coverage
+                .unsupported_cards
+                .iter()
+                .map(|card| card.name.as_str())
+                .collect();
+            assert_eq!(unsupported, [back], "{listed:?}");
+            assert_eq!(coverage.supported_unique, 1, "{listed:?}");
+        }
+    }
+
     #[test]
     fn deck_coverage_excludes_unresolvable_names_from_both_buckets() {
         // The mixed-spelling test above never reaches the `get_face_by_name ->
@@ -13221,7 +13335,42 @@ mod tests {
         );
     }
 
-    /// Control for the test above: when the command-zone card is genuinely NOT
+    /// CR 712.6a + CR 903.5a: a commander named by its back face is the card the 99
+    /// lists by its front face, so the deck below holds 99 cards, not 100.
+    #[test]
+    fn a_commander_named_by_its_back_face_is_the_card_the_99_lists() {
+        let face = |order: usize, name: &str| {
+            let mut face = planechase_card_json(name, &["Legendary"], &["Creature"]);
+            face["color_override"] = serde_json::json!(["Red"]);
+            face["scryfall_oracle_id"] = "tovolar".into();
+            face["layout"] = "transform".into();
+            face["face_index"] = order.into();
+            (name.to_lowercase(), face)
+        };
+        let (front, back) = ("Tovolar, Dire Overlord", "Tovolar, the Midnight Scourge");
+        let mut cards = Map::from_iter([face(0, front), face(1, back)]);
+        insert_planechase_card(&mut cards, "Mountain", &["Basic"], &["Land"]);
+        let db = CardDatabase::from_json_str(&Value::Object(cards).to_string()).unwrap();
+        let size_is_wrong = |mountains: usize| {
+            let mut main = vec![front.to_string()];
+            main.extend(expand("Mountain", mountains));
+            let request = DeckCompatibilityRequest {
+                main_deck: main,
+                commander: vec![back.to_string()],
+                selected_format: Some(SelectedFormat::Tag(GameFormat::Commander)),
+                player_count: default_player_count(),
+                ..Default::default()
+            };
+            evaluate_deck_compatibility(&db, &request)
+                .selected_format_reasons
+                .iter()
+                .any(|reason| reason.contains("exactly 100 cards"))
+        };
+        assert!(size_is_wrong(98));
+        assert!(!size_is_wrong(99));
+    }
+
+    /// Control for the composite-name test above: when the command-zone card is genuinely NOT
     /// in the 99, nothing is netted and the same 99 + 1 arithmetic must report
     /// a 100-card deck too — so the test above cannot pass merely because the
     /// deck-size check is inert.
