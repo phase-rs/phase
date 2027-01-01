@@ -247,7 +247,7 @@ pub(crate) fn resolve_with_face_policy(
         enters_with_modifications.clone(),
         member_pool.clone(),
     );
-    let candidates = eligible_candidates(state, &zones, max_total_mv, &member_pool, &cast_request);
+    let candidates = eligible_candidates(state, &zones, &member_pool, &cast_request);
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::FreeCastFromZones,
@@ -298,8 +298,9 @@ pub(crate) fn resolve_with_face_policy(
     Ok(())
 }
 
-/// CR 601.2a + CR 202.3: Gather the cards in `zones` that match `filter` and
-/// (when `max_total_mv` is `Some`) whose mana value fits the remaining budget.
+/// CR 601.2a + CR 202.3: Gather the cards in `zones` that `request` could cast
+/// now. Its cleanup carries the window's remaining total mana value, which the
+/// projection compares with the spell each face or form would be.
 /// Shared by the resolver and the handler's re-offer loop so the candidate set
 /// stays consistent across both entry points.
 ///
@@ -317,7 +318,6 @@ pub(crate) fn resolve_with_face_policy(
 pub(in crate::game) fn eligible_candidates(
     state: &GameState,
     zones: &[Zone],
-    max_total_mv: Option<u32>,
     member_pool: &[ObjectId],
     request: &crate::game::casting::ResolutionCastRequest,
 ) -> Vec<ObjectId> {
@@ -359,9 +359,12 @@ pub(in crate::game) fn eligible_candidates(
     for id in candidate_ids {
         // CR 108.2 + CR 109.1: the pool is the CARDS in the named zones; the
         // CR 723.3c retained prepare copy in exile is not a card and is cast
-        // only through its own CR 723.3c permission.
+        // only through its own CR 723.3c permission. CR 800.4a: a card left the
+        // game with its owner, although its record stays in exile.
         if !state.objects.get(&id).is_some_and(|object| {
-            zones.contains(&object.zone) && object.is_card_population_member()
+            zones.contains(&object.zone)
+                && object.is_card_population_member()
+                && crate::game::players::is_alive(state, object.owner)
         }) {
             continue;
         }
@@ -390,20 +393,6 @@ pub(in crate::game) fn eligible_candidates(
                 == 0
         {
             continue;
-        }
-        // CR 202.3 + CR 107.3b + CR 601.2b: Respect the running MV budget.
-        // Because this window casts without paying a mana cost, X can only
-        // be announced as 0, so the card's printed mana_value() is the same
-        // value used when the choice is submitted.
-        if let Some(budget) = max_total_mv {
-            // CR 202.3d + CR 709.4b: candidate cards are in a non-stack zone,
-            // so a split card's budget is its combined halves. Read that MV
-            // from the immutable flushed baseline, never from an earlier
-            // candidate or the caller's unflushed state.
-            let mv = projection.candidate_mana_value(id).unwrap_or(0);
-            if mv > budget {
-                continue;
-            }
         }
         candidates.push(id);
     }
@@ -577,7 +566,7 @@ mod tests {
             Default::default(),
             member_pool.to_vec(),
         );
-        eligible_candidates(state, zones, max_total_mv, member_pool, &request)
+        eligible_candidates(state, zones, member_pool, &request)
     }
 
     fn add_card(
@@ -2240,7 +2229,7 @@ mod dandan_read_sweep_tests {
             Vec::new(),
         );
 
-        let candidates = eligible_candidates(&state, &[Zone::Graveyard], None, &[], &request);
+        let candidates = eligible_candidates(&state, &[Zone::Graveyard], &[], &request);
 
         assert_eq!(candidates, vec![spell]);
     }

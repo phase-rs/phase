@@ -117,6 +117,7 @@ vi.mock("@wasm/engine", () => ({
 // Mock EngineWorkerClient to avoid actual Worker creation in tests
 const mockWorkerClient = {
   initialize: vi.fn().mockResolvedValue(undefined),
+  initializeMultiplayerHostGame: vi.fn().mockResolvedValue({ events: [] }),
   loadCardDb: vi.fn().mockResolvedValue(100),
   loadCardDbFromUrl: vi.fn().mockResolvedValue(100),
   buildAiCardSubset: vi.fn(),
@@ -2173,6 +2174,27 @@ describe("releaseHostSession", () => {
     expect(clearGameStateJs).toHaveBeenCalledOnce();
     expect(mockWorkerClient.dispose).toHaveBeenCalledOnce();
     await expect(host.getState()).rejects.toThrow(AdapterError);
+  });
+
+  it.each(["worker", "main-thread fallback"])("clears a called-off private host's game and can host again, %s", async (runtime) => {
+    const host = new WasmAdapter();
+    if (runtime !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+    await host.initialize();
+    const install = (owner: ReturnType<typeof createHostSessionOwner>) =>
+      host.initializeMultiplayerHostGame(undefined, undefined, undefined, undefined, undefined, owner);
+    const owner = createHostSessionOwner();
+    await install(owner);
+
+    await host.clearHostedGame(owner);
+
+    const [flag, state] = runtime === "worker"
+      ? [mockWorkerClient.setMultiplayerMode, mockWorkerClient.resetGame]
+      : [setMultiplayerModeJs, clearGameStateJs];
+    expect(flag).toHaveBeenCalledWith(false);
+    expect(state).toHaveBeenCalledOnce();
+    // A disposed adapter would refuse this as not initialized.
+    await install(createHostSessionOwner());
+    host.dispose();
   });
 
   it("does not let a stale fallback release clear a newer host generation", async () => {

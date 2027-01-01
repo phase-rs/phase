@@ -618,7 +618,7 @@ pub(super) fn resolve_random_modal_trigger(
     source_id: ObjectId,
     modal: crate::types::ability::ModalChoice,
     mode_abilities: Vec<crate::types::ability::AbilityDefinition>,
-    unavailable_modes: &[usize],
+    unavailable_modes: &[crate::types::game_state::UnavailableMode],
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<WaitingFor>, EngineError> {
     // CR 603.3c + CR 700.2b: no mode can be chosen, or an "up to" draw chose
