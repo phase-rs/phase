@@ -236,12 +236,14 @@ test("local continuation refusal shows on setup, keeps the save, and the same de
     boardPublished: false, historyLength: 0, turnCheckpoints: 0,
   });
 
-  const fresh = await page.evaluate(async () => await Reflect.get(globalThis, "openFreshLaunchControl")());
-  expect(fresh).toMatchObject({ gameId: "fresh-launch-control", newGames: 1, boardPublished: true });
-  await expect(page).toHaveURL("http://127.0.0.1:4174/game/fresh-launch-control?mode=local&format=Standard");
+  // The same deck then starts a normal game from this page.
+  await page.getByRole("button", { name: /^Format:/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /^Standard/ }).click();
+  await page.getByRole("button", { name: /^Start Match/ }).click();
+  await expect(page).toHaveURL(/\/game\/[0-9a-f-]{36}\?/);
   await expect(page.getByRole("button", { name: "Game menu" })).toBeVisible();
   expect(await page.evaluate(() => Reflect.get(globalThis, "retainedLocalResumeProof")())).toMatchObject({
-    save: true, checkpoints: true, otherSave: true,
+    save: true, checkpoints: true, otherSave: true, newGames: 1,
   });
 });
 

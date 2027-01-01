@@ -6055,7 +6055,9 @@ export interface TrustedGameStateEnvelope {
 /** A legacy raw save or the trusted envelope emitted by the engine worker. */
 export type PersistedGameState = GameState | TrustedGameStateEnvelope;
 
-/** "admission" asks whether the engine takes a save from outside and keeps nothing. */
+/** "admission" asks whether the engine takes a save from outside and holds no
+ * game afterwards. As on main, the import replaces a local game; a hosted one
+ * refuses it. */
 export type GameRestoreSource = "external" | "admission";
 
 export interface LocalGamePosition {

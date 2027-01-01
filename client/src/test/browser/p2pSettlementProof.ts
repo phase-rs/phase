@@ -222,7 +222,6 @@ type HostExitPoint = "completion-ack-host-exit" | "completion-ack-host-exit-befo
 const localSaveGameId = "settlement-local-save";
 const localResumeProofDeckName = "Local Resume Proof Deck";
 const localResumeProofFormat = "Standard";
-const localResumeProofFreshGameId = "fresh-launch-control";
 
 interface LocalResumeProofState {
   gameId: string | null;
@@ -467,20 +466,6 @@ async function hostAfterContinuationRefusal(kind: "start" | "resume"): Promise<C
 
 Reflect.set(globalThis, "startHostAfterContinuationRefusal", () => hostAfterContinuationRefusal("start"));
 Reflect.set(globalThis, "resumeHostAfterContinuationRefusal", () => hostAfterContinuationRefusal("resume"));
-
-Reflect.set(globalThis, "openFreshLaunchControl", async () => {
-  unmountLocalResumeProof();
-  await nextTurn();
-  installLaunchableLocalDeck();
-  history.replaceState(null, "",
-    `/game/${localResumeProofFreshGameId}?mode=local&format=${localResumeProofFormat}`);
-  const inspect = mountLocalResumeProof(getSharedAdapter());
-  await until(() => {
-    const state = useGameStore.getState();
-    return state.gameId === localResumeProofFreshGameId && state.gameState !== null;
-  });
-  return inspect();
-});
 
 Reflect.set(globalThis, "openLocalRematchReadProof", async () => {
   unmountLocalResumeProof();
