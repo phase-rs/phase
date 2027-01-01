@@ -237,47 +237,46 @@ fn assert_required_targets(runner: &GameRunner, spell: ObjectId, expected: &[Obj
 // CR 105.2 + CR 115.1a: Either color (including both) qualifies the same creature with flying.
 #[test]
 fn wallop_requires_flying_for_both_colors() {
-    use ManaColor::{Black, Blue, Green};
-    for chosen_color in [Blue, Black] {
+    for chosen_color in [ManaColor::Blue, ManaColor::Black] {
         let mut scenario = GameScenario::new();
         let spell = wallop_in_hand(&mut scenario);
         let blue = scenario
             .add_creature(P1, "Blue flier", 2, 2)
-            .with_color(vec![Blue])
+            .with_color(vec![ManaColor::Blue])
             .flying()
             .id();
         let black = scenario
             .add_creature(P0, "Black flier", 2, 2)
-            .with_color(vec![Black])
+            .with_color(vec![ManaColor::Black])
             .flying()
             .id();
         let both = scenario
             .add_creature(P1, "Multicolor flier", 2, 2)
-            .with_color(vec![Blue, Black])
+            .with_color(vec![ManaColor::Blue, ManaColor::Black])
             .flying()
             .id();
         let blue_ground = scenario
             .add_creature(P1, "Blue ground", 2, 2)
-            .with_color(vec![Blue])
+            .with_color(vec![ManaColor::Blue])
             .id();
         let black_ground = scenario
             .add_creature(P1, "Black ground", 2, 2)
-            .with_color(vec![Black])
+            .with_color(vec![ManaColor::Black])
             .id();
         let green = scenario
             .add_creature(P1, "Green flier", 2, 2)
-            .with_color(vec![Green])
+            .with_color(vec![ManaColor::Green])
             .flying()
             .id();
         let reach = scenario
             .add_creature(P1, "Blue with reach", 2, 2)
-            .with_color(vec![Blue])
+            .with_color(vec![ManaColor::Blue])
             .reach()
             .id();
         let artifact = scenario
             .add_creature(P1, "Flying noncreature", 2, 2)
             .as_artifact()
-            .with_color(vec![Blue])
+            .with_color(vec![ManaColor::Blue])
             .flying()
             .id();
         let mut runner = scenario.build();
