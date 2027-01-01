@@ -1904,7 +1904,6 @@ face = [
   { key = "wall of shards", class = "cost_wrong", clauses = ["Cumulative upkeep—An opponent gains 1 life."] },
   { key = "wall of souls", class = "target_wrong", clauses = ["Whenever this creature is dealt combat damage, it deals that much damage to target opponent or planeswalker."] },
   { key = "wall of stolen identity", class = "wrong_object", clauses = ["When you do, tap the copied creature", "and it doesn't untap during its controller's untap step for as long as you control this creature."] },
-  { key = "wallop", class = "dropped_qualifier", clauses = ["Destroy target blue or black creature with flying."] },
   { key = "war of the spark", class = "dropped_qualifier", clauses = ["I — Each player may put a planeswalker or Zombie card from War of the Spark from their hand or graveyard onto the battlefield."] },
   { key = "warbriar blessing", class = "target_wrong", clauses = ["When this Aura enters, enchanted creature fights up to one target creature you don't control."] },
   { key = "wardscale dragon", class = "missing_effect", clauses = ["As long as this creature is attacking, defending player can't cast spells."] },

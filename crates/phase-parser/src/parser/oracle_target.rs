@@ -4359,8 +4359,34 @@ fn parse_type_phrase_folding_unbound<'a>(
     let color_prop =
         parse_color_prefix(&lower[pos..]).or_else(|| parse_color_quality_prefix(&lower[pos..]));
     if let Some((ref prop, color_len)) = color_prop {
-        properties.push(prop.clone());
-        pos += color_len;
+        // CR 105.2 + CR 115.1a + CR 608.2c: In "blue or black creature with flying",
+        // both colors describe the same keyword-qualified noun. Group the adjectives
+        // before parsing that noun so the suffix stays local to it in a list of types.
+        let colors = match prop {
+            FilterProp::HasColor { .. } => terminated(parse_color_disjunction, space1)
+                .parse(&lower[pos..])
+                .ok(),
+            _ => None,
+        };
+        match colors {
+            Some((noun_input, FilterProp::AnyOf { props }))
+                if props.len() > 1
+                    && nom_target::parse_type_filter_word(noun_input).is_ok_and(
+                        |(after_noun, _)| {
+                            parse_without_keyword_suffix(after_noun).is_some()
+                                || parse_keyword_suffix(after_noun).is_some()
+                        },
+                    ) =>
+            {
+                property_disjunction_ranges.push((properties.len(), props.len()));
+                properties.extend(props);
+                pos = lower.len() - noun_input.len();
+            }
+            _ => {
+                properties.push(prop.clone());
+                pos += color_len;
+            }
+        }
     }
 
     // CR 109.3: Parse one or more comma-separated negation prefixes. A `non-`
@@ -23243,6 +23269,88 @@ mod tests {
                 _ => None,
             })
         })
+    }
+
+    fn assert_colored_creature_legs(
+        filter: &TargetFilter,
+        colors: &[ManaColor],
+        keywords: &[FilterProp],
+    ) {
+        let TargetFilter::Or { filters } = filter else {
+            panic!("expected Or filter, got {filter:?}");
+        };
+        assert_eq!(filters.len(), colors.len() * keywords.len());
+        for &color in colors {
+            for keyword in keywords {
+                assert!(
+                    filters.iter().any(|leg| {
+                        matches!(leg, TargetFilter::Typed(typed)
+                            if typed.type_filters == [TypeFilter::Creature]
+                                && typed.properties.len() == 2
+                                && leg_color(leg) == Some(color)
+                                && typed.properties.contains(keyword)
+                        )
+                    }),
+                    "missing {color:?} and {keyword:?} on the same creature in {filters:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wallop_shares_flying_across_color_alternatives() {
+        let parsed = crate::parser::parse_oracle_text(
+            "Destroy target blue or black creature with flying.",
+            "Wallop",
+            &[],
+            &["Sorcery".into()],
+            &[],
+        );
+        assert_eq!(parsed.abilities.len(), 1);
+        let Effect::Destroy { target, .. } = parsed.abilities[0].effect.as_ref() else {
+            panic!("expected Destroy, got {:?}", parsed.abilities[0].effect);
+        };
+        let (filter, rest) = parse_target("target blue or black creature with flying");
+        assert!(rest.is_empty(), "remainder: {rest:?}");
+        assert_eq!(target, &filter);
+        assert_colored_creature_legs(
+            target,
+            &[ManaColor::Blue, ManaColor::Black],
+            &[FilterProp::WithKeyword {
+                value: Keyword::Flying,
+            }],
+        );
+    }
+
+    #[test]
+    fn shared_colors_keep_negative_and_disjunctive_keyword_suffixes() {
+        // Unprinted grammar combinations. Pair Wallop's color list with Rock Slide's
+        // negative qualifier or the independent keyword disjunction tested for combat status.
+        let (negative, rest) = parse_target("target blue or black creature without flying");
+        assert!(rest.is_empty(), "remainder: {rest:?}");
+        assert_colored_creature_legs(
+            &negative,
+            &[ManaColor::Blue, ManaColor::Black],
+            &[FilterProp::WithoutKeyword {
+                value: Keyword::Flying,
+            }],
+        );
+
+        let (alternatives, rest) =
+            parse_target("target white, blue, or black creature with flying or vigilance");
+        assert!(rest.is_empty(), "remainder: {rest:?}");
+        assert_colored_creature_legs(
+            &alternatives,
+            &[ManaColor::White, ManaColor::Blue, ManaColor::Black],
+            &[
+                FilterProp::WithKeyword {
+                    value: Keyword::Flying,
+                },
+                FilterProp::WithKeyword {
+                    value: Keyword::Vigilance,
+                },
+            ],
+        );
     }
 
     #[test]
