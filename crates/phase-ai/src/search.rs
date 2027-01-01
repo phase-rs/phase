@@ -36473,6 +36473,59 @@ mod land_root_tests {
     }
 
     #[test]
+    fn timing_keeps_covered_spell_after_holding_bounce_land() {
+        let config =
+            create_config_for_players(AiDifficulty::Hard, Platform::Native, 2).into_measurement(42);
+        for reverse in [false, true] {
+            let mut s = GameScenario::new_n_player(2, 42);
+            s.at_phase(Phase::PreCombatMain);
+            s.add_real_card(P0, "Island", Zone::Battlefield, db());
+            for p in [P0, P1] {
+                for _ in 0..6 {
+                    s.add_real_card(p, "Wastes", Zone::Library, db());
+                }
+            }
+            let mut hand = ["Island", H, CHAMBER, "Preordain"];
+            if reverse {
+                hand.reverse();
+            }
+            let mut ids = hand.map(|name| s.add_real_card(P0, name, Zone::Hand, db()));
+            if reverse {
+                ids.reverse();
+            }
+            let [island, specimen, chamber, preordain] = ids;
+            let runner = s.build();
+            let state = runner.state();
+            let mut root = RootScoringContext::default();
+            let rows = score_candidates_core_for_root(
+                &RootPriorityDomain::new(state, P0),
+                &config,
+                &AiSession::arc_from_game(state),
+                None,
+                &mut root,
+                RootReuse::Fresh,
+                RootScoringPass::new(PromptAnswerValidation::EachCandidate),
+            );
+            assert_eq!(
+                root.held_lands.unwrap().0,
+                [(chamber, state.objects[&chamber].card_id)]
+            );
+            assert!(matches!(root.accepted_depths.as_slice(), [Some(_)]));
+            let land_score = |id| {
+                rows.iter()
+                    .find(|(action, _)| matches!(action, GameAction::PlayLand { object_id, .. } if *object_id == id))
+                    .expect("land play offered")
+                    .1
+            };
+            assert!(land_score(island).is_finite());
+            assert_eq!(land_score(specimen), f64::NEG_INFINITY);
+            assert!(rows.iter().any(|(action, score)| matches!(action,
+                GameAction::CastSpell { object_id, .. } if *object_id == preordain
+            ) && score.is_finite()));
+        }
+    }
+
+    #[test]
     fn plays_uncovered_color() {
         let red = "Shatterskull Smashing";
         spell_hand(SpellHand {
