@@ -368,9 +368,7 @@ pub fn resolve(
         _ => (1, Some(ability.controller)),
     };
     // CR 608.2b: a declared player whose target was illegal draws nothing.
-    // CR 800.4a: a queued drawer can leave during another player's replacement.
-    let Some(drawing_player) = drawing_player.filter(|&p| crate::game::players::is_alive(state, p))
-    else {
+    let Some(drawing_player) = drawing_player else {
         // CR 608.2b + CR 608.2c: as above.
         state.last_effect_count = Some(0);
         return Ok(());

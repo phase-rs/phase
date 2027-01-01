@@ -13,6 +13,7 @@ use engine::types::zones::Zone;
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
 const SKEINS: &str = "Each player draws two cards.";
+const NOTION_THIEF: &str = "Flash\nIf an opponent would draw a card except the first one they draw in each of their draw steps, instead that player skips that draw and you draw a card.";
 const IMP: &str = "Flying\nWhenever this creature deals combat damage to a creature, destroy that creature.\nDredge 5 (If you would draw a card, you may mill five cards instead. If you do, return this card from your graveyard to your hand.)";
 
 fn board(format: FormatConfig) -> GameScenario {
@@ -136,9 +137,30 @@ fn old_parked_draws_without_team_markers_finish_in_seat_order() {
     assert_complete(legacy.state());
 }
 
-// CR 608.2h + CR 608.2i: all players use the same completed discard maximum.
+// CR 608.2h: what Notion Thief takes from P0 doesn't raise the other differences.
 #[test]
-fn windfall_freezes_the_maximum_before_ordering() {
+fn tales_settles_every_difference_before_the_first_draw() {
+    const TEXT: &str = "Each player with fewer cards in hand than the player with the most cards in hand draws cards equal to the difference.";
+    let mut s = board(FormatConfig::two_headed_giant());
+    for p in [P0, P2, P2, P2, P3, P3, P3] {
+        s.add_land_to_hand(p, "Forest");
+    }
+    s.add_creature_from_oracle(P2, "Notion Thief", 3, 1, NOTION_THIEF);
+    let id = s
+        .add_spell_to_hand_from_oracle(P0, "Tales of the Ancestors", false, TEXT)
+        .id();
+    let mut r = s.build();
+    r.cast(id).commit();
+    pass_until_prompt(&mut r);
+    draw_order(&r, P0, &[P0, P1]);
+    // P0 is two cards short, P1 three.
+    assert_eq!(draws(&r.act(pick_drawer(P0)).unwrap().events), [P2; 5]);
+    assert_complete(r.state());
+}
+
+// CR 608.2i: all players use the same completed discard maximum.
+#[test]
+fn windfall_draws_the_maximum_for_every_teammate() {
     const TEXT: &str = "Each player discards their hand, then draws cards equal to the greatest number of cards a player discarded this way.";
     let mut s = board(FormatConfig::two_headed_giant());
     for p in [P0, P1, P1, P1, P2, P2] {
@@ -177,9 +199,8 @@ fn cut_a_deal_keeps_the_whole_clause_drawer_count() {
 // CR 614.6: replacements change delivery after the team's choice.
 #[test]
 fn notion_thief_redirects_the_ordered_opponents_draws() {
-    const TEXT: &str = "Flash\nIf an opponent would draw a card except the first one they draw in each of their draw steps, instead that player skips that draw and you draw a card.";
     let mut s = board(FormatConfig::two_headed_giant());
-    s.add_creature_from_oracle(P0, "Notion Thief", 3, 1, TEXT);
+    s.add_creature_from_oracle(P0, "Notion Thief", 3, 1, NOTION_THIEF);
     let mut r = skeins(s);
     draw_order(&r, P0, &[P0, P1]);
     r.act(pick_drawer(P1)).unwrap();
