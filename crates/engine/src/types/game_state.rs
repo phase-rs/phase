@@ -30685,32 +30685,23 @@ impl PreparedPersistedGameState {
             )?;
         }
         // CR 607.2c: like the tap counts, decided on both boards once the callback
-        // has installed the current "created with" abilities. CR 734.1: so are the
-        // boards that canceling an open cast or activation would bring back.
+        // has installed the current "created with" abilities.
         if let Some(unattributed) = &self.unattributed_tokens {
             crate::game::exile_links::refuse_unknown_token_creators(
                 &state,
                 unattributed,
                 card_db.as_deref(),
             )?;
-            crate::game::exile_links::settle_tokens_of_open_reversals(
-                &mut state,
-                card_db.as_deref(),
-            )?;
         }
         if let Some((checkpoint, unattributed)) = state
             .payment_transaction
-            .as_deref_mut()
-            .and_then(|transaction| transaction.recovered.as_deref_mut())
+            .as_deref()
+            .and_then(|transaction| transaction.recovered.as_deref())
             .zip(self.checkpoint_unattributed_tokens.as_ref())
         {
             crate::game::exile_links::refuse_unknown_token_creators(
                 &checkpoint.state,
                 unattributed,
-                card_db.as_deref(),
-            )?;
-            crate::game::exile_links::settle_tokens_of_open_reversals(
-                &mut checkpoint.state,
                 card_db.as_deref(),
             )?;
         }
@@ -30768,6 +30759,24 @@ impl PreparedPersistedGameState {
             .and_then(|transaction| transaction.recovered.as_deref_mut())
         {
             checkpoint.state.validate_restored_kicker_offer()?;
+        }
+        // CR 734.1 + CR 607.2c: the boards that canceling an open cast or activation
+        // would bring back, which need the applied layers as well.
+        if self.unattributed_tokens.is_some() {
+            crate::game::exile_links::settle_tokens_of_open_reversals(
+                &mut state,
+                card_db.as_deref(),
+            )?;
+            if let Some(checkpoint) = state
+                .payment_transaction
+                .as_deref_mut()
+                .and_then(|transaction| transaction.recovered.as_deref_mut())
+            {
+                crate::game::exile_links::settle_tokens_of_open_reversals(
+                    &mut checkpoint.state,
+                    card_db.as_deref(),
+                )?;
+            }
         }
         // Check after rehydration and layer reconciliation, so only functioning
         // hand-size sources compete. The recovery checkpoint is restored state

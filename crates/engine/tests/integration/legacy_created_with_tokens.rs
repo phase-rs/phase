@@ -19,6 +19,7 @@ use engine::types::game_state::{
     PersistedRestoreError, PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -38,6 +39,8 @@ const ARTISANS: &str = "Faerie Artisans";
 const BEARS: &str = "Grizzly Bears";
 const GIANT: &str = "Hill Giant";
 const SPITE: &str = "Kaervek's Spite";
+const ALTAR: &str = "Ashnod's Altar";
+const THRILL: &str = "Thrill of Possibility";
 
 fn db() -> &'static Arc<CardDatabase> {
     static DB: LazyLock<Arc<CardDatabase>> =
@@ -699,4 +702,130 @@ fn a_token_of_unknown_origin_that_a_cancelled_cast_would_return_is_refused() {
             assert!(made.contains(&refused_token(&old)));
         }
     }
+}
+
+/// CR 601.2g + CR 734.1: the copy token is sacrificed for mana while Thrill of Possibility ("As an
+/// additional cost to cast this spell, discard a card.") still waits for its other payments. The
+/// save's inverse applies only once one of them is made, after the load.
+#[test]
+fn a_token_sacrificed_in_the_mana_window_is_linked_again() {
+    for same_turn in [true, false] {
+        let mut runner = board(&[ARTISANS, ALTAR], &[THRILL, BEARS, "Plains"]);
+        let [artisans, altar] = [ARTISANS, ALTAR].map(|name| permanent(&runner, name));
+        play_until(&mut runner, P1, Phase::PreCombatMain);
+        fund(&mut runner, P1);
+        let giant = hand_card(&runner, P1, GIANT);
+        cast(&mut runner, P1, giant, None);
+        let copy = only(tokens(&runner, P0, GIANT));
+        let born = runner.state().objects[&copy].linked_ability_source;
+        assert_eq!(born.unwrap().creator.object_id, artisans);
+        if !same_turn {
+            play_until(&mut runner, P0, Phase::PreCombatMain);
+        }
+        let thrill = hand_card(&runner, P0, THRILL);
+        give_priority(&mut runner, P0);
+        fund(&mut runner, P0);
+        let card_id = runner.state().objects[&thrill].card_id;
+        for action in [
+            GameAction::CastSpell {
+                object_id: thrill,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Manual,
+            },
+            GameAction::ActivateAbility {
+                source_id: altar,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            },
+            GameAction::SelectCards { cards: vec![copy] },
+        ] {
+            runner.act(action).expect("the cast goes on");
+        }
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+            "reach: the mana window, got {:?}",
+            runner.state().waiting_for
+        );
+        assert_eq!(runner.state().objects[&copy].zone, Zone::Graveyard, "reach");
+
+        let old = as_old_writer(&save(&runner));
+        if !same_turn {
+            assert_eq!(refused_token(&old), copy);
+            continue;
+        }
+        let mut runner = restore(&old).expect("the older save restores");
+        runner
+            .act(GameAction::PassPriority)
+            .expect("the mana is paid");
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::PayCost {
+                    kind: PayCostKind::Discard,
+                    ..
+                }
+            ),
+            "reach: the discard, got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::CancelCast)
+            .expect("the cast is canceled");
+        assert!(
+            on_battlefield(&runner, copy),
+            "reach: the cancel returns it"
+        );
+        assert_eq!(runner.state().objects[&copy].linked_ability_source, born);
+    }
+}
+
+/// CR 734.1 + CR 613.1f: the inverse edits were recorded against granted keywords, which the
+/// refreshed card faces lack until the layers are applied again. No permanent here refers to
+/// created tokens, so the save must load. Knighthood ("Creatures you control have first strike.")
+/// and Mass Hysteria ("All creatures have haste.") grant the keywords of P1's Bears.
+#[test]
+fn an_open_cast_that_ended_a_granted_keyword_still_loads() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for _ in 0..12 {
+            scenario.add_real_card(player, "Plains", Zone::Library, db());
+        }
+    }
+    scenario.add_real_card(P1, "Knighthood", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P1, BEARS, Zone::Battlefield, db());
+    let hysteria = scenario.add_real_card(P0, "Mass Hysteria", Zone::Battlefield, db());
+    for name in ["Raise the Alarm", SPITE, GIANT, BEARS] {
+        scenario.add_real_card(P0, name, Zone::Hand, db());
+    }
+    let mut runner = scenario.build();
+    install_card_db(runner.state_mut(), Arc::clone(db()));
+    p0_casts(&mut runner, "Raise the Alarm", None);
+    let made = soldiers(&runner);
+    play_until(&mut runner, P1, Phase::PreCombatMain);
+    let keywords = |runner: &GameRunner| runner.state().objects[&bears].keywords.clone();
+    let granted = keywords(&runner);
+    assert_eq!(
+        granted.iter().cloned().collect::<Vec<_>>(),
+        [Keyword::FirstStrike, Keyword::Haste],
+        "reach: haste is the later of the two entries"
+    );
+    spite_at_the_discard(&mut runner, &[hysteria, made[0], made[1]]);
+    assert_eq!(
+        keywords(&runner).iter().cloned().collect::<Vec<_>>(),
+        [Keyword::FirstStrike],
+        "reach: the sacrifice ended the later grant"
+    );
+
+    // The board has no reader, so only the envelope marker and the links tell the old save apart.
+    let mut old = save(&runner);
+    old.as_object_mut().unwrap().remove("token_link_format");
+    assert!(!reads_created_tokens(&old) && !old.to_string().contains("linked_ability_source"));
+    let mut runner = restore(&old).expect("no permanent reads the link");
+    runner
+        .act(GameAction::CancelCast)
+        .expect("the cast is canceled");
+    assert_eq!(soldiers(&runner), made);
+    assert_eq!(keywords(&runner), granted);
 }

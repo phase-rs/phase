@@ -570,11 +570,13 @@ pub(super) fn restore_sparse_cast_fields(
 }
 
 /// CR 734.1: the boards that canceling the open cast, its current payment or the
-/// open activation would bring back. The live state is not changed.
+/// open activation would bring back, now or once a later payment makes the whole
+/// cast's recorded inverse apply. `state` has its layers applied, as the edits were
+/// recorded against derived values. It is not changed.
 pub(super) fn boards_after_cancel(state: &GameState) -> Vec<Result<GameState, EngineError>> {
     let cast = state.spell_cast_reversal.as_deref();
     let whole_cast = cast
-        .filter(|cast| cast.cost_mutations && !cast.library_undo_forbidden)
+        .filter(|cast| !cast.library_undo_forbidden && !cast.undo.is_empty())
         .map(|cast| &cast.undo);
     let payment = cast
         .and_then(|cast| cast.payment.as_deref())
