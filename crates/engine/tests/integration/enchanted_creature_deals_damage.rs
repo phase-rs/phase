@@ -22,7 +22,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -36,6 +36,8 @@ const ENSLAVE_MANA: [ManaType; 6] = [ManaType::Black; 6];
 const AURA_GRAFT_MANA: [ManaType; 2] = [ManaType::Blue; 2];
 const NATURALIZE_MANA: [ManaType; 2] = [ManaType::Green; 2];
 const BOLT_BEND_MANA: [ManaType; 4] = [ManaType::Red; 4];
+
+const MARTYRS_CAUSE: &str = "Sacrifice a creature: The next time a source of your choice would deal damage to any target this turn, prevent that damage.";
 
 fn main_phase() -> GameScenario {
     let mut scenario = GameScenario::new();
@@ -747,6 +749,151 @@ fn dizzying_gaze_phased_out_host_forecasts_and_deals_nothing() {
         };
         assert_eq!(hits(&events), expected, "phased out: {phased_out}");
         assert_eq!(zone(&runner, flier), end_zone, "phased out: {phased_out}");
+    }
+}
+
+/// P1 responds to the one ability on the stack with Martyr's Cause, sacrificing `fodder` to
+/// protect `protected` from `source`, and it resolves.
+fn shield_from(
+    runner: &mut GameRunner,
+    cause: ObjectId,
+    protected: ObjectId,
+    fodder: ObjectId,
+    source: ObjectId,
+) {
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: cause,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 activates Martyr's Cause");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { player: P1, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(protected)),
+        })
+        .expect("any target includes a creature");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayCost {
+                player: P1,
+                kind: PayCostKind::Sacrifice,
+                ..
+            }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![fodder],
+        })
+        .expect("P1 sacrifices the fodder");
+    resolve_top_to_prompt(runner);
+    let WaitingFor::DamageSourceChoice {
+        player, options, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected the source choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P1);
+    assert!(options.contains(&source), "{options:?}");
+    runner
+        .act(GameAction::ChooseDamageSource { source })
+        .expect("the source is offered");
+    assert_eq!(runner.state().stack.len(), 1, "the first ability waits");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+}
+
+/// CR 609.7a + CR 615.8 + CR 608.2h: Hill Giant, not Dizzying Gaze, is the damage's source,
+/// so a shield for Hill Giant stops the forecast hit and the dealt one, and a shield for the
+/// Aura stops neither. CR 400.7: a Hill Giant blinked after it was named still deals the
+/// damage as the object that was named.
+#[test]
+fn dizzying_gaze_forecast_reads_a_shield_for_the_enchanted_creature() {
+    for (label, shield, blinked, prevented) in [
+        ("no shield", None, false, false),
+        ("names Hill Giant", Some("Hill Giant"), false, true),
+        (
+            "names Hill Giant, then Hill Giant is blinked",
+            Some("Hill Giant"),
+            true,
+            true,
+        ),
+        ("names Dizzying Gaze", Some("Dizzying Gaze"), false, false),
+    ] {
+        let mut scenario = main_phase();
+        let giant = printed(&mut scenario, P0, "Hill Giant", Zone::Battlefield);
+        let gaze = printed(&mut scenario, P0, "Dizzying Gaze", Zone::Hand);
+        let cloudshift = printed(&mut scenario, P0, "Cloudshift", Zone::Hand);
+        let flier = printed(&mut scenario, P1, "Flying Men", Zone::Battlefield);
+        let fodder = printed(&mut scenario, P1, "Memnite", Zone::Battlefield);
+        let cause = scenario
+            .add_enchantment_from_oracle(P1, "Martyr's Cause", MARTYRS_CAUSE)
+            .id();
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+        );
+        let mut runner = scenario.build();
+        cast_at(&mut runner, P0, gaze, &[ManaType::Red], giant);
+        settle(&mut runner);
+        activate_gaze(&mut runner, gaze, flier);
+        let target = TargetRef::Object(flier);
+        let lethal = (vec![target.clone()], Some(1), true);
+        assert_eq!(forecast(&runner, flier), lethal, "{label}: before a shield");
+
+        let giant_incarnation = incarnation(&runner, giant);
+        if let Some(name) = shield {
+            let source = [giant, gaze]
+                .into_iter()
+                .find(|id| runner.state().objects[id].name == name)
+                .expect("the named source is on the battlefield");
+            shield_from(&mut runner, cause, flier, fodder, source);
+        }
+        if blinked {
+            respond(&mut runner, cloudshift, &[ManaType::White], giant);
+            assert_eq!(zone(&runner, giant), Zone::Battlefield, "{label}");
+            assert_ne!(incarnation(&runner, giant), giant_incarnation, "{label}");
+        }
+
+        let (expected_forecast, expected_hits, end_zone) = if prevented {
+            ((vec![], None, false), vec![], Zone::Battlefield)
+        } else {
+            (
+                lethal,
+                vec![(giant, Some(giant_incarnation), target, 1)],
+                Zone::Graveyard,
+            )
+        };
+        assert_eq!(forecast(&runner, flier), expected_forecast, "{label}");
+
+        let events = settle(&mut runner);
+        assert_eq!(hits(&events), expected_hits, "{label}");
+        assert_eq!(zone(&runner, flier), end_zone, "{label}");
+        if prevented {
+            assert_eq!(marked(&runner, flier), 0, "{label}");
+        }
     }
 }
 

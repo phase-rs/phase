@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 
 use engine::game::combat::AttackTarget;
+use engine::game::effects::stack_reach::stack_entry_node_reach;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
@@ -57,6 +58,7 @@ const CRYPT_RATS: &str = "{X}: This creature deals X damage to each creature and
 const PRODIGAL_PYROMANCER: &str = "{T}: This creature deals 1 damage to any target.";
 const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
 const SHOCK: &str = "Shock deals 2 damage to any target.";
+const PREY_UPON: &str = "Target creature you control fights target creature you don't control. (Each deals damage equal to its power to the other.)";
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
 const DISENCHANT: &str = "Destroy target artifact or enchantment.";
 const JACE_BELEREN: &str = "[+2]: Each player draws a card.\n[−1]: Target player draws a card.\n[−10]: Target player mills twenty cards.";
@@ -1160,6 +1162,100 @@ fn martyrs_cause_protects_only_its_target() {
     pyrohemia_hit(&mut runner, source);
     assert_eq!(lives(&runner), [19, 18, 18]);
     assert_eq!(damage_on(&runner, giant), 2);
+}
+
+/// Everything the top of the stack is forecast to act on.
+fn forecast_recipients(runner: &GameRunner) -> Vec<TargetRef> {
+    let state = runner.state();
+    let entry = state.stack.last().expect("something on the stack");
+    stack_entry_node_reach(state, entry)
+        .into_iter()
+        .flat_map(|node| node.acted_on)
+        .collect()
+}
+
+/// CR 609.7a + CR 701.14a: a pending spell's or fighter's damage is forecast against a shield
+/// for that source, as it is dealt.
+#[test]
+fn a_pending_hit_is_forecast_against_the_shield_for_its_source() {
+    for fight in [false, true] {
+        for shielded in [false, true] {
+            let label = format!("fight: {fight}, shielded: {shielded}");
+            let mut scenario = board();
+            let cause = scenario
+                .add_enchantment_from_oracle(P0, "Martyr's Cause", MARTYRS_CAUSE)
+                .id();
+            let lions = scenario.add_creature(P0, "Savannah Lions", 2, 1).id();
+            let memnite = scenario.add_creature(P0, "Memnite", 1, 1).id();
+            let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+            let shock = red_instant(&mut scenario, P1, "Shock", SHOCK);
+            let prey = scenario
+                .add_spell_to_hand_from_oracle(P0, "Prey Upon", false, PREY_UPON)
+                .id();
+            let mut runner = scenario.build();
+
+            let (source, recipients) = if fight {
+                runner.cast(prey).target_objects(&[lions, giant]).commit();
+                (
+                    giant,
+                    vec![TargetRef::Object(lions), TargetRef::Object(giant)],
+                )
+            } else {
+                give_priority(&mut runner, P1);
+                runner.cast(shock).target_object(lions).commit();
+                (shock, vec![TargetRef::Object(lions)])
+            };
+            assert_eq!(runner.state().stack.len(), 1, "{label}");
+            assert_eq!(forecast_recipients(&runner), recipients, "{label}");
+
+            if shielded {
+                announce(&mut runner, P0, cause);
+                choose_target(&mut runner, TargetRef::Object(lions));
+                assert!(
+                    matches!(
+                        runner.state().waiting_for,
+                        WaitingFor::PayCost {
+                            player: P0,
+                            kind: PayCostKind::Sacrifice,
+                            ..
+                        }
+                    ),
+                    "{label}: got {:?}",
+                    runner.state().waiting_for
+                );
+                act(
+                    &mut runner,
+                    GameAction::SelectCards {
+                        cards: vec![memnite],
+                    },
+                );
+                resolve_top(&mut runner);
+                choose_source(&mut runner, source);
+                assert_eq!(runner.state().stack.len(), 1, "{label}");
+                // A node that a replacement may apply to is not answered, so the fight's
+                // other hit, on Hill Giant, is left out too.
+                assert_eq!(
+                    forecast_recipients(&runner),
+                    Vec::<TargetRef>::new(),
+                    "{label}"
+                );
+            }
+
+            resolve_top(&mut runner);
+            assert_quiet(&runner);
+            let lions_zone = if shielded {
+                Zone::Battlefield
+            } else {
+                Zone::Graveyard
+            };
+            assert_eq!(zone_of(&runner, lions), lions_zone, "{label}");
+            assert_eq!(
+                damage_on(&runner, giant),
+                if fight { 2 } else { 0 },
+                "{label}"
+            );
+        }
+    }
 }
 
 /// CR 608.2b: with its only target gone, Sanctum Guardian's ability does not resolve: no source

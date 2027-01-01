@@ -8890,8 +8890,9 @@ pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionSco
 /// whom it reaches. Bound once for `stack_reach`, through the bindings `resolve` uses.
 #[derive(Default)]
 pub(super) struct PendingDamage {
-    /// CR 120.2b: empty where no object deals the damage.
-    pub(super) dealers: Vec<ObjectId>,
+    /// CR 120.2b: empty where no object deals the damage. Each dealer is paired with the
+    /// incarnation it was bound as (CR 400.7), or `None` where no object could be read.
+    pub(super) dealers: Vec<(ObjectId, Option<u64>)>,
     pub(super) recipients: Vec<TargetRef>,
     /// CR 608.2h: a single dealer's live or last-known characteristics.
     pub(super) dealer_snapshot: Option<DamageContextSnapshot>,
@@ -8913,7 +8914,10 @@ impl PendingDamage {
             Some(DamageSource::EachTarget) => each_target_damage_split(state, ability, target)
                 .filter(|(_, dealers)| !dealers.is_empty())
                 .map(|(recipient, dealers)| Self {
-                    dealers,
+                    dealers: dealers
+                        .into_iter()
+                        .map(|id| (id, state.objects.get(&id).map(|object| object.incarnation)))
+                        .collect(),
                     recipients: vec![recipient],
                     dealer_snapshot: None,
                 })
@@ -8931,7 +8935,10 @@ impl PendingDamage {
                         .as_ref()
                         .filter(|_| target_subject_is_current(state, ability))
                         .map(DamageContextSnapshot::from),
-                    dealers: dealer.map(|ctx| ctx.source_id).into_iter().collect(),
+                    dealers: dealer
+                        .map(|ctx| (ctx.source_id, ctx.source_incarnation))
+                        .into_iter()
+                        .collect(),
                 }
             }
             // CR 120.1 + CR 702.26b: a named object that isn't there, such as a phased-out
@@ -8952,7 +8959,7 @@ impl PendingDamage {
                 Self {
                     recipients: damage_recipients_from(state, ability, pin),
                     dealer_snapshot: Some(DamageContextSnapshot::from(&dealer)),
-                    dealers: vec![dealer.source_id],
+                    dealers: vec![(dealer.source_id, dealer.source_incarnation)],
                 }
             }
         })
@@ -18581,10 +18588,10 @@ Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each 
         };
         let player = vec![TargetRef::Player(PlayerId(1))];
         for (damage_source, legal_sources, illegal_sources) in [
-            (None, vec![ObjectId(99)], vec![ObjectId(99)]),
+            (None, vec![(ObjectId(99), None)], vec![(ObjectId(99), None)]),
             (
                 Some(DamageSource::EachTarget),
-                vec![ObjectId(1), ObjectId(2)],
+                vec![(ObjectId(1), None), (ObjectId(2), None)],
                 vec![],
             ),
         ] {

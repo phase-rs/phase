@@ -1013,14 +1013,18 @@ fn proposed_events(
         TargetRef::Object(_) => None,
     });
     let source = Some(bound.source_id);
-    let damage = |source_id: ObjectId, target: TargetRef| ProposedEvent::Damage {
-        source_id,
-        target,
-        amount: 1,
-        is_combat: false,
-        source_name: None,
-        source_incarnation: None,
-        applied: Default::default(),
+    // CR 400.7 + CR 609.7a: a shield for a chosen source matches the object the dealer was
+    // bound as, so the event carries that incarnation, as the resolver's does.
+    let damage = |(source_id, source_incarnation): (ObjectId, Option<u64>), target: TargetRef| {
+        ProposedEvent::Damage {
+            source_id,
+            target,
+            amount: 1,
+            is_combat: false,
+            source_name: None,
+            source_incarnation,
+            applied: Default::default(),
+        }
     };
     let add_counters = |counter_type: &CounterType, ability_tag: Option<AbilityTag>| {
         objects
@@ -1058,10 +1062,10 @@ fn proposed_events(
         Effect::DealDamage { .. } => pending_damage
             .into_iter()
             .flat_map(|pending| pending.dealers.iter().copied())
-            .flat_map(|source_id| {
+            .flat_map(|dealer| {
                 acted_on
                     .iter()
-                    .map(move |target| damage(source_id, target.clone()))
+                    .map(move |target| damage(dealer, target.clone()))
             })
             .collect(),
         // CR 701.14a + CR 701.14c: each fighter deals damage to the other, and
@@ -1070,9 +1074,11 @@ fn proposed_events(
             .ok()
             .flatten()
             .map(|(subject, fought)| {
+                let fighter =
+                    |id: ObjectId| (id, board.objects.get(&id).map(|object| object.incarnation));
                 vec![
-                    damage(subject, TargetRef::Object(fought)),
-                    damage(fought, TargetRef::Object(subject)),
+                    damage(fighter(subject), TargetRef::Object(fought)),
+                    damage(fighter(fought), TargetRef::Object(subject)),
                 ]
             })
             .unwrap_or_default(),
