@@ -203,8 +203,9 @@ fn call_damage_control_land_mode_unavailable_without_land_card() {
             } => {
                 // CR 700.2a: land mode (index 3) has no legal target -> unavailable.
                 assert!(
-                    unavailable_modes.contains(&3),
-                    "land mode must be unavailable without a land card in the graveyard, \
+                    unavailable_modes
+                        .contains(&engine::types::game_state::UnavailableMode::no_legal_target(3)),
+                    "land mode must be unavailable (NoLegalTarget) without a land card in the graveyard, \
                      got unavailable_modes={unavailable_modes:?}"
                 );
                 assert!(

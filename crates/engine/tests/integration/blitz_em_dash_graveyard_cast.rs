@@ -2637,21 +2637,32 @@ fn bestow_with_a_tax_free_target_is_offered_and_enchanting_terror_is_refused_at_
         })
         .expect("Terror is a legal creature to enchant");
     assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::CollectEvidenceChoice { .. }
-        ),
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
         "no Defiler alongside Terror's tax at 4 life, got {:?}",
         runner.state().waiting_for
     );
+    let mut cancelled = GameRunner::from_state(runner.state().clone());
+    cancelled
+        .act(GameAction::CancelCast)
+        .expect("cancel before committing the unfunded cost");
+    assert_eq!(cancelled.state().objects[&phoenix].zone, Zone::Graveyard);
+    assert_eq!(cancelled.life(P0), 4);
+    for id in &evidence {
+        assert_eq!(cancelled.state().objects[id].zone, Zone::Graveyard);
+    }
+    // CR 601.2g: a short pool keeps the mana window, as for any other spell.
+    let refused = runner
+        .act(GameAction::PassPriority)
+        .expect_err("the unfunded pass is refused");
     assert!(
-        runner
-            .act(GameAction::SelectCards {
-                cards: evidence.clone(),
-            })
-            .is_err(),
-        "the {{R}} can't be paid without the Defiler"
+        format!("{refused:?}").contains("Cannot pay mana cost"),
+        "{refused:?}"
     );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    assert!(runner.state().pending_cast.is_some());
     runner
         .act(GameAction::CancelCast)
         .expect("the refused cast is cancelled");

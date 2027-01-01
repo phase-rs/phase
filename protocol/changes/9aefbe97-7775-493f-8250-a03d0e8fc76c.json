@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "SpellContext gains triggering_spell_target, the Golem a Precursor Golem trigger's spell targeted when it was cast; an older peer drops it and cannot tell which Golem to leave out of the copies once that spell's target has changed"
+}

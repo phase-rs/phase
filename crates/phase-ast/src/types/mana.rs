@@ -2362,6 +2362,9 @@ impl ManaCost {
 }
 
 /// Parse an MTGJSON mana cost string (e.g. "{2}{W}{U}") into the engine's ManaCost type.
+///
+/// This reader also serves derived augment activation costs and token preset
+/// mana costs. Keyword costs have a separate reader that rejects unread text.
 pub fn parse_mtgjson_mana_cost(s: &str) -> ManaCost {
     let s = s.trim();
     if s.is_empty() {

@@ -574,6 +574,7 @@ pub(crate) fn effect_polarity(effect: &Effect) -> EffectPolarity {
         | Effect::Dig { .. }
         | Effect::Discard { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Double { .. }
         | Effect::ModifyAnnouncedX { .. }
@@ -740,7 +741,12 @@ pub(crate) fn extract_target_filter(effect: &Effect) -> Option<&TargetFilter> {
         | Effect::Bounce { target, .. }
         | Effect::Counter { target, .. }
         | Effect::GainControl { target, .. }
-        | Effect::PhaseOut { target }
+        // CR 115.10a + CR 702.26a: only Single-scope phase-out exposes a
+        // selectable target; the All population is untargeted.
+        | Effect::PhaseOut {
+            scope: EffectScope::Single,
+            target,
+        }
         | Effect::Fight { target, .. }
         | Effect::Goad { target }
         | Effect::ChangeZone { target, .. }
@@ -3158,6 +3164,25 @@ mod suspect_scope_tests {
             extract_target_filter(&remove(engine::types::ability::CounterRemovalScope::All))
                 .is_none(),
             "mass RemoveCounter{{All}} (Aether Snap) is a population effect, not target-filtered"
+        );
+    }
+
+    // CR 115.10a + CR 702.26a: mass phase-out ("all permanents you control
+    // phase out") is an untargeted population; only `EffectScope::Single`
+    // exposes a selectable target, matching the engine's `target_filter()`.
+    #[test]
+    fn extract_target_filter_only_for_single_scope_phase_out() {
+        let phase_out = |scope| Effect::PhaseOut {
+            target: TargetFilter::Typed(TypedFilter::creature()),
+            scope,
+        };
+        assert!(
+            extract_target_filter(&phase_out(EffectScope::Single)).is_some(),
+            "single-scope PhaseOut must expose a selectable target"
+        );
+        assert!(
+            extract_target_filter(&phase_out(EffectScope::All)).is_none(),
+            "mass PhaseOut{{All}} is a population effect, not target-filtered"
         );
     }
 }
