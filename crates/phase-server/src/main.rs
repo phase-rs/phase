@@ -658,29 +658,29 @@ struct LapseRule {
     both_absent: Option<PlayerId>,
 }
 
-/// The sweep's rule step, under the draft guard alone: an entry, by game code,
-/// for each expired game that any draft binding names, holding its lapse rule
-/// when one can be derived. The entry alone keeps the game on the draft path
-/// of [`prepare_disconnect_terminals`]. It saves nothing: the lapse itself is
-/// read under the game's lease, where the terminal that records it is built.
+/// The sweep's rule step, under the draft guard alone: the lapse rule of each
+/// expired game a draft pairing is bound to, by game code. It saves nothing:
+/// the lapse itself is read under the game's lease, where the terminal that
+/// records it is built.
 async fn draft_match_lapse_rules(
     draft: &DraftSettlement,
     expired: &[ExpiredDisconnect],
-) -> HashMap<String, Option<LapseRule>> {
+) -> HashMap<String, LapseRule> {
     let manager = draft.scheduler.draft_state.lock().await;
     expired
         .iter()
         .filter_map(|expired| {
             let (draft_code, match_id) = manager.binding_for_game_code(&expired.game_code)?;
-            let rule = manager.sessions.get(&draft_code).and_then(|session| {
-                let binding = session.active_matches.get(&match_id)?.clone();
-                let both_absent = lapse_rule_for(session, &match_id)?;
-                Some(LapseRule {
+            let session = manager.sessions.get(&draft_code)?;
+            let binding = session.active_matches.get(&match_id)?.clone();
+            let both_absent = lapse_rule_for(session, &match_id)?;
+            Some((
+                expired.game_code.clone(),
+                LapseRule {
                     binding,
                     both_absent,
-                })
-            });
-            Some((expired.game_code.clone(), rule))
+                },
+            ))
         })
         .collect()
 }
@@ -8658,117 +8658,74 @@ fn a_seat_still_in_has_lapsed(
     })
 }
 
-/// The terminal of one expired started game and the lease it was read under,
-/// if the game can be locked without waiting and a seat still in it has lapsed.
-/// A game a draft pairing is bound to has its terminal name the winner its
-/// lapse decides ([`grace_terminal_winner`], under `rule`), read under the
-/// game lease that builds the terminal's artifact, so the terminal is the
-/// lapse's durable record.
-fn decide_disconnect_terminal(
-    mgr: &SessionManager,
-    expired: &ExpiredDisconnect,
-    rule: Option<&LapseRule>,
-    as_of: Instant,
-) -> Option<(
-    OwnedMutexGuard<GameSession>,
-    persistence::FullTerminalArtifact,
-)> {
-    let game_code = &expired.game_code;
-    let expected = expired.session.as_ref()?;
-    if !session_is_current(mgr, game_code, expected) {
-        return None;
-    }
-    // `try_lock_owned` under the registry guard: it never waits, so it cannot
-    // close a cycle, and a game with a transition in flight is precisely the
-    // one to leave alone for ten seconds — which the non-destructive
-    // `check_expired` is what makes true, by reporting it again on the next
-    // tick.
-    let session = expected.clone().try_lock_owned().ok()?;
-    if !session.game_started {
-        return None;
-    }
-    if !a_seat_still_in_has_lapsed(&mgr.reconnect, &session, as_of) {
-        return None;
-    }
-    let winner = grace_terminal_winner(mgr, &session, rule, as_of)?;
-    let artifact = terminal_artifact(
-        &session,
-        winner,
-        "Opponent disconnected (grace period expired)".to_string(),
-        None,
-    )
-    // A started game whose artifact cannot be built is skipped by
-    // `reap_expired_disconnects` and retried on every tick; unreported, that
-    // retry is a silent loop.
-    .inspect_err(|error| error!(game = %game_code, %error, "disconnect terminal artifact failed"))
-    .ok()?;
-    Some((session, artifact))
-}
-
-/// A game the commit loop has still to commit.
-enum TerminalCandidate<'a> {
-    /// A draft-bound game, decided and released before any write.
-    Decided(String, Box<persistence::FullTerminalArtifact>),
-    /// Any other game, decided when its turn comes and held until it is done.
-    Undecided(&'a ExpiredDisconnect),
-}
-
 /// Commits the disconnect terminal of every expired started game it can lock
-/// without waiting, for `reap_expired_disconnects` to deliver. A game that a
-/// draft binding names (`rules`) is decided with the others like it under one
-/// registry guard, before any write. Every other game is then decided right
-/// before its own write and marked ([`GameSession::terminal_write`]) under the
-/// lease it was decided under, so a return into it either reaches it before
-/// the decision or waits, holding nothing, until the attempt is over. No game
-/// is held across a write. A lifetime bound to a server-hosted
-/// tournament that the store no longer holds active, with no terminal, is
-/// recorded for its rehost.
+/// without waiting, for `reap_expired_disconnects` to deliver. A game a
+/// draft pairing is bound to has its terminal name the winner its lapse
+/// decides ([`grace_terminal_winner`], under `rules`), read under the game
+/// lease that builds the terminal's artifact, so the terminal is the lapse's
+/// durable record. Each such game is marked ([`GameSession::terminal_write`])
+/// until its attempt is over, so a return into it waits, holding nothing. A
+/// lifetime bound to a server-hosted tournament that the store no longer holds
+/// active, with no terminal, is recorded for its rehost.
 async fn prepare_disconnect_terminals(
     state: &SharedState,
     game_db: &SharedGameDb,
     tournament_hosting: &SharedTournamentHosting,
     expired: &[ExpiredDisconnect],
-    rules: &HashMap<String, Option<LapseRule>>,
+    rules: &HashMap<String, LapseRule>,
 ) -> DisconnectTerminals {
-    let (bound, unbound): (Vec<_>, Vec<_>) = expired
-        .iter()
-        .partition(|expired| rules.contains_key(&expired.game_code));
-    let (as_of, decided) = {
+    let terminal_candidates = {
         let mgr = state.lock().await;
         // Taken after the observation, so every reported game has a seat
         // whose record has lapsed at this instant.
         let as_of = Instant::now();
-        let decided = bound
-            .into_iter()
+        expired
+            .iter()
             .filter_map(|expired| {
-                let rule = rules.get(&expired.game_code).and_then(Option::as_ref);
-                let (_, artifact) = decide_disconnect_terminal(&mgr, expired, rule, as_of)?;
-                Some(TerminalCandidate::Decided(
-                    expired.game_code.clone(),
-                    Box::new(artifact),
-                ))
+                let game_code = &expired.game_code;
+                let expected = expired.session.as_ref()?;
+                if !session_is_current(&mgr, game_code, expected) {
+                    return None;
+                }
+                // `try_session` under the registry guard: it never
+                // waits, so it cannot close a cycle, and a game
+                // with a transition in flight is precisely the one
+                // to leave alone for ten seconds — which the
+                // non-destructive `check_expired` is what makes
+                // true, by reporting it again on the next tick.
+                let mut session = expected.try_lock().ok()?;
+                if !session.game_started {
+                    return None;
+                }
+                if !a_seat_still_in_has_lapsed(&mgr.reconnect, &session, as_of) {
+                    return None;
+                }
+                let winner = grace_terminal_winner(&mgr, &session, rules.get(game_code), as_of)?;
+                terminal_artifact(
+                    &session,
+                    winner,
+                    "Opponent disconnected (grace period expired)".to_string(),
+                    None,
+                )
+                .map(|artifact| {
+                    // The sending half drops when this candidate's turn ends.
+                    let (writing, pending) = tokio::sync::watch::channel(());
+                    session.terminal_write = Some(pending);
+                    (game_code.clone(), writing, artifact)
+                })
+                    // A started game whose artifact cannot be built
+                    // is skipped by `reap_expired_disconnects` and retried on
+                    // every tick; unreported, that retry is a silent
+                    // loop.
+                    .inspect_err(|error| {
+                        error!(game = %game_code, %error, "disconnect terminal artifact failed")
+                    })
+                    .ok()
             })
-            .collect::<Vec<_>>();
-        (as_of, decided)
+            .collect::<Vec<_>>()
     };
     let mut terminals = DisconnectTerminals::default();
-    let undecided = unbound.into_iter().map(TerminalCandidate::Undecided);
-    for candidate in decided.into_iter().chain(undecided) {
-        let (game_code, _writing, artifact) = match candidate {
-            TerminalCandidate::Decided(game_code, artifact) => (game_code, None, *artifact),
-            TerminalCandidate::Undecided(expired) => {
-                let decided =
-                    decide_disconnect_terminal(&*state.lock().await, expired, None, as_of);
-                let Some((mut lease, artifact)) = decided else {
-                    continue;
-                };
-                // Marked before the lease is released, and unmarked when
-                // `_writing` drops at the end of this attempt.
-                let (writing, pending) = tokio::sync::watch::channel(());
-                lease.terminal_write = Some(pending);
-                (expired.game_code.clone(), Some(writing), artifact)
-            }
-        };
+    for (game_code, _writing, artifact) in terminal_candidates {
         let key = artifact.key.clone();
         let retained = artifact.clone();
         match prepare_full_terminal_with_commit_status(game_db, artifact).await {
@@ -48212,13 +48169,13 @@ mod issue_4548_full_create_tests {
         .await;
     }
 
-    /// An ordinary game is decided and marked only when its own write is next.
+    /// Two games lapsed in one tick are both marked at the decision, and both returns wait and are refused.
     #[tokio::test]
-    async fn the_sweep_marks_one_ordinary_game_at_a_time() {
+    async fn two_lapsed_games_are_marked_at_once_and_refuse_both_returns() {
         let (url, server, _dir, app) = spawn_full_mode_server().await;
         timed(server, async {
-            let room_a = host_room(&url, 2, true, None).await;
-            let room_b = host_room(&url, 2, true, None).await;
+            let mut room_a = host_room(&url, 2, true, None).await;
+            let mut room_b = host_room(&url, 2, true, None).await;
             let mut guests = Vec::new();
             for code in [&room_a.code, &room_b.code] {
                 let mut guest = connect_and_hello(url.clone()).await;
@@ -48235,6 +48192,10 @@ mod issue_4548_full_create_tests {
                 await_seat_departed(&app, code, 1).await;
                 lapse_full_seat(&app, code, PlayerId(1)).await;
             }
+            for room in [&mut room_a, &mut room_b] {
+                drop(room.host.take().expect("host socket"));
+                await_seat_departed(&app, &room.code, 0).await;
+            }
 
             super::game_submission_tests::no_save_pending(&app).await;
             let mut parked = park_first_terminal_commit(&app);
@@ -48245,33 +48206,36 @@ mod issue_4548_full_create_tests {
             tokio::time::timeout(Duration::from_secs(20), parked.entered.notified())
                 .await
                 .expect("the sweep's parked commit");
-            let (held, other) = if parked.parked_key() == room_a.full_key {
-                (&room_a.code, &room_b.code)
-            } else {
-                assert_eq!(parked.parked_key(), room_b.full_key);
-                (&room_b.code, &room_a.code)
-            };
-            {
-                let handle = app.sessions.lock().await.session(held).expect("session");
+            for code in [&room_a.code, &room_b.code] {
+                let handle = app.sessions.lock().await.session(code).expect("session");
                 assert!(
                     handle
                         .try_lock()
-                        .expect("the parked game is free")
+                        .expect("neither game is held while one commit is parked")
                         .terminal_write_pending()
                         .is_some(),
-                    "the parked game is marked"
-                );
-                let handle = app.sessions.lock().await.session(other).expect("session");
-                assert!(
-                    handle
-                        .try_lock()
-                        .expect("the other expired game is free")
-                        .terminal_write_pending()
-                        .is_none(),
-                    "the other expired game is not marked before its turn"
+                    "both lapsed games are marked"
                 );
             }
+            let mut returns = Vec::new();
+            for room in [&room_a, &room_b] {
+                let queued = app.context.socket_hooks.arm_reconnect_queued();
+                let mut returning = connect_and_hello(url.clone()).await;
+                send_test_message(&mut returning, &room.reconnect(), false).await;
+                tokio::time::timeout(Duration::from_secs(20), queued.entered.notified())
+                    .await
+                    .expect("the return waits on the mark");
+                returns.push((returning, queued));
+            }
             parked.release();
+            for (mut returning, queued) in returns {
+                queued.release.notify_one();
+                let reply = settled_reply(&mut returning).await;
+                assert!(
+                    matches!(reply, ServerMessage::Error { .. }),
+                    "a return into an ended game is refused: {reply:?}"
+                );
+            }
             sweep.await.expect("sweep");
             for code in [&room_a.code, &room_b.code] {
                 assert!(!app.sessions.lock().await.contains_game(code));
@@ -48391,7 +48355,7 @@ mod issue_4548_full_create_tests {
         .await;
     }
 
-    /// A game a draft binding names is written with its lease and the shared draft guard free, whether the binding names its lifetime, another one, only its code, or yields no lapse rule.
+    /// A game a draft binding names is marked and written with its lease and the shared draft guard free, whether the binding names its lifetime, another one, only its code, or yields no lapse rule.
     #[tokio::test]
     async fn a_draft_bound_games_terminal_commit_releases_its_lease() {
         #[derive(Clone, Copy, Debug)]
@@ -48478,8 +48442,8 @@ mod issue_4548_full_create_tests {
                             .try_lock()
                             .expect("the game's lease is free while its commit is parked")
                             .terminal_write_pending()
-                            .is_none(),
-                        "{case:?}: a draft-named game is not marked"
+                            .is_some(),
+                        "{case:?}: a draft-named game is marked"
                     );
                     assert!(
                         app.draft_sessions.try_lock().is_ok(),
