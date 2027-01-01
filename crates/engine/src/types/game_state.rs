@@ -31200,6 +31200,33 @@ fn default_vote_choice_scope() -> super::ability::VoterScope {
     super::ability::VoterScope::AllPlayers
 }
 
+/// CR 608.2c: the standing bid of an open life auction. It outlives its bidder
+/// if that player leaves the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HighBid {
+    pub bidder: PlayerId,
+    pub amount: u32,
+}
+
+/// CR 608.2c: an open life auction as one value: every field of
+/// `WaitingFor::AuctionBid` except the derived `raise`. A bid and a departure
+/// advance this value, and the election of a substitute for a departed opener
+/// suspends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuctionRound {
+    /// The player deciding now. CR 800.4g: at the opening this can be a
+    /// substitute for a departed controller, who still holds the opening bid.
+    pub player: PlayerId,
+    /// `None` until the controller's chosen opening is made.
+    pub high: Option<HighBid>,
+    /// Players who have not answered the standing bid, in turn order.
+    pub outstanding: Vec<PlayerId>,
+    /// Everyone still in the bidding, in turn order from the last raise.
+    pub bidders: Vec<PlayerId>,
+    pub controller: PlayerId,
+    pub source_id: ObjectId,
+}
+
 /// CR 701.38: The round an open vote carries, as one value: every field of
 /// `WaitingFor::VoteChoice` (documented there). A ballot and a departure advance
 /// this value, and the election of a substitute for a departed friend-or-foe
@@ -34188,6 +34215,10 @@ pub enum WaitingFor {
         /// picks who makes the remaining labels. `None` for every other choice.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suspended_vote: Option<Box<VoteRoundState>>,
+        /// CR 800.4g: the auction a `SubstituteChooser` choice suspended while the
+        /// elector picks who makes a departed controller's opening bid.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suspended_auction: Option<Box<AuctionRound>>,
     },
     /// CR 601.2c + CR 115.1: A spell with an "of an opponent's choice" target slot
     /// is being cast in a multiplayer game; the controller (`player`) chooses
@@ -34238,6 +34269,18 @@ pub enum WaitingFor {
     PhysicalContest {
         contest: Box<crate::types::contest::ContestState>,
         /// The resolving ability's source, for the settled `EffectResolved` event.
+        source_id: ObjectId,
+    },
+    /// CR 608.2c + CR 608.2d: a player opens, tops or declines a life auction.
+    /// The fields other than `raise` are the `AuctionRound` they come from.
+    AuctionBid {
+        player: PlayerId,
+        high: Option<HighBid>,
+        /// The legal bids. `None` when the standing bid cannot be topped.
+        raise: Option<crate::types::ability::FreeEntry>,
+        outstanding: Vec<PlayerId>,
+        bidders: Vec<PlayerId>,
+        controller: PlayerId,
         source_id: ObjectId,
     },
     /// CR 701.38: A player is voting on the listed choices. After this player
@@ -35999,6 +36042,7 @@ impl WaitingFor {
             WaitingFor::ChooseAnnouncingOpponent { .. } => "ChooseAnnouncingOpponent",
             WaitingFor::ClashCardPlacement { .. } => "ClashCardPlacement",
             WaitingFor::PhysicalContest { .. } => "PhysicalContest",
+            WaitingFor::AuctionBid { .. } => "AuctionBid",
             WaitingFor::VoteChoice { .. } => "VoteChoice",
             WaitingFor::SeparatePilesChooseOpponent { .. } => "SeparatePilesChooseOpponent",
             WaitingFor::SeparatePilesPartition { .. } => "SeparatePilesPartition",
@@ -36163,6 +36207,7 @@ impl WaitingFor {
             | WaitingFor::RepeatDecision { player, .. }
             | WaitingFor::TopOrBottomChoice { player, .. }
             | WaitingFor::PopulateChoice { player, .. }
+            | WaitingFor::AuctionBid { player, .. }
             | WaitingFor::ClashChooseOpponent { player, .. }
             | WaitingFor::ChooseFromZoneOpponentChooser { player, .. }
             | WaitingFor::ChooseAnnouncingOpponent { player, .. }
@@ -36464,6 +36509,7 @@ impl WaitingFor {
             | WaitingFor::ChooseAnnouncingOpponent { .. }
             | WaitingFor::ClashCardPlacement { .. }
             | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::VoteChoice { .. }
             | WaitingFor::SeparatePilesChooseOpponent { .. }
             | WaitingFor::SeparatePilesPartition { .. }
@@ -36754,6 +36800,7 @@ impl WaitingFor {
             | WaitingFor::ChooseAnnouncingOpponent { .. }
             | WaitingFor::ClashCardPlacement { .. }
             | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::VoteChoice { .. }
             | WaitingFor::SeparatePilesChooseOpponent { .. }
             | WaitingFor::SeparatePilesPartition { .. }
@@ -36980,6 +37027,7 @@ impl WaitingFor {
             | WaitingFor::ChooseAnnouncingOpponent { .. }
             | WaitingFor::ClashCardPlacement { .. }
             | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::VoteChoice { .. }
             | WaitingFor::SeparatePilesChooseOpponent { .. }
             | WaitingFor::SeparatePilesPartition { .. }
@@ -45772,6 +45820,7 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::PopulateChoice { .. }
         | WaitingFor::ClashCardPlacement { .. }
         | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::AuctionBid { .. }
         | WaitingFor::VoteChoice { .. }
         | WaitingFor::SeparatePilesChooseOpponent { .. }
         | WaitingFor::SeparatePilesPartition { .. }
