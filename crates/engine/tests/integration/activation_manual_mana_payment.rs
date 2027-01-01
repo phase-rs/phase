@@ -7505,6 +7505,428 @@ fn keeps_manual_automaton(actions: &[CandidateAction], automaton: ObjectId, inde
     })
 }
 
+/// CR 601.2g (#10190 review F1/F3): with a live `PayLifeAsColoredMana` static
+/// (K'rrik, Son of Yawgmoth), every cold life-grant scan in the manual window
+/// is charged through the shared board-revision budget before calling
+/// `player_life_payment_colors`.
+///
+/// 1. Doubling the number of Greeds past exhaustion with K'rrik + Pristine
+///    Talisman adds zero extra manual-window `static_full_scans`, and a cold
+///    `activation_block_reasons` read-out on that live-grant board adds zero
+///    window work, zero copies, and zero extra `static_full_scans`.
+/// 2. When earlier non-mana offers (520 Ghostly Pilferers with an empty hand)
+///    exhaust the board's window budget while `life_colors` is still uncached,
+///    entering the mana-window fallback on a Greed via either
+///    `can_activate_ability_now_with_payment_mode` or a submitted Manual
+///    `GameAction::ActivateAbility` performs zero extra `static_full_scans`,
+///    zero window work, and zero window copies.
+#[test]
+fn spent_window_does_not_repeat_a_live_life_grant_scan() {
+    let measure_live_grant = |count: usize| {
+        let mut scenario = scenario_at_main();
+        scenario.with_life(P0, 1);
+        let greeds: Vec<ObjectId> = (0..count)
+            .map(|_| add(&mut scenario, P0, "Greed", Zone::Battlefield))
+            .collect();
+        add(
+            &mut scenario,
+            P0,
+            "K'rrik, Son of Yawgmoth",
+            Zone::Battlefield,
+        );
+        let talisman = add(&mut scenario, P0, "Pristine Talisman", Zone::Battlefield);
+        let mut runner = build(scenario);
+        untap_and_settle(&mut runner, &[talisman]);
+        let state = runner.state();
+
+        // Baseline: automatic-payer static scans when each Greed is judged once.
+        perf_counters::reset();
+        for &greed in &greeds {
+            assert!(!engine::game::casting::can_activate_ability_now(
+                state, P0, greed, 0
+            ));
+        }
+        let auto_scans = perf_counters::snapshot().static_full_scans;
+
+        perf_counters::reset();
+        let _ = legal_actions_full(state);
+        let window = perf_counters::window_witness_search_snapshot();
+        let offer_scans = perf_counters::snapshot().static_full_scans;
+        assert!(
+            offer_scans > auto_scans,
+            "reach-guard: K'rrik's live grant triggered manual-window static_full_scans              (offer={offer_scans}, auto={auto_scans}, window={window:?})"
+        );
+        assert!(
+            ran_out(&window),
+            "x{count} Greeds with K'rrik + Pristine Talisman spend the budget ({window:?})"
+        );
+        assert!(
+            within_budget(&window),
+            "x{count} live-grant search stays within the cumulative budget ({window:?})"
+        );
+        let extra_offer_scans = offer_scans - auto_scans;
+
+        // Cold display on a fresh revision of the same live-grant board must
+        // perform zero manual-window work, zero copies, and zero extra scans.
+        let mut cold = state.clone();
+        cold.state_revision += 1;
+        perf_counters::reset();
+        let reasons = engine::ai_support::activation_block_reasons(&cold);
+        let cold_window = perf_counters::window_witness_search_snapshot();
+        let cold_scans = perf_counters::snapshot().static_full_scans;
+        assert!(
+            greeds.iter().all(|id| reasons.contains_key(id)),
+            "every unaffordable Greed is reported by cold display"
+        );
+        assert_eq!(
+            (
+                cold_window.boards,
+                cold_window.probes,
+                cold_window.charged(),
+                cold_window.copies,
+            ),
+            (0, 0, 0, 0),
+            "cold display on a live-grant board spends zero window work or copies ({cold_window:?})"
+        );
+        assert_eq!(
+            cold_scans, auto_scans,
+            "cold display adds zero manual-window static_full_scans beyond the automatic dry run"
+        );
+        extra_offer_scans
+    };
+
+    let extra_120 = measure_live_grant(120);
+    let extra_240 = measure_live_grant(240);
+    assert_eq!(
+        extra_120, extra_240,
+        "doubling Greeds past exhaustion must not add manual-window static_full_scans          ({extra_120} vs {extra_240})"
+    );
+
+    // Direct F1 path: exhaust the board's window budget via 520 Ghostly
+    // Pilferers (empty hand, no mana leg, no life-gaining mana source) so
+    // `facts.life_colors` is STILL uncached when the budget hits zero. Then
+    // enter manual affordability on a Greed under K'rrik through BOTH
+    // `can_activate_ability_now_with_payment_mode` and a submitted Manual
+    // `GameAction::ActivateAbility` — neither may run an uncharged grant scan.
+    let mut spent_scenario = scenario_at_main();
+    spent_scenario.with_life(P0, 1);
+    add(&mut spent_scenario, P0, "Ashnod's Altar", Zone::Battlefield);
+    add(
+        &mut spent_scenario,
+        P0,
+        "K'rrik, Son of Yawgmoth",
+        Zone::Battlefield,
+    );
+    for _ in 0..520 {
+        add(
+            &mut spent_scenario,
+            P0,
+            "Ghostly Pilferer",
+            Zone::Battlefield,
+        );
+    }
+    let greed = add(&mut spent_scenario, P0, "Greed", Zone::Battlefield);
+    let runner = build(spent_scenario);
+    let state = runner.state();
+
+    perf_counters::reset();
+    let _ = legal_actions_full(state);
+    let exhausted = perf_counters::window_witness_search_snapshot();
+    assert!(
+        ran_out(&exhausted),
+        "reach-guard: 520 Pilferers exhaust the window budget before Greed ({exhausted:?})"
+    );
+    assert!(
+        within_budget(&exhausted),
+        "Pilferer offers stayed within budget ({exhausted:?})"
+    );
+
+    perf_counters::reset();
+    assert!(!engine::game::casting::can_activate_ability_now(
+        state, P0, greed, 0
+    ));
+    let auto_greed_scans = perf_counters::snapshot().static_full_scans;
+
+    // 1. Direct Manual legality gate on the spent board with uncached life_colors.
+    perf_counters::reset();
+    assert!(
+        !engine::game::casting::can_activate_ability_now_with_payment_mode(
+            state,
+            P0,
+            greed,
+            0,
+            CastPaymentMode::Manual,
+        ),
+        "spent budget refuses uncached Manual Greed"
+    );
+    let after_direct = perf_counters::window_witness_search_snapshot();
+    let direct_scans = perf_counters::snapshot().static_full_scans;
+    assert_eq!(
+        (after_direct.charged(), after_direct.copies),
+        (0, 0),
+        "spent direct Manual check charges zero window work and zero copies ({after_direct:?})"
+    );
+    assert_eq!(
+        direct_scans, auto_greed_scans,
+        "spent direct Manual check performs zero uncharged live-grant scans          (got {direct_scans}, automatic baseline {auto_greed_scans})"
+    );
+
+    // 2. Direct submitted Manual `ActivateAbility` through `engine::apply` on
+    //    the same spent board.
+    let mut submitted = state.clone();
+    perf_counters::reset();
+    let err = engine::game::engine::apply(
+        &mut submitted,
+        P0,
+        GameAction::ActivateAbility {
+            source_id: greed,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        },
+    );
+    assert!(
+        err.is_err(),
+        "submitted Manual Greed on spent board is refused"
+    );
+    let after_submit = perf_counters::window_witness_search_snapshot();
+    let submit_scans = perf_counters::snapshot().static_full_scans;
+    assert_eq!(
+        (after_submit.charged(), after_submit.copies),
+        (0, 0),
+        "spent submitted Manual activation charges zero window work and zero copies ({after_submit:?})"
+    );
+    assert!(
+        submit_scans <= auto_greed_scans,
+        "spent submitted Manual activation performs zero uncharged live-grant scans          (got {submit_scans}, automatic baseline {auto_greed_scans})"
+    );
+}
+
+/// CR 601.2g (#10190 review F2): submitted Manual `GameAction::ActivateAbility`
+/// actions and direct `can_activate_ability_now_with_payment_mode` queries
+/// share the same cumulative board-revision work budget, copy cap, and verdict
+/// memo as candidate generation:
+///
+/// 1. A cold accepted Manual submission that MUST prove a mana-window route at
+///    the early gate (Vault Robber with empty graveyard + Ashnod's Altar +
+///    Grizzly Bears, with no prior `legal_actions_full`) charges its witness
+///    inside one bounded scope and completes through the real payment window.
+/// 2. Repeated cold refused Manual submissions across 40 distinct Greeds at 1
+///    life beside Pristine Talisman + Ashnod's Altar + K'rrik stay within ONE
+///    cumulative board-revision work/copy cap, and re-submitting a refused
+///    Greed adds zero work, zero copies, and zero static scans.
+/// 3. A warm accepted Manual submission on a board whose budget was already
+///    spent by `legal_actions_full` (Vault Robber proven, then 40 Azure Mages
+///    spend the budget) reuses the cached proof at the early gate with zero
+///    extra window work or copies.
+/// 4. Direct `can_activate_ability_now_with_payment_mode` calls on a cold
+///    refused board are likewise scoped and bounded.
+#[test]
+fn submitted_manual_activations_use_the_shared_window_budget() {
+    // 1. Cold accepted submitted Manual activation reaching the early gate's
+    //    mana-window search (Vault Robber needs Altar's sacrifice to put a
+    //    creature card in the empty graveyard).
+    let mut scenario = scenario_at_main();
+    let robber = scenario
+        .add_creature_from_oracle(P0, "Vault Robber", 1, 1, VAULT_ROBBER)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 1,
+        })
+        .id();
+    let altar = add(&mut scenario, P0, "Ashnod's Altar", Zone::Battlefield);
+    let bears = add(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield);
+    let mut runner = build(scenario);
+    let index = non_mana_ability_index(&runner, robber);
+
+    perf_counters::reset();
+    let waiting = activate_index(&mut runner, robber, index, CastPaymentMode::Manual);
+    let accepted = perf_counters::window_witness_search_snapshot();
+    assert!(
+        is_mana_payment(&waiting),
+        "cold submitted Manual Vault Robber opens the payment window"
+    );
+    assert!(
+        accepted.charged() > 0 && accepted.copies > 0,
+        "cold accepted submission charged its witness and copies to the shared budget ({accepted:?})"
+    );
+    assert!(
+        within_budget(&accepted),
+        "cold accepted submission stayed within the work and copy caps ({accepted:?})"
+    );
+    assert_eq!(
+        accepted.identity_passes, 1,
+        "cold accepted submission identified the board once ({accepted:?})"
+    );
+    activate_in_window(&mut runner, altar, &[bears], None);
+    let after_pay = pass(&mut runner);
+    assert!(
+        is_cost_prompt(&after_pay, |kind| {
+            matches!(kind, PayCostKind::ExileFromZone { .. })
+        }),
+        "leaving the mana window asks which graveyard creature card to exile: {after_pay:?}"
+    );
+    let after_exile = select_cards(&mut runner, &[bears]);
+    assert!(
+        is_priority(&after_exile),
+        "exiling Bears from the graveyard stacks Vault Robber's ability: {after_exile:?}"
+    );
+    assert!(in_zone(&runner, bears, Zone::Exile));
+    assert_eq!(pool_total(&runner), 1);
+    assert_eq!(runner.state().stack.len(), 1);
+
+    // 2. Cold refused Manual submissions across 40 distinct Greeds at 1 life
+    //    beside Ashnod's Altar + K'rrik (live grant) + 10 distinct bodies stay
+    //    within ONE cumulative board-revision work/copy cap and scan the live
+    //    grant at most once across all 40 submissions.
+    let mut refused_scenario = scenario_at_main();
+    refused_scenario.with_life(P0, 1);
+    let greeds: Vec<ObjectId> = (0..40)
+        .map(|_| add(&mut refused_scenario, P0, "Greed", Zone::Battlefield))
+        .collect();
+    add(
+        &mut refused_scenario,
+        P0,
+        "Ashnod's Altar",
+        Zone::Battlefield,
+    );
+    add(
+        &mut refused_scenario,
+        P0,
+        "K'rrik, Son of Yawgmoth",
+        Zone::Battlefield,
+    );
+    add_distinct_bodies(&mut refused_scenario);
+    let refused_runner = build(refused_scenario);
+    let base_state = refused_runner.state();
+
+    perf_counters::reset();
+    for &greed in &greeds {
+        let mut attempt = base_state.clone();
+        let res = engine::game::engine::apply(
+            &mut attempt,
+            P0,
+            GameAction::ActivateAbility {
+                source_id: greed,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Manual,
+            },
+        );
+        assert!(
+            res.is_err(),
+            "submitted Manual Greed at 1 life with only colorless Altar is refused"
+        );
+    }
+    let refused_scans = perf_counters::snapshot().static_full_scans;
+    assert_eq!(
+        refused_scans, 1,
+        "40 cold refused Manual submissions under K'rrik scan the live grant only once          (got {refused_scans})"
+    );
+    let refused_all = perf_counters::window_witness_search_snapshot();
+    assert!(
+        ran_out(&refused_all),
+        "reach-guard: 40 cold refused Manual submissions reach the shared cap ({refused_all:?})"
+    );
+    assert!(
+        within_budget(&refused_all),
+        "40 cold refused Manual submissions stay within ONE cumulative work and copy cap          ({refused_all:?})"
+    );
+
+    // Re-submitting the first refused Greed on the same board revision spends
+    // zero additional window work, copies, or static scans.
+    perf_counters::reset();
+    let mut repeat = base_state.clone();
+    assert!(engine::game::engine::apply(
+        &mut repeat,
+        P0,
+        GameAction::ActivateAbility {
+            source_id: greeds[0],
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        },
+    )
+    .is_err());
+    let repeated = perf_counters::window_witness_search_snapshot();
+    let repeat_scans = perf_counters::snapshot().static_full_scans;
+    assert_eq!(
+        (repeated.charged(), repeated.copies, repeat_scans),
+        (0, 0, 0),
+        "repeat refused Manual submission adds zero window work, copies, or scans ({repeated:?})"
+    );
+
+    // 3. Warm accepted submitted Manual activation on a spent board reuses the
+    //    proof that `legal_actions_full` already recorded, even when the early
+    //    gate's non-mana check (`is_payable_for_activation`) is false.
+    let mut warm_scenario = scenario_at_main();
+    let warm_robber = warm_scenario
+        .add_creature_from_oracle(P0, "Vault Robber", 1, 1, VAULT_ROBBER)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 1,
+        })
+        .id();
+    add(&mut warm_scenario, P0, "Ashnod's Altar", Zone::Battlefield);
+    add(&mut warm_scenario, P0, "Grizzly Bears", Zone::Battlefield);
+    let drum = add(&mut warm_scenario, P0, "Springleaf Drum", Zone::Battlefield);
+    let _mages = add_azure_mages(&mut warm_scenario, 40);
+    add_distinct_bodies(&mut warm_scenario);
+    let mut warm_runner = build(warm_scenario);
+    untap_and_settle(&mut warm_runner, &[drum]);
+    let warm_index = non_mana_ability_index(&warm_runner, warm_robber);
+
+    perf_counters::reset();
+    let _ = legal_actions_full(warm_runner.state());
+    let spent = perf_counters::window_witness_search_snapshot();
+    assert!(
+        ran_out(&spent),
+        "reach-guard: legal_actions_full spent the board's budget ({spent:?})"
+    );
+
+    perf_counters::reset();
+    let warm_waiting = activate_index(
+        &mut warm_runner,
+        warm_robber,
+        warm_index,
+        CastPaymentMode::Manual,
+    );
+    let warm_submit = perf_counters::window_witness_search_snapshot();
+    assert!(
+        is_mana_payment(&warm_waiting),
+        "warm submitted Manual Vault Robber succeeds on a spent board via cached proof"
+    );
+    assert_eq!(
+        (warm_submit.charged(), warm_submit.copies),
+        (0, 0),
+        "warm submitted Manual activation reuses the proof with zero extra work or copies          ({warm_submit:?})"
+    );
+
+    // 4. Direct `can_activate_ability_now_with_payment_mode` on a cold refused
+    //    board is also scoped and bounded.
+    let mut direct_scenario = scenario_at_main();
+    let tome = direct_scenario
+        .add_artifact_from_oracle(P0, "Jayemdae Tome", JAYEMDAE_TOME)
+        .with_mana_cost(ManaCost::generic(4))
+        .id();
+    let mut direct_runner = build(direct_scenario);
+    untap_and_settle(&mut direct_runner, &[tome]);
+    let tome_index = non_mana_ability_index(&direct_runner, tome);
+    perf_counters::reset();
+    assert!(
+        !engine::game::casting::can_activate_ability_now_with_payment_mode(
+            direct_runner.state(),
+            P0,
+            tome,
+            tome_index,
+            CastPaymentMode::Manual,
+        ),
+        "the direct Manual affordability gate refuses the unfunded Tome"
+    );
+    let direct_rejected = perf_counters::window_witness_search_snapshot();
+    assert!(
+        direct_rejected.charged() > 0 && within_budget(&direct_rejected),
+        "direct refused Manual query charges and stays bounded ({direct_rejected:?})"
+    );
+}
+
 /// CR 601.2g (#10190 review F2/F3): one snapshot's generation and validation
 /// share one budget, so validation reuses generation's proof for the same board
 /// and ability instead of searching again on what is left. Mindless
@@ -7657,11 +8079,12 @@ struct AccountedBoard {
 /// change. The books stay within the budget, and the board is identified as
 /// often for eighty activations as for forty.
 ///
-/// The boards reach each place a copy was made off the books: a sacrifice's cost
-/// answer (Ashnod's Altar), the preamble of a mana ability projected to size it
-/// (Empowered Autogenerator), a reveal projected the same way (Metalworker), a
-/// screen that refuses every route (Springleaf Drum), and the life witness
-/// (Pristine Talisman at one life).
+/// The offer boards reach each place a copy was made off the books: a
+/// sacrifice's cost answer (Ashnod's Altar), the preamble of a mana ability
+/// projected to size it (Empowered Autogenerator), a reveal projected the same
+/// way (Metalworker), a screen that refuses every route (Springleaf Drum), and
+/// the life witness (Pristine Talisman at one life). A cold display read-out
+/// does not run any of those manual-window searches.
 #[test]
 fn every_state_copy_of_the_window_is_paid_for_and_none_grows_with_the_offers() {
     let boards = [
@@ -7765,13 +8188,17 @@ fn every_state_copy_of_the_window_is_paid_for_and_none_grows_with_the_offers() {
             board.producers,
             offers.2
         );
-        if board.greeds {
-            assert!(
-                read_out.2.copies > 0,
-                "reach-guard: the read-out built a life witness ({:?})",
-                read_out.2
-            );
-        }
+        assert_eq!(
+            (
+                read_out.2.boards,
+                read_out.2.probes,
+                read_out.2.charged(),
+                read_out.2.copies,
+            ),
+            (0, 0, 0, 0),
+            "cold display performs no manual-window search ({:?})",
+            read_out.2
+        );
         for (surface, fewer, more) in [
             ("offers", &offers, &more_offers),
             ("read-out", &read_out, &more_read_out),
