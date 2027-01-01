@@ -3648,8 +3648,8 @@ fn adds_mana_only_first(ability: &AbilityDefinition) -> bool {
 }
 
 /// Every type of mana `player` can make for `spell`, in whatever order and number the sources are
-/// used (Crystal Vein's second ability). `None` where a mana trigger, a replacement, convoke or a
-/// sacrificed static ability (Magus of the Moon) can add another type.
+/// used (Crystal Vein's second ability). `None` where a mana trigger, a replacement or convoke can
+/// add another type.
 pub(super) fn types_sources_can_make(
     state: &GameState,
     player: PlayerId,
@@ -3660,25 +3660,33 @@ pub(super) fn types_sources_can_make(
         *id != spell && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
     });
     let can_change = super::casting::spell_tap_payment_mode(state, player, spell).is_some()
-        || has_uncounted_mana_effect(state, player, &sources)
-        || sources
-            .iter()
-            .any(|(id, _, ability)| can_sacrifice_static_ability(state, player, *id, ability, &[]));
+        || has_uncounted_mana_effect(state, player, &sources);
     (!can_change).then(|| {
         let types_of = |(id, _, ability): &(ObjectId, usize, AbilityDefinition)| {
             let mut is_plain = adds_mana_only_first(ability);
             if let Some(cost) = &ability.cost {
+                // Another permanent's sacrifice can bring in a color: that of Jack-o'-Lantern,
+                // which makes mana from the graveyard, or of a land once Magus of the Moon is gone.
                 cost.for_each_cost_node(&mut |node| {
-                    is_plain &= matches!(
-                        node,
+                    is_plain &= match node {
                         AbilityCost::Composite { .. }
-                            | AbilityCost::Tap
-                            | AbilityCost::Mana { .. }
-                            | AbilityCost::Sacrifice(_)
-                    );
+                        | AbilityCost::Tap
+                        | AbilityCost::Mana { .. } => true,
+                        AbilityCost::Sacrifice(sacrifice) => {
+                            sacrifice.target == TargetFilter::SelfRef
+                        }
+                        _ => false,
+                    };
                 });
             }
             let types = match &*ability.effect {
+                // Colors among cards can change as well (Corrupted Grafstone).
+                Effect::Mana {
+                    produced:
+                        ManaProduction::AnyOneColorAmongPermanents { .. }
+                        | ManaProduction::DistinctColorsAmongPermanents { .. },
+                    ..
+                } => Vec::new(),
                 Effect::Mana { produced, .. } if is_plain => {
                     mana_options_from_production(state, player, *id, produced)
                 }

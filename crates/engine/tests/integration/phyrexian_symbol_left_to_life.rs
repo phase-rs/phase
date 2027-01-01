@@ -1048,9 +1048,15 @@ fn sources_pay_only_for_symbols_of_a_color_they_make() {
             "{spell} {others:?}"
         );
     }
-    // Skirk Prospector makes {R}, so the mana stays a choice.
-    for other in ["Crystal Vein", "Mana Flare"] {
-        let sources = ["Trinisphere", "Forest", "Forest", other, "Skirk Prospector"];
+    // Skirk Prospector ("Sacrifice a Goblin: Add {R}.") can make the color, and so can
+    // Jack-o'-Lantern ("{1}, Exile this card from your graveyard: Add one mana of any color.")
+    // after Krark-Clan Ironworks sacrificed it. The mana stays a choice.
+    for others in [
+        ["Crystal Vein", "Skirk Prospector"],
+        ["Mana Flare", "Skirk Prospector"],
+        ["Krark-Clan Ironworks", "Jack-o'-Lantern"],
+    ] {
+        let sources = [&["Trinisphere"], &forests[..], &others].concat();
         board("Gut Shot", &sources, 20).cast_to_prompt(&[ManaOrLife]);
     }
 }
