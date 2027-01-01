@@ -20835,9 +20835,7 @@ pub(crate) fn replacement_last_applied_decides(
     // CR 614.12 + CR 616.1e: an unanswered pre-entry choice that can change a
     // competitor's applicability has no "last write" — the earlier effect may
     // stop the later one from applying at all.
-    if as_enters_choice_changes_applicability(state, candidates, proposed)
-        || entry_counters_change_applicability(state, candidates, proposed)
-    {
+    if as_enters_choice_changes_applicability(state, candidates, proposed) {
         return false;
     }
     let mut saw_overwrite = false;
@@ -21471,7 +21469,7 @@ pub(crate) fn replacement_ordering_is_material(
             CandidateMateriality::Disjoint => {}
         }
     }
-    entry_counters_change_applicability(state, candidates, proposed)
+    false
 }
 
 /// An event field a non-redirecting replacement modifies. Two candidates
@@ -22033,9 +22031,7 @@ fn candidate_materiality(
             // `enter_with_choices` (CR 614.12a). Whether a pre-entry choice can
             // change another candidate's APPLICABILITY is a set-level question
             // answered by `as_enters_choice_changes_applicability`, which the
-            // shared authorities consult before this per-candidate walk. Whether
-            // appended counters can is answered by
-            // `entry_counters_change_applicability` after it.
+            // shared authorities consult before this per-candidate walk.
             Effect::PutCounter { .. } | Effect::Choose { .. } | Effect::ChoosePermanent { .. } => {}
             // CR 614.1a + CR 111.1: Full token substitution on a CreateToken
             // event rewrites `CreateToken::spec` in the applier. Two different
@@ -23375,62 +23371,6 @@ fn as_enters_choice_changes_applicability(
         // Virtual candidates carry no definition to prove independence from.
         replacement_definition_for_id(state, *rid).is_none_or(|def| {
             def.condition.is_some() || !matches!(def.valid_card, None | Some(TargetFilter::SelfRef))
-        })
-    })
-}
-
-/// CR 614.12 + CR 616.1e + CR 616.1f: counters one candidate gives the entrant can stop a
-/// competing one from applying, through the entrant's own static abilities: once Arixmethes,
-/// Slumbering Isle has its five slumber counters it isn't a creature, so Renata, Called to the
-/// Hunt's counter applies only if it is chosen first. Folded into the shared CR 616.1
-/// authorities beside [`as_enters_choice_changes_applicability`]. A competitor reads the entrant
-/// with every candidate's counters, its own included.
-fn entry_counters_change_applicability(
-    state: &GameState,
-    candidates: &[ReplacementId],
-    proposed: &ProposedEvent,
-) -> bool {
-    if candidates.len() < 2 {
-        return false;
-    }
-    let mut counted = proposed.clone();
-    let ProposedEvent::ZoneChange {
-        to: Zone::Battlefield,
-        enter_with_counters,
-        ..
-    } = &mut counted
-    else {
-        return false;
-    };
-    let given = enter_with_counters.len();
-    for &rid in candidates {
-        if let Some(def) = replacement_choice_definition(state, rid) {
-            enter_with_counters.extend(extract_etb_counters(
-                def.execute.as_deref(),
-                state,
-                rid.source,
-                replacement_ability_controller(state, rid, def),
-                proposed,
-            ));
-        }
-    }
-    if enter_with_counters.len() == given {
-        return false;
-    }
-    let scan = EntryScan::new(state, &counted, None);
-    candidates.iter().any(|&rid| {
-        replacement_choice_definition(state, rid).is_some_and(|def| {
-            def.valid_card.as_ref().is_some_and(|filter| {
-                *filter != TargetFilter::SelfRef
-                    && scan.own_static_can_change_entry_match(filter)
-                    && !replacement_valid_card_matches(
-                        def,
-                        &scan,
-                        filter,
-                        replacement_source_host(rid, def),
-                        Some(replacement_ability_controller(state, rid, def)),
-                    )
-            })
         })
     })
 }

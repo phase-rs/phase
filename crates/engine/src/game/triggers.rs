@@ -25941,11 +25941,10 @@ pub fn hypothetical_trigger_fireable(
 /// placement projection also leave the answer unestablished.
 /// Not staged, each a gap of this read: a copy of a permanent spell
 /// becoming a token (CR 707.10f), so a trigger of its own that filters on token status
-/// can be misread; the loyalty, defense and Impending time counters it enters with. Counters
-/// that replacement effects give it (CR 614.1c) are staged without their events, so a trigger
-/// on counters being put on it (CR 122.6) is not reported either. Also not staged: a bestow
-/// revert (CR 702.103e) and an Aura's attachment (CR 608.3c); a Room's cast-half unlock
-/// (CR 709.5d), so a door's trigger is not reported; and a cast fact read
+/// can be misread; counters it enters with (loyalty, defense, Impending's time counters:
+/// CR 614.1c replacements), so a trigger on counters being put on it (CR 122.6) is not
+/// reported; a bestow revert (CR 702.103e) and an Aura's attachment (CR 608.3c); a Room's
+/// cast-half unlock (CR 709.5d), so a door's trigger is not reported; and a cast fact read
 /// through a filter property (`WasKicked`, `WasPlayed`) rather than a condition. The
 /// answer presumes the spell enters: a mutating creature spell with a legal target merges
 /// instead (CR 702.140c), and a spell whose every target is illegal doesn't resolve (CR

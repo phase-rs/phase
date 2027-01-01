@@ -35,7 +35,7 @@ use crate::types::ability::{
 };
 use crate::types::card::CardFace;
 use crate::types::card_type::{CardType, CoreType, Supertype};
-use crate::types::counter::{CounterMatch, CounterType};
+use crate::types::counter::CounterMatch;
 use crate::types::events::EventObjectSnapshot;
 use crate::types::game_state::{
     battlefield_departure_source_context_from_record, AttackDeclarationRecord,
@@ -6664,7 +6664,6 @@ struct EntrantStaging<'a> {
     chain_referent: crate::types::zones::ChainReferentIntent,
     enter_with_choices: Option<&'a crate::types::proposed_event::EntryChoices>,
     enter_as_copy: Option<&'a crate::types::proposed_event::CopyTokenSpec>,
-    enter_with_counters: &'a [(CounterType, u32)],
 }
 
 impl<'a> EntrantStaging<'a> {
@@ -6677,7 +6676,6 @@ impl<'a> EntrantStaging<'a> {
             chain_referent,
             enter_as_copy,
             enter_with_choices,
-            enter_with_counters,
             ..
         } = event
         else {
@@ -6690,7 +6688,6 @@ impl<'a> EntrantStaging<'a> {
             chain_referent: *chain_referent,
             enter_with_choices: enter_with_choices.as_deref(),
             enter_as_copy: enter_as_copy.as_deref(),
-            enter_with_counters,
         })
     }
 }
@@ -6724,7 +6721,6 @@ impl BattlefieldEntrantProjection {
                 chain_referent: crate::types::zones::ChainReferentIntent::Silent,
                 enter_with_choices: None,
                 enter_as_copy: None,
-                enter_with_counters: &[],
             },
         )?;
         Some(Self::finish(
@@ -6739,12 +6735,14 @@ impl BattlefieldEntrantProjection {
     /// simultaneous "is/has" effect, as it would exist on the battlefield. It is placed on a scratch
     /// battlefield as the new object (CR 400.7) under the controller it enters under (CR 110.2a), with
     /// the characteristics the event already gives it installed by delivery's own authority (face
-    /// down, as-enters choices, enter as a copy, CR 616.1) and the counters it gives it placed
-    /// ([`Self::place_entry_counters`]; the tapped status the event carries is not staged, nor are
-    /// the counters a token enters with or those a granted `EntersWithAdditionalCounters` adds at
-    /// delivery), turned back face up when it enters transformed (CR 712.10 and 701.27j for a resolving spell; CR 712.11a from another zone),
+    /// down, as-enters choices, enter as a copy, CR 616.1), turned back face up when it enters transformed
+    /// (CR 712.10 and 701.27j for a resolving spell; CR 712.11a from another zone),
     /// the carried effect installed on it, and the
     /// full layer pass run (CR 613.1, 613.3, 613.6, 613.7), which a detached applier cannot reproduce.
+    /// The counters the event carries are left out on purpose: the entrant has them only once it has
+    /// entered, so an effect conditional on them doesn't apply yet. By the 2018-07-27 ruling,
+    /// replacement effects see Arixmethes, Slumbering Isle "entering as a creature rather than a
+    /// land", whatever slumber counters it will have. The tapped status isn't staged either.
     /// `None` when the event carries no such effect, is not a battlefield entry, or its entrant can't
     /// be placed (a liminal entrant keeps its liminal read; a refused placement keeps today's read).
     /// CR 614.4: the entrant is placed on the board before the event, so a member of the same
@@ -6887,8 +6885,8 @@ impl BattlefieldEntrantProjection {
     }
 
     /// Place the entrant onto a detached board the way delivery does: the face-down
-    /// preflight, the move, the characteristics its event installs, the back face, the
-    /// controller, then the counters. Returns the scratch, the entrant's origin zone and the placement events, or
+    /// preflight, the move, the characteristics its event installs, the back face, then the
+    /// controller. Returns the scratch, the entrant's origin zone and the placement events, or
     /// `None` when it can't be placed.
     fn place(
         scratch: Cow<'_, GameState>,
@@ -6966,48 +6964,7 @@ impl BattlefieldEntrantProjection {
                 controller,
             );
         }
-        Self::place_entry_counters(&mut scratch, entrant, staging.enter_with_counters);
         Some((scratch, origin, events))
-    }
-
-    /// CR 614.12 + CR 122.6: the counters the entry event gives the entrant, one placement per
-    /// kind as delivery makes them (CR 614.5), so its own and existing effects that read counters
-    /// apply: Sledge-Class Seedship put onto the battlefield with seven charge counters is a
-    /// creature (CR 722.2b). CR 614.16: the count is the one the counter replacements leave
-    /// (Doubling Season, Solemnity). Known gap: when a player will choose the order of two of them
-    /// and the orders end on different counts, one order's count is read.
-    /// The placement events stay out of the entry's own.
-    fn place_entry_counters(
-        scratch: &mut GameState,
-        entrant: ObjectId,
-        counters: &[(CounterType, u32)],
-    ) {
-        use crate::game::effects::counters;
-        for (counter_type, count) in counters::coalesce_entry_counters(counters.iter().cloned()) {
-            let Some(actor) = scratch
-                .objects
-                .get(&entrant)
-                .map(|object| object.controller)
-            else {
-                return;
-            };
-            let placed = counters::settled_counter_addition(
-                scratch,
-                actor,
-                entrant,
-                counter_type.clone(),
-                count,
-                crate::types::proposed_event::CounterCause::ReplacementOrPrevention,
-            );
-            counters::apply_counter_addition(
-                scratch,
-                actor,
-                entrant,
-                counter_type,
-                placed,
-                &mut Vec::new(),
-            );
-        }
     }
 
     /// CR 603.6a + CR 603.10 + CR 611.3c + CR 613.1 + CR 608.3a + CR 110.2b: the board
@@ -7910,9 +7867,9 @@ impl<'a> EntryScan<'a> {
 
     /// CR 614.12: whether the entrant's own static abilities could change `filter`'s answer for the
     /// scanned zone change's entrant once it is on the battlefield: one of them writes a part of
-    /// the type line (CR 613.1d) or the color (CR 613.1e) that the filter reads. Sledge-Class
-    /// Seedship's {7+} makes it a creature, and Heliod, Sun-Crowned's devotion stops him being
-    /// one. An ability that turns out not to apply only costs a projection. A
+    /// the type line (CR 613.1d) or the color (CR 613.1e) that the filter reads. Heliod,
+    /// Sun-Crowned with too little devotion isn't a creature. An ability that turns out not to
+    /// apply, as one that needs counters on the entrant, only costs a projection. A
     /// characteristic-defining ability already applies in every zone (CR 604.3).
     pub(crate) fn own_static_can_change_entry_match(&self, filter: &TargetFilter) -> bool {
         self.own_statics_write_what_filter_reads(filter, |_| true)
@@ -19116,7 +19073,6 @@ mod tests {
             chain_referent: crate::types::zones::ChainReferentIntent::Silent,
             enter_with_choices: None,
             enter_as_copy: None,
-            enter_with_counters: &[],
         };
 
         let (scratch, origin, _) = BattlefieldEntrantProjection::place(

@@ -156,7 +156,17 @@ pub fn preview_counter_addition(
         return Some(CounterAdditionPreview::Applied { count });
     }
 
-    let proposed = object_counter_proposal(actor, target.object_id, counter_type, count, cause);
+    let proposed = ProposedEvent::AddCounter {
+        placement: CounterPlacement::Object {
+            actor,
+            object_id: target.object_id,
+            counter_type,
+            cause,
+            ability_tag: None,
+        },
+        count,
+        applied: HashSet::new(),
+    };
     let mut preview_state = state.clone();
     let mut events = Vec::new();
 
@@ -182,53 +192,6 @@ pub fn preview_counter_addition(
         ReplacementResult::NeedsChoice(player) => {
             Some(CounterAdditionPreview::ChoiceRequired { player })
         }
-    }
-}
-
-fn object_counter_proposal(
-    actor: PlayerId,
-    object_id: ObjectId,
-    counter_type: CounterType,
-    count: u32,
-    cause: CounterCause,
-) -> ProposedEvent {
-    ProposedEvent::AddCounter {
-        placement: CounterPlacement::Object {
-            actor,
-            object_id,
-            counter_type,
-            cause,
-            ability_tag: None,
-        },
-        count,
-        applied: HashSet::new(),
-    }
-}
-
-/// CR 614.16 + CR 616.1f: how many counters of `counter_type` a placement would put on
-/// `object_id` once every applicable replacement is applied, 0 when it is prevented. Where the
-/// order is a player's choice, which isn't made yet, the first effect offered is applied first
-/// each time. Only a copy of `state` is written.
-pub(crate) fn settled_counter_addition(
-    state: &GameState,
-    actor: PlayerId,
-    object_id: ObjectId,
-    counter_type: CounterType,
-    count: u32,
-    cause: CounterCause,
-) -> u32 {
-    let proposed = object_counter_proposal(actor, object_id, counter_type, count, cause);
-    let mut settled = state.clone();
-    let mut events = Vec::new();
-    let mut result = replacement::replace_event(&mut settled, proposed, &mut events);
-    while matches!(result, ReplacementResult::NeedsChoice(_)) {
-        result = replacement::continue_replacement(&mut settled, 0, &mut events);
-    }
-    match result {
-        ReplacementResult::Execute(ProposedEvent::AddCounter { count, .. }) => count,
-        ReplacementResult::Execute(_)
-        | ReplacementResult::Prevented
-        | ReplacementResult::NeedsChoice(_) => 0,
     }
 }
 
