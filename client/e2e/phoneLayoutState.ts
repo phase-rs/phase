@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 // Game states for the phone-layout spec, built from the serialized adapter contracts and loaded through the
 // shipped "Load Game State" UI into the real WASM engine. Names, costs, types, stats and Oracle text are the
-// printed ones; the typed ability arrays are left empty because these states exist to be laid out, not played.
+// printed ones; the typed ability arrays are left empty.
 // The exceptions are Courser of Kruphix and Ravenous Chupacabra, taken from the engine's committed card export.
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";

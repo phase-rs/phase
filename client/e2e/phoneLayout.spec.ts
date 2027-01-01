@@ -678,7 +678,7 @@ for (const { width, height } of PHONES) {
 const phaseChip = (page: Page) => page.locator("[data-testid='action-rail-status-row'] button[aria-label^='Current phase:']");
 const phaseSheet = (page: Page) => page.getByRole("dialog", { name: "Turn phases" });
 
-/** Whether a tap or click can land on the control, sampled at nine points: a clipped one is hit at none. */
+/** Whether any of nine sampled points lands on the control; one clipped to nothing is hit at none of them. */
 const hitsSomewhere = (control: Locator) => control.evaluate((el) => {
   const { left, top, width, height } = el.getBoundingClientRect();
   return [0.1, 0.5, 0.9].some((x) => [0.2, 0.5, 0.8].some((y) =>
