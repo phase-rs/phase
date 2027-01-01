@@ -6,6 +6,7 @@
 //! Every Oracle text below is verbatim MTGJSON text of the named card. The host
 //! with both a {T} and a non-{T} ability is Skyshroud Elf; some tests make its
 //! body an artifact creature or a flyer so that the restriction applies to it.
+//! Arcanis the Omnipotent covers the non-mana activation path.
 
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{CardBuilder, GameRunner, GameScenario, P0, P1};
@@ -23,6 +24,7 @@ const STUPEFYING_TOUCH: &str = "Enchant creature\nWhen this Aura enters, draw a 
 const HOBBLE: &str = "Enchant creature\nWhen this Aura enters, draw a card.\nEnchanted creature can't attack.\nEnchanted creature can't block if it's black.";
 const KIRTARS_DESIRE: &str = "Enchant creature\nEnchanted creature can't attack.\nThreshold \u{2014} Enchanted creature can't block as long as there are seven or more cards in your graveyard.";
 
+const ARCANIS: &str = "{T}: Draw three cards.\n{2}{U}{U}: Return Arcanis to its owner's hand.";
 const SKYSHROUD_ELF: &str = "{T}: Add {G}.\n{1}: Add {R} or {W}.";
 
 fn scenario() -> GameScenario {
@@ -144,6 +146,27 @@ fn serra_bestiary_stops_only_abilities_with_a_tap_cost() {
         "{{T}} ability is prohibited"
     );
     assert!(may_activate(&runner, host, 1), "{{1}} ability is not");
+}
+
+/// The same split on abilities that are not mana abilities.
+#[test]
+fn serra_bestiary_splits_non_mana_abilities_by_tap_cost() {
+    let mut scenario = scenario();
+    let host = scenario
+        .add_creature_from_oracle(P0, "Arcanis the Omnipotent", 3, 4, ARCANIS)
+        .id();
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    let bestiary = aura(&mut scenario, "Serra Bestiary", SERRA_BESTIARY);
+    let mut runner = scenario.build();
+
+    assert!(may_activate(&runner, host, 0));
+
+    enchant(&mut runner, bestiary, host);
+
+    assert!(!may_activate(&runner, host, 0), "{{T}}: Draw is prohibited");
+    assert!(may_activate(&runner, host, 1), "the return ability is not");
 }
 
 #[test]
