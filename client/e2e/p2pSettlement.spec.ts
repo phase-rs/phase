@@ -170,6 +170,9 @@ test("each setup history entry shows and clears its own resume refusal", async (
   // An open picker stays open across them, as it does on main.
   await page.getByRole("button", { name: /^Format:/ }).click();
   await page.goForward();
+  await expect(first).toBeVisible();
+  // A closing dialog stays on screen while it animates out, so give it that long.
+  await page.waitForTimeout(1_000);
   await expect(page.getByRole("dialog")).toHaveCount(1);
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
