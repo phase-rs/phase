@@ -372,7 +372,7 @@ describe("mutate", () => {
     { kind: "on top", host: bear, merged: gemrazer },
     { kind: "underneath", host: bear, merged: bear.params({ keywords: ["Reach"] }) },
     { kind: "onto an opponent's creature", host: bear.controlledBy(1), merged: gemrazer.controlledBy(1) },
-    { kind: "onto a token", host: bear.params({ is_token: true }), merged: gemrazer },
+    { kind: "under a token", host: bear.params({ is_token: true }), merged: bear.params({ is_token: true, keywords: ["Reach"] }) },
     { kind: "with its trigger on the stack", host: bear, merged: gemrazer, trigger: true },
   ])("glows gold and pulses once $kind", ({ host, merged, trigger }) => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
@@ -392,6 +392,8 @@ describe("mutate", () => {
     publish(board(gemrazer).build(), [{ ...merge }]);
     expect(glow()).not.toBe(first);
     const count = running().length;
+    // A new tile keeps the report's tick, not the tick it mounted at.
+    Object.assign(document.timeline, { currentTime: 5000 });
     view.rerender(<Rows revision={1} />);
     expectLift(450);
     expect(running()).toHaveLength(count);
