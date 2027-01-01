@@ -5,6 +5,7 @@ use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::types::ability::{
     CastingPermission, Effect, EventOutcomes, ResolvedAbility, TargetFilter, TargetRef,
 };
+use crate::types::card_type::CoreType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
     ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameEndCause, GameState,
@@ -2065,6 +2066,14 @@ pub(crate) fn eliminate_players(
             }
         }
 
+        // CR 800.4a + CR 704.5u: a departure can strand a parked
+        // sector-assignment prompt on candidates that left with their owner
+        // (a stolen creature leaves with its departed owner, and sending the
+        // stale id or omitting it both fail the prompt's exact-set
+        // validation). Prune the offer to still-eligible candidates before
+        // the generic dead-actor repoint below.
+        reconcile_sector_assignment_after_departure(state);
+
         // CR 800.4a + CR 800.4d + CR 800.4g: reconcile an open outside-game
         // search or subset-choice prompt (`Stage 1`, `Stage 1.5` opponent
         // election, or `Stage 2` revealed-subset pick) before the generic
@@ -2937,6 +2946,43 @@ fn capture_cast_target_answers(state: &GameState) -> Option<PendingCastDeparture
             selection,
         )?,
     })
+}
+
+/// CR 800.4a + CR 704.5u: prune a parked sector-assignment offer to the
+/// candidates still eligible on the post-departure board — the offer's own
+/// derivation (battlefield, phased in, creature, controlled by the prompt's
+/// player, unassigned), so the survivor's next legal response validates.
+/// When no candidate remains, park priority for the prompt owner; the SBA
+/// fixpoint re-derives whoever still owes an assignment from there.
+fn reconcile_sector_assignment_after_departure(state: &mut GameState) {
+    let WaitingFor::SectorAssignment { player, creatures } = &state.waiting_for else {
+        return;
+    };
+    let player = *player;
+    let surviving: Vec<ObjectId> = creatures
+        .iter()
+        .copied()
+        .filter(|id| {
+            state.objects.get(id).is_some_and(|obj| {
+                obj.zone == Zone::Battlefield
+                    && obj.is_phased_in()
+                    && obj.controller == player
+                    && obj.card_types.core_types.contains(&CoreType::Creature)
+                    && obj.sector.is_none()
+            })
+        })
+        .collect();
+    if surviving.len() == creatures.len() {
+        return;
+    }
+    if surviving.is_empty() {
+        state.set_waiting_for(WaitingFor::Priority { player });
+    } else {
+        state.set_waiting_for(WaitingFor::SectorAssignment {
+            player,
+            creatures: surviving,
+        });
+    }
 }
 
 /// CR 800.4g: Reconcile an open election against the board left by a

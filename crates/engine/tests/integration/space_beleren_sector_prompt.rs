@@ -1390,3 +1390,384 @@ fn sector_assignment_needs_battlefield_sculptor_despite_stack_ability() {
         );
     }
 }
+
+/// F3 (review round 2): a departed Sculptor copy keeps its sectors through
+/// its pending ability. P0 copies Space Beleren with Clever Impersonator,
+/// keeps the copy, and activates its sector-counter loyalty ability. P1
+/// flashes in Venser, Shaper Savant, assigns it to the chosen sector, and
+/// returns the copy to hand. Per CR 702.158b the designations survive while
+/// the Sculptor ability is still controlled, so the printed sequence puts
+/// the counter on Venser — pre-fix the wipe cleared Venser's sector first.
+const SPACE_BELEREN_ORACLE: &str = "Space sculptor (Space Beleren divides the battlefield into alpha, beta, and gamma sectors. If a creature isn't assigned to a sector, its controller assigns it to one. Opponents assign first.)\n[+1]: Creatures in each sector can be blocked this turn only by creatures in the same sector.\n[\u{2212}1]: Put a +1/+1 counter on each creature in the sector of your choice.\n[\u{2212}5]: Destroy all creatures in the sector of your choice.";
+const CLEVER_IMPERSONATOR_ORACLE: &str =
+    "You may have this creature enter as a copy of any nonland permanent on the battlefield.";
+const VENSER_ORACLE: &str = "Flash\nWhen Venser, Shaper Savant enters, return target spell or permanent to its owner's hand.";
+
+#[test]
+fn departed_sculptor_copy_keeps_sectors_for_pending_loyalty() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let beleren = scenario
+        .add_planeswalker_from_oracle(P0, "Space Beleren", "Beleren", 3, SPACE_BELEREN_ORACLE)
+        .as_planeswalker_with_loyalty("Beleren", 3)
+        .as_legendary()
+        .id();
+    let imposter = scenario
+        .add_creature_to_hand_from_oracle(
+            P0,
+            "Clever Impersonator",
+            0,
+            0,
+            CLEVER_IMPERSONATOR_ORACLE,
+        )
+        .id();
+    let venser = scenario
+        .add_creature_to_hand_from_oracle(P1, "Venser, Shaper Savant", 2, 2, VENSER_ORACLE)
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+            ManaType::Blue,
+        ]),
+    );
+    scenario.with_mana_pool(
+        P1,
+        mana(&[
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+            ManaType::Blue,
+        ]),
+    );
+    let mut runner = scenario.build();
+
+    // No creatures yet: no sector prompt parks.
+    drive_sba(&mut runner);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "guard: no sector prompt without creatures, got {}",
+        runner.waiting_for_kind()
+    );
+
+    // P0 casts the Impersonator and copies Beleren.
+    let card_id = runner.state().objects[&imposter].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: imposter,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Clever Impersonator");
+    runner.advance_until_stack_empty();
+    let WaitingFor::ReplacementChoice { candidates, .. } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "Impersonator must offer its copy replacement, got {}",
+            runner.waiting_for_kind()
+        );
+    };
+    assert_eq!(candidates.len(), 2);
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("copy Beleren");
+    let WaitingFor::CopyTargetChoice { valid_targets, .. } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "Impersonator must offer a copy target, got {}",
+            runner.waiting_for_kind()
+        );
+    };
+    assert!(valid_targets.contains(&beleren));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(beleren)),
+        })
+        .expect("copy Space Beleren");
+
+    // Legend rule: two Belerens — keep the copy.
+    let WaitingFor::ChooseLegend {
+        player, candidates, ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "legend must park on the copy's entry, got {}",
+            runner.waiting_for_kind()
+        );
+    };
+    assert_eq!(player, P0);
+    assert_eq!(candidates.len(), 2);
+    runner
+        .act(GameAction::ChooseLegend { keep: imposter })
+        .expect("keep the copy");
+    assert_eq!(
+        runner.state().objects[&imposter].name,
+        "Space Beleren",
+        "the kept copy is Beleren"
+    );
+    assert!(
+        runner.state().objects[&imposter].has_keyword(&Keyword::SpaceSculptor),
+        "the copy has space sculptor"
+    );
+
+    // Activate the copy's sector-counter loyalty ability and choose Alpha.
+    let minus_one = runner.state().objects[&imposter]
+        .abilities
+        .iter()
+        .position(|def| {
+            format!("{def:?}").contains("Counter") && format!("{def:?}").contains("sector")
+        })
+        .expect("the copy has Beleren's sector-counter loyalty ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: imposter,
+            ability_index: minus_one,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the copy's sector-counter ability");
+    // P0 passes; P1 flashes Venser in response to the loyalty ability.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes to P1");
+    let venser_card = runner.state().objects[&venser].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: venser,
+            card_id: venser_card,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 flashes Venser in response");
+    // Let Venser resolve while the loyalty stays below it.
+    for _ in 0..16 {
+        if !runner.state().stack.iter().any(|e| e.source_id == venser) {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass toward Venser resolution");
+    }
+    assert_eq!(
+        runner.state().objects[&venser].zone,
+        Zone::Battlefield,
+        "Venser resolved under the loyalty ability"
+    );
+    // Venser's entry parks its sector assignment: put it in Alpha, the
+    // sector the loyalty ability will name.
+    let (player, offered) = sector_prompt(&runner);
+    assert_eq!(player, P1, "Venser assigns under P1");
+    assert_eq!(offered, vec![venser]);
+    runner
+        .act(assign_all(&offered, Sector::Alpha))
+        .expect("Venser takes Alpha");
+    // Venser's ETB trigger targets the copied planeswalker.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "Venser trigger pauses for its target, got {}",
+        runner.waiting_for_kind()
+    );
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Object(imposter)],
+        })
+        .expect("Venser targets the copy");
+    // Resolve the trigger: the copy returns to hand while the loyalty
+    // ability is still controlled below it.
+    for _ in 0..64 {
+        if !runner.state().stack.iter().any(|e| e.source_id == venser) {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass toward Venser trigger resolution");
+    }
+    assert_eq!(
+        runner.state().objects[&imposter].zone,
+        Zone::Hand,
+        "Venser returned the copy to hand"
+    );
+    assert!(
+        runner.state().stack.iter().any(|e| {
+            matches!(
+                &e.kind,
+                engine::types::game_state::StackEntryKind::ActivatedAbility { .. }
+            )
+        }),
+        "the sector-counter loyalty is still on the stack"
+    );
+    assert_eq!(
+        runner.state().objects[&venser].sector,
+        Some(Sector::Alpha),
+        "reach-guard: Venser holds Alpha before the loyalty resolves"
+    );
+
+    // Resolve the loyalty: its Choose(sector) must prompt before counters.
+    for _ in 0..64 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        if runner.state().stack.is_empty() {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass toward loyalty resolution");
+    }
+    // The loyalty names its sector now: choose Alpha, Venser's sector.
+    let WaitingFor::NamedChoice { options, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "loyalty must prompt for its sector, got {}",
+            runner.waiting_for_kind()
+        );
+    };
+    let alpha = options
+        .iter()
+        .find(|option| option.eq_ignore_ascii_case("alpha"))
+        .expect("Alpha is offered")
+        .clone();
+    runner
+        .act(GameAction::ChooseOption { choice: alpha })
+        .expect("choose Alpha");
+    // Drain the rest: the loyalty finishes, counters land.
+    for _ in 0..64 {
+        if runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("settle the loyalty");
+    }
+    assert!(runner.state().stack.is_empty(), "the loyalty resolved");
+    // Post-resolution wipe boundary: the loyalty has left the stack and no
+    // sculptor permanent remains, so designations fall away — but only after
+    // the counters landed (CR 702.158b kept them through the resolution).
+    assert_eq!(
+        runner.state().objects[&venser].sector,
+        None,
+        "post-resolution wipe: no sculptor permanent or ability remains"
+    );
+    assert_eq!(
+        runner.state().objects[&venser]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
+        Some(1),
+        "the printed sequence puts the counter on Venser"
+    );
+}
+
+/// F4 (review round 2): a thousands-strong mandatory choice completes inside
+/// the native transport limit. Past the per-prompt cap the offer chunks; each
+/// chunk answers in full and the remainder re-parks through the SBA fixpoint
+/// until every unassigned creature is assigned — one 4,096-creature submission
+/// would exceed the 64 KiB inbound frame ceiling.
+#[test]
+fn sector_offer_chunks_large_mandatory_choice_within_transport() {
+    let cap = engine::game::sba::MAX_SECTOR_PROMPT_CREATURES;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_creature(P0, "Space Beleren", 2, 2)
+        .with_keyword(Keyword::SpaceSculptor);
+    for i in 0..(cap + 5) {
+        scenario.add_creature(P1, &format!("Grizzly Bears {i}"), 2, 2);
+    }
+    let mut runner = scenario.build();
+
+    drive_sba(&mut runner);
+    // First chunk: exactly the cap, answered in full.
+    let (player, offered) = sector_prompt(&runner);
+    assert_eq!(player, P1, "non-sculptor P1 assigns first");
+    assert_eq!(offered.len(), cap, "the offer chunks at the transport cap");
+    runner
+        .act(assign_all(&offered, Sector::Alpha))
+        .expect("chunk one is the next legal response");
+    // The remainder re-parks through the fixpoint and completes.
+    let (player, offered) = sector_prompt(&runner);
+    assert_eq!(player, P1, "P1 still owes the remainder");
+    assert_eq!(offered.len(), 5, "the remainder re-parks");
+    runner
+        .act(assign_all(&offered, Sector::Beta))
+        .expect("the remainder is the next legal response");
+    // P0's sculptor prompt follows; drain everything and prove full coverage.
+    drain_sector_prompts(&mut runner, Sector::Gamma);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the mandatory choice completed, got {}",
+        runner.waiting_for_kind()
+    );
+    let unassigned = runner
+        .state()
+        .battlefield
+        .iter()
+        .filter(|id| {
+            let obj = &runner.state().objects[*id];
+            obj.controller == P1 && obj.sector.is_none()
+        })
+        .count();
+    assert_eq!(unassigned, 0, "every creature took a sector across chunks");
+}
+
+/// F2 (review round 2): a concession strands a sector offer on a departed
+/// candidate. P2 controls P1's Bears (Control Magic's grip) when Space
+/// Beleren opens P2's sector choice; P1's public concession removes the Bears
+/// with their owner (CR 800.4a). The prompt must prune to the survivors so
+/// P2's next legal response validates — sending the stale Bears or omitting
+/// the survivor both failed before the fix.
+#[test]
+fn sector_offer_prunes_departed_candidate_on_concession() {
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_creature(P0, "Space Beleren", 2, 2)
+        .with_keyword(Keyword::SpaceSculptor);
+    let stolen = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let kept = scenario.add_creature(P2, "Silvercoat Lion", 2, 2).id();
+    let mut runner = scenario.build();
+    // Control Magic's grip, set directly (both the live controller and the
+    // base the layer recompute reads, or the SBA sweep would revert it):
+    // the concession and the submission below ride the public paths.
+    let gripped = runner.state_mut().objects.get_mut(&stolen).unwrap();
+    gripped.controller = P2;
+    gripped.base_controller = Some(P2);
+
+    drive_sba(&mut runner);
+    let (player, offered) = sector_prompt(&runner);
+    assert_eq!(player, P2, "non-sculptor P2 assigns before sculptor P0");
+    assert_eq!(
+        offered,
+        vec![stolen.min(kept), stolen.max(kept)],
+        "P2's offer names both controlled creatures"
+    );
+
+    // P1 concedes publicly; the stolen Bears leave with their owner.
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("a public concession is always legal");
+    assert!(
+        !runner.state().objects.contains_key(&stolen)
+            || runner.state().objects[&stolen].zone != Zone::Battlefield,
+        "reach-guard: the stolen Bears left the battlefield with P1"
+    );
+
+    // The prompt prunes to the survivor; the pruned submission validates.
+    let (player, offered) = sector_prompt(&runner);
+    assert_eq!(player, P2, "the choice stays attached to surviving P2");
+    assert_eq!(offered, vec![kept], "the departed Bears leave the offer");
+    runner
+        .act(assign_all(&offered, Sector::Beta))
+        .expect("the pruned offer is the next legal response");
+    assert_eq!(
+        runner.state().objects[&kept].sector,
+        Some(Sector::Beta),
+        "the survivor takes its sector"
+    );
+}

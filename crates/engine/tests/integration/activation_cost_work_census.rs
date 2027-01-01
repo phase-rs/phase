@@ -27,6 +27,11 @@ enum Class {
     NinjutsuNoTarget,
     /// CR 605.1a: a mana ability doesn't require a target.
     ManaAbilityNoTarget,
+    /// CR 602.2b: Deploy's GameAction carries its locked recipient and prices
+    /// the total through the shared modifier authority for that recipient at
+    /// offer time, re-validating and re-pricing at submission. No cost carrier
+    /// exists on this route, so no `Open` lock can be bypassed.
+    DeployLockedRecipient,
 }
 
 const PAY_ABILITY_COST_WITH_LOYALTY_TALLY: &[(&str, &str, Class)] = &[
@@ -97,6 +102,11 @@ const PAY_ABILITY_COST: &[(&str, &str, Class)] = &[
         "game/mana_abilities.rs",
         "pay_mana_ability_cost_with_choices",
         Class::ManaAbilityNoTarget,
+    ),
+    (
+        "game/emperor.rs",
+        "handle_deploy_creature",
+        Class::DeployLockedRecipient,
     ),
 ];
 

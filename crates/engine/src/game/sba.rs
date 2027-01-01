@@ -2029,14 +2029,33 @@ fn check_legend_rule_pre_m14(
     SbaPassControl::Continue
 }
 
-/// CR 702.158b + CR 113.7a: whether ability source `id` has space sculptor.
-/// The live object record answers in any zone: keywords persist on the object
-/// across zone changes, so a departed source (Space Beleren in its owner's
-/// graveyard while its own loyalty ability resolves) still answers here, and
-/// the ability exists independently of its source.
-fn source_has_space_sculptor(state: &GameState, id: ObjectId) -> bool {
+/// CR 702.158b + CR 113.7a + CR 400.7: whether ability source `id` has space
+/// sculptor. The source incarnation's last-known characteristics answer
+/// first: a departed copy (Clever Impersonator as Space Beleren, bounced to
+/// hand while its sector-counter loyalty ability is still controlled) reverts
+/// to its printed face on the live record, but its battlefield epoch kept
+/// Space Sculptor — and the pending ability needs that epoch's designations
+/// to survive. The live object record answers next in any zone (keywords
+/// persist on the object across zone changes, so a departed source still
+/// answers here), and the ability exists independently of its source.
+fn source_has_space_sculptor(state: &GameState, id: ObjectId, incarnation: Option<u64>) -> bool {
     use crate::types::keywords::Keyword;
 
+    if let Some(inc) = incarnation {
+        if let Some(lki) = state
+            .lki_by_incarnation
+            .get(&id)
+            .and_then(|by_inc| by_inc.get(&inc))
+        {
+            if lki
+                .keywords
+                .iter()
+                .any(|k| matches!(k, Keyword::SpaceSculptor))
+            {
+                return true;
+            }
+        }
+    }
     if let Some(obj) = state.objects.get(&id) {
         return obj.has_keyword(&Keyword::SpaceSculptor);
     }
@@ -2085,16 +2104,27 @@ fn space_sculptor_is_live(
     }
 
     // Ability half (CR 113.7a): an ability on the stack, in the resolving
-    // slot, or waiting to be put on the stack whose source has space sculptor.
-    let ability_source = |kind: &StackEntryKind| -> Option<ObjectId> {
+    // slot, or waiting to be put on the stack whose source has space
+    // sculptor. Each source rides with the incarnation it had when the
+    // ability was put on the stack, so a departed copy answers from its
+    // battlefield epoch (CR 400.7).
+    let ability_source = |kind: &StackEntryKind| -> Option<(ObjectId, Option<u64>)> {
         match kind {
-            StackEntryKind::ActivatedAbility { source_id, .. } => Some(*source_id),
-            StackEntryKind::TriggeredAbility { source_id, .. } => Some(*source_id),
+            StackEntryKind::ActivatedAbility { source_id, ability } => {
+                Some((*source_id, ability.source_incarnation))
+            }
+            StackEntryKind::TriggeredAbility {
+                source_id, ability, ..
+            } => Some((*source_id, ability.source_incarnation)),
             StackEntryKind::KeywordAction { action } => Some(match action {
-                KeywordAction::Equip { equipment, .. } => equipment.object_id,
+                KeywordAction::Equip { equipment, .. } => {
+                    (equipment.object_id, Some(equipment.incarnation))
+                }
                 KeywordAction::Crew { source, .. }
                 | KeywordAction::Saddle { source, .. }
-                | KeywordAction::Station { source, .. } => source.object_id,
+                | KeywordAction::Station { source, .. } => {
+                    (source.object_id, Some(source.incarnation))
+                }
             }),
             // CR 112.1: a spell is a card on the stack, not an ability.
             StackEntryKind::Spell { .. } => None,
@@ -2108,11 +2138,17 @@ fn space_sculptor_is_live(
         .map(|entry| &entry.kind)
         .chain(state.resolving_stack_entry.iter().map(|entry| &entry.kind))
         .filter_map(ability_source)
-        .any(|source| source_has_space_sculptor(state, source))
+        .any(|(source, incarnation)| source_has_space_sculptor(state, source, incarnation))
         || waiting
             .iter()
             .chain(state.deferred_triggers.iter())
-            .any(|ctx| source_has_space_sculptor(state, ctx.pending.source_id))
+            .any(|ctx| {
+                source_has_space_sculptor(
+                    state,
+                    ctx.pending.source_id,
+                    ctx.pending.ability.source_incarnation,
+                )
+            })
 }
 
 /// CR 702.158b: while no space sculptor is live, every sector designation is
@@ -3035,6 +3071,15 @@ fn check_battle_protector(
     }
 }
 
+/// CR 704.5u + native transport: the most creatures one sector-assignment
+/// prompt may offer. A thousands-strong mandatory choice answered in a single
+/// submission exceeds the native 64 KiB inbound frame ceiling, so the prompt
+/// chunks to this size and the SBA fixpoint re-parks the remainder on Priority
+/// resumption until every unassigned creature is assigned. Sized so the
+/// largest representable full-cap submission (20-digit storage ids, `Alpha`)
+/// still fits: 1,024 × ~53 B ≈ 54 KiB.
+pub const MAX_SECTOR_PROMPT_CREATURES: usize = 1024;
+
 /// CR 704.5u: If a creature isn't assigned to a sector, its controller assigns
 /// it to one. Opponents assign first: non-sculptor-controllers, then sculptor
 /// controllers, APNAP within each group (CR 101.4). One player per pass — the
@@ -3115,12 +3160,16 @@ fn check_sector_assignment(
             if sculptor_controllers.contains(&player) != group_sculptor {
                 continue;
             }
+            // Chunked (see `MAX_SECTOR_PROMPT_CREATURES`): the remainder
+            // re-parks through the fixpoint once this chunk is answered, so
+            // a thousands-strong mandatory choice still completes.
             let creatures: Vec<ObjectId> = unassigned
                 .iter()
                 .copied()
                 .filter(|id| {
                     live_battlefield_object(state, id).is_some_and(|obj| obj.controller == player)
                 })
+                .take(MAX_SECTOR_PROMPT_CREATURES)
                 .collect();
             if creatures.is_empty() {
                 continue;

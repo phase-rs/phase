@@ -157,6 +157,57 @@ mod tests {
         assert_eq!(budget.usage(), Usage::default());
     }
 
+    /// F4 (review round 2): a full-cap mandatory sector response must fit the
+    /// native inbound frame ceiling. The engine chunks `SectorAssignment`
+    /// offers at `MAX_SECTOR_PROMPT_CREATURES`; this pins the wire size of
+    /// the largest submission the engine can ever emit — worst-case storage
+    /// ids with the longest designation — under `MAX_WS_MESSAGE_BYTES`.
+    #[test]
+    fn full_cap_sector_response_fits_the_native_inbound_ceiling() {
+        use engine::game::sba::MAX_SECTOR_PROMPT_CREATURES;
+        use engine::types::actions::{GameAction, SectorAssignment};
+        use engine::types::identifiers::ObjectId;
+        use engine::types::sector::Sector;
+        use server_core::protocol::ClientMessage;
+
+        let assignments: Vec<SectorAssignment> = (0..MAX_SECTOR_PROMPT_CREATURES)
+            .map(|i| SectorAssignment {
+                creature: ObjectId(u64::MAX - i as u64),
+                sector: Sector::Alpha,
+            })
+            .collect();
+        assert_eq!(assignments.len(), MAX_SECTOR_PROMPT_CREATURES);
+        let wire = serde_json::to_vec(&ClientMessage::Action {
+            action: GameAction::AssignSectors { assignments },
+        })
+        .expect("the sector submission serializes");
+        assert!(
+            wire.len() < crate::MAX_WS_MESSAGE_BYTES,
+            "full-cap sector response ({} bytes) must fit the {} byte native ceiling",
+            wire.len(),
+            crate::MAX_WS_MESSAGE_BYTES,
+        );
+        // Bug-class pin: the unchunked 4,096-creature submission the engine
+        // used to emit does NOT fit — chunking is load-bearing, not cosmetic.
+        let unchunked: Vec<SectorAssignment> = (0..4096)
+            .map(|i| SectorAssignment {
+                creature: ObjectId(i),
+                sector: Sector::Beta,
+            })
+            .collect();
+        let oversize = serde_json::to_vec(&ClientMessage::Action {
+            action: GameAction::AssignSectors {
+                assignments: unchunked,
+            },
+        })
+        .expect("the unchunked submission serializes");
+        assert!(
+            oversize.len() > crate::MAX_WS_MESSAGE_BYTES,
+            "unchunked 4,096-creature response ({} bytes) must exceed the ceiling, or the cap is unjustified",
+            oversize.len(),
+        );
+    }
+
     #[test]
     fn compressed_expansion_cannot_exceed_the_shared_retained_payload_budget() {
         let budget = IngressBudget::default();
