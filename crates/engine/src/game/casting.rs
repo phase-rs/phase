@@ -36967,7 +36967,13 @@ fn payable_with_mana_ability_window_mana(
         return WitnessOutcome::Unpayable;
     };
     let _meter = WindowCopyMeter::start();
-    let life_colors = super::static_abilities::player_life_payment_colors(state, player);
+    let life_colors = window_player_fact(
+        state,
+        player,
+        |facts| &mut facts.life_colors,
+        || Some(super::static_abilities::player_life_payment_colors(state, player)),
+    )
+    .unwrap_or(crate::types::mana::LifePaymentColors::EMPTY);
     let mut exhausted = false;
     for announced in one_of_announcements(cost) {
         // CR 118.13a + CR 601.2b: the announced total decides which symbols
@@ -37329,6 +37335,9 @@ struct WindowPlayerFacts {
     life_sources: Option<Rc<[(ObjectId, usize)]>>,
     /// [`window_mana_supply`].
     mana_supply: Option<Rc<WindowManaSupply>>,
+    /// CR 604.1: the set of colors a grant lets the player pay with life.
+    /// Cached per board so the battlefield/command-zone scan runs once.
+    life_colors: Option<crate::types::mana::LifePaymentColors>,
 }
 
 impl WindowBoardEntry {
@@ -39298,7 +39307,18 @@ fn mana_ability_window_life_retry(
     if (*window_player, *window_source) != (player, source_id) {
         return WitnessOutcome::Unpayable;
     }
-    let life_colors = super::static_abilities::player_life_payment_colors(state, player);
+    // CR 601.2g: charge the window budget before the grant scan runs, and
+    // reuse the player's grant for this board.
+    if !charge_window_work(WindowWork::OfferScreen) {
+        return WitnessOutcome::BudgetExhausted;
+    }
+    let life_colors = window_player_fact(
+        state,
+        player,
+        |facts| &mut facts.life_colors,
+        || Some(super::static_abilities::player_life_payment_colors(state, player)),
+    )
+    .unwrap_or(crate::types::mana::LifePaymentColors::EMPTY);
     let routes: Vec<_> = mana_ability_window_routes(cost)
         .into_iter()
         .filter(|route| activation_cost_pays_life(route, life_colors))
@@ -40044,7 +40064,22 @@ fn manual_activation_life_retry_possible(
     if super::mana_abilities::is_mana_ability(&def) {
         return false;
     }
-    let life_colors = super::static_abilities::player_life_payment_colors(state, player);
+    // CR 601.2g: the grant scan is window-only work, so charge it before
+    // running it and reuse the player's grant for every later offer on this
+    // board.
+    let life_colors = window_player_fact(
+        state,
+        player,
+        |facts| &mut facts.life_colors,
+        || {
+            if charge_window_work(WindowWork::OfferScreen) {
+                Some(super::static_abilities::player_life_payment_colors(state, player))
+            } else {
+                None
+            }
+        },
+    )
+    .unwrap_or(crate::types::mana::LifePaymentColors::EMPTY);
     charge_window_work(WindowWork::OfferScreen)
         && manual_activation_total_cost_may_satisfy(
             state,
