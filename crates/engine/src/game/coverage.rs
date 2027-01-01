@@ -1425,6 +1425,9 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             FilterProp::Targets { filter } => {
                 parts.push(format!("targets {}", fmt_target(filter)));
             }
+            FilterProp::CastWithManaFrom { filter } => {
+                parts.push(format!("cast with mana from {}", fmt_target(filter)));
+            }
             FilterProp::Named { name } => parts.push(format!("named \"{name}\"")),
             FilterProp::IsChosenColor { chosen_by } => parts.push(
                 match chosen_by {
@@ -4811,6 +4814,10 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         } => {
             d.push(("mv limit".into(), format!("{:?}", mana_value_limit)));
             d.push(("player".into(), format!("{player:?}")));
+        }
+        Effect::BidLife { bidders, opening } => {
+            d.push(("bidders".into(), format!("{bidders:?}")));
+            d.push(("opening".into(), format!("{opening:?}")));
         }
         Effect::PhysicalContest { kind, contestant } => {
             d.push(("contest".into(), format!("{kind:?}")));
