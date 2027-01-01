@@ -423,6 +423,10 @@ mod tests {
         );
     }
 
+    /// CR 612.2: synthetic phrases. The only printed color word in a spend restriction is
+    /// Oyaminartok, Polar Werebear's "Spend this mana only to cast blue creature spells";
+    /// no printed card has one in a list, in an activation or cost restriction, or inside
+    /// a longer word.
     #[test]
     fn color_word_rewrites_whole_words_of_a_spend_restriction_phrase() {
         let substitution =
