@@ -599,7 +599,8 @@ fn legendary_entrant_name(source: &GameObject, face: EntryFace) -> Option<&str> 
 /// - An activation that exiles its battlefield source and returns it transformed
 ///   puts a new object onto the battlefield back face up (CR 400.7 + CR 712.11a),
 ///   under its owner's control. Its back face is the AI's entrant when the return
-///   is unconditional (CR 608.2c), returns the source, and the AI owns the source.
+///   is unconditional (CR 608.2c), returns the source, and the AI owns the source,
+///   and the source is not a token (CR 111.8).
 fn legend_rule_entrant<'a>(ctx: &PolicyContext<'a>) -> Option<&'a str> {
     let source = ctx.source_object()?;
     match &ctx.candidate.action {
@@ -772,6 +773,14 @@ fn legend_rule_entrant<'a>(ctx: &PolicyContext<'a>) -> Option<&'a str> {
     }
 }
 
+/// CR 111.8: a token that has left the battlefield can't come back onto it, so a
+/// token source its ability exiles stays in exile and nothing enters. Reads the
+/// fields the engine's movement freeze keys on (`zones::token_cannot_change_zones`:
+/// a token, unless a Horde-deck token, which moves by design).
+fn token_cannot_return(source: &GameObject) -> bool {
+    source.is_token && !source.is_horde_deck_token
+}
+
 /// CR 608.2c: whether the return-transformed `node`, a node of `ability`'s
 /// unconditional chain, returns the ability's source. A `SelfRef` return names the
 /// source. A `ParentTarget` return ("then return him") names what its parent node
@@ -821,13 +830,16 @@ fn own_permanent_entry(effect: &Effect, source: &GameObject) -> Option<EntryFace
         // is a new object that enters back face up, so its back face's name can
         // match a legend the AI already controls. A `ParentTarget` return is the
         // source only when its parent exiled the source (`returns_its_source`).
+        // A token source can't return (CR 111.8; `token_cannot_return`).
         Effect::ChangeZone {
             destination: Zone::Battlefield,
             target: TargetFilter::SelfRef | TargetFilter::ParentTarget,
             enters_under: None,
             enter_transformed: true,
             ..
-        } if source.zone == Zone::Battlefield => Some(EntryFace::ReturnedTransformed),
+        } if source.zone == Zone::Battlefield && !token_cannot_return(source) => {
+            Some(EntryFace::ReturnedTransformed)
+        }
         // CR 702.84a: Unearth / graveyard self-return puts the card onto the
         // battlefield, under the ability's controller (CR 110.2a). A battlefield
         // source's untransformed return is a new object (CR 400.7) with the same
@@ -2806,6 +2818,7 @@ mod tests {
     use engine::game::ability_utils::build_resolved_from_def;
     use engine::game::combat::AttackTarget;
     use engine::game::game_object::PhaseOutCause;
+    use engine::game::scenario::GameRunner;
     use engine::game::zones::create_object;
     use engine::parser::oracle::parse_oracle_text;
     use engine::types::ability::{
@@ -11224,6 +11237,159 @@ mod tests {
     fn nicol_bolas_returning_with_no_other_arisen_is_not_a_duplicate() {
         let (delta, _) = bolas_return_delta(false);
         assert_eq!(delta, 0.0, "no other Nicol Bolas, the Arisen is controlled");
+    }
+
+    /// The token-copy board: real `front` cards A and B on P0's battlefield, A transformed to
+    /// `back` (CR 701.27a). P0 casts real Cackling Counterpart ("Create a token that's a copy
+    /// of target creature you control.") on B; the token and B share a legendary name, so the
+    /// legend rule (CR 704.5j) has P0 keep the token when `keep_token`, else B. Then `refill`
+    /// floats for the kept permanent's activation and P0 holds priority. Returns the state, A
+    /// and the kept permanent.
+    fn counterpart_token_board(
+        front: &str,
+        back: &str,
+        refill: &[ManaType],
+        keep_token: bool,
+    ) -> (GameState, ObjectId, ObjectId) {
+        let db = crate::test_support::shared_integration_card_db();
+        let (mut state, (a, b, counterpart)) = legend_priority_state(
+            &[ManaType::Blue, ManaType::Blue, ManaType::Colorless],
+            |scenario| {
+                let a = scenario.add_real_card(PlayerId(0), front, Zone::Battlefield, db);
+                let b = scenario.add_real_card(PlayerId(0), front, Zone::Battlefield, db);
+                let counterpart =
+                    scenario.add_real_card(PlayerId(0), "Cackling Counterpart", Zone::Hand, db);
+                (a, b, counterpart)
+            },
+        );
+        engine::game::transform::transform_permanent(&mut state, a, &mut Vec::new()).unwrap();
+        assert_shows_legend(&state, a, back);
+        let mut runner = GameRunner::from_state(state);
+        runner.cast(counterpart).target_object(b).resolve();
+        let state = runner.state();
+        let token = state
+            .battlefield
+            .iter()
+            .copied()
+            .find(|id| state.objects[id].is_token && state.objects[id].name == front)
+            .expect("Cackling Counterpart creates a token copy of B");
+        // CR 704.5j: the token and B are two legends named `front`, so P0 keeps one.
+        let WaitingFor::ChooseLegend {
+            player, candidates, ..
+        } = &state.waiting_for
+        else {
+            panic!(
+                "the legend rule asks which {front} to keep: {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!(*player, PlayerId(0));
+        assert!(candidates.contains(&token) && candidates.contains(&b));
+        let (kept, lost) = if keep_token { (token, b) } else { (b, token) };
+        runner
+            .act(GameAction::ChooseLegend { keep: kept })
+            .expect("the engine takes the legend choice");
+        runner.advance_until_stack_empty();
+        let mut state = runner.state().clone();
+        assert!(state.stack.is_empty());
+        assert!(state.battlefield.contains(&kept) && !state.battlefield.contains(&lost));
+        if keep_token {
+            assert_eq!(state.objects[&b].zone, Zone::Graveyard);
+        }
+        for &mana_type in refill {
+            state.add_mana_to_pool(
+                PlayerId(0),
+                ManaUnit::new(mana_type, ObjectId(0), false, vec![]),
+            );
+        }
+        state.active_player = PlayerId(0);
+        state.priority_player = PlayerId(0);
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        (state, a, kept)
+    }
+
+    /// R4g: a Cackling Counterpart token copy of Nicol Bolas, the Ravager is a double-faced
+    /// token (CR 707.8a), but his `{4}{U}{B}{R}` ("Exile Nicol Bolas, then return him to the
+    /// battlefield transformed under his owner's control.") only exiles it: a token that has
+    /// left the battlefield can't come back onto it (CR 111.8; the Ravager ruling: "It won't
+    /// return to the battlefield at all."). Nothing enters, so a controlled Arisen is no
+    /// duplicate (CR 704.5j).
+    #[test]
+    fn a_token_copy_of_nicol_bolas_cannot_return_beside_a_controlled_arisen() {
+        let (state, arisen, token) = counterpart_token_board(
+            "Nicol Bolas, the Ravager",
+            "Nicol Bolas, the Arisen",
+            &BOLAS_RETURN_MANA,
+            true,
+        );
+        assert!(state.objects[&token].is_token);
+        assert_shows_legend(&state, token, "Nicol Bolas, the Ravager");
+        assert_other_face_is_legend(&state, token, "Nicol Bolas, the Arisen");
+        assert_shows_legend(&state, arisen, "Nicol Bolas, the Arisen");
+        let index = legend_activation_index(&state, token, |a| {
+            is_exile_then_return_transformed(a, &TargetFilter::ParentTarget)
+        });
+        let candidate = offered_activation(&state, token, index);
+        assert_eq!(
+            anti_self_harm_registry_delta(&state, &candidate),
+            0.0,
+            "the token copy stays in exile, so nothing enters beside the Arisen"
+        );
+    }
+
+    /// R4h: on the same board the legend choice keeps the card B instead: the card returns
+    /// transformed (CR 400.7 + CR 712.11a) beside the controlled Arisen, a duplicate
+    /// (CR 704.5j).
+    #[test]
+    fn the_card_nicol_bolas_beside_the_token_path_is_still_penalised() {
+        let (state, arisen, card) = counterpart_token_board(
+            "Nicol Bolas, the Ravager",
+            "Nicol Bolas, the Arisen",
+            &BOLAS_RETURN_MANA,
+            false,
+        );
+        assert!(!state.objects[&card].is_token);
+        assert_shows_legend(&state, card, "Nicol Bolas, the Ravager");
+        assert_shows_legend(&state, arisen, "Nicol Bolas, the Arisen");
+        let index = legend_activation_index(&state, card, |a| {
+            is_exile_then_return_transformed(a, &TargetFilter::ParentTarget)
+        });
+        let candidate = offered_activation(&state, card, index);
+        let delta = anti_self_harm_registry_delta(&state, &candidate);
+        assert!(delta < 0.0, "the card returns beside the Arisen");
+        assert_close(
+            delta,
+            scaled_legend_penalty(&state),
+            "the card Nicol Bolas returning beside the Arisen",
+        );
+    }
+
+    /// R2g: a Cackling Counterpart token copy of Kefka, Court Mage is a double-faced token
+    /// (CR 707.8a) and can transform (CR 701.27a; the Court Mage ruling: "It can transform if
+    /// instructed to do so."), so its `{8}` ("… Transform Kefka.") makes a second Kefka, Ruler
+    /// of Ruin beside a controlled one (CR 704.5j).
+    #[test]
+    fn a_token_copy_of_kefka_transforming_beside_a_ruler_of_ruin_is_a_duplicate() {
+        let (state, ruler, token) = counterpart_token_board(
+            "Kefka, Court Mage",
+            "Kefka, Ruler of Ruin",
+            &[ManaType::Colorless; 8],
+            true,
+        );
+        assert!(state.objects[&token].is_token);
+        assert_other_face_is_legend(&state, token, "Kefka, Ruler of Ruin");
+        assert_shows_legend(&state, ruler, "Kefka, Ruler of Ruin");
+        let index = legend_activation_index(&state, token, is_self_transform_activation);
+        let candidate = offered_activation(&state, token, index);
+        let delta = anti_self_harm_registry_delta(&state, &candidate);
+        assert!(delta < 0.0, "the token transforms into a controlled legend");
+        assert_close(
+            delta,
+            scaled_legend_penalty(&state),
+            "a token Kefka transforming beside Ruler of Ruin",
+        );
     }
 
     /// R4e: an opponent-owned Terra the AI controls returns "under its owner's control"
