@@ -23,6 +23,7 @@ use serde::Serialize;
 use crate::game::ability_utils::{choose_target_for_ability, TargetSelectionAdvance};
 use crate::game::casting;
 use crate::game::derived::continuously_revealed_cards;
+use crate::game::effects::reveal_hand;
 use crate::game::functioning_abilities::static_kind_present;
 use crate::game::game_object::GameObject;
 use crate::game::layers;
@@ -382,8 +383,6 @@ pub(crate) fn structurally_valid_search_selection(state: &GameState, action: &Ga
 /// progress (a Metalworker reveal included), the answer resumes work that can
 /// still fail for that answer, so the simulation decides.
 pub(crate) fn structurally_valid_reveal_selection(state: &GameState, action: &GameAction) -> bool {
-    use crate::game::effects::reveal_hand;
-
     let (
         WaitingFor::RevealChoice {
             cards,

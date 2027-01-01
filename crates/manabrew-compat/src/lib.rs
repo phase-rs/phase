@@ -5081,7 +5081,7 @@ mod tests {
     use engine::game::engine::apply_as_current;
     use engine::game::game_object::BackFaceData;
     use engine::game::interaction::bind_interaction_authority;
-    use engine::game::scenario::{GameScenario, P0};
+    use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
     use engine::game::zones::create_object;
     use engine::types::ability::{
         AbilityCost, CounterTriggerFilter, Effect, EffectKind, FreeEntry, ResolvedAbility,
@@ -5098,6 +5098,7 @@ mod tests {
     };
     use engine::types::identifiers::{CardId, ObjectIncarnationRef};
     use engine::types::interaction::InteractionSessionId;
+    use engine::types::mana::{parse_mtgjson_mana_cost, ManaUnit};
     use engine::types::triggers::TriggerMode;
     use engine::types::un_actions::{PhrasePace, SayPhrasePayment, SayPhraseReport};
     use pretty_assertions::assert_eq;
@@ -8021,9 +8022,6 @@ mod tests {
     /// answered in opposite orders give opposite library tops.
     #[test]
     fn agonizing_memories_is_answered_in_order_through_the_adapter() {
-        use engine::game::scenario::{GameRunner, P1};
-        use engine::types::mana::{parse_mtgjson_mana_cost, ManaUnit};
-
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         scenario.with_mana_pool(
