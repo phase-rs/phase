@@ -1446,6 +1446,9 @@ impl GameSession {
         // nor start. For every other mutation the copy was a no-op.
 
         if old_player_count != new_player_count {
+            // The reducer renumbers a designated archenemy with the seats. A Horde
+            // is re-anchored by the rebuild.
+            self.state.format_config.archenemy_player = new_state.format.archenemy_player;
             self.rebuild_pregame_state(new_player_count);
         }
 
@@ -10118,6 +10121,98 @@ mod tests {
         );
     }
 
+    /// The one archenemy (CR 904.2a) is still the host's pick after open seats are
+    /// removed: the lobby moves the pick with the seats, so "Start now" designates
+    /// a seated player.
+    #[test]
+    fn archenemy_pick_follows_removed_seats_into_the_game() {
+        // CR 904.3: the archenemy's default scheme deck takes twenty schemes.
+        let schemes: Vec<String> = (0..20).map(|n| format!("Scheme {n}")).collect();
+        let db = db_with_core_type(&schemes, CoreType::Scheme);
+        for (picked, removed, expected) in [(3, 3, 2), (2, 3, 2), (0, 3, 0)] {
+            let mut mgr = SessionManager::new();
+            let mut format = FormatConfig::archenemy();
+            format.archenemy_player = Some(PlayerId(picked));
+            let (code, _token) = mgr
+                .create_game_n_players(
+                    make_deck(),
+                    None,
+                    "Host".to_string(),
+                    None,
+                    4,
+                    MatchConfig::default(),
+                    Some(format),
+                )
+                .expect("4-player Archenemy room creates");
+            join_game(&mut mgr, &code, make_deck(), None).unwrap();
+            join_game(&mut mgr, &code, make_deck(), None).unwrap();
+            run_seat_mutation(
+                &mut mgr,
+                &code,
+                &db,
+                SeatMutation::Remove {
+                    seat_index: removed,
+                },
+            );
+
+            let mut session = mgr.try_session(&code).unwrap();
+            session
+                .start_game(&db)
+                .expect("the three seated players start");
+            assert_eq!(
+                session.state.format_config.archenemy_player,
+                Some(PlayerId(expected))
+            );
+        }
+    }
+
+    /// The pick's old number still names a seated guest after the removal, so only the
+    /// moved pick designates the right player (CR 904.2a).
+    #[test]
+    fn archenemy_pick_stays_with_its_guest_when_another_takes_the_old_seat() {
+        let schemes: Vec<String> = (0..20).map(|n| format!("Scheme {n}")).collect();
+        let db = db_with_core_type(&schemes, CoreType::Scheme);
+        let mut mgr = SessionManager::new();
+        let mut format = FormatConfig::archenemy();
+        format.archenemy_player = Some(PlayerId(2));
+        let (code, _token) = mgr
+            .create_game_n_players(
+                make_deck(),
+                None,
+                "Host".to_string(),
+                None,
+                4,
+                MatchConfig::default(),
+                Some(format),
+            )
+            .expect("4-player Archenemy room creates");
+        // An AI holds seat 1 while the guests take seats 2 and 3, then the seat opens again.
+        run_seat_mutation(&mut mgr, &code, &db, seat_ai_at(1, DeckChoice::Random));
+        let (picked, _) = join_game(&mut mgr, &code, make_deck(), None).unwrap();
+        let (other, _) = join_game(&mut mgr, &code, make_deck(), None).unwrap();
+        run_seat_mutation(
+            &mut mgr,
+            &code,
+            &db,
+            SeatMutation::SetKind {
+                seat_index: 1,
+                expected_kind: None,
+                kind: SeatKind::WaitingHuman,
+            },
+        );
+        run_seat_mutation(&mut mgr, &code, &db, SeatMutation::Remove { seat_index: 1 });
+
+        let mut session = mgr.try_session(&code).unwrap();
+        assert_eq!(session.player_tokens[1..], [picked, other]);
+        session
+            .start_game(&db)
+            .expect("the three seated players start");
+        assert_eq!(
+            session.state.format_config.archenemy_player,
+            Some(PlayerId(1))
+        );
+    }
+
     /// The Horde ceiling is 6 seats: five survivors plus the Horde starts,
     /// anchoring the roster on the lone AI seat.
     #[test]
@@ -12225,6 +12320,10 @@ mod tests {
     /// A minimal card entry for every name a fixture deck uses, so
     /// `resolve_deck` succeeds against a database this test owns.
     fn db_with_names(names: &[String]) -> Arc<CardDatabase> {
+        db_with_core_type(names, CoreType::Land)
+    }
+
+    fn db_with_core_type(names: &[String], core_type: CoreType) -> Arc<CardDatabase> {
         let entries: serde_json::Map<String, serde_json::Value> = names
             .iter()
             .map(|name| {
@@ -12234,7 +12333,7 @@ mod tests {
                         "name": name,
                         "mana_cost": { "type": "NoCost" },
                         "card_type": {
-                            "supertypes": [], "core_types": ["Land"], "subtypes": []
+                            "supertypes": [], "core_types": [core_type], "subtypes": []
                         },
                         "power": null,
                         "toughness": null,
