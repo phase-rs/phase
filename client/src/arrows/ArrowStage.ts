@@ -586,11 +586,12 @@ export class ArrowStage {
   /** Chosen once, when the arrow appears. Arrows that come or go later don't change it. */
   private bowFor(arrow: Arrow, start: Point, end: Point, labels: readonly Label[], now: number): number {
     const { relation } = arrow;
-    const drawn = [...this.arrows.values()].flatMap(({ leaving, born, bow, from, to }) =>
-      (!leaving && born !== null && from.point && to.point ? [curveOf(from.point, to.point, bow)] : []));
-    // One that is hidden along with all the others still counts: they show again together.
-    const fanned = [...this.arrows.values()].some((other) => other !== arrow && !gone(other, now)
-      && drawable(other) && other.relation.from[0] === relation.from[0]);
+    // The only arrows that count. One that is hidden along with all the others is among them:
+    // they show again together.
+    const others = [...this.arrows.values()].filter((other) => other !== arrow && !gone(other, now));
+    const drawn = others.flatMap(({ born, bow, from, to }) =>
+      (born !== null && from.point && to.point ? [curveOf(from.point, to.point, bow)] : []));
+    const fanned = others.some((other) => drawable(other) && other.relation.from[0] === relation.from[0]);
     return chooseBow(start, end, labels, (relation.objectIds ?? []).map(String), drawn, this.cover?.rect, fanned);
   }
 

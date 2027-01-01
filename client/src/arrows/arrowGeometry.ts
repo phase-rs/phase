@@ -142,7 +142,8 @@ function clip(shape: readonly Point[], beyond: (point: Point) => number): Point[
     const to = shape[(i + 1) % shape.length];
     const [here, there] = [beyond(from), beyond(to)];
     const kept = here >= 0 ? [from] : [];
-    if (here >= 0 === there >= 0) return kept;
+    // A corner right on the line is kept as it is, not a second time as a crossing.
+    if (here * there >= 0) return kept;
     const share = here / (here - there);
     return [...kept, { x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share }];
   });

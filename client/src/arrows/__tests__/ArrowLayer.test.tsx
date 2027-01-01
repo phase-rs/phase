@@ -7,13 +7,14 @@ import { useAnimationStore, type QueuedStep } from "../../stores/animationStore.
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
+import { objectAnchorSelectors } from "../../utils/objectAnchorSelector.ts";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers, buildStackEntry } from "../../test/factories/gameStateFactory.ts";
 import { markPictured } from "../../components/board/seatActivation.ts";
 import { ArrowLayer } from "../ArrowLayer.tsx";
 import { ArrowPlane } from "../ArrowPlane.tsx";
 import { fullBow } from "../arrowGeometry.ts";
-import { targetRelations } from "../arrowRelations.ts";
+import { targetRelations, type ArrowRelation } from "../arrowRelations.ts";
 
 const HILL_GIANT = 100;
 const SERRA_ANGEL = 101;
@@ -1031,6 +1032,49 @@ describe("ArrowLayer", () => {
       spell();
       settle();
       expect(bend("7-0")).toBeCloseTo(0, 5);
+    });
+
+    /** An arrow between two cards, by their ids. */
+    const between = (from: number, to: number): ArrowRelation => ({
+      key: `${from}-${to}`, tone: "target", source: from,
+      from: objectAnchorSelectors(from), to: objectAnchorSelectors(to),
+      objectIds: [from, to], blocked: false, concerning: false,
+    });
+
+    it.each<[state: string, bends: boolean, arrange: (scene: {
+      show: (shown: { damageDone?: boolean; focus?: boolean }) => void;
+      lose: () => void;
+    }) => void]>([
+      ["to be seen", true, () => {}],
+      ["faded away", false, ({ lose }) => { lose(); for (let i = 0; i < 30; i++) frame(); }],
+      ["hidden along with all the others", true, ({ show }) => {
+        show({ focus: true });
+        settle();
+        show({ focus: true, damageDone: true });
+        for (let i = 0; i < 5; i++) frame();
+        expect(strength("1-2")).toBe(0);
+        expect(strength("5-6"), "the arrows are still being drawn").toBeGreaterThan(0);
+      }],
+    ])("goes round an arrow across its way only while that one counts: %s", (_, bends, arrange) => {
+      place("objectId", 1, 100, 100);
+      const first = place("objectId", 2, 700, 500);
+      place("objectId", 3, 700, 100);
+      // A third, out of the way, that the focus keeps to be seen longest.
+      place("objectId", 5, 100, 700);
+      place("objectId", 6, 400, 700);
+      const relations = [between(1, 2), between(3, 4), between(5, 6)];
+      const plane = ({ damageDone = false, focus }: { damageDone?: boolean; focus?: boolean }) => (
+        <ArrowPlane level="z-10" relations={relations} focus={focus ? { kind: "object", id: "5" } : null}
+          striking={false} run={null} damageDone={damageDone} />
+      );
+      const view = render(plane({}));
+      settle();
+      arrange({ show: (shown) => view.rerender(plane(shown)), lose: () => { first.remove(); moved(); } });
+      place("objectId", 4, 100, 500);
+      moved();
+      frame();
+      if (bends) expect(Math.abs(bend("3-4"))).toBeGreaterThan(0.02);
+      else expect(bend("3-4")).toBeCloseTo(0, 5);
     });
 
     function nameAt(box: DOMRect) {

@@ -293,6 +293,14 @@ describe("chooseBow", () => {
     expect(chooseBow({ x: 200, y: 300 }, { x: 200, y: 400 }, [label], [], [])).toBeCloseTo(choice * fullBow(100));
   });
 
+  it("counts a name with a corner right on the stack panel's edge", () => {
+    const panel = { left: 200, top: 300, width: 100, height: 200 };
+    const halfCovered: Label = { x: 200, y: 400, width: 80, height: 80, turn: Math.PI / 4, ids: ["7"] };
+    const small: Label = { x: 190, y: 400, width: 20, height: 10, turn: 0, ids: ["8"] };
+    // The straight line lies within the half that shows and crosses the small name too.
+    expect(chooseBow({ x: 198, y: 370 }, { x: 198, y: 430 }, [halfCovered, small], [], [], panel)).not.toBe(0);
+  });
+
   it("looks for the screen's edge at the same points of a curve as before", () => {
     // The 60% bend dips 0.004 px into the edge's margin halfway between the points looked at.
     const [start, end] = [{ x: 24.937645, y: 700 }, { x: 26.35698926229508, y: 219 }];
