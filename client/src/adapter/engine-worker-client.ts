@@ -59,6 +59,7 @@ import {
 } from "./state-codec-runtime";
 import { debugLog } from "../game/debugLog";
 import { notifyEngineSlow } from "../game/engineRecovery";
+import { EngineRestoreRefusal } from "./restore-refusal";
 
 type AcceptedLimitedCopy = { name: string; printing?: DeckPrinting["printing"] };
 
@@ -80,6 +81,7 @@ type EngineResponse =
       bracketViolation?: true;
       engineOccupied?: true;
       restoreIncompatible?: true;
+      restoreRefused?: true;
       actionRejection?: unknown;
     };
 
@@ -180,6 +182,8 @@ export class EngineWorkerClient {
               err = new AdapterError(AdapterErrorCode.ENGINE_OCCUPIED, msg.message, false);
             } else if (msg.restoreIncompatible) {
               err = new AdapterError(AdapterErrorCode.RESTORE_INCOMPATIBLE, msg.message, false);
+            } else if (msg.restoreRefused) {
+              err = new EngineRestoreRefusal(msg.message);
             } else {
               err = new Error(msg.message);
             }
