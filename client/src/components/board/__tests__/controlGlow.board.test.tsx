@@ -1,14 +1,14 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { nextSnapshotSeq, type GameEvent, type GameObject, type GameState, type ManaColor, type UndoOutcome } from "../../../adapter/types.ts";
+import { nextSnapshotSeq, type EngineAdapter, type GameEvent, type GameObject, type GameState, type LocalMutationResult, type ManaColor, type UndoOutcome } from "../../../adapter/types.ts";
 import type * as DrawTiming from "../../../animation/cardFlightTiming.ts";
 import { carryControlGlow } from "../../../animation/controlGlow.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { processRemoteUpdate, undoLastAction } from "../../../game/dispatch.ts";
 import type * as Dispatch from "../../../game/dispatch.ts";
 import { getSeatColor, SEAT_COLORS } from "../../../hooks/useSeatColor.ts";
-import { useGameStore } from "../../../stores/gameStore.ts";
+import { bindLocalGame, claimLocalInstallation, useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildEngineAdapterMock, mockLocalPosition } from "../../../test/factories/engineAdapterFactory.ts";
 import { gameObjectFactory, type GameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
@@ -397,6 +397,56 @@ describe("mutate", () => {
     expect(glow()).toHaveStyle({ color: "#ffd66e" });
   });
 
+  it("glows when the player's own merge choice goes through local dispatch", async () => {
+    const { dispatchAction } = await vi.importActual<typeof Dispatch>("../../../game/dispatch.ts");
+    const state = real(top.before);
+    const merged = real(top.after, top.card);
+    const before = mockLocalPosition(state);
+    const after = { ...mockLocalPosition(merged), position: "merged" };
+    const snapshot = { state: merged, localPosition: after, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq() };
+    const receipt: LocalMutationResult = { kind: "completed", before, after,
+      outcome: { status: "applied", result: { events: top.events, log_entries: [] } }, pair: { kind: "read", snapshot } };
+    const adapter = buildEngineAdapterMock(state, {
+      getSnapshot: vi.fn(async () => snapshot),
+      mutateLocal: vi.fn<NonNullable<EngineAdapter["mutateLocal"]>>(async (_, admission) => {
+        admission.posted();
+        admission.settled(receipt);
+        return receipt;
+      }),
+    });
+    claimLocalInstallation(adapter);
+    useGameStore.setState({ adapter, gameMode: "local", gameState: state, waitingFor: state.waiting_for, localPosition: before });
+    expect(bindLocalGame(adapter, before)).toBeDefined();
+    render(<Rows />);
+    await act(async () => {
+      const done = dispatchAction({ type: "ChooseMutateMergeSide", data: { side: "Top" } }, 0);
+      for (let waited = 0; waited < 3000 && !useGameStore.getState().gameState?.objects[host].merged_components; waited += 50) {
+        await vi.advanceTimersByTimeAsync(50);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      await done;
+    });
+    expect(glow()?.parentElement).toBe(mergedTile());
+    expect(glow()).toHaveStyle({ color: "#ffd66e" });
+  });
+
+  it.each([
+    { kind: "a second merge", replace: () => publish(real(second.after, top.card, second.card), second.events) },
+    { kind: "a control change", replace: () => publish(board_(held(current(), 1)), [handover(0, 1)]) },
+  ])("removes the gold ring from a seat picture on $kind", ({ replace }) => {
+    const { container } = show(real(top.before));
+    publish(real(top.after, top.card), top.events);
+    const mark = glow()!;
+    const picture = mark.cloneNode(true) as HTMLSpanElement;
+    carryControlGlow(mark, picture);
+    container.append(picture);
+    expect(picture).toBeInTheDocument();
+    act(() => { replace(); });
+    expect(glow()).not.toBeNull();
+    expect(glow()).not.toBe(mark);
+    expect(picture).not.toBeInTheDocument();
+  });
+
   it("restarts for a second merge and lasts its own time", () => {
     show(real(top.before));
     publish(real(top.after, top.card), top.events);
@@ -414,20 +464,23 @@ describe("mutate", () => {
   const seat = (controller: number) => getSeatColor(controller, [1, 2, 0]);
   // The merge that comes next for the permanent on the board: the first, or the second onto the merged one.
   const current = () => useGameStore.getState().gameState!.objects[host];
+  // The permanent's board, with the cards merged into it still among the objects.
+  const board_ = (permanent: GameObject) =>
+    real(permanent, ...[top.card, second.card].filter((card) => permanent.merged_components?.includes(card.id)));
   const next = () => current().merged_components?.length ? second : top;
   const merge = (controller: number, ...reports: GameEvent[]) => {
     const step = next();
-    publish(real(held(step.after, controller), step.card), reports.length ? reports : step.events);
+    publish(board_(held(step.after, controller)), reports.length ? reports : step.events);
   };
   const steps = {
     merge: () => merge(0),
-    "control change": () => publish(real(held(current(), 1)), [handover(0, 1)]),
+    "control change": () => publish(board_(held(current(), 1)), [handover(0, 1)]),
     "merge, then control change in one step": () => merge(1, ...next().events, handover(0, 1)),
     "control change, then merge in one step": () => merge(1, handover(0, 1), ...next().events),
-    "control there and back": () => publish(real({ ...current() }), [handover(0, 1), handover(1, 0)]),
+    "control there and back": () => publish(board_({ ...current() }), [handover(0, 1), handover(1, 0)]),
     "control there and back with a merge": () => merge(0, handover(0, 1), ...next().events, handover(1, 0)),
     "merge after control went there and back": () => {
-      publish(real({ ...current() }), [handover(0, 1), handover(1, 0)]);
+      publish(board_({ ...current() }), [handover(0, 1), handover(1, 0)]);
       act(() => vi.advanceTimersByTime(50));
       merge(0);
     },
@@ -462,7 +515,11 @@ describe("mutate", () => {
       expect(running === null).toBe(ring === "no");
       act(() => vi.advanceTimersByTime(100));
       steps[step]();
-      if (result === "none") return expect(glow()).toBeNull();
+      if (result === "none") {
+        // The reports did arrive: no ring is not for want of a publication.
+        expect(useGameStore.getState().presentedEvents).toEqual([handover(0, 1), handover(1, 0)]);
+        return expect(glow()).toBeNull();
+      }
       if (result === "kept") return expect(glow()).toBe(running);
       expect(glow()).not.toBe(running);
       expect(glow()).toHaveStyle({ color: result === "gold" ? "#ffd66e" : seat(1) });

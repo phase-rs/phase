@@ -8,7 +8,7 @@ import { skipsDrawMotion, subscribeDrawMotion } from "./cardFlightTiming.ts";
 const MUTATE_GOLD = "#ffd66e";
 
 const glows = new Map<ObjectId, {
-  key: number; gold: boolean; controller: number; incarnation: number | undefined;
+  key: number; kind: "ControllerChanged" | "Mutated"; controller: number; incarnation: number | undefined;
   style: { color: string; animationDuration: string };
   start: (node: HTMLSpanElement | null) => void;
   stopCopies: () => void;
@@ -59,7 +59,7 @@ useGameStore.subscribe((next, previous) => {
       const before = previous.gameState?.objects[id], after = next.gameState?.objects[id];
       if (before?.zone !== "Battlefield" || after?.zone !== "Battlefield" || before.incarnation !== after.incarnation) continue;
       // The control ring always wins: gold shows only where there is none, and a later merge takes its place.
-      if (mutated ? before.controller !== after.controller || glows.get(id)?.gold === false : before.controller === after.controller) continue;
+      if (mutated ? before.controller !== after.controller || glows.get(id)?.kind === "ControllerChanged" : before.controller === after.controller) continue;
       glows.get(id)?.stopCopies();
       const at = performance.now(), duration = 450 * multiplier;
       const startTime = document.timeline?.currentTime;
@@ -76,7 +76,7 @@ useGameStore.subscribe((next, previous) => {
         (copies ??= new Set()).add(copy);
       };
       const glow = {
-        key: ++glowSequence, gold: mutated, controller: after.controller, incarnation: after.incarnation,
+        key: ++glowSequence, kind: event.type, controller: after.controller, incarnation: after.incarnation,
         style: { color: mutated ? MUTATE_GOLD : getSeatColor(after.controller, next.gameState?.seat_order), animationDuration: `${duration}ms` },
         start(node: HTMLSpanElement | null) {
           if (node) { setPhase(node); copyGlow.set(node, carry); }
