@@ -3,6 +3,7 @@
 use engine::game::scenario::{CardBuilder, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::WaitingFor;
 use engine::types::keywords::Keyword;
@@ -31,6 +32,14 @@ fn windwright_mage(scenario: &mut GameScenario) -> CardBuilder<'_> {
         .with_subtypes(vec!["Human", "Wizard"])
         .from_oracle_text_with_keywords(&["Lifelink"], WINDWRIGHT_MAGE);
     mage
+}
+
+fn bloodfire_enforcers(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature(P0, "Bloodfire Enforcers", 5, 2)
+        .with_subtypes(vec!["Human", "Monk"])
+        .from_oracle_text(BLOODFIRE_ENFORCERS)
+        .id()
 }
 
 fn assert_resolved(runner: &GameRunner) {
@@ -64,6 +73,14 @@ fn has(runner: &GameRunner, id: ObjectId, keyword: Keyword) -> bool {
     let object = &runner.state().objects[&id];
     assert_eq!(object.zone, Zone::Battlefield);
     object.has_keyword(&keyword)
+}
+
+/// Whether Bloodfire Enforcers has first strike and whether it has trample.
+fn enforcers_keywords(runner: &GameRunner, enforcers: ObjectId) -> (bool, bool) {
+    (
+        has(runner, enforcers, Keyword::FirstStrike),
+        has(runner, enforcers, Keyword::Trample),
+    )
 }
 
 /// P0 pays `mana` to cast `spell` with `target` as its only target, and it resolves.
@@ -199,11 +216,7 @@ fn vengeful_firebrand_haste_needs_a_warrior_card() {
 fn bloodfire_enforcers_need_instant_and_sorcery_cards() {
     let db = shared_card_db().expect("integration fixture");
     let mut scenario = scenario();
-    let enforcers = scenario
-        .add_creature(P0, "Bloodfire Enforcers", 5, 2)
-        .with_subtypes(vec!["Human", "Monk"])
-        .from_oracle_text(BLOODFIRE_ENFORCERS)
-        .id();
+    let enforcers = bloodfire_enforcers(&mut scenario);
     // Any five of these six include both an instant and a sorcery.
     for name in ["Lightning Bolt", "Divination"] {
         for _ in 0..3 {
@@ -214,36 +227,84 @@ fn bloodfire_enforcers_need_instant_and_sorcery_cards() {
     let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db);
     let coffin_purge = scenario.add_real_card(P0, "Coffin Purge", Zone::Hand, db);
     let mut runner = scenario.build();
-    let keywords = |runner: &GameRunner| {
-        (
-            has(runner, enforcers, Keyword::FirstStrike),
-            has(runner, enforcers, Keyword::Trample),
-        )
-    };
     let pair_in_graveyard = |runner: &GameRunner, player| {
         (
             count_in_graveyard(runner, player, CoreType::Instant),
             count_in_graveyard(runner, player, CoreType::Sorcery),
         )
     };
-    assert_eq!(keywords(&runner), (false, false));
+    assert_eq!(enforcers_keywords(&runner, enforcers), (false, false));
 
     cast(&mut runner, scour, &[ManaType::Blue], TargetRef::Player(P1));
     let opposing = pair_in_graveyard(&runner, P1);
     assert!(matches!(opposing, (2, 3) | (3, 2)), "{opposing:?}");
     assert_eq!(graveyard(&runner, P0), [scour]);
     assert_eq!(pair_in_graveyard(&runner, P0), (0, 1));
-    assert_eq!(keywords(&runner), (false, false));
+    assert_eq!(enforcers_keywords(&runner, enforcers), (false, false));
 
     let life = runner.life(P1);
     cast(&mut runner, bolt, &[ManaType::Red], TargetRef::Player(P1));
     assert_eq!(runner.life(P1), life - 3);
     assert_eq!(pair_in_graveyard(&runner, P0), (1, 1));
-    assert_eq!(keywords(&runner), (true, true));
+    assert_eq!(enforcers_keywords(&runner, enforcers), (true, true));
 
     purge(&mut runner, coffin_purge, scour);
     assert_eq!(pair_in_graveyard(&runner, P0), (2, 0));
     assert_eq!(pair_in_graveyard(&runner, P1), opposing);
-    assert_eq!(keywords(&runner), (false, false));
+    assert_eq!(enforcers_keywords(&runner, enforcers), (false, false));
     assert_resolved(&runner);
+}
+
+/// CR 709.4c: in the graveyard, Incubation // Incongruity is an instant card and a
+/// sorcery card, so it meets both halves of the condition alone.
+#[test]
+fn bloodfire_enforcers_count_both_halves_of_a_split_card() {
+    let db = shared_card_db().expect("integration fixture");
+    let mut scenario = scenario();
+    let enforcers = bloodfire_enforcers(&mut scenario);
+    let creature = scenario.add_real_card(P0, "Goblin Piker", Zone::Library, db);
+    for _ in 0..4 {
+        scenario.add_real_card(P0, "Divination", Zone::Library, db);
+    }
+    let split = scenario.add_real_card(P0, "Incubation", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![])],
+    );
+    let mut runner = scenario.build();
+    assert!(graveyard(&runner, P0).is_empty());
+    assert_eq!(enforcers_keywords(&runner, enforcers), (false, false));
+
+    let committed = runner.cast(split).modal_face(false).commit();
+    let stack = &committed.state().stack;
+    assert_eq!(stack.len(), 1);
+    assert_eq!(stack[0].id, split);
+    assert!(stack[0].ability().unwrap().targets.is_empty());
+    committed.resolve();
+
+    match &runner.state().waiting_for {
+        WaitingFor::DigChoice {
+            player,
+            cards,
+            selectable_cards,
+            up_to,
+            ..
+        } => {
+            assert_eq!(*player, P0);
+            assert_eq!(cards.len(), 5);
+            assert_eq!(*selectable_cards, [creature]);
+            assert!(*up_to);
+        }
+        other => panic!("expected Incubation's choice, got {other:?}"),
+    }
+    assert_eq!(enforcers_keywords(&runner, enforcers), (false, false));
+    runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("take no creature");
+
+    assert_resolved(&runner);
+    assert_eq!(runner.state().objects[&creature].zone, Zone::Library);
+    assert_eq!(graveyard(&runner, P0), [split]);
+    assert!(graveyard(&runner, P1).is_empty());
+    assert_eq!(enforcers_keywords(&runner, enforcers), (true, true));
 }
