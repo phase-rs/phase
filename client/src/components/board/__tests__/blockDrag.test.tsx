@@ -645,6 +645,32 @@ describe("presses and pointers that never drag", () => {
     expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
   });
 
+  it.each([{ name: "right", button: 2 }, { name: "middle", button: 1 }])("the $name button never drags", ({ button }) => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+    expect(useUiStore.getState().blockOffer).not.toBeNull();
+
+    press(blocker, { ...mouse, button });
+    move(blocker, 40);
+    expect(mainLine()).toBeNull();
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+  });
+
+  it("a creature that can't block is not a drag source", () => {
+    setupBoard();
+    renderCards();
+    const attacker = cardEl(ATTACKER_A);
+    stubUnder(() => cardEl(ATTACKER_B));
+    expect(useUiStore.getState().blockOffer).not.toBeNull();
+
+    press(attacker);
+    move(attacker, 40);
+    expect(mainLine()).toBeNull();
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+  });
+
   it("does not start when the left button is already up at the threshold", () => {
     setupBoard();
     renderCards();
@@ -858,6 +884,26 @@ describe("what ends a held drag from outside", () => {
     act(() => { release(window, 200); });
     expect(held(BLOCKER)).toEqual([]);
   }
+
+  // Red if useAimDrag stops listening for the event.
+  it.each([
+    { name: "a window blur", interrupt: () => window.dispatchEvent(new Event("blur")) },
+    {
+      name: "a hidden tab",
+      interrupt: () => {
+        vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+        document.dispatchEvent(new Event("visibilitychange"));
+      },
+    },
+    {
+      name: "a cancelled pointer",
+      interrupt: () => window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1 })),
+    },
+  ])("$name", ({ interrupt }) => {
+    startDrag();
+    act(() => { interrupt(); });
+    expectEndedWithNothingStaged();
+  });
 
   // Red if useAimDrag's fresh() stops watching the pending undo.
   it("a pending undo", () => {
