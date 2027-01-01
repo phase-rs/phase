@@ -415,8 +415,9 @@ describe("the drag uses up only its own click", () => {
     });
     expect(useUiStore.getState().pendingBlocker).toBeNull();
 
-    // The browser's click after pointerup lands on the source card.
+    // The button lifts, and the browser's click lands on the source card.
     // Red if useLongPress stops marking the drag's click as used.
+    release(window, 200);
     fireEvent.click(blocker, { detail: 1 });
     expect(clickHandler).not.toHaveBeenCalled();
 
@@ -427,7 +428,7 @@ describe("the drag uses up only its own click", () => {
     expect(clickHandler).toHaveBeenCalledExactlyOnceWith(BLOCKER);
   });
 
-  it("the next mouse press of any button ends the wait for a drag's click that never came", () => {
+  it("the next mouse press ends the wait for a lift that never came", () => {
     setupBoard();
     const clickHandler = vi.fn();
     useUiStore.setState({ combatClickHandler: clickHandler });
@@ -441,9 +442,37 @@ describe("the drag uses up only its own click", () => {
     act(() => {
       window.dispatchEvent(new PointerEvent("lostpointercapture", { pointerId: 1 }));
     });
-    // The right button goes down; a left click made while it is held brings no pointerdown of its own.
-    press(blocker, { ...mouse, button: 2 });
-    fireEvent(blocker, new PointerEvent("click", { pointerId: 1, detail: 1, bubbles: true }));
+    press(blocker);
+    release(blocker, 10);
+    fireEvent.click(blocker, { detail: 1 });
+    expect(clickHandler).toHaveBeenCalledExactlyOnceWith(BLOCKER);
+  });
+
+  it.each([
+    { end: "lifted elsewhere", finish: () => release(window, 200) },
+    {
+      end: "cancelled without a lift",
+      finish: () => {
+        window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1 }));
+        fireEvent.pointerMove(window, { ...mouse, clientX: 200, clientY: 10, buttons: 0 });
+      },
+    },
+  ])("a drag $end leaves no later click used up", ({ finish }) => {
+    vi.useFakeTimers();
+    setupBoard();
+    const clickHandler = vi.fn();
+    useUiStore.setState({ combatClickHandler: clickHandler });
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => null);
+
+    press(blocker);
+    move(blocker, 40);
+    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
+    act(() => { finish(); });
+    act(() => { vi.advanceTimersByTime(1); });
+    // A click that brings no pointerdown and no pointer id: a chorded button held from elsewhere, or a script.
+    fireEvent.click(blocker, { detail: 1 });
     expect(clickHandler).toHaveBeenCalledExactlyOnceWith(BLOCKER);
   });
 
@@ -480,6 +509,7 @@ describe("the drag uses up only its own click", () => {
     act(() => { click(-1, 0); });
     expect(clickHandler).toHaveBeenCalledTimes(2);
     // Red if another pointer's press gives up the drag's click.
+    act(() => { release(window, 40); });
     act(() => { click(1, 1); });
     expect(clickHandler).toHaveBeenCalledTimes(2);
   });
@@ -797,7 +827,7 @@ describe("presses and pointers that never drag", () => {
     move(blocker, 40);
     act(() => { press(blocker, touch); });
     act(() => { fireEvent.pointerUp(blocker, { ...touch, clientX: 10, clientY: 10 }); });
-    // Red if the card stops telling consumeClick which pointer lifted.
+    // The mouse button is still down: the finger's tap is its own.
     act(() => { fireEvent.click(blocker, { detail: 1 }); });
     expect(clickHandler).toHaveBeenCalledTimes(1);
     act(() => { fireEvent.pointerUp(blocker, { ...mouse, clientX: 40, clientY: 10 }); });

@@ -574,7 +574,7 @@ export const PermanentCard = memo(function PermanentCard({
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const retainTouchPreview = useUiStore((s) => s.retainTouchPreview);
-  const { handlers: clickHandlers, takePointerType, releasedPointer } = useClickPointerType();
+  const { handlers: clickHandlers, takePointerType } = useClickPointerType();
   const blockDragRef = useRef<BlockDragHandle | null>(null);
   const pressBlockDrag = (event: React.PointerEvent) => blockDragRef.current?.press(event) ?? null;
   const { handlers: longPressHandlers, firedRef: longPressFired, consumeDragClick } = useLongPress(
@@ -1162,7 +1162,7 @@ export const PermanentCard = memo(function PermanentCard({
 
   const handleClick = (e: React.MouseEvent) => {
     const pointerType = takePointerType(e);
-    if (consumeDragClick(e, releasedPointer())) return;
+    if (consumeDragClick()) return;
     if (longPressFired.current) { longPressFired.current = false; return; }
     if (useUiStore.getState().debugInteractionMode) {
       e.stopPropagation();

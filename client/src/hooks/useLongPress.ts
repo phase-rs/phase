@@ -59,9 +59,35 @@ export function useLongPress(
   // started the press whose timer fired.
   const pointerTypeRef = useRef("mouse");
   const dragRef = useRef<DragPress | null>(null);
-  // The pointer whose drag's click is still to come. Apart from the hold's own bit, so another pointer's press,
-  // cancel or hold cannot give it up.
-  const dragClick = useRef<number | null>(null);
+  // A drag's own lift must not click its card. The browser sends that click in the same task as the lift, so the
+  // swallow is armed only until the next timer. Apart from the hold's own bit.
+  const dragClick = useRef(false);
+  const stopDragClick = useRef<(() => void) | null>(null);
+
+  /** Waits for the primary button of this pointer to lift: the last lift is a `pointerup`, one under another held
+   *  button only a `pointermove`. */
+  const watchDragLift = useCallback((pointerId: number) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unlisten = () => {
+      window.removeEventListener("pointerup", lift, true);
+      window.removeEventListener("pointermove", lift, true);
+    };
+    const lift = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId || event.buttons & 1) return;
+      unlisten();
+      dragClick.current = true;
+      timer = setTimeout(() => { dragClick.current = false; });
+    };
+    window.addEventListener("pointerup", lift, true);
+    window.addEventListener("pointermove", lift, true);
+    stopDragClick.current = () => {
+      unlisten();
+      clearTimeout(timer);
+      dragClick.current = false;
+    };
+  }, []);
+
+  useEffect(() => () => stopDragClick.current?.(), []);
 
   const endDrag = useCallback(() => {
     dragRef.current?.end();
@@ -82,7 +108,7 @@ export function useLongPress(
   const onPointerDown = useCallback(
     (e: React.PointerEvent) => {
       // A mouse press starts only with every button up: the drag before it is over, its click come or not.
-      if (e.pointerType === "mouse") dragClick.current = null;
+      if (e.pointerType === "mouse") stopDragClick.current?.();
       if (!e.isPrimary || e.button !== 0) return;
       // A fired finger or pen hold owns the element until it lifts: another press
       // taking over (a mouse beside the finger) would swallow that lift.
@@ -148,10 +174,10 @@ export function useLongPress(
         const press = dragRef.current;
         dragRef.current = null;
         clear();
-        if (press?.start(e)) dragClick.current = e.pointerId;
+        if (press?.start(e)) watchDragLift(e.pointerId);
       }
     },
-    [clear, endDrag],
+    [clear, endDrag, watchDragLift],
   );
 
   const onPointerUp = useCallback((e: React.PointerEvent) => {
@@ -220,15 +246,10 @@ export function useLongPress(
       firedRef.current = false;
       return true;
     },
-    /** Takes the click of a drag's own lift, once. `released` stands in for a click that carries no pointer id. */
-    consumeDragClick(event: React.MouseEvent, released: number | null = null) {
-      const owner = dragClick.current;
-      if (owner === null || event.detail === 0) return false;
-      const native = event.nativeEvent;
-      const id = "pointerId" in native && typeof native.pointerId === "number" && native.pointerId > 0
-        ? native.pointerId : released;
-      if (id !== null && id !== owner) return false;
-      dragClick.current = null;
+    /** Takes the click of a drag's own lift, once. */
+    consumeDragClick() {
+      if (!dragClick.current) return false;
+      dragClick.current = false;
       return true;
     },
     /** Drops a press still waiting on its delay, for a surface that stops

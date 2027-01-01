@@ -9,9 +9,6 @@ export function useClickPointerType(
 ) {
   const presses = useRef(new Map<number, string>());
   const released = useRef<string | undefined>(undefined);
-  const releasedId = useRef<number | null>(null);
-  /** The pointer that lifted last, for a click that carries no id of its own. */
-  const releasedPointer = useCallback(() => releasedId.current, []);
   const takePointerType = useCallback((event: MouseEvent) => {
     const pointerType = released.current;
     released.current = undefined;
@@ -30,7 +27,6 @@ export function useClickPointerType(
       },
       onPointerUpCapture: (event: PointerEvent<HTMLElement>) => {
         released.current = presses.current.get(event.pointerId);
-        releasedId.current = event.pointerId;
         presses.current.delete(event.pointerId);
       },
       // Observe surface exits without replacing consumers' long-press leave handlers.
@@ -49,6 +45,5 @@ export function useClickPointerType(
       },
     },
     takePointerType,
-    releasedPointer,
   };
 }
