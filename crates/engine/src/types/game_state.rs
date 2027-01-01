@@ -27535,9 +27535,9 @@ impl GameState {
     }
 
     /// CR 111.4 + CR 201.2a: an unnamed token from an older save takes the name that the next token of
-    /// its kind gets, so the two share it. A token with a printed identity copies a card and keeps that
-    /// card's name (CR 707.2).
-    fn settle_token_names_of_an_older_save(&mut self) {
+    /// its kind gets, so the two share it, and so does a permanent that copies one (CR 707.2). What
+    /// has a printed identity copies a card and keeps that card's name.
+    pub(crate) fn settle_token_names_of_an_older_save(&mut self) {
         let renamed: Vec<(ObjectId, String)> = self
             .objects
             .iter()
@@ -27557,6 +27557,21 @@ impl GameState {
                     object.name = name.clone();
                 }
                 object.base_name = name;
+            }
+        }
+        for effect in self.transient_continuous_effects.iter_mut() {
+            for modification in &mut effect.modifications {
+                let ContinuousModification::CopyValues { values, display } = modification else {
+                    continue;
+                };
+                if display.display_source != crate::game::game_object::DisplaySource::Token {
+                    continue;
+                }
+                if let Some(name) =
+                    TokenNameRules::of_an_older_save(&values.name, &values.card_types.subtypes)
+                {
+                    values.name = name;
+                }
             }
         }
     }

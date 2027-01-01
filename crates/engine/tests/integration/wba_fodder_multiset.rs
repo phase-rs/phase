@@ -77,23 +77,22 @@ fn count_saprolings(state: &GameState, who: PlayerId) -> usize {
         .battlefield
         .iter()
         .filter(|id| {
-            state.objects.get(id).is_some_and(|o| {
-                o.controller == who && o.card_types.subtypes.iter().any(|s| s == "Saproling")
-            })
+            state
+                .objects
+                .get(id)
+                .is_some_and(|o| o.controller == who && o.name == "Saproling Token")
         })
         .count()
 }
 
-/// The `CopiableValues` of P0's fodder class, read off the newest real board Saproling: the dump's own
-/// Saprolings keep the name they were made with (CR 111.4). Used by the CONTENT assertion: the take
-/// must reproduce the class, not merely raise the object count.
+/// The `CopiableValues` of P0's fodder class, read off a real board Saproling. Used by the CONTENT
+/// assertion: the take must reproduce the class, not merely raise the object count.
 fn fodder_profile(state: &GameState) -> CopiableValues {
     let saproling = state
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .filter(|o| o.controller == P0 && o.card_types.subtypes.iter().any(|s| s == "Saproling"))
-        .max_by_key(|o| o.id)
+        .find(|o| o.controller == P0 && o.name == "Saproling Token")
         .expect("P0 controls a fodder Saproling");
     engine::game::printed_cards::intrinsic_copiable_values(saproling)
 }
@@ -177,14 +176,13 @@ fn doubled_board_elision_equals_performance() {
 
     let start = count_saprolings(&board, P0);
     assert_eq!(start, 7, "fixture: P0 controls 7 Saprolings (406–412)");
+    let class = fodder_profile(&board);
 
     // ── Arm P — four real performed cycles ──
     let mut performance = board.clone();
     for fodder in UNTAPPED_FODDER.iter().take(1 + N as usize) {
         performance = perform_one_cycle(performance, *fodder);
     }
-    let class = fodder_profile(&performance);
-    assert_eq!(class.name, "Saproling Token");
     let performed = count_saprolings(&performance, P0);
     assert_eq!(
         performed - start,

@@ -195,26 +195,6 @@ fn tokens(state: &GameState, name: &str) -> Vec<ObjectId> {
 }
 
 /// Makes `count` Treasures under `owner` with the debug action a live game makes them with.
-/// P0's untapped Treasures, oldest first. A capture's own are named "Treasure" as they were made, and
-/// new ones "Treasure Token" (CR 111.4).
-fn treasures(state: &GameState) -> Vec<ObjectId> {
-    let mut ids: Vec<ObjectId> = state
-        .battlefield
-        .iter()
-        .copied()
-        .filter(|id| {
-            let object = &state.objects[id];
-            let subtypes = &object.card_types.subtypes;
-            object.is_token
-                && subtypes.iter().any(|s| s == "Treasure")
-                && object.controller == P0
-                && !object.tapped
-        })
-        .collect();
-    ids.sort_unstable();
-    ids
-}
-
 pub(crate) fn make_treasures(state: &mut GameState, owner: PlayerId, count: u32) {
     let preset_id = engine::game::token_presets::known_token_presets()
         .iter()
@@ -716,7 +696,7 @@ fn built(scenario: GameScenario, treasures: u32) -> GameState {
 
 /// One cycle of a Treasure engine: P0's oldest Treasure sacrificed for mana, then the stack.
 fn treasure_cycle(state: &mut GameState, answers: &Answers) {
-    let treasure = treasures(state)[0];
+    let treasure = tokens(state, "Treasure Token")[0];
     tap_for_mana(state, treasure);
     settle(state, answers);
 }
@@ -1261,7 +1241,7 @@ fn bats_capture_offered_and_taken(pick: fn(&[ObjectId]) -> Option<&ObjectId>) {
         accept: true,
     };
     let cycle = |state: &mut GameState| {
-        let stock = treasures(state);
+        let stock = tokens(state, "Treasure Token");
         tap_for_mana(state, *pick(&stock).expect("a Treasure"));
         settle(state, &answers);
     };
@@ -1278,7 +1258,7 @@ fn bats_capture_offered_and_taken(pick: fn(&[ObjectId]) -> Option<&ObjectId>) {
     }
     let mode = LoopDetectionMode::Interactive;
     let mut live = in_mode(&board, mode);
-    assert!(treasures(&live).len() > 1, "{mode:?}");
+    assert!(tokens(&live, "Treasure Token").len() > 1, "{mode:?}");
     cycle(&mut live);
     let (certificate, schema) = offer(&live);
     assert_eq!(
@@ -1340,7 +1320,7 @@ fn bats_capture_offered_and_taken(pick: fn(&[ObjectId]) -> Option<&ObjectId>) {
             "Treasure Token"
         ]
     );
-    let made: Vec<ObjectId> = treasures(&live)
+    let made: Vec<ObjectId> = tokens(&live, "Treasure Token")
         .into_iter()
         .filter(|id| !board.objects.contains_key(id))
         .collect();
@@ -1529,10 +1509,10 @@ fn a_treasure_stock_spent_without_remaking_is_not_offered() {
     let mode = LoopDetectionMode::Interactive;
     let mut live = in_mode(&board, mode);
     for cycle in 0..6 {
-        let (stock, before) = (treasures(&live).len(), lives(&live));
+        let (stock, before) = (tokens(&live, "Treasure Token").len(), lives(&live));
         treasure_cycle(&mut live, &answers);
         assert!(!is_offer(&live), "{mode:?}, cycle {cycle}");
-        assert_eq!(treasures(&live).len(), stock - 1, "{mode:?}");
+        assert_eq!(tokens(&live, "Treasure Token").len(), stock - 1, "{mode:?}");
         let after = lives(&live);
         assert_eq!(after.len(), before.len(), "{mode:?}");
         assert!(

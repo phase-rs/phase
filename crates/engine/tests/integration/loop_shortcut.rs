@@ -6828,7 +6828,7 @@ fn witherbloom_lumaret_4p_offers_with_opponent_utility_lands() {
     );
     let fodder = state.objects.get(&X1_FODDER).expect("fodder present");
     assert!(
-        fodder.name == "Saproling" && fodder.controller == P0 && !fodder.tapped,
+        fodder.name == "Saproling Token" && fodder.controller == P0 && !fodder.tapped,
         "fixture precondition: an untapped P0 Saproling to convoke"
     );
     // The X1 class is really present: opponents control battlefield permanents.

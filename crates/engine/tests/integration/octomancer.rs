@@ -9,6 +9,7 @@
 //! value, which is what the client reads.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::game_object::DisplaySource;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -829,7 +830,7 @@ fn maelstrom_pulse_destroys_the_gift_octopus_and_fishers_octopus_together() {
 
 /// CR 111.4 + CR 201.2a: the unnamed tokens of a game saved by an older version, which named them by
 /// their subtypes alone, take today's names when it is loaded. So Maelstrom Pulse at the gift also
-/// destroys the saved Octopus. Names that an effect or a copied card gives stay.
+/// destroys the saved Octopus and the Clone that copied it. Names that an effect or a copied card gives stay.
 #[test]
 fn an_older_saves_unnamed_tokens_share_their_name_with_new_ones() {
     let mut scenario = main_phase(2);
@@ -838,6 +839,10 @@ fn an_older_saves_unnamed_tokens_share_their_name_with_new_ones() {
     for color in [ManaColor::Black, ManaColor::Green, ManaColor::Black] {
         scenario.add_basic_land(P0, color);
     }
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    let clone = scenario.add_real_card(P0, "Clone", Zone::Hand, card_db());
     let mut creature = |name: &str, subtypes: Vec<&str>| {
         scenario
             .add_creature(P1, name, 2, 2)
@@ -853,7 +858,22 @@ fn an_older_saves_unnamed_tokens_share_their_name_with_new_ones() {
     for token in [octopus, army, walker, copied] {
         let object = runner.state_mut().objects.get_mut(&token).unwrap();
         object.is_token = true;
+        if token != copied {
+            object.display_source = DisplaySource::Token;
+        }
     }
+    cast(&mut runner, clone, None, &[]);
+    all_pass(&mut runner);
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("Clone copies");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(octopus)),
+        })
+        .expect("Clone copies the Octopus");
+    assert_settled(&runner);
+    assert_eq!(runner.state().objects[&clone].name, "Octopus");
 
     let saved = serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
     let loaded = serde_json::from_value::<PersistedGameState>(saved)
@@ -886,6 +906,7 @@ fn an_older_saves_unnamed_tokens_share_their_name_with_new_ones() {
     let battlefield = &runner.state().battlefield;
     assert!(!battlefield.contains(&gift));
     assert!(!battlefield.contains(&octopus));
+    assert!(!battlefield.contains(&clone));
     for id in [army, walker, copied, card] {
         assert!(battlefield.contains(&id));
     }

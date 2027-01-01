@@ -91,15 +91,12 @@ impl TokenNameRules {
     }
 
     /// Today's name of a token that an older version named `name`, or `None` when its effect or the
-    /// card it copies named it. Older versions wrote the subtypes alone, and amass wrote "Goblin Army"
-    /// for the subtypes Army and Goblin, so the order of the words doesn't count.
+    /// card it copies named it. Older versions wrote the subtypes alone. Amass wrote "Goblin Army",
+    /// and a later amass can add another subtype to that Army (CR 701.47a).
     pub fn of_an_older_save(name: &str, subtypes: &[String]) -> Option<String> {
-        let words = |text: &str| {
-            let mut words: Vec<String> = text.split(' ').map(str::to_string).collect();
-            words.sort_unstable();
-            words
-        };
-        (!subtypes.is_empty() && words(name) == words(&unnamed_token_name(subtypes)))
+        let has = |subtype: &str| subtypes.iter().any(|own| own == subtype);
+        let amassed = name.strip_suffix(" Army").is_some_and(has) && has("Army");
+        (!subtypes.is_empty() && (amassed || name == unnamed_token_name(subtypes)))
             .then(|| Self::default().name("", &[name.to_string()]))
     }
 }
@@ -485,11 +482,16 @@ mod tests {
     /// CR 111.4: a saved token named by its subtypes alone gets today's name, and no other does.
     #[test]
     fn only_an_unnamed_token_of_an_older_save_is_renamed() {
-        let rows: [(&str, &[&str], Option<&str>); 7] = [
+        let rows: [(&str, &[&str], Option<&str>); 8] = [
             ("Octopus", &["Octopus"], Some("Octopus Token")),
             (
                 "Goblin Army",
                 &["Army", "Goblin"],
+                Some("Goblin Army Token"),
+            ),
+            (
+                "Goblin Army",
+                &["Army", "Goblin", "Orc"],
                 Some("Goblin Army Token"),
             ),
             ("Time Lord", &["Time Lord"], Some("Time Lord Token")),
