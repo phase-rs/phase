@@ -30434,7 +30434,7 @@ pub(super) fn life_counts_under_minimum<'a>(
         }
     };
     let may_pay_by_hand = std::cell::OnceCell::new();
-    let most_mana = std::cell::OnceCell::new();
+    let all_tapped = std::cell::OnceCell::new();
     let counts = (0..=most).rev();
     let counts = counts.filter(move |by_life| announced.is_none_or(|only| only == *by_life));
     Some(counts.filter(move |&by_life| {
@@ -30443,20 +30443,23 @@ pub(super) fn life_counts_under_minimum<'a>(
         *may_pay_by_hand.get_or_init(|| {
             usable_mana_coverage(state, player, spell_id) == ManaCoverage::MayFallShort
                 && is_payable(0, cost)
-        }) && most_mana
-            .get_or_init(|| mana_with_every_source_tapped(state, player, spell_id))
-            .is_none_or(|most| most >= total.mana_value() as usize)
+        }) && all_tapped
+            .get_or_init(|| after_tapping_every_source(state, player, spell_id))
+            .as_ref()
+            .is_none_or(|tapped| {
+                after_auto_tap(tapped, player, spell_id, &total, &HashSet::new()).is_some()
+            })
             || is_payable(by_life, &total)
     }))
 }
 
-/// CR 605.4a: The mana that `player` has for the spell once every source is tapped, with what
-/// Wild Growth or Mana Flare adds. `None` where that may not be all they can make.
-fn mana_with_every_source_tapped(
+/// CR 605.4a: The game once every mana source of `player` is tapped for the spell, with the mana
+/// that Wild Growth or Mana Flare adds. `None` where that may not be all they can make.
+fn after_tapping_every_source(
     state: &GameState,
     player: PlayerId,
     spell_id: ObjectId,
-) -> Option<usize> {
+) -> Option<GameState> {
     if !super::mana_sources::sources_only_tap(state, player, spell_id) {
         return None;
     }
@@ -30469,7 +30472,7 @@ fn mana_with_every_source_tapped(
     let is_all = settled.choice_owing.is_empty()
         && tapped.deferred_triggers.len() == state.deferred_triggers.len()
         && !mana_ability_cost_payment_is_paused(&tapped);
-    is_all.then(|| tapped.players[player.0 as usize].mana_pool.total())
+    is_all.then_some(tapped)
 }
 
 /// The game after auto-tap has made the mana for `cost` without the `excluded` sources, or `None`

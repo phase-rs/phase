@@ -771,10 +771,10 @@ fn a_spell_is_offered_for_the_mana_made_before_the_announced_life_is_paid() {
     assert_eq!(dismember("Serra Avatar", 5).least_life(), Some(4));
 }
 
-/// P0 with Trinisphere, Sanctum of the Sun and `spell` in hand; P1 has `creature`.
-fn board_with_sanctum(spell: &str, life: i32, creature: &str) -> Board {
+/// P0 with Trinisphere, Sanctum of the Sun, `lands` and `spell` in hand; P1 has `creature`.
+fn board_with_sanctum(spell: &str, life: i32, creature: &str, lands: &[&str]) -> Board {
     let mut target = None;
-    let mut board = board_with(&["Trinisphere"], |scenario| {
+    let mut board = board_with(&[&["Trinisphere"], lands].concat(), |scenario| {
         let text = "{T}: Add X mana of any one color, where X is your life total.";
         scenario.with_life(P0, life);
         scenario.add_land_from_oracle(P0, "Sanctum of the Sun", text);
@@ -790,7 +790,7 @@ fn board_with_sanctum(spell: &str, life: i32, creature: &str) -> Board {
 fn mana_for_the_life_total_is_counted_before_the_announced_life_is_paid() {
     // CR 601.2g-h: Sanctum of the Sun makes three mana or more, and then the life is paid.
     for (spell, life, symbols) in [("Gut Shot", 3, 1), ("Gut Shot", 4, 1), ("Dismember", 5, 2)] {
-        let mut board = board_with_sanctum(spell, life, "Grizzly Bears");
+        let mut board = board_with_sanctum(spell, life, "Grizzly Bears", &[]);
         let (options, choices) = (vec![ManaOrLife; symbols], vec![PayLife; symbols]);
         let paid = cast_beside_trinisphere(&mut board, &options, &choices);
         assert_eq!(paid, (3, 2 * symbols as i32), "{spell} at {life} life");
@@ -801,11 +801,12 @@ fn mana_for_the_life_total_is_counted_before_the_announced_life_is_paid() {
 fn mana_for_the_life_total_is_counted_before_a_tax_is_paid() {
     // Terror of the Peaks: "Spells your opponents cast that target this creature cost an
     // additional 3 life to cast." At 5 life, the Sanctum makes five mana first.
-    let mut dismember = board_with_sanctum("Dismember", 5, "Terror of the Peaks");
+    let mut dismember = board_with_sanctum("Dismember", 5, "Terror of the Peaks", &[]);
     let paid = cast_beside_trinisphere(&mut dismember, &[ManaOrLife; 2], &[PayMana; 2]);
     assert_eq!(paid, (3, 3));
-    // Tapped, it makes none.
-    let mut shot = board_with_sanctum("Gut Shot", 20, "Grizzly Bears");
+    // Tapped, it makes none. Two Forests and 2 life would pay {2}{R/P}, but not three mana.
+    let forests = ["Forest", "Forest"];
+    let mut shot = board_with_sanctum("Gut Shot", 20, "Grizzly Bears", &forests);
     assert!(shot.offer().is_some());
     for (_, object) in shot.runner.state_mut().objects.iter_mut() {
         object.tapped |= object.name == "Sanctum of the Sun";
@@ -966,6 +967,54 @@ fn mana_that_triggers_add_counts_beside_trinisphere() {
         }
     }
     assert!(dismember.offer().is_some());
+}
+
+#[test]
+fn mana_that_triggers_add_pays_only_for_symbols_of_its_color() {
+    // With Mana Flare, each land makes two mana of its type. Mox Jet ("{T}: Add {B}.") makes one.
+    for (spell, sources, options) in [
+        ("Gut Shot", &["Forest", "Forest"][..], &[LifeOnly][..]),
+        ("Gut Shot", &["Mountain", "Mountain"], &[ManaOrLife]),
+        ("Gut Shot", &["Forest", "Mountain"], &[ManaOrLife]),
+        ("Dismember", &["Forest", "Forest"], &[LifeOnly, LifeOnly]),
+        (
+            "Dismember",
+            &["Forest", "Forest", "Mox Jet"],
+            &[LifeOnly, ManaOrLife],
+        ),
+        ("Dismember", &["Forest", "Swamp"], &[ManaOrLife, ManaOrLife]),
+    ] {
+        let sources = [&["Trinisphere", "Mana Flare"], sources].concat();
+        let mut by_mana = board(spell, &sources, 20);
+        by_mana.cast_to_prompt(options);
+        let only_mana = GameAction::SubmitPhyrexianChoices {
+            choices: vec![PayMana; options.len()],
+        };
+        let accepted = by_mana.runner.act(only_mana).is_ok();
+        assert_eq!(
+            accepted,
+            !options.contains(&LifeOnly),
+            "{spell} {sources:?}"
+        );
+        // As much mana as the prompt allows, and then none.
+        let most_mana: Vec<_> = options
+            .iter()
+            .map(|option| match option {
+                LifeOnly => PayLife,
+                ManaOnly | ManaOrLife => PayMana,
+            })
+            .collect();
+        for choices in [most_mana, vec![PayLife; options.len()]] {
+            let by_life = choices.iter().filter(|choice| matches!(choice, PayLife));
+            let paid = (3, 2 * by_life.count() as i32);
+            let mut board = board(spell, &sources, 20);
+            assert_eq!(
+                cast_beside_trinisphere(&mut board, options, &choices),
+                paid,
+                "{spell} {sources:?}"
+            );
+        }
+    }
 }
 
 #[test]

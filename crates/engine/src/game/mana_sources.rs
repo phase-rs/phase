@@ -20,9 +20,9 @@ use crate::types::ability::{
 };
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, ControllerRef,
-    CostPaidObjectSnapshot, Effect, ManaProduction, PlayerFilter, QuantityExpr, ResolvedAbility,
-    SacrificeCost, TapStateChange, TargetFilter, TriggerDefinition, TriggerDefinitionRef,
-    TypedFilter,
+    CostPaidObjectSnapshot, Effect, ManaProduction, PlayerFilter, QuantityExpr, QuantityRef,
+    ResolvedAbility, SacrificeCost, TapStateChange, TargetFilter, TriggerDefinition,
+    TriggerDefinitionRef, TypedFilter,
 };
 use crate::types::actions::GameAction;
 use crate::types::card_type::CoreType;
@@ -3640,7 +3640,6 @@ pub(super) fn sources_only_tap(state: &GameState, player: PlayerId, spell: Objec
 
 /// Whether `player` can still make mana for a life total (Sanctum of the Sun, untapped).
 pub(super) fn makes_mana_for_life_total(state: &GameState, player: PlayerId) -> bool {
-    use crate::types::ability::QuantityRef;
     let sources = super::casting::witness_mana_ability_candidates(state, player);
     sources.iter().any(|(id, _, ability)| {
         let mut counts_life = false;
