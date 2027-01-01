@@ -282,12 +282,12 @@ describe("chooseBow", () => {
   });
 
   it.each([
-    ["upright", { x: 208 + 1e-10, y: 355, width: 16, height: 70, turn: 0 }],
-    ["on a turned card", { x: 208 + 1e-10, y: 355, width: 70, height: 16, turn: Math.PI / 2 }],
-  ])("counts a name %s whose side the straight arrow runs along", (_, box) => {
-    // The box's left side lies on the straight arrow, but for a hair that rounding could leave.
+    ["0.6 px into an upright name", { x: 207.4, y: 355, width: 16, height: 70, turn: 0 }, -0.3],
+    ["0.6 px into a turned name", { x: 207.4, y: 355, width: 70, height: 16, turn: Math.PI / 2 }, -0.3],
+    ["0.4 px into an upright name", { x: 207.6, y: 355, width: 16, height: 70, turn: 0 }, 0],
+  ])("takes a straight arrow running %s for crossing it only past half a pixel", (_, box, choice) => {
     const label: Label = { ...box, ids: ["7"] };
-    expect(chooseBow({ x: 200, y: 300 }, { x: 200, y: 400 }, [label], [], [])).toBeCloseTo(-0.3 * fullBow(100));
+    expect(chooseBow({ x: 200, y: 300 }, { x: 200, y: 400 }, [label], [], [])).toBeCloseTo(choice * fullBow(100));
   });
 
   it("looks for the screen's edge at the same points of a curve as before", () => {
@@ -324,7 +324,7 @@ describe("chooseBow", () => {
     const narrow: Label = { x: 200, y: 400, width: 10, height: 10, turn: 0, ids: ["7"] };
     // The 30% bend passes 0.02 px left of this one, on the side the straight line is on:
     // straight stretches between points of that curve would cut into it.
-    const beside: Label = { x: 190.067, y: 418.75, width: 4, height: 1, turn: 0, ids: ["8"] };
+    const beside: Label = { x: 190.067, y: 418.75, width: 5, height: 2, turn: 0, ids: ["8"] };
     const chosen = chooseBow(from, tip, [narrow, beside], [], []);
     expect(chosen).toBeCloseTo(0.3 * fullBow(600));
     expect(crossed(0, [narrow, beside])).toEqual([narrow]);
@@ -340,7 +340,7 @@ describe("chooseBow", () => {
   });
 
   it("goes past the full bend only where the full one still crosses a name", () => {
-    const wide: Label = { x: 200, y: 400, width: 90, height: 14, turn: 0, ids: ["7"] };
+    const wide: Label = { x: 200, y: 400, width: 91, height: 15, turn: 0, ids: ["7"] };
     expect(crossed(fullBow(600), [wide])).not.toHaveLength(0);
     expect(chooseBow(from, tip, [wide], [], [])).toBeCloseTo(1.2 * fullBow(600));
     const narrower: Label = { ...wide, width: 70 };

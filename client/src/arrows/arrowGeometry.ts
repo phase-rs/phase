@@ -52,9 +52,11 @@ const CROSSING_SAMPLES = 10;
  *  for arrows fanned out from one source, the side and depth of the bend too. */
 const COST = { edge: 100, arrow: 1.5, side: 0.5, depth: 6 };
 const SCREEN_MARGIN = 4;
-/** The side of the square that shows at each corner of the stack panel: how far its round
- *  corner, StackDisplay's `rounded-[10px]`, leaves the corner of its box uncovered. */
-const CORNER_SHOWS = 10 * (1 - Math.SQRT1_2);
+/** The radius of the stack panel's round corners, StackDisplay's `rounded-[10px]`. */
+const PANEL_CORNER = 10;
+/** How far into a name an arrow may reach without crossing it: less than a player sees, and
+ *  a hair's touch would otherwise send the arrow right through another name instead. */
+const GRAZE = 0.5;
 /** What rounding may move a point by: an arrow lying along a box's side still meets the box. */
 const ROUNDING = 1e-9;
 
@@ -131,12 +133,17 @@ function cornersOf({ x, y, width, height, turn }: Box): Point[] {
 
 /** The part of a convex `shape` on one side of a straight line along the screen. */
 function cut(shape: readonly Point[], axis: "x" | "y", limit: number, keep: "below" | "above"): Point[] {
-  const inside = (point: Point) => (keep === "below" ? point[axis] <= limit : point[axis] >= limit);
+  return clip(shape, (point) => (keep === "below" ? limit - point[axis] : point[axis] - limit));
+}
+
+/** The part of a convex `shape` on the side of a straight line where `beyond` isn't below 0. */
+function clip(shape: readonly Point[], beyond: (point: Point) => number): Point[] {
   return shape.flatMap((from, i) => {
     const to = shape[(i + 1) % shape.length];
-    const kept = inside(from) ? [from] : [];
-    if (inside(from) === inside(to)) return kept;
-    const share = (limit - from[axis]) / (to[axis] - from[axis]);
+    const [here, there] = [beyond(from), beyond(to)];
+    const kept = here >= 0 ? [from] : [];
+    if (here >= 0 === there >= 0) return kept;
+    const share = here / (here - there);
     return [...kept, { x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share }];
   });
 }
@@ -409,24 +416,26 @@ function meets(shape: readonly Point[], curve: Curve): boolean {
   return inside || shape.some((p, i) => reachesEdge(p, next(i), curve));
 }
 
-/** The parts of a label the player sees: all of it, or what reaches past each side of `cover`. */
+/** The parts of a label the player sees, less a graze at its edges: all of it, or what
+ *  reaches past each side of the stack panel's outline. */
 function shownParts(label: Box, cover: LiveRect | null): Point[][] {
-  const shape = cornersOf(label);
+  if (Math.min(label.width, label.height) <= 2 * GRAZE) return [];
+  const shape = cornersOf({ ...label, width: label.width - 2 * GRAZE, height: label.height - 2 * GRAZE });
   const [xs, ys] = [shape.map(({ x }) => x), shape.map(({ y }) => y)];
   if (!cover || Math.max(...xs) <= cover.left || Math.min(...xs) >= cover.left + cover.width
     || Math.max(...ys) <= cover.top || Math.min(...ys) >= cover.top + cover.height) return [shape];
-  const corners = [cover.left, cover.left + cover.width - CORNER_SHOWS].flatMap((x) =>
-    [cover.top, cover.top + cover.height - CORNER_SHOWS].map((y) =>
-      cut(cut(cut(cut(shape, "x", x, "above"), "x", x + CORNER_SHOWS, "below"), "y", y, "above"), "y", y + CORNER_SHOWS, "below")));
-  const beside = [
-    cut(shape, "x", cover.left, "below"),
-    cut(shape, "x", cover.left + cover.width, "above"),
-    cut(shape, "y", cover.top, "below"),
-    cut(shape, "y", cover.top + cover.height, "above"),
-  // A part that lies all along a side of the cover has nothing showing.
-  ].filter((part) => part.some((corner) => !covers(cover, corner)));
-  // A piece in a corner square with no width or no height shows nothing.
-  return [...beside, ...corners.filter((part) => new Set(part.map(({ x }) => x)).size > 1 && new Set(part.map(({ y }) => y)).size > 1)];
+  const [l, t, r, b] = [cover.left, cover.top, cover.left + cover.width, cover.top + cover.height];
+  // Twelve sides inside the round outline, three to a corner, clockwise.
+  const [k, q] = [PANEL_CORNER, PANEL_CORNER * (1 - Math.SQRT1_2)];
+  const outline = [[l, t + k], [l + q, t + q], [l + k, t], [r - k, t], [r - q, t + q], [r, t + k],
+    [r, b - k], [r - q, b - q], [r - k, b], [l + k, b], [l + q, b - q], [l, b - k]];
+  return outline.flatMap(([x, y], i) => {
+    const [nextX, nextY] = outline[(i + 1) % outline.length];
+    const beyond = (point: Point) => (nextY - y) * (point.x - x) - (nextX - x) * (point.y - y);
+    const part = clip(shape, beyond);
+    // A part that lies all along this side has nothing showing.
+    return part.some((point) => beyond(point) > 0) ? [part] : [];
+  });
 }
 
 /** How a new arrow bends: the choice in BOW_CHOICES with the least cost for the names, the
