@@ -349,10 +349,11 @@ fn start_flashback(mut board: GameScenario, max_x: u32) -> (GameRunner, ObjectId
 fn reject_payment(runner: &mut GameRunner, action: GameAction) {
     // CR 601.2h: a failed choice cannot pay part of the cost.
     let before = runner.state().graveyard_of(P0).clone();
+    let mana_before = runner.state().players[0].mana_pool.total();
     assert!(runner.act(action).is_err());
     assert_eq!(runner.state().graveyard_of(P0), &before);
     assert!(runner.state().exile.is_empty());
-    assert_eq!(runner.state().players[0].mana_pool.total(), 5);
+    assert_eq!(runner.state().players[0].mana_pool.total(), mana_before);
 }
 
 fn assert_flashback(runner: &GameRunner, summons: ObjectId, x: u32) {
@@ -377,10 +378,12 @@ fn summons_flashback_uses_exile_count_for_amass_mill_and_free_cast() {
     let (mut runner, summons) = start_flashback(board, 4);
     let library = runner.state().library_of(P0).len();
     reject_payment(&mut runner, GameAction::ChooseX { value: 5 });
+    assert_eq!(runner.state().players[0].mana_pool.total(), 5);
     runner
         .act(GameAction::ChooseX { value: 2 })
         .expect("choose X = 2");
     let mut runner = reload(&runner);
+    assert!(runner.state().players[0].mana_pool.is_empty());
     // CR 601.2a: Summons itself is no longer available to exile.
     let WaitingFor::PayCost {
         player: P0,
@@ -625,7 +628,7 @@ fn mindseeker_offers_only_the_eligible_modal_spell_face() {
     assert_eq!(runner.state().objects[&extus].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&florahedron].zone, Zone::Graveyard);
     open_optional(&mut runner);
-    // CR 712.11c: the allowed spell type is evaluated on the chosen face.
+    // CR 712.8c: the allowed spell type is evaluated on the chosen face.
     cast_offer(&runner, &[extus]);
     choose_cast(&mut runner, Some(extus));
     // CR 118.8b + CR 118.9d: the free cast still offers the back face's optional sacrifice.

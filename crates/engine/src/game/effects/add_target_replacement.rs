@@ -380,6 +380,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
             | PlayerFilter::HasLostTheGame
             | PlayerFilter::OpponentAttacked { .. }
             | PlayerFilter::OpponentAttackingEnchantedPlayer
+            | PlayerFilter::BeingAttacked
             | PlayerFilter::All
             | PlayerFilter::AllExcept { .. }
             | PlayerFilter::HighestSpeed
@@ -401,7 +402,8 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
             | PlayerFilter::OpponentDealtDamage { .. }
             | PlayerFilter::ControlsCount { .. }
             | PlayerFilter::TrackedSetPossessor { .. }
-            | PlayerFilter::AnyOf { .. } => false,
+            | PlayerFilter::AnyOf { .. }
+            | PlayerFilter::AllOf { .. } => false,
         },
         // CR 611.2d + CR 608.2h: these player/population reads are fixed now.
         // FilterContext receives only ctx.recipient (absent at install AND entry);
@@ -460,7 +462,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
         | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
@@ -1739,6 +1741,7 @@ mod tests {
     fn legacy_damage_replacement_binds_to_triggering_player() {
         let mut state = GameState::new_two_player(42);
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(7),
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
@@ -1810,6 +1813,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         state.active_player = PlayerId(0);
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(7),
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
@@ -2060,6 +2064,7 @@ mod tests {
 
         // Opponent (PlayerId(1)) proposes creating a Treasure token under their control.
         let token_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -2162,6 +2167,7 @@ mod tests {
         // Opponent's Rabblemaster-style "create a 1/1 Goblin that's tapped
         // and attacking" — `enters_attacking: true`, `spec.controller: P1`.
         let token_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -2259,6 +2265,7 @@ mod tests {
 
         // Our own token creation — must not be intercepted.
         let token_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),

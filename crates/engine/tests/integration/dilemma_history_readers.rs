@@ -1,11 +1,10 @@
-//! Readers of the per-turn dilemma history. Under the face-a-dilemma rule
-//! (absent from the pinned rules edition), choosing one or more modes for a
-//! spell or ability this turn counts once. CR 700.2a / CR 700.2b govern those
-//! mode choices.
+//! Readers of the per-turn dilemma history. CR 700.17: choosing one or more
+//! modes for a spell or ability this turn counts once. CR 700.2a / CR 700.2b
+//! govern those mode choices.
 //!
 //! - Captain Benjamin Sisko: "At the beginning of your end step, create a 1/1
 //!   red Officer creature token for each dilemma you've faced this turn."
-//!   Its face is not claimed: the activated ability does not project prototype characteristics (CR 718.3a / CR 702.160a); its activated row below is transport, and only the end-step trigger is claimed.
+//!   Its face is not claimed: the activated ability does not project prototype characteristics (CR 719.3a / CR 702.160a); its activated row below is transport, and only the end-step trigger is claimed.
 //! - The Caretaker: "At the beginning of each end step, if you faced a dilemma
 //!   this turn, target opponent exiles cards from the top of their library
 //!   until they exile a nonland card. You may cast that card without paying its

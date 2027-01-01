@@ -15,7 +15,9 @@
 
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::object_reads::Reader;
-use crate::types::ability::{cost_has_component, ManaSpendRestriction};
+use crate::types::ability::{
+    cost_has_component, is_variable_remove_counter_cost_count, ManaSpendRestriction,
+};
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, ControllerRef,
     CostPaidObjectSnapshot, Effect, ManaProduction, PlayerFilter, QuantityExpr, ResolvedAbility,
@@ -25,7 +27,8 @@ use crate::types::ability::{
 use crate::types::actions::GameAction;
 use crate::types::card_type::CoreType;
 use crate::types::card_type::Supertype;
-use crate::types::events::{GameEvent, ManaTapState};
+use crate::types::counter::CounterMatch;
+use crate::types::events::{BoundActivationCost, GameEvent, ManaTapState};
 use crate::types::game_state::{
     CastPaymentMode, GameState, ManaAbilityResume, ProductionOverride, TapsForManaOccurrence,
     WaitingFor,
@@ -321,6 +324,9 @@ impl ManaSourcePenalty {
     /// the resolution chain is pure `Effect::Mana`; every other chain shape
     /// routes to `HasIrreversibleContinuation` or a more specific harm
     /// variant. So this collapses cleanly into a single arm.
+    /// A cost component other than {T} (mana, energy, tapping another
+    /// permanent, counters, …) is a separate axis, refused by
+    /// `record_undoable_mana_tap` (CR 602.1a, CR 107.5).
     pub fn is_undoable(self) -> bool {
         matches!(self, Self::None)
     }
@@ -655,6 +661,7 @@ pub(crate) fn mana_source_selections_where(
 ) -> Vec<ManaSourceSelection> {
     let aura_sources = taps_for_mana_trigger_sources(state);
     let gates = mana_abilities::ManaActivationGates::compute_for(state, purpose);
+    let planning_gates = mana_abilities::ManaActivationGates::compute(state);
     let mut selections = Vec::new();
 
     for &object_id in &state.battlefield {
@@ -665,7 +672,14 @@ pub(crate) fn mana_source_selections_where(
             continue;
         }
 
-        let options = current_mana_source_options(state, player, object_id, &aura_sources, &gates);
+        let options = current_mana_source_options(
+            state,
+            player,
+            object_id,
+            &aura_sources,
+            &gates,
+            &planning_gates,
+        );
         for option in options {
             let Some(selection) = manual_selection_for_option(state, &option) else {
                 continue;
@@ -684,13 +698,15 @@ pub(crate) fn mana_source_selections_where(
 /// tap-trigger metadata; then append every other currently legal activated
 /// mana ability. Unlike the automatic planner, this includes interactive costs
 /// such as "Sacrifice an artifact", because the selection is explicit and the
-/// normal `PayCost` flow still resolves that cost after activation.
+/// normal `PayCost` flow still resolves that cost after activation. The auto-tap rows of
+/// nonlands are judged with `planning_gates`, whatever the purpose of `gates`.
 fn current_mana_source_options(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
     aura_sources: &[ObjectId],
     gates: &mana_abilities::ManaActivationGates,
+    planning_gates: &mana_abilities::ManaActivationGates,
 ) -> Vec<ManaSourceOption> {
     let Some(object) = state.objects.get(&object_id) else {
         return Vec::new();
@@ -702,7 +718,7 @@ fn current_mana_source_options(
     let mut options = if object.card_types.core_types.contains(&CoreType::Land) {
         activatable_land_mana_options_indexed_gated(state, object_id, player, aura_sources, gates)
     } else {
-        auto_tap_mana_options(state, object_id, player)
+        auto_tap_mana_options_gated(state, object_id, player, Some(planning_gates))
     };
 
     for (ability_index, ability) in object.abilities.iter().enumerate() {
@@ -858,7 +874,14 @@ pub(crate) fn live_mana_source_option_for_selection(
     let gates =
         mana_abilities::ManaActivationGates::compute_for(state, ManaActivationPurpose::Explicit);
     let object_id = selection.source.object_id;
-    let options = current_mana_source_options(state, player, object_id, &aura_sources, &gates);
+    let options = current_mana_source_options(
+        state,
+        player,
+        object_id,
+        &aura_sources,
+        &gates,
+        &mana_abilities::ManaActivationGates::compute(state),
+    );
     let mut matches = options
         .into_iter()
         .filter(|option| manual_selection_for_option(state, option).as_ref() == Some(selection));
@@ -1254,7 +1277,7 @@ fn live_mana_output_units(
 /// deliberately called before interaction rebinding or transient-state cleanup
 /// so a hostile stale/ambiguous payload leaves the complete game state intact.
 /// `authenticated_actor` is the submitting connection, not the seat whose mana
-/// sources are being activated: CR 723.5a lets a controller spend only the
+/// sources are being activated: CR 724.5a lets a controller spend only the
 /// controlled player's resources, so the seat comes from `state.waiting_for`
 /// and only the right to submit for it is checked here.
 pub(crate) fn preflight_tap_land_action(
@@ -1286,7 +1309,7 @@ pub(crate) fn preflight_tap_land_action(
             ));
         }
     };
-    // CR 723.5 + CR 723.5a: a turn controller makes the waiting player's
+    // CR 724.5 + CR 724.5a: a turn controller makes the waiting player's
     // choices, but activates that player's mana sources and spends only that
     // player's resources.
     if turn_control::authorized_submitter_for_player(state, waiting_player) != authenticated_actor {
@@ -1408,7 +1431,12 @@ pub(crate) fn activate_mana_source_option_with_output(
         )
         .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
         debug_assert!(tapped, "preflighted land tap must transition status");
-        events.push(GameEvent::permanent_tapped(state, option.object_id, None));
+        events.push(GameEvent::permanent_tapped(
+            state,
+            option.object_id,
+            Some(player),
+            None,
+        ));
         // CR 305.6 + CR 605.3: tapping a basic land for mana activates its
         // intrinsic mana ability; observe its triggers at that boundary. Its
         // activation cost is the intrinsic "{T}" (CR 305.6).
@@ -1563,7 +1591,7 @@ fn prompt_accepts_mana_tap_undo(state: &GameState) -> bool {
 /// be undone at the live prompt, in tap order. The engine-published undo
 /// affordance (`DerivedViews::undoable_mana_taps`) gives each seat's list to
 /// that seat's authorized submitter
-/// (`interaction::undoable_mana_taps_for_submitter`, CR 723.5). Each passes
+/// (`interaction::undoable_mana_taps_for_submitter`, CR 724.5). Each passes
 /// [`check_mana_tap_undoable`], the reducer's own check, so a tap whose mana
 /// already paid for something (a Plains whose {W} paid Orzhov Signet's {1})
 /// is not offered.
@@ -1606,28 +1634,55 @@ pub(crate) fn undoable_mana_taps(state: &GameState, player: PlayerId) -> Vec<Obj
 /// resolves with the tap, and undo reverses neither ([`tap_sets_off_irreversible_triggered_mana`]).
 /// A tap that asks for a color first is recorded before it produces mana; the inline
 /// pass withdraws that record once a plane's trigger is set off.
-/// Callers decide the penalty axis (`ManaSourcePenalty::is_undoable`) first.
+/// CR 602.1a + CR 107.5: nor is a tap recorded whose activation cost has any
+/// component other than {T} — mana (CR 118.3a), energy, tapping another
+/// permanent, counters, … ([`undo_can_refund_activation_cost`]).
+/// CR 106.4 + CR 605.3b: undo untaps the source and removes all of its mana
+/// from the pool, and that of the trigger sources coupled to its tap
+/// (`aura_taps_for_mana_sources_for_land`). So a tap is recorded only while all
+/// of that mana is what this activation added ([`pool_holds_only_mana_from`]):
+/// mana another activation of the source made (Skyshroud Elf's "{1}: Add {R}
+/// or {W}."), or that a shared trigger source made for another land (Mana
+/// Flare), refuses the undo. Later mana from an object this undo drains
+/// withdraws the record: a new activation of that object, at its activation
+/// boundary ([`revoke_undo_for_new_activation`]), or that object's triggered
+/// mana ability firing for another tap ([`revoke_undo_for_triggered_mana`]).
+/// Callers decide the penalty axis (`ManaSourcePenalty::is_undoable`) first; the
+/// cost axis is decided here from the bound activation cost.
 pub(crate) fn record_undoable_mana_tap(
     state: &mut GameState,
     player: PlayerId,
     source_id: ObjectId,
     events: &[GameEvent],
 ) {
-    let completed_unobserved = events.iter().any(|event| {
+    // The activation being recorded is the last mana activation of this
+    // source in `events`; an earlier one in the same action does not stand in
+    // for it.
+    let Some(activation_index) = events.iter().rposition(|event| {
         matches!(
             event,
             GameEvent::AbilityActivated {
                 player_id,
                 source_id: activated,
                 kind: crate::types::events::ActivatedAbilityKind::Mana,
-                trigger_state: crate::types::events::ActivationTriggerState::CollectedAtActivation {
-                    observers: crate::types::events::ActivationObservers::Unbound,
-                },
                 ..
             } if *player_id == player && *activated == source_id
         )
-    });
-    if !completed_unobserved
+    }) else {
+        return;
+    };
+    let completed_refundable_unobserved = matches!(
+        &events[activation_index],
+        GameEvent::AbilityActivated {
+            trigger_state: crate::types::events::ActivationTriggerState::CollectedAtActivation {
+                observers: crate::types::events::ActivationObservers::Unbound,
+            },
+            activation_cost,
+            ..
+        } if undo_can_refund_activation_cost(activation_cost)
+    );
+    if !completed_refundable_unobserved
+        || !pool_holds_only_mana_from(state, player, source_id, &events[activation_index..])
         || state.pending_triggered_mana_resume.is_some()
         || state
             .deferred_triggers
@@ -1642,6 +1697,136 @@ pub(crate) fn record_undoable_mana_tap(
         .entry(player)
         .or_default()
         .push(source_id);
+}
+
+/// CR 106.4 + CR 605.3b + CR 605.1b: the objects whose mana an undo of
+/// `player`'s tap of `source_id` removes — the source, and the trigger sources
+/// coupled to its tap (`aura_taps_for_mana_sources_for_land`), exactly the set
+/// `UntapLandForMana` drains.
+fn undo_removed_mana_sources(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+) -> Vec<ObjectId> {
+    let mut sources = aura_taps_for_mana_sources_for_land(state, source_id, player);
+    sources.push(source_id);
+    sources
+}
+
+/// CR 106.4 + CR 605.3b: whether every unit in `player`'s pool from the objects
+/// an undo of `source_id` drains was added in `since` (the activation being
+/// recorded, onward). Each deposited unit emits one `ManaAdded`; mana another
+/// activation of the source made, or a shared trigger source made for another
+/// land, outnumbers them and refuses the record.
+fn pool_holds_only_mana_from(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    since: &[GameEvent],
+) -> bool {
+    let sources = undo_removed_mana_sources(state, player, source_id);
+    let produced = since
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::ManaAdded { player_id, source_id: added, .. }
+                    if *player_id == player && sources.contains(added)
+            )
+        })
+        .count();
+    let floating = state
+        .players
+        .iter()
+        .find(|data| data.id == player)
+        .map_or(0, |data| {
+            data.mana_pool
+                .count_where(|shape| sources.contains(&shape.source_id))
+        });
+    floating <= produced
+}
+
+/// CR 106.4 + CR 605.3b + CR 605.1b: at a new activation of `source_id`,
+/// withdraw every undo recorded for `player` whose drained objects
+/// ([`undo_removed_mana_sources`]) include `source_id`: the activation adds
+/// mana from `source_id`, which that undo would also remove. That is the
+/// record of `source_id` itself, and of an object whose tap has `source_id`
+/// as its coupled trigger source (Llanowar Elves, when Kinnan, Bonder Prodigy
+/// is tapped next). A record that meets the new tap only at one of the tap's
+/// coupled trigger sources is withdrawn when that trigger fires for the tap
+/// ([`revoke_undo_for_triggered_mana`]).
+pub(crate) fn revoke_undo_for_new_activation(
+    state: &mut GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+) {
+    revoke_undo_draining(state, player, source_id, None);
+}
+
+/// CR 605.1b + CR 605.4a + CR 106.4: once a triggered mana ability of
+/// `trigger_source` fires for `player`'s tap of `tapped_source`, withdraw
+/// every other undo recorded for `player` whose drained objects
+/// ([`undo_removed_mana_sources`]) include `trigger_source`: the trigger adds
+/// mana from `trigger_source`, which that undo would also remove (Mana Flare
+/// for a second Forest; Kinnan, Bonder Prodigy for Llanowar Elves after
+/// Kinnan's own tap). The tapped source's own record stays: that mana is its
+/// activation's. A coupled trigger source whose trigger doesn't fire for the
+/// tap (Forsaken Monument for a Forest's {G}) adds nothing and withdraws
+/// nothing. The caller passes only abilities the inline coupling builder
+/// (`triggers::inline_tap_mana_trigger_abilities`) says fire.
+pub(crate) fn revoke_undo_for_triggered_mana(
+    state: &mut GameState,
+    player: PlayerId,
+    tapped_source: ObjectId,
+    trigger_source: ObjectId,
+) {
+    revoke_undo_draining(state, player, trigger_source, Some(tapped_source));
+}
+
+/// Withdraw every undo recorded for `player`, other than `kept`'s, whose
+/// drained objects ([`undo_removed_mana_sources`]) include `drained`.
+fn revoke_undo_draining(
+    state: &mut GameState,
+    player: PlayerId,
+    drained: ObjectId,
+    kept: Option<ObjectId>,
+) {
+    let Some(recorded) = state.lands_tapped_for_mana.get(&player) else {
+        return;
+    };
+    if recorded.is_empty() {
+        return;
+    }
+    let recorded = recorded.clone();
+    let stale: Vec<ObjectId> = recorded
+        .into_iter()
+        .filter(|recorded_id| {
+            Some(*recorded_id) != kept
+                && undo_removed_mana_sources(state, player, *recorded_id).contains(&drained)
+        })
+        .collect();
+    if stale.is_empty() {
+        return;
+    }
+    if let Some(tapped) = state.lands_tapped_for_mana.get_mut(&player) {
+        tapped.retain(|tapped_id| !stale.contains(tapped_id));
+    }
+}
+
+/// CR 602.1a + CR 605.3b: whether the engine's mana undo can refund every part
+/// of this activation's bound cost. Undo untaps the source and removes its
+/// mana; it refunds no other cost, so the activation is undoable only when its cost has no
+/// component other than {T} (CR 107.5): mana paid (CR 118.3a; Cabal Coffers'
+/// {2}, Sunken Ruins' {U/B}), energy paid (CR 107.14; Aether Hub), another
+/// permanent tapped (Survivors' Encampment), counters removed (CR 122.1), and
+/// every other cost are not refunded. `Costless` paid nothing; `Unknown` (no
+/// binding known) fails closed.
+fn undo_can_refund_activation_cost(cost: &BoundActivationCost) -> bool {
+    match cost {
+        BoundActivationCost::Unknown => false,
+        BoundActivationCost::Costless => true,
+        BoundActivationCost::Cost(cost) => cost_is_tap_only(cost),
+    }
 }
 
 /// CR 605.4a + CR 605.3b: whether a triggered mana ability that `player`'s
@@ -1683,8 +1868,9 @@ fn tap_sets_off_irreversible_triggered_mana(
         })
 }
 
-/// CR 605.3b: withdraw any undo recorded for `player`'s tap of `source_id` once
-/// observing its activation bound a trigger.
+/// CR 605.3b: withdraw any undo recorded for `player`'s tap of `source_id`
+/// once something the undo can't reverse follows the tap (a plane's
+/// triggered mana, a new tap of the source for a recipient choice).
 pub(crate) fn revoke_undoable_mana_tap(
     state: &mut GameState,
     player: PlayerId,
@@ -1784,6 +1970,28 @@ pub(crate) fn has_unambiguous_self_sacrifice_component(cost: &Option<AbilityCost
     })
 }
 
+/// CR 118.3: True when `cost` is exactly {T} and removing a stated number of one kind of
+/// counter from the source itself (Gemstone Mine, Vivid Crag). X, "any number" and "all" are
+/// settled while the cost is paid, so they don't count.
+pub(crate) fn is_tap_and_own_counter_cost(cost: &Option<AbilityCost>) -> bool {
+    let Some(AbilityCost::Composite { costs }) = cost else {
+        return false;
+    };
+    costs.len() == 2
+        && costs.contains(&AbilityCost::Tap)
+        && costs.iter().any(|component| {
+            matches!(
+                component,
+                AbilityCost::RemoveCounter {
+                    count,
+                    counter_type: CounterMatch::OfType(_),
+                    target: None,
+                    ..
+                } if !is_variable_remove_counter_cost_count(*count)
+            )
+        })
+}
+
 /// Number of FLATTENED LEAF components of `cost` satisfying `pred`.
 ///
 /// Unlike [`cost_has_component`] — presence, one `Composite` level — this walker
@@ -1802,6 +2010,14 @@ fn count_leaf_components(cost: &AbilityCost, pred: &impl Fn(&AbilityCost) -> boo
             .sum(),
         leaf => usize::from(pred(leaf)),
     }
+}
+
+/// CR 107.5 + CR 602.1a: true when every flattened leaf of `cost` is `{T}`.
+/// Deny-by-default: `OneOf`, `PerCounter` and every other non-`Tap` leaf count
+/// as something more than tapping the source, so an unclassified cost is never
+/// treated as free.
+fn cost_is_tap_only(cost: &AbilityCost) -> bool {
+    count_leaf_components(cost, &|leaf| !matches!(leaf, AbilityCost::Tap)) == 0
 }
 
 /// True when every leaf of `cost` is visible at the top level: a non-`Composite`
@@ -2291,9 +2507,10 @@ pub(crate) fn mana_source_option_has_drawback(
         .get(&option.object_id)
         .and_then(|object| object.abilities.get(ability_index))
         .is_none_or(|ability| {
-            ability.cost.as_ref().is_some_and(|cost| {
-                count_leaf_components(cost, &|leaf| !matches!(leaf, AbilityCost::Tap)) > 0
-            })
+            ability
+                .cost
+                .as_ref()
+                .is_some_and(|cost| !cost_is_tap_only(cost))
         })
 }
 
@@ -2796,14 +3013,6 @@ pub fn activatable_mana_options(
     )
 }
 
-pub(crate) fn auto_tap_mana_options(
-    state: &GameState,
-    object_id: ObjectId,
-    controller: PlayerId,
-) -> Vec<ManaSourceOption> {
-    auto_tap_mana_options_gated(state, object_id, controller, None)
-}
-
 pub(crate) fn auto_tap_mana_options_gated(
     state: &GameState,
     object_id: ObjectId,
@@ -3279,13 +3488,7 @@ pub(super) fn usable_mana_coverage(
 ) -> ManaCoverage {
     // No payment context: Grand Architect's mana can't pay for a sorcery, but it can for
     // an artifact's mana ability.
-    if has_activatable_player_choice_mana_ability_for_payment(
-        state,
-        player,
-        Some(spell),
-        None,
-        ManualManaAbilityScope::AnyManual,
-    ) {
+    if has_activatable_player_choice_mana_ability_for_payment(state, player, Some(spell), None) {
         return ManaCoverage::MayFallShort;
     }
     let mut abilities = super::casting::witness_mana_ability_candidates(state, player);
@@ -4004,31 +4207,19 @@ fn usable_mana_ability_net(
     Some(gross.saturating_sub(activation_cost))
 }
 
-/// Which of the mana abilities auto-tap cannot activate a payment query counts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ManualManaAbilityScope {
-    /// Every one: a non-tap cost, a tap cost that chooses an object, or a
-    /// payer-decided resolution (reveal-then-mana, inline preamble).
-    AnyManual,
-    /// CR 107.1c + CR 701.20a: only a reveal-then-mana ability (Metalworker),
-    /// which reads hand cards without moving them.
-    HandReveal,
-}
-
 /// CR 117.1d + CR 601.2g: True when cost payment can involve a currently
 /// activatable mana ability that auto-tap cannot activate for the player: a
 /// non-tap ability (Treasure/Spawn/KCI-style sacrifice mana, unrestricted
 /// discard mana, pay-life mana abilities, etc.), or a `{T}` ability whose cost
 /// asks the player to choose an object (Phyrexian Tower's sacrifice, Holdout
-/// Settlement's tapped creature). `scope` narrows the set to reveal-then-mana
-/// abilities (CR 107.1c), which read hand cards without moving them.
+/// Settlement's tapped creature).
 pub(crate) fn has_activatable_player_choice_mana_ability_for_payment(
     state: &GameState,
     controller: PlayerId,
     exclude: Option<ObjectId>,
     payment_context: Option<&PaymentContext<'_>>,
-    scope: ManualManaAbilityScope,
 ) -> bool {
+    let gates = mana_abilities::ManaActivationGates::compute(state);
     state.battlefield.iter().any(|&object_id| {
         if Some(object_id) == exclude {
             return false;
@@ -4047,7 +4238,7 @@ pub(crate) fn has_activatable_player_choice_mana_ability_for_payment(
                 idx,
                 ability,
                 payment_context,
-                scope,
+                &gates,
             )
         })
     })
@@ -4062,29 +4253,27 @@ pub(super) fn player_choice_mana_ability_usable_for_payment(
     idx: usize,
     ability: &AbilityDefinition,
     payment_context: Option<&PaymentContext<'_>>,
-    scope: ManualManaAbilityScope,
+    gates: &mana_abilities::ManaActivationGates,
 ) -> bool {
     if !is_payment_mana_ability(ability) {
         return false;
     }
-    let in_scope = match scope {
-        ManualManaAbilityScope::HandReveal => reveal_then_mana_shape(ability).is_some(),
-        ManualManaAbilityScope::AnyManual => {
-            // Choice-free tap-cost and unambiguous self-sacrifice abilities
-            // (Sol Ring, Gold, Treasure) are already covered by
-            // `is_active_tap_mana_ability` on the auto-tap path; a tap cost
-            // that chooses an object (CR 605.3a) belongs here with the
-            // ambiguous non-tap costs (KCI's "Sacrifice an artifact",
-            // discard, pay-life). A reveal-then-mana ability (Metalworker) is
-            // never auto-tapped: its reveal is the payer's choice at
-            // resolution (CR 107.1c), so it stays here even though its cost
-            // is a plain {T}. An inline-preamble ability (Empowered
-            // Autogenerator) likewise resolves its counter and colour choice
-            // live, which auto-tap does not drive.
-            auto_tap_never_activates(state, controller, object_id, ability)
-        }
-    };
-    in_scope
+    // Choice-free tap-cost and unambiguous self-sacrifice abilities
+    // (Sol Ring, Gold, Treasure) are already covered by
+    // `is_active_tap_mana_ability` on the auto-tap path; a tap cost
+    // that chooses an object (CR 605.3a) belongs here with the
+    // ambiguous non-tap costs (KCI's "Sacrifice an artifact",
+    // discard, pay-life). A reveal-then-mana ability (Metalworker) is
+    // never auto-tapped: its reveal is the payer's choice at
+    // resolution (CR 107.1c), so it stays here even though its cost
+    // is a plain {T}. An inline-preamble ability (Empowered
+    // Autogenerator) likewise resolves its counter and colour choice
+    // live, which auto-tap does not drive.
+    //
+    // A source that is here only because it would ask after its mana is tried on
+    // a copy last, once everything that needs no copy has let it through.
+    let excluded = auto_tap_excludes_shape(state, controller, object_id, ability);
+    (excluded || mana_abilities::later_instructions_could_ask(object_id, ability, gates))
         && mana_ability_usable_for_payment(
             state,
             controller,
@@ -4093,12 +4282,29 @@ pub(super) fn player_choice_mana_ability_usable_for_payment(
             ability,
             payment_context,
         )
+        && (excluded || mana_abilities::asks_on_a_copy(state, controller, object_id, ability))
 }
 
-/// CR 605.3a: whether auto-tap leaves this mana ability to the player, judged by
-/// its shape alone: a choice at resolution, a cost that chooses an object, or a
-/// cost with neither {T} nor an unambiguous self-sacrifice.
+/// CR 605.3a: whether auto-tap leaves this mana ability to the player: by its shape
+/// ([`auto_tap_excludes_shape`]), or, CR 608.2d + CR 616.1, because an instruction after its
+/// mana would stop for a question on the current board
+/// (`mana_abilities::automatic_activation_would_ask`).
 fn auto_tap_never_activates(
+    state: &GameState,
+    controller: PlayerId,
+    object_id: ObjectId,
+    ability: &AbilityDefinition,
+    gates: &mana_abilities::ManaActivationGates,
+) -> bool {
+    auto_tap_excludes_shape(state, controller, object_id, ability)
+        || mana_abilities::automatic_activation_would_ask(
+            state, controller, object_id, ability, gates,
+        )
+}
+
+/// CR 605.3a: a choice at resolution, a cost that chooses an object, or a cost with neither {T}
+/// nor an unambiguous self-sacrifice.
+fn auto_tap_excludes_shape(
     state: &GameState,
     controller: PlayerId,
     object_id: ObjectId,
@@ -4260,16 +4466,18 @@ pub(super) enum WindowUse {
     MayBeUnderused,
 }
 
-/// Classifies by shape, so it copies no state: it never asks whether the ability
-/// can be activated now.
+/// Classifies by shape and never asks whether the ability can be activated now. It copies
+/// no state unless a later instruction of the ability could ask a question, by its kind or
+/// through a replacement on the board.
 pub(super) fn mana_window_use(
     state: &GameState,
     controller: PlayerId,
     object_id: ObjectId,
     ability: &AbilityDefinition,
     source_can_pay: bool,
+    gates: &mana_abilities::ManaActivationGates,
 ) -> WindowUse {
-    if auto_tap_never_activates(state, controller, object_id, ability) {
+    if auto_tap_never_activates(state, controller, object_id, ability, gates) {
         return WindowUse::PlayerChoice;
     }
     let order_matters = mana_abilities::mana_sub_cost_of(&ability.cost).is_some()
@@ -4303,6 +4511,7 @@ pub(super) fn mana_window_may_be_underused(
     excluded: &std::collections::HashSet<ObjectId>,
     window_payers: &[ObjectId],
 ) -> bool {
+    let gates = mana_abilities::ManaActivationGates::compute(state);
     state
         .battlefield
         .iter()
@@ -4319,6 +4528,7 @@ pub(super) fn mana_window_may_be_underused(
                         object.id,
                         ability,
                         window_payers.contains(&object.id),
+                        &gates,
                     ) == WindowUse::MayBeUnderused
             })
         })
@@ -5744,6 +5954,12 @@ fn is_active_tap_mana_ability(
         }
     }
     activation_condition_satisfied(state, controller, object_id, ability_index, ability)
+        // CR 605.3b + CR 608.2d: automatic payment asks nothing after the mana. `Current`
+        // also answers whether the player can use the source, so it keeps it.
+        && (payability_mode == ManaPayabilityMode::Current
+            || !mana_abilities::automatic_activation_would_ask(
+                state, controller, object_id, ability, gates,
+            ))
 }
 
 /// Scan an object's abilities for activated mana abilities with a tap cost
@@ -6362,7 +6578,7 @@ pub(crate) fn aura_taps_for_mana_sources_for_land(
     controller: PlayerId,
 ) -> Vec<ObjectId> {
     let mut sources = Vec::new();
-    // CR 730.2: iterate the independent-permanent list (excludes absorbed merge components).
+    // CR 731.2: iterate the independent-permanent list (excludes absorbed merge components).
     for &object_id in state.battlefield.iter() {
         let Some(obj) = state.objects.get(&object_id) else {
             continue;
@@ -9520,6 +9736,164 @@ mod tests {
             "the ObjectId(0) sentinel (and any absent object) is not a snow source",
         );
     }
+
+    /// CR 107.5 + CR 602.1a: the engine's mana undo reverses only the source's
+    /// tap and the mana it produced, so an activation is undoable only when every
+    /// flattened leaf of its bound cost is `{T}` (or it paid nothing). Every other
+    /// leaf, `OneOf` included, is deny-by-default; an unknown binding fails closed.
+    #[test]
+    fn undo_refunds_only_activation_costs_whose_every_leaf_is_tap() {
+        use crate::parser::oracle_cost::parse_oracle_cost;
+
+        let bound = |cost: AbilityCost| BoundActivationCost::Cost(Box::new(cost));
+        let composite = |costs: Vec<AbilityCost>| AbilityCost::Composite { costs };
+        // Reach guard for the parsed rows: each parses to a `Composite` holding
+        // `{T}` beside the expected non-`{T}` leaf, so a refusal is the cost axis,
+        // not a parse failure.
+        let parsed_with = |text: &str, leaf: fn(&AbilityCost) -> bool| {
+            let cost = parse_oracle_cost(text);
+            let AbilityCost::Composite { costs } = &cost else {
+                panic!("{text:?} should parse to a Composite, got {cost:?}");
+            };
+            assert!(
+                costs.iter().any(|c| matches!(c, AbilityCost::Tap)) && costs.iter().any(leaf),
+                "{text:?} should hold {{T}} and the expected leaf, got {cost:?}"
+            );
+            bound(cost)
+        };
+
+        // CR 107.5: `{T}` alone is reversed by untapping the source (positive guard).
+        assert!(undo_can_refund_activation_cost(&bound(AbilityCost::Tap)));
+        assert!(undo_can_refund_activation_cost(
+            &BoundActivationCost::basic_land_intrinsic()
+        ));
+        // An engine-built costless activation paid nothing.
+        assert!(undo_can_refund_activation_cost(
+            &BoundActivationCost::Costless
+        ));
+        // Nested `Composite[Composite[Tap]]` flattens the way the payment path
+        // does: every leaf is `{T}`. No printed card parses this way; the nearest
+        // is Llanowar Elves "{T}: Add {G}.", parsed as a bare `Tap`. The row pins
+        // `count_leaf_components`'s flattening.
+        assert!(undo_can_refund_activation_cost(&bound(composite(vec![
+            composite(vec![AbilityCost::Tap])
+        ]))));
+
+        // No binding known: fail closed.
+        assert!(!undo_can_refund_activation_cost(
+            &BoundActivationCost::Unknown
+        ));
+
+        let refused = [
+            // CR 118.3a: Cabal Coffers' {2} is mana paid from the pool.
+            (
+                "Coffers {2}, {T}",
+                bound(composite(vec![
+                    AbilityCost::Mana {
+                        cost: ManaCost::generic(2),
+                    },
+                    AbilityCost::Tap,
+                ])),
+            ),
+            (
+                "Coffers parsed",
+                parsed_with("{2}, {T}", |c| matches!(c, AbilityCost::Mana { .. })),
+            ),
+            // CR 118.3a: Sunken Ruins' hybrid {U/B} is a mana payment on either half.
+            (
+                "Ruins {U/B}, {T}",
+                bound(composite(vec![
+                    AbilityCost::Mana {
+                        cost: ManaCost::Cost {
+                            shards: vec![ManaCostShard::BlueBlack],
+                            generic: 0,
+                        },
+                    },
+                    AbilityCost::Tap,
+                ])),
+            ),
+            (
+                "Ruins parsed",
+                parsed_with("{U/B}, {T}", |c| matches!(c, AbilityCost::Mana { .. })),
+            ),
+            // No printed mana ability's cost parses to `ManaDynamic`; the nearest is
+            // Cabal Coffers "{2}, {T}: Add {B} for each Swamp you control.", whose
+            // fixed {2} the rows above refuse. The row pins that a dynamic mana cost
+            // is refused the same way.
+            (
+                "dynamic mana, {T}",
+                bound(composite(vec![
+                    AbilityCost::ManaDynamic {
+                        quantity: QuantityExpr::Fixed { value: 1 },
+                        printed: None,
+                    },
+                    AbilityCost::Tap,
+                ])),
+            ),
+            // CR 701.21a: Lotus Petal "{T}, Sacrifice this artifact: Add one mana of
+            // any color." Production refuses it first on the penalty axis
+            // (`ManaSourcePenalty::Sacrifices`).
+            (
+                "{T}, Sacrifice",
+                bound(composite(vec![
+                    AbilityCost::Tap,
+                    AbilityCost::Sacrifice(SacrificeCost::new(
+                        TargetFilter::SelfRef,
+                        crate::types::ability::SacrificeRequirement::count(1),
+                    )),
+                ])),
+            ),
+            // CR 107.14: paying {E} removes an energy counter (Aether Hub).
+            (
+                "{T}, Pay {E}",
+                parsed_with("{T}, Pay {E}", |c| {
+                    matches!(c, AbilityCost::PayEnergy { .. })
+                }),
+            ),
+            // Tapping another creature is not {T} (Survivors' Encampment).
+            (
+                "{T}, Tap an untapped creature",
+                parsed_with("{T}, Tap an untapped creature you control", |c| {
+                    matches!(c, AbilityCost::TapCreatures { .. })
+                }),
+            ),
+            // CR 122.1: counters removed (Vivid Creek).
+            (
+                "{T}, Remove a charge counter",
+                parsed_with("{T}, Remove a charge counter from this land", |c| {
+                    matches!(c, AbilityCost::RemoveCounter { .. })
+                }),
+            ),
+            // CR 107.6: {Q} untaps; undo cannot reverse an untap. No printed mana
+            // ability costs {Q} alone; the nearest is Pili-Pala "{2}, {Q}: Add one
+            // mana of any color.", which the {2} refuses as well.
+            ("{Q}", bound(AbilityCost::Untap)),
+            // CR 602.1a: `OneOf` stays opaque even when a branch is `{T}`. No printed
+            // mana ability has a `OneOf` branch that is all {T}; the nearest is
+            // Thornvault Forager "{T}, Forage: Add two mana in any combination of
+            // colors. (To forage, exile three cards from your graveyard or
+            // sacrifice a Food.)", parsed `Composite[Tap, OneOf[..]]` and refused on
+            // its own leaves.
+            (
+                "OneOf[Tap, Sacrifice]",
+                bound(AbilityCost::OneOf {
+                    costs: vec![
+                        AbilityCost::Tap,
+                        AbilityCost::Sacrifice(SacrificeCost::new(
+                            TargetFilter::SelfRef,
+                            crate::types::ability::SacrificeRequirement::count(1),
+                        )),
+                    ],
+                }),
+            ),
+        ];
+        for (label, cost) in refused {
+            assert!(
+                !undo_can_refund_activation_cost(&cost),
+                "{label}: {cost:?} must not be undoable"
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -9552,7 +9926,7 @@ mod paid_object_label_tests {
         let state = runner.state();
         let gates = mana_abilities::ManaActivationGates::compute(state);
         let auras = taps_for_mana_trigger_sources(state);
-        current_mana_source_options(state, P0, id, &auras, &gates)
+        current_mana_source_options(state, P0, id, &auras, &gates, &gates)
             .iter()
             .map(|option| {
                 live_mana_output_for_option(state, P0, option)

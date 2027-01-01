@@ -185,9 +185,13 @@ fn outside_game_copy_never_matches_cast_from_zone_in_zone_change_history() {
         "reach guard: the zone-change record must retain outside-game provenance"
     );
 
-    let cast_from_exile = TargetFilter::Typed(
-        TypedFilter::card().properties(vec![FilterProp::CastFromZone { zone: Zone::Exile }]),
-    );
+    let cast_from_exile =
+        TargetFilter::Typed(
+            TypedFilter::card().properties(vec![FilterProp::CastFromZone {
+                zone: Zone::Exile,
+                owner: None,
+            }]),
+        );
     assert!(
         !matches_target_filter_on_zone_change_record(
             runner.state(),

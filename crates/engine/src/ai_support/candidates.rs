@@ -27,7 +27,7 @@ use crate::types::counter::CounterMatch;
 use crate::types::game_state::{
     CastOfferKind, CastPaymentMode, CollectEvidenceResume, CompanionDeclaration, ConvokeMode,
     CostResume, CounterCostChoice, CounterMoveChoice, CounterRemovalBudget, CounterRemovalResponse,
-    DamageRow, DistributionScope, GameState, MulliganDecisionPhase, PayCostKind,
+    DamageRow, DistributionScope, GameState, HighBid, MulliganDecisionPhase, PayCostKind,
     PendingMulliganAction, RetargetScope, RetargetSlotAddress, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
@@ -82,7 +82,7 @@ pub struct CandidateAction {
     pub metadata: ActionMetadata,
 }
 
-const SELECTION_POOL_CAP: usize = 12;
+pub(super) const SELECTION_POOL_CAP: usize = 12;
 const SELECTION_CANDIDATE_CAP: usize = 64;
 /// With up to 15 name representatives, every legal representative singleton
 /// and pair fits (1 + 15 + 105 = 121, including the empty choice). Larger
@@ -1110,7 +1110,7 @@ pub fn candidate_actions_broad_with_probe(
             player,
             convoke_mode,
         } => mana_payment_actions(state, *player, *convoke_mode),
-        // CR 605.3a + CR 733.1: activate a mana ability toward the pending one's
+        // CR 605.3a + CR 734.1: activate a mana ability toward the pending one's
         // mana cost, or withdraw the pending activation.
         WaitingFor::ManaAbilityManaPayment {
             player,
@@ -2220,6 +2220,34 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*player),
             ),
         ],
+        WaitingFor::AuctionBid {
+            player,
+            high,
+            raise,
+            controller,
+            ..
+        } => {
+            let cap = auction_cap(state, *player, *high, *controller);
+            let fallback = high.is_none().then_some(0);
+            let jump = match raise {
+                Some(crate::types::ability::FreeEntry::Number { min, max })
+                    if (*min..=*max).contains(&cap) && Some(cap) != fallback =>
+                {
+                    Some(Some(cap))
+                }
+                _ => None,
+            };
+            std::iter::once(fallback)
+                .chain(jump)
+                .map(|amount| {
+                    candidate(
+                        GameAction::SubmitBid { amount },
+                        TacticalClass::Selection,
+                        Some(*player),
+                    )
+                })
+                .collect()
+        }
         WaitingFor::VoteChoice {
             options,
             actor,
@@ -2267,7 +2295,9 @@ pub fn candidate_actions_broad_with_probe(
             unavailable_modes,
         } => {
             let available: Vec<usize> = (0..modal.mode_count)
-                .filter(|i| !unavailable_modes.contains(i))
+                .filter(|&i| {
+                    !crate::types::game_state::UnavailableMode::contains_index(unavailable_modes, i)
+                })
                 .collect();
             let actions = if modal.allow_repeat_modes {
                 // Build a filtered ModalChoice for sequence generation with repeats.
@@ -2355,7 +2385,9 @@ pub fn candidate_actions_broad_with_probe(
             ..
         } => {
             let available: Vec<usize> = (0..modal.mode_count)
-                .filter(|i| !unavailable_modes.contains(i))
+                .filter(|&i| {
+                    !crate::types::game_state::UnavailableMode::contains_index(unavailable_modes, i)
+                })
                 .collect();
             let actions = if modal.allow_repeat_modes {
                 // Build a filtered ModalChoice for sequence generation with repeats.
@@ -2664,8 +2696,8 @@ pub fn candidate_actions_broad_with_probe(
         // subsets (mirroring crew/saddle) so the AI/MP legal-action set offers
         // them; measure each creature via the same current-power authority, and
         // evaluate acceptance through the same `satisfied_by` the payment
-        // validator uses, so all three seams agree. The `Fixed`/`VariableX`
-        // forms are handled by the range arm immediately below.
+        // validator uses, so all three seams agree. The `Fixed`/`VariableX`/
+        // `AnyNumber` forms are handled by the range arm immediately below.
         WaitingFor::PayCost {
             player,
             kind:
@@ -2684,7 +2716,7 @@ pub fn candidate_actions_broad_with_probe(
             |cards| GameAction::SelectCards { cards },
         ),
         // CR 107.3a + CR 118.3: mirror the Sacrifice/ExileFromZone arm above — the
-        // Fixed/VariableX tap-creatures forms select any count in [min_count, count]
+        // Fixed/VariableX/AnyNumber tap-creatures forms select any count in [min_count, count]
         // (a fixed requirement has min_count == count, degenerating to the single
         // exact-count candidate unchanged). Without this arm the AI can only ever
         // consider tapping every eligible creature for an X-sentinel cost, never a
@@ -2693,7 +2725,10 @@ pub fn candidate_actions_broad_with_probe(
             player,
             kind:
                 PayCostKind::TapCreatures {
-                    mode: TapCreaturesSelectionMode::Fixed | TapCreaturesSelectionMode::VariableX,
+                    mode:
+                        TapCreaturesSelectionMode::Fixed
+                        | TapCreaturesSelectionMode::VariableX
+                        | TapCreaturesSelectionMode::AnyNumber,
                     ..
                 },
             choices,
@@ -2711,7 +2746,14 @@ pub fn candidate_actions_broad_with_probe(
                         || !crate::game::restrictions::payment_tap_reserved(state, id)
                 })
                 .collect();
-            bounded_select_card_candidates(*player, &choices, *min_count..=*count)
+            // CR 107.1c: every legal number of creatures shares the candidate cap,
+            // the largest first, so a wide board can't crowd out the large payments.
+            let largest = (*count).min(choices.len());
+            let sizes = (largest >= *min_count)
+                .then_some(largest)
+                .into_iter()
+                .chain(*min_count..largest);
+            filtered_select_card_candidates(*player, &choices, sizes, |_| true)
         }
         // CR 117.1 + CR 601.2b: Aggregate-threshold "exile any number" cost
         // (Baron Helmut Zemo's Boast). The threshold is satisfied by ANY chosen
@@ -3031,7 +3073,7 @@ pub fn candidate_actions_broad_with_probe(
             kind: CastOfferKind::Adventure { object_id, .. },
         } => [true, false]
             .into_iter()
-            // CR 715.3a: A cast offer may expose only faces whose own
+            // CR 716.3a: A cast offer may expose only faces whose own
             // characteristics make them castable. This matters for land-front
             // Adventure cards, whose normal face cannot be cast as a spell.
             .filter(|&creature| {
@@ -3045,12 +3087,12 @@ pub fn candidate_actions_broad_with_probe(
                 )
             })
             .collect(),
-        // CR 712.11b-c / CR 709.3-3a: a face election exposes only faces whose
+        // CR 712.8b-c / CR 709.3-3a: a face election exposes only faces whose
         // own characteristics can be cast. Ordinary MDFC land/spell prompts
         // retain both actions. A resolution-owned prompt, however, exposes
         // only faces the exact temporary permission can still cast — plus,
         // under a Play election, the land face when it can be played now
-        // (CR 701.18b + CR 712.12); the handler independently enforces the
+        // (CR 701.18b + CR 712.9); the handler independently enforces the
         // same policy for forged direct submissions.
         WaitingFor::ModalFaceChoice {
             player,
@@ -3083,13 +3125,13 @@ pub fn candidate_actions_broad_with_probe(
                         _ => None,
                     })
             });
-            let library_spell_choice = resolution_permission.is_none()
-                && crate::game::casting::library_spell_face_choice(state, *object_id);
+            let filtered_spell_choice = resolution_permission.is_none()
+                && crate::game::casting::spell_face_choice_is_filtered(state, *object_id);
             let mut actions: Vec<_> = [false, true]
                 .into_iter()
                 .filter(|back_face| {
                     legal_faces.is_none_or(|faces| faces.face(*back_face).is_some())
-                        && (!library_spell_choice
+                        && (!filtered_spell_choice
                             || crate::game::casting::spell_face_is_castable(
                                 state,
                                 *player,
@@ -3137,7 +3179,7 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*player),
             ),
         ],
-        // CR 702.140c + CR 730.2a: Mutate merge — the controller chooses whether
+        // CR 702.140c + CR 731.2a: Mutate merge — the controller chooses whether
         // the mutating spell goes on top of or under the target creature. Both
         // sides are always legal options.
         WaitingFor::MutateMergeChoice { player, .. } => vec![
@@ -4208,13 +4250,12 @@ pub fn candidate_actions_broad_with_probe(
             ));
             v
         }
-        // CR 732.2a: proposing a shortcut is optional. Offer both legal actions so the
+        // CR 733.2a: proposing a shortcut is optional. Offer both legal actions so the
         // policy/search layer, rather than the candidate generator, decides whether an AI
         // proposer declares or returns to ordinary priority.
         // (Scored by `phase_ai::policies::loop_shortcut::LoopShortcutPolicy`.)
         WaitingFor::LoopShortcut {
             proposer,
-            predicted_winner,
             schema,
             declaration,
             certificate,
@@ -4223,12 +4264,12 @@ pub fn candidate_actions_broad_with_probe(
         } => {
             let unprovable =
                 crate::analysis::loop_check::offer_proves_no_count(schema, certificate, period);
-            // Emit only the quantity choices the offer can actually take. A bounded offer gets
-            // `Fixed` at the published capacity below when its pin set permits a
-            // `template: None` declaration; where neither applies, `DeclineShortcut` really is
-            // the only legal answer at the node, and representing that honestly is the point.
+            // Emit only the quantity choices the offer can actually take. An offer gets `Fixed`
+            // at the count below when its pin set permits a `template: None` declaration; where
+            // neither applies, `DeclineShortcut` really is the only legal answer at the node,
+            // and representing that honestly is the point.
             let mut v = Vec::new();
-            // CR 732.2a: an offer to repeat without end is declared as one.
+            // CR 733.2a: an offer to repeat without end is declared as one.
             let unbounded = match schema.iteration_count {
                 crate::analysis::decision_template::IterationCount::WithoutEnd => {
                     Some(crate::analysis::decision_template::IterationCount::WithoutEnd)
@@ -4245,10 +4286,8 @@ pub fn candidate_actions_broad_with_probe(
                     Some(*proposer),
                 ));
             }
-            // CR 732.2a: an offer whose `Fixed` suggestion is a take of its own states a legal
-            // repetition count. `loop_check::offered_fixed_count` is the engine's single
-            // authority for that; do NOT re-spell it as a comparison against
-            // `MAX_SHORTCUT_CYCLES`.
+            // CR 733.2a: every offer with a `Fixed` suggestion is shown at one count, the one
+            // `ai_support::proposer_count` reads; the AI never constructs a count.
             //
             // The three admissible pin states, and nothing else: an EMPTY published point set
             // (nothing to pin, so `template: None` is the complete answer), a published set
@@ -4261,30 +4300,17 @@ pub fn candidate_actions_broad_with_probe(
             // published points and NO declaration (a seat that never answered, or a `Conflicted`
             // latch) still fail-closes: the conjunct below is false, and `DeclineShortcut`
             // remains the only candidate.
-            // CR 732.2a: THE SUGGESTION, not the capacity — and the two are no longer one number.
+            // CR 733.2a: THE SUGGESTION, not the capacity — and the two are no longer one number.
             // The capacity is the widest count SOME legal declaration may specify; the suggestion
             // is the count the offer's suggested declaration drives (see
             // `ShortcutDecisionSchema::suggested_declaration`), which is the declaration this
             // candidate carries (and which `template: None` would resolve to anyway). A
-            // candidate at the capacity opens the CR 732.2b window and is then refused by the
+            // candidate at the capacity opens the CR 733.2b window and is then refused by the
             // consumption seam's drivability gate, committing zero cycles — the engine refusing
-            // its own candidate. Reading `iteration_count` rather than re-deriving anything keeps
-            // one authority for that count, the producer's.
-            //
-            // WILDCARD-FREE over `IterationCount`: a `WithoutEnd` suggestion has no count to name
-            // and emits nothing rather than guessing one.
-            let suggested = match schema.iteration_count {
-                crate::analysis::decision_template::IterationCount::Fixed(n) => Some(n),
-                crate::analysis::decision_template::IterationCount::WithoutEnd => None,
-            };
-            if let Some(n) = suggested.filter(|_| {
+            // its own candidate. `proposer_count` reads `iteration_count` and only lowers it, so
+            // no count shown exceeds the producer's; a `WithoutEnd` suggestion names none.
+            if let Some(n) = super::proposer_count(state).filter(|_| {
                 !unprovable
-                    && crate::analysis::loop_check::offered_fixed_count(
-                        schema,
-                        *predicted_winner,
-                        certificate,
-                    )
-                    .is_some()
                     && (schema.points.is_empty() || declaration.is_some() || !period.is_empty())
             }) {
                 v.push(candidate(
@@ -4303,7 +4329,7 @@ pub fn candidate_actions_broad_with_probe(
             ));
             v
         }
-        // CR 732.2b: "Each other player ... may either accept the proposed sequence, or shorten
+        // CR 733.2b: "Each other player ... may either accept the proposed sequence, or shorten
         // it"; the legality filter keeps the answers the proposal admits, and `apply()` still
         // refuses a `Shorten` whose place names no different choice. Place 0, before any
         // repetition, is offered whenever the proposal admits it.
@@ -4357,7 +4383,7 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*proposer),
             ),
         ],
-        // CR 732.2b: the pre-cast route is accepted or shortened at an issued breakpoint.
+        // CR 733.2b: the pre-cast route is accepted or shortened at an issued breakpoint.
         // Every issued breakpoint is a candidate here. The filter asks the live
         // admission gate whether the responder has a different game choice.
         WaitingFor::RespondToPrecastCopyShortcut {
@@ -4877,6 +4903,184 @@ fn candidate(
     }
 }
 
+/// How a side comes out of an auction, from worst to best: a player of its own loses the
+/// game, it has something worth this much life, only an opponent loses, or it wins the game.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum AuctionResult {
+    Loss,
+    Worth(u32),
+    OpponentOut,
+    Win,
+}
+
+// The most life `player` should bid: what winning is worth beyond declining, which lets the
+// standing bid win. Both are played out on a copy of the game. While valuations and life
+// totals stay stable each seat raises at most once, unless a raise decides who loses.
+fn auction_cap(
+    state: &GameState,
+    player: PlayerId,
+    high: Option<HighBid>,
+    controller: PlayerId,
+) -> u32 {
+    use crate::game::effects::{first_object_target, gain_control};
+    use crate::game::engine_resolution_choices::preview_winning_bid;
+    use crate::game::players::{is_alive, is_opponent};
+    use crate::game::sba;
+    use crate::types::ability::Effect;
+    // CR 800.4g: a substitute opens for the controller who left, so a high opening
+    // wins it nothing and only raises the price of its own later bid.
+    if high.is_none() && player != controller {
+        return 0;
+    }
+    let Some(tail) = state.active_ability_continuation().map(|p| &p.chain) else {
+        return 0;
+    };
+    let prize = tail.sub_ability.as_deref().map(|prize| &prize.effect);
+    let ours = |seat: PlayerId| !is_opponent(state, player, seat);
+    // What `player`'s side has in `after`, in life: a card is worth 2, a creature its mana
+    // value and power, and a spell twice its mana value while it does what the side wants.
+    let worth = |after: &GameState| {
+        let object = match prize {
+            Some(Effect::GiveControl { target, .. }) => {
+                gain_control::give_control_object_targets(state, tail, target)
+                    .first()
+                    .and_then(|id| Some((state.objects.get(id)?, after.objects.get(id)?)))
+                    .filter(|(_, now)| now.zone == Zone::Battlefield && ours(now.controller))
+                    .map_or(0, |(o, _)| {
+                        let power = o.power(Reader::Outside).unwrap_or(0).max(0) as u32;
+                        o.effective_mana_value().saturating_add(power).max(1)
+                    })
+            }
+            Some(Effect::Counter { .. }) => first_object_target(&tail.targets)
+                .and_then(|id| state.objects.get(&id))
+                .filter(|spell| {
+                    let still_there = after.stack.iter().any(|entry| entry.id == spell.id);
+                    still_there == ours(spell.controller)
+                })
+                .map_or(0, |o| o.spell_mana_value().saturating_mul(2).max(2)),
+            _ => 0,
+        };
+        let cards: u32 = std::iter::zip(&state.players, &after.players)
+            .filter(|(p, _)| ours(p.id))
+            .map(|(p, q)| q.cards_drawn_this_turn - p.cards_drawn_this_turn)
+            .sum();
+        cards.saturating_mul(2).saturating_add(object)
+    };
+    let (our_seats, their_seats): (Vec<_>, Vec<_>) = state
+        .players
+        .iter()
+        .map(|p| p.id)
+        .filter(|seat| is_alive(state, *seat))
+        .partition(|seat| ours(*seat));
+    let result = |bid: HighBid| {
+        let Some(mut after) = preview_winning_bid(state, bid) else {
+            return AuctionResult::Worth(0);
+        };
+        // CR 704.3: state-based actions wait for a resolution that stopped at a choice.
+        if matches!(after.waiting_for, WaitingFor::Priority { .. }) {
+            sba::check_state_based_actions(&mut after, &mut Vec::new());
+        }
+        // CR 104.2: an effect can win the game at once, or the last opponent can lose.
+        if let WaitingFor::GameOver { winner } = after.waiting_for {
+            return match winner {
+                Some(winner) if ours(winner) => AuctionResult::Win,
+                Some(_) => AuctionResult::Loss,
+                None => AuctionResult::Worth(0),
+            };
+        }
+        let any_lost = |seats: &[PlayerId]| {
+            seats.iter().any(|seat| !is_alive(&after, *seat))
+                || sba::has_pending_player_loss_sba(&after, Some(seats))
+        };
+        if any_lost(&our_seats) {
+            AuctionResult::Loss
+        } else if any_lost(&their_seats) {
+            AuctionResult::OpponentOut
+        } else if matches!(after.waiting_for, WaitingFor::Priority { .. }) {
+            AuctionResult::Worth(worth(&after))
+        } else {
+            // A choice such as dredge or the legend rule still decides what the side has,
+            // so don't pay for it.
+            AuctionResult::Worth(0)
+        }
+    };
+    let own_bid = |amount| HighBid {
+        bidder: player,
+        amount,
+    };
+    let raise = |amount| result(own_bid(amount));
+    let next_bid = high.map_or(1, |h| h.amount.saturating_add(1));
+    let declining = high.map_or_else(|| AuctionResult::Worth(worth(state)), result);
+    // What the bid really costs: a replacement can raise it (CR 614.6), and life the prize gives
+    // back later (CR 608.2c) doesn't lower it. The count starts at 0, since it can't pass the
+    // largest `u32`.
+    let mut uncounted = state.clone();
+    for p in &mut uncounted.players {
+        p.life_lost_this_turn = 0;
+    }
+    let life_lost = |amount| {
+        preview_winning_bid(&uncounted, own_bid(amount)).map_or(u32::MAX, |after| {
+            let ours = after.players.iter().filter(|p| ours(p.id));
+            ours.map(|p| p.life_lost_this_turn)
+                .fold(0, u32::saturating_add)
+        })
+    };
+    // Nobody can top this bid. It costs nothing when the life total can't change (CR 101.2).
+    let highest = raise(u32::MAX);
+    let (value, decides_who_loses) = match (raise(next_bid), declining) {
+        (winning, declining) if winning <= declining => return 0,
+        // The game ends before the bidder's life total matters.
+        _ if highest == AuctionResult::Win => return u32::MAX,
+        _ if highest > declining && life_lost(u32::MAX) == 0 => return u32::MAX,
+        (AuctionResult::Worth(won), AuctionResult::Worth(left)) => (won - left, false),
+        // Staying in the game is worth any life the bidder can do without.
+        (_, AuctionResult::Loss) if highest > declining => return u32::MAX,
+        (AuctionResult::Worth(won), _) => (won, true),
+        // An opponent loses the game over this bid.
+        _ => (0, true),
+    };
+    // The played-out bid, not the life total, shows whether the side survives it: the prize can
+    // give life back before state-based actions look (CR 704.4).
+    largest_bid(next_bid, value, |amount| {
+        (life_lost(amount) <= value || (decides_who_loses && amount == next_bid))
+            && raise(amount) > declining
+    })
+    .unwrap_or(0)
+}
+
+/// How many amounts in a row an auction plays out one by one.
+const BIDS_PLAYED_OUT: u32 = 64;
+
+/// The largest bid from `lowest` to `most` worth making, or `lowest` alone when `most` is below it.
+/// A higher bid can be worth making when a lower one isn't (at 5 life, Gavony Ironwright gives the
+/// prize toughness), so a short range is tried from the top. A longer one is halved first, which
+/// keeps a huge life total from taking longer but misses a larger bid above a wide gap.
+fn largest_bid(lowest: u32, most: u32, worth_making: impl Fn(u32) -> bool) -> Option<u32> {
+    let most = most.max(lowest);
+    let mut found = None;
+    if most - lowest >= BIDS_PLAYED_OUT {
+        if !worth_making(lowest) {
+            return None;
+        }
+        let (mut best, mut limit) = (lowest, most);
+        while best < limit {
+            let middle = limit - (limit - best) / 2;
+            if worth_making(middle) {
+                best = middle;
+            } else {
+                limit = middle - 1;
+            }
+        }
+        found = Some(best);
+    }
+    let first = found.map_or(lowest, |best| best.saturating_add(1));
+    let last = most.min(first.saturating_add(BIDS_PLAYED_OUT - 1));
+    (first..=last)
+        .rev()
+        .find(|&bid| worth_making(bid))
+        .or(found)
+}
+
 #[cfg(test)]
 fn priority_actions(state: &GameState, player: PlayerId) -> Vec<CandidateAction> {
     priority_actions_with_probe(state, player, None)
@@ -4898,7 +5102,7 @@ fn priority_actions_with_probe_inner(
     probe: Option<&casting::PriorityCastProbe>,
 ) -> Vec<CandidateAction> {
     let mut actions = Vec::new();
-    // CR 732.2c + CR 723.5: the pass is issued only where the reducer's own pass guard admits it.
+    // CR 733.2c + CR 724.5: the pass is issued only where the reducer's own pass guard admits it.
     if crate::game::priority::pass_priority_legality(state, player).is_ok() {
         actions.push(candidate(
             GameAction::PassPriority,
@@ -4937,25 +5141,17 @@ fn priority_actions_with_probe_inner(
     // team's turns. Under shared team turns the allowance is per-player, so a
     // teammate who has not played their land is still offered theirs after the
     // representative plays theirs. Mirrors `land_play_allowance_refusal`.
-    let lands_played = if state.format_config.topology().has_shared_team_turns() {
-        p.lands_played_this_turn
-    } else {
-        state.lands_played_this_turn
-    };
     if is_main_phase
         && stack_empty
         && is_active
-        && lands_played
-            < state.max_lands_per_turn.saturating_add(
-                crate::game::static_abilities::additional_land_drops(state, player),
-            )
+        && !crate::game::static_abilities::land_allowance_reached(state, player)
         // CR 305.2: Don't offer PlayLand candidates while the player is under a
         // CantPlayLand prohibition — mirrors the runtime guard in handle_play_land.
         && !crate::game::static_abilities::player_has_static_other(state, player, "CantPlayLand")
     {
         for &obj_id in &p.hand {
             if let Some(obj) = state.objects.get(&obj_id) {
-                // CR 712.12: Also detect MDFCs where the back face is a land
+                // CR 712.9: Also detect MDFCs where the back face is a land
                 let is_playable_land = obj.card_types.core_types.contains(&CoreType::Land)
                     || obj.back_face.as_ref().is_some_and(|bf| {
                         bf.layout_kind == Some(LayoutKind::Modal)
@@ -7975,14 +8171,26 @@ fn announced_division_distributions(
         ),
         _ => None,
     };
-    let lethal = lethal_first_distribution(
-        state,
-        total,
-        targets,
-        &recipients,
-        damage.as_mut().map(|(_, damage)| damage),
-        None,
+    // CR 615.7: a prevention share protects its target, so none is sized to kill.
+    let prevention = matches!(
+        &state.waiting_for,
+        WaitingFor::DistributeAmong {
+            unit: crate::types::game_state::DistributionUnit::Prevention,
+            ..
+        }
     );
+    let lethal = (!prevention)
+        .then(|| {
+            lethal_first_distribution(
+                state,
+                total,
+                targets,
+                &recipients,
+                damage.as_mut().map(|(_, damage)| damage),
+                None,
+            )
+        })
+        .flatten();
     if let (1, Some((chooser, mut damage))) = (limit, damage) {
         let complete = |(mut shares, remainder): (Vec<u32>, u32)| {
             shares[recipients[0]] += remainder;
@@ -8183,6 +8391,33 @@ mod tests {
     }
 
     #[test]
+    fn the_largest_bid_is_found_within_a_fixed_number_of_tries() {
+        let search = |lowest, most, worth_making: &dyn Fn(u32) -> bool| {
+            let tries = std::cell::Cell::new(0);
+            let bid = super::largest_bid(lowest, most, |bid| {
+                tries.set(tries.get() + 1);
+                assert!(tries.get() <= super::BIDS_PLAYED_OUT + 33);
+                worth_making(bid)
+            });
+            (bid, tries.get())
+        };
+        for limit in [1, 2, 499_999, u32::MAX - 64, u32::MAX - 1, u32::MAX] {
+            let (bid, _) = search(1, u32::MAX, &|bid| bid <= limit);
+            assert_eq!(bid, Some(limit));
+        }
+        assert_eq!(search(1, u32::MAX, &|_| false).0, None);
+        // A short gap doesn't hide the higher bids.
+        for most in [13, u32::MAX] {
+            assert_eq!(
+                search(1, most, &|bid| bid <= 6 || (9..=10).contains(&bid)).0,
+                Some(10)
+            );
+        }
+        assert_eq!(search(5, 3, &|_| true), (Some(5), 1));
+        assert_eq!(search(5, 3, &|_| false), (None, 1));
+    }
+
+    #[test]
     fn legal_actions_prune_total_mana_value_return_combinations() {
         use crate::game::scenario::{GameScenario, P0};
         use crate::types::phase::Phase;
@@ -8319,6 +8554,7 @@ mod tests {
         StaticDefinition, TargetFilter, TargetRef, TypedFilter,
     };
     use crate::types::format::FormatConfig;
+    use crate::types::game_state::DistributionUnit;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::keywords::{Keyword, KeywordKind};
     use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -8490,11 +8726,20 @@ mod tests {
         total: u32,
         targets: &[TargetRef],
     ) -> Vec<Vec<(TargetRef, u32)>> {
+        division_candidates(state, DistributionUnit::Damage, total, targets)
+    }
+
+    fn division_candidates(
+        state: &mut GameState,
+        unit: DistributionUnit,
+        total: u32,
+        targets: &[TargetRef],
+    ) -> Vec<Vec<(TargetRef, u32)>> {
         state.waiting_for = WaitingFor::DistributeAmong {
             player: PlayerId(0),
             total,
             targets: targets.to_vec(),
-            unit: crate::types::game_state::DistributionUnit::Damage,
+            unit,
             scope: crate::types::game_state::DistributionScope::AnnouncedTargets,
         };
         candidate_actions(state)
@@ -9294,6 +9539,23 @@ mod tests {
         );
     }
 
+    /// CR 615.7: a prevention share isn't sized to kill the creature it protects.
+    #[test]
+    fn a_divided_prevention_offers_no_lethal_split() {
+        let mut state = GameState::new_two_player(42);
+        let targets = [(0, 3, 3), (1, 5, 1)].map(|(index, toughness, mana_value)| {
+            TargetRef::Object(distribution_creature(
+                &mut state, index, toughness, mana_value,
+            ))
+        });
+        let offers = division_candidates(&mut state, DistributionUnit::Prevention, 12, &targets);
+        let shares: Vec<Vec<u32>> = offers
+            .iter()
+            .map(|offer| offer.iter().map(|(_, share)| *share).collect())
+            .collect();
+        assert_eq!(shares, [[6, 6], [11, 1], [1, 11]], "not 7 and a lethal 5");
+    }
+
     #[test]
     fn choose_objects_candidates_respect_bounds_and_distinctness() {
         let mut state = GameState::new_two_player(42);
@@ -9353,7 +9615,7 @@ mod tests {
         )));
     }
 
-    /// CR 732.2a: an AI-controlled priority holder may decline the offered shortcut.
+    /// CR 733.2a: an AI-controlled priority holder may decline the offered shortcut.
     /// The `legal_actions` assertion reaches the simulation-filtered surface used by AI search;
     /// reverting the DeclineShortcut candidate leaves that surface without it.
     #[test]
@@ -10819,6 +11081,7 @@ mod tests {
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
 
         let actions = candidate_actions_broad(&state);
@@ -10862,6 +11125,61 @@ mod tests {
             sizes.contains(&0) && sizes.contains(&1) && sizes.contains(&2),
             "CR 107.3a: X=0, X=1 and X=2 must all be offered as candidates, got sizes {sizes:?}"
         );
+    }
+
+    /// CR 107.1c + CR 107.3a: variable-count tap costs (`AnyNumber` and `VariableX`)
+    /// distribute the candidate cap across legal sizes and reserve both empty and
+    /// maximal selections even when the board exceeds the candidate cap.
+    #[test]
+    fn candidate_actions_broad_preserves_extremes_and_all_sizes_for_variable_tap_costs() {
+        for mode in [
+            TapCreaturesSelectionMode::AnyNumber,
+            TapCreaturesSelectionMode::VariableX,
+        ] {
+            for board_size in [7usize, 14, SELECTION_CANDIDATE_CAP + 6] {
+                let mut state = GameState::new_two_player(42);
+                let choices: Vec<ObjectId> = (1..=board_size as u64).map(ObjectId).collect();
+                state.waiting_for = WaitingFor::PayCost {
+                    player: PlayerId(0),
+                    kind: PayCostKind::TapCreatures {
+                        mode,
+                        direction: crate::types::ability::TapStateChange::Tap,
+                    },
+                    choices,
+                    count: board_size,
+                    min_count: 0,
+                    resume: CostResume::Resolution,
+                };
+
+                let offered: Vec<Vec<ObjectId>> = candidate_actions_broad(&state)
+                    .into_iter()
+                    .filter_map(|candidate| match candidate.action {
+                        GameAction::SelectCards { cards } => Some(cards),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(
+                    offered.len() <= SELECTION_CANDIDATE_CAP,
+                    "{mode:?} board={board_size}: exceeded cap ({} > {})",
+                    offered.len(),
+                    SELECTION_CANDIDATE_CAP
+                );
+                let sizes: std::collections::BTreeSet<usize> =
+                    offered.iter().map(Vec::len).collect();
+                assert!(
+                    sizes.contains(&0) && sizes.contains(&board_size),
+                    "{mode:?} board={board_size}: must reserve empty and maximal selections, got {sizes:?}"
+                );
+                if board_size < SELECTION_CANDIDATE_CAP {
+                    for expected in 0..=board_size {
+                        assert!(
+                            sizes.contains(&expected),
+                            "{mode:?} board={board_size}: missing size {expected} in {sizes:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// Non-regression pin: a FIXED tap-creatures requirement has
@@ -12775,7 +13093,7 @@ mod tests {
     /// **Row D6-n — a bounded offer with published points and NO declaration enumerates only
     /// `DeclineShortcut`.**
     ///
-    /// CR 732.2a. The declare candidate carries the ENGINE's own published declaration, so an
+    /// CR 733.2a. The declare candidate carries the ENGINE's own published declaration, so an
     /// offer that has none (a point with no recorded answer) must
     /// fail closed rather than hand the search layer a fabricated pin set — which
     /// `handle_declare_shortcut` would then refuse, i.e. an action that looks legal and is not.
@@ -12807,8 +13125,8 @@ mod tests {
         };
         assert!(
             schema.is_bounded(),
-            "reach-guard: the `Fixed` candidate is gated on `is_bounded()` too, so an unbounded \
-             offer would withhold it for the wrong reason"
+            "reach-guard: the offer is bounded at a `Fixed` suggestion, so the declare \
+             candidate's count is that suggestion and only the pin-state conjunct withholds it"
         );
         assert!(
             !schema.points.is_empty(),
@@ -12818,7 +13136,7 @@ mod tests {
         assert_eq!(
             crate::ai_support::legal_actions(&bare),
             vec![GameAction::DeclineShortcut],
-            "CR 732.2a: with points published and no declaration to state, declining is the only \
+            "CR 733.2a: with points published and no declaration to state, declining is the only \
              honest candidate"
         );
 
@@ -12944,6 +13262,7 @@ mod tests {
             is_cost_payment: false,
             enters_modified_if: None,
             duration: None,
+            entry_withheld: None,
         };
 
         let actions = candidate_actions_broad(&state);
@@ -13197,7 +13516,7 @@ mod tests {
         }
     }
 
-    /// CR 202.3d + CR 709.3a + CR 715.2b: `constrained_select_card_candidates`
+    /// CR 202.3d + CR 709.3a + CR 716.2b: `constrained_select_card_candidates`
     /// precomputes `resolution_spell_face_mana_values` once per pool card (`O(n)`,
     /// `0` reads for a `0`-only prompt) rather than exponentially (`O(n * 2^n)`),
     /// matching live `selection_satisfies_constraint_with_mv_reading` on every

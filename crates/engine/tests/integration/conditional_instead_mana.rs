@@ -282,7 +282,7 @@ fn tome_produces_base_or_full_replacement_with_the_initiative() {
                 WaitingFor::Priority { player: P0 }
             ));
         }
-        // CR 726.1: the Tome's ETB grants the initiative only in the cast case.
+        // CR 727.1: the Tome's ETB grants the initiative only in the cast case.
         assert_eq!(runner.state().initiative, take_initiative.then_some(P0));
         assert_production(
             &mut runner,

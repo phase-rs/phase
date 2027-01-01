@@ -48,7 +48,7 @@ pub(crate) fn should_play_now_with_facts(
                     | Phase::DeclareBlockers
                     | Phase::CombatDamage
             );
-            let is_own_turn = engine::game::turn_control::turn_decision_maker(state) == player;
+            let is_own_turn = engine::game::turn_control::decides_turn(state, player);
             let immediate_effects = facts.immediate_effects();
             let has_destroy = immediate_effects
                 .iter()
@@ -677,6 +677,7 @@ mod tests {
                 target_player: None,
                 selection_constraint: engine::types::ability::SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![engine::types::zones::Zone::Library],
             })],
         );

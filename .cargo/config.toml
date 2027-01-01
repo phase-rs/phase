@@ -5,6 +5,7 @@ wasm-release = "build --package engine-wasm --target wasm32-unknown-unknown --re
 test-all = "nextest run --workspace --features engine/proptest"
 clippy-strict = "clippy --all-targets -- -D warnings"
 export-cards = "run --profile tool --features cli --bin oracle-gen --"
+parse-card = "run --profile tool -p phase-parser --bin parse-card --"
 deck-check = "run --profile tool -p phase-engine --features cli --bin deck-check --"
 serve = "run --release --bin phase-server"
 coverage = "run --profile tool --bin coverage-report -- data/"
@@ -45,7 +46,7 @@ RUST_MIN_STACK = "16777216"
 
 # Shipped WASM gets a 16 MiB shadow stack; wasm-ld's default is 1 MiB.
 # The engine assumes native's 16 MiB (RUST_MIN_STACK above): deep paths include
-# Debug-formatting the Effect <-> AbilityDefinition recursion and the CR 732.2a
+# Debug-formatting the Effect <-> AbilityDefinition recursion and the CR 733.2a
 # accept-time loop replay (drive_persistent_axis_collapse -> drive_loop_sequence_
 # iteration -> apply -- a large GameAction match + by-value GameState/ActionResult
 # frames). One period's release-optimized replay needs 1-2 MiB (measured: SIGABRTs

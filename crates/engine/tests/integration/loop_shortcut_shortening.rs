@@ -1,4 +1,4 @@
-//! CR 732.2b — which places a responder may name when shortening a proposed loop shortcut.
+//! CR 733.2b — which places a responder may name when shortening a proposed loop shortcut.
 //!
 //! The proposal owns the range (`ShortcutProposal::shortening_places`); `apply()` enforces it,
 //! the interaction projection publishes its two ends, and the engine-driven seat's own emitter
@@ -165,7 +165,7 @@ fn declared_window(
     state
 }
 
-/// CR 732.2b: a place at or past the proposed count names no choice different from what was
+/// CR 733.2b: a place at or past the proposed count names no choice different from what was
 /// proposed, so `apply()` refuses it — while the last place in the sequence is answered on the
 /// same board, from the state the refusal left behind. That answer rewrites the count, so the
 /// seat still queued is polled on the shortened proposal and the ending point lands only once
@@ -205,7 +205,7 @@ fn a_place_at_the_proposed_count_is_refused_and_the_place_below_it_is_answered()
         *queued
             .first()
             .expect("a second responder is queued on this board"),
-        "CR 732.2b: the shortened proposal is put to the seat still queued behind the shortener"
+        "CR 733.2b: the shortened proposal is put to the seat still queued behind the shortener"
     );
     assert_eq!(
         admitted_places(&state),
@@ -224,7 +224,7 @@ fn a_place_at_the_proposed_count_is_refused_and_the_place_below_it_is_answered()
     assert_eq!(
         state.waiting_for,
         WaitingFor::Priority { player: responder },
-        "CR 732.2b/c: the shortcut is taken to the place the shortener named, and they hold it"
+        "CR 733.2b/c: the shortcut is taken to the place the shortener named, and they hold it"
     );
 }
 
@@ -333,8 +333,8 @@ fn tenacity_board_with_seeded_interrupt(
     (state, responder, torment, blood)
 }
 
-/// CR 732.2b/c end to end, on a real four-seat board: the sole responder names a place, receives
-/// the ending point (CR 732.2c), and casts the instant in their hand at it — cutting the loop
+/// CR 733.2b/c end to end, on a real four-seat board: the sole responder names a place, receives
+/// the ending point (CR 733.2c), and casts the instant in their hand at it — cutting the loop
 /// rather than losing to it.
 ///
 /// The queue is asserted empty first, so the answer reaches consumption in one step and nothing
@@ -379,7 +379,7 @@ fn the_responder_holds_the_ending_point_its_place_names_and_cuts_the_loop() {
     assert_eq!(
         state.waiting_for,
         WaitingFor::Priority { player: responder },
-        "CR 732.2c: the shortcut is taken to the place they named and they hold its ending point"
+        "CR 733.2c: the shortcut is taken to the place they named and they hold its ending point"
     );
     let fallback = state.active_player;
     assert!(
@@ -529,7 +529,7 @@ fn restored_over_cap_window() -> GameState {
 }
 
 /// The class boundary on a RESTORED proposal carrying an over-cap `Fixed` count — the ingress the
-/// declare firewall never saw. CR 732.2b publishes every place below that count, and the seam
+/// declare firewall never saw. CR 733.2b publishes every place below that count, and the seam
 /// refuses exactly the ones the drive cannot take: the boundary member one above the global
 /// budget, and a place INSIDE the budget but above the CR 704.5a ceiling this board re-derives.
 /// The place that rewrites the count to a drivable one is ADMITTED and drives, which is what
@@ -547,7 +547,7 @@ fn a_restored_over_cap_proposal_refuses_what_it_cannot_drive_and_admits_the_repa
     assert_eq!(
         places,
         0..=cap + 1,
-        "CR 732.2b: the restored proposal publishes every place below its own count"
+        "CR 733.2b: the restored proposal publishes every place below its own count"
     );
     // Inside the budget, and above the ceiling this board's per-cycle charge re-derives: the
     // victim seat cannot survive this many repetitions.
@@ -618,7 +618,7 @@ fn a_restored_over_cap_proposal_refuses_what_it_cannot_drive_and_admits_the_repa
     assert_eq!(
         window(&state).0,
         next,
-        "CR 732.2b: the shortened proposal is put to the seat still queued"
+        "CR 733.2b: the shortened proposal is put to the seat still queued"
     );
     let (state, (), records) = taken_both_ways(&state, |state| {
         respond(state, ShortcutResponse::Accept).expect("the last seat accepts")
@@ -643,7 +643,7 @@ fn a_restored_over_cap_proposal_refuses_what_it_cannot_drive_and_admits_the_repa
             .iter()
             .map(|delta| delta * admitted_place as i32)
             .collect::<Vec<_>>(),
-        "CR 732.2c: the named number of repetitions commit, measured against one of them on this \
+        "CR 733.2c: the named number of repetitions commit, measured against one of them on this \
          same board"
     );
     assert_eq!(
@@ -785,12 +785,12 @@ fn a_zero_count_proposal_admits_no_place_while_accept_still_answers() {
     assert_eq!(
         window(&state).0,
         next,
-        "CR 732.2b: accepting advances the poll to the queued seat"
+        "CR 733.2b: accepting advances the poll to the queued seat"
     );
     respond(&mut state, ShortcutResponse::Accept).expect("the last seat accepts");
     assert!(
         matches!(state.waiting_for, WaitingFor::Priority { .. }),
-        "CR 732.2c: the last acceptance takes the shortcut and lands on a priority point, got {:?}",
+        "CR 733.2c: the last acceptance takes the shortcut and lands on a priority point, got {:?}",
         state.waiting_for
     );
 }
@@ -869,12 +869,12 @@ fn place_zero_is_answered_on_every_proposal_whose_range_holds_a_place() {
         assert_eq!(
             state.waiting_for,
             WaitingFor::Priority { player: responder },
-            "CR 732.2c: the shortening responder receives priority"
+            "CR 733.2c: the shortening responder receives priority"
         );
     }
 }
 
-/// CR 723.5 + CR 723.5a + CR 732.2c: P0 makes the loop responder's decisions,
+/// CR 724.5 + CR 724.5a + CR 733.2c: P0 makes the loop responder's decisions,
 /// but P1 still owns the priority window and pays for its Lightning Bolt.
 #[test]
 fn a_controlled_loop_responder_can_shorten_and_cast_its_bolt() {
@@ -1018,11 +1018,11 @@ fn interaction_admits(state: &GameState, at_iteration: u32) -> bool {
 /// ABOVE the budget the two layers deliberately DISAGREE: the projection still admits, and the
 /// reducer alone refuses. That is how a responder is TOLD rather than pre-refused by their own
 /// client, which would be a second derivation of the same bound in a layer that cannot see the
-/// board. CR 732.2b's published range keeps both its ends; the budget is the engine's and is not
+/// board. CR 733.2b's published range keeps both its ends; the budget is the engine's and is not
 /// published as one.
 ///
 /// At or below the budget the reducer also refuses a published place where the responder has no
-/// game choice but passing (CR 732.2b), with that typed reason; each board is probed with its
+/// game choice but passing (CR 733.2b), with that typed reason; each board is probed with its
 /// responders armed and bare, so both the agreement and that refusal are reached.
 ///
 /// The at-or-below partition keeps its own counting reach-guard — a dead projection and a
@@ -1120,7 +1120,7 @@ fn the_published_range_and_the_reducer_agree_below_the_budget_and_part_above_it(
         "reach-guard on the no-choice refusal: no published place was refused for a responder \
          with nothing but a pass"
     );
-    // CR 732.2c: each long take adopts the frame its shortener's run performed, and the runs
+    // CR 733.2c: each long take adopts the frame its shortener's run performed, and the runs
     // applied stretches in closed form.
     let long: Vec<_> = takes.iter().filter(|take| take.count > 3).collect();
     assert!(
@@ -1238,11 +1238,11 @@ fn accept_out(state: &mut GameState) -> Vec<engine::types::events::GameEvent> {
     last
 }
 
-/// L3 PREFIX CONSENT under partial materialization (CR 732.2b/c): declaring a count and
+/// L3 PREFIX CONSENT under partial materialization (CR 733.2b/c): declaring a count and
 /// shortening it to `k` reaches the board — and the event sequence — that declaring `k` outright
 /// reaches. The seam is the count rewrite plus the drive it hands an unchanged materializer, or the
 /// frame the shortener's run performed when the window's last responder shortens and its run
-/// reached `k` with no seat leaving (CR 732.2c).
+/// reached `k` with no seat leaving (CR 733.2c).
 ///
 /// Reds if the taking materializes the ORIGINAL count or one cycle too many, and reds on the
 /// event leg if `k` copies of the per-cycle delta are ever batched into one lump instead of
@@ -1279,7 +1279,7 @@ fn shortening_to_a_place_reaches_the_board_declaring_it_outright_reaches() {
             assert_eq!(
                 engine::analysis::repetition_delta::repetition_state_diff(&declared, &performed),
                 vec![],
-                "CR 732.1b at k={k}: the applied take reaches the performed one"
+                "CR 733.1b at k={k}: the applied take reaches the performed one"
             );
             assert_eq!(declared_events, performed_events, "k={k}");
         }
@@ -1324,18 +1324,18 @@ fn shortening_to_a_place_reaches_the_board_declaring_it_outright_reaches() {
         assert_eq!(
             board_by_seat(&shortened),
             board_by_seat(&declared),
-            "CR 732.2c at k={k}: shortening to {k} advances to the same place declaring {k} does"
+            "CR 733.2c at k={k}: shortening to {k} advances to the same place declaring {k} does"
         );
         assert_eq!(
             format!("{shortened_events:?}"),
             format!("{declared_events:?}"),
-            "CR 732.2c at k={k}: the same choices were taken, so the same events were produced — \
+            "CR 733.2c at k={k}: the same choices were taken, so the same events were produced — \
              a batched lump would collapse {k} periods into one"
         );
     }
 }
 
-/// L5 THIRD-PARTY INVARIANCE under partial materialization (CR 732.2b/c): two shortening lengths
+/// L5 THIRD-PARTY INVARIANCE under partial materialization (CR 733.2b/c): two shortening lengths
 /// leave the seat this period neither charges nor credits identical on every axis, while the
 /// proposer's and the victim's lives differ by exactly the length difference times the period's
 /// own charge — read off a one-cycle run of this same board rather than transcribed.
@@ -1404,7 +1404,7 @@ fn a_bystander_seat_is_untouched_by_the_length_a_responder_names() {
     );
 }
 
-/// CR 732.2c: a place of ZERO rewrites the proposal to one that admits no place, so the shortcut
+/// CR 733.2c: a place of ZERO rewrites the proposal to one that admits no place, so the shortcut
 /// is taken at once — nothing is performed, nobody else is polled, and the shortener holds the
 /// ending point. Its pair is the same board at a NON-ZERO place, where the poll advances to the
 /// next living opponent instead. Neither leg ships alone: the non-zero leg is what reds at base,
@@ -1428,7 +1428,7 @@ fn a_zero_place_takes_the_empty_shortcut_while_a_named_place_polls_on() {
     assert_eq!(
         board_by_seat(&zero),
         before,
-        "CR 732.2c: arriving at the zero place means performing no iteration"
+        "CR 733.2c: arriving at the zero place means performing no iteration"
     );
     assert_eq!(
         zero.waiting_for,
@@ -1444,7 +1444,7 @@ fn a_zero_place_takes_the_empty_shortcut_while_a_named_place_polls_on() {
     assert_eq!(
         window(&named).0,
         next,
-        "CR 732.2b: a named place advances the poll to the next living opponent"
+        "CR 733.2b: a named place advances the poll to the next living opponent"
     );
     accept_out(&mut named);
     assert_ne!(
@@ -1548,7 +1548,7 @@ fn mana_period_charge(db: &engine::database::card_db::CardDatabase) -> usize {
     charge
 }
 
-/// CR 732.2c + CR 106.4: the accepted proposal of five performs its five periods and marks the
+/// CR 733.2c + CR 106.4: the accepted proposal of five performs its five periods and marks the
 /// Mana axis; a shortened one performs the named number of periods and marks nothing. The 2k leg
 /// separates performing the named number of periods from performing one.
 #[test]
@@ -1574,7 +1574,7 @@ fn a_shortened_mana_engine_is_performed_while_an_accepted_one_is_marked_unbounde
             .get(&P0)
             .is_some_and(|axes| axes
                 .iter()
-                .any(|axis| matches!(axis, engine::analysis::resource::ResourceAxis::Mana(_)))),
+                .any(|axis| matches!(axis, engine::analysis::resource::ResourceAxis::Mana(..)))),
         "control: an accepted mana engine marks an unbounded Mana axis"
     );
 
@@ -1587,14 +1587,14 @@ fn a_shortened_mana_engine_is_performed_while_an_accepted_one_is_marked_unbounde
         assert!(
             state.unbounded_resources.get(&P0).is_none_or(|axes| !axes
                 .iter()
-                .any(|axis| matches!(axis, engine::analysis::resource::ResourceAxis::Mana(_)))),
+                .any(|axis| matches!(axis, engine::analysis::resource::ResourceAxis::Mana(..)))),
             "a shortened advance is finite, so NO unbounded Mana axis may be marked at {periods} \
              periods"
         );
         assert_eq!(
             colorless(&state, P0) - before,
             charge * periods,
-            "CR 732.2c: {periods} periods are PERFORMED, so the pool grows by exactly that many \
+            "CR 733.2c: {periods} periods are PERFORMED, so the pool grows by exactly that many \
              times this loop's own charge"
         );
         assert_eq!(
@@ -1605,7 +1605,7 @@ fn a_shortened_mana_engine_is_performed_while_an_accepted_one_is_marked_unbounde
     }
 }
 
-/// CR 732.2c: an in-cap place drives that many cycles: below the crossing the cycles commit, no
+/// CR 733.2c: an in-cap place drives that many cycles: below the crossing the cycles commit, no
 /// game ends and the ending point lands on the shortener.
 #[test]
 fn an_in_cap_place_drives_its_cycles() {
@@ -1639,7 +1639,7 @@ fn an_in_cap_place_drives_its_cycles() {
     let [take] = &records[..] else {
         panic!("one take: {records:?}")
     };
-    // CR 732.2c: the take adopts the frame the shortener's run performed, whose first measured
+    // CR 733.2c: the take adopts the frame the shortener's run performed, whose first measured
     // window refuses, slides once and applies the slid window's stretch.
     assert_eq!(
         (take.count, take.delivered, take.applied),
@@ -1663,7 +1663,7 @@ fn an_in_cap_place_drives_its_cycles() {
             .iter()
             .map(|delta| delta * below as i32)
             .collect::<Vec<_>>(),
-        "CR 732.2c: the named number of cycles commit, measured against one cycle of this board"
+        "CR 733.2c: the named number of cycles commit, measured against one cycle of this board"
     );
     assert_eq!(
         short.waiting_for,
@@ -1672,7 +1672,7 @@ fn an_in_cap_place_drives_its_cycles() {
     );
 }
 
-/// CR 732.2b: successive shortenings are MONOTONE, and the ending point belongs to the LAST
+/// CR 733.2b: successive shortenings are MONOTONE, and the ending point belongs to the LAST
 /// place named. After the first responder shortens to `k`, the second is polled on the live
 /// count — its published range narrows to it and `apply()` refuses a place at or past `k` —
 /// and shortening again to `j < k` lands the ending point on the SECOND responder.
@@ -1698,7 +1698,7 @@ fn the_second_shortener_narrows_the_range_and_holds_the_ending_point() {
     assert_eq!(
         admitted_places(&state),
         0..=k - 1,
-        "CR 732.2b: the second seat's range is derived from the LIVE count, not the declared one"
+        "CR 733.2b: the second seat's range is derived from the LIVE count, not the declared one"
     );
     let mut refusal_board = state.clone();
     assert!(
@@ -1723,7 +1723,7 @@ fn the_second_shortener_narrows_the_range_and_holds_the_ending_point() {
     assert_eq!(
         state.waiting_for,
         WaitingFor::Priority { player: second },
-        "CR 732.2b: the last named place is the new ending point, and its namer holds it"
+        "CR 733.2b: the last named place is the new ending point, and its namer holds it"
     );
     assert_ne!(
         board_by_seat(&state),
@@ -1732,7 +1732,7 @@ fn the_second_shortener_narrows_the_range_and_holds_the_ending_point() {
     );
 }
 
-/// **CR 732.2b when the accepted count spans a cascade.** A two-segment declaration accepted at a
+/// **CR 733.2b when the accepted count spans a cascade.** A two-segment declaration accepted at a
 /// count containing a predicted CR 704.5a crossing is shortened inside that count: the ending
 /// point is the shortener, exactly as at a count that spans none.
 ///
@@ -1747,11 +1747,11 @@ fn a_shortened_cascade_spanning_declaration_seats_the_shortener() {
     // Nobody shortens: the ending point falls back to the living priority seat.
     let mut accepted = open_window.clone();
     while matches!(accepted.waiting_for, WaitingFor::RespondToShortcut { .. }) {
-        respond(&mut accepted, ShortcutResponse::Accept).expect("CR 732.2c: an accept is legal");
+        respond(&mut accepted, ShortcutResponse::Accept).expect("CR 733.2c: an accept is legal");
     }
     let WaitingFor::Priority { player: fallback } = accepted.waiting_for else {
         panic!(
-            "CR 732.2c: an all-accepted proposal is taken and the game advances to its ending \
+            "CR 733.2c: an all-accepted proposal is taken and the game advances to its ending \
              point, got {:?}",
             accepted.waiting_for
         );
@@ -1777,14 +1777,14 @@ fn a_shortened_cascade_spanning_declaration_seats_the_shortener() {
          place={place} count={count} range={:?}",
         admitted_places(&shortened)
     );
-    shorten(&mut shortened, place).expect("CR 732.2b: naming a place inside the count is legal");
+    shorten(&mut shortened, place).expect("CR 733.2b: naming a place inside the count is legal");
     while matches!(shortened.waiting_for, WaitingFor::RespondToShortcut { .. }) {
-        respond(&mut shortened, ShortcutResponse::Accept).expect("CR 732.2c: an accept is legal");
+        respond(&mut shortened, ShortcutResponse::Accept).expect("CR 733.2c: an accept is legal");
     }
     assert_eq!(
         shortened.waiting_for,
         WaitingFor::Priority { player: shortener },
-        "CR 732.2b + CR 732.2c: the responder who named the ending point receives priority there, \
+        "CR 733.2b + CR 733.2c: the responder who named the ending point receives priority there, \
          and a count containing a crossing does not move that seat"
     );
 }
@@ -1854,7 +1854,7 @@ fn shorten_counted(
     (answered, (since.performed, since.applied))
 }
 
-/// CR 732.2b: P1 holding only a Forest has no game choice but passing at any place of the mana
+/// CR 733.2b: P1 holding only a Forest has no game choice but passing at any place of the mana
 /// engine, a basic land's mana ability being no meaningful priority action, so its Shorten at 998
 /// of a declared 999 is refused: the performance deciding it measures repetitions 1 and 2, applies
 /// 3 to 997 and performs 998, and performing all 998 decides the same. Holding Relic of Progenitus
@@ -1901,7 +1901,7 @@ fn a_far_shorten_reads_the_batched_take() {
     }
 }
 
-/// CR 732.2b + CR 732.2c: each place inside the stretch the far Shorten applied is performed at
+/// CR 733.2b + CR 733.2c: each place inside the stretch the far Shorten applied is performed at
 /// most once across the window, so refused Shortens at 900 and 500, in either order, cost together
 /// at most the stretch's 995 repetitions, and a later one at 700 costs nothing.
 #[test]
@@ -1934,7 +1934,7 @@ fn inner_shortens_perform_each_place_of_a_stretch_once() {
     }
 }
 
-/// CR 117.1 + CR 732.2b: P1 holding nothing at the mana engine has no game choice but passing at
+/// CR 117.1 + CR 733.2b: P1 holding nothing at the mana engine has no game choice but passing at
 /// any place, so its Shorten at 998 of a declared 999 is refused by the measured repetitions 1 and
 /// 2 and a count of the rest, as performing all 998 decides.
 #[test]
@@ -1952,7 +1952,7 @@ fn a_bare_seat_is_refused_by_the_count() {
     }
 }
 
-/// CR 608.2h + CR 732.2b: P1 holding a Forest and The Great Henge ("This spell costs {X} less to
+/// CR 608.2h + CR 733.2b: P1 holding a Forest and The Great Henge ("This spell costs {X} less to
 /// cast, where X is the greatest power among creatures you control.") in its own main phase reads
 /// a greatest wherever its castability is probed, but only a repetition's own reads refuse a
 /// measured window, so its Shorten at 998 of a declared 999 is refused as the Forest seat's is.

@@ -2249,9 +2249,9 @@ fn classify_hello_gate(
                     client_version: client_version.clone(),
                     build_commit: build_commit.clone(),
                     lobby_protocol_version: *lobby_protocol_version,
-                    wire_format: wire_formats
-                        .contains(&WireFormat::GzipEnvelopeV1)
-                        .then_some(WireFormat::GzipEnvelopeV1),
+                    wire_format: [WireFormat::GzipEnvelopeV1, WireFormat::ChunkedTextV1]
+                        .into_iter()
+                        .find(|format| wire_formats.contains(format)),
                     state_codec: (matches!(acceptance, HelloAcceptance::FullGame(_))
                         && state_codecs.contains(&StateCodec::StateCodecV1))
                     .then_some(StateCodec::StateCodecV1),
@@ -6582,8 +6582,7 @@ async fn handle_socket(
     // The slot was reserved before the upgrade; from here the two `fetch_sub`
     // paths below own the release, so the guard must not also fire.
     slot.disarm();
-    let count = online_count;
-    info!(online_count = count, "client connected");
+    info!(online_count, "client connected");
 
     let mut identity = SocketIdentity {
         heartbeat_host: Some(heartbeat_host),
@@ -6614,8 +6613,8 @@ async fn handle_socket(
     let hello = native_server_hello(mode, public_url.clone(), None);
     if socket.enqueue_reply(hello).is_err() {
         transport.shutdown().await;
-        let count = player_count.fetch_sub(1, Ordering::Relaxed) - 1;
-        broadcast_player_count(&lobby_subscribers, count).await;
+        player_count.fetch_sub(1, Ordering::Relaxed);
+        broadcast_player_count(&lobby_subscribers, &player_count).await;
         return;
     }
 
@@ -6651,7 +6650,7 @@ async fn handle_socket(
         application,
     )));
     let mut closed = transport.closed();
-    broadcast_player_count(&lobby_subscribers, count).await;
+    broadcast_player_count(&lobby_subscribers, &player_count).await;
     let accepted = tokio::select! {
         biased;
         _ = closed.wait_for(Option::is_some) => None,
@@ -6835,12 +6834,16 @@ async fn handle_socket(
         .await;
     }
 
-    let count = player_count.fetch_sub(1, Ordering::Relaxed) - 1;
-    broadcast_player_count(&lobby_subscribers, count).await;
+    player_count.fetch_sub(1, Ordering::Relaxed);
+    broadcast_player_count(&lobby_subscribers, &player_count).await;
 }
 
-async fn broadcast_player_count(lobby_subscribers: &SharedLobbySubscribers, count: u32) {
+async fn broadcast_player_count(
+    lobby_subscribers: &SharedLobbySubscribers,
+    player_count: &SharedPlayerCount,
+) {
     let subs = lobby_subscribers.lock().await;
+    let count = player_count.load(Ordering::Relaxed);
     let msg = ServerMessage::PlayerCount { count };
     for sub in subs.iter() {
         let _ = sub.tx.send(msg.clone());
@@ -23721,8 +23724,7 @@ async fn seat_guest_and_start(
                     .await;
                 }
             }
-            let count = player_count.load(Ordering::Relaxed);
-            broadcast_player_count(lobby_subscribers, count).await;
+            broadcast_player_count(lobby_subscribers, player_count).await;
         }
         Ok(JoinOutcome::Started { public_before }) => {
             #[cfg(test)]
@@ -25866,8 +25868,7 @@ async fn handle_client_message(
                 // Send initial slot state so host sees themselves in the room.
                 broadcast_player_slots(state, connections, &game_code).await;
 
-                let count = player_count.load(Ordering::Relaxed);
-                broadcast_player_count(lobby_subscribers, count).await;
+                broadcast_player_count(lobby_subscribers, player_count).await;
             }
         }
 
@@ -29681,6 +29682,174 @@ mod state_transport_derived_tests {
                     .unique_authorized_submitter,
                 Some(PlayerId(1)),
                 "{transport} transport must retain raw search authority",
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod client_unread_journal_transport_tests {
+    use super::*;
+    use engine::database::card_db::CardDatabase;
+    use engine::game::scenario::GameScenario;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::phase::Phase;
+    use engine::types::zones::Zone;
+    use serde_json::Value;
+
+    /// Client-unread journals the Sprout Swarm cast board fills.
+    const BOARD_JOURNALS: &[&str] = &[
+        "zone_changes_this_turn",
+        "created_tokens_this_turn",
+        "battlefield_entries_this_turn",
+        "spells_cast_this_turn_by_player",
+        "spells_cast_this_game_by_player",
+        "lki_cache",
+        "lki_by_incarnation",
+        "object_tap_count_this_turn",
+        "damage_dealt_this_turn",
+        "player_damage_history",
+        "resolved_rules_journal",
+    ];
+
+    /// One Sprout Swarm cast with buyback, convoked by a Llanowar Elves, resolved on the four-seat
+    /// token board.
+    fn sprout_swarm_cast() -> GameState {
+        let db = CardDatabase::from_integration_fixture_cached().expect("printed card fixture");
+        let p0 = PlayerId(0);
+        let mut scenario = GameScenario::new_n_player(4, 7);
+        scenario.at_phase(Phase::PreCombatMain);
+        for name in [
+            "Witherbloom, the Balancer",
+            "Chatterfang, Squirrel General",
+            "Doubling Season",
+        ] {
+            scenario.add_real_card(p0, name, Zone::Battlefield, &db);
+        }
+        let elf = scenario.add_real_card(p0, "Llanowar Elves", Zone::Battlefield, &db);
+        for _ in 0..2 {
+            scenario.add_real_card(p0, "Llanowar Elves", Zone::Battlefield, &db);
+        }
+        for seat in 0..4 {
+            for _ in 0..60 {
+                scenario.add_real_card(PlayerId(seat), "Forest", Zone::Library, &db);
+            }
+        }
+        let sprout = scenario.add_real_card(p0, "Sprout Swarm", Zone::Hand, &db);
+        let mut runner = scenario.build();
+        runner
+            .cast(sprout)
+            .accept_optional()
+            .convoke_with(&[elf])
+            .commit()
+            .resolve();
+        runner.state().clone()
+    }
+
+    fn envelope_data(message: ServerMessage) -> Value {
+        let envelope = crate::socket_mailbox::Envelope {
+            message,
+            command_id: None,
+            quota_refusal: None,
+            state_encoding: crate::socket_mailbox::StateEncoding::Automatic,
+        };
+        serde_json::from_str::<Value>(&serde_json::to_string(&envelope).unwrap()).unwrap()["data"]
+            .clone()
+    }
+
+    fn untrimmed_storm_count(raw: &GameState, viewer: Option<PlayerId>) -> Value {
+        let filtered =
+            server_core::filter_state_for_player(raw, viewer.unwrap_or(SPECTATOR_PLAYER_ID));
+        serde_json::to_value(derive_filtered_views(raw, &filtered, viewer)).unwrap()["storm_count"]
+            .clone()
+    }
+
+    #[tokio::test]
+    async fn every_server_site_omits_the_journals_and_derives_from_the_untrimmed_projection() {
+        let raw = sprout_swarm_cast();
+        let raw_value = serde_json::to_value(&raw).unwrap();
+        for journal in BOARD_JOURNALS {
+            assert!(
+                raw_value.get(journal).is_some(),
+                "the cast board fills {journal}"
+            );
+        }
+
+        let mut manager = SessionManager::new();
+        let (code, _) = manager.create_game(Default::default(), None);
+        let handle = manager.session(&code).unwrap();
+        let mut session = handle.lock().await;
+        session.state = raw.clone();
+        let key = server_core::FullSessionKey {
+            game_code: code,
+            generation: 1,
+        };
+        let decision = DecisionSnapshot::from_state(&raw);
+        let source = game_executor::StateUpdateSource {
+            revision: 1,
+            state: &raw,
+            events: std::borrow::Cow::Borrowed(&[]),
+            log_entries: &[],
+            saying: false,
+            decision: None,
+        };
+
+        let seat = PlayerId(0);
+        let update = envelope_data(build_state_update_message(&source, &key, seat, vec![], &[]));
+        let Value::Object(mut final_view) =
+            serde_json::from_str::<Value>(&recipient_terminal_final_view_json(&raw, seat).unwrap())
+                .unwrap()
+        else {
+            panic!("a final view is an object");
+        };
+        let final_derived = final_view.remove("derived").expect("final view derived");
+        assert_eq!(
+            update["state"],
+            Value::Object(final_view.clone()),
+            "a seat's update and its final view carry the same state"
+        );
+        let views = [
+            ("update", Some(seat), update.clone()),
+            (
+                "start",
+                Some(seat),
+                envelope_data(build_game_started_message(
+                    &session,
+                    &decision,
+                    seat,
+                    None,
+                    vec![],
+                )),
+            ),
+            (
+                "spectator start",
+                None,
+                envelope_data(build_spectator_game_started_message(&session).unwrap()),
+            ),
+            (
+                "spectator update",
+                None,
+                envelope_data(
+                    build_spectator_state_update_message(&key, &raw, &[], &[], 1).unwrap(),
+                ),
+            ),
+            (
+                "final view",
+                Some(seat),
+                serde_json::json!({ "state": final_view, "derived": final_derived }),
+            ),
+        ];
+        for (site, viewer, view) in views {
+            let state = view["state"].as_object().expect("state object");
+            assert!(state.contains_key("objects"), "{site} carries the board");
+            for journal in BOARD_JOURNALS {
+                assert!(!state.contains_key(*journal), "{site} omits {journal}");
+            }
+            let expected = untrimmed_storm_count(&raw, viewer);
+            assert!(expected.as_u64().is_some_and(|count| count > 0));
+            assert_eq!(
+                view["derived"]["storm_count"], expected,
+                "{site} storm count"
             );
         }
     }
@@ -34027,6 +34196,58 @@ mod issue_4548_full_create_tests {
         server.abort();
 
         assert!(result.is_ok(), "mixed-version lobby broadcast timed out");
+    }
+
+    #[tokio::test]
+    async fn lobby_player_count_uses_live_count_after_subscriber_lock() {
+        let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+        let result = tokio::time::timeout(Duration::from_secs(2), async {
+            let (mut subscriber, _) = subscribe(&url).await;
+            // Drain the count sent by the subscription itself, leaving the two
+            // connections' queued publications.
+            while !matches!(
+                recv_server_message(&mut subscriber).await,
+                ServerMessage::PlayerCount { .. }
+            ) {}
+            assert_eq!(app.player_count.load(Ordering::Relaxed), 1);
+
+            let held = app.lobby_subscribers.lock().await;
+            let mut first = tokio_tungstenite::connect_async(&url)
+                .await
+                .expect("first upgrade")
+                .0;
+            assert!(matches!(
+                recv_server_message(&mut first).await,
+                ServerMessage::ServerHello { .. }
+            ));
+            let mut second = tokio_tungstenite::connect_async(&url)
+                .await
+                .expect("second upgrade")
+                .0;
+            assert!(matches!(
+                recv_server_message(&mut second).await,
+                ServerMessage::ServerHello { .. }
+            ));
+            assert_eq!(app.player_count.load(Ordering::Relaxed), 3);
+            drop(held);
+
+            let mut published = Vec::new();
+            while published.len() < 2 {
+                if let ServerMessage::PlayerCount { count } =
+                    recv_server_message(&mut subscriber).await
+                {
+                    published.push(count);
+                }
+            }
+            assert_eq!(
+                published,
+                vec![3, 3],
+                "every queued publication must report the live count"
+            );
+        })
+        .await;
+        server.abort();
+        result.expect("lobby player count after subscriber lock");
     }
 
     #[tokio::test]
@@ -47251,13 +47472,14 @@ mod game_submission_tests {
     pub(super) async fn connect_and_hello(
         url: String,
     ) -> WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>> {
-        connect_and_hello_with(url, None).await
+        connect_and_hello_with(url, None, Vec::new()).await
     }
 
-    /// [`connect_and_hello`] with the client socket's own limits.
+    /// [`connect_and_hello`] with the client socket's own limits and wire formats.
     pub(super) async fn connect_and_hello_with(
         url: String,
         config: Option<tokio_tungstenite::tungstenite::protocol::WebSocketConfig>,
+        wire_formats: Vec<WireFormat>,
     ) -> WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>> {
         let (mut socket, _) = tokio_tungstenite::connect_async_with_config(url, config, false)
             .await
@@ -47273,7 +47495,7 @@ mod game_submission_tests {
             build_commit: build_commit().to_string(),
             protocol_version: PROTOCOL_VERSION,
             lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
-            wire_formats: Vec::new(),
+            wire_formats,
             state_codecs: Vec::new(),
         };
         socket
@@ -56077,28 +56299,46 @@ mod handshake_tests {
 
     #[test]
     fn negotiates_gzip_envelope_from_client_hello_capability() {
-        let outcome = classify_hello_gate(
-            false,
-            &ClientMessage::ClientHello {
-                client_version: "0.1.11".into(),
-                build_commit: "abc1234".into(),
-                protocol_version: PROTOCOL_VERSION,
-                lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
-                wire_formats: vec![WireFormat::GzipEnvelopeV1],
-                state_codecs: Vec::new(),
-            },
-            hello_acceptance(ServerMode::Full),
-        );
-        assert_eq!(
-            outcome,
-            HelloGateOutcome::Accept(ClientHelloInfo {
-                client_version: "0.1.11".into(),
-                build_commit: "abc1234".into(),
-                lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
-                wire_format: Some(WireFormat::GzipEnvelopeV1),
-                state_codec: None,
-            })
-        );
+        for (wire_formats, selected) in [
+            (vec![], None),
+            (
+                vec![WireFormat::GzipEnvelopeV1],
+                Some(WireFormat::GzipEnvelopeV1),
+            ),
+            (
+                vec![WireFormat::ChunkedTextV1],
+                Some(WireFormat::ChunkedTextV1),
+            ),
+            (
+                vec![WireFormat::ChunkedTextV1, WireFormat::GzipEnvelopeV1],
+                Some(WireFormat::GzipEnvelopeV1),
+            ),
+            (vec![WireFormat::Unknown], None),
+        ] {
+            let outcome = classify_hello_gate(
+                false,
+                &ClientMessage::ClientHello {
+                    client_version: "0.1.11".into(),
+                    build_commit: "abc1234".into(),
+                    protocol_version: PROTOCOL_VERSION,
+                    lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
+                    wire_formats: wire_formats.clone(),
+                    state_codecs: Vec::new(),
+                },
+                hello_acceptance(ServerMode::Full),
+            );
+            assert_eq!(
+                outcome,
+                HelloGateOutcome::Accept(ClientHelloInfo {
+                    client_version: "0.1.11".into(),
+                    build_commit: "abc1234".into(),
+                    lobby_protocol_version: Some(LOBBY_PROTOCOL_VERSION),
+                    wire_format: selected,
+                    state_codec: None,
+                }),
+                "{wire_formats:?}"
+            );
+        }
     }
 
     #[test]
@@ -61636,7 +61876,9 @@ mod auto_pass_refusal_wire_tests {
                     )
                     .unwrap();
                 }
-            } else if name == "Burst Lightning" {
+            }
+            // A paid casualty is not a kick, so the target is asked before the kicker.
+            if name == "Burst Lightning" {
                 submit(
                     &mut session,
                     controller,
@@ -62004,7 +62246,7 @@ mod auto_pass_refusal_wire_tests {
         assert!(derived.choice_presentation.is_none());
     }
 
-    /// CR 732.2c: a real shortened pre-cast shortcut (Witherbloom Apprentice and
+    /// CR 733.2c: a real shortened pre-cast shortcut (Witherbloom Apprentice and
     /// Chain of Smog) refuses the obliged player's end-of-turn auto-pass, and
     /// the refusal survives the wire; the other player's frame carries none.
     #[test]
@@ -62793,6 +63035,254 @@ mod eliminated_seat_grace_tests {
         t.sweep().await;
         assert!(says_it_is_back(&t.drain(0).await));
         t.server.abort();
+    }
+
+    #[tokio::test]
+    async fn emblem_creation_takeback_and_replay() {
+        use engine::game::object_reads::Reader;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::types::ability::{AbilityCost, Effect};
+        use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
+        use engine::types::log::LogSegment;
+
+        async fn update(
+            socket: &mut Ws,
+            after: u64,
+        ) -> (u64, Box<GameState>, Vec<GameEvent>, Vec<GameLogEntry>) {
+            loop {
+                match recv_server_message(socket).await {
+                    ServerMessage::StateUpdate {
+                        state_revision,
+                        state,
+                        events,
+                        log_entries,
+                        ..
+                    } if state_revision > after => {
+                        return (state_revision, state, events, log_entries)
+                    }
+                    ServerMessage::Error { message, .. } => panic!("action rejected: {message}"),
+                    ServerMessage::ActionFailed { message } => panic!("action failed: {message}"),
+                    ServerMessage::TakebackResolved { .. } => {
+                        panic!("resolution before restored state")
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        async fn assert_grant_update(table: &mut Table, watcher: &mut Ws, after: u64) -> u64 {
+            let [recipient, opponent] = table.sockets.as_mut_slice() else {
+                panic!("expected two seats")
+            };
+            let mut grant = None;
+            for (viewer, socket) in [
+                (P0, recipient.as_mut().unwrap()),
+                (P1, opponent.as_mut().unwrap()),
+                (SPECTATOR_PLAYER_ID, watcher),
+            ] {
+                let (revision, state, events, rows) = update(socket, after).await;
+                assert_eq!(state.viewer_projection, Some(viewer));
+                assert!(state.stack.is_empty(), "{viewer:?}");
+                assert_eq!(state.command_zone.len(), 1, "{viewer:?}");
+                let id = state.command_zone[0];
+                assert!(state.objects[&id].is_emblem, "{viewer:?}");
+                assert_eq!(state.objects[&id].owner, P0, "{viewer:?}");
+                assert_eq!((revision, id), *grant.get_or_insert((revision, id)));
+
+                let mut announcements = events
+                    .iter()
+                    .filter(|event| matches!(event, GameEvent::EmblemCreated { .. }));
+                assert_eq!(
+                    announcements.next(),
+                    Some(&GameEvent::EmblemCreated {
+                        player_id: P0,
+                        object_id: id,
+                    }),
+                    "{viewer:?}"
+                );
+                assert_eq!(announcements.next(), None, "{viewer:?}");
+
+                let mut grant_rows = rows.iter().filter(|row| {
+                    row.segments.iter().any(|segment| {
+                        matches!(segment, LogSegment::Text(text) if text.contains(" gets an emblem"))
+                    })
+                });
+                let row = grant_rows.next().expect("missing emblem grant row");
+                assert_eq!(
+                    row.segments.as_slice(),
+                    [
+                        LogSegment::PlayerName {
+                            name: "Host".to_string(),
+                            player_id: P0,
+                        },
+                        LogSegment::Text(" gets an emblem".to_string()),
+                    ],
+                    "{viewer:?}"
+                );
+                assert_eq!(grant_rows.next(), None, "{viewer:?}");
+            }
+            grant.unwrap().0
+        }
+
+        let mut table = table(2, 0, None).await;
+        let mut watcher = within(
+            "a watcher socket",
+            game_submission_tests::connect_and_hello(table.url.clone()),
+        )
+        .await;
+        send_test_message(
+            &mut watcher,
+            &ClientMessage::SpectatorJoin {
+                game_code: table.code.clone(),
+            },
+            false,
+        )
+        .await;
+        assert!(matches!(
+            recv_server_message(&mut watcher).await,
+            ServerMessage::GameStarted { state, .. }
+                if state.viewer_projection == Some(SPECTATOR_PLAYER_ID)
+        ));
+
+        let db = CardDatabase::from_integration_fixture_cached().unwrap();
+        let name = "Wrenn and Realmbreaker";
+        let oracle = db
+            .get_face_by_name(name)
+            .unwrap()
+            .oracle_text
+            .as_deref()
+            .unwrap();
+        let mut scenario = GameScenario::new_with_format(FormatConfig::legacy(), 2, 99);
+        scenario.at_phase(engine::types::phase::Phase::PreCombatMain);
+        let wrenn = scenario
+            .add_planeswalker_from_oracle(P0, name, "Wrenn", 10, oracle)
+            .id();
+        let runner = scenario.build();
+        let ability_index = runner.state().objects[&wrenn]
+            .abilities
+            .iter()
+            .position(|ability| {
+                matches!(
+                    ability.cost.as_ref(),
+                    Some(AbilityCost::Loyalty { amount: -7 })
+                ) && matches!(ability.effect.as_ref(), Effect::CreateEmblem { .. })
+            })
+            .unwrap();
+        let before = {
+            let mut session = lock_session(&table.app.sessions, &table.code)
+                .await
+                .unwrap();
+            let interaction = session.state.interaction_session_id.clone().unwrap();
+            session.state = runner.state().clone();
+            engine::game::interaction::bind_interaction_authority(&mut session.state, interaction)
+                .expect("bind the fixture to the started table");
+            session.state_revision
+        };
+        table
+            .send(
+                0,
+                ClientMessage::Action {
+                    action: GameAction::ActivateAbility {
+                        source_id: wrenn,
+                        ability_index,
+                        payment_mode: CastPaymentMode::Auto,
+                    },
+                },
+            )
+            .await;
+        let (activated, state, events, _) =
+            update(table.sockets[0].as_mut().unwrap(), before).await;
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        assert_eq!(state.stack.len(), 1);
+        assert!(state.command_zone.is_empty());
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, GameEvent::EmblemCreated { .. })));
+
+        table
+            .send(
+                0,
+                ClientMessage::Action {
+                    action: GameAction::PassPriority,
+                },
+            )
+            .await;
+        let (first_pass, state, events, _) =
+            update(table.sockets[0].as_mut().unwrap(), activated).await;
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, GameEvent::EmblemCreated { .. })));
+        table
+            .send(
+                1,
+                ClientMessage::Action {
+                    action: GameAction::PassPriority,
+                },
+            )
+            .await;
+        let granted = assert_grant_update(&mut table, &mut watcher, first_pass).await;
+
+        table.send(0, ClientMessage::RequestTakeback(None)).await;
+        table
+            .until(|session| session.pending_takeback_message().is_some())
+            .await;
+        table
+            .send(1, ClientMessage::RespondTakeback { approve: true })
+            .await;
+        let (restored, state, events, rows) =
+            update(table.sockets[0].as_mut().unwrap(), granted).await;
+        assert!(events.is_empty());
+        assert!(rows.is_empty());
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        assert!(state.command_zone.is_empty());
+        assert_eq!(state.objects[&wrenn].loyalty(Reader::Outside), Some(3));
+        assert_eq!(state.stack.len(), 1);
+        assert!(
+            matches!(&state.stack[0].kind, StackEntryKind::ActivatedAbility { source_id, ability }
+            if *source_id == wrenn && matches!(&ability.effect, Effect::CreateEmblem { .. }))
+        );
+        for socket in [table.sockets[1].as_mut().unwrap(), &mut watcher] {
+            let (revision, state, events, rows) = update(socket, granted).await;
+            assert_eq!(revision, restored);
+            assert!(state.command_zone.is_empty());
+            assert!(events.is_empty());
+            assert!(rows.is_empty());
+        }
+        for socket in table.sockets.iter_mut().flatten() {
+            assert!(matches!(
+                recv_server_message(socket).await,
+                ServerMessage::TakebackResolved {
+                    resolution: TakebackResolution::Approved,
+                    ..
+                }
+            ));
+        }
+
+        table
+            .send(
+                0,
+                ClientMessage::Action {
+                    action: GameAction::PassPriority,
+                },
+            )
+            .await;
+        let (first_pass, state, events, _) =
+            update(table.sockets[0].as_mut().unwrap(), restored).await;
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, GameEvent::EmblemCreated { .. })));
+        table
+            .send(
+                1,
+                ClientMessage::Action {
+                    action: GameAction::PassPriority,
+                },
+            )
+            .await;
+        assert_grant_update(&mut table, &mut watcher, first_pass).await;
+        table.server.abort();
     }
 
     /// The sweep reads who has lapsed again when it decides, so a record that

@@ -1066,6 +1066,9 @@ fn continuous_modification_dynamic_quantity_mut(
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: a printed-slot index leaf — no nested definition,
+        // quantity or anaphor to descend into.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -1205,6 +1208,47 @@ pub(crate) fn collect_source_in_zones(
             out.push(zone);
         }
     }
+}
+
+/// CR 113.6b + CR 113.6c: separate the zones a printed gate says its ability
+/// functions in from the game-state condition it also states, for an ability
+/// whose definition carries the two apart (`ReplacementDefinition::active_zones`
+/// and its `condition`). A conjunct states zones when the source's zone alone
+/// decides it in every zone. A conjunct that mixes a zone test with a game-state
+/// test ("in your graveyard or it's your turn") is not split: it stays in the
+/// residual condition for the caller to accept or decline.
+///
+/// `None` when the stated zones contradict each other, so the ability would
+/// function nowhere.
+pub(crate) fn split_functional_zones(
+    condition: StaticCondition,
+) -> Option<(Vec<Zone>, Option<StaticCondition>)> {
+    let conjuncts = match condition {
+        StaticCondition::And { conditions } => conditions,
+        single => vec![single],
+    };
+    let (zone_statements, mut state): (Vec<_>, Vec<_>) =
+        conjuncts.into_iter().partition(|conjunct| {
+            Zone::ALL.iter().all(|&zone| {
+                source_zone_truth(conjunct, Some(zone)) != SourceZoneTruth::Undetermined
+            })
+        });
+    let residual = match state.len() {
+        0 => None,
+        1 => state.pop(),
+        _ => Some(StaticCondition::And { conditions: state }),
+    };
+    if zone_statements.is_empty() {
+        return Some((Vec::new(), residual));
+    }
+    let mut zones = Vec::new();
+    collect_source_in_zones(
+        &StaticCondition::And {
+            conditions: zone_statements,
+        },
+        &mut zones,
+    );
+    (!zones.is_empty()).then_some((zones, residual))
 }
 
 // An unqualified object type denotes a battlefield permanent. Keep the
@@ -3124,7 +3168,7 @@ fn parse_spell_cost_and_rider(text: &str) -> Option<Vec<StaticDefinition>> {
         .filter(|def| matches!(def.mode, StaticMode::ModifyCost { .. }));
     let second = match rider {
         SpellCostRider::CastWithFlash => super::keyword_grant::nth_qualified_spell_grant(
-            subject,
+            parse_nth_qualified_spell_filter(subject),
             StaticMode::CastWithFlash,
             None,
             text,
@@ -3142,6 +3186,56 @@ fn parse_spell_cost_and_rider(text: &str) -> Option<Vec<StaticDefinition>> {
         SpellCostRider::CastWithFlash => defs,
         SpellCostRider::CantBeCountered => Some(defs.unwrap_or_default()),
     }
+}
+
+/// nom: the look conjunct of a coordinated top-of-library permission sentence and
+/// the conjunction that follows it — "you may look at the top card of your library
+/// any time[,] and ". Yields the look conjunct alone; the remainder is the
+/// permission conjunct.
+fn parse_top_of_library_look_conjunct(input: &str) -> OracleResult<'_, &str> {
+    terminated(
+        tag("you may look at the top card of your library any time"),
+        alt((tag(", and "), tag(" and "))),
+    )
+    .parse(input)
+}
+
+/// CR 604.1 + CR 401.5 + CR 611.3d + CR 601.3: "You may look at the top card of your library
+/// any time[,] and you may <play|cast> … from the top of your library." One static
+/// sentence states two permissions and each is simply true (CR 604.1): the private
+/// look (CR 401.5; shown only to that player, CR 701.20e) and a top-of-library play
+/// permission (CR 611.3d for a land or a permanent spell; CR 601.3 for any other
+/// spell, which is cast only because an effect allows it; a land is played from the
+/// zone it is in, CR 116.2a).
+/// Printed on Radha, Heart of Keld ("…, and you may play lands from the top of your
+/// library.") and, behind "Solved — ", on Case of the Locked Hothouse and Case of
+/// the Lost Witness, whose CR 702.169b gate the Solved recognizer adds to every
+/// definition returned here.
+///
+/// Each conjunct is a sentence other cards print on its own line, so each is lowered
+/// by that sentence's authority: the look conjunct by `parse_static_line` (Augur of
+/// Autumn's first line), the permission conjunct by
+/// `try_parse_top_of_library_cast_permission` (Courser of Kruphix's second line).
+/// Atomic: unless both conjuncts lower, the line is left to the fallback.
+pub(crate) fn parse_top_of_library_look_and_permission_statics(
+    text: &str,
+) -> Option<Vec<StaticDefinition>> {
+    let lower = text.to_lowercase();
+    let tp = TextPair::new(text, &lower);
+    let (permission_lower, look_lower) = parse_top_of_library_look_conjunct(tp.lower).ok()?;
+    let (look_tp, _) = tp.split_at(look_lower.len());
+    let (_, permission_tp) = tp.split_at(tp.lower.len() - permission_lower.len());
+
+    let mut look = parse_static_line(look_tp.original)
+        .filter(|def| matches!(def.mode, StaticMode::MayLookAtTopOfLibrary { .. }))?;
+    let mut permission = super::restriction::try_parse_top_of_library_cast_permission(
+        permission_tp.original,
+        permission_tp.lower,
+    )?;
+
+    look.description = Some(text.to_string());
+    permission.description = Some(text.to_string());
+    Some(vec![look, permission])
 }
 
 fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
@@ -3285,6 +3379,15 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
     // predicates: the cost half, losing the flash grant (Radagast), or "can't
     // be countered", losing the discount (Thryx, Cunning Nightbonder).
     if let Some(defs) = parse_spell_cost_and_rider(&stripped) {
+        return defs;
+    }
+
+    // CR 604.1 + CR 401.5 + CR 611.3d + CR 601.3: "You may look at the top card of your
+    // library any time[,] and you may <play|cast> … from the top of your library"
+    // (Radha, Heart of Keld) — the look permission and a top-of-library play
+    // permission stated by one sentence. Must precede the single-return fallback,
+    // whose look arms match the leading phrase and drop the coordinated permission.
+    if let Some(defs) = parse_top_of_library_look_and_permission_statics(&stripped) {
         return defs;
     }
 

@@ -502,10 +502,6 @@ fn hostile_cleanup_offer_object_and_departed_stack() {
                 "/objects/{}/casting_permissions/0/resolution_cleanup",
                 object.0
             ),
-            format!(
-                "/departed_stack_spells/{}/0/object/casting_permissions/0/resolution_cleanup",
-                object.0
-            ),
         ] {
             assert_cleanup_redacted(
                 original
@@ -516,6 +512,14 @@ fn hostile_cleanup_offer_object_and_departed_stack() {
                     .unwrap_or_else(|| panic!("missing projected {pointer}")),
             );
         }
+        let departed_cleanup = |state: &GameState| {
+            serde_json::to_value(&state.departed_stack_spells[&object][&0].object).unwrap()
+                ["casting_permissions"][0]["resolution_cleanup"]
+                .clone()
+        };
+        assert_cleanup_redacted(&departed_cleanup(&state), &departed_cleanup(&projected));
+        assert!(original.get("departed_stack_spells").is_some());
+        assert!(after.get("departed_stack_spells").is_none());
         round_trip(&WireState::from_game_state(&projected).unwrap(), None);
     }
 }

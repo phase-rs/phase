@@ -282,6 +282,9 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
     // these events can have stale display fields.
     for event in events {
         match event {
+            GameEvent::EmblemCreated { object_id, .. } => {
+                mark_public_state_object_dirty(state, *object_id);
+            }
             GameEvent::ZoneChanged {
                 object_id, to, from, ..
             } => {
@@ -370,7 +373,7 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
                 mark_public_state_player_dirty(state, *player_id);
                 mark_mana_display_dirty(state);
             }
-            // CR 702.140c + CR 730.2: a merge changes the surviving permanent's
+            // CR 702.140c + CR 731.2: a merge changes the surviving permanent's
             // displayed characteristics. `merge_object_onto` already marks
             // `layers_dirty` (Gate 1 caught it), but mark the merged object here
             // too so this arm is sound even if a future caller skips the full mark.
@@ -546,11 +549,11 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             | GameEvent::StackPushed { .. }
             | GameEvent::AbilityTriggered { .. }
             | GameEvent::StackResolved { .. }
-            // CR 714.2: a notification consumed by triggers only; the chapter
+            // CR 715.2: a notification consumed by triggers only; the chapter
             // ability's own effects dirty whatever display state they touched.
             | GameEvent::SagaChapterAbilityResolved { .. }
             | GameEvent::GameOver { .. }
-            // CR 732.2: a halted-resolution notification dirties no display state.
+            // CR 733.2: a halted-resolution notification dirties no display state.
             | GameEvent::ResolutionHalted { .. }
             | GameEvent::ShortcutRepetition { .. }
             | GameEvent::SpellCountered { .. }
@@ -781,6 +784,7 @@ mod tests {
                 pending: CombatTaxPending::Attack {
                     attacks: Vec::new(),
                     bands: Vec::new(),
+                    required_attackers: Vec::new(),
                 },
             }),
             None,
@@ -954,6 +958,7 @@ mod tests {
             is_cost_payment: false,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
 
         finalize_rules_state(&mut state);

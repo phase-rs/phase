@@ -9,6 +9,7 @@ use std::sync::{Arc, LazyLock};
 
 use engine::database::card_db::CardDatabase;
 use engine::game::game_object::RoomDoor;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::{
     install_card_db, rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
 };
@@ -286,6 +287,49 @@ fn creature_from_gruesome_encore_is_still_exiled() {
     for (loads, mut game) in with_loads(&runner) {
         cast(&mut game, spells[0], &[bears]);
         assert_eq!(zone(&game, bears), Zone::Exile, "{loads} loads");
+    }
+}
+
+/// CR 702.84a: a load keeps the saved text of a card with perpetual edits, which already holds
+/// the clause, so the clause is there once after any number of loads. Rothga, Bonded Engulfer
+/// gives the boon "When you cast a creature spell, it perpetually gets +X/+X, where X is its
+/// power.", so the Zombie is 4/3 when it is unearthed.
+#[test]
+fn unearthed_creature_with_a_perpetual_edit_has_one_exile_clause() {
+    let (mut runner, ids) = board(&[
+        (P0, "Rothga, Bonded Engulfer", Zone::Hand),
+        (P0, "Dregscape Zombie", Zone::Hand),
+        (P0, "Murder", Zone::Hand),
+        (P0, "Murder", Zone::Hand),
+    ]);
+    let zombie = ids[1];
+    cast(&mut runner, ids[0], &[]);
+    cast(&mut runner, zombie, &[]);
+    cast(&mut runner, ids[2], &[zombie]);
+    assert_eq!(zone(&runner, zombie), Zone::Graveyard);
+    fund(&mut runner);
+    runner.activate(zombie, 0).resolve();
+    settle(&mut runner);
+    assert_eq!(zone(&runner, zombie), Zone::Battlefield);
+
+    for (loads, mut game) in with_loads(&runner) {
+        let object = &game.state().objects[&zombie];
+        assert_eq!(object.perpetual_mods.len(), 1, "{loads} loads");
+        assert_eq!(
+            (
+                object.power(Reader::Outside),
+                object.toughness(Reader::Outside)
+            ),
+            (Some(4), Some(3)),
+            "{loads} loads"
+        );
+        assert_eq!(
+            count(&game, zombie, is_exile_clause),
+            (1, 1),
+            "{loads} loads"
+        );
+        cast(&mut game, ids[3], &[zombie]);
+        assert_eq!(zone(&game, zombie), Zone::Exile, "{loads} loads");
     }
 }
 
@@ -691,7 +735,7 @@ fn assert_can_be_untapped(
     assert!(!tapped(game, creature));
 }
 
-/// CR 400.7 + CR 712.8a: the locked Insectile Aberration dies. The card turns to its front as it
+/// CR 400.7 + CR 712.6a: the locked Insectile Aberration dies. The card turns to its front as it
 /// leaves, so the lock is in the stored back face when the effects of the old object end. Gruesome
 /// Encore returns the card and Moonmist transforms it: the new object isn't the creature that
 /// Spider-Woman tapped.
@@ -786,7 +830,7 @@ fn spider_woman_of_p1(runner: &mut GameRunner, spider_woman: ObjectId, creature:
     assert_eq!(count(runner, creature, is_lock), (1, 1));
 }
 
-/// CR 400.7 + CR 712.8a: a modal double-faced card. P0 casts Kianne, Dean of Substance as
+/// CR 400.7 + CR 712.6a: a modal double-faced card. P0 casts Kianne, Dean of Substance as
 /// Imbraham, Dean of Theory, P1 locks him, Unsummon returns him and P0 casts him again. The new
 /// Imbraham untaps in P0's untap step although P1 still controls Spider-Woman.
 #[test]
@@ -895,7 +939,7 @@ fn lock_in_a_stored_face_ends_when_spider_woman_leaves() {
     assert_eq!(stored(&runner, delver, is_lock), 0);
 }
 
-/// CR 611.2b + CR 712.18: P1's Spider-Woman locks P0's Delver of Secrets, then Moonmist
+/// CR 611.2b + CR 712.15: P1's Spider-Woman locks P0's Delver of Secrets, then Moonmist
 /// transforms it. P0 takes Spider-Woman with Act of Treason until end of turn, so the lock ends
 /// although it is stored in the face that isn't up. Control of Spider-Woman returns to P1 at
 /// cleanup, and in P1's turn P0 casts Moonmist again, turning Delver's front up. The lock stays gone with
@@ -944,7 +988,7 @@ fn lock_in_a_stored_face_ends_when_control_of_spider_woman_lapses() {
     }
 }
 
-/// KNOWN LIMIT, written down as it is today. By CR 712.18 the clause of Gruesome Encore applies to
+/// KNOWN LIMIT, written down as it is today. By CR 712.15 the clause of Gruesome Encore applies to
 /// the permanent whichever face is up. The engine keeps it with the face that was up: the back
 /// doesn't have it, with or without a load, and a load while the back is up removes it from the
 /// stored front for good.
@@ -976,7 +1020,7 @@ fn known_limit_exile_clause_stays_with_the_stored_front() {
     }
 }
 
-/// CR 614.1a + CR 400.7 + CR 712.8a: P1's Kessig Naturalist is in the graveyard and it is night
+/// CR 614.1a + CR 400.7 + CR 712.6a: P1's Kessig Naturalist is in the graveyard and it is night
 /// (CR 702.145b). Gruesome Encore returns it with the exile clause, and the daybound card enters
 /// as Lord of the Ulvenwald. Cloudshift exiles it and returns it. During departure
 /// the engine puts the old back face into storage, where cleanup removes the clause. The returned
@@ -1071,7 +1115,7 @@ enum LoadAt {
 }
 
 /// Plays to P0's next precombat main phase and resolves the chapter triggered by the lore
-/// counter placed as that phase begins (CR 714.3c). Nobody attacks, and chapter II is declined.
+/// counter placed as that phase begins (CR 715.3c). Nobody attacks, and chapter II is declined.
 fn play_to_next_main_of_p0(runner: &mut GameRunner) {
     let turn = runner.state().turn_number;
     for _ in 0..200 {

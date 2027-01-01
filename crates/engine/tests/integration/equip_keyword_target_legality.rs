@@ -169,7 +169,7 @@ fn persisted_equip_requires_both_incarnations_on_the_stack_and_in_resolution() {
             assert_eq!(
                 error,
                 PersistedRestoreError::UnsupportedStackObject(
-                    "pending Equip is missing the Equipment or target creature incarnation"
+                    "RESTORE_INCOMPATIBLE_KEYWORD_SOURCE: pending Equip is missing the Equipment or target creature incarnation"
                 ),
                 "resolving={resolving}, missing_source={missing_source}"
             );

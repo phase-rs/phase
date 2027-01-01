@@ -20,6 +20,7 @@ import {
   isBoardChoiceImmediate,
   type BoardChoiceView,
 } from "../../viewmodel/gameStateView.ts";
+import { formatCounterType } from "../../viewmodel/cardProps.ts";
 import { renderDescription } from "../../utils/description.ts";
 import {
   HIDDEN_CARD_NAME,
@@ -325,7 +326,7 @@ export function TargetingOverlay({
   // CR 608.2d + CR 115.10a: a single-pick resolution choice picked on the board. It is a
   // CHOICE made while the ability resolves, not a target — so no target wording, and no
   // Cancel: the spell or ability is already resolving (CR 608.2d), so nothing is left to
-  // reverse; `CancelCast` backs out of an incomplete cast or activation (CR 733.1).
+  // reverse; `CancelCast` backs out of an incomplete cast or activation (CR 734.1).
   // Highlights come from the engine's `eligible` via the shared click authorities.
   const isChooseObjectsSinglePick = waitingFor?.type === "ChooseObjectsSelection" && waitingFor.data.max === 1;
   // Skip (choose nothing) only when the engine-published `min` admits an empty selection.
@@ -399,7 +400,10 @@ export function TargetingOverlay({
           ? waitingFor.data.source_id
         : undefined
   );
-  const sourceName = sourceId != null ? objects?.[sourceId]?.name : undefined;
+  const askingName = useGameStore((s) => s.gameState?.derived?.choice_source?.name);
+  const sourceName = waitingFor?.type === "EffectZoneChoice"
+    ? askingName
+    : sourceId != null ? objects?.[sourceId]?.name : undefined;
   // CR 509.4: the blocking token is the prompt's subject. Only a visible,
   // face-up object's public name is shown; a hidden or absent name keeps the
   // unnamed wording rather than inventing one.
@@ -654,7 +658,7 @@ export function TargetingOverlay({
   if (sourceName) {
     promptMeta.push({
       key: "source",
-      node: <span className="font-medium text-amber-300">{sourceName}</span>,
+      node: <span className="font-medium text-amber-300"><bdi>{sourceName}</bdi></span>,
     });
   }
   if (triggerDamageAmount != null) {
@@ -1163,6 +1167,12 @@ function boardChoicePrompt(
   if (choice.blightCounters !== undefined) {
     return t("boardChoice.prompt.blightCounters", { count: choice.blightCounters });
   }
+  if (choice.putCounters !== undefined) {
+    return t("boardChoice.prompt.putCounters", {
+      count: choice.putCounters.count,
+      counter: formatCounterType(choice.putCounters.counterType),
+    });
+  }
   const action = t(`boardChoice.actions.${choice.intent}`);
   switch (choice.selection.type) {
     case "single":
@@ -1262,6 +1272,7 @@ function boardChoiceConfirmClass(choice: BoardChoiceView): string {
     case "untap":
       return "bg-emerald-700 hover:bg-emerald-600";
     case "blight":
+    case "putCounters":
       return "bg-purple-700 hover:bg-purple-600";
     case "ringBearer":
       return "bg-amber-700 hover:bg-amber-600";

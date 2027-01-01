@@ -18,13 +18,13 @@
 //! permanent regression guard for that half, not a discriminator. The "nor
 //! give a player the emblem" half is the live defect this change fixes: the
 //! Super Nova line was parsed as a battlefield-scoped `StaticDefinition`
-//! (`GrantTrigger`) instead of a CR 701.27e `Transformed` trigger producing a
+//! (`GrantTrigger`) instead of a CR 701.27f `Transformed` trigger producing a
 //! CR 114 emblem — so the command-zone emblem never existed, and any drain
 //! from a creature death after Sephiroth left the battlefield was silently
 //! lost.
 //!
 //! CR references (verified against `docs/MagicCompRules.txt`):
-//!   - CR 701.27e: an `As … transforms into …` line is a triggered ability.
+//!   - CR 701.27f: an `As … transforms into …` line is a triggered ability.
 //!   - CR 114.1 + CR 114.2 + CR 114.4: emblems live in the command zone,
 //!     owned and controlled by the trigger's controller, and their abilities
 //!     function from the command zone.
@@ -34,7 +34,7 @@
 //!     source when it triggered.
 //!   - CR 603.3d: "target opponent" is a fresh choice each time the granted
 //!     trigger fires, not a value latched once at emblem creation.
-//!   - CR 701.27f: an ability of a permanent transforms it only once per
+//!   - CR 701.27g: an ability of a permanent transforms it only once per
 //!     activation/triggering — no second emblem is created.
 //!
 //! WHAT THESE TESTS GUARD, AND WHAT THEY DO NOT. Sephiroth is loaded through
@@ -102,14 +102,14 @@ fn setup(db: &'static CardDatabase) -> (GameRunner, ObjectId, Vec<ObjectId>, Vec
     // would silently take the back face's Super Nova line back to its BASE
     // shape — a battlefield-scoped `StaticDefinition` — and this suite would
     // then be testing a card that no longer has the ability under test.
-    // CR 701.27e: `As this creature transforms into …` is a TRIGGERED ability,
+    // CR 701.27f: `As this creature transforms into …` is a TRIGGERED ability,
     // so the back face must carry a `TriggerMode::Transformed` trigger.
     assert!(
         back_face
             .trigger_definitions
             .iter_unchecked()
             .any(|trigger| matches!(trigger.mode, TriggerMode::Transformed)),
-        "stale fixture: Sephiroth's back face must carry a CR 701.27e \
+        "stale fixture: Sephiroth's back face must carry a CR 701.27f \
          TriggerMode::Transformed trigger for the Super Nova line; \
          regenerate crates/engine/tests/fixtures/integration_cards/"
     );
@@ -128,7 +128,7 @@ fn command_zone_emblems(runner: &GameRunner) -> Vec<ObjectId> {
         .collect()
 }
 
-/// CR 701.27e + CR 114.1/.2/.4/.5: the 4th resolution of Sephiroth's dies
+/// CR 701.27f + CR 114.1/.2/.4/.5: the 4th resolution of Sephiroth's dies
 /// trigger transforms him (already fixed — reach guard, not a discriminator)
 /// AND creates a functioning Super Nova emblem in the command zone. The
 /// PRIMARY discriminator is the emblem's existence after death 4; the
@@ -170,7 +170,10 @@ fn sephiroth_fourth_resolution_transform_grants_functioning_super_nova_emblem() 
         runner
             .state()
             .ability_resolutions_this_turn
-            .get(&(seph, 1))
+            .get(&engine::types::game_state::AbilityResolutionKey::Indexed {
+                source: seph,
+                ability_index: 1,
+            })
             .copied(),
         Some(3),
         "reach guard: ledger must read 3 after three resolutions"
@@ -253,13 +256,13 @@ fn sephiroth_fourth_resolution_transform_grants_functioning_super_nova_emblem() 
     outcome.assert_life_delta(P1, -1);
     outcome.assert_life_delta(P2, 0);
 
-    // CR 701.27f: no second emblem was created. Paired positive is the life
+    // CR 701.27g: no second emblem was created. Paired positive is the life
     // delta assertion immediately above.
     let emblems = command_zone_emblems(&runner);
     assert_eq!(
         emblems.len(),
         1,
-        "CR 701.27f: no second emblem may be created, got {emblems:?}"
+        "CR 701.27g: no second emblem may be created, got {emblems:?}"
     );
 }
 
@@ -286,7 +289,10 @@ fn sephiroth_super_nova_emblem_goes_to_the_controller_not_the_owner() {
         runner
             .state()
             .ability_resolutions_this_turn
-            .get(&(seph, 1))
+            .get(&engine::types::game_state::AbilityResolutionKey::Indexed {
+                source: seph,
+                ability_index: 1,
+            })
             .copied(),
         Some(3),
         "reach guard: ledger must read 3 before the control change"

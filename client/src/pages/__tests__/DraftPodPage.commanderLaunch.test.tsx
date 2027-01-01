@@ -882,6 +882,33 @@ describe("DraftPodPage Commander launch", () => {
     expect(navigateSpy).not.toHaveBeenCalled();
   });
 
+  it("says the draft is still being closed when a launch is pressed while Return to Menu waits for the last one to end", async () => {
+    await installPodAwaitingGuest(4);
+    // The first launch has its room, but has invited nobody yet: the button still offers a launch.
+    sendCommanderLaunches.mockImplementationOnce((...args) => new Promise<void>((_resolve, reject) => {
+      const signal = args[5];
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    let end!: () => void;
+    transport.terminateGame.mockImplementationOnce(() => new Promise<void>((resolve) => { end = resolve; }));
+    renderPage();
+    await clickLaunch();
+    await waitFor(() => expect(sendCommanderLaunches).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole("button", { name: "Return to Menu" }));
+    expect(transport.terminateGame).toHaveBeenCalledTimes(1);
+
+    await clickLaunch();
+
+    try {
+      expect(await screen.findByText("This draft is still being closed. Try again shortly.")).toBeInTheDocument();
+      expect(P2PHostAdapter).toHaveBeenCalledTimes(1);
+      expect(navigateSpy).not.toHaveBeenCalled();
+    } finally {
+      end();
+    }
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledExactlyOnceWith("/"));
+  });
+
   /**
    * A pod the P2P transport cannot carry still gets a game — a LOCAL one.
    *

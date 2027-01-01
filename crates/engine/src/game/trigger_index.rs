@@ -252,7 +252,7 @@ pub(crate) fn keys_from_trigger_def(def: &TriggerDefinition) -> (Keys, bool) {
         | TriggerMode::CounterAddedOnce
         | TriggerMode::CounterAddedAll
         | TriggerMode::CounterTypeAddedAll => push(TriggerEventKey::CounterAdded),
-        // CR 714.2d + CR 714.2e: a final-chapter meta-trigger's match shape is
+        // CR 715.2d + CR 715.2e: a final-chapter meta-trigger's match shape is
         // dynamic — the final chapter number is derived from the OBSERVED Saga's
         // own chapter abilities, not from anything statically on this trigger.
         // Route to `unclassified` (the documented safety net for dynamic
@@ -509,7 +509,7 @@ pub(crate) fn keys_from_event(event: &GameEvent, state: &GameState) -> Keys {
     };
 
     match event {
-        // CR 732.2: a halted-resolution notification produces no trigger keys.
+        // CR 733.2: a halted-resolution notification produces no trigger keys.
         GameEvent::GameStarted
         | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
@@ -646,10 +646,10 @@ pub(crate) fn keys_from_event(event: &GameEvent, state: &GameState) -> Keys {
         }
         GameEvent::DamagePrevented { .. } => push(TriggerEventKey::DamagePrevented),
         GameEvent::SpellCountered { .. } => {}
-        // CR 733.1: no abilities trigger from an undone cast.
-        GameEvent::SpellCastCancelled { .. } => {}
+        // The emblem announcement has no trigger key. CR 734.1: no abilities trigger from an undone cast.
+        GameEvent::SpellCastCancelled { .. } | GameEvent::EmblemCreated { .. } => {}
         GameEvent::CounterAdded { .. } => push(TriggerEventKey::CounterAdded),
-        // CR 714.2e: consumed only by
+        // CR 715.2e: consumed only by
         // `FinalSagaChapterAbility { lifecycle: Resolved }` triggers, which live
         // in the `unclassified` bucket. No key of its own.
         GameEvent::SagaChapterAbilityResolved { .. } => {}
@@ -881,6 +881,7 @@ fn keys_from_effect_kind(kind: EffectKind, push: &mut impl FnMut(TriggerEventKey
         | EffectKind::EndCombatPhase
         | EffectKind::Populate
         | EffectKind::Clash
+        | EffectKind::BidLife
         | EffectKind::PhysicalContest
         | EffectKind::Behold
         | EffectKind::Vote
@@ -1509,6 +1510,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let event_keys = keys_from_event(
             &GameEvent::DamagePrevented {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(1),
                 target: crate::types::ability::TargetRef::Player(PlayerId(0)),
                 amount: 4,

@@ -289,18 +289,7 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
     let condition = scoped_tp.as_ref().map(|_| StaticCondition::DuringYourTurn);
     let tp = scoped_tp.as_ref().unwrap_or(tp);
 
-    // CR 702.74a: keyword-grant lines that read "... gain <keyword> as you cast
-    // them" (Ashling, the Limitless) carry a trailing " as you cast them" after
-    // the keyword text. Strip it structurally (period then suffix) BEFORE the
-    // separator split so the keyword residue is "evoke {4}" rather than
-    // "evoke {4} as you cast them" — `parse_keyword_with_where_x` takes up to the
-    // first comma as keyword_text, and `parse_granted_keyword_fragment` would reject
-    // the trailing clause. Mirror the existing trailing-period handling.
     let trimmed_tp = tp.trim_end_matches('.');
-    let trimmed_tp = trimmed_tp
-        // allow-noncombinator: structural trailing-clause cleanup on the pre-delimited grant phrase, not parsing dispatch (mirrors the trim_end_matches period strip above).
-        .strip_suffix(" as you cast them")
-        .unwrap_or(trimmed_tp);
     let tp = &trimmed_tp;
 
     // Pattern 1: "[type] spell(s) you cast [from zone] have/has/gain/gains [keyword]."
@@ -335,6 +324,16 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
         })?;
     let subject = &tp.lower[..have_pos];
     let keyword_str = tp.lower[have_pos + have_len..].trim();
+    // CR 610.5 + CR 601.2a: "As you cast them" belongs to the grant. The spell
+    // gains the ability as it goes on the stack, in time to announce additional
+    // costs such as offspring (CR 702.175a) and squad (CR 702.157a), or an
+    // alternative cost such as evoke (CR 702.74a).
+    let keyword_str = all_consuming(terminated(
+        take_until::<_, _, VE<'_>>(" as you cast them"),
+        tag(" as you cast them"),
+    ))
+    .parse(keyword_str)
+    .map_or(keyword_str, |(_, keyword)| keyword);
 
     // Parse the keyword — must be a valid keyword. A trailing "where X is …"
     // clause binds an earlier variable-X mana-value qualifier on the subject.
@@ -346,24 +345,22 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
         None => parse_keyword_with_where_x(keyword_str)?,
     };
 
-    // CR 611.2f: "The first <qualifier> spell you cast [from <zone>] <timing> has
-    // [keyword]" — a once-per-turn keyword grant gated on the first qualifying
-    // spell of the turn (Peri Brown, The Twelfth Doctor, Maelstrom Nexus,
-    // Wild-Magic Sorcerer, Current Curriculum). Reuses the same
-    // `parse_nth_qualified_spell_filter` grammar + `nth_qualified_spell_condition`
-    // gate as the paired cost-modifier consumer, so the qualifying spell filter,
-    // cast-origin restriction, and `SpellsCast == 0` gate are all preserved
-    // instead of collapsing to "every spell you cast". `None` falls through to
-    // the ordinary patterns below, preserving the gateless static.
-    if let Some(def) = nth_qualified_spell_grant(
-        subject,
-        StaticMode::CastWithKeyword {
-            keyword: keyword.clone(),
-        },
-        condition.clone(),
-        text,
-    ) {
-        return Some(def);
+    // CR 611.3a: "The first <qualifier> spell you cast [from <zone>] <timing> has
+    // [keyword]" (Peri Brown, The Twelfth Doctor, Maelstrom Nexus, Wild-Magic
+    // Sorcerer, Current Curriculum). A static ability's effect applies at any moment
+    // to whatever its text indicates, so the first-spell count is a condition on the
+    // grant. An ordinal subject the reader refuses gives no static: the ordinary
+    // patterns below would grant the keyword to every spell.
+    match parse_nth_qualified_spell_filter(subject) {
+        NthQualifiedSpell::NotApplicable => {}
+        spell @ (NthQualifiedSpell::Supported { .. } | NthQualifiedSpell::UnsupportedQualifier) => {
+            return nth_qualified_spell_grant(
+                spell,
+                StaticMode::CastWithKeyword { keyword },
+                condition,
+                text,
+            )
+        }
     }
 
     // Find "spells you cast" in the subject — may be preceded by a type descriptor
@@ -575,36 +572,27 @@ pub(crate) fn parse_spells_have_keyword(tp: &TextPair<'_>, text: &str) -> Option
 }
 
 /// CR 611.3a: Gated `mode` (`CastWithKeyword` or `CastWithFlash`) for a "the
-/// <ordinal> <qualifier> spell you cast <timing>" subject (`subject_lower`), the
-/// single owner of that lowering.
-/// `None` when the subject is not Nth-qualified, its caster is not "you", its
-/// qualifier/timing is unrepresentable, or text after the timing phrase would
-/// be dropped.
+/// <ordinal> <qualifier> spell you cast <timing>" subject, the single owner of that
+/// lowering. `None` when the reader did not support the subject or its caster is not
+/// "you".
 pub(crate) fn nth_qualified_spell_grant(
-    subject_lower: &str,
+    spell: NthQualifiedSpell,
     mode: StaticMode,
     leading: Option<StaticCondition>,
     text: &str,
 ) -> Option<StaticDefinition> {
-    // CR 611.3a: the grant and its spell history below are scoped to the
+    // CR 109.5: the grant and its spell history below are scoped to the
     // source's controller, so an opponent-cast subject ("each opponent casts")
     // must decline rather than grant the controller.
-    if !nom_primitives::scan_contains(subject_lower, "you cast ") {
-        return None;
-    }
     let NthQualifiedSpell::Supported {
+        caster: ControllerRef::You,
         filter,
         timing,
         ordinal,
-    } = parse_nth_qualified_spell_filter(subject_lower)
+    } = spell
     else {
         return None;
     };
-    // CR 601.2f: trailing-residue guard (Rain of Riches' "that mana from a
-    // Treasure was spent to cast"; TARDIS Bay's post-timing MV qualifier).
-    if !nth_qualified_spell_subject_fully_consumed(subject_lower) {
-        return None;
-    }
     // CR 601.2a: scope `ControllerRef::You` to every leaf (And/Not recursion) so
     // an opponent's qualifying spell never qualifies.
     let affected = apply_spell_keyword_subject_constraints(filter.clone(), None, None, Vec::new());
@@ -637,7 +625,13 @@ fn parse_singular_flash_permission_subject(lower: &str) -> OracleResult<'_, &str
 /// the classifier routes exactly the lines the static parser lowers.
 pub(crate) fn is_nth_qualified_spell_flash_permission(lower: &str) -> bool {
     parse_singular_flash_permission_subject(lower).is_ok_and(|(_, subject)| {
-        nth_qualified_spell_grant(subject, StaticMode::CastWithFlash, None, lower).is_some()
+        nth_qualified_spell_grant(
+            parse_nth_qualified_spell_filter(subject),
+            StaticMode::CastWithFlash,
+            None,
+            lower,
+        )
+        .is_some()
     })
 }
 
@@ -658,7 +652,12 @@ pub(crate) fn parse_cast_as_though_flash_static(
     // CR 601.3b + CR 702.8a: singular nth-qualified subject (The Blue Spirit);
     // no ungated fallback, so "this spell" subjects never become a static.
     if let Ok((_, subject)) = parse_singular_flash_permission_subject(tp.lower) {
-        return nth_qualified_spell_grant(subject, StaticMode::CastWithFlash, None, text);
+        return nth_qualified_spell_grant(
+            parse_nth_qualified_spell_filter(subject),
+            StaticMode::CastWithFlash,
+            None,
+            text,
+        );
     }
 
     let (type_text, all_players) = nom_on_lower(tp.original, tp.lower, |i| {
@@ -1502,6 +1501,24 @@ pub(super) fn parse_continuous_modifications_for(
             LossMember::Abilities => {
                 modifications.push(ContinuousModification::RemoveAllAbilities);
             }
+            // CR 113.10 + CR 602.1: "loses this ability" removes exactly the
+            // activated ability the clause belongs to — twelve Licids today,
+            // Flanking Licid's being stripped by `build_continuous_clause`;
+            // Great Fang Chroniclers' ", then" tail is not yet chunked
+            // and does not reach here. The printed slot
+            // is not known here — this parser has no document position — so the
+            // index is left unbound and resolved post-assembly by
+            // `oracle_ir::doc::stamp_printed_ability_slot`, the same pass
+            // CR 707.9a's `RetainPrintedAbilityFromSource` uses.
+            LossMember::ThisAbility => {
+                modifications.push(ContinuousModification::RemoveSourceAbility {
+                    ability_index: None,
+                    // CR 602.2a: the identity of "this ability" is not
+                    // knowable here; `casting::record_activation_announcement`
+                    // binds it when the ability is announced.
+                    ability: None,
+                });
+            }
             LossMember::CreatureTypes => {
                 modifications.push(ContinuousModification::RemoveAllSubtypes {
                     set: crate::types::card_type::SubtypeSet::Creature,
@@ -1610,18 +1627,14 @@ pub(super) fn parse_continuous_modifications_for(
         });
     }
 
-    // CR 702.73a + CR 205.3 + CR 613.1d: Conjunctive "is/are every creature
-    // type" predicate — the Changeling-class type grant when it appears as
-    // one conjunct in an Aura/Equipment compound static ("Enchanted creature
-    // gets +2/+2, has reach, and is every creature type", "Equipped creature
-    // gets +1/+1 and is every creature type"). The top-level grant form
-    // ("Creatures you control are every creature type", "~ is every creature
-    // type") is owned by `parse_all_creature_types_grant` and never reaches
-    // this helper. Both copulas are scanned because subject number drives
-    // verb agreement at the outer parser layer.
-    if nom_primitives::scan_contains(unquoted_lower.as_str(), "is every creature type")
-        || nom_primitives::scan_contains(unquoted_lower.as_str(), "are every creature type")
-    {
+    // CR 604.2 + CR 205.3m + CR 613.1d: "every creature type" and "all creature
+    // types" add the same layer-4 change to the continuous effect. Keep is/are
+    // predicates before keyword grants in the serialized list (Arachnoform).
+    let creature_type_verb = nom_primitives::scan_at_word_boundaries(
+        &unquoted_lower,
+        parse_all_creature_types_grant_conjunct,
+    );
+    if matches!(creature_type_verb, Some(CreatureTypeVerb::Copula)) {
         modifications.push(ContinuousModification::AddAllCreatureTypes);
     }
 
@@ -1817,18 +1830,10 @@ pub(super) fn parse_continuous_modifications_for(
         }
     }
 
-    // CR 205.3m + CR 613.1d: a "gain(s) all creature types" conjunct in any
-    // position of a coordinated predicate. `extract_keyword_clause` keeps only
-    // the tail after the last grant verb, so an interior conjunct is dropped
-    // there (Wings of Velis Vel: "has base power and toughness 4/4, gains all
-    // creature types, and gains flying"). The list path above already pushed
-    // the grant when the conjunct is the tail.
-    if !modifications.contains(&ContinuousModification::AddAllCreatureTypes)
-        && nom_primitives::scan_at_word_boundaries(
-            &unquoted_lower,
-            parse_all_creature_types_grant_conjunct,
-        )
-        .is_some()
+    // Recover interior grants (Wings of Velis Vel) after keyword extraction.
+    // A trailing grant may already have been emitted by the keyword list.
+    if matches!(creature_type_verb, Some(CreatureTypeVerb::Grant))
+        && !modifications.contains(&ContinuousModification::AddAllCreatureTypes)
     {
         modifications.push(ContinuousModification::AddAllCreatureTypes);
     }
@@ -1876,15 +1881,28 @@ pub(super) fn parse_continuous_modifications_for(
     modifications
 }
 
-/// nom combinator: a "gain(s)/has/have all creature types" conjunct ending at a
-/// conjunct boundary (",", " and ", " until", ".", or the end). The grant verb
-/// keeps "loses all creature types" out.
-fn parse_all_creature_types_grant_conjunct(input: &str) -> OracleResult<'_, ()> {
-    let (input, _) = alt((tag("gains "), tag("gain "), tag("has "), tag("have "))).parse(input)?;
-    let (input, _) = tag("all creature types").parse(input)?;
+#[derive(Clone, Copy)]
+enum CreatureTypeVerb {
+    Copula,
+    Grant,
+}
+
+/// Only "is/are" takes both spellings. A positive verb excludes type loss.
+fn parse_all_creature_types_grant_conjunct(input: &str) -> OracleResult<'_, CreatureTypeVerb> {
+    let copula = alt((tag("is "), tag("are ")));
+    let grant = alt((tag("gains "), tag("gain "), tag("has "), tag("have ")));
+    let all = || tag("all creature types");
+    let (input, verb) = alt((
+        value(
+            CreatureTypeVerb::Copula,
+            preceded(copula, alt((all(), tag("every creature type")))),
+        ),
+        value(CreatureTypeVerb::Grant, preceded(grant, all())),
+    ))
+    .parse(input)?;
     let (input, _) =
         peek(alt((tag(","), tag(" and "), tag(" until "), tag("."), eof))).parse(input)?;
-    Ok((input, ()))
+    Ok((input, verb))
 }
 
 /// The clause-probe recipe the by-reference grant match evaluates: lowercase →

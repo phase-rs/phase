@@ -6,7 +6,8 @@
 //! `Effect::Unimplemented { name: "at" }` and the refund silently no-opped.
 //! Post-fix, the prefix-position parser arm + snapshot walker combine to
 //! refund colorless mana equal to the countered spell's mana value at the
-//! controller's next PreCombatMain.
+//! controller's next main phase (CR 505.1). The timing itself is covered by
+//! `mana_drain_next_main_phase`.
 
 use engine::game::effects::{counter, delayed_trigger, resolve_ability_chain};
 use engine::game::zones::create_object;
@@ -35,7 +36,7 @@ fn mana_colorless_effect(count: QuantityExpr) -> Effect {
 }
 
 /// Asserts that Mana Drain's primary effect is `Counter` and its
-/// sub-ability is a `CreateDelayedTrigger` at PreCombatMain whose inner
+/// sub-ability is a `CreateDelayedTrigger` on either main phase whose inner
 /// effect is `Mana { Colorless { count: ObjectManaValue{CostPaidObject} } }`.
 /// This is a stricter version of the parser-only `mana_drain_full_parse_tree`
 /// test — it loads the live card-data.json (which the engine actually consumes
@@ -96,16 +97,16 @@ fn mana_drain_card_data_has_counter_plus_delayed_trigger() {
             sub.effect
         );
     };
-    assert!(
-        matches!(
-            condition,
-            DelayedTriggerCondition::AtNextPhaseForPlayer {
-                phase: Phase::PreCombatMain,
-                ..
-            }
-        ),
-        "expected AtNextPhaseForPlayer(PreCombatMain), got {condition:?}"
-    );
+    let DelayedTriggerCondition::WhenNextEvent {
+        trigger,
+        or_trigger: Some(or_trigger),
+        ..
+    } = condition
+    else {
+        panic!("expected a two-phase WhenNextEvent, got {condition:?}");
+    };
+    assert_eq!(trigger.phase, Some(Phase::PreCombatMain));
+    assert_eq!(or_trigger.phase, Some(Phase::PostCombatMain));
 
     let Effect::Mana { produced, .. } = delayed_inner.effect.as_ref() else {
         panic!(

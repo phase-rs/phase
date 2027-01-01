@@ -11,7 +11,7 @@
 //! Orthanc; Terrapact Intimidator; Risk Factor. Tell Me What You See, the
 //! sixth member, lives in `tell_me_what_you_see_etb.rs`; its
 //! causative draw now checks the controller's draw allowance (CR 121.2b + CR
-//! 121.3a), but its separate dilemma observer still has a confirmed misparse.
+//! 121.3a).
 //! Printed costs are made payable by adding basic lands; the other hand and
 //! library cards are textless builder fillers. Bane's toughness-limit rows
 //! instead parse its Oracle text live and use a zero-cost Lightning Bolt.
@@ -1139,7 +1139,7 @@ fn braids_saga_board(db: &CardDatabase) -> BraidsSagaBoard {
     }
 }
 
-/// Cast the Saga and drive the whole card: CR 702.155b + CR 714.3b — the
+/// Cast the Saga and drive the whole card: CR 702.155b + CR 715.3b — the
 /// as-enters chapter choice is answered "3", so the Saga enters with three
 /// lore counters and, per CR 702.155a, only chapter III triggers.
 fn cast_braids(runner: &mut GameRunner, saga: ObjectId, mut answers: Answers) -> Record {
@@ -1166,13 +1166,13 @@ fn braids_three_player_board(db: &CardDatabase) -> (GameRunner, ObjectId) {
     (scenario.build(), saga)
 }
 
-/// T-BFR-w — CR 714.3b + CR 702.155a/b + CR 118.12 + CR 115.1d: the printed
+/// T-BFR-w — CR 715.3b + CR 702.155a/b + CR 118.12 + CR 115.1d: the printed
 /// chapter III is "Target opponent may sacrifice a nonland, nontoken
 /// permanent of their choice. If they don't, they lose 2 life and you draw a
 /// card." The ability announces ONE target opponent, so only that opponent is
 /// asked; the old fan-out asked every opponent. P0 picks P2: only P2 is asked,
 /// P2 loses 2 life once, P1 is untouched, and P0 draws exactly one card.
-/// CR 714.4: once chapter III has left the stack, the Saga is sacrificed.
+/// CR 715.4: once chapter III has left the stack, the Saga is sacrificed.
 #[test]
 fn braids_frightful_return_iii_binds_one_declining_target_opponent() {
     let Some(db) = shared_card_db() else {
@@ -1223,7 +1223,7 @@ fn braids_frightful_return_iii_binds_one_declining_target_opponent() {
         p0_hand,
         "cast -1, then exactly one draw"
     );
-    // CR 714.4: chapter III has left the stack, so the Saga is sacrificed.
+    // CR 715.4: chapter III has left the stack, so the Saga is sacrificed.
     assert_eq!(runner.state().objects[&saga].zone, Zone::Graveyard);
 }
 
@@ -1325,7 +1325,7 @@ fn braids_frightful_return_iii_swamp_only_opponent_gets_no_prompt() {
         p0_hand,
         "cast -1, then exactly one draw"
     );
-    // CR 714.4: chapter III has left the stack, so the Saga is sacrificed.
+    // CR 715.4: chapter III has left the stack, so the Saga is sacrificed.
     assert_eq!(runner.state().objects[&saga].zone, Zone::Graveyard);
 }
 
@@ -1743,7 +1743,7 @@ fn read_ahead(runner: &mut GameRunner, saga: ObjectId, chapter: &str) {
         |runner| matches!(runner.state().waiting_for, WaitingFor::NamedChoice { .. }),
         None,
     );
-    // CR 714.3b: the chapter is chosen as the Saga enters.
+    // CR 715.3b: the chapter is chosen as the Saga enters.
     runner
         .act(GameAction::ChooseOption {
             choice: chapter.to_owned(),
@@ -1897,7 +1897,7 @@ fn braids_iii_picker_departure_declines() {
     );
     assert_eq!(hand_len(&runner, P0), p0_hand + 1);
     assert_picker_completed(&runner);
-    // CR 714.4: the finished last chapter costs P0 the Saga, not a Captive Audience.
+    // CR 715.4: the finished last chapter costs P0 the Saga, not a Captive Audience.
     assert_eq!(runner.state().objects[&saga].zone, Zone::Graveyard);
 }
 
@@ -2398,9 +2398,8 @@ fn minn_illusion_death_puts_only_from_the_controllers_hand() {
 /// on main (it is pinned by
 /// positive_only_braids_sacrifice_pickers_are_outside_departure_decline), so
 /// this row is not a claim about chapter I. Tell Me What You See's
-/// `condition_wrong` row was removed with the draw-allowance fix. It and the
-/// other five dilemma observers carry `other` for the fresh modal card-copy
-/// announcement gap (CR 707.12 + CR 601.2b).
+/// `condition_wrong` row was removed with the draw-allowance fix, and its
+/// `other` row with `dilemma_card_census_rows_are_retired`.
 #[test]
 fn the_census_rows_of_the_class_agree_with_the_regenerated_fixture() {
     let db = CardDatabase::from_integration_fixture().expect("integration fixture loads");
@@ -2415,32 +2414,6 @@ fn the_census_rows_of_the_class_agree_with_the_regenerated_fixture() {
             "palantír of orthanc",
             "Palantír of Orthanc",
             MisparseClass::WrongObject,
-        ),
-        (
-            "elim garak, simple tailor",
-            "Elim Garak, Simple Tailor",
-            MisparseClass::Other,
-        ),
-        (
-            "gabriel lorca, mirror menace",
-            "Gabriel Lorca, Mirror Menace",
-            MisparseClass::Other,
-        ),
-        (
-            "melkotian adjudicator",
-            "Melkotian Adjudicator",
-            MisparseClass::Other,
-        ),
-        (
-            "obsidian order operative",
-            "Obsidian Order Operative",
-            MisparseClass::Other,
-        ),
-        ("seven of nine", "Seven of Nine", MisparseClass::Other),
-        (
-            "tell me what you see",
-            "Tell Me What You See",
-            MisparseClass::Other,
         ),
     ] {
         assert_eq!(registry.class_of(key), Some(class), "registry row {key}");
@@ -2465,6 +2438,7 @@ fn the_census_rows_of_the_class_agree_with_the_regenerated_fixture() {
         "Combustible Gearhulk",
         "Terrapact Intimidator",
         "Risk Factor",
+        "Tell Me What You See",
     ] {
         let face = db
             .get_face_by_name(name)

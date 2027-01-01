@@ -50,6 +50,7 @@ import type {
   DamageStrikeSpec,
   DamageStrikeTarget,
   ExileDissolveSpec,
+  PileCardSpec,
 } from "../cardVfxSpecs.ts";
 import { cardVfxSpecFor } from "../cardVfxSpecs.ts";
 import { HIT_S } from "../damageStrike.ts";
@@ -2284,6 +2285,37 @@ describe("CardVfxLayer shatter", () => {
     });
   }
 
+  it("breaks a pile's departing card where its owner puts it, and veils nothing", async () => {
+    const { present } = await readyLayer();
+    const pile = anchor({ "data-permanent-card": String(X) }, 300, 400);
+    addFace(pile);
+    const ready = vi.fn<PileCardSpec["ready"]>();
+    const classic = present({ kind: "pileCard", look: "shatter", source: pile, face: face(X), pace: 1, owningStepMs: 500, ready });
+    await loadFace();
+    expect(classic).not.toHaveBeenCalled();
+    expect(ready).toHaveBeenCalledTimes(1);
+    expect(shatterRenders()).toHaveLength(0);
+
+    const rendersAtFirstFrame: number[] = [];
+    const onFirstFrame = vi.fn(() => void rendersAtFirstFrame.push(shatterRenders().length));
+    const onLost = vi.fn();
+    const onDone = vi.fn();
+    const [start] = ready.mock.calls[0];
+    expect(start({ x: 500, y: 200, w: 50, h: 70, angleDeg: 0 }, { onFirstFrame, onLost, onDone, cancelled: () => false })).toBe(true);
+    await frames(2);
+    // The canvas already shows the card when its copy may go.
+    expect(rendersAtFirstFrame).toEqual([1]);
+    const group = last(shatterRenders())?.children?.find((child) => child.name === "card-shatter");
+    expect(group?.position.slice(0, 2)).toEqual([500, -200]);
+    expect(veiled(X)).toBe(false);
+
+    act(() => {
+      canvas().dispatchEvent(new Event("webglcontextlost"));
+    });
+    expect(onLost).toHaveBeenCalledTimes(1);
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
   it("V8-1: a destroyed permanent breaks where it lies, veiled until it has shattered and the commit has landed", async () => {
     const { present } = await readyLayer();
     addFace(anchor({ "data-permanent-card": String(X) }, 300, 400));
@@ -2970,6 +3002,33 @@ describe("CardVfxLayer damage strike", () => {
     await advance(HIT_S * 1000 + 2 * FRAME_MS);
     expect(veiled(X)).toBe(false);
     expect(classic).not.toHaveBeenCalled();
+  });
+
+  it("V10-21: a caught strike at a permanent lands once without rendering a damage hit", async () => {
+    const { present } = await readyLayer();
+    anchor({ "data-stack-entry": String(SPELL) }, 600, 300);
+    anchor({ "data-permanent-card": String(X) }, 300, 100);
+    const onImpact = vi.fn();
+    const create = vi.spyOn(damageStrike, "createDamageStrike");
+
+    const classic = present({ ...atPermanent(), amount: 2, caught: true }, vi.fn(), onImpact);
+    await frames(2);
+
+    expect(create.mock.calls.at(-1)?.[1]).toMatchObject({ caught: "permanent", hit: null });
+    expect(strikeRenders().length).toBeGreaterThan(0);
+    expect(hitRenders()).toHaveLength(0);
+    expect(veiled(X)).toBe(false);
+    await advance(DAMAGE_CAUSE_IMPACT_MS - 4 * FRAME_MS);
+    expect(onImpact).not.toHaveBeenCalled();
+    await advance(4 * FRAME_MS);
+    expect(onImpact).toHaveBeenCalledTimes(1);
+    expect(hitRenders()).toHaveLength(0);
+    expect(veiled(X)).toBe(false);
+    expect(classic).not.toHaveBeenCalled();
+
+    await advance(HIT_S * 1000 + 2 * FRAME_MS);
+    expect(onImpact).toHaveBeenCalledTimes(1);
+    expect(hitRenders()).toHaveLength(0);
   });
 
   it("V10-9: no source, no target, or a target face that is not shown presents Classic and never lands", async () => {

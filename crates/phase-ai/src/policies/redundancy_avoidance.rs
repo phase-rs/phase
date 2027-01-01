@@ -634,6 +634,7 @@ fn redundancy_delta(
         | Effect::GivePlayerCounter { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Discover { .. }
         | Effect::PutAtLibraryPosition { .. }
@@ -1409,6 +1410,7 @@ fn redundancy_static_mode(modification: &ContinuousModification) -> Option<&Stat
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -1582,6 +1584,7 @@ fn quoted_static_mode_supports_redundancy(mode: &StaticMode) -> bool {
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -1626,7 +1629,7 @@ fn collect_grants(
     out
 }
 
-/// CR 105.3 + CR 205.1b: whether giving `object` this color or card type leaves it
+/// CR 105.3 + CR 205.1: whether giving `object` this color or card type leaves it
 /// as it is.
 fn characteristic_already_held(object: &GameObject, modification: &ContinuousModification) -> bool {
     match modification {
@@ -1636,6 +1639,12 @@ fn characteristic_already_held(object: &GameObject, modification: &ContinuousMod
         }
         ContinuousModification::AddType { core_type } => {
             object.card_types.core_types.contains(core_type)
+        }
+        // CR 205.1a: setting the card types changes nothing when they are
+        // already exactly those.
+        ContinuousModification::SetCardTypes { core_types } => {
+            let held = &object.card_types.core_types;
+            held.len() == core_types.len() && core_types.iter().all(|t| held.contains(t))
         }
         _ => false,
     }
@@ -3357,6 +3366,44 @@ Red-Eye — Whenever chaos ensues, for each opponent, goad up to one target crea
                 .map(|(id, v)| (id, format!("{v:?}")))
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// CR 205.1a: setting the card types a permanent already has is waste.
+    #[test]
+    fn setting_held_card_types_is_rejected_only_while_they_are_held() {
+        use engine::game::scenario::{GameScenario, P0};
+        use engine::types::phase::Phase;
+
+        let acrolith = "Whenever an opponent casts a creature spell, if this permanent is an enchantment, it becomes a 2/4 Soldier creature.\n{0}: This permanent becomes an enchantment.";
+        for animated in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let source = scenario
+                .add_enchantment_from_oracle(P0, "Opal Acrolith", acrolith)
+                .id();
+            let mut runner = scenario.build();
+            if animated {
+                let object = runner.state_mut().objects.get_mut(&source).unwrap();
+                object.card_types.core_types = vec![CoreType::Creature];
+                object.base_card_types = object.card_types.clone();
+            }
+            let state = runner.state();
+
+            let config = AiConfig::default();
+            let ai_ctx = AiContext::empty(&config.weights);
+            let decision = priority_decision();
+            let candidate = activate_candidate(source);
+            let ctx = mk_ctx(state, &decision, &candidate, &config, &ai_ctx);
+            let verdicts = PolicyRegistry::default().verdicts(&ctx);
+            assert_eq!(
+                verdicts.iter().any(|(id, verdict)| {
+                    matches!(id, PolicyId::RedundancyAvoidance)
+                        && matches!(verdict, PolicyVerdict::Reject { .. })
+                }),
+                !animated,
+                "animated={animated}"
+            );
+        }
     }
 
     /// CR 105.3 + CR 205.1b: aiming a grant at a creature that has it all is waste,

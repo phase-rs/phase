@@ -26,13 +26,13 @@ use engine::types::casting_costs::{CostReductionEntry, CostReductionOutcome};
 use engine::types::format::SharedZones;
 use engine::types::game_state::{
     GameState, ManaChoice, ManaChoicePrompt, MulliganDecisionPhase, PendingMulliganAction,
-    ShardChoice, StackEntryKind, WaitingFor,
+    ShardChoice, StackEntryKind, UnavailableMode, WaitingFor,
 };
 use engine::types::interaction::{
     InteractionChoice, InteractionIntentCode, InteractionOpportunity,
     InteractionOpportunityResponse, InteractionPresentationSurface, InteractionResponse,
-    InteractionResponseSpec, InteractionRoleCode, InteractionSubmission, SelectionConstraint,
-    ViewerInteraction,
+    InteractionResponseSpec, InteractionRoleCode, InteractionSubmission, InteractionSummaryCode,
+    SelectionConstraint, ViewerInteraction,
 };
 use engine::types::mana::{ManaColor as EngineManaColor, ManaCost, ManaCostShard, ManaType};
 use engine::types::phase::Phase;
@@ -740,7 +740,7 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.prompt-family-display-acks-unsupported",
         area: "prompts",
-        reason: "Corrected: the previous text claimed Phase has no matching WaitingFor for RevealCards. It does — WaitingFor::RevealChoice { cards, filter, optional, decline_runs_continuation } (game_state.rs). The mismatch is the response payload, not the state's existence. RevealChoice is answered by GameAction::SelectCards { cards }: a normal reveal picks exactly one card, and under `optional` an EMPTY selection is not a no-op but an explicit decline that runs the source's decline branch (CR 701.20a). RevealCardsOutput has exactly one variant, RevealCardsAcknowledged, a bare ack with no card payload — so routing RevealChoice through RevealCards would submit an empty selection every time, silently declining every optional reveal and submitting an illegal count for every mandatory one. Re-verified: this is a FIDELITY gap, not a coverage one. RevealChoice does NOT fall to local.prompt-unsupported — it classifies as HumanResponseModel::ExactCandidates (interaction.rs), so the generic projection serves it as ChooseFromSelection: one labelled option per revealable card at min/max 1, plus a third option carrying the empty decline when `optional`, each resolving back to the SelectCards above. What is lost is presentation — every card reaches the client as its name, where ChooseCards would carry the card itself. The card family is unreachable from here because only a Select schema is reclassified as cards (card_selection_candidates) and a one-of list is not one. Both halves are exhibited by a_mandatory_reveal_renders_as_a_selection_and_answers_with_the_chosen_card and an_optional_reveal_offers_the_decline_as_an_empty_selection rather than asserted here. DiceRolled is a separate case and is genuinely unreachable: none of the 127 WaitingFor variants reports a die roll, and game/effects/roll_die.rs sets no waiting_for at all — die results are applied inline, so there is no decision point to acknowledge.",
+        reason: "Corrected: the previous text claimed Phase has no matching WaitingFor for RevealCards. It does — WaitingFor::RevealChoice { cards, filter, optional, decline_runs_continuation } (game_state.rs). The mismatch is the response payload, not the state's existence. RevealChoice is answered by GameAction::SelectCards { cards }: a normal reveal picks exactly one card, and under `optional` an EMPTY selection is not a no-op but an explicit decline that runs the source's decline branch (CR 701.20a). RevealCardsOutput has exactly one variant, RevealCardsAcknowledged, a bare ack with no card payload — so routing RevealChoice through RevealCards would submit an empty selection every time, silently declining every optional reveal and submitting an illegal count for every mandatory one. Re-verified: this is a FIDELITY gap, not a coverage one. RevealChoice does NOT fall to local.prompt-unsupported. A selection that is itself the reveal (Blackmail, Metalworker) classifies as HumanResponseModel::Select and is served as cards through ChooseCards. A pick among already revealed cards classifies as HumanResponseModel::ExactCandidates (interaction.rs), so the generic projection serves it as ChooseFromSelection: one labelled option per revealable card at min/max 1, plus a third option carrying the empty decline when `optional`, each resolving back to the SelectCards above. What is lost is presentation — every card reaches the client as its name, where ChooseCards would carry the card itself. The card family is unreachable from here because only a Select schema is reclassified as cards (card_selection_candidates) and a one-of list is not one. Both halves are exhibited by a_mandatory_reveal_renders_as_a_selection_and_answers_with_the_chosen_card and an_optional_reveal_offers_the_decline_as_an_empty_selection rather than asserted here. DiceRolled is a separate case and is genuinely unreachable: none of the 127 WaitingFor variants reports a die roll, and game/effects/roll_die.rs sets no waiting_for at all — die results are applied inline, so there is no decision point to acknowledge.",
         suggested_protocol_extension: "None needed upstream for reveals — the prompt is already answerable, and raising it from labels to cards is local work: either a bespoke ChooseCards arm here (as DiscardChoice has, with its matching gate entry) or an engine projection that classifies the reveal as a card selection. For DiceRolled, treat it as a display event with audience and sequencing metadata rather than a prompt, since no engine pause backs it.",
     },
     UnsupportedCapability {
@@ -849,13 +849,13 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.back-face-land-mode-unproducible",
         area: "actions",
-        reason: "PlayCardMode::BackFaceLand cannot be produced: GameAction::PlayLand carries no face field, and the MDFC front/back decision is a separate later action (ChooseModalFace, CR 712.12). Inferring the face from card data would be game logic in a serialization boundary, so every land play is advertised as Normal.",
+        reason: "PlayCardMode::BackFaceLand cannot be produced: GameAction::PlayLand carries no face field, and the MDFC front/back decision is a separate later action (ChooseModalFace, CR 712.9). Inferring the face from card data would be game logic in a serialization boundary, so every land play is advertised as Normal.",
         suggested_protocol_extension: "Clarify whether backFaceLand is meant to be decided at advertisement time; if so, the engine would need to resolve the face before offering the play.",
     },
     UnsupportedCapability {
         code: "local.mdfc-face-choice-unsupported",
         area: "prompts",
-        reason: "Advertising PlayLand (previously suppressed, making every land play invisible) opens a path to WaitingFor::ModalFaceChoice, for which no prompt family exists — CR 712.12's front/back choice has no counterpart in the nineteen PromptInput families.",
+        reason: "Advertising PlayLand (previously suppressed, making every land play invisible) opens a path to WaitingFor::ModalFaceChoice, for which no prompt family exists — CR 712.9's front/back choice has no counterpart in the nineteen PromptInput families.",
         suggested_protocol_extension: "Add a modal-face choice prompt carrying the two candidate faces.",
     },
     UnsupportedCapability {
@@ -915,7 +915,7 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.prompt-unsupported",
         area: "prompts",
-        reason: "Narrowed: this is no longer the wildcard arm's blanket answer. The wildcard now routes to interaction_prompt(), which serves any waiting state the engine projects as a finite ExactChoices list — the largest response class by far — so an unnamed WaitingFor is no longer unmapped by default. What remains here is the degenerate projection: no opportunity for this viewer, or an opportunity whose choice list is empty. Neither is a missing protocol shape; both mean there is nothing for this seat to answer, which is an engine or sequencing condition rather than a capability gap.",
+        reason: "Narrowed: this is no longer the wildcard arm's blanket answer. The wildcard now routes to interaction_prompt(), which serves any waiting state the engine projects as a finite ExactChoices list — the largest response class by far — so an unnamed WaitingFor is no longer unmapped by default. What remains here is the degenerate projection: no opportunity for this viewer, or an opportunity that needs a pick from an empty choice list. Neither is a missing protocol shape; both mean there is nothing for this seat to answer, which is an engine or sequencing condition rather than a capability gap.",
         suggested_protocol_extension: "None needed upstream. If this is observed while the seat genuinely owes a decision, it is an interaction-projection defect to fix, not a family to add.",
     },
     UnsupportedCapability {
@@ -927,7 +927,7 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.interaction-schema-response-unmapped",
         area: "prompts",
-        reason: "The engine projects a decision either as a finite ExactChoices list or as a schema: a response spec plus candidates. interaction_prompt() now maps four generically — ExactChoices (a one-of list), Select (an unordered subset, whose count bounds ChooseFromSelection's min/max totals express exactly), Sequence (an ordered subset; chosen_indices is itself ordered, so the order survives), and Number (a range, which is ChooseNumber verbatim). What remains fails closed because its payload is none of those things: not a count over a list, not an order over a list, not a scalar. AssignAmounts distributes a total across candidates — a per-candidate amount, which ChooseCombatDamageAssignment shapes but names as damage, so reusing it would misdescribe counter distribution. GroupedSequence carries per-group min/max, DeckPartition splits a pool in two, and ManaGroups, Text, Shortcut and ShortcutReply have no current family at all. Flattening any of them into a selection would drop the very constraint that makes the answer legal.",
+        reason: "The engine projects a decision either as a finite ExactChoices list or as a schema: a response spec plus candidates. interaction_prompt() now maps four generically — ExactChoices (a one-of list), Select (an unordered subset, whose count bounds ChooseFromSelection's min/max totals express exactly), Sequence (an ordered subset; chosen_indices is itself ordered, so the order survives), and Number (a range, which is ChooseNumber; an upper bound past i32::MAX stops there, a choice the engine offers beside the range is the answer without a number, and a range that starts past i32::MAX becomes a ChooseFromSelection over that choice alone). What remains fails closed because its payload is none of those things: not a count over a list, not an order over a list, not a scalar. AssignAmounts distributes a total across candidates — a per-candidate amount, which ChooseCombatDamageAssignment shapes but names as damage, so reusing it would misdescribe counter distribution. GroupedSequence carries per-group min/max, DeckPartition splits a pool in two, and ManaGroups, Text, Shortcut and ShortcutReply have no current family at all. Flattening any of them into a selection would drop the very constraint that makes the answer legal.",
         suggested_protocol_extension: "Two shapes would close most of it: a per-candidate amount distribution with a required total (covers AssignAmounts, and generalizes ChooseCombatDamageAssignment rather than competing with it), and per-option group constraints on ChooseFromSelection (covers GroupedSequence, and DeckPartition as the two-group case). The Text and Shortcut families are genuinely absent and need their own design conversation.",
     },
     UnsupportedCapability {
@@ -1125,13 +1125,13 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.cast-choice-unsupported",
         area: "prompts",
-        reason: "Five cast-time sub-decisions share this code: ChooseAdventureFace, ChooseModalFace (CR 712.12), ChooseAlternativeCast, ChooseCastingVariant, ChoosePermanentTypeSlot. All are pick-one-of-a-few, so ChooseFromSelection fits every one on shape. They are grouped with local.mdfc-face-choice-unsupported, which records the same hole from the prompt side for the modal-face case specifically.",
+        reason: "Five cast-time sub-decisions share this code: ChooseAdventureFace, ChooseModalFace (CR 712.9), ChooseAlternativeCast, ChooseCastingVariant, ChoosePermanentTypeSlot. All are pick-one-of-a-few, so ChooseFromSelection fits every one on shape. They are grouped with local.mdfc-face-choice-unsupported, which records the same hole from the prompt side for the modal-face case specifically.",
         suggested_protocol_extension: "None needed upstream — ChooseFromSelection covers all five; a namespaced prompt `kind` discriminator (see the crate docs' one upstream ask) would let a programmatic client tell them apart without parsing prose.",
     },
     UnsupportedCapability {
         code: "local.retarget-unsupported",
         area: "prompts",
-        reason: "CR 707.10c / CR 722.3c: a copied spell's controller may change its targets. Phase models both the keep-all shortcut (GameAction::KeepAllCopyTargets) and the per-slot change (GameAction::RetargetSpell). ChooseBoardTargets is the family for the change, and ChooseBoolean for the shortcut; the pair is unmapped, not unrepresentable.",
+        reason: "CR 707.10c / CR 723.3c: a copied spell's controller may change its targets. Phase models both the keep-all shortcut (GameAction::KeepAllCopyTargets) and the per-slot change (GameAction::RetargetSpell). ChooseBoardTargets is the family for the change, and ChooseBoolean for the shortcut; the pair is unmapped, not unrepresentable.",
         suggested_protocol_extension: "None needed upstream — adapter work.",
     },
     UnsupportedCapability {
@@ -1275,8 +1275,8 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.loop-shortcut-unsupported",
         area: "responses",
-        reason: "CR 732: the interactive loop-shortcut protocol (DeclareShortcut, RespondToShortcut, DeclineShortcut, PrecastCopyShortcut) is opt-in behind Phase's LoopDetectionMode::Interactive, which a ManaBrew client never sets — so these actions are not reachable through this adapter rather than being unmappable. Left unsupported deliberately: mapping a shortcut negotiation a client cannot opt into would advertise a play it can never legally make.",
-        suggested_protocol_extension: "None needed upstream until a client can opt into interactive loop detection; CR 732.1 shortcuts are a table convention the protocol has no reason to model first.",
+        reason: "CR 733: the interactive loop-shortcut protocol (DeclareShortcut, RespondToShortcut, DeclineShortcut, PrecastCopyShortcut) is opt-in behind Phase's LoopDetectionMode::Interactive, which a ManaBrew client never sets — so these actions are not reachable through this adapter rather than being unmappable. Left unsupported deliberately: mapping a shortcut negotiation a client cannot opt into would advertise a play it can never legally make.",
+        suggested_protocol_extension: "None needed upstream until a client can opt into interactive loop detection; CR 733.1 shortcuts are a table convention the protocol has no reason to model first.",
     },
     UnsupportedCapability {
         code: "local.serum-powder-mulligan-vendor-extension",
@@ -1354,7 +1354,7 @@ pub fn build_game_view(
         winner_id,
         monarch_id: state.monarch.map(encode_player_id),
         initiative_holder_id: state.initiative.map(encode_player_id),
-        // CR 731.1: "The game starts with neither designation", so `None` is
+        // CR 732.1: "The game starts with neither designation", so `None` is
         // `Neither` rather than a missing value.
         day_time: match state.day_night {
             None => DayTime::Neither,
@@ -1601,7 +1601,7 @@ fn build_prompt_input(
                 .into_iter()
                 .enumerate()
                 .map(|(index, label)| {
-                    if unavailable_modes.contains(&index) {
+                    if UnavailableMode::contains_index(unavailable_modes, index) {
                         format!("{label} (unavailable)")
                     } else {
                         label
@@ -1945,28 +1945,45 @@ fn interaction_prompt(
             },
         );
     };
-    // A numeric range is not a choice over candidates at all, so it leaves the
-    // selection family entirely: `ChooseNumber` carries exactly this and nothing
-    // else. Handled before the candidate branches because its candidate list is
-    // empty by construction, which the emptiness guard below would reject.
+    // A numeric range is not a choice over candidates, so it leaves the
+    // selection family: `ChooseNumber` carries the range. Handled before the
+    // candidate branches because most ranges have no candidates, which the
+    // emptiness guard below would reject. A range that does carry one offers it
+    // instead of a number (declining an auction bid). The protocol's own "no
+    // number" answer selects it, and the description tells the player so.
+    //
+    // A range that starts above what the wire can hold has no number to send, so
+    // it falls through and offers that candidate alone.
     if let InteractionOpportunityResponse::Schema {
         spec: InteractionResponseSpec::Number { min, max, .. },
-        ..
+        candidates,
     } = &opportunity.response
     {
-        return Ok(PromptInput::ChooseNumber(ChooseNumberInput {
-            presentation: presentation("Choose a number"),
-            // The engine's bounds are unsigned and the wire's are signed. Every
-            // engine bound is representable, and the widening keeps the protocol
-            // free to express a negative range this engine never produces.
-            min: *min as i32,
-            max: *max as i32,
-        }));
+        if let Ok(min) = i32::try_from(*min) {
+            return Ok(PromptInput::ChooseNumber(ChooseNumberInput {
+                presentation: PromptPresentation {
+                    description: candidates.first().map(|alternative| {
+                        format!("Answer without a number for: {}", choice_label(alternative))
+                    }),
+                    ..presentation("Choose a number")
+                },
+                min,
+                // The engine's bounds are unsigned and the wire's are signed, so
+                // a bid with no upper limit (`u32::MAX`) stops at the largest
+                // number the wire can hold.
+                max: i32::try_from(*max).unwrap_or(i32::MAX),
+            }));
+        }
     }
     let (choices, min_total, max_total) = match &opportunity.response {
         // A one-of list: the engine materialized each entry as a complete answer
         // to the whole decision, so exactly one is chosen.
         InteractionOpportunityResponse::ExactChoices { choices } => (choices, 1, 1),
+        // Only the candidate is left of a range the wire cannot hold (above).
+        InteractionOpportunityResponse::Schema {
+            spec: InteractionResponseSpec::Number { .. },
+            candidates,
+        } => (candidates, 1, 1),
         // A subset choice over the same kind of candidate list, differing only
         // in how many may be taken — which the constraint carries, so
         // `ChooseFromSelection`'s min/max totals express it exactly.
@@ -2009,7 +2026,10 @@ fn interaction_prompt(
             return unsupported_prompt(waiting_for, "local.interaction-schema-response-unmapped")
         }
     };
-    if choices.is_empty() {
+    // CR 107.1c: an empty list is answered by choosing nothing when zero is
+    // allowed. The engine still asks, because what a hidden zone holds is not
+    // public (CR 400.2): Metalworker with no artifact card in hand.
+    if choices.is_empty() && min_total > 0 {
         return unsupported_prompt(waiting_for, "local.prompt-unsupported");
     }
     // A subset over a list of objects is a card selection, which `ChooseCards`
@@ -2066,7 +2086,11 @@ fn interaction_selection_action(
             .ok_or_else(|| illegal("selectionDecision index outside the offered choices"))
     };
     let response = match &opportunity.response {
-        InteractionOpportunityResponse::ExactChoices { choices } => {
+        InteractionOpportunityResponse::ExactChoices { choices }
+        | InteractionOpportunityResponse::Schema {
+            spec: InteractionResponseSpec::Number { .. },
+            candidates: choices,
+        } => {
             let [index] = chosen_indices else {
                 return Err(illegal(
                     "selectionDecision over a one-of list expects exactly one pick",
@@ -2136,35 +2160,50 @@ fn sole_open_opportunity(state: &GameState, actor: PlayerId) -> Result<Interacti
 
 /// Answer a generically-projected numeric prompt.
 ///
+/// No value selects the candidate the engine offers beside the range, and is
+/// illegal when there is none.
+///
 /// Split from the selection path because the two share no payload: this one
 /// carries a value, not indices into a candidate list. What they do share —
 /// finding the lone open opportunity, and letting the engine name the answering
 /// action — lives in [`sole_open_opportunity`] and
 /// [`resolve_interaction_response`].
-fn interaction_number_action(state: &GameState, actor: PlayerId, value: u32) -> Result<GameAction> {
+fn interaction_number_action(
+    state: &GameState,
+    actor: PlayerId,
+    value: Option<u32>,
+) -> Result<GameAction> {
     let illegal = |kind: &'static str| AdapterError::IllegalResponseForPrompt {
         response_kind: kind,
     };
     let opportunity = sole_open_opportunity(state, actor)?;
-    if !matches!(
-        opportunity.response,
-        InteractionOpportunityResponse::Schema {
-            spec: InteractionResponseSpec::Number { .. },
-            ..
-        }
-    ) {
+    let InteractionOpportunityResponse::Schema {
+        spec: InteractionResponseSpec::Number { .. },
+        candidates,
+    } = &opportunity.response
+    else {
         return Err(illegal(
             "numberDecision against an interaction that is not a numeric range",
         ));
-    }
+    };
     // The engine range-checks the value; re-checking it here would be a second
     // authority on the same bound, free to drift from the one that decides.
+    let response = match value {
+        Some(value) => InteractionResponse::Number { value },
+        None => InteractionResponse::Choose {
+            choice_id: candidates
+                .first()
+                .ok_or_else(|| illegal("numberDecision without a number"))?
+                .id
+                .clone(),
+        },
+    };
     resolve_interaction_response(
         state,
         actor,
         &InteractionSubmission {
             interaction_id: opportunity.interaction_id,
-            response: InteractionResponse::Number { value },
+            response,
         },
     )
     .map_err(|_| illegal("numberDecision the engine refused to materialize"))
@@ -2295,6 +2334,8 @@ fn interaction_cards_action(
 /// priority projection offers auto-payment and manual-payment casts of the same
 /// spell that way. Taking only the object name would render those two as the
 /// same label, and the client picks by label even though it answers by index.
+///
+/// The engine's cancel choice is named by a code alone.
 fn choice_label(choice: &InteractionChoice) -> String {
     let parts = choice
         .surfaces
@@ -2305,6 +2346,9 @@ fn choice_label(choice: &InteractionChoice) -> String {
             } => Some(name.clone().unwrap_or_else(|| reference.clone())),
             InteractionPresentationSurface::Value { value, .. } => Some(value.clone()),
             InteractionPresentationSurface::Player { seat, .. } => Some(format!("Player {seat}")),
+            InteractionPresentationSurface::Summary {
+                code: InteractionSummaryCode::Cancel,
+            } => Some("Cancel".to_string()),
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -2543,22 +2587,24 @@ pub fn translate_response(
         UpstreamPromptOutput::ChooseNumber(ChooseNumberOutput::NumberDecision {
             chosen_number,
         }) => {
-            match chosen_number {
-                // CR 107.3 + CR 107.1b: X is a value its controller chooses, and
-                // a negative number can never be chosen — so a declined or
-                // negative answer is not a legal X.
-                Some(value) if value >= 0 => match &state.waiting_for {
-                    WaitingFor::ChooseXValue { .. } => Ok(GameAction::ChooseX {
-                        value: value as u32,
-                    }),
-                    // Every other numeric pause reaches the client through the
-                    // projection, and its answering action is the engine's to
-                    // name — `ChooseX` is specific to X, not to numbers.
-                    _ => interaction_number_action(state, context.deciding_player, value as u32),
-                },
-                _ => Err(AdapterError::IllegalResponseForPrompt {
-                    response_kind: "numberDecision",
-                }),
+            let illegal = || AdapterError::IllegalResponseForPrompt {
+                response_kind: "numberDecision",
+            };
+            // CR 107.1b: a negative number can never be chosen.
+            let value = chosen_number
+                .map(u32::try_from)
+                .transpose()
+                .map_err(|_| illegal())?;
+            match &state.waiting_for {
+                // CR 107.3: X is a value its controller chooses, so an answer
+                // without one is not a legal X.
+                WaitingFor::ChooseXValue { .. } => value
+                    .map(|value| GameAction::ChooseX { value })
+                    .ok_or_else(illegal),
+                // Every other numeric pause reaches the client through the
+                // projection, and its answering action is the engine's to
+                // name — `ChooseX` is specific to X, not to numbers.
+                _ => interaction_number_action(state, context.deciding_player, value),
             }
         }
         UpstreamPromptOutput::ChooseFromSelection(
@@ -2965,6 +3011,9 @@ pub fn convert_available_action(
         | GameAction::ChooseDamageSource { .. } => {
             AvailableActionConversion::Unsupported("local.selection-unsupported")
         }
+        // Answered through the ChooseNumber prompt for `WaitingFor::AuctionBid`,
+        // or ChooseFromSelection when declining is the only answer it can carry.
+        GameAction::SubmitBid { .. } => AvailableActionConversion::Skip,
         GameAction::SubmitPilePartition { .. } => {
             AvailableActionConversion::Unsupported("local.pile-partition-unsupported")
         }
@@ -3156,7 +3205,7 @@ pub fn convert_available_action(
         | GameAction::RevokeDebugPermission { .. } => {
             AvailableActionConversion::Unsupported("local.debug-action-unsupported")
         }
-        // CR 732.2a/b/c: the interactive loop-shortcut protocol is opt-in
+        // CR 733.2a/b/c: the interactive loop-shortcut protocol is opt-in
         // (`LoopDetectionMode::Interactive`) and never reached on the legacy manabrew
         // protocol — a legacy client never sets that mode.
         GameAction::DeclareShortcut { .. }
@@ -3616,7 +3665,7 @@ fn build_card_dto<L: CardTextLookup>(
         } else {
             Vec::new()
         },
-        // CR 712.4a / CR 730.2: mutate and meld piles.
+        // CR 713.1a / CR 731.2: mutate and meld piles.
         merged_card_ids: if board_state_visible {
             object
                 .merged_components
@@ -5026,20 +5075,22 @@ mod tests {
     use engine::game::engine::apply_as_current;
     use engine::game::game_object::BackFaceData;
     use engine::game::interaction::bind_interaction_authority;
+    use engine::game::scenario::{GameScenario, P0};
     use engine::game::zones::create_object;
     use engine::types::ability::{
-        AbilityCost, CounterTriggerFilter, Effect, EffectKind, ResolvedAbility, TargetFilter,
-        TriggerDefinition,
+        AbilityCost, CounterTriggerFilter, Effect, EffectKind, FreeEntry, ResolvedAbility,
+        TargetFilter, TriggerDefinition,
     };
     use engine::types::card::LayoutKind;
     use engine::types::card_type::CoreType;
     use engine::types::counter::CounterType;
     use engine::types::game_state::{
-        DamageSlot, MulliganDecisionEntry, MulliganDecisionPhase, OutsideGameChoiceEntry,
-        OutsideGameChoiceSource, PayableResource, PendingCast, PendingMulliganAction, PtDirection,
-        StackEntry, TargetEffectDetail, TargetSelectionProgress, TargetSelectionSlot,
+        CastPaymentMode, DamageSlot, HighBid, MulliganDecisionEntry, MulliganDecisionPhase,
+        OutsideGameChoiceEntry, OutsideGameChoiceSource, PayableResource, PendingCast,
+        PendingMulliganAction, PtDirection, StackEntry, TargetEffectDetail,
+        TargetSelectionProgress, TargetSelectionSlot,
     };
-    use engine::types::identifiers::CardId;
+    use engine::types::identifiers::{CardId, ObjectIncarnationRef};
     use engine::types::interaction::InteractionSessionId;
     use engine::types::triggers::TriggerMode;
     use engine::types::un_actions::{PhrasePace, SayPhrasePayment, SayPhraseReport};
@@ -5985,7 +6036,7 @@ mod tests {
     }
 
     /// Sibling of the above. `ChooseBoardTargets` is built from two engine
-    /// states, and only one of them can be cancelled: CR 733.1 rollback
+    /// states, and only one of them can be cancelled: CR 734.1 rollback
     /// withdraws a pending *cast*, and a triggered ability has none
     /// (`WaitingFor::TriggerTargetSelection` carries no `PendingCast`, so
     /// `allows_cancel_cast` is false and no `CancelCast` candidate is
@@ -7498,6 +7549,166 @@ mod tests {
         assert_eq!(action, GameAction::SubmitPayAmount { amount: 2 });
     }
 
+    /// The prompt and answer translation for one numeric pause of player 0's.
+    fn number_pause(
+        waiting_for: WaitingFor,
+    ) -> (PromptInput, impl Fn(PromptOutput) -> Result<GameAction>) {
+        let mut state = GameState::new_two_player(7);
+        create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Number Source".to_string(),
+            Zone::Battlefield,
+        );
+        state.waiting_for = waiting_for;
+        bind_interaction_authority(&mut state, InteractionSessionId("number-pause".to_string()))
+            .expect("valid interaction authority binding");
+        let prepared = prepare_snapshot_with_prompt_id(&state, PlayerId(0), "game-a", 42).unwrap();
+        let prompt = build_prompt_input(&prepared, &lookup).expect("the pause has a prompt");
+        let context = prepared.prompt_context();
+        (prompt, move |output| {
+            translate_response(42, output, &context, &state)
+        })
+    }
+
+    fn auction_bid(high: Option<u32>) -> WaitingFor {
+        WaitingFor::AuctionBid {
+            player: PlayerId(0),
+            high: high.map(|amount| HighBid {
+                bidder: PlayerId(1),
+                amount,
+            }),
+            raise: Some(FreeEntry::Number {
+                min: high.map_or(0, |amount| amount + 1),
+                max: u32::MAX,
+            }),
+            outstanding: vec![PlayerId(0)],
+            bidders: vec![PlayerId(0), PlayerId(1)],
+            controller: PlayerId(1),
+            source_id: ObjectId(1),
+        }
+    }
+
+    fn number_answer(chosen_number: Option<i32>) -> PromptOutput {
+        PromptOutput::ChooseNumber(ChooseNumberOutput::NumberDecision { chosen_number })
+    }
+
+    /// CR 608.2d: topping the high bid is optional, so the prompt carries both
+    /// the range of legal bids and the decline.
+    #[test]
+    fn a_standing_bid_can_be_raised_or_declined() {
+        let (prompt, answer) = number_pause(auction_bid(Some(3)));
+        let PromptInput::Upstream(UpstreamPromptInput::ChooseNumber(input)) = prompt else {
+            panic!("a bid is a number, got {prompt:?}");
+        };
+        assert_eq!((input.min, input.max), (4, i32::MAX));
+        assert_eq!(
+            input.presentation.description.as_deref(),
+            Some("Answer without a number for: Decline"),
+            "the player is told how to decline"
+        );
+
+        for amount in [4, i32::MAX] {
+            assert_eq!(
+                answer(number_answer(Some(amount))).unwrap(),
+                GameAction::SubmitBid {
+                    amount: Some(amount as u32)
+                }
+            );
+        }
+        assert_eq!(
+            answer(number_answer(None)).unwrap(),
+            GameAction::SubmitBid { amount: None }
+        );
+        assert!(
+            matches!(
+                convert_available_action(
+                    &empty_state(),
+                    &GameAction::SubmitBid { amount: None },
+                    "action-0".to_string(),
+                ),
+                AvailableActionConversion::Skip
+            ),
+            "the prompt answers it, so it is not an unsupported selection"
+        );
+        for illegal in [3, -1] {
+            assert!(answer(number_answer(Some(illegal))).is_err());
+        }
+    }
+
+    #[test]
+    fn an_opening_bid_cannot_be_declined() {
+        let (prompt, answer) = number_pause(auction_bid(None));
+        let PromptInput::Upstream(UpstreamPromptInput::ChooseNumber(input)) = prompt else {
+            panic!("a bid is a number, got {prompt:?}");
+        };
+        assert_eq!((input.min, input.max), (0, i32::MAX));
+        assert_eq!(input.presentation.description, None);
+        assert_eq!(
+            answer(number_answer(Some(0))).unwrap(),
+            GameAction::SubmitBid { amount: Some(0) }
+        );
+        assert!(answer(number_answer(None)).is_err());
+    }
+
+    /// Another client can bid more than the wire's signed number holds. The
+    /// range then has nothing to offer, and the decline is still answerable.
+    #[test]
+    fn a_bid_too_high_for_the_wire_can_only_be_declined() {
+        let (prompt, answer) = number_pause(auction_bid(Some(i32::MAX as u32)));
+        let PromptInput::Upstream(UpstreamPromptInput::ChooseFromSelection(input)) = prompt else {
+            panic!("only the decline can be offered, got {prompt:?}");
+        };
+        let labels: Vec<_> = input
+            .options
+            .iter()
+            .map(|option| option.label.as_str())
+            .collect();
+        assert_eq!(labels, ["Decline"]);
+        assert_eq!((input.min_total, input.max_total), (1, 1));
+        assert_eq!(
+            answer(PromptOutput::ChooseFromSelection(
+                ChooseFromSelectionOutput::SelectionDecision {
+                    chosen_indices: vec![0]
+                }
+            ))
+            .unwrap(),
+            GameAction::SubmitBid { amount: None }
+        );
+    }
+
+    /// CR 107.3d: X announced while turning a permanent face up is the other
+    /// range with a choice beside it, and "no number" is its cancel.
+    #[test]
+    fn a_turn_face_up_announcement_can_be_cancelled() {
+        let (prompt, answer) = number_pause(WaitingFor::PayAmountChoice {
+            player: PlayerId(0),
+            resource: PayableResource::Mana {
+                base_cost: ManaCost::NoCost,
+                composition: Default::default(),
+                turn_face_up: Some(ObjectIncarnationRef {
+                    object_id: ObjectId(1),
+                    incarnation: 0,
+                }),
+            },
+            min: 0,
+            max: 3,
+            accumulated: 0,
+            source_id: ObjectId(1),
+            pending_mana_ability: None,
+        });
+        let PromptInput::Upstream(UpstreamPromptInput::ChooseNumber(input)) = prompt else {
+            panic!("X is a number, got {prompt:?}");
+        };
+        assert_eq!((input.min, input.max), (0, 3));
+        assert_eq!(
+            input.presentation.description.as_deref(),
+            Some("Answer without a number for: Cancel")
+        );
+        assert_eq!(answer(number_answer(None)).unwrap(), GameAction::CancelCast);
+    }
+
     /// A `Sequence` schema is an *ordered* subset, and the order must survive.
     ///
     /// `ProliferateChoice` (CR 701.27) projects min 0 / max = eligible count, so
@@ -7599,12 +7810,12 @@ mod tests {
     /// A reveal is answerable today, and the answer is the reveal action.
     ///
     /// The exhibit behind `local.prompt-family-display-acks-unsupported`, which
-    /// is a *fidelity* entry rather than a coverage one. `RevealChoice` — the
-    /// engine's pause for a CR 701.20a reveal — classifies as
-    /// `ExactCandidates`, so the generic projection
-    /// serves it: the engine materializes one candidate per revealable card and
-    /// the adapter renders them as labelled options. Both halves of that entry
-    /// are pinned here.
+    /// is a *fidelity* entry rather than a coverage one. A `RevealChoice` over
+    /// already revealed cards classifies as `ExactCandidates` (a selection that
+    /// is itself the reveal, as for Blackmail, classifies as `Select`), so the
+    /// generic projection serves it: the engine materializes one candidate per
+    /// revealable card and the adapter renders them as labelled options. Both
+    /// halves of that entry are pinned here.
     ///
     /// 1. The prompt is `ChooseFromSelection`, not `ChooseCards` — the residual
     ///    gap, since only the `Select` schema is reclassified as cards
@@ -7643,6 +7854,7 @@ mod tests {
             optional: false,
             decline_runs_continuation: false,
             cardinality: engine::types::ability::ObjectSelectionCardinality::SINGLE,
+            purpose: engine::types::game_state::RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,
         };
         bind_interaction_authority(
@@ -7690,6 +7902,111 @@ mod tests {
         );
     }
 
+    /// CR 605.3b + CR 701.20a + CR 107.1c: Metalworker's "reveal any number of
+    /// artifact cards" with a hand that holds none. The engine still asks, because
+    /// what the hand holds is hidden (CR 400.2), and the only answer is to reveal
+    /// nothing. The second board offers its two artifacts and reveals the second.
+    #[test]
+    fn metalworker_with_only_a_forest_in_hand_is_answered_with_no_cards() {
+        for artifacts in [
+            &[][..],
+            &[("Phyrexian Walker", 0, 3), ("Memnite", 1, 1)][..],
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let metalworker = scenario
+                .add_creature_from_oracle(
+                    P0,
+                    "Metalworker",
+                    1,
+                    2,
+                    "{T}: Reveal any number of artifact cards in your hand. Add {C}{C} for \
+                     each card revealed this way.",
+                )
+                .as_artifact()
+                .id();
+            let forest = scenario.add_land_to_hand(P0, "Forest").id();
+            let artifacts: Vec<ObjectId> = artifacts
+                .iter()
+                .map(|&(name, power, toughness)| {
+                    scenario
+                        .add_creature_to_hand(P0, name, power, toughness)
+                        .as_artifact()
+                        .id()
+                })
+                .collect();
+            let mut runner = scenario.build();
+            bind_interaction_authority(
+                runner.state_mut(),
+                InteractionSessionId("metalworker".to_string()),
+            )
+            .expect("valid interaction authority binding");
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: metalworker,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .expect("Metalworker's ability can be activated");
+            assert!(
+                matches!(
+                    &runner.state().waiting_for,
+                    WaitingFor::RevealChoice { player: P0, cards, .. } if *cards == artifacts
+                ),
+                "reach: P0 is asked which artifact cards to reveal, got {:?}",
+                runner.state().waiting_for
+            );
+
+            let prepared =
+                prepare_snapshot_with_prompt_id(runner.state(), P0, "game-a", 42).unwrap();
+            let prompt = build_prompt(&prepared, &lookup).unwrap().input;
+            let PromptInput::Upstream(UpstreamPromptInput::ChooseCards(input)) = prompt else {
+                panic!("the reveal is served as a card selection, got {prompt:?}");
+            };
+            assert_eq!(
+                (input.cards.len(), input.min, input.max),
+                (artifacts.len(), 0, artifacts.len())
+            );
+
+            let picked = artifacts.last().copied();
+            let action = translate_response(
+                42,
+                PromptOutput::ChooseCards(ChooseCardsOutput::ChooseCardsDecision {
+                    chosen_card_ids: input
+                        .cards
+                        .last()
+                        .map(|card| card.id.clone())
+                        .into_iter()
+                        .collect(),
+                }),
+                &prepared.prompt_context(),
+                runner.state(),
+            )
+            .expect("the selection resolves back through the engine");
+            assert_eq!(
+                action,
+                GameAction::SelectCards {
+                    cards: picked.into_iter().collect(),
+                }
+            );
+            runner.act(action).expect("the engine accepts the answer");
+
+            let state = runner.state();
+            assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+            let pool = &state.players[0].mana_pool;
+            assert_eq!(
+                (pool.total(), pool.count_color(ManaType::Colorless)),
+                if picked.is_some() { (2, 2) } else { (0, 0) }
+            );
+            assert!(state.objects[&metalworker].tapped);
+            for card in artifacts.iter().chain([&forest]) {
+                assert_eq!(state.objects[card].zone, Zone::Hand);
+            }
+            assert!(state.stack.is_empty());
+            assert!(state.resolution_stack.is_empty());
+        }
+    }
+
     /// The optional branch of the same prompt, which is what makes the
     /// `RevealCards` family actively wrong rather than merely low-fidelity.
     ///
@@ -7728,6 +8045,7 @@ mod tests {
             optional: true,
             decline_runs_continuation: false,
             cardinality: engine::types::ability::ObjectSelectionCardinality::SINGLE,
+            purpose: engine::types::game_state::RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,
         };
         bind_interaction_authority(
@@ -8113,7 +8431,7 @@ mod tests {
         state.objects.get_mut(&class_id).unwrap().class_level = Some(2);
         let saga = state.objects.get_mut(&saga_id).unwrap();
         saga.card_types.subtypes.push("Saga".to_string());
-        // CR 714.2: `saga_chapter` is the chapter-symbol provenance that marks a
+        // CR 715.2: `saga_chapter` is the chapter-symbol provenance that marks a
         // trigger as a chapter ability; a bare lore threshold is not one, so
         // `final_chapter_number` would report `None` without it.
         saga.trigger_definitions = vec![
@@ -8129,7 +8447,7 @@ mod tests {
                     threshold: Some(3),
                 })
                 .saga_chapter(3),
-            // CR 714.2: a lore threshold WITHOUT chapter-symbol provenance is not
+            // CR 715.2: a lore threshold WITHOUT chapter-symbol provenance is not
             // a chapter ability. Its threshold is deliberately higher than the
             // real final chapter, so this fixture fails if `final_chapter_number`
             // ever regresses to inferring chapters from thresholds.

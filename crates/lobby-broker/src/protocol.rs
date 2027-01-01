@@ -169,7 +169,7 @@ pub struct TournamentRequestId(pub u64);
 ///      `WaitingFor`/`Effect`/`GameEvent` tags or either message. Full-game
 ///      peers and P2P move in lockstep; no lobby carrier names it (wire 129).
 /// 146 — `ConfirmedPeriod` gains `performance` and `counted_by` (`CountedBy::Replay { departures }`, CR
-///      732.2a: the offer's count is the repetitions the counting replay performed,
+///      733.2a: the offer's count is the repetitions the counting replay performed,
 ///      with the seats that left in each) and `PredictedDeparture` serializes inside
 ///      it, carried in `WaitingFor::LoopShortcut` and `ShortcutProposal`; their
 ///      `per_cycle` signature may carry `"scope": "OneRepetition"`, and their
@@ -339,12 +339,12 @@ pub struct TournamentRequestId(pub u64);
 /// 125 — `MulliganDecisionEntry` and `MulliganDeclaration` (inside `WaitingFor::MulliganDecision`) gain `free_reveals_taken`. Full-game peers and P2P move in lockstep (wire 107); no lobby carrier names it.
 /// 124 — the resolved-rules journal admits a land-play `rebound_from` on a `ResolvedZoneChangeCommand` (Library/Graveyard/Exile -> Battlefield), serialized inside `GameState.resolved_rules_journal`. A v123 peer rejects the state as an invalid resolved-rules journal. Full-game peers and P2P move in lockstep (wire 106); no lobby carrier names it.
 /// 123 — `FilterProp::PrepareSpell` ("a prepared spell" cast-trigger qualifier,
-///      CR 722.3d), `scope` on `Effect::BecomePrepared` /
+///      CR 723.3d), `scope` on `Effect::BecomePrepared` /
 ///      `BecomeUnprepared` (mass "each creature you control becomes
-///      prepared", CR 722.3a + CR 115.10a), `prepared_copy_source` on
+///      prepared", CR 723.3a + CR 115.10a), `prepared_copy_source` on
 ///      `SpellCastRecord`, and `prepare_face` on `CopiableValues` and
 ///      `GameObject::copied_prepare_face` (a copy of a preparation creature
-///      keeps its prepare spell, CR 722.2b), and `AttackDeclarationRecord::incarnation`
+///      keeps its prepare spell, CR 723.2b), and `AttackDeclarationRecord::incarnation`
 ///      (CR 400.7). A v122 peer cannot parse the new
 ///      `FilterProp` tag and would read a mass scope as a single-target
 ///      prepare because serde ignores the unknown field. Full-game peers and
@@ -947,7 +947,7 @@ pub struct TournamentRequestId(pub u64);
 ///      handshake. Lobby messages are unchanged.
 /// 60 — `DerivedViews::back_face_spell_costs` publishes, for each card the
 ///      viewer may cast whose player chooses a spell face at cast time (a split
-///      card such as a Room, a spell//spell MDFC — CR 709.3 + CR 712.11b), the
+///      card such as a Room, a spell//spell MDFC — CR 709.3 + CR 712.8b), the
 ///      live cost of the OTHER face; `spell_costs` reports the live face only.
 ///      The cost badge renders both faces from this map. Serde-additive, but
 ///      the client renders the map directly; a v59 host would silently show a

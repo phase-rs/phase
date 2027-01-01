@@ -125,9 +125,10 @@ pub enum ChosenAttribute {
     Counter(CounterType),
     /// CR 607.2d: The chosen seat direction (left/right) for a directional
     /// "choose left or right" ability linked to a "the [last] chosen direction"
-    /// static (Pramikon, Sky Rampart; Mystic Barrier; Teyo, Geometric
-    /// Tactician). Stored on the source's `chosen_attributes` and read by
-    /// `GameObject::chosen_direction()` during the CR 508.1c attacker gate.
+    /// static (Pramikon, Sky Rampart; Mystic Barrier). Stored on the source's
+    /// `chosen_attributes` and read by `GameObject::chosen_direction()` during
+    /// the CR 508.1c attacker gate. A resolved grant (Teyo, Geometric
+    /// Tactician) reads `TransientContinuousEffect::chosen_direction` instead.
     /// Replace-on-rechoose: the {Left,Right} hijack in `choose.rs` removes any
     /// prior `Direction` before pushing, so only the "last chosen" survives.
     Direction(SeatDirection),
@@ -919,6 +920,7 @@ pub(crate) fn battlefield_departure_slot(effect: &Effect) -> Option<&TargetFilte
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -1008,6 +1010,19 @@ pub(crate) fn mass_population_target_mut(effect: &mut Effect) -> Option<&mut Tar
             ..
         }
         | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
+        }
+        // CR 115.10a + CR 702.26a: mass phase-out/phase-in population filter.
+        | Effect::PhaseOut {
+            scope: EffectScope::All,
+            target,
+        }
+        | Effect::PhaseIn {
+            scope: EffectScope::All,
+            target,
+        }
+        | Effect::RemoveFromCombat {
             scope: EffectScope::All,
             target,
         }
@@ -2612,6 +2627,17 @@ pub struct SpellContext {
     /// the copy uses that same information").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_removed_counter_amount: Option<u32>,
+    /// CR 107.1c + CR 601.2b + CR 608.2h: the permanents chosen for this spell's
+    /// "tap any number of untapped creatures you control" cost, as they were when
+    /// chosen. "The number of creatures tapped this way" (Burn at the Stake) and
+    /// "costs {1} less to cast for each creature tapped this way" (Explosive
+    /// Singularity) count them, so the number stays the one paid even if a tapped
+    /// creature leaves the battlefield or another effect taps permanents before
+    /// the spell resolves. `None` = no such cost; `Some` of nothing = none tapped.
+    /// CR 707.10: a copy copies the choices made for the original's costs, so it
+    /// keeps the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_tapped_permanents: Option<Vec<CostPaidObjectSnapshot>>,
     /// CR 606.4 + CR 602.2b: loyalty counters actually removed for this
     /// activation's cost, separate from the all-counter result above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2639,6 +2665,9 @@ pub struct SpellContext {
     /// frame, so inline it widened every recursive frame by its size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct_discard_result: Option<Box<DiscardedCardResult>>,
+    /// CR 603.2g: Token named by the attachment instruction before replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instructed_token_name: Option<Box<str>>,
     /// CR 608.2c + CR 614.9: The result of the immediately preceding damage
     /// instruction — what a slotless "if a [type] is dealt damage this way"
     /// rider reads. Stamped only by a damage instruction;
@@ -2650,6 +2679,12 @@ pub struct SpellContext {
     /// The damage instruction that owns this suspended result or delivery node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_delivery_owner: Option<DamageDeliveryOwnerId>,
+    /// Display identity retained by this node while its damage batch is paused.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::display_only::DisplayOnly::is_none"
+    )]
+    pub damage_batch_id: crate::types::display_only::DisplayOnly<Option<u32>>,
     /// CR 400.7 + CR 614.5 + CR 615.8: the parser-produced targeted fan-out
     /// instruction whose noncombat damage batch is still in flight. This is
     /// carried with a parked/resumed node instead of being re-derived from a
@@ -2751,7 +2786,7 @@ pub struct SpellContext {
     /// and consumed once at stack placement (`take_mode_chooser_recursive`, which
     /// also clears the copies stamped on the chain's branches) to record
     /// `PlayerActionKind::FaceDilemma` in the per-turn history and to publish the
-    /// log-only `GameEvent::FaceDilemmaPlaced` narration (CR 733.1: an
+    /// log-only `GameEvent::FaceDilemmaPlaced` narration (CR 734.1: an
     /// announcement that is undone records and narrates nothing). A copy of a spell is created
     /// after placement, so it carries none (CR 700.2g: it faces no dilemma).
     /// A modal triggered ability latches it the same way. When its chosen mode
@@ -2830,7 +2865,7 @@ pub struct SpellContext {
     /// into runtime resolution for keyword-specific events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ability_tag: Option<AbilityTag>,
-    /// CR 701.27f: The source permanent's transformation generation captured
+    /// CR 701.27g: The source permanent's transformation generation captured
     /// when an activated or triggered ability was put onto the stack.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_transformation_count: Option<u32>,
@@ -2858,6 +2893,9 @@ pub struct SpellContext {
     /// `targeting::triggering_spell`. `None` for a non-spell-cast trigger.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub triggering_spell: Option<ObjectIncarnationRef>,
+    /// CR 608.2k: The object named by the cast condition, even after retargeting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triggering_spell_target: Option<ObjectIncarnationRef>,
     /// CR 602.2a + CR 607.1 + CR 613.1f: provenance of the activated ability this
     /// stack object came from on its source, bound at announcement
     /// (`casting::record_activation_announcement`). Never set for triggered
@@ -3048,6 +3086,31 @@ impl SpellContext {
         {
             payment.objects_paid = payment.objects_paid.saturating_add(count);
         }
+    }
+
+    /// CR 702.33e + CR 702.33g: whether a cost an "instead" instruction can
+    /// name was paid. Casualty, offspring, squad, replicate and conspire link
+    /// only to their own keyword's ability.
+    pub fn replacing_cost_paid(&self) -> bool {
+        self.additional_cost_paid
+            && (!self.kickers_paid.is_empty()
+                // A record with no per-instance payments can't be narrowed.
+                || self.additional_cost_payments.is_empty()
+                || self.additional_cost_payments.iter().any(|payment| {
+                    match payment.origin {
+                        AdditionalCostOrigin::Casualty
+                        | AdditionalCostOrigin::Offspring
+                        | AdditionalCostOrigin::Squad
+                        | AdditionalCostOrigin::Replicate
+                        | AdditionalCostOrigin::Conspire => false,
+                        AdditionalCostOrigin::Kicker
+                        | AdditionalCostOrigin::Bargain
+                        | AdditionalCostOrigin::Teamwork
+                        | AdditionalCostOrigin::Gift
+                        | AdditionalCostOrigin::Printed
+                        | AdditionalCostOrigin::Other => true,
+                    }
+                }))
     }
 
     fn record_instance_payment(&mut self, payment: AdditionalCostInstancePayment) {
@@ -4109,11 +4172,30 @@ impl ResolvedCoinBranches {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcceptedCounterPlacement {}
 
+/// CR 400.7 + CR 601.2d: which target each share of [`ResolvedAbility::distribution`]
+/// belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DivisionOrder {
+    /// Each share names its recipient and no more: the recipients aren't one per target
+    /// of the node, or an earlier version saved it.
+    #[default]
+    ByRecipient,
+    /// One share per target, in target order. The position tells two shares apart when
+    /// both name one object that left, came back and was chosen again.
+    ByTarget,
+}
+
+impl DivisionOrder {
+    fn is_by_recipient(&self) -> bool {
+        matches!(self, Self::ByRecipient)
+    }
+}
+
 /// Runtime ability data passed to effect handlers at resolution time.
 ///
 /// Serde goes through the derived implementation (`remote = "Self"`) plus the
 /// hand-written `Deserialize` below, which normalizes and validates the target
-/// occurrence pins and coin-branch correspondence of every decoded node —
+/// occurrence pins, division and coin-branch correspondence of every decoded node —
 /// whatever owner holds it (stack, resolution frames, pending casts, prompts) —
 /// before any reader sees it. Legacy unbound coin branches are never inferred.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -4304,6 +4386,15 @@ pub struct ResolvedAbility {
     /// controller while the instruction affects another player.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scoped_player: Option<PlayerId>,
+    /// CR 608.2b + CR 700.2: The declared target slot (numbered like
+    /// `illegal_target_slots`) that named `scoped_player`, when the resolution
+    /// bound it from this mode's one announced player ("target player returns a
+    /// card from their graveyard"). Stamped only by
+    /// `set_target_bound_player_recursive`; every other recursive binding clears
+    /// it. `targeting::scoped_player_target_is_illegal` reads that slot's verdict,
+    /// so an instruction about an illegal player does nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoped_player_target_slot: Option<usize>,
     /// The kind of ability this was (activated, triggered, static, etc.).
     /// Carried through from `AbilityDefinition` to allow resolution guards (e.g. skipping
     /// `BeginGame` abilities during normal stack resolution).
@@ -4445,6 +4536,9 @@ pub struct ResolvedAbility {
     /// Each entry maps a target to its assigned portion. Read at resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distribution: Option<Vec<(TargetRef, u32)>>,
+    /// CR 400.7 + CR 601.2d: which target each share of `distribution` belongs to.
+    #[serde(default, skip_serializing_if = "DivisionOrder::is_by_recipient")]
+    pub distribution_order: DivisionOrder,
     /// CR 601.2d + CR 603.3d: Unassigned division metadata carried from the
     /// definition until this stack object's targets and portions are announced.
     /// Distinct from `distribution`, which stores the completed assignment.
@@ -4556,17 +4650,18 @@ pub struct ResolvedAbility {
     /// accidentally bind to an amass-specific referent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amassed_army_object: Option<CostPaidObjectSnapshot>,
+    /// CR 603.12 + CR 608.2i: The permanent sacrificed to create this reflexive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sacrificed_object: Option<CostPaidObjectSnapshot>,
     /// CR 608.2c: Index of the printed ability this resolution came from on the
-    /// source object's ability list. Identifies "this ability" for per-turn
-    /// ordinary-resolution-condition tracking (`AbilityCondition::AbilityUseCountThisTurn`),
-    /// not an intervening-if condition under CR 603.4. `None` ONLY for
+    /// source object's ability list; an ability without one has no
+    /// `AbilityCondition::AbilityUseCountThisTurn` count (CR 603.4 does not apply:
+    /// it is not an intervening-if condition). `None` ONLY for
     /// synthesized/runtime-only abilities (prowess, firebending), which have no
     /// printed `abilities[]` entry to index. Activated abilities ARE stamped:
     /// both paths that put one on the stack — `casting_costs::push_ability_entry`
     /// and `planeswalker::push_loyalty_ability_entry` — assign this field
-    /// immediately before `push_to_stack`, and each pairs that stamp with the
-    /// `restrictions::record_ability_activation` call that keys
-    /// `GameState::activated_abilities_this_turn` by the SAME index.
+    /// immediately before `push_to_stack`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ability_index: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4722,6 +4817,9 @@ impl<'de> Deserialize<'de> for ResolvedAbility {
         ability
             .normalize_decoded_target_pins()
             .map_err(de::Error::custom)?;
+        ability
+            .normalize_decoded_division()
+            .map_err(de::Error::custom)?;
         // CR 702.21a: a ward trigger saved before the modifier recorded its
         // origin decodes as a printed "unless" cost.
         if ability.is_ward_counter() {
@@ -4811,6 +4909,7 @@ impl PartialEq for ResolvedAbility {
             controller: a_controller,
             original_controller: a_original_controller,
             scoped_player: a_scoped_player,
+            scoped_player_target_slot: a_scoped_player_target_slot,
             kind: a_kind,
             sub_ability: a_sub_ability,
             else_ability: a_else_ability,
@@ -4840,6 +4939,7 @@ impl PartialEq for ResolvedAbility {
             forward_result: a_forward_result,
             unless_pay: a_unless_pay,
             distribution: a_distribution,
+            distribution_order: a_distribution_order,
             distribute: a_distribute,
             player_scope: a_player_scope,
             starting_with: a_starting_with,
@@ -4849,6 +4949,7 @@ impl PartialEq for ResolvedAbility {
             cost_paid_objects: a_cost_paid_objects,
             effect_context_object: a_effect_context_object,
             amassed_army_object: a_amassed_army_object,
+            sacrificed_object: a_sacrificed_object,
             ability_index: a_ability_index,
             may_trigger_origin: a_may_trigger_origin,
             target_selection_mode: a_target_selection_mode,
@@ -4900,6 +5001,7 @@ impl PartialEq for ResolvedAbility {
             controller: b_controller,
             original_controller: b_original_controller,
             scoped_player: b_scoped_player,
+            scoped_player_target_slot: b_scoped_player_target_slot,
             kind: b_kind,
             sub_ability: b_sub_ability,
             else_ability: b_else_ability,
@@ -4929,6 +5031,7 @@ impl PartialEq for ResolvedAbility {
             forward_result: b_forward_result,
             unless_pay: b_unless_pay,
             distribution: b_distribution,
+            distribution_order: b_distribution_order,
             distribute: b_distribute,
             player_scope: b_player_scope,
             starting_with: b_starting_with,
@@ -4938,6 +5041,7 @@ impl PartialEq for ResolvedAbility {
             cost_paid_objects: b_cost_paid_objects,
             effect_context_object: b_effect_context_object,
             amassed_army_object: b_amassed_army_object,
+            sacrificed_object: b_sacrificed_object,
             ability_index: b_ability_index,
             may_trigger_origin: b_may_trigger_origin,
             target_selection_mode: b_target_selection_mode,
@@ -4995,6 +5099,7 @@ impl PartialEq for ResolvedAbility {
             && a_controller == b_controller
             && a_original_controller == b_original_controller
             && a_scoped_player == b_scoped_player
+            && a_scoped_player_target_slot == b_scoped_player_target_slot
             && a_kind == b_kind
             && a_sub_ability == b_sub_ability
             && a_else_ability == b_else_ability
@@ -5023,6 +5128,7 @@ impl PartialEq for ResolvedAbility {
             && a_forward_result == b_forward_result
             && a_unless_pay == b_unless_pay
             && a_distribution == b_distribution
+            && a_distribution_order == b_distribution_order
             && a_distribute == b_distribute
             && a_player_scope == b_player_scope
             && a_starting_with == b_starting_with
@@ -5037,6 +5143,7 @@ impl PartialEq for ResolvedAbility {
             }
             && a_effect_context_object == b_effect_context_object
             && a_amassed_army_object == b_amassed_army_object
+            && a_sacrificed_object == b_sacrificed_object
             && a_ability_index == b_ability_index
             && a_may_trigger_origin == b_may_trigger_origin
             && a_target_selection_mode == b_target_selection_mode
@@ -5452,6 +5559,7 @@ impl ResolvedAbility {
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -5581,6 +5689,7 @@ impl ResolvedAbility {
             controller,
             original_controller: None,
             scoped_player: None,
+            scoped_player_target_slot: None,
             kind: AbilityKind::default(),
             sub_ability: None,
             else_ability: None,
@@ -5611,6 +5720,7 @@ impl ResolvedAbility {
             forward_result: false,
             unless_pay: None,
             distribution: None,
+            distribution_order: DivisionOrder::default(),
             distribute: None,
             player_scope: None,
             starting_with: None,
@@ -5620,6 +5730,7 @@ impl ResolvedAbility {
             cost_paid_objects: Vec::new(),
             effect_context_object: None,
             amassed_army_object: None,
+            sacrificed_object: None,
             ability_index: None,
             may_trigger_origin: None,
             target_selection_mode: TargetSelectionMode::Chosen,
@@ -6232,6 +6343,7 @@ impl ResolvedAbility {
             .iter_mut()
             .chain(self.target_pins.iter_mut().flatten())
             .chain(self.context.delayed_watch_incarnation.iter_mut())
+            .chain(self.context.triggering_spell_target.iter_mut())
             .chain(self.force_block_attacker.iter_mut())
             .chain(self.context.granting_object.iter_mut())
             .chain(
@@ -6266,6 +6378,7 @@ impl ResolvedAbility {
             .iter_mut()
             .chain(self.effect_context_object.iter_mut())
             .chain(self.amassed_army_object.iter_mut())
+            .chain(self.sacrificed_object.iter_mut())
             .chain(
                 self.cost_paid_objects
                     .iter_mut()
@@ -6303,6 +6416,7 @@ impl ResolvedAbility {
             .iter_mut()
             .chain(self.effect_context_object.iter_mut())
             .chain(self.amassed_army_object.iter_mut())
+            .chain(self.sacrificed_object.iter_mut())
             .chain(
                 self.cost_paid_objects
                     .iter_mut()
@@ -6563,12 +6677,56 @@ impl ResolvedAbility {
         self.set_trigger_source_recursive(context);
     }
 
-    /// CR 701.27f: Propagate the source's captured transformation generation
+    /// CR 701.27g: Propagate the source's captured transformation generation
     /// through every branch of an activated or triggered ability.
     pub fn set_source_transformation_count_recursive(&mut self, count: Option<u32>) {
         self.context.source_transformation_count = count;
         for (_, child) in self.child_links_mut() {
             child.set_source_transformation_count_recursive(count);
+        }
+    }
+
+    /// CR 602.2a + CR 113.7a + CR 113.10: bind every "loses this ability"
+    /// removal in this chain to `announced`, the activated ability this chain
+    /// was announced from.
+    ///
+    /// CR 602.2a creates the ability on the stack at announcement with "the
+    /// text of the ability that created it", and CR 113.7a makes it independent
+    /// of its source from then on. So "this ability" is fixed here, while the
+    /// announced slot and the source's live `abilities` still agree. A response
+    /// that changes the source's ability list before resolution — Turn to Frog
+    /// removing every ability, Mirrorweave replacing them with a copied
+    /// creature's — cannot change which ability the removal names. The
+    /// binding rides the stack object itself, so a copy of the ability (CR
+    /// 707.10) and every continuation of the chain carry it unchanged.
+    ///
+    /// Only a removal the parser bound to the printed activated-ability track
+    /// (`ability_index: Some(_)`) is bound; `None` is the parser's "names no
+    /// activated ability" verdict and stays inert (CR 609.3). An existing
+    /// binding is never overwritten: the earliest announcement wins.
+    ///
+    /// CR 400.2: bound without its acquisition records, which the layer arm
+    /// ignores and which could name a card now in a hidden zone.
+    pub fn bind_source_ability_removal_recursive(&mut self, announced: &AbilityDefinition) {
+        if let Effect::GenericEffect {
+            static_abilities, ..
+        } = &mut self.effect
+        {
+            for modification in static_abilities
+                .iter_mut()
+                .flat_map(|static_def| static_def.modifications.iter_mut())
+            {
+                if let ContinuousModification::RemoveSourceAbility {
+                    ability_index: Some(_),
+                    ability: binding @ None,
+                } = modification
+                {
+                    *binding = Some(Box::new(announced.clone().without_acquisition()));
+                }
+            }
+        }
+        for (_, child) in self.child_links_mut() {
+            child.bind_source_ability_removal_recursive(announced);
         }
     }
 
@@ -7397,6 +7555,30 @@ impl ResolvedAbility {
         }
     }
 
+    /// CR 603.12: Repeated creation markers belong to the same reflexive
+    /// body. A later sacrifice starts its own history.
+    pub(crate) fn set_sacrificed_object_recursive(
+        &mut self,
+        snapshot: Option<&CostPaidObjectSnapshot>,
+    ) {
+        self.sacrificed_object = snapshot.cloned();
+        let inherited = if matches!(self.effect, Effect::Sacrifice { .. }) {
+            None
+        } else {
+            snapshot
+        };
+        for (_, child) in self.child_links_mut() {
+            child.set_sacrificed_object_recursive(inherited);
+        }
+    }
+
+    /// CR 608.2i: A reflexive reads its own sacrifice before any inherited payment.
+    pub(crate) fn sacrificed_or_cost_paid_object(&self) -> Option<&CostPaidObjectSnapshot> {
+        self.sacrificed_object
+            .as_ref()
+            .or(self.cost_paid_object.as_ref())
+    }
+
     /// CR 701.47c + CR 608.2c: Stamp the Army chosen by an amass instruction
     /// across every continuation branch in this resolution.
     pub fn set_amassed_army_object_recursive(&mut self, snapshot: CostPaidObjectSnapshot) {
@@ -7421,9 +7603,31 @@ impl ResolvedAbility {
     /// local ability chain. This intentionally does not change `controller`.
     pub fn set_scoped_player_recursive(&mut self, player: PlayerId) {
         self.scoped_player = Some(player);
+        self.scoped_player_target_slot = None;
         self.context.trigger_bound_player = None;
         for (_, child) in self.child_links_mut() {
             child.set_scoped_player_recursive(player);
+        }
+    }
+
+    /// CR 608.2b + CR 700.2: bind the chain to the one player its mode announced as a
+    /// target, and record the declared slot that named them (`scoped_player_target_slot`).
+    pub fn set_target_bound_player_recursive(&mut self, player: PlayerId, slot: Option<usize>) {
+        self.scoped_player = Some(player);
+        self.scoped_player_target_slot = slot;
+        self.context.trigger_bound_player = None;
+        for (_, child) in self.child_links_mut() {
+            child.set_target_bound_player_recursive(player, slot);
+        }
+    }
+
+    /// Forget which declared slot named `scoped_player` across the chain. The slot
+    /// numbers one resolution's targets, so a chain that kept its binding (a delayed
+    /// payload) must not read another resolution's verdicts through it.
+    pub fn clear_scoped_player_target_slot_recursive(&mut self) {
+        self.scoped_player_target_slot = None;
+        for (_, child) in self.child_links_mut() {
+            child.clear_scoped_player_target_slot_recursive();
         }
     }
 
@@ -7433,6 +7637,7 @@ impl ResolvedAbility {
     /// trigger's, not a `player_scope` seat leg's (`SpellContext::trigger_bound_player`).
     pub fn set_trigger_bound_player_recursive(&mut self, player: PlayerId) {
         self.scoped_player = Some(player);
+        self.scoped_player_target_slot = None;
         self.context.trigger_bound_player = Some(player);
         for (_, child) in self.child_links_mut() {
             child.set_trigger_bound_player_recursive(player);
@@ -7811,6 +8016,35 @@ impl ResolvedAbility {
         }
         if let Some(else_branch) = self.else_ability.as_mut() {
             else_branch.inherit_ability_index_recursive(index);
+        }
+    }
+
+    /// CR 608.2c: the announced usage key pair of [`Self::inherit_ability_index`]:
+    /// a sub-ability shares its parent's announced identity. Takes `parent_key`
+    /// unless this node already carries its own key, which is never clobbered.
+    pub fn inherit_announced_usage_key(
+        &mut self,
+        parent_key: Option<&crate::types::game_state::AbilityUsageKey>,
+    ) {
+        if self.announced_usage_key.is_none() {
+            self.announced_usage_key = parent_key.cloned().map(Box::new);
+        }
+    }
+
+    /// CR 608.2c: [`Self::inherit_announced_usage_key`] applied down every
+    /// `sub_ability` / `else_ability` link, as
+    /// [`Self::inherit_ability_index_recursive`] applies the index.
+    pub fn inherit_announced_usage_key_recursive(
+        &mut self,
+        parent_key: Option<&crate::types::game_state::AbilityUsageKey>,
+    ) {
+        self.inherit_announced_usage_key(parent_key);
+        let key = self.announced_usage_key.clone();
+        if let Some(sub) = self.sub_ability.as_mut() {
+            sub.inherit_announced_usage_key_recursive(key.as_deref());
+        }
+        if let Some(else_branch) = self.else_ability.as_mut() {
+            else_branch.inherit_announced_usage_key_recursive(key.as_deref());
         }
     }
 

@@ -5,14 +5,14 @@ use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityTag, ActivationRestriction, CastTimingPermission,
     CastingPermission, CastingRestriction, CommanderOwnership, ControllerRef, CostCategory,
-    FilterProp, ParsedCondition, QuantityExpr, RestrictionPlayerScope, SpellCastingOptionKind,
-    StaticDefinition, TargetFilter, TypeFilter,
+    FilterProp, ParsedCondition, QuantityExpr, ResolvedAbility, RestrictionPlayerScope,
+    SpellCastingOptionKind, StaticDefinition, TargetFilter, TypeFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
-    AbilityUsageKey, BattlefieldEntryRecord, CastOccurrence, CastTimingRoute, CastingVariant,
-    EntryTokenStatus,
+    AbilityResolutionKey, AbilityUsageKey, BattlefieldEntryRecord, CastOccurrence, CastTimingRoute,
+    CastingVariant, EntryTokenStatus,
 };
 use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost};
@@ -304,7 +304,7 @@ pub fn flash_timing_cost(
 /// no claim.
 ///
 /// The object's current characteristics are read: a face chosen later in the
-/// cast (CR 709.3, CR 715.3a) is not projected, and a fused split spell is
+/// cast (CR 709.3, CR 716.3a) is not projected, and a fused split spell is
 /// read unfused. While the object's own cast is being proposed (its mode
 /// prompt, for example), it keeps its origin zone, so the answer is the one its
 /// proposal got. The zone holds until `finalize_cast`, but a cost paid before
@@ -539,12 +539,16 @@ pub(crate) fn spell_cast_record_for(
         // trigger-filter evaluation (e.g. "your first spell with {X} in its
         // mana cost each turn") does not need to re-examine the spell object.
         has_x_in_cost: crate::game::casting_costs::cost_has_x(&obj.mana_cost),
-        // CR 715.2a: Capture whether the cast-time object has Adventure
+        // CR 716.2a: Capture whether the cast-time object has Adventure
         // characteristics; this is distinct from casting the Adventure face.
         has_adventure: obj.back_face.as_ref().is_some_and(|face| {
             face.layout_kind == Some(crate::types::card::LayoutKind::Adventure)
         }),
         from_zone,
+        // CR 400.1 + CR 400.3 + CR 707.12: A copy starts in the original
+        // card's zone, which can belong to a different player than the copy.
+        from_zone_owner: (from_zone.is_per_player() && !obj.created_outside_game)
+            .then(|| CastOrigin::effective(obj).zone_owner),
         // CR 702.185c: Capture the alternative-cast variant so per-turn
         // spell-history conditions ("a spell was warped this turn") can
         // resolve after the spell has left the stack.
@@ -558,8 +562,8 @@ pub(crate) fn spell_cast_record_for(
         // CR 601.2a + CR 707.13: an outside-the-game copy is staged in a zone but
         // is not cast from it; every "cast from [zone]" record predicate reads this.
         from_outside_game: obj.created_outside_game,
-        // CR 722.3d + CR 601.2i: capture the prepare-spell designation the
-        // spell has as it becomes cast (the CR 722.3c linked copy's marker), so
+        // CR 723.3d + CR 601.2i: capture the prepare-spell designation the
+        // spell has as it becomes cast (the CR 723.3c linked copy's marker), so
         // `FilterProp::PrepareSpell` and its negation are exact on the history
         // record after the spell leaves the stack. Unconditional on zone: the
         // live candidate seam projects the linked copy while it still waits in
@@ -709,7 +713,7 @@ pub fn record_sacrifice(
 
 /// CR 608.2i: the entry-time snapshot record [`record_battlefield_entry`] pushes for
 /// `obj`. Extracted (behaviour-identical, field-for-field) so a READ-ONLY caller — the
-/// CR 732.2a loop firewall's class-exclusion test — can ask
+/// CR 733.2a loop firewall's class-exclusion test — can ask
 /// [`battlefield_entry_matches_filter`] about an object without `&mut GameState`.
 /// `record_battlefield_entry` is its other caller, so the field list has ONE authority.
 pub(crate) fn battlefield_entry_record_for(
@@ -1222,7 +1226,7 @@ pub(crate) fn energy_available_for_payment(
         .map_or(0, |payer| payer.energy.saturating_sub(held))
 }
 
-/// CR 701.26a: Tap `id` to pay a cost, honoring any `StaticMode::CantTap`
+/// CR 701.26a + CR 118.1: `payer` taps `id` to pay a cost, honoring any `StaticMode::CantTap`
 /// ("can't become tapped") restriction. Single authority for every cost-driven
 /// creature/permanent tap ({T} activation costs, convoke, crew, station, saddle,
 /// harmonize, tap-N additional costs, {T} mana abilities) so the restriction is
@@ -1237,6 +1241,7 @@ pub(crate) fn energy_available_for_payment(
 /// commit.
 pub(crate) fn tap_permanent_for_cost(
     state: &mut crate::types::game_state::GameState,
+    payer: PlayerId,
     id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
@@ -1253,7 +1258,7 @@ pub(crate) fn tap_permanent_for_cost(
     )
     .map_err(|error| EngineError::InvalidAction(error.to_string()))?
     {
-        events.push(GameEvent::permanent_tapped(state, id, None));
+        events.push(GameEvent::permanent_tapped(state, id, Some(payer), None));
     }
     Ok(())
 }
@@ -1333,6 +1338,20 @@ pub fn ability_usage_key(
     let definition =
         super::casting::activation_ability_definition(state, source_id, ability_index)?;
     Some(ability_usage_key_for_definition(source_id, &definition))
+}
+
+/// CR 602.2a + CR 113.2c: the key a resolution of `ability` is counted under:
+/// its announced usage key when it carries one, else its source and stamped slot;
+/// an ability with no slot is not counted.
+pub fn ability_resolution_key(ability: &ResolvedAbility) -> Option<AbilityResolutionKey> {
+    let ability_index = ability.ability_index?;
+    Some(match ability.announced_usage_key.clone() {
+        Some(key) => AbilityResolutionKey::Activated(key),
+        None => AbilityResolutionKey::Indexed {
+            source: ability.source_id,
+            ability_index,
+        },
+    })
 }
 
 /// CR 602.2a + CR 602.5c: normalize the definition's `(cost, effect,
@@ -1863,7 +1882,7 @@ fn activation_restriction_applies(
                 evaluate_condition_for_granter(state, player, source_id, granting_object, cond)
             })
         }
-        // CR 719.3c: Only activatable while the source Case is solved.
+        // CR 720.3c: Only activatable while the source Case is solved.
         ActivationRestriction::IsSolved => state
             .objects
             .get(&source_id)
@@ -1875,8 +1894,8 @@ fn activation_restriction_applies(
             .objects
             .get(&source_id)
             .is_some_and(|obj| obj.harnessed),
-        // CR 716.2a: "[Cost]: Level N" activates only while the Class is level N-1.
-        // CR 716.2d: a source with no stored level is level 1, so a Class copy
+        // CR 717.2a: "[Cost]: Level N" activates only while the Class is level N-1.
+        // CR 717.2d: a source with no stored level is level 1, so a Class copy
         // (Mirrormade) can gain its first level like any printed Class.
         ActivationRestriction::ClassLevelIs { level } => state
             .objects
@@ -1894,7 +1913,7 @@ fn activation_restriction_applies(
                 .unwrap_or(0);
             count >= *minimum && maximum.is_none_or(|max| count <= max)
         }
-        // CR 721.2a: "{N+}[abilities]" gate — activatable when the source has `minimum`
+        // CR 722.2a: "{N+}[abilities]" gate — activatable when the source has `minimum`
         // (and at most `maximum`, if specified) counters matching `counters`.
         // `CounterMatch::Any` sums across every counter type on the source;
         // `OfType(ct)` reads a single type. Mirrors `StaticCondition::HasCounters`
@@ -2576,7 +2595,7 @@ fn evaluate_condition_for_granter(
         // CR 702.131c: The city's blessing is a player designation that effects
         // and restrictions may identify.
         ParsedCondition::HasCityBlessing => state.city_blessing.contains(&player),
-        // CR 725.1: "if you're the monarch" reads the monarch designation off
+        // CR 726.1: "if you're the monarch" reads the monarch designation off
         // the activating player (CR 109.5), not off the source's controller —
         // CR 602.2 can let someone else activate the ability. If no player
         // is the monarch, the leaf is false.
@@ -5074,6 +5093,7 @@ mod tests {
                 has_x_in_cost: false,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: crate::types::game_state::CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -5114,6 +5134,7 @@ mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -5132,6 +5153,7 @@ mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -5150,6 +5172,7 @@ mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -6033,7 +6056,7 @@ mod tests {
         let mut state = crate::types::game_state::GameState::new_two_player(42);
         let restricted = creature_with_cant_tap(&mut state);
         let mut events = Vec::new();
-        let result = tap_permanent_for_cost(&mut state, restricted, &mut events);
+        let result = tap_permanent_for_cost(&mut state, PlayerId(0), restricted, &mut events);
         assert!(
             result.is_err(),
             "a can't-become-tapped creature can't pay a tap cost"
@@ -6066,7 +6089,7 @@ mod tests {
             .core_types
             .push(CoreType::Creature);
         let mut events = Vec::new();
-        assert!(tap_permanent_for_cost(&mut state, plain, &mut events).is_ok());
+        assert!(tap_permanent_for_cost(&mut state, PlayerId(0), plain, &mut events).is_ok());
         assert!(state.objects.get(&plain).unwrap().tapped);
         assert_eq!(events.len(), 1, "unrestricted tap emits PermanentTapped");
     }
@@ -6079,6 +6102,7 @@ mod tests {
         // CR 701.26a: an effect can't tap the creature — process_one_tap no-ops.
         crate::game::effects::tap_untap::process_one_tap(
             &mut state,
+            PlayerId(0),
             restricted,
             restricted,
             &mut events,

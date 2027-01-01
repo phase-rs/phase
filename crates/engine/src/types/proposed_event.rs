@@ -504,6 +504,8 @@ impl ProposedEvent {
 /// the event is accepted, including display metadata that is not copiable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyTokenSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
     pub values: Box<CopiableValues>,
     /// Display routing of the copy source (see [`DisplayIdentity`]). CR 111.1 +
     /// CR 707.2: carries the exact token-art pointer when the source is itself a
@@ -597,6 +599,9 @@ impl CopyTokenSpec {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopiedDoubleFaces {
     pub hidden: Box<BackFaceData>,
+    /// CR 208.4b: power and toughness of `hidden` without a perpetual bonus.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_perpetual_base_pt: Option<(i32, i32)>,
     pub up: CopiedFaceUp,
 }
 
@@ -604,11 +609,11 @@ pub struct CopiedDoubleFaces {
 /// object showed it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CopiedFaceUp {
-    /// CR 712.8d: the front face.
+    /// CR 712.6c: the front face.
     Front,
-    /// CR 712.8e: a nonmodal double-faced permanent's back face (`transformed`).
+    /// CR 712.6d: a nonmodal double-faced permanent's back face (`transformed`).
     TransformedBack,
-    /// CR 712.8f: a modal double-faced permanent's back face (`modal_back_face`).
+    /// CR 712.6e: a modal double-faced permanent's back face (`modal_back_face`).
     ModalBack,
 }
 
@@ -865,7 +870,7 @@ pub enum ProposedEvent {
         /// interactive route) stays the ownership input.
         #[serde(default, skip_serializing_if = "EntryOwnershipActor::is_unrecorded")]
         ownership_actor: EntryOwnershipActor,
-        /// CR 701.24a + CR 730.3: whether this move is the move component of a
+        /// CR 701.24a + CR 731.3: whether this move is the move component of a
         /// "shuffle [set] into [library]" operation whose chained `Shuffle`
         /// randomizes the library. Its library position is then transient, so
         /// a merged permanent's components share it instead of each taking the
@@ -876,7 +881,7 @@ pub enum ProposedEvent {
             skip_serializing_if = "phase_ast::types::ability::LibraryShuffleMode::is_per_object"
         )]
         library_shuffle: crate::types::ability::LibraryShuffleMode,
-        /// CR 730.3 + CR 903.9c: a physical move approved separately from
+        /// CR 731.3 + CR 903.9c: a physical move approved separately from
         /// this permanent's logical departure, which has not yet happened.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         merged_departure: Option<ObjectIncarnationRef>,
@@ -2761,6 +2766,7 @@ mod tests {
 
     fn batch_spec(name: &str) -> Box<TokenSpec> {
         Box::new(TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -3077,6 +3083,7 @@ mod tests {
 
     fn token_spec_with(attack_request: TokenAttackRequest) -> TokenSpec {
         TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -3115,6 +3122,7 @@ mod tests {
             Zone::Battlefield,
         );
         CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
@@ -3231,6 +3239,7 @@ mod tests {
         };
         let faces = CopiedDoubleFaces {
             hidden: Box::new(hidden),
+            hidden_perpetual_base_pt: None,
             up: CopiedFaceUp::TransformedBack,
         };
         spec.double_faced = Some(faces.clone());

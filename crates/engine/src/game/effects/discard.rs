@@ -1068,14 +1068,21 @@ fn specific_discard_cards(state: &GameState, ability: &ResolvedAbility) -> Optio
     // `GameState::last_parent_target_missing_reason`). So: enter the specific-
     // targets loop (a no-op when `specific_targets` is empty, which IS the
     // desired Thoughtseize behavior) whenever either the original condition
-    // holds, OR the parent reveal-choice explicitly found nothing to choose.
+    // holds, OR the parent choice explicitly found nothing to choose.
+    // CR 608.2c + CR 609.3: `ChooseFromZone` is the same case one node on: "You
+    // choose one of them. That player discards that card." after a reveal of no
+    // cards (Mire's Toll with no Swamps) names no card, so nothing is discarded.
     // Any OTHER empty-`specific_targets`, declared/object-bound discard falls
     // through to the generic hand-choice/random path (`None`), exactly as
     // before #4950's broken fix.
-    let parent_reveal_choice_found_nothing =
-        ability.parent_target_missing_reason == Some(ParentTargetMissingReason::RevealHandChoice);
+    let parent_choice_found_nothing = matches!(
+        ability.parent_target_missing_reason,
+        Some(
+            ParentTargetMissingReason::RevealHandChoice | ParentTargetMissingReason::ChooseFromZone
+        )
+    );
     ((!specific_targets.is_empty() && (declared_target_discard || object_bound_discard))
-        || (object_bound_discard && parent_reveal_choice_found_nothing))
+        || (object_bound_discard && parent_choice_found_nothing))
         .then_some(specific_targets)
 }
 
@@ -1444,7 +1451,7 @@ pub(crate) enum RandomDiscardOutcome {
 /// effect-caused.
 ///
 /// RNG: `state.rng` — the seeded, replay-deterministic game RNG. Never
-/// `rand::thread_rng()`: a replayed game (and the CR 732.2a loop replay) must
+/// `rand::thread_rng()`: a replayed game (and the CR 733.2a loop replay) must
 /// reproduce the identical discards, and a thread RNG would desync them.
 ///
 /// `cause` is REQUIRED and has no default. Sharing one helper across an effect
@@ -1586,6 +1593,46 @@ pub(crate) fn discard_with_cause_and_frame(
     .0
 }
 
+/// CR 701.9a + CR 614.6: check both the discard and the move it lowers to
+/// before relying on a hand card to pay a later graveyard cost.
+pub(crate) fn cost_discard_may_be_replaced(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> bool {
+    [
+        propose_discard(object_id, player, None, DiscardCause::Cost, None),
+        ProposedEvent::zone_change(object_id, Zone::Hand, Zone::Graveyard, None),
+    ]
+    .iter()
+    .any(|event| {
+        !replacement::find_applicable_replacements(
+            state,
+            event,
+            replacement::replacement_registry(),
+        )
+        .is_empty()
+    })
+}
+
+fn propose_discard(
+    object_id: ObjectId,
+    player: PlayerId,
+    source_id: Option<ObjectId>,
+    cause: DiscardCause,
+    discard_frame: Option<crate::types::identifiers::DiscardFrameId>,
+) -> ProposedEvent {
+    ProposedEvent::Discard {
+        player_id: player,
+        object_id,
+        source_id,
+        source_controller: None,
+        caused_by_effect: cause == DiscardCause::Effect,
+        discard_frame,
+        applied: HashSet::new(),
+    }
+}
+
 fn route_discard(
     state: &mut GameState,
     object_id: ObjectId,
@@ -1637,15 +1684,7 @@ fn route_discard(
         }
         return (DiscardOutcome::Complete, None);
     }
-    let proposed = ProposedEvent::Discard {
-        player_id: player,
-        object_id,
-        source_id,
-        source_controller: None,
-        caused_by_effect: cause == DiscardCause::Effect,
-        discard_frame,
-        applied: HashSet::new(),
-    };
+    let proposed = propose_discard(object_id, player, source_id, cause, discard_frame);
     match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(event) => match event {
             ProposedEvent::Discard {
@@ -1768,7 +1807,7 @@ mod random_discard_authority_tests {
 
     /// The RNG must be the seeded, replay-deterministic `state.rng` — NOT a
     /// thread RNG. Two games with the same seed must discard the same cards,
-    /// or a replayed game (and the CR 732.2a accept-time loop replay) desyncs.
+    /// or a replayed game (and the CR 733.2a accept-time loop replay) desyncs.
     /// A `thread_rng` implementation passes the count test above but fails this.
     #[test]
     fn discard_at_random_is_seed_deterministic() {

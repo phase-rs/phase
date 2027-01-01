@@ -512,7 +512,7 @@ fn route_activated_modes(
                 source_id,
                 player,
                 Some(crate::types::events::Targeter::Ability(
-                    crate::types::ability::StackAbilityKind::Activated,
+                    crate::types::events::AbilityTargeter::announced_activation(),
                 )),
                 events,
             );
@@ -618,7 +618,7 @@ pub(super) fn resolve_random_modal_trigger(
     source_id: ObjectId,
     modal: crate::types::ability::ModalChoice,
     mode_abilities: Vec<crate::types::ability::AbilityDefinition>,
-    unavailable_modes: &[usize],
+    unavailable_modes: &[crate::types::game_state::UnavailableMode],
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<WaitingFor>, EngineError> {
     // CR 603.3c + CR 700.2b: no mode can be chosen, or an "up to" draw chose
@@ -696,6 +696,9 @@ fn carry_trigger_provenance(
     }
     if let Some(snapshot) = &pending.cost_paid_object {
         chosen.set_cost_paid_object_recursive(snapshot.clone());
+    }
+    if let Some(snapshot) = &pending.sacrificed_object {
+        chosen.set_sacrificed_object_recursive(Some(snapshot));
     }
     if chosen.unless_pay.is_none() {
         chosen.unless_pay.clone_from(&pending.unless_pay);

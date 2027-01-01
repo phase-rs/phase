@@ -14,7 +14,8 @@ use engine::game::deck_validation::{
 };
 use engine::game::gap_analysis::{analyze_gaps, GapClass};
 use engine::types::ability::{
-    AbilityTag, ContinuousModification, Effect, FilterProp, TargetChoiceTiming, TargetFilter,
+    is_loyalty_ability_cost, AbilityCost, AbilityTag, ContinuousModification, CostCategory, Effect,
+    FilterProp, StaticCondition, TargetChoiceTiming, TargetFilter, TriggerConstraint,
 };
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
@@ -22,6 +23,7 @@ use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
 use engine::types::counter::{CounterMatch, CounterType};
 use engine::types::format::{GameFormat, SelectedFormat};
 use engine::types::keywords::Keyword;
+use engine::types::phase::Phase;
 use engine::types::statics::StaticMode;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
@@ -914,6 +916,212 @@ fn face_yourself_stale_census_row_is_retired() {
     assert!(after[FACE_YOURSELF_KEY].gap_details.is_empty());
 }
 
+/// A printed face that is not in the committed fixture, as MTGJSON states it.
+struct PrintedFace {
+    name: &'static str,
+    mana_cost: &'static str,
+    mana_value: f64,
+    colors: &'static [&'static str],
+    type_line: &'static str,
+    supertypes: &'static [&'static str],
+    types: &'static [&'static str],
+    subtypes: &'static [&'static str],
+    power_toughness: Option<(&'static str, &'static str)>,
+    layout: &'static str,
+    keywords: Option<&'static [&'static str]>,
+    text: &'static str,
+}
+
+/// Build the face through the production MTGJSON -> Oracle path from its verbatim
+/// Oracle text, printed characteristics and MTGJSON keyword names.
+fn printed_face(card: &PrintedFace) -> CardFace {
+    use engine::database::mtgjson::{AtomicCard, AtomicIdentifiers, SetRelatedCards};
+    let strings = |items: &[&str]| {
+        items
+            .iter()
+            .map(|item| item.to_string())
+            .collect::<Vec<_>>()
+    };
+    let atomic = AtomicCard {
+        name: card.name.to_string(),
+        mana_cost: Some(card.mana_cost.to_string()),
+        colors: strings(card.colors),
+        color_identity: strings(card.colors),
+        power: card.power_toughness.map(|(power, _)| power.to_string()),
+        toughness: card
+            .power_toughness
+            .map(|(_, toughness)| toughness.to_string()),
+        loyalty: None,
+        defense: None,
+        text: Some(card.text.to_string()),
+        layout: card.layout.to_string(),
+        type_line: Some(card.type_line.to_string()),
+        types: strings(card.types),
+        subtypes: strings(card.subtypes),
+        supertypes: strings(card.supertypes),
+        keywords: card.keywords.map(strings),
+        side: None,
+        face_name: None,
+        mana_value: card.mana_value,
+        legalities: Default::default(),
+        leadership_skills: None,
+        printings: Vec::new(),
+        rulings: Vec::new(),
+        is_game_changer: false,
+        identifiers: AtomicIdentifiers {
+            scryfall_oracle_id: None,
+            scryfall_id: None,
+        },
+        foreign_data: Vec::new(),
+        related_cards: SetRelatedCards::default(),
+    };
+    engine::database::synthesis::build_oracle_face(&atomic, None)
+}
+
+const RADHA_HEART_OF_KELD: PrintedFace = PrintedFace {
+    name: "Radha, Heart of Keld",
+    mana_cost: "{1}{R}{G}",
+    mana_value: 3.0,
+    colors: &["G", "R"],
+    type_line: "Legendary Creature — Elf Warrior",
+    supertypes: &["Legendary"],
+    types: &["Creature"],
+    subtypes: &["Elf", "Warrior"],
+    power_toughness: Some(("3", "3")),
+    layout: "normal",
+    keywords: None,
+    text: "During your turn, Radha has first strike.\nYou may look at the top card of your library any time, and you may play lands from the top of your library.\n{4}{R}{G}: Radha gets +X/+X until end of turn, where X is the number of lands you control.",
+};
+
+const CASE_OF_THE_LOCKED_HOTHOUSE: PrintedFace = PrintedFace {
+    name: "Case of the Locked Hothouse",
+    mana_cost: "{3}{G}",
+    mana_value: 4.0,
+    colors: &["G"],
+    type_line: "Enchantment — Case",
+    supertypes: &[],
+    types: &["Enchantment"],
+    subtypes: &["Case"],
+    power_toughness: None,
+    layout: "case",
+    keywords: Some(&["Solved"]),
+    text: "You may play an additional land on each of your turns.\nTo solve — You control seven or more lands. (If unsolved, solve at the beginning of your end step.)\nSolved — You may look at the top card of your library any time, and you may play lands and cast creature and enchantment spells from the top of your library.",
+};
+
+const CASE_OF_THE_LOST_WITNESS: PrintedFace = PrintedFace {
+    name: "Case of the Lost Witness",
+    mana_cost: "{1}{U}",
+    mana_value: 2.0,
+    colors: &["U"],
+    type_line: "Enchantment — Case",
+    supertypes: &[],
+    types: &["Enchantment"],
+    subtypes: &["Case"],
+    power_toughness: None,
+    layout: "case",
+    keywords: Some(&["Conjure", "Solved"]),
+    text: "When this Case enters, conjure four cards named Fblthp, the Lost into your library, then shuffle. Draw a card.\nTo solve — You control a legendary Homunculus.\nSolved — You may look at the top card of your library any time and you may play lands and cast spells from the top of your library.",
+};
+
+fn has_look_and_library_permission(face: &CardFace) -> bool {
+    let has =
+        |wanted: fn(&StaticMode) -> bool| face.static_abilities.iter().any(|s| wanted(&s.mode));
+    has(|mode| matches!(mode, StaticMode::MayLookAtTopOfLibrary { .. }))
+        && has(|mode| matches!(mode, StaticMode::TopOfLibraryCastPermission { .. }))
+}
+
+/// The `missing_effect` row of `card` (the dropped "and you may play ... from the
+/// top of your library." conjunct) is retired: the sentence lowers to the look
+/// static and the play permission, the committed registry leaves the exported
+/// face unmarked, and coverage reports it supported with no gap.
+fn assert_look_and_permission_row_retired(card: &PrintedFace) {
+    let key = card.name.to_lowercase();
+    let key = key.as_str();
+    let face = printed_face(card);
+    // Reach guard: the verdict below is on the parse that carries both permissions.
+    assert!(
+        has_look_and_library_permission(&face),
+        "{key}: {:?}",
+        face.static_abilities
+    );
+    let raw: Map<String, Value> = [(key.to_string(), serde_json::to_value(face).unwrap())]
+        .into_iter()
+        .collect();
+
+    let old = one_row(key, MisparseClass::MissingEffect);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[key].supported, "{key}");
+    assert_eq!(handlers(&before[key]), ["Misparse:missing_effect"], "{key}");
+
+    assert!(
+        ConfirmedMisparses::committed().get(key).is_none(),
+        "{key}: the row is deleted with the fix"
+    );
+    let committed = stamped_export(&marked, ConfirmedMisparses::committed());
+    let after = report(&database(&committed));
+    assert!(after[key].supported, "{key}: {:?}", after[key].gap_details);
+    assert!(after[key].gap_details.is_empty(), "{key}");
+}
+
+/// Radha, Heart of Keld: "You may look at the top card of your library any time,
+/// and you may play lands from the top of your library."
+/// Runtime witness: `top_of_library_look_and_play_permission.rs`.
+#[test]
+fn radha_heart_of_keld_census_row_is_retired() {
+    assert_look_and_permission_row_retired(&RADHA_HEART_OF_KELD);
+}
+
+/// Case of the Locked Hothouse and Case of the Lost Witness print the same sentence
+/// behind "Solved — ". Both permissions parse, gated on the Case being solved
+/// (CR 702.169b), and the "To solve" trigger is limited to its controller's end
+/// step (CR 720.3a), so the rows that cited each clause are gone. Runtime
+/// witnesses: `case_solves_only_on_your_end_step.rs` for the "To solve" line, and
+/// `top_of_library_look_and_play_permission.rs`
+/// (`case_of_the_locked_hothouse_grants_library_plays_only_once_solved`,
+/// `case_of_the_lost_witness_grants_library_plays_only_once_solved`) for the
+/// Solved line.
+#[test]
+fn solved_look_and_permission_case_rows_are_retired() {
+    for card in [&CASE_OF_THE_LOCKED_HOTHOUSE, &CASE_OF_THE_LOST_WITNESS] {
+        let face = printed_face(card);
+        for static_ability in &face.static_abilities {
+            if matches!(
+                static_ability.mode,
+                StaticMode::MayLookAtTopOfLibrary { .. }
+                    | StaticMode::TopOfLibraryCastPermission { .. }
+            ) {
+                assert_eq!(
+                    static_ability.condition,
+                    Some(StaticCondition::SourceIsSolved),
+                    "{}: {static_ability:?}",
+                    card.name
+                );
+            }
+        }
+
+        let solve = face
+            .triggers
+            .iter()
+            .find(|trigger| {
+                trigger
+                    .execute
+                    .as_deref()
+                    .is_some_and(|ability| matches!(*ability.effect, Effect::SolveCase))
+            })
+            .unwrap_or_else(|| panic!("{}: no solve trigger", card.name));
+        assert_eq!(solve.phase, Some(Phase::End), "{}", card.name);
+        assert_eq!(
+            solve.constraint,
+            Some(TriggerConstraint::OnlyDuringYourTurn),
+            "{}",
+            card.name
+        );
+
+        assert_look_and_permission_row_retired(card);
+    }
+}
+
 /// Thieving Skydiver's census row ("X can't be 0." and "If that artifact is an
 /// Equipment, attach it to this creature.") is retired: both clauses now parse
 /// and behave per Oracle (`thieving_skydiver_kicked_steal`).
@@ -1083,6 +1291,41 @@ fn krarks_thumb_stale_census_row_is_retired() {
     let before = report(&database(&marked));
     assert!(!before[KEY].supported);
     assert_eq!(handlers(&before[KEY]), ["Misparse:missing_effect"]);
+
+    let restored = stamped_export(&marked, committed);
+    assert_eq!(restored, raw);
+}
+
+/// Hidetsugu's Second Rite: "If target player has exactly 10 life, Hidetsugu's Second Rite
+/// deals 10 damage to that player." The parse targets the player the condition names and
+/// reads that player's life total as the spell resolves (CR 115.1a, CR 608.2c). Runtime
+/// evidence lives in `hidetsugus_second_rite.rs`.
+#[test]
+fn hidetsugus_second_rite_census_row_is_retired() {
+    const KEY: &str = "hidetsugu's second rite";
+    let committed = ConfirmedMisparses::committed();
+    assert_eq!(committed.class_of(KEY), None, "the fixed row is retired");
+
+    let raw: Map<String, Value> = [(KEY.to_string(), fixture()[KEY].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db
+        .get_face_by_name(KEY)
+        .expect("Hidetsugu's Second Rite fixture");
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture has no marker"
+    );
+    let current = report(&db);
+    assert!(current[KEY].supported, "{:?}", current[KEY].gap_details);
+    assert!(current[KEY].gap_details.is_empty());
+
+    let old = one_row(KEY, MisparseClass::ConditionWrong);
+    let marked = stamped_export(&raw, &old);
+    let before = report(&database(&marked));
+    assert!(!before[KEY].supported);
+    assert_eq!(handlers(&before[KEY]), ["Misparse:condition_wrong"]);
 
     let restored = stamped_export(&marked, committed);
     assert_eq!(restored, raw);
@@ -1311,7 +1554,7 @@ fn dan_lewis_census_row_is_retired() {
     assert_additive_equipment_row_retired("dan lewis");
 }
 
-fn assert_counter_card_row_retired(key: &str, class: MisparseClass) {
+fn assert_released_census_row_retired(key: &str, class: MisparseClass) {
     let committed = ConfirmedMisparses::committed();
     assert_eq!(
         committed.class_of(key),
@@ -1340,6 +1583,11 @@ fn assert_counter_card_row_retired(key: &str, class: MisparseClass) {
     assert_eq!(stamped_export(&marked, committed), raw, "{key}");
 }
 
+#[test]
+fn chaos_mutation_census_row_is_retired() {
+    assert_released_census_row_retired("chaos mutation", MisparseClass::WrongZone);
+}
+
 /// Runtime witnesses live in `census_release_counter_cards.rs`.
 #[test]
 fn counter_card_census_rows_are_retired() {
@@ -1358,7 +1606,170 @@ fn counter_card_census_rows_are_retired() {
         ("the knight of weeks", MisparseClass::WrongCount),
         ("white mana battery", MisparseClass::WrongCount),
     ] {
-        assert_counter_card_row_retired(key, class);
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `census_release_hand_token_cards.rs`.
+#[test]
+fn hand_token_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("bandit's talent", MisparseClass::WrongPlayer),
+        ("borrowed knowledge", MisparseClass::TargetWrong),
+        ("eruth, tormented prophet", MisparseClass::DroppedQualifier),
+        ("flamehold grappler", MisparseClass::WrongDuration),
+        ("gerrard capashen", MisparseClass::TargetWrong),
+        ("kami of bamboo groves", MisparseClass::CostWrong),
+        ("krang, master mind", MisparseClass::WrongCount),
+        ("peel out", MisparseClass::TargetWrong),
+        ("roving actuator", MisparseClass::MissingEffect),
+        ("spyglass siren", MisparseClass::ExtraEffect),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `census_release_cost_cards.rs`.
+#[test]
+fn cost_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("bigger on the inside", MisparseClass::WrongDuration),
+        ("boommobile", MisparseClass::Other),
+        ("firecat blitz", MisparseClass::CostWrong),
+        ("gargantuan leech", MisparseClass::WrongZone),
+        ("immoral bargain", MisparseClass::CostWrong),
+        ("origin of thor", MisparseClass::TargetWrong),
+        ("panoptic projektor", MisparseClass::DroppedQualifier),
+        ("quicken", MisparseClass::WrongDuration),
+        ("storm, force of nature", MisparseClass::WrongDuration),
+        ("tardis", MisparseClass::WrongDuration),
+        ("thelon's curse", MisparseClass::DroppedQualifier),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `census_release_damage_cards_b.rs`.
+#[test]
+fn damage_card_b_census_rows_are_retired() {
+    for (key, class) in [
+        ("festival of the guildpact", MisparseClass::WrongCount),
+        ("fireblade artist", MisparseClass::TargetWrong),
+        ("flames of the raze-boar", MisparseClass::WrongPlayer),
+        ("frilled deathspitter", MisparseClass::TargetWrong),
+        ("hakka, whispering raven", MisparseClass::WrongObject),
+        ("ill-gotten inheritance", MisparseClass::TargetWrong),
+        ("jeska and kamahl", MisparseClass::TargetWrong),
+        ("lancers en-kor", MisparseClass::WrongDuration),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `census_release_damage_cards_a.rs`.
+#[test]
+fn damage_card_a_census_rows_are_retired() {
+    for (key, class) in [
+        ("angel of suffering", MisparseClass::MissingEffect),
+        ("arm with aether", MisparseClass::TriggerWrong),
+        ("black widow, intel expert", MisparseClass::TriggerWrong),
+        ("blind fury", MisparseClass::MissingEffect),
+        ("caldera breaker", MisparseClass::WrongPlayer),
+        ("cinder seer", MisparseClass::DroppedQualifier),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `face_a_dilemma.rs`, `dilemma_real_cards.rs`, and
+/// `tell_me_what_you_see_etb.rs`.
+#[test]
+fn dilemma_card_census_rows_are_retired() {
+    for key in [
+        "elim garak, simple tailor",
+        "gabriel lorca, mirror menace",
+        "jett reno, problem solver",
+        "melkotian adjudicator",
+        "obsidian order operative",
+        "seven of nine",
+        "tell me what you see",
+    ] {
+        assert_released_census_row_retired(key, MisparseClass::Other);
+    }
+}
+
+/// Runtime witnesses live in `census_release_massacre_girl.rs`.
+#[test]
+fn massacre_girl_census_row_is_retired() {
+    assert_released_census_row_retired("massacre girl", MisparseClass::WrongDuration);
+}
+
+/// Runtime witnesses live in `census_release_energy_damage.rs`.
+#[test]
+fn energy_damage_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("galvanic discharge", MisparseClass::WrongObject),
+        ("harnessed lightning", MisparseClass::TargetWrong),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `bramblewood_paragon_entry_types.rs`.
+#[test]
+fn enters_with_counter_lord_census_rows_are_retired() {
+    for key in [
+        "bloodspore thrinax",
+        "bramblewood paragon",
+        "oona's blackguard",
+    ] {
+        assert_released_census_row_retired(key, MisparseClass::WrongObject);
+    }
+}
+
+/// Runtime witnesses live in `energy_paid_for_each.rs`.
+#[test]
+fn die_young_census_row_is_retired() {
+    assert_released_census_row_retired("die young", MisparseClass::TargetWrong);
+}
+
+/// The one `[−X]` cost of the fixture face `key`.
+fn fixture_minus_x_cost(key: &str) -> AbilityCost {
+    let raw: Map<String, Value> = [(key.to_string(), fixture()[key].clone())]
+        .into_iter()
+        .collect();
+    let db = database(&raw);
+    let face = db.get_face_by_name(key).expect("fixture face");
+    let costs: Vec<&AbilityCost> = face
+        .abilities
+        .iter()
+        .filter_map(|ability| ability.cost.as_ref())
+        .filter(|cost| matches!(cost, AbilityCost::RemoveCounter { .. }))
+        .collect();
+    let [minus_x] = costs.as_slice() else {
+        panic!("{key}: expected one [−X] cost, got {:?}", face.abilities);
+    };
+    (*minus_x).clone()
+}
+
+/// Chandra, Awakened Inferno and Dyfed, the Guiding Hand: each `cost_wrong` row
+/// cited the card's `[−X]` ability. CR 107.7 reads `[−X]` as "Remove X loyalty
+/// counters from this permanent" and CR 606.2 makes its ability a loyalty
+/// ability; the parsed cost now classifies as a loyalty payment, so a loyalty
+/// timing permission reaches it. Runtime witnesses: the `[−X]` tests in
+/// `teferi_master_of_time.rs` and, for Chandra's exile rider,
+/// `chandra_awakened_inferno_exiles_only_the_permanent_it_damaged` in
+/// `anger_of_the_gods_die_exile.rs`.
+#[test]
+fn minus_x_loyalty_census_rows_are_retired() {
+    for key in ["chandra, awakened inferno", "dyfed, the guiding hand"] {
+        assert_released_census_row_retired(key, MisparseClass::CostWrong);
+        let minus_x = fixture_minus_x_cost(key);
+        assert!(is_loyalty_ability_cost(&minus_x), "{key}: {minus_x:?}");
+        assert!(
+            minus_x.categories().contains(&CostCategory::PaysLoyalty),
+            "{key}: {minus_x:?}"
+        );
     }
 }
 
@@ -1728,13 +2139,13 @@ fn deck_compatibility_confirmed_misparse_publishes_census_clause() {
 /// No published deck gap leaves `source_text` blank. The two witnesses are
 /// printed fixture faces already pinned as unsupported by
 /// `deck_validation`'s `deck_coverage_matches_report_for_printed_warning_and_silent_drop_witnesses`:
-/// Hinder's swallow warning (whose runtime text names the detector only) and
+/// Back for Seconds's swallow warning (whose runtime text names the detector only) and
 /// Druid of the Emerald Grove's silent drop.
 #[test]
 fn deck_compatibility_gap_details_name_every_gap_source() {
     const WITNESSES: [(&str, &str); 2] = [
         ("Druid of the Emerald Grove", "SilentDrop:1_of_2"),
-        ("Hinder", "Swallow:Replacement_Instead"),
+        ("Back for Seconds", "Swallow:Replacement_Instead"),
     ];
     let raw: Map<String, Value> = WITNESSES
         .iter()
@@ -1792,18 +2203,18 @@ fn deck_compatibility_gap_details_name_every_gap_source() {
             }
         }
     }
-    let hinder = coverage
+    let back_for_seconds = coverage
         .unsupported_cards
         .iter()
-        .find(|card| card.name == "Hinder")
-        .expect("Hinder is reported unsupported");
-    let swallow_text = hinder.gap_details[0]
+        .find(|card| card.name == "Back for Seconds")
+        .expect("Back for Seconds is reported unsupported");
+    let swallow_text = back_for_seconds.gap_details[0]
         .source_text
         .as_deref()
         .expect("the swallow gap names its printed clause");
     assert!(
         !swallow_text.starts_with("[warning:")
-            && swallow_text.contains("top or bottom of its owner's library"),
+            && swallow_text.contains("onto the battlefield instead of putting it into your hand"),
         "the swallow source text is the printed rider, not the detector display: {swallow_text}"
     );
 }
@@ -1820,13 +2231,16 @@ fn deck_gap_details_match_report_and_face_handlers() {
             "druid of the emerald grove".to_string(),
             fixture()["druid of the emerald grove"].clone(),
         ),
-        ("hinder".to_string(), fixture()["hinder"].clone()),
+        (
+            "back for seconds".to_string(),
+            fixture()["back for seconds"].clone(),
+        ),
         (ZUR_KEY.to_string(), stamped_zur_export()),
     ]);
     let request = DeckCompatibilityRequest {
         main_deck: vec![
             "Zur the Enchanter".to_string(),
-            "Hinder".to_string(),
+            "Back for Seconds".to_string(),
             "Druid of the Emerald Grove".to_string(),
         ],
         ..Default::default()
@@ -1868,7 +2282,7 @@ fn deck_gap_details_match_report_and_face_handlers() {
 #[test]
 fn unsupported_card_gap_details_are_additive_on_the_wire() {
     let legacy = serde_json::json!({
-        "name": "Hinder",
+        "name": "Back for Seconds",
         "gaps": ["Swallow:Replacement_Instead"],
     });
     let card: UnsupportedCard =
@@ -1881,7 +2295,7 @@ fn unsupported_card_gap_details_are_additive_on_the_wire() {
         reserialized.get("gap_details").is_none(),
         "an empty gap_details list is omitted: {reserialized}"
     );
-    assert_eq!(reserialized["name"], "Hinder");
+    assert_eq!(reserialized["name"], "Back for Seconds");
 }
 
 /// `entry_names` is the spelling list the deck editor keys by: absent from a
@@ -2359,7 +2773,7 @@ fn deck_gap_details_equal_report_for_every_unsupported_face_in_a_printed_pool() 
         "zurgo and ojutai",
         "abandon hope",
         "aang's journey",
-        "hinder",
+        "back for seconds",
         "druid of the emerald grove",
         "transcendent dragon",
         "absolving lammasu",
@@ -2497,11 +2911,13 @@ fn deck_gap_details_equal_report_for_every_unsupported_face_in_a_printed_pool() 
 /// computation the verdict made before this field existed.
 #[test]
 fn unsupported_card_old_fields_are_unchanged_beside_gap_details() {
-    let db = printed_pool(&["plains", "hinder"]);
-    let coverage = verdict_coverage(&db, &["Plains", "Hinder", "Hinder"]);
+    let db = printed_pool(&["plains", "back for seconds"]);
+    let coverage = verdict_coverage(&db, &["Plains", "Back for Seconds", "Back for Seconds"]);
     assert_eq!((coverage.total_unique, coverage.supported_unique), (2, 1));
-    let card = unsupported_named(&coverage, "Hinder");
-    let face = db.get_face_by_name("Hinder").expect("printed Hinder");
+    let card = unsupported_named(&coverage, "Back for Seconds");
+    let face = db
+        .get_face_by_name("Back for Seconds")
+        .expect("printed Back for Seconds");
     let face_coverage = card_face_coverage_with_subtypes(face, db.valid_subtypes());
 
     assert_eq!(card.copies, 2);
@@ -2513,7 +2929,7 @@ fn unsupported_card_old_fields_are_unchanged_beside_gap_details() {
     );
 
     let wire = serde_json::to_value(card).unwrap();
-    assert_eq!(wire["name"], "Hinder");
+    assert_eq!(wire["name"], "Back for Seconds");
     assert_eq!(wire["copies"], 2);
     assert_eq!(
         wire["gaps"],
@@ -2538,7 +2954,7 @@ fn unsupported_card_old_fields_are_unchanged_beside_gap_details() {
     let legacy: DeckCoverage = serde_json::from_value(serde_json::json!({
         "total_unique": 2,
         "supported_unique": 1,
-        "unsupported_cards": [{ "name": "Hinder", "gaps": ["Swallow:Replacement_Instead"] }],
+        "unsupported_cards": [{ "name": "Back for Seconds", "gaps": ["Swallow:Replacement_Instead"] }],
     }))
     .expect("a payload from before gap_details deserializes");
     assert!(legacy.unsupported_cards[0].gap_details.is_empty());

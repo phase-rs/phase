@@ -29,6 +29,7 @@ use engine::game::effects::effect::generic_effect_application_filter;
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::keywords::{object_has_effective_keyword_kind, source_matches_protection_target};
 use engine::game::lethal_damage::is_lethal_damage;
+use engine::game::players;
 use engine::game::static_abilities::prohibition_scope_matches_player_anchored;
 use engine::game::targeting::find_legal_targets;
 use engine::types::ability::TargetRef;
@@ -69,7 +70,7 @@ pub(crate) fn any_immediate_threat(state: &GameState, ai_player: PlayerId) -> bo
     if life_ratio < 0.4 {
         return true;
     }
-    if state.active_player == ai_player {
+    if players::is_turn_player(state, ai_player) {
         return false;
     }
     state.players.iter().any(|p| {
@@ -93,7 +94,7 @@ pub(crate) fn combat_step_allows_protection(state: &GameState) -> bool {
 /// "save yourself / your permanents."
 pub(crate) fn is_self_protection_effect(effect: &Effect) -> bool {
     match effect {
-        Effect::PhaseOut { target } => target_filter_self_scoped(target),
+        Effect::PhaseOut { target, .. } => target_filter_self_scoped(target),
         Effect::Regenerate { .. } => effect
             .target_filter()
             .is_some_and(target_filter_self_scoped),
@@ -1713,6 +1714,7 @@ mod tests {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
         };
         let put_in_play = AbilityDefinition::new(
