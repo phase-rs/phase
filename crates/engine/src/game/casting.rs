@@ -34204,6 +34204,124 @@ pub(super) fn find_non_self_sacrifice_cost(cost: &AbilityCost) -> Option<&Sacrif
     }
 }
 
+/// CR 601.2b + CR 601.2c + CR 602.2b: when targets need the announced X and
+/// the cost sacrifices a fixed count for exact mana-value X (Scrap Welder:
+/// one artifact with mana value X), the offering must name ONE X completing
+/// both halves — payment-feasible and target-feasible checked independently
+/// over-offer (a mana-value-1 sacrifice with a mana-value-1 graveyard has
+/// no completing X: X = 0 cannot pay, X = 1 has no legal target). Any
+/// completing X pays exactly some battlefield mana value (the filter is
+/// exact-MV-X), so probing the distinct values present is complete.
+/// `None` for every other shape (count-Variable, inequality filters,
+/// several sacrifice legs sharing one pool, another X-cost leg) — those
+/// keep the legacy optimistic answer.
+fn sacrifice_x_filter_target_feasible(
+    state: &GameState,
+    resolved: &ResolvedAbility,
+    cost: &AbilityCost,
+    player: PlayerId,
+    constraints: &[crate::types::game_state::TargetSelectionConstraint],
+) -> Option<bool> {
+    let sacrifice = find_non_self_sacrifice_cost(cost)?;
+    let SacrificeRequirement::ObjectCount { bounds } = &sacrifice.requirement else {
+        return None;
+    };
+    let required = match bounds {
+        CostObjectCount::Exactly { count } | CostObjectCount::AtLeast { count } => *count,
+    };
+    if !super::cost_payability::target_filter_has_x_mana_value_constraint(&sacrifice.target)
+        || count_sacrifice_legs(cost) != 1
+        || casting_costs::extract_x_mana_cost(cost).is_some()
+        || cost_without_sacrifice_legs(cost).is_some_and(|remainder| {
+            casting_costs::activation_cost_needs_x_choice(resolved, &remainder)
+        })
+    {
+        return None;
+    }
+    let mut candidates: Vec<u32> = state
+        .battlefield
+        .iter()
+        .filter_map(|id| {
+            state
+                .objects
+                .get(id)
+                .filter(|obj| obj.controller == player)
+                .map(|obj| obj.effective_mana_value())
+        })
+        .collect();
+    candidates.sort_unstable();
+    candidates.dedup();
+    Some(
+        candidates
+            .into_iter()
+            .filter(|value| *value >= resolved.min_x_value)
+            .any(|value| {
+                let mut probe = resolved.clone();
+                probe.chosen_x = Some(value);
+                // The cost leg with X bound (mirrors the Nahiri commit gate).
+                let bound_ctx =
+                    super::filter::FilterContext::from_ability_with_controller(&probe, player);
+                let pays = state
+                    .battlefield
+                    .iter()
+                    .filter(|id| {
+                        state
+                            .objects
+                            .get(*id)
+                            .is_some_and(|obj| obj.controller == player)
+                            && super::filter::matches_target_filter(
+                                state,
+                                **id,
+                                &sacrifice.target,
+                                &bound_ctx,
+                            )
+                            && may_sacrifice_for_cost(state, player, **id, None)
+                    })
+                    .take(required as usize)
+                    .count()
+                    == required as usize;
+                pays && matches!(
+                    super::ability_utils::build_target_slots_for_announcement(state, &probe),
+                    Ok(super::ability_utils::TargetSlotBuildOutcome::Slots(slots))
+                        if slots.is_empty()
+                            || super::ability_utils::has_legal_target_assignment_for_ability(
+                                state,
+                                &probe,
+                                &slots,
+                                constraints,
+                            )
+                )
+            }),
+    )
+}
+
+/// The number of sacrifice legs a (possibly composite) cost carries.
+fn count_sacrifice_legs(cost: &AbilityCost) -> usize {
+    match cost {
+        AbilityCost::Sacrifice(_) => 1,
+        AbilityCost::Composite { costs } => costs.iter().map(count_sacrifice_legs).sum(),
+        _ => 0,
+    }
+}
+
+/// `cost` with every sacrifice leg removed; `None` when nothing remains.
+/// Lets the sacrifice-X-filter probe reuse the existing X-cost detector to
+/// prove no other leg needs X, instead of re-spelling its arms.
+fn cost_without_sacrifice_legs(cost: &AbilityCost) -> Option<AbilityCost> {
+    match cost {
+        AbilityCost::Sacrifice(_) => None,
+        AbilityCost::Composite { costs } => {
+            let remainder: Vec<AbilityCost> = costs
+                .iter()
+                .filter(|leg| !matches!(leg, AbilityCost::Sacrifice(_)))
+                .cloned()
+                .collect();
+            (!remainder.is_empty()).then_some(AbilityCost::Composite { costs: remainder })
+        }
+        _ => Some(cost.clone()),
+    }
+}
+
 /// Which battlefield-removing non-mana cost leg a composite carries. Each is a
 /// distinct CR keyword action / zone change but all remove a permanent from the
 /// battlefield (CR 701.21a Sacrifice / CR 701.13a Exile / plain bounce), so the
@@ -39889,6 +40007,17 @@ fn activation_verdict_inner(
                 }
                 Ok(TargetSlotBuildOutcome::RequiresChosenX) => {
                     ability_def.cost.as_ref().is_some_and(|cost| {
+                        // The exact sacrifice-X-filter shape preempts the
+                        // optimism below with its completing-X probe.
+                        if let Some(exact) = sacrifice_x_filter_target_feasible(
+                            simulated,
+                            &resolved,
+                            cost,
+                            player,
+                            &ability_def.target_constraints,
+                        ) {
+                            return exact;
+                        }
                         casting_costs::extract_x_mana_cost(cost).is_some()
                             || find_non_self_sacrifice_cost(cost)
                                 .is_some_and(|c| c.requirement == SacrificeRequirement::Variable)

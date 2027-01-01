@@ -1836,6 +1836,62 @@ fn exclude_simultaneous_pair_head_set(
     }
 }
 
+/// CR 608.2c + CR 101.2: mark a simultaneous sacrifice+return pair's return
+/// leg (Goblin Welder), so its entry gate consults the pair's sacrifice as
+/// if still present. Same shape discipline as the tap-pair above:
+/// adjacent (`ContinuationStep`) legs, either half's adverb stamp, exact
+/// effect shapes. Any destination-battlefield return qualifies (a sacrificed
+/// Grafdigger's Cage blocks library entries too); sequential pairs (no
+/// adverb) stay unmarked and keep their dodge.
+fn mark_simultaneous_pair_return(
+    prev: &AbilityDefinition,
+    def: &mut AbilityDefinition,
+    prev_stamped: bool,
+    cur_stamped: bool,
+) {
+    if def.sub_link != SubAbilityLink::ContinuationStep || !(prev_stamped || cur_stamped) {
+        return;
+    }
+    if !matches!(&*prev.effect, Effect::Sacrifice { .. }) {
+        return;
+    }
+    if !matches!(
+        &*def.effect,
+        Effect::ChangeZone {
+            destination: Zone::Battlefield,
+            ..
+        }
+    ) {
+        return;
+    }
+    def.simultaneous_pair_return = true;
+}
+
+/// CR 608.2b: carry a sentence-head "both/all targets are still legal" gate
+/// onto its same-sentence continuation (Goblin Welder's return), so each
+/// instruction resolves empty through the referent authority when any target
+/// is illegal. Runs in-loop on the printed `ClauseBoundary` — NOT on the
+/// assembled `SubAbilityLink`, which dependency rewrites relink (a
+/// cross-sentence last-created consumer becomes `ContinuationStep` at
+/// `relink_gated_token_referent_consumers` and must never inherit). Only a
+/// `Sentence` boundary breaks the chain; `Comma`/`Then`/absent continue it
+/// (the single translation). Transitive down the linear chain: each clause
+/// inherits from its already-processed predecessor; an explicitly
+/// conditioned node keeps its own gate and breaks the chain below it (its
+/// successors read its condition, not the head's).
+fn propagate_sentence_head_all_targets_legal(
+    prev: &AbilityDefinition,
+    def: &mut AbilityDefinition,
+    cur_boundary: Option<ClauseBoundary>,
+) {
+    if cur_boundary == Some(ClauseBoundary::Sentence) || def.condition.is_some() {
+        return;
+    }
+    if matches!(prev.condition, Some(AbilityCondition::AllTargetsLegal)) {
+        def.condition = Some(AbilityCondition::AllTargetsLegal);
+    }
+}
+
 /// CR 608.2c + CR 608.2d: Bind the "that many" / "that much" of the instruction
 /// right after a lone *"choose a number between …"* to the chosen number:
 /// "choose a number between 1 and 5. Flip that many coins." (Yusri, Fortune's
@@ -4124,13 +4180,23 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         // positions (trailing-subject, sentence-initial) land in the pair's head
         // chunk, so either half's stamp marks the pair.
         if let Some(prev) = defs.last() {
-            let prev_stamped = clause_index > 0 && ir.clauses[clause_index - 1].simultaneous_adverb;
+            let prev_stamped = clause_index > 0
+                && ir.clauses[clause_index - 1]
+                    .simultaneous_adverb
+                    .is_present();
             exclude_simultaneous_pair_head_set(
                 prev,
                 &mut def,
                 prev_stamped,
-                clause_ir.simultaneous_adverb,
+                clause_ir.simultaneous_adverb.is_present(),
             );
+            mark_simultaneous_pair_return(
+                prev,
+                &mut def,
+                prev_stamped,
+                clause_ir.simultaneous_adverb.is_present(),
+            );
+            propagate_sentence_head_all_targets_legal(prev, &mut def, clause_ir.boundary);
         }
         // CR 615.5: A "(When|Whenever|If) damage [from a <type> source] is
         // prevented this way, …" rider is printed as its own sentence but is not
@@ -6164,11 +6230,6 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // CR 608.2d: gate the whole "if they guessed wrong/right" branch, including
     // any "and ..." continuation steps.
     super::propagate_guess_branch_condition_to_continuations(&mut result);
-    // CR 608.2b: carry a sentence-head "both/all targets are still legal"
-    // gate onto its same-sentence continuation steps (Goblin Welder's
-    // return). Runs on the final tree: only here are the head and its
-    // continuations linked.
-    super::propagate_all_targets_legal_to_continuations(&mut result);
     // CR 110.2 + CR 608.2c: "an opponent gains control of them" — fail closed
     // where the runtime cannot hand control to the chosen player.
     super::fail_closed_chosen_recipient_gain_control(&mut result);

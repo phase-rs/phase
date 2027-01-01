@@ -11156,6 +11156,7 @@ fn stays_on_resolution_line(def: &AbilityDefinition) -> bool {
         illegal_targets_disposition: _,
         cost_reduction: _,
         forward_result: _,
+        simultaneous_pair_return: _,
         starting_with: _,
         target_selection_mode: _,
         target_chooser: _,

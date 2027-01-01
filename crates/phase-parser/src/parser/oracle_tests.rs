@@ -45475,6 +45475,74 @@ fn simultaneous_tap_pair_excludes_head_set_only_under_the_adverb() {
     }
 }
 
+/// CR 608.2c + CR 101.2: a simultaneous sacrifice+return pair's return leg
+/// is marked (Goblin Welder), so its entry gate consults the pair's
+/// sacrifice; the sequential pair stays unmarked and keeps its dodge.
+#[test]
+fn simultaneous_sacrifice_return_pair_marks_only_under_the_adverb() {
+    let welder = parse_oracle_text(
+        "{T}: Choose target artifact a player controls and target artifact card in that player's graveyard. If both targets are still legal as this ability resolves, that player simultaneously sacrifices the artifact and returns the artifact card to the battlefield.",
+        "Goblin Welder",
+        &[],
+        &["Creature".into()],
+        &[],
+    );
+    let mut chain: Vec<&AbilityDefinition> = Vec::new();
+    for ability in &welder.abilities {
+        let mut current = Some(ability);
+        while let Some(def) = current {
+            chain.push(def);
+            current = def.sub_ability.as_deref();
+        }
+    }
+    let root = chain
+        .iter()
+        .find(|ability| matches!(&*ability.effect, Effect::Sacrifice { .. }))
+        .expect("sacrifice leg");
+    let ret = root.sub_ability.as_deref().expect("return leg");
+    assert!(
+        matches!(
+            &*ret.effect,
+            Effect::ChangeZone {
+                destination: crate::types::zones::Zone::Battlefield,
+                ..
+            }
+        ),
+        "expected the battlefield return, got {:?}",
+        ret.effect
+    );
+    assert!(
+        ret.simultaneous_pair_return,
+        "the simultaneous pair's return leg must be marked"
+    );
+
+    // No adverb, no mark — sequential execution is already correct.
+    let sequential = parse_oracle_text(
+        "{T}: Choose target artifact a player controls and target artifact card in that player's graveyard. That player sacrifices the artifact and returns the artifact card to the battlefield.",
+        "Sequential Welder",
+        &[],
+        &["Creature".into()],
+        &[],
+    );
+    let mut chain: Vec<&AbilityDefinition> = Vec::new();
+    for ability in &sequential.abilities {
+        let mut current = Some(ability);
+        while let Some(def) = current {
+            chain.push(def);
+            current = def.sub_ability.as_deref();
+        }
+    }
+    let root = chain
+        .iter()
+        .find(|ability| matches!(&*ability.effect, Effect::Sacrifice { .. }))
+        .expect("sacrifice leg");
+    let ret = root.sub_ability.as_deref().expect("return leg");
+    assert!(
+        !ret.simultaneous_pair_return,
+        "the sequential pair's return leg must stay unmarked"
+    );
+}
+
 #[test]
 fn mass_reanimation_riders_printed_returns_keep_history_without_duration() {
     use crate::types::ability::{filter_grammar_any, FilterGrammarNode};

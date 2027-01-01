@@ -925,6 +925,27 @@ pub(crate) struct AcceptingPlayerBinding {
     pub(crate) seeded: TargetFilter,
 }
 
+/// CR 608.2c: whether a clause's printed text carries the simultaneity
+/// adverb. Typed (like [`ExileConcealment`]) so the stamp's failure polarity
+/// reads at every use: [`SimultaneityAdverb::Absent`] means "no adverb
+/// found" and consumers treat the pair as sequential.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
+pub(crate) enum SimultaneityAdverb {
+    #[default]
+    Absent,
+    Present,
+}
+
+impl SimultaneityAdverb {
+    pub(crate) fn is_present(&self) -> bool {
+        matches!(self, Self::Present)
+    }
+
+    pub(crate) fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+}
+
 /// Per-clause IR: captures everything about a single parsed chunk before chain assembly.
 ///
 /// Each field corresponds to a local variable extracted during the chunk loop's
@@ -1140,12 +1161,13 @@ pub(crate) struct ClauseIr {
     /// same-sentence opposite pairs (no adverb — sequential execution is
     /// already correct and the parse stays untouched).
     ///
-    /// FAILURE POLARITY, stated once: `false` means "no adverb found", which
-    /// the consumer treats as sequential, so today's behaviour is preserved
-    /// byte-for-byte. The exclusion is synthesized ONLY on an affirmative
-    /// `true` stamp. A missed clause therefore cannot mis-toggle a pair.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) simultaneous_adverb: bool,
+    /// FAILURE POLARITY, stated once: [`SimultaneityAdverb::Absent`] means "no
+    /// adverb found", which the consumer treats as sequential, so today's
+    /// behaviour is preserved byte-for-byte. The exclusion is synthesized
+    /// ONLY on an affirmative [`SimultaneityAdverb::Present`] stamp. A missed
+    /// clause therefore cannot mis-toggle a pair.
+    #[serde(default, skip_serializing_if = "SimultaneityAdverb::is_absent")]
+    pub(crate) simultaneous_adverb: SimultaneityAdverb,
     /// CR 406.3 + CR 701.24a: whether this clause's head exile moves its cards into
     /// a face-down pile ("exile all creature cards from target player's graveyard in
     /// a face-down pile"). Derived once at [`ClauseDraft::push`] from the clause's
@@ -1315,7 +1337,7 @@ impl ClauseIr {
         // A gap half can never join a simultaneous tap-pair (the synthesis
         // requires two parsed mass tap/untap instructions), so the stamp resets
         // with the executable metadata rather than surviving as text trivia.
-        *simultaneous_adverb = false;
+        *simultaneous_adverb = SimultaneityAdverb::Absent;
         *exile_concealment = ExileConcealment::Public;
     }
 }
@@ -2297,9 +2319,13 @@ impl ClauseDraftFields<'_> {
                 &self.source_text,
             ),
             simultaneous_adverb:
-                crate::parser::oracle_nom::filter::clause_carries_simultaneity_adverb(
+                if crate::parser::oracle_nom::filter::clause_carries_simultaneity_adverb(
                     &self.source_text,
-                ),
+                ) {
+                    SimultaneityAdverb::Present
+                } else {
+                    SimultaneityAdverb::Absent
+                },
             declared_player_group: self.declared_player_group,
             placement: self.placement,
             head_window: self.head_window,

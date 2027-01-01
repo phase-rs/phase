@@ -960,6 +960,10 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         epic_effects,
         replacement_continuations,
         restrictions,
+        // Dead leftovers between chains (cleared at chain start and by every
+        // sacrifice instruction); a marked return only ever reads the current
+        // instruction's snapshots, so this never affects future evolution.
+        simultaneous_sacrifice_snapshots: _,
         pending_damage_replacements,
         pending_step_end_mana_handlers,
         pending_phase_transition_progress,
@@ -4638,6 +4642,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             illegal_targets_disposition: _,
             copy_count_status: _,
             forward_result: _,
+            simultaneous_pair_return: _,
             unless_pay: _,
             distribution,
             distribution_order: _,

@@ -95,8 +95,8 @@ use super::super::oracle_target::{
     parse_fight_target, parse_mass_type_union, parse_return_target_with_syntax, parse_target,
     parse_target_with_ctx, parse_target_with_syntax, parse_type_phrase_folding,
     parse_type_phrase_folding_with_ctx, parse_word_bounded, parse_your_hand_or_graveyard_origin,
-    resolve_pronoun_target,
-    resolve_singular_exiled_card_target, starts_with_type_word, TargetSyntax,
+    resolve_pronoun_target, resolve_singular_exiled_card_target, starts_with_type_word,
+    TargetSyntax,
 };
 use super::super::oracle_util::{
     contains_possessive, contains_self_or_object_pronoun, merge_or_filters,

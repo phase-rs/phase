@@ -4974,6 +4974,7 @@ fn walk_ability(
         illegal_targets_disposition: _, // CR 608.2b resolution disposition, no read or write
         copy_count_status: _,
         forward_result: _,
+        simultaneous_pair_return: _,
         distribution: _,
         distribution_order: _,
         distribute: _, // announcement unit, no state read/write axis
@@ -5142,6 +5143,7 @@ fn walk_definition(
         illegal_targets_disposition: _, // CR 608.2b resolution disposition, no read or write
         cost_reduction: _,
         forward_result: _,
+        simultaneous_pair_return: _,
         target_selection_mode: _,
         sub_link: _,
         target_reads: _, // origin of `Target` reads; the reads are profiled on condition/effect

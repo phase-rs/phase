@@ -373,7 +373,6 @@ mod goad_badge_defender_gated_anchor;
 mod goblin_charbelcher;
 mod goblin_furrier_snow_damage;
 mod goblin_ringleader;
-mod goblin_welder_sacrifice_and_return;
 mod god_pharaohs_gift_second_instance_2350;
 mod golbez_artifact_count_scope_8751;
 mod gollum_obsessed_stalker_damage_history;

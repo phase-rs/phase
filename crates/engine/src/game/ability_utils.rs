@@ -292,6 +292,7 @@ pub fn build_resolved_from_def_with_targets(
     resolved.illegal_targets_disposition = def.illegal_targets_disposition;
     resolved.description = def.description.clone();
     resolved.forward_result = def.forward_result;
+    resolved.simultaneous_pair_return = def.simultaneous_pair_return;
     resolved.unless_pay = def.unless_pay.clone();
     // CR 601.2d + CR 603.3d: Preserve the unassigned division unit until the
     // ordinary stack-announcement authority assigns concrete portions.
@@ -459,6 +460,7 @@ pub(crate) fn apply_instead_swap(
     overridden.repeat_timing = sub.repeat_timing;
     overridden.min_x_value = sub.min_x_value;
     overridden.forward_result = sub.forward_result;
+    overridden.simultaneous_pair_return = sub.simultaneous_pair_return;
     overridden.unless_pay = sub.unless_pay.clone();
     overridden.distribution = sub.distribution.clone();
     overridden.distribution_order = sub.distribution_order;

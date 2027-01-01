@@ -12456,6 +12456,7 @@ fn instruction_outlives_declined_gate(
         modal,
         mode_abilities,
         forward_result,
+        simultaneous_pair_return,
         announced_x,
         distribute,
         distribution,
@@ -12560,6 +12561,7 @@ fn instruction_outlives_declined_gate(
         && modal.is_none()
         && mode_abilities.is_empty()
         && !forward_result
+        && !simultaneous_pair_return
         && announced_x.is_none()
         && distribute.is_none()
         && distribution.is_none()
@@ -17706,6 +17708,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         illegal_targets_disposition: _, // CR 608.2b disposition
         copy_count_status: _,  // status tag
         forward_result: _,     // bool
+        simultaneous_pair_return: _, // bool
         chosen_x: _,           // announce-time X
         cost_paid_object: _,   // captured snapshot
         cost_paid_objects: _,  // captured membership records
@@ -29979,6 +29982,12 @@ fn perform_player_scope_sacrifices(
     events: &mut Vec<GameEvent>,
 ) -> Result<PlayerScopeSacrificePerformOutcome, EffectError> {
     let mut completion = completion.unwrap_or_default();
+    // CR 608.2c + CR 101.2: a fresh sacrifice instruction owns the
+    // simultaneous-sacrifice snapshots (a resumed batch keeps appending to
+    // the set its first entry started).
+    if !completion.spans_replacement_pause && completion.pending_deliveries.is_empty() {
+        state.simultaneous_sacrifice_snapshots.clear();
+    }
     // A resumed replacement has already delivered its selected ZoneChange into
     // this action's event buffer before we regain control here. Treat that
     // entire buffer as part of the persisted simultaneous sacrifice span; an
@@ -30083,6 +30092,23 @@ fn perform_player_scope_sacrifices(
     while !completion.pending_deliveries.is_empty() {
         let delivery = completion.pending_deliveries.remove(0);
         let member_id = delivery.sacrifice.object_id();
+        // CR 608.2c + CR 101.2: snapshot pre-move — a token copy has no
+        // readable object after it departs, but its static applied now.
+        // Only consulted by a `simultaneous_pair_return` leg.
+        if let Some(id) = member_id {
+            let snapshots: Vec<(ObjectId, StaticDefinition)> = state
+                .objects
+                .get(&id)
+                .map(|obj| {
+                    obj.static_definitions
+                        .iter_all()
+                        .filter(|def| def.mode == StaticMode::CantEnterBattlefieldFrom)
+                        .map(|def| (id, def.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            state.simultaneous_sacrifice_snapshots.extend(snapshots);
+        }
         let events_before_card = events.len();
         let outcome = match member_id {
             Some(id) => crate::game::zones::with_departure_snapshot(
@@ -32074,6 +32100,12 @@ pub fn resolve_ability_chain(
     events: &mut Vec<GameEvent>,
     depth: u32,
 ) -> Result<(), EffectError> {
+    // CR 608.2c + CR 101.2: a marked pair's legs are adjacent, so no chain
+    // can interleave them — clearing at the outermost entry keeps a marked
+    // return from reading a previous resolution's snapshots.
+    if depth == 0 {
+        state.simultaneous_sacrifice_snapshots.clear();
+    }
     let result = resolve_ability_chain_step(state, ability, events, depth).map(|_| ());
     if depth == 0 {
         state.staged_population_parent = None;

@@ -329,3 +329,68 @@ fn scrap_welder_x_one_excludes_equal_mv_from_targets() {
         "the equal-to-X card stays in the graveyard"
     );
 }
+
+/// CR 601.2b + CR 601.2c + CR 602.2b: with only a mana-value-1 sacrifice
+/// and a mana-value-1 graveyard card, no single X completes both halves
+/// (X = 0 cannot pay; X = 1 has no legal target), so the activation must
+/// not be offered at all — payment-feasible and target-feasible checked
+/// independently would over-offer it.
+#[test]
+fn scrap_welder_not_offered_when_no_single_x_completes_both_halves() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let welder = scenario
+        .add_creature(P0, "Scrap Welder", 3, 3)
+        .from_oracle_text(SCRAP_WELDER_ORACLE)
+        .id();
+    scenario
+        .add_creature(P0, "MV1 Bauble", 0, 0)
+        .as_artifact()
+        .with_mana_cost(generic_cost(1));
+    scenario
+        .add_artifact_to_graveyard(P0, "GY MV1")
+        .with_mana_cost(generic_cost(1));
+
+    let runner = scenario.build();
+    let ability_index = runner.state().objects[&welder]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.kind, engine::types::ability::AbilityKind::Activated))
+        .expect("activated ability");
+    assert!(
+        !engine::game::casting::can_activate_ability_now(runner.state(), P0, welder, ability_index),
+        "no single X pays the sacrifice and targets the graveyard card"
+    );
+}
+
+/// Paired positive: a mana-value-2 sacrifice with a mana-value-1 graveyard
+/// card completes at X = 2, so the activation is offered.
+#[test]
+fn scrap_welder_offered_when_one_x_completes_both_halves() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+
+    let welder = scenario
+        .add_creature(P0, "Scrap Welder", 3, 3)
+        .from_oracle_text(SCRAP_WELDER_ORACLE)
+        .id();
+    scenario
+        .add_creature(P0, "MV2 Bauble", 0, 0)
+        .as_artifact()
+        .with_mana_cost(generic_cost(2));
+    scenario
+        .add_artifact_to_graveyard(P0, "GY MV1")
+        .with_mana_cost(generic_cost(1));
+
+    let runner = scenario.build();
+    let ability_index = runner.state().objects[&welder]
+        .abilities
+        .iter()
+        .position(|ability| matches!(ability.kind, engine::types::ability::AbilityKind::Activated))
+        .expect("activated ability");
+    assert!(
+        engine::game::casting::can_activate_ability_now(runner.state(), P0, welder, ability_index),
+        "X = 2 pays the sacrifice and targets the graveyard card"
+    );
+}

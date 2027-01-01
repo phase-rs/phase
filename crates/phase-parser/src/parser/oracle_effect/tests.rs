@@ -14848,7 +14848,8 @@ fn goblin_welder_simultaneous_sacrifice_parses() {
                 );
                 saw_return = true;
             }
-            _ => {}
+            Effect::TargetOnly { .. } => {}
+            other => panic!("unexpected Goblin Welder chain node: {other:?}"),
         }
         current = ability.sub_ability.as_deref();
     }

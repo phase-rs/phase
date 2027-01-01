@@ -42426,6 +42426,13 @@ pub struct AbilityDefinition {
     /// creating source instead. Use the forwarded-object operands for the result,
     /// independently of the printed source identity.
     pub forward_result: bool,
+    /// CR 608.2c + CR 101.2: this `ChangeZone` return is the second leg of a
+    /// simultaneous sacrifice+return pair (Goblin Welder). Its battlefield
+    /// entry gate also consults permanents sacrificed earlier in this
+    /// resolution as if still present — the simultaneous sacrifice does not
+    /// dodge their "can't enter" statics. Set only by the parser, only on
+    /// the return leg, only when the pair carries the simultaneity adverb.
+    pub simultaneous_pair_return: bool,
     /// Player scope for "each player/opponent [effect]" patterns.
     /// When set, the effect iterates over matching players (each becomes the acting player).
     /// Produced by "each opponent discards", "each player draws", etc.
@@ -42915,6 +42922,8 @@ struct AbilityDefinitionRepr<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     cost_reduction: &'a Option<CostReduction>,
     forward_result: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    simultaneous_pair_return: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     player_scope: &'a Option<PlayerFilter>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -42998,6 +43007,7 @@ impl Serialize for AbilityDefinition {
             illegal_targets_disposition,
             cost_reduction,
             forward_result,
+            simultaneous_pair_return,
             player_scope,
             starting_with,
             target_selection_mode,
@@ -43060,6 +43070,7 @@ impl Serialize for AbilityDefinition {
             illegal_targets_disposition: *illegal_targets_disposition,
             cost_reduction,
             forward_result: *forward_result,
+            simultaneous_pair_return: *simultaneous_pair_return,
             player_scope,
             starting_with,
             target_selection_mode: *target_selection_mode,
@@ -43198,6 +43209,8 @@ struct AbilityDefinitionDe {
     cost_reduction: Option<CostReduction>,
     #[serde(default)]
     forward_result: bool,
+    #[serde(default)]
+    simultaneous_pair_return: bool,
     #[serde(default)]
     player_scope: Option<PlayerFilter>,
     #[serde(default)]
@@ -43521,6 +43534,7 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
             illegal_targets_disposition: de.illegal_targets_disposition,
             cost_reduction: de.cost_reduction,
             forward_result: de.forward_result,
+            simultaneous_pair_return: de.simultaneous_pair_return,
             player_scope: de.player_scope,
             starting_with: de.starting_with,
             target_selection_mode: de.target_selection_mode,
@@ -43969,6 +43983,7 @@ impl AbilityDefinition {
             illegal_targets_disposition: IllegalTargetsDisposition::DoesNotResolve,
             cost_reduction: None,
             forward_result: false,
+            simultaneous_pair_return: false,
             player_scope: None,
             starting_with: None,
             target_selection_mode: TargetSelectionMode::Chosen,

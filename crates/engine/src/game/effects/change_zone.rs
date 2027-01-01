@@ -2161,6 +2161,18 @@ pub(super) fn resolve_with_arrivals(
     } else {
         targeted_objects
     };
+    // CR 608.2c + CR 101.2: a simultaneous pair's return drops members the
+    // pair's sacrifice still prohibits (Goblin Welder cannot dodge
+    // Grafdigger's Cage by sacrificing it). Unmarked returns never consult
+    // the snapshots, so sequential sacrifice-then-return pairs still dodge.
+    let targeted_objects: Vec<ObjectId> = if ability.simultaneous_pair_return {
+        targeted_objects
+            .into_iter()
+            .filter(|id| !crate::game::zones::is_blocked_by_simultaneous_sacrifice(state, *id))
+            .collect()
+    } else {
+        targeted_objects
+    };
 
     // CR 614.12: the event's effect-carried entry modifications, resolved per
     // member by `resolve_change_zone_member_entry` before any member moves.

@@ -307,6 +307,7 @@ fn rewrite_resolved_ability(
         cant_be_copied: _,
         copy_count_status: _,
         forward_result: _,
+        simultaneous_pair_return: _,
         distribution: _,
         distribution_order: _,
         distribute: _,

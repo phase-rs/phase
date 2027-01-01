@@ -5325,6 +5325,32 @@ pub(crate) fn is_blocked_from_entering_battlefield(state: &GameState, obj: &Game
     false
 }
 
+/// CR 608.2c + CR 101.2: whether `obj_id`'s battlefield entry is blocked by
+/// a permanent sacrificed earlier in this resolution. Only a
+/// `simultaneous_pair_return` leg calls this: the simultaneous pair's return
+/// reads the snapshots as if their sources were still on the battlefield
+/// (they were necessarily active — a phased-out permanent cannot be
+/// sacrificed — so no active-gate applies). Conditional snapshots are
+/// skipped (fail-open): no corpus `CantEnterBattlefieldFrom` static carries
+/// a condition, and pre-state condition evaluation does not exist.
+pub(crate) fn is_blocked_by_simultaneous_sacrifice(state: &GameState, obj_id: ObjectId) -> bool {
+    state
+        .simultaneous_sacrifice_snapshots
+        .iter()
+        .any(|(source, def)| {
+            def.mode == StaticMode::CantEnterBattlefieldFrom
+                && def.condition.is_none()
+                && def.affected.as_ref().is_some_and(|filter| {
+                    super::filter::matches_target_filter(
+                        state,
+                        obj_id,
+                        filter,
+                        &super::filter::FilterContext::from_source(state, *source),
+                    )
+                })
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
