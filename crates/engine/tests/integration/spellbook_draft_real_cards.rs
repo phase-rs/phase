@@ -2409,6 +2409,116 @@ fn sleight_of_mind_makes_oyaminartok_mana_pay_only_for_green_creature_spells() {
     assert_eq!(pool_mana(&runner), oyaminartok_mana("Green Creature")[..2]);
 }
 
+/// CR 105.2 + CR 708.2: a two-color spell with blue in it is blue, and a face-down spell has no
+/// color although its card is blue.
+#[test]
+fn oyaminartok_mana_pays_for_a_two_color_spell_but_not_a_face_down_one() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let mut game = scenario(Phase::PreCombatMain, db);
+    let bear = game.add_real_card(P0, "Oyaminartok, Polar Werebear", Zone::Battlefield, db);
+    let goose = game.add_real_card(P0, GOOSE, Zone::Hand, db);
+    let willbender = game.add_real_card(P0, "Willbender", Zone::Hand, db);
+    let oracle = game.add_real_card(P0, "Coiling Oracle", Zone::Hand, db);
+    game.with_mana_pool(
+        P0,
+        [ManaType::Green, ManaType::Blue, ManaType::Green]
+            .map(unrestricted)
+            .to_vec(),
+    );
+    let mut runner = build(game, db);
+
+    cast_goose_and_draft_with_oyaminartok(&mut runner, goose, bear);
+    let pool = pool_mana(&runner);
+    assert_eq!(pool[0], (ManaType::Green, vec![]));
+    assert_eq!(pool[1..], oyaminartok_mana("Blue Creature"));
+
+    // Face up, Willbender is a blue creature spell. Face down it is not blue.
+    assert!(can_cast_object_now(runner.state(), P0, willbender));
+    let face_down = GameAction::PlayFaceDown {
+        object_id: willbender,
+        card_id: runner.state().objects[&willbender].card_id,
+    };
+    let mut control = GameRunner::from_state(runner.state().clone());
+    assert!(runner.act(face_down.clone()).is_err());
+    assert_eq!(pool_mana(&runner), pool);
+    assert_eq!(runner.state().objects[&willbender].zone, Zone::Hand);
+    // Control: the same cast is accepted with unrestricted mana.
+    control.state_mut().players[0].mana_pool.clear();
+    for _ in 0..3 {
+        control
+            .state_mut()
+            .add_mana_to_pool(P0, unrestricted(ManaType::Blue))
+            .unwrap();
+    }
+    control.act(face_down).unwrap();
+    assert_eq!(control.state().objects[&willbender].zone, Zone::Stack);
+
+    runner
+        .cast(oracle)
+        .resolve()
+        .assert_zone(&[oracle], Zone::Battlefield);
+    assert_eq!(pool_mana(&runner), oyaminartok_mana("Blue Creature")[..2]);
+}
+
+/// CR 105.2: Painter's Servant adds blue to other spells, so a colorless creature card and a
+/// face-down spell are blue creature spells.
+#[test]
+fn oyaminartok_mana_pays_for_creature_spells_that_painters_servant_makes_blue() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let mut game = scenario(Phase::PreCombatMain, db);
+    let bear = game.add_real_card(P0, "Oyaminartok, Polar Werebear", Zone::Battlefield, db);
+    let painter = game.add_real_card(P0, "Painter's Servant", Zone::Hand, db);
+    let goose = game.add_real_card(P0, GOOSE, Zone::Hand, db);
+    let myr = game.add_real_card(P0, "Alpha Myr", Zone::Hand, db);
+    let willbender = game.add_real_card(P0, "Willbender", Zone::Hand, db);
+    game.with_mana_pool(
+        P0,
+        [
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Green,
+            ManaType::Blue,
+        ]
+        .map(unrestricted)
+        .to_vec(),
+    );
+    let mut runner = build(game, db);
+
+    let outcome = runner.cast(painter).resolve();
+    let WaitingFor::NamedChoice { options, .. } = outcome.final_waiting_for() else {
+        panic!("expected Painter's Servant's color prompt");
+    };
+    let blue = options
+        .iter()
+        .find(|option| option.eq_ignore_ascii_case("blue"))
+        .expect("blue option")
+        .clone();
+    runner
+        .act(GameAction::ChooseOption { choice: blue })
+        .unwrap();
+    drive_until(&mut runner, settled);
+
+    cast_goose_and_draft_with_oyaminartok(&mut runner, goose, bear);
+    assert_eq!(pool_mana(&runner), oyaminartok_mana("Blue Creature"));
+
+    let mut face_down = GameRunner::from_state(runner.state().clone());
+    let card_id = face_down.state().objects[&willbender].card_id;
+    face_down
+        .act(GameAction::PlayFaceDown {
+            object_id: willbender,
+            card_id,
+        })
+        .unwrap();
+    assert_eq!(face_down.state().objects[&willbender].zone, Zone::Stack);
+    assert!(pool_mana(&face_down).is_empty());
+
+    runner
+        .cast(myr)
+        .resolve()
+        .assert_zone(&[myr], Zone::Battlefield);
+    assert_eq!(pool_mana(&runner), oyaminartok_mana("Blue Creature")[..1]);
+}
+
 /// Remove the list of every spellbook instruction. v0.148.0 did not write it.
 fn strip_new_spellbook_keys(value: &mut Value) {
     match value {
