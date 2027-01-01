@@ -90919,6 +90919,10 @@ fn prop_has_chosen_sector(p: &FilterProp) -> bool {
         | FilterProp::Owned { .. }
         | FilterProp::Foretold
         | FilterProp::HasAdventure
+        // A mana-source filter is not a sector membership test, and no
+        // sector text is stamped into it, so `false` is its answer in THIS
+        // (sector) walker — same decision as the colour twin.
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::EnchantedBy
         | FilterProp::EquippedBy
         | FilterProp::AttachedTo {
@@ -91232,6 +91236,9 @@ fn effect_filter_has_chosen_sector(effect: &Effect) -> bool {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        // A life auction names bidders, never an object filter, and no
+        // sector text is stamped into it — same decision as the colour twin.
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
