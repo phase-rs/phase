@@ -30,7 +30,7 @@ use engine::types::ability::{
     become_copy_recipient_slot_filter, extract_target_filter_from_effect, AbilityCost,
     AbilityDefinition, AbilityKind, ContinuousModification, ControllerRef, DelayedTriggerCondition,
     Duration, Effect, QuantityExpr, ReplacementMode, TargetFilter, TargetRef, TriggerConstraint,
-    TriggerDefinition,
+    TriggerDefinition, TriggerLimitSpend,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -291,11 +291,18 @@ fn watches_target(
 /// This undercounts MaxTimesPerTurn when several firings remain.
 fn has_firing_limit(constraint: &TriggerConstraint) -> bool {
     match constraint {
-        TriggerConstraint::OncePerTurn { .. }
+        TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::Triggering,
+        }
         | TriggerConstraint::OncePerGame
         | TriggerConstraint::MaxTimesPerTurn { .. }
         | TriggerConstraint::OncePerOpponentPerTurn => true,
-        TriggerConstraint::OnlyDuringYourTurn
+        // CR 603.2h: "Do this only once each turn" is spent by the indicated
+        // action, which choosing a target is not.
+        TriggerConstraint::OncePerTurn {
+            spent_by: TriggerLimitSpend::IndicatedAction,
+        }
+        | TriggerConstraint::OnlyDuringYourTurn
         | TriggerConstraint::NthSpellThisTurn { .. }
         | TriggerConstraint::NthDrawThisTurn { .. }
         | TriggerConstraint::OnlyDuringOpponentsTurn

@@ -3035,7 +3035,8 @@ pub type LegalActionsFull = (
 
 /// CR 700.13: whether this set of announced targets commits a crime for
 /// `controller`. The announcement flow's own predicate, so a policy can
-/// tell that the targets chosen so far have already committed the crime.
+/// tell that the targets chosen so far already qualify the announcement
+/// as a crime.
 pub fn targets_commit_crime(
     state: &GameState,
     targets: &[TargetRef],
