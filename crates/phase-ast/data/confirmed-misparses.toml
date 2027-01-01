@@ -111,7 +111,6 @@ face = [
   { key = "ayesha tanaka", class = "target_wrong", clauses = ["{T}: Counter target activated ability from an artifact source unless that ability's controller pays {W}."] },
   { key = "azcanta, the sunken ruin", class = "dropped_qualifier", clauses = ["Put the rest on the bottom of your library in any order."] },
   { key = "azor, the lawbringer", class = "wrong_duration", clauses = ["When Azor enters, each opponent can't cast instant or sorcery spells during that player's next turn."] },
-  { key = "azure fleet admiral", class = "dropped_qualifier", clauses = ["This creature can't be blocked by creatures the monarch controls."] },
   { key = "baaallerina", class = "dropped_qualifier", clauses = ["{2}{U}: Another target creature with a name sticker on it gains flying until end of turn."] },
   { key = "back from the brink", class = "cost_wrong", clauses = ["Exile a creature card from your graveyard and pay its mana cost:"] },
   { key = "back-alley gardener", class = "wrong_object", clauses = ["then put it onto the battlefield tapped."] },

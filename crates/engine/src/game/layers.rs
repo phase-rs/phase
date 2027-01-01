@@ -6487,10 +6487,10 @@ fn static_condition_reads_monarch(condition: &StaticCondition) -> bool {
             conditions.iter().any(static_condition_reads_monarch)
         }
         // Filter-bearing conditions: no monarch-scoped filter variant exists
-        // (Azure Fleet Admiral's "creatures the monarch controls" qualifier is
-        // dropped at parse — a pre-existing misparse, not a layer dependency),
-        // so these surfaces read no monarch. If a monarch-scoped filter is
-        // ever added, it MUST route here.
+        // (Azure Fleet Admiral's "creatures the monarch controls" is an
+        // `IsMonarch` condition on a `BlockRestriction`, read live as blockers
+        // are declared, not a layer dependency), so these surfaces read no
+        // monarch. If a monarch-scoped filter is ever added, it MUST route here.
         StaticCondition::IsPresent { .. }
         | StaticCondition::QuantityComparison { .. }
         | StaticCondition::QuantityQuality { .. }
@@ -31090,8 +31090,9 @@ mod tests {
     }
 
     /// A synthetic continuous static is necessary because the parser gate
-    /// accepts RecipientController only at CantUntap. This exercises the layer
-    /// pipeline's per-recipient routing without claiming a printed card uses it.
+    /// accepts RecipientController only at CantUntap and BlockRestriction. This
+    /// exercises the layer pipeline's per-recipient routing without claiming a
+    /// printed card uses it.
     #[test]
     fn recipient_controller_monarch_anthem_applies_per_recipient_in_continuous_mode() {
         let mut state = setup();

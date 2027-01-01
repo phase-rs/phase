@@ -8072,6 +8072,11 @@ fn legacy_reader_admits(phrase: &nom_target::ControllerPhrase) -> bool {
         (ControllerSubject::Anaphoric(PlayerAnaphor::ItsController), ControllerTense::Past) => {
             false
         }
+        // No `ControllerRef` names a designation's holder, so the phrase stays
+        // in the caller's remainder.
+        (ControllerSubject::Designation(_), ControllerTense::Present | ControllerTense::Past) => {
+            false
+        }
     }
 }
 
@@ -8125,6 +8130,7 @@ fn interim_you_anaphor_seed(phrase: &nom_target::ControllerPhrase) -> Option<Con
         )
         | (
             ControllerSubject::Direct(_)
+            | ControllerSubject::Designation(_)
             | ControllerSubject::Anaphoric(
                 PlayerAnaphor::ItsController | PlayerAnaphor::ThatOpponent,
             ),
@@ -8153,6 +8159,7 @@ fn look_back_scoped_player_seed(phrase: &nom_target::ControllerPhrase) -> Option
         )
         | (
             ControllerSubject::Direct(_)
+            | ControllerSubject::Designation(_)
             | ControllerSubject::Anaphoric(
                 PlayerAnaphor::ItsController | PlayerAnaphor::ThatOpponent,
             ),

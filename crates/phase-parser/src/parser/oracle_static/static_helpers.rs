@@ -2396,10 +2396,13 @@ pub(crate) fn accept_enforceable_condition(
 ///
 /// Sites that go through this function:
 ///
-/// - `oracle_static::evasion::parse_subject_rule_static` — both its
+/// - `oracle_static::evasion::parse_subject_rule_static` — its
 ///   `cant_be_blocked_mode` tail conditions and its `" unless you control … "`
 ///   split (which reaches `RuleStaticPredicate::CantUntap` BEFORE the dedicated
 ///   untap arm, and every other rule-static predicate besides).
+/// - `oracle_static::evasion::parse_cant_be_blocked_by_designated_players_creatures`
+///   — the monarch gate on a `BlockRestriction` (Azure Fleet Admiral), called
+///   by `parse_subject_rule_static` ahead of `cant_be_blocked_mode`.
 /// - `oracle_static::evasion::parse_subject_combat_rule_static` — the trailing
 ///   `"unless"` gate on `CantBlock` / `BlockRestriction` / `CantBeBlockedBy`
 ///   (Hipparion).

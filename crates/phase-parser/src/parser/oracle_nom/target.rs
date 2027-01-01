@@ -17,7 +17,8 @@ use super::primitives::{parse_color, parse_number, scan_preceded};
 use crate::parser::oracle_util::GRANTING_SELF_PLACEHOLDER;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
-    Comparator, ControllerRef, FilterProp, StackAbilityKind, TargetFilter, TypeFilter, TypedFilter,
+    Comparator, ControllerRef, Designation, FilterProp, StackAbilityKind, TargetFilter, TypeFilter,
+    TypedFilter,
 };
 use crate::types::card_type::Supertype;
 use crate::types::mana::ManaColor;
@@ -222,12 +223,14 @@ pub(crate) enum PlayerAnaphor {
     ItsController,
 }
 
-/// Who a controller phrase names: a player the phrase itself identifies, or an
-/// anaphor that must be bound against the parse context.
+/// Who a controller phrase names: a player the phrase itself identifies, an
+/// anaphor that must be bound against the parse context, or the holder of a
+/// designation (CR 726.1: "the monarch"), which no `ControllerRef` names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ControllerSubject {
     Direct(ControllerRef),
     Anaphoric(PlayerAnaphor),
+    Designation(Designation),
 }
 
 /// The clause shape the grammar matched: the subject's grammatical number for
@@ -346,6 +349,11 @@ fn singular_controller_subject(input: &str) -> OracleResult<'_, ControllerSubjec
                 value(
                     ControllerSubject::Direct(ControllerRef::SourceChosenPlayer),
                     tag("chosen player"),
+                ),
+                // CR 726.1: the monarch is a designation a player can have.
+                value(
+                    ControllerSubject::Designation(Designation::Monarch),
+                    tag("monarch"),
                 ),
             )),
         ),
@@ -498,7 +506,8 @@ pub(crate) fn controller_phrase_among_mixed_case<'a>(
 /// controls", "defending player controls", ….
 ///
 /// Anaphors are declined: they need the parse context to bind, which this
-/// context-free combinator does not have.
+/// context-free combinator does not have. A designation is declined because no
+/// `ControllerRef` names its holder.
 pub fn parse_controller_suffix(input: &str) -> OracleResult<'_, ControllerRef> {
     map_opt(parse_controller_phrase, |phrase| match phrase {
         ControllerPhrase {
@@ -512,7 +521,7 @@ pub fn parse_controller_suffix(input: &str) -> OracleResult<'_, ControllerRef> {
             ..
         }
         | ControllerPhrase {
-            subject: ControllerSubject::Anaphoric(_),
+            subject: ControllerSubject::Anaphoric(_) | ControllerSubject::Designation(_),
             ..
         } => None,
     })
@@ -1906,6 +1915,7 @@ mod tests {
             "that player controls",
             "they control",
             "its controller controls",
+            "the monarch controls",
         ] {
             assert!(
                 parse_controller_suffix(declined).is_err(),
@@ -1926,6 +1936,11 @@ mod tests {
         let anaphor = |a: PlayerAnaphor, form, tense| ControllerPhrase {
             subject: ControllerSubject::Anaphoric(a),
             form,
+            tense,
+        };
+        let monarch = |tense| ControllerPhrase {
+            subject: ControllerSubject::Designation(Designation::Monarch),
+            form: Singular,
             tense,
         };
         let rows = [
@@ -2021,6 +2036,8 @@ mod tests {
                 "their controller controls",
                 anaphor(PlayerAnaphor::ItsController, Singular, Present),
             ),
+            ("the monarch controls", monarch(Present)),
+            ("the monarch controlled", monarch(Past)),
         ];
         for (text, expected) in rows {
             let (rest, phrase) = parse_controller_phrase(text)
@@ -2047,6 +2064,10 @@ mod tests {
             "that player control",
             // Not a recognized subject.
             "your opponent controls",
+            // The designation alone is not a control clause.
+            "the monarch",
+            // No word boundary after the verb.
+            "the monarch controlsx",
         ] {
             assert!(
                 parse_controller_phrase(rejected).is_err(),

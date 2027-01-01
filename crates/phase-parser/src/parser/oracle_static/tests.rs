@@ -25958,6 +25958,71 @@ fn monarch_controls_enchanted_creature() {
     assert_eq!(def2.mode, StaticMode::Continuous);
 }
 
+/// CR 509.1b + CR 726.1 (Azure Fleet Admiral): "creatures the monarch controls"
+/// is a restriction on those creatures, conditioned on the blocker's controller.
+#[test]
+fn cant_be_blocked_by_creatures_the_monarch_controls() {
+    const LINE: &str = "This creature can't be blocked by creatures the monarch controls.";
+    let expected = StaticDefinition::new(StaticMode::BlockRestriction {
+        filter: TargetFilter::Not {
+            filter: Box::new(TargetFilter::SelfRef),
+        },
+    })
+    .affected(TargetFilter::Typed(TypedFilter::creature()))
+    .condition(StaticCondition::IsMonarch {
+        player: PlayerScope::RecipientController,
+    })
+    .description(LINE.to_string());
+    assert_eq!(parse_static_line(LINE), Some(expected.clone()));
+    assert_eq!(
+        parse_static_line(&LINE.replace('\'', "\u{2019}")).map(|def| (def.mode, def.condition)),
+        Some((expected.mode.clone(), expected.condition.clone())),
+        "the typographic apostrophe reads the same"
+    );
+
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        &format!("When this creature enters, you become the monarch.\n{LINE}"),
+        "Azure Fleet Admiral",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Pirate".to_string()],
+    );
+    let normalized = expected.description(LINE.replace("This creature", "~"));
+    assert_eq!(parsed.statics, vec![normalized]);
+    assert_eq!(parsed.triggers.len(), 1);
+    assert_eq!(parsed.abilities, vec![]);
+}
+
+/// SYNTHETIC (nearest card: Azure Fleet Admiral), varying only the blockers:
+/// CR 509.1b + CR 726.1, the restriction falls on artifact creatures alone.
+#[test]
+fn cant_be_blocked_by_artifact_creatures_the_monarch_controls() {
+    let def = parse_static_line(
+        "This creature can't be blocked by artifact creatures the monarch controls.",
+    )
+    .expect("the restriction parses");
+    assert_eq!(
+        def.mode,
+        StaticMode::BlockRestriction {
+            filter: TargetFilter::Not {
+                filter: Box::new(TargetFilter::SelfRef),
+            },
+        }
+    );
+    assert_eq!(
+        def.affected,
+        Some(TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Artifact).with_type(TypeFilter::Creature)
+        ))
+    );
+    assert_eq!(
+        def.condition,
+        Some(StaticCondition::IsMonarch {
+            player: PlayerScope::RecipientController,
+        })
+    );
+}
+
 /// Fail-closed: a trailing clause after the type phrase must NOT produce a
 /// partial control grant — the line falls through (no designation member).
 #[test]

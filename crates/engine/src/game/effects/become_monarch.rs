@@ -29,6 +29,18 @@ pub fn resolve(
     let Some(player_id) = super::resolve_player_for_context_ref(state, ability, target) else {
         return Ok(());
     };
+    // CR 726.4: only a "player still in the game" can become the monarch. The
+    // resolved player can have left: "its controller" is last known information.
+    if !crate::game::players::is_alive(state, player_id) {
+        return Ok(());
+    }
+    // Custodi Lich ruling (2016-08-23): abilities that trigger whenever you
+    // "become the monarch" trigger only if you aren't already the monarch, so a
+    // player who already has the designation (CR 726.1) does not become the
+    // monarch again.
+    if state.monarch == Some(player_id) {
+        return Ok(());
+    }
     state.monarch = Some(player_id);
     // CR 611.3a + CR 726.5: a crowning can flip live monarch-reading statics
     // (designation-anchored control, IsMonarch/NoMonarch gates) — escalate to
