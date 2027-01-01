@@ -23308,7 +23308,17 @@ fn as_enters_choice_changes_applicability(
         return false;
     };
     if !crate::game::filter::entry_projection_reads_choices(entrant) {
-        return false;
+        let scan = EntryScan::new(state, proposed, None);
+        // CR 616.1e: a static off the projection's allowlist can add the choice too
+        // (Painter's Servant), which only a competitor reading that characteristic sees.
+        return candidates.iter().filter(|rid| !is_choice(rid)).any(|rid| {
+            replacement_definition_for_id(state, *rid)
+                .and_then(|def| def.valid_card.as_ref())
+                .is_some_and(|filter| {
+                    *filter != TargetFilter::SelfRef
+                        && scan.own_choice_can_change_entry_match(filter)
+                })
+        });
     }
     candidates.iter().filter(|rid| !is_choice(rid)).any(|rid| {
         // Virtual candidates carry no definition to prove independence from.

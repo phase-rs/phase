@@ -9414,10 +9414,12 @@ fn for_each_ability_tree_node(
 
 /// The coverage label for a face whose as-enters choice is made before it
 /// enters (CR 614.12a) but whose own statics write a characteristic that entry
-/// consumers read and the CR 614.12 entry projection doesn't apply
+/// consumers read and the allowlisted entry projection doesn't apply
 /// (`filter::entry_projection_proven_for` against `filter::ENTRY_CONSUMER_READS`).
-/// Entry replacements would see the permanent without that write, so the face
-/// is unsupported and fails closed.
+/// Entry replacements that read a type or color see such a write through the full
+/// projection (CR 614.12, `filter::EntryScan::own_static_can_change_entry_match`). A
+/// write of another kind, such as an ability or a controller, may still go unseen, so
+/// the face is unsupported and fails closed.
 pub const ENTRY_PROJECTION_GAP: &str = "Replacement:as_enters_projection";
 
 /// The coverage label for a face whose battlefield-entry replacement or "enters

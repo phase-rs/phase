@@ -475,6 +475,58 @@ fn arixmethes_gets_renatas_counter_only_if_it_is_chosen_first() {
     }
 }
 
+/// CR 614.12 + CR 616.1e: once Painter's Servant's color is chosen it enters with that color, so
+/// Curator Beastie's counters for colorless creatures apply only if P0 chooses them first.
+#[test]
+fn painters_servant_gets_curator_beasties_counters_only_if_they_are_chosen_first() {
+    for beastie_first in [false, true] {
+        let mut scenario = table();
+        let beastie = card(&mut scenario, "Curator Beastie", Zone::Battlefield);
+        let servant = card(&mut scenario, "Painter's Servant", Zone::Hand);
+        let mut runner = scenario.build();
+        fund(&mut runner, &[ManaType::Blue; 2]);
+        runner.cast(servant).commit();
+        pass_until_prompt(&mut runner);
+        let WaitingFor::ReplacementChoice {
+            player: P0,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected the order: {:?}", runner.state().waiting_for);
+        };
+        assert_eq!(candidates.len(), 2);
+        let first = if beastie_first { beastie } else { servant };
+        let index = candidates
+            .iter()
+            .position(|candidate| candidate.source_id == first)
+            .expect("both effects are offered");
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("choose the first effect");
+        assert!(matches!(
+            &runner.state().waiting_for,
+            WaitingFor::NamedChoice { player: P0, .. }
+        ));
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "Blue".to_string(),
+            })
+            .expect("choose the color");
+        assert_complete(runner.state());
+        assert_eq!(zone(&runner, servant), Zone::Battlefield);
+        assert!(runner.state().objects[&servant]
+            .color
+            .contains(&ManaColor::Blue));
+        let expected = if beastie_first {
+            plus_one(2)
+        } else {
+            HashMap::new()
+        };
+        assert_eq!(counters(&runner, servant), expected);
+    }
+}
+
 /// Bramblewood Paragon's counter makes Elvish Warrior an artifact under The Flesh Is Weak, so
 /// P1's Manglehorn taps it as it enters.
 #[test]

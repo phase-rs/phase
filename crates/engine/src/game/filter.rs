@@ -7540,15 +7540,21 @@ pub(crate) const ENTRY_CONSUMER_READS: CharacteristicKinds = CharacteristicKinds
 pub(crate) fn entry_projection_reads_choices(
     entrant: &crate::game::game_object::GameObject,
 ) -> bool {
-    entrant.static_definitions.as_slice().iter().any(|def| {
-        entry_projection_allowlisted(def)
-            && def.modifications.iter().any(|modification| {
-                matches!(
-                    modification,
-                    ContinuousModification::AddChosenSubtype { .. }
-                        | ContinuousModification::AddChosenColor { .. }
-                )
-            })
+    entrant
+        .static_definitions
+        .as_slice()
+        .iter()
+        .any(|def| entry_projection_allowlisted(def) && static_adds_its_choice(def))
+}
+
+/// Whether `definition` adds the subtype or colour chosen for its source (CR 613.1d, 613.1e).
+fn static_adds_its_choice(definition: &crate::types::ability::StaticDefinition) -> bool {
+    definition.modifications.iter().any(|modification| {
+        matches!(
+            modification,
+            ContinuousModification::AddChosenSubtype { .. }
+                | ContinuousModification::AddChosenColor { .. }
+        )
     })
 }
 
@@ -7903,12 +7909,29 @@ impl<'a> EntryScan<'a> {
     /// one. An ability that turns out not to apply only costs a projection. A
     /// characteristic-defining ability already applies in every zone (CR 604.3).
     pub(crate) fn own_static_can_change_entry_match(&self, filter: &TargetFilter) -> bool {
+        self.own_statics_write_what_filter_reads(filter, |_| true)
+    }
+
+    /// CR 614.12 + CR 616.1e: [`Self::own_static_can_change_entry_match`] for the statics that add
+    /// the entrant's as-enters choice, so the answer depends on whether it has been made: once
+    /// Painter's Servant's color is chosen, Curator Beastie's "colorless creatures" stops
+    /// matching it.
+    pub(crate) fn own_choice_can_change_entry_match(&self, filter: &TargetFilter) -> bool {
+        self.own_statics_write_what_filter_reads(filter, static_adds_its_choice)
+    }
+
+    fn own_statics_write_what_filter_reads(
+        &self,
+        filter: &TargetFilter,
+        counted: fn(&crate::types::ability::StaticDefinition) -> bool,
+    ) -> bool {
         fn writes<'d>(
             definitions: impl IntoIterator<Item = &'d crate::types::ability::StaticDefinition>,
+            counted: fn(&crate::types::ability::StaticDefinition) -> bool,
         ) -> CharacteristicKinds {
             definitions
                 .into_iter()
-                .filter(|definition| !definition.characteristic_defining)
+                .filter(|definition| !definition.characteristic_defining && counted(definition))
                 .flat_map(|definition| &definition.modifications)
                 .fold(CharacteristicKinds::EMPTY, |writes, modification| {
                     writes.union(crate::game::layers::modification_characteristic_writes(
@@ -7934,15 +7957,15 @@ impl<'a> EntryScan<'a> {
         }
         // CR 707.2: a copy has the copied abilities.
         if let Some(copy) = enter_as_copy {
-            return writes(copy.values.static_definitions.iter()).intersects(reads);
+            return writes(copy.values.static_definitions.iter(), counted).intersects(reads);
         }
         let Some(object) = self.state.entering_or_live_object(*object_id) else {
             return false;
         };
         // CR 712.11a: a transformed entrant has its back face's abilities.
         match (*enter_transformed && !object.transformed, &object.back_face) {
-            (true, Some(back)) => writes(back.static_definitions.iter_unchecked()),
-            _ => writes(object.base_static_definitions.iter()),
+            (true, Some(back)) => writes(back.static_definitions.iter_unchecked(), counted),
+            _ => writes(object.base_static_definitions.iter(), counted),
         }
         .intersects(reads)
     }
