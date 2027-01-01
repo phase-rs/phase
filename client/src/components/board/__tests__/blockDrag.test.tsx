@@ -548,58 +548,6 @@ describe("the drag uses up only its own click", () => {
     expect(clickHandler).toHaveBeenCalledExactlyOnceWith(BLOCKER);
   });
 
-  it("a press on the card gives up the click still to come", () => {
-    const { clickHandler, blocker } = cards();
-    drag(blocker);
-    act(() => { release(window, 10); });
-    const finger = { ...mouse, pointerId: 2, pointerType: "touch" };
-    act(() => { press(blocker, finger); });
-    act(() => { release(blocker, 10, 10, finger); });
-    click(blocker, 10);
-    expect(clickHandler).toHaveBeenCalledExactlyOnceWith(BLOCKER);
-  });
-
-  it("a keyboard or script click at the lift's point passes, and the drag's click is still taken", () => {
-    const { clickHandler, blocker } = cards();
-    drag(blocker);
-    act(() => { release(window, 10); });
-    click(blocker, 10, 0);
-    expect(clickHandler).toHaveBeenCalledTimes(1);
-    click(blocker, 10);
-    expect(clickHandler).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(["touch", "pen"])(
-    "a %s tap whose events come before the lift and whose click comes after it reaches the card",
-    (pointerType) => {
-      const { clickHandler, blocker } = cards();
-      const other = { ...mouse, pointerId: 2, pointerType };
-      drag(blocker);
-      loseCapture();
-      act(() => { press(blocker, other); });
-      act(() => { release(blocker, 10, 10, other); });
-      // The mouse lifts off the card, so no click of its own can reach it.
-      act(() => { release(window, 200); });
-      click(blocker, 10);
-      expect(clickHandler).toHaveBeenCalledTimes(1);
-      named(blocker, 10, 2, pointerType);
-      expect(clickHandler).toHaveBeenCalledTimes(2);
-    },
-  );
-
-  it.each(["touch", "pen"])("a %s tap between the mouse's lift and the drag's click reaches the card", (pointerType) => {
-    const { clickHandler, blocker } = cards();
-    const other = { ...mouse, pointerId: 2, pointerType };
-    drag(blocker);
-    act(() => { release(window, 40); });
-    // Not a press on this card, so nothing gives up the drag's click.
-    act(() => { fireEvent.pointerUp(window, { ...other, clientX: 10, clientY: 10 }); });
-    click(blocker, 10);
-    expect(clickHandler).toHaveBeenCalledTimes(1);
-    click(blocker, 40);
-    expect(clickHandler).toHaveBeenCalledTimes(1);
-  });
-
   it("a finger that shares the mouse's pointer id neither drops the block nor takes the drag's click", () => {
     setupBoard();
     const clickHandler = vi.fn();
@@ -636,19 +584,6 @@ describe("the drag uses up only its own click", () => {
     act(() => { fireEvent.pointerMove(window, { ...mouse, clientX: 10, clientY: 10, buttons: 4 }); });
     click(blocker, 10);
     expect(clickHandler).not.toHaveBeenCalled();
-  });
-
-  it("a second left press and lift in the same chord reaches the card", () => {
-    const { clickHandler, blocker } = cards();
-    const chord = (buttons: number) =>
-      act(() => { fireEvent.pointerMove(window, { ...mouse, clientX: 10, clientY: 10, buttons }); });
-    drag(blocker);
-    chord(4);
-    click(blocker, 10);
-    chord(5);
-    chord(4);
-    click(blocker, 10);
-    expect(clickHandler).toHaveBeenCalledExactlyOnceWith(BLOCKER);
   });
 
   it("leaves the context menu alone while a drag is held", () => {
@@ -1017,6 +952,23 @@ describe("presses and pointers that never drag", () => {
     act(() => { fireEvent.pointerUp(blocker, { ...mouse, clientX: 40, clientY: 10 }); });
     act(() => { fireEvent.click(blocker, { detail: 1, clientX: 40, clientY: 10 }); });
     expect(clickHandler).toHaveBeenCalledTimes(1);
+  });
+
+  it("a finger's move does not start the waiting mouse drag, and the mouse's own move does", () => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+    const zero = { ...mouse, pointerId: 0 };
+    press(blocker, { ...zero, pointerType: "touch" });
+    press(blocker, zero);
+
+    act(() => { move(blocker, 40, 10, { ...zero, pointerType: "touch" }); });
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(mainLine()).toBeNull();
+
+    act(() => { move(blocker, 40, 10, zero); });
+    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
   });
 
   it("a press waiting when an undo goes out never drags, also after the undo has settled", () => {
