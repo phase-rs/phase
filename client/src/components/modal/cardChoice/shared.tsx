@@ -28,6 +28,7 @@ export function canAssignDistinctCardTypes(
   objects: Record<ObjectId, GameObject | undefined>,
   selectedIds: ObjectId[],
   categories: string[],
+  cardTypes: Record<ObjectId, string[]> | undefined,
 ): boolean {
   if (selectedIds.length === 0) return true;
   if (selectedIds.length > categories.length) return false;
@@ -36,9 +37,10 @@ export function canAssignDistinctCardTypes(
     .map((id) => {
       const obj = objects[id];
       if (!obj) return null;
+      const types = cardTypes?.[id] ?? obj.card_types.core_types;
       return categories
         .map((category, index) =>
-          obj.card_types.core_types.includes(category) ? index : -1,
+          types.includes(category) ? index : -1,
         )
         .filter((index) => index >= 0);
     });

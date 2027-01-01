@@ -11,14 +11,19 @@ use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{AbilityCost, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, CastingVariant, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use engine::game::casting::{can_cast_object_now, spell_objects_available_to_cast};
+use engine::game::derived_views::{ClientGameStateRef, DerivedViews};
+use engine::game::filter_state_for_viewer;
 
 use crate::support::shared_card_db as load_db;
 
@@ -263,6 +268,19 @@ fn atraxa_takes_a_split_card_as_a_sorcery_beside_an_instant() {
         }
         other => panic!("expected Atraxa's card-type choice, got {other:?}"),
     }
+    // The dialog is told both of Commit // Memory's types, to offer this pick.
+    assert_eq!(
+        client_derived_views(&runner, P0)
+            .choice_card_types
+            .get(&commit),
+        Some(&vec![CoreType::Instant, CoreType::Sorcery])
+    );
+    assert!(
+        client_derived_views(&runner, P1)
+            .choice_card_types
+            .is_empty(),
+        "only the chooser is told"
+    );
     runner
         .act(GameAction::SelectCards {
             cards: vec![commit, opt],
@@ -403,28 +421,7 @@ fn sunbird_effigy_counts_both_colors_of_a_split_card_used_to_craft_it() {
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
 
-    let craft = runner.state().objects[&standard]
-        .abilities
-        .iter()
-        .position(|ability| format!("{ability:?}").contains("ExileMaterials"))
-        .expect("Sunbird Standard has its craft ability");
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: standard,
-            ability_index: craft,
-            payment_mode: Default::default(),
-        })
-        .expect("activate craft");
-    // Fire // Ice is the only material, so the choice may be made for us.
-    if matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }) {
-        runner
-            .act(GameAction::SelectCards {
-                cards: vec![fire_ice],
-            })
-            .expect("exile Fire // Ice as the material");
-    }
-    runner.advance_until_stack_empty();
-    evaluate_layers(runner.state_mut());
+    craft_with(&mut runner, standard, fire_ice);
 
     assert_eq!(runner.state().objects[&fire_ice].zone, Zone::Exile);
     assert_eq!(runner.state().objects[&standard].name, "Sunbird Effigy");
@@ -433,4 +430,506 @@ fn sunbird_effigy_counts_both_colors_of_a_split_card_used_to_craft_it() {
         (Some(2), Some(2)),
         "red and blue are both among the exiled cards"
     );
+}
+
+fn craft_with(runner: &mut GameRunner, standard: ObjectId, material: ObjectId) {
+    let craft = runner.state().objects[&standard]
+        .abilities
+        .iter()
+        .position(|ability| {
+            matches!(&ability.cost, Some(AbilityCost::Composite { costs })
+                if costs
+                    .iter()
+                    .any(|cost| matches!(cost, AbilityCost::ExileMaterials { .. })))
+        })
+        .expect("Sunbird Standard has its craft ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: standard,
+            ability_index: craft,
+            payment_mode: Default::default(),
+        })
+        .expect("activate craft");
+    // With a single possible material, the choice may be made for us.
+    if matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }) {
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![material],
+            })
+            .expect("exile the material");
+    }
+    runner.advance_until_stack_empty();
+    evaluate_layers(runner.state_mut());
+}
+
+fn client_derived_views(runner: &GameRunner, viewer: PlayerId) -> DerivedViews {
+    let filtered = filter_state_for_viewer(runner.state(), viewer);
+    let wire = serde_json::to_value(ClientGameStateRef::wrap_filtered(
+        runner.state(),
+        &filtered,
+        Some(viewer),
+    ))
+    .expect("the client state serializes");
+    serde_json::from_value(wire["derived"].clone()).expect("the derived views deserialize")
+}
+
+const INSTANTS_FROM_GRAVEYARD: &str = "You may cast instant spells from your graveyard.";
+
+/// `card` alone in P0's graveyard under `permission`, with `floating` mana, and
+/// an opponent's creature for Dispersal to return.
+///
+/// Synthetic permissions: no printed card lets you cast only instants, or only
+/// creature spells beside a split card, from your graveyard. Nearest printed
+/// card: Kess, Dissident Mage.
+fn graveyard_board(
+    permission: &str,
+    card: &str,
+    floating: &[(usize, ManaType)],
+) -> Option<(GameRunner, ObjectId)> {
+    let db = load_db()?;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_creature_from_oracle(P0, "Permission Source", 1, 1, permission);
+    scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let card = scenario.add_real_card(P0, card, Zone::Graveyard, db);
+    scenario.with_mana_pool(P0, mana(floating));
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    Some((runner, card))
+}
+
+const DISPERSAL_MANA: &[(usize, ManaType)] = &[
+    (1, ManaType::Blue),
+    (1, ManaType::Black),
+    (3, ManaType::Colorless),
+];
+
+/// P0 has exiled the top `cards` of `library_owner`'s library and may cast one
+/// instant spell from among them this turn.
+///
+/// Synthetic spell: no printed card grants only an instant from among exiled
+/// cards. Nearest printed card: Chandra, Hope's Beacon (an instant or sorcery).
+fn exile_board(library_owner: PlayerId, cards: &[&str]) -> Option<(GameRunner, Vec<ObjectId>)> {
+    exile_board_with(library_owner, cards, "an instant spell", DISPERSAL_MANA)
+}
+
+/// [`exile_board`], permitting `permitted` with `floating` mana.
+fn exile_board_with(
+    library_owner: PlayerId,
+    cards: &[&str],
+    permitted: &str,
+    floating: &[(usize, ManaType)],
+) -> Option<(GameRunner, Vec<ObjectId>)> {
+    let db = load_db()?;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let cards: Vec<ObjectId> = cards
+        .iter()
+        .map(|name| scenario.add_real_card(library_owner, name, Zone::Library, db))
+        .collect();
+    let whose = if library_owner == P0 {
+        "your"
+    } else {
+        "target opponent's"
+    };
+    let count = if cards.len() == 1 {
+        "card"
+    } else {
+        "two cards"
+    };
+    let grant = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Instant Grant",
+            false,
+            &format!(
+                "Exile the top {count} of {whose} library. You may cast {permitted} from among \
+                 them this turn."
+            ),
+        )
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    scenario.with_mana_pool(P0, mana(floating));
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    if library_owner == P0 {
+        runner.cast(grant).commit();
+    } else {
+        runner.cast(grant).target_player(library_owner).commit();
+    }
+    runner.advance_until_stack_empty();
+    for card in &cards {
+        assert_eq!(runner.state().objects[card].zone, Zone::Exile);
+    }
+    Some((runner, cards))
+}
+
+fn offered(runner: &GameRunner, card: ObjectId) -> bool {
+    spell_objects_available_to_cast(runner.state(), P0).contains(&card)
+        && can_cast_object_now(runner.state(), P0, card)
+}
+
+fn announce(runner: &mut GameRunner, card: ObjectId) {
+    let card_id = runner.state().objects[&card].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: card,
+            card_id,
+            targets: vec![],
+            payment_mode: Default::default(),
+        })
+        .expect("cast the split card");
+}
+
+fn target_the_bears(runner: &mut GameRunner) {
+    if !matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        return;
+    }
+    let bears = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| runner.state().objects[id].name == "Grizzly Bears");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: bears.map(TargetRef::Object),
+        })
+        .expect("target the Bears");
+}
+
+/// CR 709.3a: Discovery // Dispersal is cast from where the permission admits
+/// only its instant half, which is not the half the card shows.
+fn casts_dispersal_only(runner: &mut GameRunner, discovery: ObjectId) {
+    assert!(
+        offered(runner, discovery),
+        "the instant half earns the offer"
+    );
+    announce(runner, discovery);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ModalFaceChoice { .. }
+        ),
+        "expected the face prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    let listed = engine::ai_support::legal_actions(runner.state());
+    assert!(listed.contains(&GameAction::ChooseModalFace { back_face: true }));
+    assert!(!listed.contains(&GameAction::ChooseModalFace { back_face: false }));
+    assert!(
+        runner
+            .act(GameAction::ChooseModalFace { back_face: false })
+            .is_err(),
+        "Discovery is a sorcery"
+    );
+    runner
+        .act(GameAction::ChooseModalFace { back_face: true })
+        .expect("choose Dispersal");
+    target_the_bears(runner);
+    let spell = &runner.state().objects[&discovery];
+    assert_eq!(
+        spell.zone,
+        Zone::Stack,
+        "waiting_for={:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(spell.name, "Dispersal");
+}
+
+#[test]
+fn graveyard_permission_admits_a_split_card_by_its_other_half() {
+    let Some((mut runner, discovery)) =
+        graveyard_board(INSTANTS_FROM_GRAVEYARD, "Discovery", DISPERSAL_MANA)
+    else {
+        return;
+    };
+    casts_dispersal_only(&mut runner, discovery);
+}
+
+/// CR 709.3a: the affordable sorcery half doesn't make the card castable when
+/// only the instant half is permitted and it can't be paid for.
+#[test]
+fn an_unpayable_permitted_half_is_not_offered_for_the_other_halfs_price() {
+    let Some((runner, discovery)) = graveyard_board(
+        INSTANTS_FROM_GRAVEYARD,
+        "Discovery",
+        &[(1, ManaType::Blue), (1, ManaType::Colorless)],
+    ) else {
+        return;
+    };
+    assert!(!can_cast_object_now(runner.state(), P0, discovery));
+}
+
+#[test]
+fn a_split_card_with_no_permitted_half_is_not_offered() {
+    let Some((runner, discovery)) = graveyard_board(
+        "You may cast creature spells from your graveyard.",
+        "Discovery",
+        DISPERSAL_MANA,
+    ) else {
+        return;
+    };
+    assert!(!offered(&runner, discovery));
+}
+
+#[test]
+fn exile_permission_admits_a_split_card_by_its_other_half() {
+    let Some((mut runner, cards)) = exile_board(P0, &["Discovery"]) else {
+        return;
+    };
+    casts_dispersal_only(&mut runner, cards[0]);
+}
+
+/// CR 108.3 + CR 601.2a: the same for a card the caster doesn't own.
+#[test]
+fn exile_permission_admits_an_opponents_split_card_by_its_other_half() {
+    let Some((mut runner, cards)) = exile_board(P1, &["Discovery"]) else {
+        return;
+    };
+    assert_eq!(runner.state().objects[&cards[0]].owner, P1);
+    casts_dispersal_only(&mut runner, cards[0]);
+}
+
+/// CR 702.127a: Spring // Mind's instant half can't be cast from exile.
+#[test]
+fn exile_permission_does_not_admit_an_aftermath_half() {
+    let Some((runner, cards)) = exile_board(P0, &["Spring"]) else {
+        return;
+    };
+    assert!(!offered(&runner, cards[0]));
+}
+
+/// CR 601.2i: a cancelled cast leaves the card as it was, still offered; the
+/// cast that goes through spends the one spell the permission allows.
+#[test]
+fn a_cancelled_other_half_is_offered_again_and_one_cast_spends_the_permission() {
+    let Some((mut runner, cards)) = exile_board(P0, &["Discovery", "Opt"]) else {
+        return;
+    };
+    let (discovery, opt) = (cards[0], cards[1]);
+    assert!(offered(&runner, opt), "reach: Opt is an instant");
+
+    // Cancelled once the face is chosen, while the spell is being paid for.
+    let card_id = runner.state().objects[&discovery].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: discovery,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("cast the split card");
+    runner
+        .act(GameAction::ChooseModalFace { back_face: true })
+        .expect("choose Dispersal");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "reach: Dispersal waits to be paid, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().objects[&discovery].name, "Dispersal");
+    runner.act(GameAction::CancelCast).expect("cancel the cast");
+    assert_eq!(runner.state().objects[&discovery].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&discovery].name, "Discovery");
+
+    casts_dispersal_only(&mut runner, discovery);
+    runner.advance_until_stack_empty();
+    assert!(!offered(&runner, opt), "the permission was for one spell");
+}
+
+/// Sunbird Effigy crafted from Fire // Ice under `lattice`, with Painter's
+/// Servant naming `painted` and Glorious Anthem keeping the Effigy alive.
+fn effigy_board(lattice: bool, painted: Option<ManaColor>) -> Option<(GameRunner, ObjectId)> {
+    let db = load_db()?;
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    if lattice {
+        scenario.add_real_card(P0, "Mycosynth Lattice", Zone::Battlefield, db);
+    }
+    scenario.add_real_card(P0, "Glorious Anthem", Zone::Battlefield, db);
+    let standard = scenario.add_real_card(P0, "Sunbird Standard", Zone::Battlefield, db);
+    let painter = painted.map(|_| scenario.add_real_card(P0, "Painter's Servant", Zone::Hand, db));
+    scenario.add_real_card(P0, "Naturalize", Zone::Hand, db);
+    let fire_ice = scenario.add_real_card(P0, "Fire", Zone::Graveyard, db);
+    scenario.with_mana_pool(P0, mana(&[(1, ManaType::Green), (8, ManaType::Colorless)]));
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    if let (Some(painter), Some(color)) = (painter, painted) {
+        runner.cast(painter).commit();
+        runner.resolve_top();
+        runner
+            .act(GameAction::ChooseOption {
+                choice: format!("{color:?}"),
+            })
+            .expect("name a color");
+    }
+    craft_with(&mut runner, standard, fire_ice);
+    assert_eq!(runner.state().objects[&fire_ice].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&standard].name, "Sunbird Effigy");
+    Some((runner, standard))
+}
+
+/// CR 105.3 + CR 613.1e + CR 613.7: a color added keeps both halves' colors; a
+/// color set replaces them, and later additions don't bring them back.
+#[test]
+fn sunbird_effigy_follows_color_changes_to_the_exiled_split_card() {
+    for (lattice, painted, colors) in [
+        (false, Some(ManaColor::Green), 3),
+        (false, Some(ManaColor::Red), 2),
+        (true, None, 0),
+        (true, Some(ManaColor::Green), 1),
+        // The added color is the front half's own.
+        (true, Some(ManaColor::Red), 1),
+    ] {
+        let Some((runner, effigy)) = effigy_board(lattice, painted) else {
+            return;
+        };
+        assert_eq!(
+            pt(&runner, effigy),
+            (Some(colors + 1), Some(colors + 1)),
+            "lattice={lattice} painted={painted:?}"
+        );
+    }
+}
+
+/// CR 611.3a: both colors count again once Mycosynth Lattice is gone.
+#[test]
+fn sunbird_effigy_counts_both_colors_again_after_the_lattice_leaves() {
+    let Some((mut runner, effigy)) = effigy_board(true, None) else {
+        return;
+    };
+    let named = |runner: &GameRunner, name: &str| {
+        runner
+            .state()
+            .objects
+            .values()
+            .find(|object| object.name == name)
+            .map(|object| object.id)
+            .expect("the card is in the game")
+    };
+    let lattice = named(&runner, "Mycosynth Lattice");
+    let naturalize = named(&runner, "Naturalize");
+    assert_eq!(pt(&runner, effigy), (Some(1), Some(1)));
+
+    runner.cast(naturalize).target_object(lattice).commit();
+    runner.advance_until_stack_empty();
+    evaluate_layers(runner.state_mut());
+
+    assert_eq!(runner.state().objects[&lattice].zone, Zone::Graveyard);
+    assert_eq!(pt(&runner, effigy), (Some(3), Some(3)));
+}
+
+/// CR 105.3 + CR 702.102b: a fused Wear // Tear under Mycosynth Lattice is a
+/// colorless spell, although both halves are printed with a color.
+///
+/// Synthetic observer: nearest printed card: Guttersnipe ("Whenever you cast an
+/// instant or sorcery spell").
+#[test]
+fn a_fused_split_spell_made_colorless_is_neither_halfs_color() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    for (lattice, color, gained) in [
+        (false, "red", 1),
+        (false, "white", 1),
+        (true, "red", 0),
+        (true, "white", 0),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        if lattice {
+            scenario.add_real_card(P0, "Mycosynth Lattice", Zone::Battlefield, db);
+        }
+        scenario.add_creature_from_oracle(
+            P0,
+            "Color Watcher",
+            1,
+            1,
+            &format!("Whenever you cast a {color} spell, you gain 1 life."),
+        );
+        // Reads the color the cast was recorded with.
+        let counter = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Color Counter",
+                1,
+                1,
+                &format!("Color Counter gets +1/+1 for each {color} spell you've cast this turn."),
+            )
+            .id();
+        let ring = scenario.add_real_card(P1, "Sol Ring", Zone::Battlefield, db);
+        let anthem = scenario.add_real_card(P1, "Glorious Anthem", Zone::Battlefield, db);
+        let wear = scenario.add_real_card(P0, "Wear", Zone::Hand, db);
+        scenario.with_mana_pool(
+            P0,
+            mana(&[
+                (1, ManaType::Red),
+                (1, ManaType::White),
+                (1, ManaType::Colorless),
+            ]),
+        );
+        let mut runner = scenario.build();
+        engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+        let life = runner.state().players[0].life;
+
+        runner
+            .cast(wear)
+            .casting_variant(CastingVariant::Fuse)
+            .target_objects(&[ring, anthem])
+            .commit();
+        runner.advance_until_stack_empty();
+
+        assert_eq!(runner.state().objects[&ring].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&anthem].zone, Zone::Graveyard);
+        assert_eq!(
+            runner.state().players[0].life,
+            life + gained,
+            "lattice={lattice} color={color}"
+        );
+        evaluate_layers(runner.state_mut());
+        assert_eq!(
+            pt(&runner, counter),
+            (Some(1 + gained), Some(1 + gained)),
+            "lattice={lattice} color={color}"
+        );
+    }
+}
+
+/// CR 601.2b: from exile the face prompt refuses a half that can't be paid for,
+/// before any payment starts.
+#[test]
+fn the_exile_face_prompt_refuses_an_unpayable_half() {
+    let Some((mut runner, cards)) = exile_board_with(
+        P0,
+        &["Discovery"],
+        "an instant or sorcery spell",
+        &[(1, ManaType::Blue), (1, ManaType::Colorless)],
+    ) else {
+        return;
+    };
+    let discovery = cards[0];
+    assert!(
+        offered(&runner, discovery),
+        "reach: Discovery can be paid for"
+    );
+    let card_id = runner.state().objects[&discovery].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: discovery,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("cast the split card");
+    assert!(runner
+        .act(GameAction::ChooseModalFace { back_face: true })
+        .is_err());
+    runner
+        .act(GameAction::ChooseModalFace { back_face: false })
+        .expect("choose Discovery");
 }

@@ -5411,6 +5411,9 @@ export interface DerivedViews {
   shown_result?: number;
   choice_presentation?: ChoicePresentation;
   choice_source?: ChoiceSourceView;
+  /** The card types each card offered by a distinct-card-type choice counts as,
+   *  for the chooser only. A split card has both halves' types. */
+  choice_card_types?: Record<ObjectId, string[]>;
   /** Where the viewer's next pass leads. `null` is the engine withholding it
    *  (an explicit null on the wire); absent means a writer that predates it. */
   pass_destination?: PassDestination | null;

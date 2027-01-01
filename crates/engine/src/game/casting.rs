@@ -1751,7 +1751,41 @@ fn oathbreaker_on_battlefield(state: &GameState, player: PlayerId) -> bool {
     })
 }
 
+/// The cards `player` may be offered a cast of. CR 709.3a: a permission judges
+/// only the half being cast, so a split card in a graveyard or exile that the
+/// showing half doesn't earn an offer is asked again as its other half.
 pub fn spell_objects_available_to_cast(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
+    let mut objects = spell_objects_offered_as_showing(state, player);
+    // Only halves with different card types can be admitted differently.
+    let other_halves: Vec<ObjectId> = state
+        .players
+        .iter()
+        .flat_map(|p| p.graveyard.iter())
+        .chain(state.exile.iter())
+        .copied()
+        .filter(|id| {
+            !objects.contains(id)
+                && state.objects.get(id).is_some_and(|obj| {
+                    matches!(obj.effective_core_types(), std::borrow::Cow::Owned(_))
+                        && cast_spell_face_choice_offered_from_zone(state, player, obj)
+                })
+        })
+        .collect();
+    for id in other_halves {
+        let mut other_half = Box::new(state.clone());
+        let Some(obj) = other_half.objects.get_mut(&id) else {
+            continue;
+        };
+        simulate_chosen_split_spell_back_face(obj);
+        if spell_objects_offered_as_showing(&other_half, player).contains(&id) {
+            objects.push(id);
+        }
+    }
+    objects
+}
+
+/// [`spell_objects_available_to_cast`], reading each card as it currently shows.
+fn spell_objects_offered_as_showing(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
     let player_data = state
         .players
         .iter()
@@ -6000,9 +6034,10 @@ fn play_from_exile_permission_source_with_index(
 /// CR 709.3a + CR 601.3e + CR 702.127a: a permission to cast evaluates only the
 /// half being cast, never the card types of both halves that a split card has
 /// off the stack (CR 709.4c). Until a half is elected, `matches` reads the card
-/// as its showing half, so a card whose other half alone qualifies isn't offered
-/// on these paths. A resolution offer judges each half itself, and filters that
-/// aren't a permission to cast don't come here.
+/// as its showing half. [`spell_objects_available_to_cast`] asks again with the
+/// other half for a graveyard or exile card; the hand-only lists that come here
+/// don't. A resolution offer judges each half itself, and filters that aren't a
+/// permission to cast don't come here.
 pub(crate) fn matches_as_cast_half(
     state: &GameState,
     object_id: ObjectId,
@@ -21207,12 +21242,13 @@ pub(crate) fn spell_face_is_castable(
 }
 
 /// CR 709.3a: whether the face prompt for `object_id` lists, and accepts, only the
-/// faces castable now. From a library or a graveyard the permission can cover one
-/// face and not the other: a top-of-library grant's filter, or an aftermath half's
-/// own graveyard permission (CR 702.127a).
+/// faces castable now. From a library, graveyard or exile a permission can cover
+/// one face and not the other: a grant's card filter, or an aftermath half's own
+/// graveyard permission (CR 702.127a).
 pub(crate) fn spell_face_choice_is_filtered(state: &GameState, object_id: ObjectId) -> bool {
     state.objects.get(&object_id).is_some_and(|obj| {
-        matches!(obj.zone, Zone::Library | Zone::Graveyard) && cast_spell_face_choice_available(obj)
+        matches!(obj.zone, Zone::Library | Zone::Graveyard | Zone::Exile)
+            && cast_spell_face_choice_available(obj)
     })
 }
 
@@ -21651,6 +21687,7 @@ pub(crate) fn clear_prototype_form(obj: &mut crate::game::game_object::GameObjec
     obj.mana_cost = obj.base_mana_cost.clone();
     obj.reset_pt_to_base();
     obj.color = obj.base_color.clone();
+    obj.colors_replaced = false;
 }
 
 /// CR 702.160a: Player chose the normal or prototyped cast path for a Prototype

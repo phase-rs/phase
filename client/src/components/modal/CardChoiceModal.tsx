@@ -1254,6 +1254,9 @@ function outsideGameChoiceKey(data: OutsideGameChoice["data"]) {
 
 function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
   const source = useGameStore((s) => s.gameState?.derived?.choice_source);
+  const cardTypes = useGameStore(
+    (s) => s.gameState?.derived?.choice_card_types,
+  );
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
@@ -1271,6 +1274,7 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
             objects,
             selectedIds,
             selectionRule.categories,
+            cardTypes,
           );
         case "TotalManaValue":
         case "SharesQualities":
