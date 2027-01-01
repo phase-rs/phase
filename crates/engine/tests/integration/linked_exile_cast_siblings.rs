@@ -43,6 +43,11 @@
 //!      the initial window, and every re-offer — including the
 //!      zero-candidate re-offer over the hidden batch — while the chooser
 //!      keeps full legal options.
+//! (F1r8) Printed Hideaway empty-branch coverage: paired Panharmonicon-
+//!      doubled histories ({Bolt, Shock} vs {Bolt, Island}) cast the common
+//!      Bolt through the real ETB triggers and DigChoice picks; the second
+//!      prompt ({Shock} vs {}) projects identically to unauthorized viewers,
+//!      declines cleanly, and settles in both.
 
 use std::collections::BTreeSet;
 
@@ -2031,6 +2036,343 @@ fn smugglers_buggy_doubled_hideaway_window_hides_count_from_opponents() {
         Zone::Hand,
         "the Buggy bounced to P0's hand (rider fired)"
     );
+}
+
+/// Build the printed Buggy + Panharmonicon board with the Hideaway slices
+/// staged top-first: [Bolt, L0..L2] then [`second_name`, L3..L5] above P0's
+/// turn draw. Creation order is fixed so paired histories align object ids.
+/// Returns the runner, the Buggy, its crewer, Bolt, the second pick, and the
+/// six fills.
+fn printed_hideaway_board(
+    db: &engine::database::card_db::CardDatabase,
+    second_name: &str,
+) -> (
+    GameRunner,
+    ObjectId,
+    ObjectId,
+    ObjectId,
+    ObjectId,
+    Vec<ObjectId>,
+) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let second = scenario.add_real_card(P0, second_name, Zone::Library, db);
+    let mut lands = Vec::new();
+    for i in 0..6 {
+        lands.push(
+            scenario
+                .add_land_to_library_top(P0, &format!("F8 Fill {i}"))
+                .id(),
+        );
+    }
+    let buggy = scenario.add_real_card(P0, "Smuggler's Buggy", Zone::Hand, db);
+    let crewer = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let p0_draw = scenario.add_land_to_library_top(P0, "F8 P0 Turn Draw").id();
+    scenario.add_land_to_library_top(P1, "F8 P1 Turn Draw");
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]),
+        ],
+    );
+    scenario.add_artifact_from_oracle(P0, "Panharmonicon", F2_PANHARMONICON);
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    {
+        let library = &mut runner.state_mut().players[0].library;
+        library.clear();
+        library.extend([
+            bolt, lands[0], lands[1], lands[2], second, lands[3], lands[4], lands[5], p0_draw,
+        ]);
+    }
+    (runner, buggy, crewer, bolt, second, lands)
+}
+
+/// Cast the printed Buggy, answer both doubled Hideaway picks in order, crew
+/// with `crewer`, and attack unblocked — stopping at the initial cast window.
+/// Panics on any other prompt — no silent prompt is ever skipped.
+fn drive_printed_hideaway_to_window(
+    runner: &mut GameRunner,
+    buggy: ObjectId,
+    crewer: ObjectId,
+    picks: [ObjectId; 2],
+) {
+    runner.cast(buggy).commit();
+    for _ in 0..8 {
+        if runner.state().stack.len() == 2 {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt while casting the Buggy: {other:?}"),
+        }
+    }
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "Hideaway triggered twice (Panharmonicon)"
+    );
+
+    let mut picks = picks.to_vec();
+    for _ in 0..32 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::DigChoice { cards, .. } => {
+                let pick = picks.remove(0);
+                assert!(
+                    cards.contains(&pick),
+                    "reach-guard: the Hideaway pick offers the planned card"
+                );
+                runner
+                    .act(GameAction::SelectCards { cards: vec![pick] })
+                    .expect("exile the planned card face down");
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    break;
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected prompt while hiding cards: {other:?}"),
+        }
+    }
+    assert!(picks.is_empty(), "both Hideaway triggers hid a card");
+
+    to_next_p0_precombat_main(runner);
+    for creature_ids in [vec![], vec![crewer]] {
+        runner
+            .act(GameAction::CrewVehicle {
+                vehicle_id: buggy,
+                creature_ids,
+            })
+            .expect("crew Smuggler's Buggy");
+    }
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().objects[&buggy]
+            .card_types
+            .core_types
+            .contains(&engine::types::card_type::CoreType::Creature),
+        "crewed Smuggler's Buggy is a creature"
+    );
+    run_combat(runner, vec![buggy], vec![]);
+    accept_attack_offer(runner, P0, buggy);
+}
+
+/// F1 (round 8): CR 406.3 — the printed Hideaway path honors the
+/// private-offer rule at the EMPTY re-offer. Paired Panharmonicon-doubled
+/// histories hide {Bolt, Shock} (history A) vs {Bolt, Island} (history B)
+/// through the real ETB triggers and DigChoice picks. Both cast the common
+/// Bolt; the second prompt offers {Shock} vs {} over the same public state
+/// yet still opens in both, projects identically to seated opponents and
+/// unseated observers, and the authorized player declines it in both before
+/// each history settles (Bolt resolves, the remainder stays exiled face down
+/// and linked, the Buggy bounces). With the empty-window rule reverted,
+/// history B closes instead of re-offering and the projections diverge.
+#[test]
+fn smugglers_buggy_printed_hideaway_empty_reoffer_projects_identically() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let (mut runner_a, buggy_a, crewer_a, bolt_a, shock_a, lands_a) =
+        printed_hideaway_board(db, "Shock");
+    let (mut runner_b, buggy_b, crewer_b, bolt_b, land_b, lands_b) =
+        printed_hideaway_board(db, "Island");
+
+    // Setup guards: the first Hideaway looks at Bolt + three fills in both.
+    for (runner, bolt, lands, label) in [
+        (&runner_a, bolt_a, &lands_a, "history A"),
+        (&runner_b, bolt_b, &lands_b, "history B"),
+    ] {
+        let top_four: Vec<ObjectId> = runner
+            .state()
+            .library_of(P0)
+            .iter()
+            .take(4)
+            .copied()
+            .collect();
+        assert_eq!(
+            top_four,
+            vec![bolt, lands[0], lands[1], lands[2]],
+            "{label}: the first Hideaway looks at Bolt + three fills"
+        );
+    }
+
+    drive_printed_hideaway_to_window(&mut runner_a, buggy_a, crewer_a, [bolt_a, shock_a]);
+    drive_printed_hideaway_to_window(&mut runner_b, buggy_b, crewer_b, [bolt_b, land_b]);
+
+    // Both histories hid exactly their staged pairs, face down and lookable.
+    for (runner, buggy, pair, label) in [
+        (&runner_a, buggy_a, [bolt_a, shock_a], "history A"),
+        (&runner_b, buggy_b, [bolt_b, land_b], "history B"),
+    ] {
+        for hidden in pair {
+            assert_eq!(
+                runner.state().objects[&hidden].zone,
+                Zone::Exile,
+                "{label}: the hidden card sits in exile"
+            );
+            assert!(
+                runner.state().objects[&hidden].face_down,
+                "{label}: the hidden card sits face down"
+            );
+            assert!(
+                runner.state().exile_links.iter().any(|link| {
+                    link.exiled_id == hidden
+                        && link.source_id == buggy
+                        && matches!(
+                            &link.kind,
+                            ExileLinkKind::HideawayLookable { lookers, .. }
+                                if lookers.contains(&P0)
+                        )
+                }),
+                "{label}: the hidden card is lookable to P0 via the look link"
+            );
+        }
+    }
+
+    // The initial windows open over both hidden cards in both histories:
+    // {Bolt, Shock} vs {Bolt} (the Island fails the Cast request).
+    for (runner, bolt, extra, label) in [
+        (&runner_a, bolt_a, Some(shock_a), "history A"),
+        (&runner_b, bolt_b, None, "history B"),
+    ] {
+        let WaitingFor::CastOffer { player, kind } = runner.state().waiting_for.clone() else {
+            panic!(
+                "{label}: expected the cast window, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(player, P0, "{label}: P0 casts from the window");
+        let CastOfferKind::FreeCastWindow {
+            candidates,
+            member_pool,
+            remaining_casts,
+            ..
+        } = kind
+        else {
+            panic!("{label}: expected a free-cast window, got {kind:?}");
+        };
+        let mut expected = vec![bolt];
+        if let Some(extra) = extra {
+            expected.push(extra);
+        }
+        assert_eq!(
+            candidates.len(),
+            expected.len(),
+            "{label}: the window offers its castables"
+        );
+        for id in &expected {
+            assert!(
+                candidates.contains(id),
+                "{label}: the window offers {id:?}, got {candidates:?}"
+            );
+        }
+        assert_eq!(
+            member_pool.len(),
+            2,
+            "{label}: the member pool holds both cards"
+        );
+        assert_eq!(remaining_casts, None, "{label}: the window is uncapped");
+    }
+
+    // The pending initial windows project identically.
+    assert_unauthorized_projections_match(runner_a.state(), runner_b.state());
+
+    // Both histories cast the common Bolt: the second prompt opens over
+    // {Shock} vs {} — the empty side stays open because the Island hides
+    // the batch — and still projects identically.
+    cast_window_spell_at_p1(&mut runner_a, bolt_a, "history A second prompt");
+    cast_window_spell_at_p1(&mut runner_b, bolt_b, "history B second prompt");
+    assert_unauthorized_projections_match(runner_a.state(), runner_b.state());
+    assert_eq!(
+        window_candidates_for_viewer(runner_a.state(), P0),
+        vec![shock_a],
+        "history A offers exactly Shock"
+    );
+    assert!(
+        window_candidates_for_viewer(runner_b.state(), P0).is_empty(),
+        "history B offers nothing over the hidden batch"
+    );
+    let WaitingFor::CastOffer { kind, .. } = runner_b.state().waiting_for.clone() else {
+        panic!(
+            "history B still holds a window prompt, got {:?}",
+            runner_b.state().waiting_for
+        );
+    };
+    let CastOfferKind::FreeCastWindow {
+        candidates,
+        member_pool,
+        ..
+    } = kind
+    else {
+        panic!("history B still holds a free-cast window, got {kind:?}");
+    };
+    assert!(candidates.is_empty(), "history B offers zero candidates");
+    assert!(
+        member_pool.contains(&land_b),
+        "the hidden Island keeps the batch open, got {member_pool:?}"
+    );
+
+    // The authorized player declines the second prompt in both histories.
+    for runner in [&mut runner_a, &mut runner_b] {
+        runner
+            .act(GameAction::FreeCastWindowChoice { selection: None })
+            .expect("decline the second offer");
+    }
+
+    // Each history settles separately: Bolt resolves publicly in both.
+    runner_a.advance_until_stack_empty();
+    runner_b.advance_until_stack_empty();
+    assert!(
+        runner_a.state().stack.is_empty() && runner_b.state().stack.is_empty(),
+        "both histories resolve to an empty stack"
+    );
+    assert_eq!(runner_a.life(P1), 12, "history A: 5 combat + Bolt resolved");
+    assert_eq!(runner_b.life(P1), 12, "history B: 5 combat + Bolt resolved");
+    for (runner, bolt, label) in [
+        (&runner_a, bolt_a, "history A"),
+        (&runner_b, bolt_b, "history B"),
+    ] {
+        assert_eq!(
+            runner.state().objects[&bolt].zone,
+            Zone::Graveyard,
+            "{label}: Bolt resolves to the graveyard"
+        );
+    }
+    for (runner, rest, buggy, label) in [
+        (&runner_a, shock_a, buggy_a, "history A"),
+        (&runner_b, land_b, buggy_b, "history B"),
+    ] {
+        assert_eq!(
+            runner.state().objects[&rest].zone,
+            Zone::Exile,
+            "{label}: the uncast remainder stays exiled"
+        );
+        assert!(
+            runner.state().objects[&rest].face_down,
+            "{label}: the uncast remainder stays face down"
+        );
+        assert_eq!(
+            live_linked_exile_count(runner.state(), buggy),
+            1,
+            "{label}: the uncast remainder stays linked"
+        );
+        assert_eq!(
+            runner.state().objects[&buggy].zone,
+            Zone::Hand,
+            "{label}: the Buggy bounced (a cast happened)"
+        );
+    }
 }
 
 /// N9d (F1): the Spelljacker holds two P1-owned spells (the doubled-ETB

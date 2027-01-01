@@ -14406,10 +14406,10 @@ impl FreeCastWindowResume {
 
     /// The window's offer over the candidates still eligible now, or `None`
     /// when none remain over a public batch. CR 406.3: over a hidden batch
-    /// (a face-down member still in exile) the window re-opens with zero
-    /// candidates — closing it would disclose that no castable card remains —
-    /// and the chooser's decline closes it. Same `batch_hidden` shape as
-    /// `resolve_with_face_policy`, so a zone-scan window keeps the skip.
+    /// the window re-opens with zero candidates — closing it would disclose
+    /// that no castable card remains — and the chooser's decline closes it.
+    /// Consumes the shared `free_cast_window_batch_hidden` verdict, so a
+    /// zone-scan window keeps the skip.
     fn reoffer(self, state: &GameState) -> Option<WaitingFor> {
         let candidates = effects::free_cast_from_zones::eligible_candidates(
             state,
@@ -14417,12 +14417,8 @@ impl FreeCastWindowResume {
             &self.member_pool,
             &self.resolution_request(),
         );
-        let batch_hidden = self.member_pool.iter().any(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|obj| obj.zone == Zone::Exile && obj.face_down)
-        });
+        let batch_hidden =
+            effects::free_cast_from_zones::free_cast_window_batch_hidden(state, &self.member_pool);
         if candidates.is_empty() && !batch_hidden {
             return None;
         }

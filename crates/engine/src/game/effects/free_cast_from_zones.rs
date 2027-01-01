@@ -83,6 +83,26 @@ pub(in crate::game) fn free_cast_window_resolution_request(
     }
 }
 
+/// CR 406.3: whether the window's member batch is hidden — a member still in
+/// exile face down. The SINGLE face-down-pile verdict for the free-cast
+/// window's private-offer rule: the entry open (`resolve_with_face_policy`),
+/// the success re-offer (`FreeCastOfferRemaining`), and the resume re-offer
+/// (`FreeCastWindowResume::reoffer`) all consume this result, so the same
+/// pool opens, re-opens, and resumes identically. An empty pool (a zone-scan
+/// window, which never forwards a batch) reads hidden for no member and keeps
+/// the skip; the printed-zero skip stays with the callers.
+pub(in crate::game) fn free_cast_window_batch_hidden(
+    state: &GameState,
+    member_pool: &[ObjectId],
+) -> bool {
+    member_pool.iter().any(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|obj| obj.zone == Zone::Exile && obj.face_down)
+    })
+}
+
 /// CR 608.2g + CR 601.2 + CR 118.9: Open an interactive free-cast window.
 ///
 /// The controller may cast up to `count` spells matching `filter` from their
@@ -271,12 +291,7 @@ pub(crate) fn resolve_with_face_policy(
     // "any number of spells" form and must NOT short-circuit: its
     // bound is the candidate list, which the emptiness check above already
     // covers.
-    let batch_hidden = member_pool.iter().any(|id| {
-        state
-            .objects
-            .get(id)
-            .is_some_and(|obj| obj.zone == Zone::Exile && obj.face_down)
-    });
+    let batch_hidden = free_cast_window_batch_hidden(state, &member_pool);
     if (candidates.is_empty() && !batch_hidden) || count == Some(0) {
         return Ok(());
     }

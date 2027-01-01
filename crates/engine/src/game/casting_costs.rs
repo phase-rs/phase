@@ -26259,17 +26259,15 @@ fn handle_resolution_cast_success(
                 &request,
             );
             // CR 406.3: the resume honors the entry's private-offer rule — over
-            // a hidden batch (a face-down member still in exile) the window
-            // re-opens with zero candidates, since closing it would disclose
-            // that no castable card remains; the chooser's decline closes it.
-            // Same `batch_hidden` shape as `resolve_with_face_policy`, so a
-            // zone-scan window keeps the skip.
-            let batch_hidden = member_pool.iter().any(|id| {
-                state
-                    .objects
-                    .get(id)
-                    .is_some_and(|obj| obj.zone == Zone::Exile && obj.face_down)
-            });
+            // a hidden batch the window re-opens with zero candidates, since
+            // closing it would disclose that no castable card remains; the
+            // chooser's decline closes it. Consumes the shared
+            // `free_cast_window_batch_hidden` verdict, so a zone-scan window
+            // keeps the skip.
+            let batch_hidden = super::effects::free_cast_from_zones::free_cast_window_batch_hidden(
+                state,
+                &member_pool,
+            );
             if candidates.is_empty() && !batch_hidden {
                 return None;
             }
