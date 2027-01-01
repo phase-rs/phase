@@ -1648,11 +1648,29 @@ fn life_and_damage_row(entry: &GameLogEntry) -> Option<&[LogSegment]> {
     }
 }
 
+/// Every `Life` row counts, whatever its segments, so a duplicate can't hide behind its
+/// wording. Combat damage and poison rows sit in other categories and count by shape.
 fn assert_life_and_damage_rows(result: &ActionResult, expected: &[Vec<LogSegment>]) {
-    assert_exact_log_rows(
-        result.log_entries.iter().filter_map(life_and_damage_row),
-        expected,
-    );
+    let rows = result
+        .log_entries
+        .iter()
+        .filter(|entry| entry.category == LogCategory::Life || life_and_damage_row(entry).is_some())
+        .map(|entry| entry.segments.as_slice());
+    assert_exact_log_rows(rows, expected);
+    for entry in &result.log_entries {
+        if entry
+            .segments
+            .iter()
+            .any(|segment| matches!(segment, LogSegment::Number(n) if *n < 0))
+        {
+            // A negative chip is allowed only in an exact row asserted above.
+            assert!(
+                expected.contains(&entry.segments),
+                "unexpected negative number: {:?}",
+                entry.segments
+            );
+        }
+    }
 }
 
 fn assert_exact_log_rows<'a>(
@@ -1682,33 +1700,6 @@ fn assert_exact_log_rows<'a>(
             "published row suffix after {:?}",
             &expected[..prefix_len]
         );
-    }
-}
-
-fn assert_damage_spell_rows(result: &ActionResult, expected: &[Vec<LogSegment>]) {
-    let life_rows = result
-        .log_entries
-        .iter()
-        .filter(|entry| entry.category == LogCategory::Life)
-        .map(|entry| entry.segments.as_slice());
-    assert_exact_log_rows(life_rows, expected);
-    for entry in &result.log_entries {
-        assert!(
-            entry.category == LogCategory::Life || life_and_damage_row(entry).is_none(),
-            "unexpected life/damage row outside the Life category: {entry:?}"
-        );
-        if entry
-            .segments
-            .iter()
-            .any(|segment| matches!(segment, LogSegment::Number(n) if *n < 0))
-        {
-            // A negative chip is allowed only in an exact row asserted above.
-            assert!(
-                expected.contains(&entry.segments),
-                "unexpected negative number: {:?}",
-                entry.segments
-            );
-        }
     }
 }
 
@@ -1763,7 +1754,7 @@ fn resolve_damage_spell_at_p1(
             prompt => panic!("unexpected prompt during damage spell: {prompt:?}"),
         };
         assert!(!result.events.iter().any(is_life_or_damage_event));
-        assert_damage_spell_rows(&result, &[]);
+        assert_life_and_damage_rows(&result, &[]);
     }
     panic!("the damage spell did not finish within 16 actions");
 }
@@ -1874,7 +1865,7 @@ fn fling_under_bloodletter_logs_the_damage_and_the_doubled_loss() {
         player_hits(&result.events),
         [(fling, P1, i32::MAX as u32, false)]
     );
-    assert_damage_spell_rows(
+    assert_life_and_damage_rows(
         &result,
         &[
             life_row(P1, -i32::MAX, total_tail(None, i32::MIN)),
@@ -1893,7 +1884,7 @@ fn furnace_and_bloodletter_log_both_rows() {
     let (runner, result, shock) = furnace_shock(20, true);
     assert_eq!(runner.life(P1), 12);
     assert_eq!(life_changes(&result.events), [(P1, -8, Some(12))]);
-    assert_damage_spell_rows(
+    assert_life_and_damage_rows(
         &result,
         &[
             life_row(P1, -8, total_tail(Some(20), 12)),
@@ -1909,7 +1900,7 @@ fn furnace_alone_hides_the_equal_loss_row() {
     let (runner, result, shock) = furnace_shock(20, false);
     assert_eq!(runner.life(P1), 16);
     assert_eq!(life_changes(&result.events), [(P1, -4, Some(16))]);
-    assert_damage_spell_rows(
+    assert_life_and_damage_rows(
         &result,
         &[damage_row(
             (shock, "Shock"),
@@ -1929,7 +1920,7 @@ fn furnace_shock_logs_the_destination_limit_without_a_separate_loss() {
     assert_eq!(runner.life(P1), i32::MIN);
     assert_eq!(runner.state().players[1].life_lost_this_turn, 4);
     assert!(!runner.state().players[1].is_eliminated);
-    assert_damage_spell_rows(
+    assert_life_and_damage_rows(
         &result,
         &[damage_row(
             (shock, "Shock"),
