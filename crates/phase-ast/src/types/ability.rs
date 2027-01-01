@@ -33262,18 +33262,20 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
     }
 }
 
-/// CR 702.16a: whether a typed protection quality can be decided from the
-/// protection source alone (its characteristics and controller), the only
+/// CR 702.16a: whether a typed protection quality can be decided from facts
+/// about the protection source itself (its characteristics, its controller,
+/// whether it is a spell, whether this incarnation was cast this turn), the only
 /// reading `game::keywords::matching_protection_quality` performs for
 /// `ProtectionTarget::Filter`. Two-state on purpose: no consumer needs a third
 /// grade yet (contrast [`RecipientRead`], which has several readers).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProtectionSourceRead {
-    /// Every part of the quality reads the source's own characteristics or its
+    /// Every part of the quality is a fact about the source itself, or its
     /// controller relative to the protected side.
     SourceIntrinsic,
     /// Some part reads state the protection check does not have (counters,
-    /// the granting object's choices, other objects, the zone, ...).
+    /// the granting object's choices, other objects, zones other than the
+    /// stack, ...).
     Unsupported,
 }
 
