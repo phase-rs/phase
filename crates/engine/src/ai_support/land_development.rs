@@ -10,9 +10,8 @@ use crate::game::{
     game_object::{GameObject, ObjectIncarnationRefExt},
     mana_abilities::ManaActivationPurpose,
     mana_sources::{
-        board_has_mana_observer, mana_actions_where, mana_source_option_costs_only_tap,
-        mana_source_option_has_drawback, resolved_mana_for_action,
-        taps_for_mana_trigger_has_non_mana_effect,
+        mana_actions_where, mana_source_option_costs_only_tap, mana_source_option_has_drawback,
+        resolved_mana_for_action, taps_for_mana_trigger_has_non_mana_effect,
     },
     replacement,
     static_abilities::land_allowance_reached,
@@ -65,13 +64,15 @@ pub struct LandPlayFacts {
 /// Engine-projected mana bundles, one per currently activatable entrant action.
 #[derive(Debug, PartialEq)]
 pub struct LandMana {
-    /// Unknown under a mana replacement, or if any action costs more than
-    /// a tap or has unreadable output. On boards with mana observers we
-    /// simulate the tap and require it to finish without pausing for a choice.
+    /// Simulate each readable tap-only action on a copy. Unknown under a mana
+    /// replacement or if any action has extra costs, unreadable output or
+    /// fails to return priority to the actor.
     pub all: Option<Vec<Vec<ManaType>>>,
     /// Readable bundles without an activation drawback or spending restriction.
     /// An active replacement of produced mana makes every output unknown.
     /// None qualify then or if a triggered mana ability does more than add mana.
+    /// A trigger left on the stack excludes the bundle regardless of its
+    /// controller or effect.
     pub free: Vec<Vec<ManaType>>,
 }
 
@@ -455,8 +456,7 @@ impl Forecast<'_> {
                 free: vec![],
             }));
         }
-        let observed = board_has_mana_observer(state);
-        let every_tap_has_effects = observed && taps_for_mana_trigger_has_non_mana_effect(state);
+        let every_tap_has_effects = taps_for_mana_trigger_has_non_mana_effect(state);
         let mut all = Some(Vec::new());
         let mut free = Vec::new();
         let actor = self.actor;
@@ -464,7 +464,7 @@ impl Forecast<'_> {
             object.id == land
         }) {
             count(self.deadline, &mut self.work.output_reads)?;
-            let Some((option, units)) = resolved_mana_for_action(state, &action) else {
+            let Some((option, _)) = resolved_mana_for_action(state, &action) else {
                 all = None;
                 continue;
             };
@@ -475,9 +475,9 @@ impl Forecast<'_> {
                 continue;
             }
             // CR 106.6: check restrictions on the same units we count.
-            let (bundle, unrestricted) = if observed {
-                // CR 106.12a + CR 605.3b + CR 605.4a: let the tap and its
-                // triggered mana abilities finish before reading the pool.
+            let (bundle, unrestricted, stack_empty) = {
+                // CR 106.12a + CR 605.3b + CR 605.4a: simulate each tap-only action
+                // through immediate mana triggers before reading the pool.
                 count(self.deadline, &mut self.work.tap_simulations)?;
                 let mut probe = state.clone();
                 let result =
@@ -503,12 +503,9 @@ impl Forecast<'_> {
                         unrestricted &= unit.restrictions.is_empty();
                     }
                 }
-                (bundle, unrestricted)
-            } else {
-                (
-                    units.iter().map(|unit| unit.mana_type).collect(),
-                    units.iter().all(|unit| unit.restrictions.is_empty()),
-                )
+                // CR 117.5 + CR 603.3 + CR 603.3d: at priority, check what
+                // remains after trigger placement and any required removals.
+                (bundle, unrestricted, probe.stack.is_empty())
             };
             if let Some(rows) = &mut all {
                 rows.push(bundle.clone());
@@ -516,6 +513,7 @@ impl Forecast<'_> {
             if !every_tap_has_effects
                 && !mana_source_option_has_drawback(state, &option)
                 && unrestricted
+                && stack_empty
             {
                 free.push(bundle);
             }
