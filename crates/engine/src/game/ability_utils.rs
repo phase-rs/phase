@@ -18672,6 +18672,7 @@ mod tests {
             .id();
         let anthem = scenario
             .add_enchantment_from_oracle(P1, "Glorious Anthem", "Creatures you control get +1/+1.")
+            .with_mana_cost(crate::types::mana::ManaCost::generic(3))
             .id();
         let relic = scenario
             .add_artifact_to_graveyard(P0, "Darksteel Relic")
@@ -18681,24 +18682,49 @@ mod tests {
         let player = TargetRef::Player;
         let object = TargetRef::Object;
 
-        // Chosen modes, then each announced target with its mode's position.
-        type Selection = (Vec<usize>, Vec<(usize, TargetRef)>);
+        // Everything each kind of printed target may legally choose here.
+        let players = [player(P0), player(P1)];
+        let opponents = [player(P1)];
+        let creatures = [object(baloth)];
+        let cheap_noncreatures = [object(mind_stone)];
+        let enchantments = [object(anthem)];
+        let artifacts_or_enchantments = [object(mind_stone), object(anthem)];
+        let graveyard_artifacts = [object(relic)];
+
+        // Chosen modes, then each announced target with its mode's position and
+        // all of that slot's legal targets.
+        type Selection<'a> = (Vec<usize>, Vec<(usize, TargetRef, &'a [TargetRef])>);
         let cards: [(&str, &str, &str, Vec<Selection>); 6] = [
             (
                 "Witherbloom Command",
                 "Sorcery",
                 WITHERBLOOM_COMMAND,
                 vec![
-                    (vec![0, 1], vec![(0, player(P0)), (1, object(mind_stone))]),
-                    (vec![0, 2], vec![(0, player(P1)), (1, object(baloth))]),
-                    (vec![0, 3], vec![(0, player(P0)), (1, player(P1))]),
+                    (
+                        vec![0, 1],
+                        vec![
+                            (0, player(P0), &players),
+                            (1, object(mind_stone), &cheap_noncreatures),
+                        ],
+                    ),
+                    (
+                        vec![0, 2],
+                        vec![(0, player(P1), &players), (1, object(baloth), &creatures)],
+                    ),
+                    (
+                        vec![0, 3],
+                        vec![(0, player(P0), &players), (1, player(P1), &opponents)],
+                    ),
                 ],
             ),
             (
                 "Perfect Intimidation",
                 "Sorcery",
                 PERFECT_INTIMIDATION,
-                vec![(vec![0, 1], vec![(0, player(P1)), (1, object(baloth))])],
+                vec![(
+                    vec![0, 1],
+                    vec![(0, player(P1), &opponents), (1, object(baloth), &creatures)],
+                )],
             ),
             (
                 "Obscura Confluence",
@@ -18707,11 +18733,19 @@ mod tests {
                 vec![
                     (
                         vec![0, 2, 2],
-                        vec![(0, object(baloth)), (1, player(P0)), (2, player(P1))],
+                        vec![
+                            (0, object(baloth), &creatures),
+                            (1, player(P0), &players),
+                            (2, player(P1), &players),
+                        ],
                     ),
                     (
                         vec![2, 2, 2],
-                        vec![(0, player(P1)), (1, player(P0)), (2, player(P1))],
+                        vec![
+                            (0, player(P1), &players),
+                            (1, player(P0), &players),
+                            (2, player(P1), &players),
+                        ],
                     ),
                 ],
             ),
@@ -18719,15 +18753,15 @@ mod tests {
                 "Scour for Scrap",
                 "Instant",
                 SCOUR_FOR_SCRAP,
-                vec![(vec![0, 1], vec![(1, object(relic))])],
+                vec![(vec![0, 1], vec![(1, object(relic), &graveyard_artifacts)])],
             ),
             (
                 "Cosmium Confluence",
                 "Sorcery",
                 COSMIUM_CONFLUENCE,
                 vec![
-                    (vec![0, 1, 2], vec![(2, object(anthem))]),
-                    (vec![1, 1, 2], vec![(2, object(anthem))]),
+                    (vec![0, 1, 2], vec![(2, object(anthem), &enchantments)]),
+                    (vec![1, 1, 2], vec![(2, object(anthem), &enchantments)]),
                     // Negative sibling: neither mode has a target.
                     (vec![0, 1, 1], vec![]),
                 ],
@@ -18738,7 +18772,10 @@ mod tests {
                 "Titan of Industry",
                 "Creature",
                 TITAN_OF_INDUSTRY,
-                vec![(vec![0, 3], vec![(0, object(anthem))])],
+                vec![(
+                    vec![0, 3],
+                    vec![(0, object(anthem), &artifacts_or_enchantments)],
+                )],
             ),
         ];
 
@@ -18756,8 +18793,14 @@ mod tests {
             };
             for (chosen, expected) in selections {
                 let context = format!("{name} modes {chosen:?}");
-                let targets: Vec<TargetRef> =
-                    expected.iter().map(|(_, target)| target.clone()).collect();
+                let targets: Vec<TargetRef> = expected
+                    .iter()
+                    .map(|(_, target, _)| target.clone())
+                    .collect();
+                let held_by_mode: Vec<(usize, TargetRef)> = expected
+                    .iter()
+                    .map(|(ordinal, target, _)| (*ordinal, target.clone()))
+                    .collect();
                 let root = build_chained_resolved(modes, &chosen, ObjectId(99), P0).unwrap();
 
                 let (slots, labels) = build_target_slots_labelled(
@@ -18771,20 +18814,29 @@ mod tests {
                     None,
                 )
                 .unwrap();
-                assert_eq!(slots.len(), expected.len(), "{context}");
+                assert_eq!(
+                    slots
+                        .iter()
+                        .map(|slot| slot.legal_targets.as_slice())
+                        .collect::<Vec<_>>(),
+                    expected
+                        .iter()
+                        .map(|(_, _, legal)| *legal)
+                        .collect::<Vec<_>>(),
+                    "{context}"
+                );
                 assert_eq!(
                     labels,
                     expected
                         .iter()
-                        .map(|(ordinal, _)| Some(modal.mode_descriptions[chosen[*ordinal]].clone()))
+                        .map(|(ordinal, _, _)| Some(
+                            modal.mode_descriptions[chosen[*ordinal]].clone()
+                        ))
                         .collect::<Vec<_>>(),
                     "{context}"
                 );
                 let combined = build_target_slots(state, &root).unwrap();
-                assert_eq!(combined.len(), expected.len(), "{context}");
-                for (slot, target) in combined.iter().zip(&targets) {
-                    assert!(slot.legal_targets.contains(target), "{context}: {target:?}");
-                }
+                assert_eq!(slots, combined, "{context}");
                 assert_eq!(
                     target_slot_specs(state, &root).len(),
                     expected.len(),
@@ -18829,7 +18881,7 @@ mod tests {
                         );
                         next = node.sub_ability.as_deref();
                     }
-                    assert_eq!(held, expected, "{context}");
+                    assert_eq!(held, held_by_mode, "{context}");
 
                     let retargets: Vec<_> = chain_retarget_slots(ability)
                         .into_iter()
@@ -18838,7 +18890,7 @@ mod tests {
                             (node.modal_instruction_ordinal.unwrap(), binding.current)
                         })
                         .collect();
-                    assert_eq!(retargets, expected, "{context}");
+                    assert_eq!(retargets, held_by_mode, "{context}");
                 }
             }
         }
