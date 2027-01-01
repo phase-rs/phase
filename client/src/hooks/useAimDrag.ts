@@ -111,8 +111,10 @@ export function useAimDrag(options: AimOptions) {
       scrollFrame = requestAnimationFrame(scrollAtEdge);
     };
     const moved = (to: AimPoint) => movedPastPanStart({ x: to.x - from.x, y: to.y - from.y });
+    // A begun arrow is the mouse's: a finger or pen that reports the same pointer id is another pointer.
+    const mine = (e: PointerEvent) => e.pointerId === pointerId && (!alreadyPast || e.pointerType === "mouse");
     const move = (e: PointerEvent) => {
-      if (e.pointerId !== pointerId) return;
+      if (!mine(e)) return;
       // A begun arrow is the primary button's: another button left down does not hold it.
       if (!fresh() || (alreadyPast && !(e.buttons & 1))) { cancel(); return; }
       // Another button going down or up is a move without movement: it must not show a card that slid under.
@@ -130,7 +132,7 @@ export function useAimDrag(options: AimOptions) {
       setLine({ from, to: pointer, valid: accepted(shown) });
     };
     const up = (e: PointerEvent) => {
-      if (e.pointerId !== pointerId) return;
+      if (!mine(e)) return;
       if (alreadyPast && e.button !== 0) { cancel(); return; }
       const to = { x: e.clientX, y: e.clientY };
       const crossed = owner !== null && (alreadyPast || moved(to));
@@ -142,8 +144,8 @@ export function useAimDrag(options: AimOptions) {
         void Promise.resolve(latest.current.drop(to, value)).then(release, release);
       } catch { release(); }
     };
-    const pointerCancel = (e: PointerEvent) => { if (e.pointerId === pointerId) cancel(); };
-    const secondPointer = (e: PointerEvent) => { if (e.pointerId !== pointerId) cancel(); };
+    const pointerCancel = (e: PointerEvent) => { if (mine(e)) cancel(); };
+    const secondPointer = (e: PointerEvent) => { if (!mine(e)) cancel(); };
     // The Escape that ends a drag belongs to it until the key comes up. Otherwise its auto-repeats
     // go on to close whatever holds the drag, or reach the game shortcuts. The listener stays where
     // it was installed, so it also runs before that of a menu opened by keyboard during the drag. A
@@ -168,7 +170,7 @@ export function useAimDrag(options: AimOptions) {
       window.removeEventListener("keyup", keyUp, true);
     };
     const visibility = () => { if (document.hidden) cancel(); };
-    const lostCapture = (e: PointerEvent) => { if (e.pointerId === pointerId) cancel(); };
+    const lostCapture = (e: PointerEvent) => { if (mine(e)) cancel(); };
     const unsubscribeGame = useGameStore.subscribe(() => { if (!fresh()) cancel(); });
     const unsubscribeUi = useUiStore.subscribe(() => { if (!fresh()) cancel(); });
     if (alreadyPast) {

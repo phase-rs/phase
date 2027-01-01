@@ -485,159 +485,169 @@ describe("the long-press timer and the drag", () => {
   });
 });
 
+// The drag's own click is the one at the very point of its lift, whatever else it says about itself.
 describe("the drag uses up only its own click", () => {
-  it("swallows the click after lostpointercapture, then an ordinary click reaches the card", () => {
+  function cards() {
     setupBoard();
     const clickHandler = vi.fn();
     useUiStore.setState({ combatClickHandler: clickHandler });
     renderCards();
-    const blocker = cardEl(BLOCKER);
-    stubUnder(() => cardEl(ATTACKER_A));
-
-    press(blocker);
-    move(blocker, 40);
-    act(() => { move(window, 200); });
+    stubUnder(() => null);
+    return { clickHandler, blocker: cardEl(BLOCKER) };
+  }
+  /** A click as a browser that names no pointer sends it. */
+  const click = (target: Element, clientX: number, detail = 1, clientY = 10) =>
+    act(() => { fireEvent.click(target, { detail, clientX, clientY }); });
+  const named = (target: Element, clientX: number, pointerId: number, pointerType: string) => act(() => {
+    fireEvent(target, new PointerEvent("click", { pointerId, pointerType, detail: 1, clientX, clientY: 10, bubbles: true }));
+  });
+  function drag(blocker: Element, pointer: PointerInit = mouse) {
+    press(blocker, pointer);
+    move(blocker, 40, 10, pointer);
     expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
-    act(() => {
-      window.dispatchEvent(new PointerEvent("lostpointercapture", { pointerId: 1 }));
-    });
-    expect(useUiStore.getState().pendingBlocker).toBeNull();
-
-    // The button lifts, and the browser's click lands on the source card.
-    // Red if useLongPress stops marking the drag's click as used.
-    release(window, 200);
-    fireEvent.click(blocker, { detail: 1 });
-    expect(clickHandler).not.toHaveBeenCalled();
-
-    // The same mouse's next press ends the watch: an ordinary click works.
-    press(blocker);
-    fireEvent.pointerUp(blocker, { ...mouse, clientX: 10, clientY: 10 });
-    fireEvent.click(blocker, { detail: 1 });
-    expect(clickHandler).toHaveBeenCalledExactlyOnceWith(BLOCKER);
+  }
+  const loseCapture = () => act(() => {
+    window.dispatchEvent(new PointerEvent("lostpointercapture", { pointerId: 1, pointerType: "mouse" }));
   });
 
-  it("the next mouse press ends the wait for a lift that never came", () => {
-    setupBoard();
-    const clickHandler = vi.fn();
-    useUiStore.setState({ combatClickHandler: clickHandler });
-    renderCards();
-    const blocker = cardEl(BLOCKER);
-    stubUnder(() => cardEl(ATTACKER_A));
+  it("swallows the click after lostpointercapture, then an ordinary click reaches the card", () => {
+    const { clickHandler, blocker } = cards();
+    drag(blocker);
+    loseCapture();
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
 
-    press(blocker);
-    move(blocker, 40);
-    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
-    act(() => {
-      window.dispatchEvent(new PointerEvent("lostpointercapture", { pointerId: 1 }));
-    });
-    press(blocker);
-    release(blocker, 10);
-    fireEvent.click(blocker, { detail: 1 });
+    // The button lifts on the source card and the browser's click lands there.
+    // Red if useLongPress stops taking the drag's click.
+    release(window, 40);
+    click(blocker, 40);
+    expect(clickHandler).not.toHaveBeenCalled();
+
+    click(blocker, 40);
     expect(clickHandler).toHaveBeenCalledExactlyOnceWith(BLOCKER);
   });
 
   it.each([
-    { end: "lifted elsewhere", finish: () => release(window, 200) },
-    {
-      end: "cancelled without a lift",
-      finish: () => {
-        window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1 }));
-        fireEvent.pointerMove(window, { ...mouse, clientX: 200, clientY: 10, buttons: 0 });
-      },
-    },
-  ])("a drag $end leaves no later click used up", ({ finish }) => {
-    vi.useFakeTimers();
-    setupBoard();
-    const clickHandler = vi.fn();
-    useUiStore.setState({ combatClickHandler: clickHandler });
-    renderCards();
-    const blocker = cardEl(BLOCKER);
-    stubUnder(() => null);
+    { name: "a click less than 1 px off the lift is the drag's", at: 40, taken: true },
+    { name: "a click more than 1 px off the lift is not", at: 42, taken: false },
+  ])("$name", ({ at, taken }) => {
+    const { clickHandler, blocker } = cards();
+    drag(blocker);
+    // A lift's point can be fractional where its click's is whole.
+    act(() => { release(window, 40.9, 10.9); });
+    click(blocker, at);
+    expect(clickHandler).toHaveBeenCalledTimes(taken ? 0 : 1);
+  });
 
+  it("the next mouse press ends the wait for a lift that never came", () => {
+    const { clickHandler, blocker } = cards();
+    drag(blocker);
+    loseCapture();
     press(blocker);
-    move(blocker, 40);
-    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
-    act(() => { finish(); });
-    act(() => { vi.advanceTimersByTime(1); });
-    // A click that brings no pointerdown and no pointer id: a chorded button held from elsewhere, or a script.
-    fireEvent.click(blocker, { detail: 1 });
+    release(blocker, 10);
+    click(blocker, 10);
     expect(clickHandler).toHaveBeenCalledExactlyOnceWith(BLOCKER);
   });
 
-  it.each(["touch", "pen"])("a %s tap and the keyboard that run between the mouse's lift and the timer pass", (pointerType) => {
-    vi.useFakeTimers();
-    setupBoard();
-    const clickHandler = vi.fn();
-    useUiStore.setState({ combatClickHandler: clickHandler });
-    renderCards();
-    const blocker = cardEl(BLOCKER);
-    stubUnder(() => null);
-    const other = { ...mouse, pointerId: 2, pointerType };
-    const tap = (click: () => void) => {
-      act(() => { press(blocker, other); });
-      act(() => { release(window, 200); });
-      act(() => { fireEvent.pointerUp(blocker, { ...other, clientX: 10, clientY: 10 }); });
-      act(click);
-    };
-    const drag = () => {
-      press(blocker);
-      move(blocker, 40);
-      expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
-    };
-
-    // A click that carries its pointer, and one that does not.
-    drag();
-    tap(() => { fireEvent(blocker, new PointerEvent("click", { pointerId: 2, pointerType, detail: 1, bubbles: true })); });
-    expect(clickHandler).toHaveBeenCalledTimes(1);
-    act(() => { vi.advanceTimersByTime(1); });
-    drag();
-    tap(() => { fireEvent.click(blocker, { detail: 1 }); });
-    expect(clickHandler).toHaveBeenCalledTimes(2);
-    act(() => { vi.advanceTimersByTime(1); });
-    drag();
-    act(() => { release(window, 200); });
-    act(() => { fireEvent.click(blocker, { detail: 0 }); });
-    expect(clickHandler).toHaveBeenCalledTimes(3);
+  it("a press on the card gives up the click still to come", () => {
+    const { clickHandler, blocker } = cards();
+    drag(blocker);
+    act(() => { release(window, 10); });
+    const finger = { ...mouse, pointerId: 2, pointerType: "touch" };
+    act(() => { press(blocker, finger); });
+    act(() => { release(blocker, 10, 10, finger); });
+    click(blocker, 10);
+    expect(clickHandler).toHaveBeenCalledExactlyOnceWith(BLOCKER);
   });
 
-  it("takes the drag's click although the card last saw a finger, whose click a marker stopped", () => {
+  it("a keyboard or script click at the lift's point passes, and the drag's click is still taken", () => {
+    const { clickHandler, blocker } = cards();
+    drag(blocker);
+    act(() => { release(window, 10); });
+    click(blocker, 10, 0);
+    expect(clickHandler).toHaveBeenCalledTimes(1);
+    click(blocker, 10);
+    expect(clickHandler).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["touch", "pen"])(
+    "a %s tap whose events come before the lift and whose click comes after it reaches the card",
+    (pointerType) => {
+      const { clickHandler, blocker } = cards();
+      const other = { ...mouse, pointerId: 2, pointerType };
+      drag(blocker);
+      loseCapture();
+      act(() => { press(blocker, other); });
+      act(() => { release(blocker, 10, 10, other); });
+      // The mouse lifts off the card, so no click of its own can reach it.
+      act(() => { release(window, 200); });
+      click(blocker, 10);
+      expect(clickHandler).toHaveBeenCalledTimes(1);
+      named(blocker, 10, 2, pointerType);
+      expect(clickHandler).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(["touch", "pen"])("a %s tap between the mouse's lift and the drag's click reaches the card", (pointerType) => {
+    const { clickHandler, blocker } = cards();
+    const other = { ...mouse, pointerId: 2, pointerType };
+    drag(blocker);
+    act(() => { release(window, 40); });
+    // Not a press on this card, so nothing gives up the drag's click.
+    act(() => { fireEvent.pointerUp(window, { ...other, clientX: 10, clientY: 10 }); });
+    click(blocker, 10);
+    expect(clickHandler).toHaveBeenCalledTimes(1);
+    click(blocker, 40);
+    expect(clickHandler).toHaveBeenCalledTimes(1);
+  });
+
+  it("a finger that shares the mouse's pointer id neither drops the block nor takes the drag's click", () => {
     setupBoard();
     const clickHandler = vi.fn();
     useUiStore.setState({ combatClickHandler: clickHandler });
     renderCards();
     const blocker = cardEl(BLOCKER);
-    stubUnder(() => null);
-    const finger = { ...mouse, pointerId: 2, pointerType: "touch" };
+    stubUnder(() => cardEl(ATTACKER_A));
+    // Firefox can give the mouse and the first finger id 0 both.
+    const zero = { ...mouse, pointerId: 0 };
+    const finger = { ...zero, pointerType: "touch" };
+    drag(blocker, zero);
+    act(() => { move(window, 200, 10, zero); });
 
+    act(() => { press(cardEl(ATTACKER_A), finger, 200); });
+    act(() => { release(window, 200, 10, finger); });
+    expect(held(BLOCKER)).toEqual([]);
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    click(blocker, 200);
+    expect(clickHandler).toHaveBeenCalledTimes(1);
+
+    // The mouse's own lift and click, still to come.
+    act(() => { release(window, 300, 10, zero); });
+    click(blocker, 300);
+    expect(clickHandler).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes the drag's click that names no pointer, after a finger whose click a marker stopped", () => {
+    const { clickHandler, blocker } = cards();
+    const finger = { ...mouse, pointerId: 2, pointerType: "touch" };
     press(blocker, finger);
     fireEvent.pointerUp(blocker, { ...finger, clientX: 10, clientY: 10 });
-    press(blocker);
-    move(blocker, 40);
-    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
+    drag(blocker);
     // The left button lifts under the held middle one: a move, then the click on the card.
     act(() => { fireEvent.pointerMove(window, { ...mouse, clientX: 10, clientY: 10, buttons: 4 }); });
-    act(() => { fireEvent.click(blocker, { detail: 1 }); });
+    click(blocker, 10);
     expect(clickHandler).not.toHaveBeenCalled();
   });
 
-  it("a second left press and lift in the same chord reaches the card before the timer", () => {
-    vi.useFakeTimers();
-    setupBoard();
-    const clickHandler = vi.fn();
-    useUiStore.setState({ combatClickHandler: clickHandler });
-    renderCards();
-    const blocker = cardEl(BLOCKER);
-    stubUnder(() => null);
+  it("a second left press and lift in the same chord reaches the card", () => {
+    const { clickHandler, blocker } = cards();
     const chord = (buttons: number) =>
       act(() => { fireEvent.pointerMove(window, { ...mouse, clientX: 10, clientY: 10, buttons }); });
-
-    press(blocker);
-    move(blocker, 40);
-    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
+    drag(blocker);
     chord(4);
+    click(blocker, 10);
     chord(5);
     chord(4);
-    act(() => { fireEvent.click(blocker, { detail: 1 }); });
+    click(blocker, 10);
     expect(clickHandler).toHaveBeenCalledExactlyOnceWith(BLOCKER);
   });
 
@@ -661,7 +671,7 @@ describe("the drag uses up only its own click", () => {
     const blocker = cardEl(BLOCKER);
     stubUnder(() => cardEl(ATTACKER_A));
     const click = (pointerId: number, detail: number) =>
-      fireEvent(blocker, new PointerEvent("click", { pointerId, detail, bubbles: true }));
+      fireEvent(blocker, new PointerEvent("click", { pointerId, detail, clientX: pointerId === 1 ? 40 : 10, clientY: 10, bubbles: true }));
 
     press(blocker);
     move(blocker, 40);
@@ -988,26 +998,6 @@ describe("presses and pointers that never drag", () => {
     expect(useUiStore.getState().pendingBlocker).toBeNull();
   });
 
-  it("a finger's tap delivered after the drag's lift picks its card, and the drag's own click is still used up", () => {
-    setupBoard();
-    renderBoard();
-    const blocker = cardEl(BLOCKER);
-    stubUnder(() => null);
-    const click = (pointerId: number, pointerType: string) => act(() => {
-      fireEvent(blocker, new PointerEvent("click", { pointerId, pointerType, detail: 1, bubbles: true }));
-    });
-
-    press(blocker);
-    move(blocker, 40);
-    act(() => { release(window, 200); });
-    click(2, "touch");
-    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
-
-    // Red if the drag's click picks or unpicks the card.
-    click(1, "mouse");
-    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
-  });
-
   it("a finger's click with no pointer id passes while the mouse drag's click is still to come", () => {
     setupBoard();
     const clickHandler = vi.fn();
@@ -1022,10 +1012,10 @@ describe("presses and pointers that never drag", () => {
     act(() => { press(blocker, touch); });
     act(() => { fireEvent.pointerUp(blocker, { ...touch, clientX: 10, clientY: 10 }); });
     // The mouse button is still down: the finger's tap is its own.
-    act(() => { fireEvent.click(blocker, { detail: 1 }); });
+    act(() => { fireEvent.click(blocker, { detail: 1, clientX: 10, clientY: 10 }); });
     expect(clickHandler).toHaveBeenCalledTimes(1);
     act(() => { fireEvent.pointerUp(blocker, { ...mouse, clientX: 40, clientY: 10 }); });
-    act(() => { fireEvent.click(blocker, { detail: 1 }); });
+    act(() => { fireEvent.click(blocker, { detail: 1, clientX: 40, clientY: 10 }); });
     expect(clickHandler).toHaveBeenCalledTimes(1);
   });
 
@@ -1064,7 +1054,7 @@ describe("presses and pointers that never drag", () => {
     }
     act(() => { fireEvent.pointerUp(blocker, { ...mouse, clientX: 40, clientY: 10 }); });
     // Red if the drag's click goes back to sharing the hold's bit.
-    act(() => { fireEvent(blocker, new PointerEvent("click", { pointerId: 1, detail: 1, bubbles: true })); });
+    act(() => { fireEvent(blocker, new PointerEvent("click", { pointerId: 1, detail: 1, clientX: 40, clientY: 10, bubbles: true })); });
     expect(clickHandler).not.toHaveBeenCalled();
   });
 

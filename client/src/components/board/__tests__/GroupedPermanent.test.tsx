@@ -1541,6 +1541,9 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     });
   });
 
+  // The drag case stubs the hit test.
+  afterEach(() => { Reflect.deleteProperty(document, "elementFromPoint"); });
+
   it("draws no valid aim on a pile that the drag itself turns into a picker", () => {
     const { container } = renderBoard(blockersPrompt());
     // Foriysian Brigade: it may block the pile's face, Scute Swarm 11.

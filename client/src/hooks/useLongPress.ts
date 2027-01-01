@@ -59,37 +59,30 @@ export function useLongPress(
   // started the press whose timer fired.
   const pointerTypeRef = useRef("mouse");
   const dragRef = useRef<DragPress | null>(null);
-  // A drag's own lift must not click its card. That click follows the lift with no pointer event in between, so any
-  // pointer event ends the wait, and the keyboard's and a script's clicks carry `detail` 0. A tap whose pointer events
-  // came before the lift can still click after it: the click's own pointer is asked too, where it names one.
-  // Holds the drag's pointer while its click is still to come. Apart from the hold's own bit.
-  const dragClick = useRef<number | null>(null);
+  // A drag's own lift must not click its card. That click, captured or not, is at the very point of the lift that
+  // made it, so the click at that point is the one taken. Holds the point while it is still to come.
+  // Apart from the hold's own bit.
+  const dragClick = useRef<{ x: number; y: number } | null>(null);
   const stopDragClick = useRef<(() => void) | null>(null);
 
-  /** Waits for the primary button of this pointer to lift: the last lift is a `pointerup`, one under another held
+  /** Waits for the primary button of this mouse to lift: the last lift is a `pointerup`, one under another held
    *  button only a `pointermove`. */
   const watchDragLift = useCallback((pointerId: number) => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const later = ["pointerdown", "pointerup", "pointermove", "pointercancel"] as const;
-    const stop = () => {
+    const unwatch = () => {
       window.removeEventListener("pointerup", lift, true);
       window.removeEventListener("pointermove", lift, true);
-      for (const type of later) window.removeEventListener(type, stop, true);
-      clearTimeout(timer);
-      dragClick.current = null;
     };
     const lift = (event: PointerEvent) => {
-      if (event.pointerId !== pointerId || event.buttons & 1) return;
-      window.removeEventListener("pointerup", lift, true);
-      window.removeEventListener("pointermove", lift, true);
-      dragClick.current = pointerId;
-      // Added now, so the lift itself does not reach them.
-      for (const type of later) window.addEventListener(type, stop, true);
-      timer = setTimeout(stop);
+      if (event.pointerId !== pointerId || event.pointerType !== "mouse" || event.buttons & 1) return;
+      unwatch();
+      dragClick.current = { x: event.clientX, y: event.clientY };
     };
     window.addEventListener("pointerup", lift, true);
     window.addEventListener("pointermove", lift, true);
-    stopDragClick.current = stop;
+    stopDragClick.current = () => {
+      unwatch();
+      dragClick.current = null;
+    };
   }, []);
 
   useEffect(() => () => stopDragClick.current?.(), []);
@@ -112,8 +105,9 @@ export function useLongPress(
 
   const onPointerDown = useCallback(
     (e: React.PointerEvent) => {
-      // A mouse press starts only with every button up: the drag before it is over, its click come or not.
+      // A new press on the card has its own click. A mouse one also ends a wait whose lift never came.
       if (e.pointerType === "mouse") stopDragClick.current?.();
+      dragClick.current = null;
       if (!e.isPrimary || e.button !== 0) return;
       // A fired finger or pen hold owns the element until it lifts: another press
       // taking over (a mouse beside the finger) would swallow that lift.
@@ -253,10 +247,9 @@ export function useLongPress(
     },
     /** Takes the click of a drag's own lift, once. */
     consumeDragClick(event: React.MouseEvent) {
-      if (dragClick.current === null || event.detail === 0) return false;
-      const native = event.nativeEvent;
-      if ("pointerId" in native && typeof native.pointerId === "number"
-        && native.pointerId > 0 && native.pointerId !== dragClick.current) return false;
+      const at = dragClick.current;
+      // Less than 1 px: a lift's point can be fractional where its click's is whole.
+      if (!at || event.detail === 0 || Math.abs(event.clientX - at.x) >= 1 || Math.abs(event.clientY - at.y) >= 1) return false;
       stopDragClick.current?.();
       return true;
     },
