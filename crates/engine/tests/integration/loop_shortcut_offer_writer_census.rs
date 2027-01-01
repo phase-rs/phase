@@ -100,7 +100,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use proc_macro2::{Delimiter, LineColumn, TokenStream, TokenTree};
+use quote::ToTokens;
 use syn::parse::Parser as _;
+use syn::visit::{self, Visit};
 
 use super::source_census::code;
 
@@ -234,111 +236,92 @@ fn meta_holds_only_in_test_builds(meta: &syn::Meta) -> syn::Result<bool> {
 /// CR-neutral source classification: which lines of `src` belong to a node a test-only `cfg`
 /// attribute ([`holds_test_cfg`]) removes from a production build?
 ///
-/// A `cfg` attribute applies to the ONE node it is written on, so its scope is that node's own
-/// tokens. The source is therefore read as token trees and the node bounded on them
-/// ([`node_end`]): comments are no tokens, a string is one token, and a body is one group, so
-/// where the node ends does not depend on its visibility, its keyword, trailing comments, line
-/// breaks or indentation.
+/// A `cfg` attribute applies to the ONE node it is written on. Where that node ends is a question
+/// of Rust's grammar, so `syn`'s parser answers it: the source is parsed, and a test-only node is
+/// marked from its first token to its last. Nothing here looks for a separator or a brace.
 ///
 /// Every doubt resolves to PRODUCTION, the half a new site must not be missing from: a predicate
-/// not positively test-only, a node whose end is found early, and a line a test node shares with
-/// other code. A file that does not lex panics rather than scoring anything.
+/// not positively test-only, a line a test node shares with other code, and an attribute inside a
+/// macro's tokens, which the parser does not read. A file that does not parse panics rather than
+/// scoring anything.
 pub(super) fn cfg_test_scoped_lines(src: &str) -> Vec<bool> {
     let lines: Vec<&str> = src.lines().collect();
     let mut scoped = vec![false; lines.len()];
-    // Every `#[cfg(..)]` contains `cfg`, so a source without it is not lexed.
+    // Every `#[cfg(..)]` contains `cfg`, so a source without it is not parsed.
     if src.contains("cfg") {
-        let tokens: TokenStream = src
-            .parse()
-            .unwrap_or_else(|e| panic!("the census source does not lex: {e}"));
-        scope_test_nodes(tokens, &lines, &mut scoped);
+        let file = syn::parse_file(src)
+            .unwrap_or_else(|e| panic!("the census source does not parse: {e}"));
+        TestNodes {
+            lines: &lines,
+            scoped: &mut scoped,
+        }
+        .visit_file(&file);
     }
     scoped
 }
 
-/// Marks in `scoped` the lines of every test-only node among `stream`'s trees and the groups
-/// nested in them.
-fn scope_test_nodes(stream: TokenStream, lines: &[&str], scoped: &mut [bool]) {
-    let trees: Vec<TokenTree> = stream.into_iter().collect();
-    let mut at = 0;
-    while at < trees.len() {
-        // The run of outer attributes that all apply to the node after them.
-        let mut node = at;
-        while is_punct(trees.get(node), '#')
-            && matches!(trees.get(node + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Bracket)
+/// Marks in `scoped` the lines of every test-only node of the syntax tree it visits.
+struct TestNodes<'a> {
+    lines: &'a [&'a str],
+    scoped: &'a mut [bool],
+}
+
+impl TestNodes<'_> {
+    /// Marks `node` if its outer attributes make it test-only, and says whether they did. A node's
+    /// tokens open with its outer attributes, whatever its kind.
+    fn scope(&mut self, node: &impl ToTokens) -> bool {
+        let trees: Vec<TokenTree> = node.to_token_stream().into_iter().collect();
+        let mut attrs = 0;
+        while matches!(trees.get(attrs), Some(TokenTree::Punct(p)) if p.as_char() == '#')
+            && matches!(trees.get(attrs + 1), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Bracket)
         {
-            node += 2;
+            attrs += 2;
         }
-        if node > at && holds_test_cfg(trees[at..node].iter().cloned().collect()) {
-            let end = node_end(&trees, node);
-            mark_lines(
-                trees[at].span().start(),
-                trees[end].span().end(),
-                lines,
-                scoped,
-            );
-            at = end + 1;
-            continue;
+        if attrs == 0 || !holds_test_cfg(trees[..attrs].iter().cloned().collect()) {
+            return false;
         }
-        if let Some(TokenTree::Group(group)) = trees.get(node) {
-            scope_test_nodes(group.stream(), lines, scoped);
-        }
-        at = node + 1;
+        let start = trees[0].span().start();
+        let end = trees
+            .iter()
+            .map(|tree| tree.span().end())
+            .fold(start, LineColumn::max);
+        mark_lines(start, end, self.lines, self.scoped);
+        true
     }
 }
 
-fn is_punct(tree: Option<&TokenTree>, expected: char) -> bool {
-    matches!(tree, Some(TokenTree::Punct(p)) if p.as_char() == expected)
+/// Overrides the visit of every node kind that takes outer attributes: a test-only node is marked
+/// whole, and any other is searched for test-only nodes inside it.
+macro_rules! scope_attributed_nodes {
+    ($($visit:ident($node:ty)),* $(,)?) => {
+        impl<'ast> Visit<'ast> for TestNodes<'_> {
+            $(
+                fn $visit(&mut self, node: &'ast $node) {
+                    if !self.scope(node) {
+                        visit::$visit(self, node);
+                    }
+                }
+            )*
+        }
+    };
 }
 
-/// The index of the last of `trees` belonging to the node that starts at `start`, after its
-/// attributes. No node outruns the group it is written in, so that group's end is the last resort.
-fn node_end(trees: &[TokenTree], start: usize) -> usize {
-    let last = trees.len() - 1;
-    let ident = |at: usize| match trees.get(at) {
-        Some(TokenTree::Ident(ident)) => Some(ident.to_string()),
-        _ => None,
-    };
-    let is_brace = |at: usize| matches!(trees.get(at), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Brace);
-    let semicolon = |from: usize| (from..=last).find(|&at| is_punct(trees.get(at), ';'));
-    // A visibility is `pub` and an optional parenthesized restriction.
-    let mut head = start.min(last);
-    if ident(head).as_deref() == Some("pub") {
-        head += 1;
-        if matches!(trees.get(head), Some(TokenTree::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
-        {
-            head += 1;
-        }
-    }
-    let introduces_fn = |at: usize| {
-        matches!(
-            ident(at).as_deref(),
-            Some("fn" | "unsafe" | "async" | "extern")
-        )
-    };
-    let end = match ident(head).as_deref() {
-        // Braces inside these belong to a use tree or an initializer; only `;` ends them.
-        Some("use" | "static" | "type" | "let") => semicolon(head),
-        Some("const") if !introduces_fn(head + 1) => semicolon(head),
-        // An item with a body ends at it; the same item declared without one ends at its `;`.
-        Some(
-            "fn" | "const" | "unsafe" | "async" | "extern" | "struct" | "enum" | "union" | "trait"
-            | "impl" | "mod" | "macro_rules",
-        ) => (head..=last).find(|&at| is_brace(at) || is_punct(trees.get(at), ';')),
-        // A statement, field, variant or match arm ends at its separator, or at a block the next
-        // tree does not continue.
-        _ => (head..=last).find(|&at| {
-            is_punct(trees.get(at), ';')
-                || is_punct(trees.get(at), ',')
-                || (is_brace(at)
-                    && ident(at + 1).as_deref() != Some("else")
-                    && ![';', ',', '.', '?', '=', '|']
-                        .iter()
-                        .any(|&next| is_punct(trees.get(at + 1), next)))
-        }),
-    };
-    end.unwrap_or(last)
-}
+scope_attributed_nodes!(
+    visit_item(syn::Item),
+    visit_impl_item(syn::ImplItem),
+    visit_trait_item(syn::TraitItem),
+    visit_foreign_item(syn::ForeignItem),
+    visit_stmt(syn::Stmt),
+    visit_expr(syn::Expr),
+    visit_arm(syn::Arm),
+    visit_field(syn::Field),
+    visit_variant(syn::Variant),
+    visit_field_value(syn::FieldValue),
+    visit_field_pat(syn::FieldPat),
+    visit_pat(syn::Pat),
+    visit_fn_arg(syn::FnArg),
+    visit_generic_param(syn::GenericParam),
+);
 
 /// Marks the lines from `start` to `end`, leaving a first or last line that other code shares in
 /// production.
@@ -348,6 +331,8 @@ fn mark_lines(start: LineColumn, end: LineColumn, lines: &[&str], scoped: &mut [
         let before = line != start.line || text.chars().take(start.column).all(char::is_whitespace);
         let after: String = text.chars().skip(end.column).collect();
         let after = after.trim_start();
+        // The comma separating a node from the next one in its list is the node's own.
+        let after = after.strip_prefix(',').unwrap_or(after).trim_start();
         before && (line != end.line || after.is_empty() || after.starts_with("//"))
     };
     for line in start.line..=end.line {
@@ -742,7 +727,7 @@ fn the_cfg_scope_classifier_sees_four_foreign_forms_the_construction_anchor_miss
         // 2. `Some(..)`.
         format!("    let offer = Some({bare} proposer, schema }});"),
         // 3. a match-arm PATTERN — a CONSUMER of the surface.
-        format!("        {bare} proposer, .. }} => *proposer,"),
+        format!("    match w {{ {bare} proposer, .. }} => *proposer, _ => return }};"),
         // 4. `return ..`.
         format!("    return {bare} proposer, schema, certificate, predicted_winner }};"),
     ];
@@ -963,32 +948,128 @@ fn a_test_only_cfg_scopes_its_own_node_and_nothing_after_it() {
         }
     }
 
-    // Nodes inside a body: statements, fields, variants and arms end at their own separator.
-    for (node, probes) in [
+    // Nodes inside a body or a list. Each source puts production code in the very next sibling,
+    // one row per node kind the classifier visits.
+    // (source around the node, test-only node, its `probe()` count, production sibling)
+    let nodes = [
+        // Statements and expressions.
         (
+            "fn f() {\n@\n}",
             "let set = if a {\n    probe()\n} else {\n    probe()\n};",
             2,
+            "validate_pins(schema);",
         ),
-        ("{\n    probe();\n}", 1),
-        ("result.record(probe());", 1),
-        ("if a {\n    probe();\n} else {\n    probe();\n}", 2),
-        ("cascade: Some(probe()),", 1),
-        ("Offer { seat } => {\n    probe();\n}", 1),
-    ] {
-        let src = format!("fn f() {{\n#[cfg(test)]\n{node}\nvalidate_pins(schema);\n}}\n");
-        assert_eq!(
-            in_test(&src, "probe()"),
-            vec![true; probes],
-            "inside:\n{src}"
-        );
-        assert_eq!(
-            in_test(&src, "validate_pins("),
-            vec![false],
-            "after:\n{src}"
-        );
+        (
+            "fn f() {\n@\n}",
+            "{\n    probe();\n}",
+            1,
+            "validate_pins(schema);",
+        ),
+        (
+            "fn f() {\n@\n}",
+            "result.record(probe());",
+            1,
+            "validate_pins(schema);",
+        ),
+        (
+            "fn f() {\n@\n}",
+            "if a {\n    probe();\n} else {\n    probe();\n}",
+            2,
+            "validate_pins(schema);",
+        ),
+        (
+            "const A: [T; 2] = [\n@\n];",
+            "probe(),",
+            1,
+            "validate_pins(schema),",
+        ),
+        // Match arms. A block body needs no comma, and the next arm may open with any pattern.
+        (
+            "fn f() {\nmatch w {\n@\n}\n}",
+            "A => {\n    probe();\n}",
+            1,
+            "| B => validate_pins(schema),\n_ => {}",
+        ),
+        (
+            "fn f() {\nmatch w {\n@\n}\n}",
+            "| A => {\n    probe()\n}",
+            1,
+            "| B | C => {\n    validate_pins(schema)\n}",
+        ),
+        (
+            "fn f() {\nmatch w {\n@\n}\n}",
+            "A => {\n    probe();\n}",
+            1,
+            "&B => validate_pins(schema),",
+        ),
+        (
+            "fn f() {\nmatch w {\n@\n}\n}",
+            "A => {\n    probe();\n}",
+            1,
+            "(B, C) => validate_pins(schema),",
+        ),
+        (
+            "fn f() {\nmatch w {\n@\n}\n}",
+            "Offer { seat } => probe(),",
+            1,
+            "-1 => validate_pins(schema),",
+        ),
+        // Struct fields, variants, field values and field patterns.
+        (
+            "struct S {\n@\n}",
+            "a: [u8; probe()],",
+            1,
+            "b: [u8; validate_pins()],",
+        ),
+        ("enum E {\n@\n}", "A = probe(),", 1, "B = validate_pins(),"),
+        (
+            "fn f() {\nlet o = Offer {\n@\n};\n}",
+            "cascade: Some(probe()),",
+            1,
+            "after: validate_pins(schema),",
+        ),
+        (
+            "fn f() {\nlet Offer {\n@\n} = o;\n}",
+            "seat: probe!(),",
+            1,
+            "other: validate_pins!(),",
+        ),
+        // Parameters, generic parameters and associated items.
+        ("fn f(\n@\n) {}", "a: probe!(),", 1, "b: validate_pins!(),"),
+        (
+            "fn f<\n@\n>() {}",
+            "const A: u8 = { probe!() },",
+            1,
+            "const B: u8 = { validate_pins!() },",
+        ),
+        (
+            "impl S {\n@\n}",
+            "fn t() {\n    probe();\n}",
+            1,
+            "fn p() {\n    validate_pins();\n}",
+        ),
+        (
+            "trait S {\n@\n}",
+            "fn t() {\n    probe();\n}",
+            1,
+            "fn p() {\n    validate_pins();\n}",
+        ),
+        (
+            "extern \"C\" {\n@\n}",
+            "static A: [u8; probe!()];",
+            1,
+            "static B: [u8; validate_pins!()];",
+        ),
+    ];
+    for (around, node, probes, production) in nodes {
+        let src = around.replace('@', &format!("#[cfg(test)]\n{node}\n{production}"));
+        // A row that is not valid Rust would fail the classifier for the wrong reason.
+        syn::parse_file(&src).unwrap_or_else(|e| panic!("fixture does not parse: {e}\n{src}"));
+        assert_eq!(in_test(&src, "probe"), vec![true; probes], "inside:\n{src}");
+        assert_eq!(in_test(&src, "validate_pins"), vec![false], "after:\n{src}");
     }
 
-    // The last node of a group ends with the group.
+    // The last node of a list ends with the list.
     let src =
         "enum E {\n    A,\n    #[cfg(test)]\n    Probe\n}\nfn p() { validate_pins(schema); }\n";
     assert_eq!(in_test(src, "Probe"), vec![true]);

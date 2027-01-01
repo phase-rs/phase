@@ -124,7 +124,7 @@ claim = "the cfg(test) half is pinned INDEPENDENTLY of the production half"
   kind    = "replace"
   file    = "crates/phase-ai/src/projection.rs"
   find    = "        state.waiting_for = WaitingFor::LoopShortcut {\n"
-  # The mutant keeps the brace: the census lexes its sources and refuses an unbalanced one.
+  # The mutant keeps the brace: the census parses its sources and refuses an invalid one.
   replace = "        state.waiting_for = ProbePad {\n"
   [[probe.assert_count]]
   file  = "crates/phase-ai/src/projection.rs"
@@ -138,10 +138,10 @@ claim = "the cfg(test) half is pinned INDEPENDENTLY of the production half"
 id    = "P3_walk_reaches_phase_ai_and_skips_comments"
 claim = "the phase-ai root is walked, zero-hit files are visited, and COMMENT lines are not counted"
   [[probe.mutation]]
-  kind   = "prepend"
-  files  = ["crates/phase-ai/src/lib.rs"]
-  text   = "let _pp = WaitingFor::LoopShortcut { proposer };\n// pad WaitingFor::LoopShortcut { proposer };\n// pad WaitingFor::LoopShortcut { proposer };\n// pad WaitingFor::LoopShortcut { proposer };\n"
-  repeat = 1
+  kind    = "replace"
+  file    = "crates/phase-ai/src/lib.rs"
+  find    = "pub mod ability_chain;\n"
+  replace = "fn _pp() { let _pp = WaitingFor::LoopShortcut { proposer }; }\n// pad WaitingFor::LoopShortcut { proposer };\n// pad WaitingFor::LoopShortcut { proposer };\n// pad WaitingFor::LoopShortcut { proposer };\npub mod ability_chain;\n"
   # FOUR raw occurrences in the mutant; the census must count ONE. That gap IS the claim.
   [[probe.assert_count]]
   file  = "crates/phase-ai/src/lib.rs"
@@ -155,10 +155,10 @@ claim = "the phase-ai root is walked, zero-hit files are visited, and COMMENT li
 id    = "P4_counting_is_per_line"
 claim = "the count sums LINES, not files -- two planted lines in one file move it by two"
   [[probe.mutation]]
-  kind   = "prepend"
-  files  = ["crates/engine/src/lib.rs"]
-  text   = "let _pp = WaitingFor::LoopShortcut { proposer };\n"
-  repeat = 2
+  kind    = "replace"
+  file    = "crates/engine/src/lib.rs"
+  find    = "pub mod ai_deck_manifest;\n"
+  replace = "fn _pp_a() { let _pp = WaitingFor::LoopShortcut { proposer }; }\nfn _pp_b() { let _pp = WaitingFor::LoopShortcut { proposer }; }\npub mod ai_deck_manifest;\n"
   [[probe.assert_count]]
   file  = "crates/engine/src/lib.rs"
   text  = "WaitingFor::LoopShortcut {"
@@ -176,10 +176,10 @@ claim = "the per-file multiset is pinned INDEPENDENTLY of the total -- the reloc
   find    = "            WaitingFor::LoopShortcut { .. } => \"LoopShortcut\",\n"
   replace = ""
   [[probe.mutation]]
-  kind   = "prepend"
-  files  = ["crates/engine/src/game/interaction.rs"]
-  text   = "let _pp = WaitingFor::LoopShortcut { proposer };\n"
-  repeat = 1
+  kind    = "replace"
+  file    = "crates/engine/src/game/interaction.rs"
+  find    = "use crate::game::object_reads::Reader;\n"
+  replace = "fn _pp() { let _pp = WaitingFor::LoopShortcut { proposer }; }\nuse crate::game::object_reads::Reader;\n"
   [[probe.assert_count]]
   file  = "crates/engine/src/game/scenario.rs"
   text  = "WaitingFor::LoopShortcut {"
@@ -199,10 +199,10 @@ claim = "the per-file multiset is pinned INDEPENDENTLY of the total -- the reloc
 id    = "P6_second_validate_pins_consumer"
 claim = "pin-VALUE legality has exactly ONE production consumer"
   [[probe.mutation]]
-  kind   = "prepend"
-  files  = ["crates/engine/src/game/scenario.rs"]
-  text   = "let _pp = validate_pins(schema, template, 1, state);\n"
-  repeat = 1
+  kind    = "replace"
+  file    = "crates/engine/src/game/scenario.rs"
+  find    = "use crate::game::object_reads::Reader;\n"
+  replace = "fn _pp() { let _pp = validate_pins(schema, template, 1, state); }\nuse crate::game::object_reads::Reader;\n"
   [[probe.assert_count]]
   file  = "crates/engine/src/game/scenario.rs"
   text  = "validate_pins("

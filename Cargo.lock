@@ -2002,6 +2002,7 @@ dependencies = [
  "pretty_assertions",
  "proc-macro2",
  "proptest",
+ "quote",
  "rand 0.9.4",
  "rand_chacha 0.9.0",
  "rustc-hash",
