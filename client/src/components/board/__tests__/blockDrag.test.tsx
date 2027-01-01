@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GameObject, GameState, SubmitResult, WaitingFor } from "../../../adapter/types.ts";
 import * as choiceDraft from "../../../game/choiceDraft.ts";
 import { toggleBlock, type BlockRooms } from "../../../game/choiceDraft.ts";
+import * as dispatch from "../../../game/dispatch.ts";
 import { abandonPendingDispatches } from "../../../game/dispatch.ts";
 import { ATTACHMENT_CONTROL_ATTRIBUTE } from "../../../game/unTouch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -982,30 +983,33 @@ describe("declaring blockers while a drag is held", () => {
 
   it("keeps the new offer marked when the old one's send is answered", async () => {
     setupBoard();
-    const { submitAction } = adapter();
-    let refuse!: (reason: Error) => void;
-    submitAction
-      .mockReturnValueOnce(new Promise<SubmitResult>((_resolve, reject) => { refuse = reject; }))
-      .mockReturnValue(new Promise<SubmitResult>(() => {}));
-    toggleBlock(useUiStore.getState().blockOffer, BLOCKER, ATTACKER_A);
-    renderBoard();
-    const confirm = () => act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }), { detail: 0 });
-    });
-    await confirm();
-    act(() => { useGameStore.setState({ rewindCount: 1 }); });
-    act(() => { toggleBlock(useUiStore.getState().blockOffer, BLOCKER, ATTACKER_A); });
-    await confirm();
-    const second = useUiStore.getState().blockOffer;
+    // The sends themselves are held: dispatch's own queue would not let the second be out while the first is answered.
+    const refusals: Array<(reason: Error) => void> = [];
+    const sent = vi.spyOn(dispatch, "dispatchAction")
+      .mockImplementation(() => new Promise<never>((_resolve, reject) => { refusals.push(reject); }));
+    try {
+      toggleBlock(useUiStore.getState().blockOffer, BLOCKER, ATTACKER_A);
+      renderBoard();
+      const confirm = () => act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }), { detail: 0 });
+      });
+      await confirm();
+      act(() => { useGameStore.setState({ rewindCount: 1 }); });
+      act(() => { toggleBlock(useUiStore.getState().blockOffer, BLOCKER, ATTACKER_A); });
+      await confirm();
+      const second = useUiStore.getState().blockOffer;
 
-    await act(async () => { refuse(new Error("Worker refused the declaration")); });
+      await act(async () => { refusals[0](new Error("Worker refused the declaration")); });
 
-    expect(useUiStore.getState().blockSubmissionOffer).toBe(second);
-    const blocker = cardEl(BLOCKER);
-    stubUnder(() => cardEl(ATTACKER_B));
-    press(blocker);
-    act(() => { move(blocker, 40); });
-    expect(mainLine()).toBeNull();
+      expect(useUiStore.getState().blockSubmissionOffer).toBe(second);
+      const blocker = cardEl(BLOCKER);
+      stubUnder(() => cardEl(ATTACKER_B));
+      press(blocker);
+      act(() => { move(blocker, 40); });
+      expect(mainLine()).toBeNull();
+    } finally {
+      sent.mockRestore();
+    }
   });
 
   it("refuses a second send of the same offer while the first is out", async () => {
