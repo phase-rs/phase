@@ -818,6 +818,7 @@
     "connection": "Erreur de connexion",
     "incompatible": "Ce draft n’est pas compatible avec votre version du protocole.",
     "unreadable": "Ce draft enregistré est illisible et ne peut donc pas être repris.",
+    "ending": "Ce draft est encore en cours de fermeture. Réessayez dans un instant.",
     "recoverySave": "Impossible d’enregistrer les informations de reprise du draft",
     "selectSetFirst": "Sélectionnez d’abord une édition.",
     "displayNameRequired": "Saisissez un nom affiché.",
