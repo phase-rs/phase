@@ -113,7 +113,8 @@ fn saved_before_offer() -> GameState {
 /// The save as production loads it. Its Saprolings take today's name, "Saproling Token" (CR 111.4), so
 /// they are of the class that a take makes.
 fn loaded_before_offer() -> GameState {
-    engine::types::game_state::PersistedGameState::capture(saved_before_offer())
+    serde_json::from_str::<engine::types::game_state::PersistedGameState>(&OFFER_STATE)
+        .expect("the save reads")
         .into_game_state()
         .expect("the save loads")
 }
