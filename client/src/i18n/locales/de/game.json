@@ -713,6 +713,7 @@
     }
   },
   "badges": {
+    "moreTitle": "Weitere Abzeichen von {{name}}",
     "hordeRulesAriaLabel": "Horde-Deck-Regeln",
     "monarch": "Monarch",
     "monarchAnnouncement": "{{name}} ist jetzt der Monarch.",

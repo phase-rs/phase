@@ -713,6 +713,7 @@
     }
   },
   "badges": {
+    "moreTitle": "Plus de badges pour {{name}}",
     "hordeRulesAriaLabel": "Règles du deck de la Horde",
     "monarch": "Monarque",
     "monarchAnnouncement": "{{name}} est maintenant le monarque.",

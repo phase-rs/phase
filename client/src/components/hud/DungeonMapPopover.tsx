@@ -67,7 +67,9 @@ export function DungeonMapPopover({ anchorEl, view, panelRef, announceAllRooms }
       const rect = anchorEl.getBoundingClientRect();
       const placement: "above" | "below" =
         rect.top < window.innerHeight / 2 ? "below" : "above";
-      const left = rect.left + rect.width / 2;
+      // Half the card plus the panel's padding, border and 8px viewport gutter.
+      const inset = Math.min(window.innerWidth / 2, CARD_WIDTH_PX / 2 + 12 + 1 + 8);
+      const left = Math.max(inset, Math.min(rect.left + rect.width / 2, window.innerWidth - inset));
       const top = placement === "above" ? rect.top - ANCHOR_GAP_PX : rect.bottom + ANCHOR_GAP_PX;
       setPos({ left, top, placement });
     }
@@ -97,6 +99,7 @@ export function DungeonMapPopover({ anchorEl, view, panelRef, announceAllRooms }
   return createPortal(
     <div
       ref={panelRef}
+      data-dungeon-map-for={anchorEl.id || undefined}
       className="fixed z-[130]"
       style={{ left: pos.left, top: pos.top, transform }}
       role="dialog"
@@ -107,7 +110,11 @@ export function DungeonMapPopover({ anchorEl, view, panelRef, announceAllRooms }
         total: view.room_count,
       })}
     >
-      <div className="rounded-xl border border-violet-300/25 bg-slate-950/95 p-3 shadow-[0_18px_50px_rgba(0,0,0,0.6)] backdrop-blur-sm">
+      {/* As wide as the card, so a long room name wraps instead of widening the panel past the gutter. */}
+      <div
+        className="box-content rounded-xl border border-violet-300/25 bg-slate-950/95 p-[12px] shadow-[0_18px_50px_rgba(0,0,0,0.6)] backdrop-blur-sm"
+        style={{ width: CARD_WIDTH_PX }}
+      >
         <div className="mb-2 flex items-baseline justify-between gap-3">
           <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-violet-200">
             {view.dungeon_name}

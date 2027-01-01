@@ -3415,6 +3415,58 @@ html:root:has(.two-mains-modes [data-testid="priority-mode-chips"]) [role="menu"
 [data-plate-badges][data-badge-cap="2"] > :nth-child(n + 3),
 [data-plate-badges][data-badge-cap="3"] > :nth-child(n + 4) { display: none; }
 
+/* The tab's enlarged hit area stacks above this row's button. Only the button takes taps. */
+[data-hud-tab-badges] [data-hud-badge] {
+  pointer-events: none;
+  display: flex;
+  flex: 0 0 var(--tab-badge-size);
+  min-width: 0;
+}
+[data-hud-tab-badges] [data-hud-badge] > [role="img"],
+[data-hud-tab-badges] [data-hud-badge="companion"] > span {
+  width: var(--tab-badge-size);
+  min-width: 0;
+  height: var(--tab-badge-size);
+  justify-content: center;
+  overflow: hidden;
+  padding: 0;
+  font-size: 8px;
+}
+[data-hud-tab-badges] [data-hud-badge="companion"] > span > span,
+[data-hud-tab-badges] [role="img"] > .relative {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-hud-tab-badges] [role="img"] > .inline-flex { display: block; }
+/* Keep the infinity sign and resource together without ellipsizing either glyph. */
+[data-hud-tab-badges] [data-unbounded-badge] { gap: 0; }
+[data-hud-tab-badges] [data-unbounded-badge] > .relative {
+  flex: none;
+  overflow: visible;
+  font-size: 7px;
+}
+/* A 16px face fits a 6px glyph and two 8px monospace digits (~9.6px). */
+.tab-counter-glyph {
+  display: inline-flex;
+  flex: 0 0 6px;
+  width: 6px;
+  align-items: center;
+  justify-content: center;
+  font: 6px/1 var(--font-sans);
+}
+.tab-counter-glyph > img:not(.hidden) { width: 6px; height: 6px; }
+[data-hud-tab-badges] [data-tab-badge-count] {
+  pointer-events: none;
+  min-width: var(--tab-more-size);
+  width: var(--tab-more-size);
+  height: var(--tab-badge-size);
+  padding: 0;
+  border-radius: 4px;
+  font-size: 8px;
+}
+
 /* ===== The docked bar, a strip along the table edge. The bar never overlays the hand: the hand
    band is clipped at a fixed line, and every resting card ends there. ===== */
 @media (min-width: 64rem) {

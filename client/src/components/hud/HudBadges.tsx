@@ -1,5 +1,5 @@
 import type { ParseKeys, TFunction } from "i18next";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { HordeRulesPopover } from "./HordeRulesPopover.tsx";
@@ -40,18 +40,27 @@ export interface BadgeTouchProps {
   touch?: TooltipTouch;
 }
 
+export const BadgeDisplayContext = createContext<"tooltip" | "face" | "inline">("tooltip");
+
+function BadgeExplanation({ text }: { text: string }) {
+  return <span className="min-w-0 whitespace-pre-line text-[11px] leading-snug text-slate-200">{text}</span>;
+}
+
 interface StatusBadgeProps {
   label: string;
   value?: number | string;
   tone?: "neutral" | "amber";
+  description?: string;
 }
 
 export function StatusBadge({
   label,
   value,
   tone = "neutral",
+  description,
 }: StatusBadgeProps) {
-  return (
+  const mode = useContext(BadgeDisplayContext);
+  const chip = (
     <span
       className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold tracking-[0.16em] uppercase ${
         tone === "amber"
@@ -59,10 +68,11 @@ export function StatusBadge({
           : "bg-white/7 text-slate-200 ring-1 ring-white/10"
       }`}
     >
-      <span>{label}</span>
+      <span>{mode === "face" ? label[0] : label}</span>
       {value != null ? <span className="tabular-nums text-white">{value}</span> : null}
     </span>
   );
+  return mode === "inline" && description ? <>{chip}<BadgeExplanation text={description} /></> : chip;
 }
 
 /**
@@ -256,6 +266,8 @@ interface DungeonBadgeProps {
 
 export function DungeonBadge({ room }: DungeonBadgeProps) {
   const { t } = useTranslation("game");
+  const mode = useContext(BadgeDisplayContext);
+  const chipId = useId();
   const chipRef = useRef<HTMLButtonElement>(null);
   // The panel portals to `document.body`, so containment has to be tested
   // against its own root as well as the chip — see the pointerdown handler.
@@ -316,6 +328,20 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
     };
   }, [pinned]);
 
+  const open = hoverOpen || pinned;
+  useEffect(() => {
+    const chip = chipRef.current;
+    if (mode !== "inline" || !open || !chip || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => !entry.isIntersecting)) return;
+      cancelClose();
+      setHoverOpen(false);
+      setPinned(false);
+    });
+    observer.observe(chip);
+    return () => observer.disconnect();
+  }, [cancelClose, mode, open]);
+
   // CR 309.4a: the marker starts on room index 0; players count from 1.
   const position = room.room.index + 1;
   const labelArgs = {
@@ -324,32 +350,57 @@ export function DungeonBadge({ room }: DungeonBadgeProps) {
     room: position,
     total: room.room_count,
   };
-  const open = hoverOpen || pinned;
+  const glyph = <span aria-hidden className={`${mode === "face" ? "text-[10px] tracking-normal" : "text-[12px]"} leading-none drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]`}>🏰</span>;
+  const chipClass = "relative inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 overflow-hidden rounded-full bg-violet-500/85 px-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-violet-50 ring-1 ring-violet-300/70 shadow-[0_0_12px_rgba(139,92,246,0.45)] transition hover:bg-violet-400/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-violet-200";
+  if (mode === "face") return <span role="img" className={chipClass}>{glyph}</span>;
+
+  const contents = (
+    <>
+      {glyph}
+      <span className="relative truncate">{room.dungeon_name}</span>
+      <span className="relative tabular-nums text-white">{position}/{room.room_count}</span>
+    </>
+  );
+  const tooltip = t("badges.dungeonTooltip", labelArgs);
   return (
     <>
       <button
         type="button"
         ref={chipRef}
+        id={mode === "inline" ? chipId : undefined}
         aria-label={t("badges.dungeonAriaLabel", labelArgs)}
         aria-expanded={open}
-        title={t("badges.dungeonTooltip", labelArgs)}
+        title={mode === "tooltip" ? tooltip : undefined}
         onMouseEnter={onEnter}
         onMouseLeave={onLeave}
         onFocus={onEnter}
         onBlur={onLeave}
         onClick={() => setPinned((wasPinned) => !wasPinned)}
-        className="relative inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 overflow-hidden rounded-full bg-violet-500/85 px-2 text-[10px] font-semibold uppercase tracking-[0.12em] text-violet-50 ring-1 ring-violet-300/70 shadow-[0_0_12px_rgba(139,92,246,0.45)] transition hover:bg-violet-400/90 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-violet-200"
+        className={mode === "inline" ? "inline-flex max-w-full shrink-0 items-center touch-phone:min-h-[44px]" : chipClass}
       >
-        <span aria-hidden className="text-[12px] leading-none drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]">🏰</span>
-        <span className="relative truncate">{room.dungeon_name}</span>
-        <span className="relative tabular-nums text-white">{position}/{room.room_count}</span>
+        {mode === "inline" ? <span className={`${chipClass} max-w-full`}>{contents}</span> : contents}
       </button>
+      {mode === "inline" && (
+        <BadgeExplanation text={[tooltip, t("badges.dungeonRoomTooltip", labelArgs), room.room.text].filter(Boolean).join("\n")} />
+      )}
       {open && chipRef.current ? (
         <span onMouseEnter={onEnter} onMouseLeave={onLeave}>
           <DungeonMapPopover anchorEl={chipRef.current} view={room} panelRef={panelRef} />
         </span>
       ) : null}
     </>
+  );
+}
+
+function CounterBadgeValue({ value, glyph }: { value: number; glyph: ReactNode }) {
+  const mode = useContext(BadgeDisplayContext);
+  if (mode !== "face") return <>{glyph}{value}</>;
+
+  return (
+    <span className="inline-flex items-center whitespace-nowrap font-mono">
+      {value <= 99 && <span aria-hidden className="tab-counter-glyph">{glyph}</span>}
+      <span>{value > 99 ? "99+" : value}</span>
+    </span>
   );
 }
 
@@ -396,8 +447,7 @@ export function PoisonCounterBadge({ playerId, value, touch }: PoisonCounterBadg
           className="absolute -bottom-1 left-1/2 h-3 w-5 -translate-x-1/2 rounded-[45%] bg-lime-950/28 blur-[1px]"
         />
         <span className="relative inline-flex items-center gap-px">
-          <span aria-hidden>☠</span>
-          {value}
+          <CounterBadgeValue value={value} glyph={<span aria-hidden>☠</span>} />
         </span>
       </span>
     </BadgeTip>
@@ -427,8 +477,7 @@ export function CounterBadge({ kind, value, ringBearerName, touch }: CounterBadg
             className="absolute inset-0 rounded-full bg-[radial-gradient(circle_at_30%_24%,rgba(255,255,255,0.95)_0_9%,transparent_11%),radial-gradient(circle_at_68%_30%,rgba(207,250,254,0.9)_0_7%,transparent_9%),radial-gradient(circle_at_38%_74%,rgba(8,145,178,0.7)_0_11%,transparent_13%),linear-gradient(135deg,#ecfeff_0%,#67e8f9_36%,#0891b2_72%,#083344_100%)]"
           />
           <span className="relative inline-flex items-center gap-px">
-            <ManaFontIcon iconClass="ms-energy" fallbackText="⚡" />
-            {value}
+            <CounterBadgeValue value={value} glyph={<ManaFontIcon iconClass="ms-energy" fallbackText="⚡" />} />
           </span>
         </span>
       </BadgeTip>
@@ -483,12 +532,13 @@ export function CounterBadge({ kind, value, ringBearerName, touch }: CounterBadg
             className="absolute -bottom-1 left-1/2 h-3 w-5 -translate-x-1/2 rounded-[45%] bg-amber-950/28 blur-[1px]"
           />
           <span className="relative inline-flex items-center gap-px">
-            <DesignationArt
-              art="radiation"
-              className="h-4 w-4 shrink-0 rounded-full object-cover"
-              fallback={<ManaFontIcon iconClass="ms-counter-rad" fallbackText="☢" />}
-            />
-            {value}
+            <CounterBadgeValue value={value} glyph={
+              <DesignationArt
+                art="radiation"
+                className="h-4 w-4 shrink-0 rounded-full object-cover"
+                fallback={<ManaFontIcon iconClass="ms-counter-rad" fallbackText="☢" />}
+              />
+            } />
           </span>
         </span>
       </BadgeTip>
@@ -509,7 +559,7 @@ export function CounterBadge({ kind, value, ringBearerName, touch }: CounterBadg
             aria-hidden
             className="absolute inset-0 rounded-full bg-[radial-gradient(circle_at_30%_24%,rgba(255,255,255,0.95)_0_9%,transparent_11%),radial-gradient(circle_at_68%_30%,rgba(224,231,255,0.9)_0_7%,transparent_9%),radial-gradient(circle_at_38%_74%,rgba(79,70,229,0.7)_0_11%,transparent_13%),linear-gradient(135deg,#eef2ff_0%,#a5b4fc_36%,#4f46e5_72%,#1e1b4b_100%)]"
           />
-          <span className="relative">✦{value}</span>
+          <span className="relative"><CounterBadgeValue value={value} glyph="✦" /></span>
         </span>
       </BadgeTip>
     );
@@ -564,6 +614,10 @@ const CONDITION_LABEL_KEY = {
  * becomes stacked rows (native `title` line breaks have no inline-HTML analog).
  */
 function BadgeTip({ text, touch, children }: { text: string; children: ReactNode } & BadgeTouchProps) {
+  const mode = useContext(BadgeDisplayContext);
+  if (mode === "face") return children;
+  if (mode === "inline") return <>{children}<BadgeExplanation text={text} /></>;
+
   const lines = text.split("\n");
   return (
     <span className="group relative inline-flex">
@@ -708,6 +762,7 @@ export function UnboundedBadge({
       <span
         role="img"
         aria-label={title}
+        data-unbounded-badge=""
         className="relative inline-flex h-6 min-w-6 shrink-0 items-center justify-center gap-0.5 overflow-hidden rounded-full px-1 text-[11px] font-black leading-none text-fuchsia-50 ring-1 bg-fuchsia-600/85 ring-fuchsia-300/70 shadow-[0_0_12px_rgba(217,70,239,0.5)]"
       >
         <span
@@ -913,6 +968,7 @@ export function HordeRulesBadge({
   rules: readonly RuleSummaryLine[];
 }) {
   const { t } = useTranslation("game");
+  const mode = useContext(BadgeDisplayContext);
   const chipRef = useRef<HTMLSpanElement>(null);
   const [hoverOpen, setHoverOpen] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
@@ -944,8 +1000,8 @@ export function HordeRulesBadge({
         ref={chipRef}
         role="img"
         aria-label={t("badges.hordeRulesAriaLabel")}
-        onMouseEnter={onEnter}
-        onMouseLeave={onLeave}
+        onMouseEnter={mode === "tooltip" ? onEnter : undefined}
+        onMouseLeave={mode === "tooltip" ? onLeave : undefined}
         className="relative inline-flex h-6 min-w-6 shrink-0 cursor-help items-center justify-center overflow-hidden rounded-full px-1 text-[12px] leading-none ring-1 bg-amber-500 ring-amber-200/80 shadow-[0_0_14px_rgba(245,158,11,0.5)]"
       >
         <span
@@ -954,7 +1010,8 @@ export function HordeRulesBadge({
         />
         <span className="relative drop-shadow-[0_1px_1px_rgba(0,0,0,0.5)]">📜</span>
       </span>
-      {hoverOpen && chipRef.current ? (
+      {mode === "inline" && <BadgeExplanation text={[deckLabel, ...rules.map(({ label, detail }) => `${label}: ${detail}`)].join("\n")} />}
+      {mode === "tooltip" && hoverOpen && chipRef.current ? (
         <HordeRulesPopover anchorEl={chipRef.current} deckLabel={deckLabel} rules={rules} />
       ) : null}
     </>

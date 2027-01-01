@@ -713,6 +713,7 @@
     }
   },
   "badges": {
+    "moreTitle": "Más insignias de {{name}}",
     "hordeRulesAriaLabel": "Reglas del mazo de la Horda",
     "monarch": "Monarca",
     "monarchAnnouncement": "{{name}} es ahora el monarca.",

@@ -752,6 +752,7 @@
     }
   },
   "badges": {
+    "moreTitle": "{{name}}のその他のバッジ",
     "monarch": "統治者",
     "monarchAnnouncement": "現在の統治者は{{name}}です。",
     "monarchAnnouncementSelf": "現在の統治者はあなたです。",

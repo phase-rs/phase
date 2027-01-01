@@ -713,6 +713,7 @@
     }
   },
   "badges": {
+    "moreTitle": "Więcej odznak gracza {{name}}",
     "hordeRulesAriaLabel": "Zasady talii Hordy",
     "monarch": "Monarcha",
     "monarchAnnouncement": "{{name}} jest teraz monarchą.",

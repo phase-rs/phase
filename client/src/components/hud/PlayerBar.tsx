@@ -24,6 +24,7 @@ import { TwoMainsTrack, useStepLabel } from "../controls/TwoMainsTrack.tsx";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
+import { MoreBadges } from "./MoreBadges.tsx";
 import {
   type HudTone,
 } from "./HudPlate.tsx";
@@ -566,30 +567,9 @@ export function PlayerBar({
             {trailing}
           </div>
           {hiddenBadges > 0 && (
-            <PopoverMenu
-              ariaLabel={t("playerBar.detailsTitle")}
-              variant="dialog"
-              menuWidthPx={248}
-              ownsActivationKeys
-              matchTriggerScale
-              fadeOnClose
-              renderTrigger={({ ref, open, toggle }) => (
-                <button
-                  ref={ref}
-                  type="button"
-                  data-testid="bar-more-badges"
-                  aria-label={`${t("playerBar.detailsTitle")} +${hiddenBadges}`}
-                  aria-expanded={open}
-                  onClick={(event) => { event.stopPropagation(); toggle(event); }}
-                  onKeyDown={keepActivationKeysLocal}
-                  className="flex h-6 min-w-7 shrink-0 items-center justify-center rounded-[7px] border border-white/15 bg-slate-900 px-1 text-[11px] font-bold text-slate-200"
-                >
-                  +{hiddenBadges}
-                </button>
-              )}
-            >
-              {() => <div data-more-badges={badgeCap} className="flex flex-wrap items-center gap-2 p-3">{trailing}</div>}
-            </PopoverMenu>
+            <MoreBadges count={hiddenBadges} label={t("playerBar.detailsTitle")} testId="bar-more-badges" badgeCap={badgeCap}>
+              {trailing}
+            </MoreBadges>
           )}
         </div>
         {/* Whose turn, in words, only when it is not yours; always read out. */}

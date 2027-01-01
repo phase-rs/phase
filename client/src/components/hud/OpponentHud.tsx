@@ -1,5 +1,5 @@
 import { turnPlateStyle } from "./turnPlate.ts";
-import { type CSSProperties, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type ReactElement, type RefObject, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { PlayerLatency } from "./PlayerLatency.tsx";
@@ -18,6 +18,8 @@ import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useLifeBarFits } from "../../hooks/useLifeBarFits.ts";
 import { formatLifeReadout, lifeReadoutTitle, lifeTierClass, useDisplayedLife } from "../../hooks/useDisplayedLife.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
+import { RefreshWidgetLimitsContext } from "../../hooks/useDraggableWidget.ts";
 import { useHordeDeckMeta } from "../../hooks/useHordeDeckMeta.ts";
 import { usePlayerAvatarImage } from "../../hooks/usePlayerAvatarImage.ts";
 import type { PlayerAvatarIdentity } from "../../services/playerAvatars.ts";
@@ -50,12 +52,18 @@ import { EnchantmentsBadge } from "./EnchantmentsBadge.tsx";
 import { HudPlate } from "./HudPlate.tsx";
 import { IncomingAttackersPopover } from "./IncomingAttackersPopover.tsx";
 import { KickConfirmDialog } from "./KickConfirmDialog.tsx";
+import { MoreBadges } from "./MoreBadges.tsx";
 import { NextUpBadge } from "./NextUpBadge.tsx";
 import { UnderAttackOverlay } from "./UnderAttackOverlay.tsx";
 
 import type { ObjectId } from "../../adapter/types.ts";
 
 const EMPTY_OBJECT_IDS: readonly ObjectId[] = [];
+
+/** A tab at least this much in view counts as fully in sight; a clipped one is far below it. */
+const FULLY_VISIBLE_RATIO = 0.99;
+// Same condition as the CSS touch-phone variant, in either orientation.
+const TOUCH_PHONE_QUERY = "(pointer: coarse) and (max-width: 699px), (pointer: coarse) and (max-height: 699px)";
 
 // In focused multiplayer the two seats split the free space equally. A
 // basis of twice the tabs' extra height buys the opponent exactly that height
@@ -124,6 +132,7 @@ export function OpponentHud({
   const setOpponentHudDensity = usePreferencesStore((s) => s.setOpponentHudDensity);
   const gameState = useGameStore((s) => s.gameState);
   const isMobileViewport = useIsMobile();
+  const phoneBadges = useMediaQuery(TOUCH_PHONE_QUERY) && !splitOverview;
   const isCompactHeight = useIsCompactHeight();
   const lifeBarFits = useLifeBarFits();
   const stateDisplay = useStateDisplay();
@@ -443,6 +452,7 @@ export function OpponentHud({
           showMana={focusedId === opId}
           compact={effectiveCompact}
           splitOverview={splitOverview}
+          phoneBadges={phoneBadges}
           incomingAttackerIds={incomingByOpponent.get(opId) ?? EMPTY_OBJECT_IDS}
           onSelectFocus={() => handleSelectFocus(opId)}
           onTargetPlayer={() => handlePlayerTarget(opId)}
@@ -606,6 +616,7 @@ interface OpponentTabProps {
   showMana: boolean;
   compact: boolean;
   splitOverview: boolean;
+  phoneBadges: boolean;
   /** Attacker object ids this opponent has declared against me / my stuff.
    *  When non-empty, the tab renders a red ⚔×N badge and a hover popover
    *  with mini card images so the defender can assess incoming threats
@@ -631,6 +642,7 @@ function OpponentTab({
   showMana,
   compact,
   splitOverview,
+  phoneBadges: phoneLayout,
   incomingAttackerIds,
   onSelectFocus,
   onTargetPlayer,
@@ -668,6 +680,18 @@ function OpponentTab({
   const showPeekOnHover = peekEligible && !showIncomingOnHover;
   const hoverEnabled = showPeekOnHover || showIncomingOnHover;
   const tabRef = useRef<HTMLButtonElement>(null);
+  const [fullyVisible, setFullyVisible] = useState(false);
+  useEffect(() => {
+    const tab = tabRef.current;
+    if (!phoneLayout || !tab || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) => {
+      // Not 1: a tab fully in sight can report 0.999 at fractional positions.
+      setFullyVisible(entries[entries.length - 1].intersectionRatio >= FULLY_VISIBLE_RATIO);
+    }, { threshold: FULLY_VISIBLE_RATIO });
+    observer.observe(tab);
+    return () => observer.disconnect();
+  }, [phoneLayout]);
+  const phoneBadges = phoneLayout && fullyVisible;
   // Short close delay so cursor moving through the gap between the tab and
   // the popover below doesn't flicker the popover shut. The popover itself
   // is `pointer-events-none`, so it can't re-enter the button — the delay
@@ -788,7 +812,8 @@ function OpponentTab({
   const experienceCounters = player.player_counters?.Experience ?? 0;
   const isPhasedOut = player.status?.type === "PhasedOut";
 
-  const label = ally ? t("opponentHud.ally") : getOpponentDisplayName(playerId);
+  const opponentName = getOpponentDisplayName(playerId);
+  const label = ally ? t("opponentHud.ally") : opponentName;
 
   // Two-step click for player-targeting (Option B at the tab level):
   //   - Unfocused tab click → focus this opponent (navigate).
@@ -833,9 +858,7 @@ function OpponentTab({
       ? t("opponentHud.clickToViewThenTarget", { name: label })
       : t("opponentHud.clickToViewBoard", { name: label });
   const onTabClick = commitReady ? onTargetPlayer : onSelectFocus;
-  // A tap on a badge is a tap on this tab. It acts unless the tab is focused
-  // and not a target (the no-op above), so only then does a tap on a badge
-  // show its explanation.
+  // Inline badges share the tab's tap unless it is already focused and not a target.
   const badgeTouch = isFocused && !isValidTarget ? "toggle" : "ignore";
   const liveSizeClass = splitOverview
     ? "max-w-[12rem] min-w-[4.75rem] flex-1"
@@ -858,8 +881,44 @@ function OpponentTab({
     </span>
   );
 
+  const poisonBadge = poisonCounters > 0
+    ? <PoisonCounterBadge key="poison" playerId={playerId} value={poisonCounters} touch={badgeTouch} />
+    : null;
+  const badges = [
+    phoneBadges ? poisonBadge : null,
+    player.has_no_life_total && hordeMeta && hordeMeta.rules.length > 0
+      ? <HordeRulesBadge key="horde" deckLabel={hordeMeta.label} rules={hordeMeta.rules} /> : null,
+    designations.isMonarch ? <MonarchBadge key="monarch" touch={badgeTouch} /> : null,
+    designations.hasInitiative ? <InitiativeBadge key="initiative" touch={badgeTouch} /> : null,
+    designations.hasCityBlessing ? <CityBlessingBadge key="city" touch={badgeTouch} /> : null,
+    designations.hasEnduringStory ? <EnduringStoryBadge key="story" touch={badgeTouch} /> : null,
+    designations.dungeonRoom ? <DungeonBadge key="dungeon" room={designations.dungeonRoom} /> : null,
+    designations.ringLevel > 0 ? (
+      <CounterBadge
+        key="ring"
+        kind="ring"
+        value={designations.ringLevel}
+        ringBearerName={designations.ringBearerName}
+        touch={badgeTouch}
+      />
+    ) : null,
+    designations.energy > 0 ? <CounterBadge key="energy" kind="energy" value={designations.energy} touch={badgeTouch} /> : null,
+    phoneBadges ? null : poisonBadge,
+    radCounters > 0 ? <CounterBadge key="rad" kind="rad" value={radCounters} touch={badgeTouch} /> : null,
+    experienceCounters > 0 ? <CounterBadge key="experience" kind="experience" value={experienceCounters} touch={badgeTouch} /> : null,
+    speed > 0 ? <CounterBadge key="speed" kind="speed" value={speed} touch={badgeTouch} /> : null,
+    ...designations.unboundedFamilies.map((u) => (
+      <UnboundedBadge key={u.family} family={u.family} published touch={badgeTouch} />
+    )),
+  ].filter((badge) => badge !== null);
+
+  const companionBadge = !compact && !isEliminated && !isPhasedOut && player.companion != null
+    ? <StatusBadge key="companion" label={t("badges.companion")} tone={player.companion.used ? "neutral" : "amber"}
+        description={phoneBadges ? t(player.companion.used ? "zone.companionTitleUsed" : "zone.companionTitle", { name: player.companion.card.card.name }) : undefined} />
+    : null;
+
   const statusCluster = (
-    <div className="flex shrink-0 items-center gap-1">
+    <div className={`flex shrink-0 items-center gap-1 ${phoneBadges && badges.length > 0 ? "min-h-6" : ""}`}>
       {/* Tabbed layout: the active player's tab names the step. A narrow tab
           drops it (the mock-up hides the chip on narrow panes too), as does one
           where it would shorten the name; the strip on the shown board still
@@ -900,38 +959,7 @@ function OpponentTab({
           </span>
         </span>
       )}
-      {player.has_no_life_total && hordeMeta ? (
-        <HordeRulesBadge deckLabel={hordeMeta.label} rules={hordeMeta.rules} />
-      ) : null}
-      {designations.isMonarch ? <MonarchBadge touch={badgeTouch} /> : null}
-      {designations.hasInitiative ? <InitiativeBadge touch={badgeTouch} /> : null}
-      {designations.hasCityBlessing ? <CityBlessingBadge touch={badgeTouch} /> : null}
-      {designations.hasEnduringStory ? <EnduringStoryBadge touch={badgeTouch} /> : null}
-      {designations.dungeonRoom ? (
-        <DungeonBadge room={designations.dungeonRoom} />
-      ) : null}
-      {designations.ringLevel > 0 ? (
-        <CounterBadge
-          kind="ring"
-          value={designations.ringLevel}
-          ringBearerName={designations.ringBearerName}
-          touch={badgeTouch}
-        />
-      ) : null}
-      {designations.energy > 0 ? (
-        <CounterBadge kind="energy" value={designations.energy} touch={badgeTouch} />
-      ) : null}
-      {poisonCounters > 0 ? (
-        <PoisonCounterBadge playerId={playerId} value={poisonCounters} touch={badgeTouch} />
-      ) : null}
-      {radCounters > 0 ? <CounterBadge kind="rad" value={radCounters} touch={badgeTouch} /> : null}
-      {experienceCounters > 0 ? (
-        <CounterBadge kind="experience" value={experienceCounters} touch={badgeTouch} />
-      ) : null}
-      {speed > 0 ? <CounterBadge kind="speed" value={speed} touch={badgeTouch} /> : null}
-      {designations.unboundedFamilies.map((u) => (
-        <UnboundedBadge key={u.family} family={u.family} published touch={badgeTouch} />
-      ))}
+      {!phoneBadges && badges}
       {isOnline && <ConnectionDotInline disconnected={isDisconnected} />}
       <PlayerLatency playerId={playerId} />
       {onKick && !isEliminated && (
@@ -961,7 +989,8 @@ function OpponentTab({
     </div>
   );
 
-  return (
+  const sizeClass = isEliminated ? "max-w-[3.25rem] flex-none shrink-0" : liveSizeClass;
+  const tab = (
     <button
       ref={tabRef}
       type="button"
@@ -994,7 +1023,7 @@ function OpponentTab({
       // ~14rem (~227px at the default 16px root, verified in-browser). Cap at
       // 16rem gives headroom; the reveal is gated at 15rem so a tab too narrow
       // to fit the breakdown collapses to the HAND-only tier (tap to focus).
-      className={`phone-hit touch-phone:z-[1] @container relative flex min-w-0 items-center rounded-[8px] border transition-[border-color,background-color,box-shadow] duration-150 ${splitOverview ? "gap-1 px-1 py-0" : "gap-1.5 px-1.5"} ${compact && !splitOverview ? "py-0.5" : !splitOverview ? "py-1" : ""} ${isEliminated ? "max-w-[3.25rem] flex-none shrink-0" : liveSizeClass} ${borderClass} ${isEliminated || isPhasedOut ? "opacity-40 grayscale" : ""}`}
+      className={`phone-hit touch-phone:z-[1] @container relative flex min-w-0 items-center rounded-[8px] border transition-[border-color,background-color,box-shadow] duration-150 ${splitOverview ? "gap-1 px-1 py-0" : "gap-1.5 px-1.5"} ${compact && !splitOverview ? "py-0.5" : !splitOverview ? "py-1" : ""} ${phoneLayout ? "w-full" : sizeClass} ${borderClass} ${isEliminated || isPhasedOut ? "opacity-40 grayscale" : ""}`}
     >
       {isUnderAttack && (
         <>
@@ -1041,7 +1070,7 @@ function OpponentTab({
               Progressive disclosure (keyed off this tab's container width): HAND
               shows once there's a little room, the full breakdown only when the
               row can fit it (~14rem); below that the player taps to focus. */}
-          <div className="flex w-full items-center justify-center gap-1.5">
+          <div className={`flex w-full items-center justify-center gap-1.5 ${phoneBadges && companionBadge ? "min-h-[18px]" : ""}`}>
             {isEliminated ? (
               <span className="rounded-full bg-red-900/60 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.16em] text-red-300">{t("opponentHud.out")}</span>
             ) : isPhasedOut ? (
@@ -1056,9 +1085,7 @@ function OpponentTab({
                   {counts.lands > 0 && <Stat label={t("opponentHud.statLands")} value={counts.lands} color="text-emerald-200" />}
                   {counts.other > 0 && <Stat label={t("opponentHud.statOther")} value={counts.other} color="text-cyan-200" />}
                 </div>
-                {player.companion != null && (
-                  <StatusBadge label={t("badges.companion")} tone={player.companion.used ? "neutral" : "amber"} />
-                )}
+                {!phoneBadges && companionBadge}
                 {showMana && <ManaPoolSummary playerId={playerId} />}
               </>
             )}
@@ -1134,6 +1161,95 @@ function OpponentTab({
         </PortaledPopover>
       )}
     </button>
+  );
+
+  return (
+    <div data-tap-through={phoneLayout ? "" : undefined} className={phoneLayout ? `relative ${sizeClass}` : "contents"}>
+      {tab}
+      {phoneBadges && (
+        <OpponentTabBadges
+          opponentName={opponentName}
+          badges={companionBadge ? [...badges, companionBadge] : badges}
+          tabRef={tabRef}
+          auraCount={auraIds.length}
+          muted={isEliminated || isPhasedOut}
+        />
+      )}
+    </div>
+  );
+}
+
+const TAB_BADGE_PX = 16;
+const TAB_MORE_PX = 17;
+const TAB_GAP_PX = 1;
+
+function OpponentTabBadges({
+  opponentName,
+  badges,
+  tabRef,
+  auraCount,
+  muted,
+}: {
+  opponentName: string;
+  badges: readonly ReactElement[];
+  tabRef: RefObject<HTMLButtonElement | null>;
+  auraCount: number;
+  muted: boolean;
+}) {
+  const { t } = useTranslation("game");
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    if (!row) return;
+    setWidth(row.clientWidth);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    observer.observe(row);
+    return () => observer.disconnect();
+  }, []);
+
+  const stride = TAB_BADGE_PX + TAB_GAP_PX;
+  const count = badges.length;
+  const hasBadges = count > 0;
+  const refreshWidgetLimits = useContext(RefreshWidgetLimitsContext);
+  useLayoutEffect(() => {
+    if (!hasBadges || !refreshWidgetLimits) return;
+    // This row is absolute: its appearance and removal don't resize the strip.
+    refreshWidgetLimits();
+    return refreshWidgetLimits;
+  }, [hasBadges, refreshWidgetLimits]);
+  const visible = count * stride - TAB_GAP_PX <= width
+    ? count
+    : Math.max(0, Math.floor((width - TAB_MORE_PX) / stride));
+  const hidden = count - visible;
+
+  return (
+    <div
+      ref={rowRef}
+      data-hud-tab-badges=""
+      data-tap-through=""
+      className={`absolute top-full left-px z-0 mt-px flex items-center justify-center ${muted ? "opacity-40 grayscale" : ""}`}
+      style={{
+        "--tab-badge-size": `${TAB_BADGE_PX}px`,
+        "--tab-more-size": `${TAB_MORE_PX}px`,
+        // The Aura stays in the corner, including its optional ×N count.
+        right: auraCount === 0 ? 1 : auraCount === 1 ? 16 : 26 + 6 * String(auraCount).length,
+      } as CSSProperties}
+    >
+      {hasBadges && (
+        <MoreBadges
+          count={hidden} label={t("badges.moreTitle", { name: opponentName })} testId="tab-more-badges" tabRef={tabRef}
+          faces={badges.slice(0, visible).map((badge) => (
+            <span aria-hidden data-hud-badge={badge.key === "companion" ? "companion" : ""} key={badge.key}>{badge}</span>
+          ))}
+        >
+          {badges.map((badge) => (
+            <div className={`flex items-start gap-2${badge.key === "dungeon" ? " flex-col" : ""}`} data-hud-badge="" key={badge.key}>{badge}</div>
+          ))}
+        </MoreBadges>
+      )}
+    </div>
   );
 }
 

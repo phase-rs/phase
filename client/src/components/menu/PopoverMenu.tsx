@@ -60,6 +60,8 @@ interface PopoverMenuProps {
   menuWidthPx?: number;
   /** Match HUD zoom / widget scale when portaling out of the trigger's tree. */
   matchTriggerScale?: boolean;
+  /** Override the viewport layer for the portaled panel. */
+  panelLayerClassName?: string;
   /** Extra classes on the default kebab trigger button (ignored when
    *  `renderTrigger` is supplied). */
   triggerClassName?: string;
@@ -76,6 +78,10 @@ interface PopoverMenuProps {
   onOpenChange?: (open: boolean) => void;
   /** While true the menu closes and stays closed — e.g. its host is leaving and has gone inert. */
   dismissed?: boolean;
+  /** Close when the anchor moves or the trigger leaves view. */
+  dismissWhenClipped?: RefObject<HTMLElement | null>;
+  /** Count presses in an owned portal as inside the panel. */
+  isInsidePortal?: (target: Element, panel: HTMLElement) => boolean;
   /** Keep the panel mounted for the stylesheet's fade (`--menu-exit-ms`) after closing.
    *  Opt-in for the docked bar's menus; by default the panel leaves at once so no copy
    *  of its live controls stays in the page. */
@@ -102,10 +108,13 @@ export function PopoverMenu({
   focusWhenTriggerHidden,
   menuWidthPx = 224,
   matchTriggerScale = false,
+  panelLayerClassName = "z-[120]",
   triggerClassName,
   renderTrigger,
   onOpenChange,
   dismissed = false,
+  dismissWhenClipped,
+  isInsidePortal,
   fadeOnClose = false,
   returnFocus,
   children,
@@ -269,7 +278,9 @@ export function PopoverMenu({
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
-      if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+      const panel = menuRef.current;
+      if (triggerRef.current?.contains(target) || panel?.contains(target)) return;
+      if (panel && target instanceof Element && isInsidePortal?.(target, panel)) return;
       close();
     };
     const closeOnEscape = () => {
@@ -329,7 +340,29 @@ export function PopoverMenu({
       window.removeEventListener("resize", position);
       window.removeEventListener("scroll", position, true);
     };
-  }, [open, close, focusTrigger, ownsActivationKeys, position, variant]);
+  }, [open, close, focusTrigger, isInsidePortal, ownsActivationKeys, position, variant]);
+
+  useEffect(() => {
+    const anchor = dismissWhenClipped?.current;
+    const trigger = triggerRef.current;
+    if (!open || !anchor || !trigger || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => !entry.isIntersecting)) close();
+    });
+    observer.observe(trigger);
+    // A seat can move without crossing an intersection threshold.
+    const start = anchor.getBoundingClientRect();
+    const check = () => {
+      const box = anchor.getBoundingClientRect();
+      if (box.x !== start.x || box.y !== start.y) return close();
+      frame = requestAnimationFrame(check);
+    };
+    let frame = requestAnimationFrame(check);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [close, dismissWhenClipped, open]);
 
   // Observed sizes are delivered after layout settles, so an arrangement that
   // hides the trigger only in passing does not close the panel.
@@ -412,7 +445,7 @@ export function PopoverMenu({
               maxHeight: style.maxHeight,
               transformOrigin: style.origin,
             }}
-            className="fixed z-[120] flex flex-col overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-[#0a0f1b]/98 py-1 shadow-xl backdrop-blur-md thin-scrollbar"
+            className={`fixed ${panelLayerClassName} flex flex-col overflow-y-auto overscroll-contain rounded-xl border border-white/10 bg-[#0a0f1b]/98 py-1 shadow-xl backdrop-blur-md thin-scrollbar`}
           >
             {matchTriggerScale ? (
               <div className="shrink-0" style={{ zoom: style.contentScale }}>

@@ -713,6 +713,7 @@
     }
   },
   "badges": {
+    "moreTitle": "Altri distintivi di {{name}}",
     "hordeRulesAriaLabel": "Regole del mazzo dell'Orda",
     "monarch": "Monarca",
     "monarchAnnouncement": "{{name}} è ora il monarca.",

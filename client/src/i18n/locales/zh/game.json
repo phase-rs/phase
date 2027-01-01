@@ -373,6 +373,7 @@
     "underAttack": "{{name}}正受到攻击"
   },
   "badges": {
+    "moreTitle": "{{name}}的更多徽章",
     "boundedLoopGlyph": "≤{{bound}}×",
     "boundedLoopTooltip": "来自已检出循环的{{resource}}，以{{bound}}次重复为上限",
     "cityBlessing": "城市祝福",

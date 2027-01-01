@@ -713,6 +713,7 @@
     }
   },
   "badges": {
+    "moreTitle": "Mais insígnias de {{name}}",
     "hordeRulesAriaLabel": "Regras do baralho da Horda",
     "monarch": "Monarca",
     "monarchAnnouncement": "{{name}} agora é o monarca.",
