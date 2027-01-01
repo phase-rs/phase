@@ -1,5 +1,6 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 
 use crate::game::combat::AttackTarget;
 use crate::game::game_object::{DisplaySource, GameObject, ObjectIdentityBindingExt};
@@ -39,7 +40,7 @@ pub fn resolve_log_entries(
     before: &GameState,
     after: &GameState,
 ) -> Vec<GameLogEntry> {
-    resolve_log_entries_inner(events, before, after, false)
+    resolve_log_entries_inner(events, before, after, None)
 }
 
 pub(super) fn resolve_action_log_entries(
@@ -47,16 +48,15 @@ pub(super) fn resolve_action_log_entries(
     before: &GameState,
     after: &GameState,
 ) -> Vec<GameLogEntry> {
-    resolve_log_entries_inner(events, before, after, true)
+    resolve_log_entries_inner(events, before, after, Some(0..0))
 }
 
 fn resolve_log_entries_inner(
     events: &[GameEvent],
     before: &GameState,
     after: &GameState,
-    action: bool,
+    mut declarations: Option<Range<usize>>,
 ) -> Vec<GameLogEntry> {
-    let mut declarations = 0..0;
     let has_game_start = events.iter().any(|event| {
         matches!(
             event,
@@ -116,21 +116,24 @@ fn resolve_log_entries_inner(
                 // to the face-down permanent it became.
                 name_at_event_time(&mut segments, event, &batch, index + 1);
                 let token_image_ref = first_named_token_image(&segments, &batch, index + 1, after);
-                match event {
-                    GameEvent::BecomesTarget { .. } if action => {
-                        if declarations.is_empty() {
-                            declarations.start = index;
+                match (declarations.as_mut(), event) {
+                    (Some(range), GameEvent::BecomesTarget { .. }) => {
+                        if range.is_empty() {
+                            range.start = index;
                         }
-                        declarations.end = index + 1;
+                        range.end = index + 1;
                     }
-                    GameEvent::SpellCast {
-                        object_id,
-                        controller,
-                        cast_incarnation,
-                        ..
-                    } if !declarations.is_empty() => {
+                    (
+                        Some(range),
+                        GameEvent::SpellCast {
+                            object_id,
+                            controller,
+                            cast_incarnation,
+                            ..
+                        },
+                    ) if !range.is_empty() => {
                         // Payment may follow the declaration, but never split its run.
-                        let run = &events[std::mem::take(&mut declarations)];
+                        let run = &events[std::mem::take(range)];
                         if let Some(spell) = after.objects.get(object_id).filter(|spell| {
                             spell.zone == Zone::Stack
                                 && Some(spell.incarnation) == *cast_incarnation
@@ -143,7 +146,6 @@ fn resolve_log_entries_inner(
                                 run,
                                 before,
                                 after,
-                                &batch,
                             );
                         }
                     }
@@ -1151,7 +1153,8 @@ fn named_face(object: &GameObject) -> bool {
 }
 
 /// CR 601.2c: cite only this spell's announcement, not a later choice of new targets.
-/// CR 400.7 + CR 708.5: every occurrence must still have the same public face.
+/// Log policy: name a target only if it is the same object with the same public name at both
+/// endpoints. See CR 400.7 for zone-change identity and CR 708.5 for face-down visibility.
 fn append_cast_targets(
     segments: &mut Vec<LogSegment>,
     spell: &GameObject,
@@ -1159,7 +1162,6 @@ fn append_cast_targets(
     run: &[GameEvent],
     before: &GameState,
     after: &GameState,
-    batch: &BatchIndex,
 ) {
     let Some(stamp) = super::casting::spell_targeter(after, spell.id) else {
         return;
@@ -1186,8 +1188,6 @@ fn append_cast_targets(
                 if !matches!(old.zone, Zone::Battlefield | Zone::Stack | Zone::Graveyard)
                     || ObjectIdentityBinding::from_object(old)
                         != ObjectIdentityBinding::from_object(new)
-                    || batch.moves.contains_key(id)
-                    || batch.turnings.contains_key(id)
                     || !named_face(old)
                     || !named_face(new)
                     || old.name != new.name
