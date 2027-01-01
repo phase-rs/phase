@@ -23,6 +23,7 @@ const gandalf = "Gandalf the Grey";
 const gandalfOracle = "dfd12e3c-2b2a-4461-a08d-09d4e6c4626e";
 const adapter = vi.hoisted(() => ({
   initialize: vi.fn(async () => undefined),
+  resetGameState: vi.fn(async () => undefined),
   initializeGame: vi.fn(async (..._args: Parameters<EngineAdapter["initializeGame"]>) => ({})),
   getSnapshot: vi.fn(() => new Promise(() => {})),
   warmCardDatabase: vi.fn(async () => undefined),

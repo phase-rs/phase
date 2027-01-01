@@ -152,14 +152,9 @@ fn golem_blocked_by(scenario: GameScenario, golem: ObjectId, blockers: &[ObjectI
 /// that player gets the Wall.
 ///
 /// This is the discriminating runtime row for the fix. Reverting the parser
-/// change restores `Sacrifice { target: SelfRef }`: the delayed ability still
-/// holds the blocker in its snapshotted targets, so the resolver's inherited
-/// pool still names the blocker, but `authorized_sacrificers` for a non-anaphor
-/// filter is `[ability.controller]` (P0) while the blocker's controller is P1 —
-/// so nothing is sacrificed at all and no Wall is created. Measured on the
-/// reverted parser: this row fails first at the graveyard assertion with
-/// `Some(Battlefield)`, and the Wall assertions below it flip for the same
-/// reason.
+/// change restores `Sacrifice { target: SelfRef }`, which names Basalt Golem
+/// itself (CR 700.7). The blocker then stays on the battlefield, so this row
+/// fails at the graveyard assertion.
 #[test]
 fn a_blocker_is_sacrificed_by_its_own_controller_at_end_of_combat() {
     let mut scenario = GameScenario::new();
