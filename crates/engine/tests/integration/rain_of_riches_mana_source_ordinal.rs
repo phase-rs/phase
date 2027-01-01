@@ -687,7 +687,7 @@ fn an_escaped_spell_counts_an_assisting_players_mana() {
 /// in your hand have sneak {2}." CR 700.14: what P1 pays of it isn't mana P0 expends for
 /// Wandertale Mentor's "Whenever you expend 4".
 #[test]
-fn a_sneaked_spell_counts_each_players_mana() {
+fn a_sneaked_spell_counts_helper_mana_in_spell_total() {
     for (helped, expended, counters) in [(2, 3, None), (1, 4, Some(&1))] {
         let mut scenario = board(3);
         scenario.add_real_card(P0, "Plains", Zone::Battlefield, db());
@@ -1529,7 +1529,7 @@ fn mana_recorded(runner: &GameRunner, spell: ObjectId) -> (u32, usize) {
 /// P1's mana isn't mana P0 spent. CR 702.132a: it was spent to cast the spell, which
 /// Smoldering Egg counts.
 #[test]
-fn a_save_made_after_a_helper_paid_counts_each_players_mana() {
+fn a_save_made_after_a_helper_paid_keeps_the_assist_payment() {
     let mut scenario = board(2);
     for (player, name) in [
         (P0, "Buried Treasure"),
@@ -1679,7 +1679,7 @@ fn a_save_made_after_a_helper_paid_for_a_card_cast_again_counts_only_the_second_
 /// equal to the amount of mana spent to cast that spell." CR 903.9b: P0 may put Bobby into the
 /// command zone instead, which changes nothing about the mana.
 #[test]
-fn a_save_made_while_a_sneak_cost_waits_counts_each_players_mana() {
+fn a_save_made_while_a_sneak_cost_waits_keeps_the_assist_payment() {
     let mut scenario = GameScenario::new_with_format(FormatConfig::freeform_commander(), 2, 42);
     scenario.at_phase(Phase::PreCombatMain);
     for player in [P0, P1] {
@@ -1910,7 +1910,7 @@ fn a_current_save_with_debug_mana_loads() {
 }
 
 /// CR 707.10a: the copy of Mana Drain has ceased to exist when its delayed trigger adds {C}{C}
-/// for Lightning Strike, so that mana has no source to record either.
+/// for Lightning Strike. The save still loads when its mana producer has no live object entry.
 #[test]
 fn a_current_save_with_mana_from_a_copy_that_ceased_to_exist_loads() {
     let mut scenario = board_with_rain(2);
