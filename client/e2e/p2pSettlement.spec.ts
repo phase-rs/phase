@@ -169,6 +169,16 @@ test("each setup history entry shows and clears its own resume refusal", async (
   await expect(page.getByRole("button", { name: /Format.*Standard/ })).toBeVisible();
   await expect(first).toHaveCount(0);
   await expect(second).toHaveCount(0);
+
+  // Clearing the other entry too must not bring the first one's reason back.
+  await page.goForward();
+  await expect(first).toBeVisible();
+  await page.getByRole("button", { name: /^Format:/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /^Commander/ }).click();
+  await expect(first).toHaveCount(0);
+  await page.goBack();
+  await expect(page.getByRole("button", { name: /Format.*Commander/ })).toBeVisible();
+  await expect(second).toHaveCount(0);
 });
 
 test("local continuation refusal shows on setup, keeps the save, and the same deck starts a normal launch", async ({ page }) => {

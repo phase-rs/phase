@@ -146,8 +146,8 @@ export function GameSetupPage() {
   }
   // Read from the current history entry on every render: Back and Forward
   // between two setup entries keep this page mounted.
-  const [clearedErrorKey, setClearedErrorKey] = useState<string | null>(null);
-  const setupError = clearedErrorKey === location.key
+  const [clearedErrorKeys, setClearedErrorKeys] = useState<ReadonlySet<string>>(new Set<string>());
+  const setupError = clearedErrorKeys.has(location.key)
     ? null
     : (location.state as { setupError?: string } | null)?.setupError ?? null;
 
@@ -219,7 +219,7 @@ export function GameSetupPage() {
       setMatchType("Bo1");
       setLastMatchType("Bo1");
     }
-    setClearedErrorKey(location.key);
+    setClearedErrorKeys((keys) => new Set(keys).add(location.key));
   }
 
   function handleHordeDeckChange(deck: ChallengeDeck) {
