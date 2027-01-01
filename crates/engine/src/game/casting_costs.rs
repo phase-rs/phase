@@ -53,7 +53,7 @@ use super::engine::EngineError;
 use super::exile_window_memo::{ExileWindowMemo, ExileWindowQuestion};
 use super::mana_abilities;
 use super::mana_payment;
-use super::mana_sources::{self, ManaSourceOption, SourceColorCapability};
+use super::mana_sources::{self, CapacityUse, ManaSourceOption, SourceColorCapability};
 use super::priority;
 use super::restrictions;
 use super::sacrifice::{self, SacrificeConsult, SacrificeDelivery};
@@ -1324,11 +1324,21 @@ fn declaration_offerable_with_payment_root(
             pending.casting_variant == CastingVariant::Fuse,
         )
     });
-    // CR 601.2g-h: beside a permanent the cast still owes (beam me up's return), the
-    // mana is judged as its offer was.
-    let owes_permanent = companions
-        .iter()
-        .any(|cost| !residual_battlefield_legs(state, player, pending.object_id, cost).is_empty());
+    // CR 601.2g-h: beside a permanent the cast still owes for its alternative cost
+    // (beam me up's return), the mana is judged as its offer was.
+    let takes_permanent = |cost: &AbilityCost| {
+        !residual_battlefield_legs(state, player, pending.object_id, cost).is_empty()
+    };
+    let owes_permanent = companions.iter().any(|cost| takes_permanent(cost))
+        && alternative_cost_residual(
+            state,
+            player,
+            pending.object_id,
+            pending.casting_variant,
+            pending.alternative_cost_keyword.as_ref(),
+        )?
+        .as_ref()
+        .is_some_and(takes_permanent);
     let planner_accepts = |probe: &GameState, cost: &ManaCost| {
         payment_planner_accepts(probe, player, &pending, cost, payment_mode)
             || (owes_permanent
@@ -1338,6 +1348,7 @@ fn declaration_offerable_with_payment_root(
                     pending.object_id,
                     cost,
                     &super::casting::PaymentReservation::NONE,
+                    CapacityUse::SharedFuelPlan,
                 ))
     };
     let mana_payable = |probe: &GameState| {
@@ -4059,6 +4070,11 @@ fn reserved_alternative_verdict_with_budget(
         super::casting::CastBase::Printed(base),
         pricing,
     );
+    let capacity_use = if legs.is_empty() {
+        CapacityUse::RepeatedSum
+    } else {
+        CapacityUse::SharedFuelPlan
+    };
     let payable = |objects: &[(ObjectId, super::casting::ReservedUse)]| {
         totals
             .with_reservations(super::casting::PaymentReservation {
@@ -4067,7 +4083,12 @@ fn reserved_alternative_verdict_with_budget(
             })
             .any(|(total, reserved)| {
                 super::casting::reserved_assignment_payable(
-                    state, player, object_id, total, &reserved,
+                    state,
+                    player,
+                    object_id,
+                    total,
+                    &reserved,
+                    capacity_use,
                 )
             })
     };
@@ -4150,7 +4171,8 @@ pub(super) fn mana_payable_beside_residual(
 /// CR 601.2g + CR 601.2h: whether mana abilities used before costs are paid can make
 /// `residual` payable, by sacrificing a permanent whose static ability forbids paying
 /// it now (a Marooned that is an artifact, for Krark-Clan Ironworks).
-/// `mana_payable` judges the mana on each board found, what now floats included.
+/// `mana_payable` judges the mana on each board found, what now floats included, by the
+/// estimate returned.
 ///
 /// A search past its copies answers no.
 pub(super) fn mana_window_frees_residual(
@@ -4159,8 +4181,8 @@ pub(super) fn mana_window_frees_residual(
     object_id: ObjectId,
     residual: &AbilityCost,
     mana_cost: &ManaCost,
-    mana_payable: impl Fn(&GameState) -> bool,
-) -> bool {
+    mana_payable: impl Fn(&GameState, CapacityUse) -> bool,
+) -> Option<CapacityUse> {
     let legs = match residual {
         AbilityCost::Composite { costs } => costs.as_slice(),
         leaf => std::slice::from_ref(leaf),
@@ -4168,7 +4190,7 @@ pub(super) fn mana_window_frees_residual(
     // Any other cost (Cabal Therapy's sacrifice) has its objects chosen before the
     // window, so the cast would be reversed there.
     if mana_cost.mana_value() == 0 || !legs.iter().all(queued_spell_cost) {
-        return false;
+        return None;
     }
     let mut removable = HashSet::new();
     for (id, _, ability) in super::casting::witness_mana_ability_candidates(state, player) {
@@ -4187,7 +4209,7 @@ pub(super) fn mana_window_frees_residual(
         statics.any(|definition| matches!(definition.mode, StaticMode::CantPayCost { .. }))
     });
     if removable.is_empty() {
-        return false;
+        return None;
     }
 
     let mut search = super::casting::ExileWindowSearch::new(
@@ -4219,20 +4241,23 @@ pub(super) fn mana_window_frees_residual(
                 continue;
             }
             super::layers::flush_layers(&mut next);
+            let capacity_use =
+                match residual_battlefield_legs(&next, player, object_id, residual).len() {
+                    0 => CapacityUse::RepeatedSum,
+                    _ => CapacityUse::SharedFuelPlan,
+                };
+            let payable = |board: &GameState| mana_payable(board, capacity_use);
             if residual.is_payable_for_spell(&next, player, object_id)
-                && mana_payable(&next)
-                && mana_payable_beside_residual(&next, player, object_id, residual, &mana_payable)
+                && payable(&next)
+                && mana_payable_beside_residual(&next, player, object_id, residual, payable)
             {
-                return true;
+                return Some(capacity_use);
             }
             if after > 0 {
                 frontier.push(next);
             }
         }
-        let Some(next) = frontier.pop() else {
-            return false;
-        };
-        expanded = Some(next);
+        expanded = Some(frontier.pop()?);
     }
 }
 
@@ -4386,6 +4411,7 @@ pub fn alternative_mana_payable_with_nothing_held(
         object_id,
         cost,
         &super::casting::PaymentReservation::NONE,
+        CapacityUse::SharedFuelPlan,
     )
 }
 /// `object_id`'s Oracle alternative's mana, pricing and reservable legs, handed
@@ -24140,6 +24166,7 @@ pub(super) fn mana_refusal_is_final(
                     objects: held,
                     ..super::casting::PaymentReservation::NONE
                 },
+                CapacityUse::RepeatedSum,
             ))
 }
 

@@ -15811,13 +15811,15 @@ pub(super) fn reserved_mana_payable(
 
 /// CR 601.2g-h: one assignment of the reservation search: whether `cost` can be
 /// paid by the castability authority (Auto, else the manual route) with
-/// `reserved` held. With objects held, a paused Auto preview isn't counted.
+/// `reserved` held, by the estimate `capacity_use` names. With objects held, a
+/// paused Auto preview isn't counted.
 pub(super) fn reserved_assignment_payable(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
     cost: &ManaCost,
     reserved: &PaymentReservation<'_>,
+    capacity_use: CapacityUse,
 ) -> bool {
     let scratch = reserved_payment_state(state, player, reserved);
     can_feasibly_pay_mana_cost_with_options(
@@ -15831,7 +15833,7 @@ pub(super) fn reserved_assignment_payable(
         } else {
             PausedManaPayment::Unresumable
         },
-        super::mana_sources::CapacityUse::ReservedOffer,
+        capacity_use,
     )
 }
 
@@ -16003,9 +16005,12 @@ pub(super) fn cast_mana_affordable(
         totals
             .with_reservations(pricing.reserved)
             .any(|(total, reserved)| {
+                let plan = CapacityUse::SharedFuelPlan;
                 reserved_mana_payable(state, player, object_id, total, &reserved)
                     || (!pricing.reserved.objects.is_empty()
-                        && reserved_assignment_payable(state, player, object_id, total, &reserved))
+                        && reserved_assignment_payable(
+                            state, player, object_id, total, &reserved, plan,
+                        ))
             })
     };
     let totals = priced(base);
@@ -28418,7 +28423,14 @@ fn optional_variable_cost_makes_prepared_payable(
         &totals,
         PaymentReservation::NONE,
         &|cost, reserved| {
-            reserved_assignment_payable(state, player, prepared.object_id, cost, reserved)
+            reserved_assignment_payable(
+                state,
+                player,
+                prepared.object_id,
+                cost,
+                reserved,
+                CapacityUse::RepeatedSum,
+            )
         },
     )
 }
@@ -28656,8 +28668,8 @@ fn can_cast_prepared_now(
 
     // CR 601.2g: with the objects of the non-mana part held, a repeatable mana ability
     // counts once for each other object it can sacrifice.
-    let beside_residual_payable = |held: &GameState| {
-        prepared_mana_is_payable(held, player, prepared, None, CapacityUse::ReservedOffer)
+    let beside_residual_payable = |held: &GameState, capacity_use| {
+        prepared_mana_is_payable(held, player, prepared, None, capacity_use)
     };
 
     // CR 118.3 + CR 118.9 + CR 601.2h: The non-mana part of the card's own
@@ -28681,17 +28693,19 @@ fn can_cast_prepared_now(
                 && printed_cost_may_be_payable_by_hand(state, player, prepared.object_id);
             if printed_cost_is_open {
                 (None, CapacityUse::Castability)
-            } else if casting_costs::mana_window_frees_residual(
-                state,
-                player,
-                prepared.object_id,
-                &residual,
-                &prepared.mana_cost,
-                beside_residual_payable,
-            ) {
-                (None, CapacityUse::ReservedOffer)
             } else {
-                return false;
+                match casting_costs::mana_window_frees_residual(
+                    state,
+                    player,
+                    prepared.object_id,
+                    &residual,
+                    &prepared.mana_cost,
+                    beside_residual_payable,
+                ) {
+                    None => return false,
+                    Some(CapacityUse::SharedFuelPlan) => (None, CapacityUse::SharedFuelPlan),
+                    Some(_) => (None, CapacityUse::Castability),
+                }
             }
         }
         Err(_) => return false,
@@ -28702,7 +28716,7 @@ fn can_cast_prepared_now(
             });
             let unheld_use = match legs.count() {
                 0 => CapacityUse::Castability,
-                _ => CapacityUse::ReservedOffer,
+                _ => CapacityUse::SharedFuelPlan,
             };
             (residual, unheld_use)
         }
@@ -28994,7 +29008,7 @@ fn can_cast_prepared_now(
                 player,
                 prepared.object_id,
                 residual,
-                beside_residual_payable,
+                |held| beside_residual_payable(held, CapacityUse::SharedFuelPlan),
             )
         });
     let creature_face_ok = if optional_kicker {
@@ -31442,16 +31456,20 @@ fn manual_mana_payment_route(
         crate::types::mana::ManaCost::Cost { shards, generic } => (shards, *generic),
     };
 
-    if capacity_use == super::mana_sources::CapacityUse::ReservedOffer {
-        let context = spell_ctx.as_ref();
-        let cost = (residual_shards.as_slice(), residual_generic);
-        return match super::mana_sources::planned_mana_covers(
-            state, player, source_id, context, cost,
-        ) {
-            true => ManualPaymentRoute::Feasible,
-            false => ManualPaymentRoute::Infeasible,
-        };
-    }
+    let capacity_use = match capacity_use {
+        CapacityUse::SharedFuelPlan => {
+            let context = spell_ctx.as_ref();
+            let cost = (residual_shards.as_slice(), residual_generic);
+            match super::mana_sources::planned_mana_covers(state, player, source_id, context, cost)
+            {
+                Some(true) => return ManualPaymentRoute::Feasible,
+                Some(false) => return ManualPaymentRoute::Infeasible,
+                // An unfinished search hides no cast that the sum allows.
+                None => CapacityUse::RepeatedSum,
+            }
+        }
+        sum => sum,
+    };
 
     // CR 117.1d + CR 601.2g: Residual shard feasibility under non-tap mana
     // sources (issue #583: Vivi Ornitier {0} combination mana; extends #1234).
@@ -31494,12 +31512,13 @@ fn manual_mana_payment_route(
         .iter()
         .filter(|id| Some(**id) != excluded)
         .map(|&id| {
-            super::mana_sources::feasible_mana_capacity_for_cast(
+            super::mana_sources::cast_mana_capacity(
                 state,
                 id,
                 player,
                 spell_ctx.as_ref(),
                 source_id,
+                capacity_use,
             )
         })
         .sum::<u32>()

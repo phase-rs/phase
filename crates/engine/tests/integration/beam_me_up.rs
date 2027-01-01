@@ -2775,3 +2775,112 @@ fn lands_alone_pay_beside_an_owed_permanent() {
         assert_eq!(prompts, expected, "{spell}");
     }
 }
+
+/// Mana is counted for each creature and each {T} in the way that adds the most,
+/// whatever order the permanents entered in.
+#[test]
+fn springleaf_drum_taps_a_creature_that_makes_no_mana() {
+    let (drum, elves, bears) = ("Springleaf Drum", "Llanowar Elves", "Grizzly Bears");
+    assert!(!FuelBoard::new("Open Communications", &["Island", drum, elves]).offered());
+    for permanents in [
+        ["Island", drum, elves, bears],
+        [bears, elves, drum, "Island"],
+    ] {
+        let mut board = FuelBoard::new("Open Communications", &permanents);
+        let id = |name| board.permanents[permanents.iter().position(|&n| n == name).unwrap()];
+        let (island, drum, elves, bears) = (id("Island"), id(drum), id(elves), id(bears));
+        let spell = board.spell;
+        cast_as_offered(&mut board.runner, spell);
+        board.activate(drum, 0, &[bears], ManaType::Blue);
+        activate_for_mana(&mut board.runner, elves);
+        board.finish(&[island], bears);
+    }
+}
+
+/// Phyrexian Tower makes {C} and leaves the only other creature to Ashnod's Altar.
+#[test]
+fn phyrexian_tower_leaves_its_creature_to_ashnods_altar() {
+    let bears = "Grizzly Bears";
+    let one_creature = ["Phyrexian Tower", "Ashnod's Altar", bears, "Plains"];
+    assert!(!FuelBoard::new("Federation Resupply", &one_creature).offered());
+
+    let two_creatures = ["Phyrexian Tower", "Ashnod's Altar", bears, bears, "Plains"];
+    let mut board = FuelBoard::new("Federation Resupply", &two_creatures);
+    let (ids, spell) = (board.permanents.clone(), board.spell);
+    cast_as_offered(&mut board.runner, spell);
+    // The lands are tapped automatically, the Tower for {C}.
+    assert!(board.runner.state().objects[&ids[0]].tapped);
+    sacrifice_to(&mut board.runner, ids[1], ids[2]);
+    if return_prompt(&board.runner).is_none() {
+        confirm_payment(&mut board.runner);
+    }
+    return_one(&mut board.runner, ids[3], spell);
+}
+
+/// Blood Pet, sacrificed for {B}, is a card for Titans' Nest to exile for {C}.
+#[test]
+fn titans_nest_exiles_a_creature_sacrificed_for_mana() {
+    let permanents = ["Island", "Blood Pet", "Titans' Nest", "Grizzly Bears"];
+    let mut board = FuelBoard::new("Open Communications", &permanents);
+    let (ids, spell) = (board.permanents.clone(), board.spell);
+    cast_as_offered(&mut board.runner, spell);
+    activate_for_mana(&mut board.runner, ids[1]);
+    board.activate(ids[2], 0, &[ids[1]], ManaType::Colorless);
+    board.finish(&ids[..1], ids[3]);
+}
+
+/// Verdant Mastery may cost {3}{G} and takes no permanent.
+#[test]
+fn an_alternative_cost_of_only_mana_is_paid_with_springleaf_drum() {
+    let mut scenario = main_phase();
+    let permanents = [
+        "Forest",
+        "Springleaf Drum",
+        "Forest",
+        "Llanowar Elves",
+        "Grizzly Bears",
+    ];
+    let ids = permanents.map(|name| add(&mut scenario, P0, name, Zone::Battlefield));
+    let spell = add(&mut scenario, P0, "Verdant Mastery", Zone::Hand);
+    let mut runner = scenario.build();
+    cast_as_offered(&mut runner, spell);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalCostChoice { .. }
+    ) {
+        runner
+            .act(GameAction::DecideOptionalCost { index: 0 })
+            .expect("the alternative cost is chosen");
+    }
+    activate_for_mana(&mut runner, ids[1]);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![ids[4]],
+        })
+        .expect("the Bears are tapped");
+    choose_color(&mut runner, ManaType::Green);
+    activate_for_mana(&mut runner, ids[3]);
+    for land in [ids[0], ids[2]] {
+        tap_if_untapped(&mut runner, land);
+    }
+    confirm_payment(&mut runner);
+    assert_eq!(zone(&runner, spell), Zone::Stack);
+}
+
+/// Urza can tap a Springleaf Drum for the mana it would make, so each Drum counts once
+/// (CR 118.3) while the search can finish. Where it can't, the cast stays offered.
+#[test]
+fn a_mana_search_cut_short_hides_no_cast() {
+    for (drums, is_offered) in [(2, false), (12, true)] {
+        let own = [
+            vec!["Urza, Lord High Artificer"],
+            vec!["Springleaf Drum"; drums],
+            vec!["Grizzly Bears"; drums],
+        ]
+        .concat();
+        // {2}{U}, or one mana more than the Drums make.
+        let theirs = vec!["Sphere of Resistance"; drums - 2];
+        let board = FuelBoard::with("Open Communications", &own, &theirs, &[], &[]);
+        assert_eq!(board.offered(), is_offered, "{drums} Drums");
+    }
+}
