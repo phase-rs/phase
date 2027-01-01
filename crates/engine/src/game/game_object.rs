@@ -4650,6 +4650,23 @@ impl GameObject {
         self.cast_cost_paid_object = context.cast_cost_paid_object.clone();
     }
 
+    /// CR 106.3 + CR 601.2h: the distinct type lines of the sources whose mana was
+    /// spent to cast this spell.
+    pub(crate) fn mana_source_types(&self) -> Vec<CardType> {
+        let mut types: Vec<CardType> = Vec::new();
+        for snapshot in &self.mana_spent_source_snapshots {
+            let source = CardType {
+                supertypes: snapshot.lki.supertypes.clone(),
+                core_types: snapshot.lki.card_types.clone(),
+                subtypes: snapshot.lki.subtypes.clone(),
+            };
+            if !types.contains(&source) {
+                types.push(source);
+            }
+        }
+        types
+    }
+
     /// CR 106.3 + CR 601.2h: Capture the public source characteristics needed
     /// by source-qualified "mana spent to cast" effects.
     pub fn snapshot_for_mana_spent(&self) -> LKISnapshot {
