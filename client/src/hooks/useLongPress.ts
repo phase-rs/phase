@@ -68,13 +68,14 @@ export function useLongPress(
   const pointerTypeRef = useRef("mouse");
   const dragRef = useRef<DragPress | null>(null);
   // A drag's own lift must not click its card. A mouse click needs a primary press first, so a mouse click after that
-  // lift with no new press between is the drag's own. Its point only matters where a click names no pointer type.
+  // lift with no new press between is the drag's own. Its point only matters where a click does not say it is a
+  // finger's or a pen's.
   // Holds the lift's point while that click is still to come. Apart from the hold's own bit.
   const dragClick = useRef<{ x: number; y: number } | null>(null);
   const stopDragClick = useRef<(() => void) | null>(null);
 
   /** Follows this mouse until its primary button lifts (the last lift is a `pointerup`, one under another held button
-   *  only a `pointermove`), then until it is pressed again. */
+   *  only a `pointermove`), then until it is pressed again. A press before the lift was seen means it was missed. */
   const watchDragLift = useCallback((pointerId: number, card: Element) => {
     const types = ["pointerdown", "pointermove", "pointerup", "click"] as const;
     const stop = () => {
@@ -89,9 +90,11 @@ export function useLongPress(
         return;
       }
       if (event.pointerType !== "mouse") return;
-      // A new primary press, also one under another held button: a click from here on is that press's.
-      if ((event.type === "pointerdown" && event.button === 0) || (dragClick.current && event.buttons & 1)) stop();
-      else if (!dragClick.current && event.pointerId === pointerId && !(event.buttons & 1)) {
+      // A new press, also a primary one under a held button: a click from here on is not the drag's.
+      if (event.type === "pointerdown" || (dragClick.current && event.buttons & 1)) stop();
+      // A move with no button held is no lift: something hid the lift from this listener.
+      else if (!dragClick.current && event.pointerId === pointerId && !(event.buttons & 1)
+        && (event.type === "pointerup" || event.buttons)) {
         dragClick.current = { x: event.clientX, y: event.clientY };
       }
     };
@@ -116,6 +119,11 @@ export function useLongPress(
   }, [endDrag]);
 
   useEffect(() => clear, [clear]);
+
+  // A move, lift, cancel or leave of the live press. While it waits to become a drag it is the mouse's: a finger or
+  // pen that reports the same pointer id is another pointer.
+  const isOwn = useCallback((e: React.PointerEvent) =>
+    pointerIdRef.current === e.pointerId && (!dragRef.current || e.pointerType === "mouse"), []);
 
   const onPointerDown = useCallback(
     (e: React.PointerEvent) => {
@@ -171,13 +179,11 @@ export function useLongPress(
 
   const onPointerMove = useCallback(
     (e: React.PointerEvent) => {
-      if (pointerIdRef.current !== e.pointerId) return;
+      if (!isOwn(e)) return;
       // A press that already fired keeps its pointer id until the lift: the
       // move must not clear it, or the release never reaches `onRelease` and a
       // centred touch hold stays up.
       if (holdRef.current || !startPos.current || !timerRef.current) return;
-      // A drag press is the mouse's: a finger that reports the same pointer id neither starts nor ends it.
-      if (dragRef.current && e.pointerType !== "mouse") return;
       // A lift under another held button is only a move: it still ends the press's chance to drag.
       if (!(e.buttons & 1)) endDrag();
       const dx = e.clientX - startPos.current.x;
@@ -189,11 +195,11 @@ export function useLongPress(
         if (press?.start(e)) watchDragLift(e.pointerId, e.currentTarget);
       }
     },
-    [clear, endDrag, watchDragLift],
+    [clear, endDrag, isOwn, watchDragLift],
   );
 
   const onPointerUp = useCallback((e: React.PointerEvent) => {
-    if (pointerIdRef.current !== e.pointerId) return;
+    if (!isOwn(e)) return;
     try {
       e.currentTarget.releasePointerCapture?.(e.pointerId);
     } catch {
@@ -206,10 +212,10 @@ export function useLongPress(
     holdRef.current = false;
     clear();
     if (fired) onRelease?.(pointerTypeRef.current);
-  }, [clear, delay, onRelease]);
+  }, [clear, delay, isOwn, onRelease]);
 
   const onPointerCancel = useCallback((e: React.PointerEvent) => {
-    if (pointerIdRef.current !== e.pointerId) return;
+    if (!isOwn(e)) return;
     try {
       e.currentTarget.releasePointerCapture?.(e.pointerId);
     } catch {
@@ -220,12 +226,12 @@ export function useLongPress(
     clear();
     firedRef.current = false;
     if (fired) onRelease?.(pointerTypeRef.current);
-  }, [clear, onRelease]);
+  }, [clear, isOwn, onRelease]);
 
   const onPointerLeave = useCallback((e: React.PointerEvent) => {
-    if (pointerIdRef.current !== e.pointerId) return;
+    if (!isOwn(e)) return;
     clear();
-  }, [clear]);
+  }, [clear, isOwn]);
 
   // Prevent the native context menu after a long press, but allow desktop right-click.
   const onContextMenu = useCallback((e: React.MouseEvent) => {
