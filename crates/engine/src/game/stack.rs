@@ -1838,6 +1838,24 @@ pub(crate) fn is_spell_copy(state: &GameState, entry: &StackEntry) -> bool {
             .is_some_and(|object| !object.is_represented_by_a_card())
 }
 
+/// CR 109.5 + CR 800.4a: when a controller leaves, their control effect
+/// can end mid-resolution. Keep the recorded controller for substitute
+/// choices if no matching resolution is available.
+pub(crate) fn live_resolving_controller(
+    state: &GameState,
+    source_id: ObjectId,
+    recorded: PlayerId,
+) -> PlayerId {
+    if super::players::is_alive(state, recorded) {
+        return recorded;
+    }
+    state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| entry.source_id == source_id)
+        .map_or(recorded, |entry| resolving_object_controller(state, entry))
+}
+
 /// CR 109.4 + CR 113.8 + CR 400.7 + CR 608.2h + CR 608.2m + CR 613.1b: the
 /// controller of the object a resolution carrier (`state.resolving_stack_entry`)
 /// records, read now — for a decision the object owes after its resolution began
