@@ -1,10 +1,13 @@
 //! A private hand choice supplies the library placement in the controller's order.
 
-use crate::support::{assert_complete, shared_card_db, submit_cards};
+use crate::support::{
+    assert_complete, choice_objects, shared_card_db, submit_ordered_cards, viewer_interaction,
+};
 use engine::ai_support::AiDecisionContract;
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, submit_interaction,
 };
+use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::{filter_events_for_viewer, filter_state_for_viewer};
@@ -12,11 +15,11 @@ use engine::types::ability::{EffectKind, ObjectSelectionCardinality, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::confirmed_misparse::ConfirmedMisparses;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{ActivePlayerControl, CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
-    InteractionOpportunityResponse, InteractionPresentationSurface, InteractionResponse,
-    InteractionSessionId, InteractionSubmission,
+    InteractionAvailability, InteractionOpportunityResponse, InteractionPresentationSurface,
+    InteractionResponse, InteractionSessionId, InteractionSubmission,
 };
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -610,10 +613,11 @@ fn painful_memories_targets_only_opponents_and_places_one_chosen_card() {
 }
 
 /// CR 608.2d: nine cards make 72 ordered pairs, more than the AI's bounded list
-/// holds. The player can still submit the last two cards in either order.
+/// holds. The player can still submit the last two cards in either order, and so
+/// can a third player who controls that player (CR 724.5).
 #[test]
 fn agonizing_memories_accepts_every_ordered_pair_from_a_nine_card_hand() {
-    let mut s = GameScenario::new();
+    let mut s = GameScenario::new_n_player(3, 17);
     s.at_phase(Phase::PreCombatMain);
     let mana = |color, n| vec![ManaUnit::new(color, ObjectId(0), false, vec![]); n];
     s.with_mana_pool(P0, mana(ManaType::Blue, 4));
@@ -648,11 +652,30 @@ fn agonizing_memories_accepts_every_ordered_pair_from_a_nine_card_hand() {
 
     cast(&mut paused, spell, P1, &hand, 2);
     assert_eq!(issued_selections(&paused).len(), 64);
-    for pair in [[hand[7], hand[8]], [hand[8], hand[7]]] {
+    for (actor, pair) in [
+        (P0, [hand[7], hand[8]]),
+        (P0, [hand[8], hand[7]]),
+        (P2, [hand[8], hand[7]]),
+    ] {
         let mut r = GameRunner::from_state(paused.state().clone());
+        if actor != P0 {
+            let state = r.state_mut();
+            state.turn_decision_controller = Some(actor);
+            state.turn_decision_control_timestamp = Some(1);
+            state.active_full_turn_control = Some(ActivePlayerControl {
+                controller: actor,
+                timestamp: 1,
+            });
+        }
         let repeated = [hand[7]; 2];
-        assert!(!submit_cards(&mut r, P0, (2, 2), &hand, &repeated));
-        assert!(submit_cards(&mut r, P0, (2, 2), &hand, &pair));
+        assert!(!submit_ordered_cards(
+            &mut r,
+            actor,
+            (2, 2),
+            &hand,
+            &repeated
+        ));
+        assert!(submit_ordered_cards(&mut r, actor, (2, 2), &hand, &pair));
         let state = r.state();
         assert_complete(state);
         assert!(state.players[0].graveyard.contains(&spell));
@@ -661,6 +684,43 @@ fn agonizing_memories_accepts_every_ordered_pair_from_a_nine_card_hand() {
             .iter()
             .eq(pair.iter().chain([&sentinel])));
         assert!(state.players[1].hand.iter().eq(&hand[..7]));
+    }
+}
+
+/// CR 608.2d: each card is one legal answer, and listing the answers doesn't
+/// resolve the spell once per card.
+#[test]
+fn painful_memories_lists_every_card_without_replaying_the_spell() {
+    for size in [2, 14] {
+        let (mut s, spell, _) = table(PAINFUL);
+        let hand: Vec<_> = (0..size).map(|_| hand_card(&mut s, P1, "Swamp")).collect();
+        let mut r = s.build();
+        cast(&mut r, spell, P1, &hand, 1);
+
+        perf_counters::reset();
+        let view = viewer_interaction(&mut r, P0);
+        assert_eq!(perf_counters::snapshot().raw_validation_state_clones, 0);
+        let [opportunity] = view.opportunities.as_slice() else {
+            panic!("expected one interaction, got {:?}", view.opportunities);
+        };
+        let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response else {
+            panic!("expected exact choices, got {:?}", opportunity.response);
+        };
+        let offered: Vec<_> = choices.iter().map(choice_objects).collect();
+        let singles: Vec<_> = hand.iter().map(|&card| vec![card]).collect();
+        assert_eq!(offered, singles);
+        // The first answer is the witness, so the search for one tried no other.
+        assert_eq!(
+            view.availability,
+            InteractionAvailability::ProgressAvailable {
+                witness: InteractionSubmission {
+                    interaction_id: opportunity.interaction_id.clone(),
+                    response: InteractionResponse::Choose {
+                        choice_id: choices[0].id.clone(),
+                    },
+                },
+            }
+        );
     }
 }
 

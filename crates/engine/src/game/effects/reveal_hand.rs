@@ -544,6 +544,17 @@ pub(crate) fn validate_reveal_selection(
     Ok(())
 }
 
+/// CR 608.2d: whether `chosen` declines an optional reveal or pick. A selection
+/// that is itself the reveal has no separate decline.
+pub(crate) fn declines_reveal_choice(
+    optional: bool,
+    cardinality: ObjectSelectionCardinality,
+    purpose: RevealChoicePurpose,
+    chosen: &[ObjectId],
+) -> bool {
+    optional && chosen.is_empty() && !purpose.selection_is_the_reveal(cardinality)
+}
+
 /// CR 701.20a + CR 701.20b: reveal the cards a player selected from their hand
 /// — shown to all players without leaving the hand — and announce them.
 /// An empty selection reveals nothing and announces nothing.

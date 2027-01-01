@@ -7918,7 +7918,8 @@ pub(super) fn handle_resolution_choice(
             // accept an empty selection to signal "I decline to reveal." The source
             // replacement's decline ability runs via `pending_continuation`, which the
             // effect's resolver populated with the decline branch before the prompt.
-            if optional && chosen.is_empty() {
+            if effects::reveal_hand::declines_reveal_choice(optional, cardinality, purpose, &chosen)
+            {
                 state
                     .resolve_and_apply_information(
                         &cards,

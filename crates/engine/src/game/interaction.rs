@@ -200,15 +200,17 @@ fn tap_payment_prompt_has_no_payers(waiting_for: &WaitingFor) -> bool {
 /// pick of two or more cards, and to a selection that is itself the reveal
 /// (CR 701.20a). Any other pick stays a list of exact answers: a one-card pick
 /// lists every card, and a count range can't express an optional pick of "none
-/// or exactly n" for n of two or more.
+/// or exactly n" for n of two or more. A pick whose order matters is not one of
+/// these: see [`WaitingFor::reveal_choice_is_ordered`].
 fn reveal_choice_is_card_selection(waiting_for: &WaitingFor) -> bool {
-    matches!(
-        waiting_for,
-        WaitingFor::RevealChoice { optional, cardinality, purpose, .. }
-            if purpose.selection_is_the_reveal(*cardinality)
-                || (!*optional
-                    && matches!(cardinality, ObjectSelectionCardinality::Exactly { count } if *count >= 2))
-    )
+    !waiting_for.reveal_choice_is_ordered()
+        && matches!(
+            waiting_for,
+            WaitingFor::RevealChoice { optional, cardinality, purpose, .. }
+                if purpose.selection_is_the_reveal(*cardinality)
+                    || (!*optional
+                        && matches!(cardinality, ObjectSelectionCardinality::Exactly { count } if *count >= 2))
+        )
 }
 
 /// Exhaustive authority boundary for human responses. Only variants in
@@ -269,6 +271,10 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         | WaitingFor::ProliferateChoice { .. }
         | WaitingFor::TimeTravelChoice { .. }
         | WaitingFor::RetargetChoice { .. } => HumanResponseModel::TargetSequence,
+        // CR 608.2d: the chooser announces the order, so the answer is a sequence.
+        WaitingFor::RevealChoice { .. } if waiting_for.reveal_choice_is_ordered() => {
+            HumanResponseModel::TargetSequence
+        }
         WaitingFor::CategoryChoice { .. } => HumanResponseModel::CategorySelection,
         WaitingFor::ChooseUntapSubset { .. }
         | WaitingFor::CrewVehicle { .. }
@@ -536,6 +542,11 @@ fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
         | WaitingFor::ProliferateChoice { .. }
         | WaitingFor::TimeTravelChoice { .. }
         | WaitingFor::RetargetChoice { .. } => (
+            InteractionWaitingForCode::Sequence,
+            None,
+            Some(InteractionSlotKind::Single),
+        ),
+        WaitingFor::RevealChoice { .. } if waiting_for.reveal_choice_is_ordered() => (
             InteractionWaitingForCode::Sequence,
             None,
             Some(InteractionSlotKind::Single),
@@ -1930,6 +1941,21 @@ fn target_sequence_projection(
             max: eligible.len(),
             unique: true,
             action: TargetSequenceAction::SelectTargets,
+            keep: Vec::new(),
+            intent: InteractionIntentCode::Choose,
+        },
+        // CR 608.2d: "in any order" (Agonizing Memories). The first card
+        // submitted ends on top of the library.
+        WaitingFor::RevealChoice {
+            cards,
+            cardinality: ObjectSelectionCardinality::Exactly { count },
+            ..
+        } if waiting_for.reveal_choice_is_ordered() => TargetSequenceProjection {
+            candidates: cards.iter().copied().map(TargetRef::Object).collect(),
+            min: *count as usize,
+            max: *count as usize,
+            unique: true,
+            action: TargetSequenceAction::SelectObjects,
             keep: Vec::new(),
             intent: InteractionIntentCode::Choose,
         },

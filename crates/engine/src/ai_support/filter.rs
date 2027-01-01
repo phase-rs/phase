@@ -2338,15 +2338,17 @@ mod tests {
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityCost, AbilityDefinition, AbilityKind, ChoiceType, Comparator,
-        ContinuousModification, Duration, Effect, FilterProp, NumberDistinctness, ParitySource,
-        ParsedCondition, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
-        TypedFilter,
+        ContinuousModification, Duration, Effect, FilterProp, NumberDistinctness,
+        ObjectSelectionCardinality, ParitySource, ParsedCondition, QuantityExpr, QuantityRef,
+        ResolvedAbility, TargetFilter, TargetRef, TypedFilter,
     };
     use crate::types::card_type::CoreType;
     use crate::types::counter::CounterMatch;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::keywords::Keyword;
-    use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+    use crate::types::mana::{
+        parse_mtgjson_mana_cost, ManaCost, ManaCostShard, ManaType, ManaUnit,
+    };
     use crate::types::phase::Phase;
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
@@ -3715,6 +3717,108 @@ mod tests {
         state
     }
 
+    /// P0's main phase with four black mana and a Grizzly Bears in hand; P1 holds
+    /// four creature cards.
+    fn hand_look_scenario() -> GameScenario {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            PlayerId(0),
+            vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]); 4],
+        );
+        scenario.add_creature_to_hand(PlayerId(0), "Grizzly Bears", 2, 2);
+        for (name, power, toughness) in [
+            ("Craw Wurm", 6, 4),
+            ("Mons's Goblin Raiders", 1, 1),
+            ("Hill Giant", 3, 3),
+            ("Grizzly Bears", 2, 2),
+        ] {
+            scenario.add_creature_to_hand(PlayerId(1), name, power, toughness);
+        }
+        scenario
+    }
+
+    /// A sorcery cast at P1 and resolved up to its CR 608.2d pick of `count` cards.
+    fn hand_sorcery_state(name: &str, cost: &str, text: &str, count: u32) -> GameState {
+        let mut scenario = hand_look_scenario();
+        let sorcery = scenario
+            .add_spell_to_hand_from_oracle(PlayerId(0), name, false, text)
+            .with_mana_cost(parse_mtgjson_mana_cost(cost))
+            .id();
+        let mut runner = scenario.build();
+        let outcome = runner.cast(sorcery).target_player(PlayerId(1)).resolve();
+        let state = outcome.state().clone();
+        assert!(
+            matches!(
+                &state.waiting_for,
+                WaitingFor::RevealChoice {
+                    optional: false,
+                    cardinality: ObjectSelectionCardinality::Exactly { count: asked },
+                    ..
+                } if *asked == count
+            ),
+            "{name} must halt on its pick of {count}, got {:?}",
+            state.waiting_for
+        );
+        state
+    }
+
+    fn painful_memories_state() -> GameState {
+        hand_sorcery_state(
+            "Painful Memories",
+            "{1}{B}",
+            "Look at target opponent's hand and choose a card from it. Put that card on top of that player's library.",
+            1,
+        )
+    }
+
+    fn agonizing_memories_state() -> GameState {
+        hand_sorcery_state(
+            "Agonizing Memories",
+            "{2}{B}{B}",
+            "Look at target player's hand and choose two cards from it. Put them on top of that player's library in any order.",
+            2,
+        )
+    }
+
+    fn blackmail_state() -> GameState {
+        hand_sorcery_state(
+            "Blackmail",
+            "{B}",
+            "Target player reveals three cards from their hand and you choose one of them. That player discards that card.",
+            3,
+        )
+    }
+
+    /// Deep-Cavern Bat, cast, with its enters trigger resolved up to its optional
+    /// CR 608.2d pick.
+    fn deep_cavern_bat_state() -> GameState {
+        let mut scenario = hand_look_scenario();
+        let bat = scenario
+            .add_creature_to_hand_from_oracle(
+                PlayerId(0),
+                "Deep-Cavern Bat",
+                1,
+                1,
+                "Flying, lifelink\nWhen this creature enters, look at target opponent's hand. You may exile a nonland card from it until this creature leaves the battlefield.",
+            )
+            .with_mana_cost(parse_mtgjson_mana_cost("{1}{B}"))
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(bat).commit();
+        runner.advance_until_stack_empty();
+        let state = runner.state().clone();
+        assert!(
+            matches!(
+                &state.waiting_for,
+                WaitingFor::RevealChoice { optional: true, .. }
+            ),
+            "the Bat must halt on its optional pick, got {:?}",
+            state.waiting_for
+        );
+        state
+    }
+
     fn prompt_answer_candidates(state: &GameState) -> Vec<CandidateAction> {
         candidate_actions(state)
             .into_iter()
@@ -3731,9 +3835,10 @@ mod tests {
     /// entries accept: `SimulationFilter`'s probe (`pass_oracle_accepts`) and
     /// `apply_as_current_for_simulation`, the entry phase-ai's planner
     /// legality gate simulates with. Covers a source-less, a `PendingEntry`
-    /// and two `ExactObjectAndResolution` named-choice prompts plus an
-    /// ordinary library search. The `true` assertion on the authority is the
-    /// positive reach guard.
+    /// and two `ExactObjectAndResolution` named-choice prompts, an ordinary
+    /// library search, and a mandatory, an ordered, a revealing and an optional
+    /// pick from a hand. The `true` assertion on the authority is the positive
+    /// reach guard.
     #[test]
     fn prompt_answer_authority_is_sound_against_both_simulation_entries() {
         for state in [
@@ -3742,6 +3847,10 @@ mod tests {
             thriving_grove_named_choice_state(),
             stave_off_named_choice_state(),
             demonic_tutor_search_state(),
+            painful_memories_state(),
+            agonizing_memories_state(),
+            blackmail_state(),
+            deep_cavern_bat_state(),
         ] {
             let candidates = prompt_answer_candidates(&state);
             assert!(
@@ -3770,6 +3879,89 @@ mod tests {
                     candidate.action
                 );
             }
+        }
+    }
+
+    /// CR 608.2d: the authority refuses what the reducer refuses: a wrong number of
+    /// cards, a repeated card, or a card the prompt doesn't offer. CR 605.3b: it
+    /// leaves Metalworker's reveal, which the reducer accepts, to the simulation.
+    #[test]
+    fn reveal_selection_authority_refuses_what_the_reducer_refuses() {
+        let verdicts = |state: &GameState, cards: &[ObjectId]| {
+            let candidate = CandidateAction {
+                action: GameAction::SelectCards {
+                    cards: cards.to_vec(),
+                },
+                metadata: ActionMetadata::for_actor(Some(PlayerId(0)), TacticalClass::Selection),
+            };
+            (
+                crate::ai_support::structurally_valid_prompt_answer(state, &candidate.action),
+                pass_oracle_accepts(state, &candidate),
+            )
+        };
+        let offered = |state: &GameState| match &state.waiting_for {
+            WaitingFor::RevealChoice { cards, .. } => cards.clone(),
+            other => panic!("expected a RevealChoice, got {other:?}"),
+        };
+
+        let painful = painful_memories_state();
+        let cards = offered(&painful);
+        let caster_card = painful.players[0].hand[0];
+        assert_eq!(verdicts(&painful, &cards[..1]), (true, true));
+        for refused in [&[][..], &cards[..2], &[caster_card][..]] {
+            assert_eq!(verdicts(&painful, refused), (false, false), "{refused:?}");
+        }
+
+        let agonizing = agonizing_memories_state();
+        let cards = offered(&agonizing);
+        assert_eq!(verdicts(&agonizing, &[cards[1], cards[0]]), (true, true));
+        for refused in [&cards[..1], &[cards[0]; 2][..]] {
+            assert_eq!(verdicts(&agonizing, refused), (false, false), "{refused:?}");
+        }
+
+        // "You may exile": only an optional pick has a decline.
+        assert_eq!(verdicts(&deep_cavern_bat_state(), &[]), (true, true));
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+        let source_id = scenario
+            .add_creature_from_oracle(
+                PlayerId(0),
+                "Metalworker",
+                1,
+                2,
+                "{T}: Reveal any number of artifact cards in your hand. Add {C}{C} for each card revealed this way.",
+            )
+            .as_artifact()
+            .id();
+        for (name, power, toughness) in [("Ornithopter", 0, 2), ("Memnite", 1, 1)] {
+            scenario
+                .add_creature_to_hand(PlayerId(0), name, power, toughness)
+                .as_artifact();
+        }
+        let mut runner = scenario.build();
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Metalworker's ability can be activated");
+        let metalworker = runner.state();
+        let candidates = prompt_answer_candidates(metalworker);
+        assert!(
+            !candidates.is_empty(),
+            "Metalworker must ask which cards to reveal, got {:?}",
+            metalworker.waiting_for
+        );
+        for candidate in &candidates {
+            assert!(!crate::ai_support::structurally_valid_prompt_answer(
+                metalworker,
+                &candidate.action
+            ));
+            crate::game::perf_counters::reset();
+            assert!(SimulationFilter.accept(metalworker, candidate));
+            assert!(crate::game::perf_counters::snapshot().raw_validation_state_clones >= 1);
         }
     }
 
