@@ -577,7 +577,7 @@ fn mutate_checks_copy_owner() {
             refused(&mut r, ivy, spell);
         }
         merge(&mut r, P1, spell, drake);
-        // The popped spell settles at the next priority boundary.
+        // CR 500.2: the merge settled the spell, so these passes end the main phase.
         for _ in 0..3 {
             r.pass_holding_team().unwrap();
         }
