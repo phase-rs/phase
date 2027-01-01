@@ -70,7 +70,7 @@ for (const { failure, result } of [
     await page.evaluate(async ({ failure, invalidAbilityKey }) => {
       await Reflect.get(globalThis, "openLocalResumeProof")(failure, invalidAbilityKey);
     }, { failure, invalidAbilityKey });
-    await page.getByRole("button", { name: "Resume saved game", exact: true }).click();
+    await page.getByRole("button", { name: "Resume saved game", exact: true }).press("Enter");
 
     await expect(page).toHaveURL("http://127.0.0.1:4174/setup");
     const expected = failure === "engine"
@@ -79,6 +79,9 @@ for (const { failure, result } of [
         ? "このゲームの復元に必要なカードデータを読み込めませんでした。"
         : "The saved game could not be read.";
     await expect(page.getByText(expected, { exact: true })).toBeVisible();
+    const announced = page.getByRole("alert").filter({ hasText: expected });
+    await expect(announced).toBeFocused();
+    await expect(announced).toHaveText(expected);
     await expect(page.getByRole("alertdialog")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Game menu", includeHidden: true })).toHaveCount(0);
@@ -153,6 +156,7 @@ test("each setup history entry shows and clears its own resume refusal", async (
 
   await page.goForward();
   await expect(first).toBeVisible();
+  await expect(first).toBeFocused();
   await expect(second).toHaveCount(0);
   await page.goBack();
   await expect(second).toBeVisible();

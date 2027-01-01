@@ -150,6 +150,12 @@ export function GameSetupPage() {
   const setupError = clearedErrorKeys.has(location.key)
     ? null
     : (location.state as { setupError?: string } | null)?.setupError ?? null;
+  // The box is already there when the page appears, which not every screen
+  // reader announces, so it also takes the focus.
+  const setupErrorRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (setupError) setupErrorRef.current?.focus();
+  }, [location.key, setupError]);
 
   // Preferences (persisted)
   const lastFormat = usePreferencesStore((s) => s.lastFormat);
@@ -461,7 +467,12 @@ export function GameSetupPage() {
           <div className="order-first md:sticky md:top-8 md:order-last md:self-start">
             <MenuPanel className="flex flex-col gap-4 px-4 py-4">
               {setupError && (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 [overflow-wrap:anywhere]">
+                <div
+                  ref={setupErrorRef}
+                  role="alert"
+                  tabIndex={-1}
+                  className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 outline-none [overflow-wrap:anywhere]"
+                >
                   {setupError}
                 </div>
               )}
