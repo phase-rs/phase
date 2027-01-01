@@ -15,7 +15,7 @@ import type { AcceptedDraftDeckOwner, DraftDeckExactIntent } from "../network/dr
 import type { DraftEngineSessionOwner, DraftKind, DraftPlayerView, MultiplayerDraftSettings, PairingView, PodPolicy, PoolInput, SeatPublicView, SharedStackPileDecision, TournamentFormat } from "./draft-adapter";
 import { Draft27IncompatibilityError, draftEngineRefusal, requireDraft27HostValue } from "./draft-compatibility";
 import type { DraftLobbyMetadata, MatchScore } from "./types";
-import { P2PDraftHost, type DraftHostEvent } from "./p2p-draft-host";
+import { P2PDraftHost, type DraftHostEvent, type DraftHostTerminalOutcome } from "./p2p-draft-host";
 import { hostRoom, type HostResult } from "../network/connection";
 import type { CommanderSeatDecks, DraftCommanderLaunch, DraftDeckPayload, DraftMatchDeckPayload, DraftMatchLaunch, DraftMatchSettlement, DraftPauseReason } from "../network/draftProtocol";
 import type { BrokerClient, RegisterHostRequest } from "../services/brokerClient";
@@ -247,7 +247,7 @@ export type DraftPodHostRecoveryPreflight =
 /**
  * Allocation-free.  The lifecycle store awaits this before it detaches an
  * installed owner; initialize repeats it as its own boundary.  A started
- * session is decided by the draft engine's own legacy admission alone, asked
+ * session is decided by the draft engine's own multiplayer admission alone, asked
  * without restoring it.  A session the engine cannot read is refused here as
  * well, before any allocation: its restore could only fail, after the
  * handover.  A check that cannot answer rejects, so it admits nothing.
@@ -290,7 +290,8 @@ export class DraftPodHostAdapter {
   private terminalStatus:
     | { type: "idle" }
     | { type: "pending"; promise: Promise<void> }
-    | { type: "failed" }
+    /** `givenUp` once the host makes no further try. */
+    | { type: "failed"; givenUp?: true }
     | { type: "completed" } = { type: "idle" };
   private resourceSettlement: Promise<void> | null = null;
   private listingBroker: BrokerClient | null = null;
@@ -1139,8 +1140,20 @@ export class DraftPodHostAdapter {
 
   private blockedHostSeen = false;
 
+  /** A pod whose record is deleted has no authority left to lose. */
   get isInstallationBlocked(): boolean {
-    return this.blockedHostSeen || (this.host?.installationBlocked ?? false);
+    return this.terminalStatus.type !== "completed"
+      && (this.blockedHostSeen || (this.host?.installationBlocked ?? false));
+  }
+
+  /** Whether this pod's end or set-down has begun, however it comes out. */
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  /** Whether an end of this pod failed and its host still tries again. */
+  get isRetryingEnd(): boolean {
+    return this.terminalStatus.type === "failed" && !this.terminalStatus.givenUp;
   }
 
   async dispose(rawOptions: { preserveSession?: boolean } = {}): Promise<void> {
@@ -1202,6 +1215,21 @@ export class DraftPodHostAdapter {
     if (terminated) {
       this.host = null;
     }
+  }
+
+  /**
+   * After an end that failed: waits until the host makes no further try of its
+   * own, takes over the outcome and returns it. The caller then disposes this pod
+   * as after any other end. Null when there is nothing to take over: no host is
+   * held, or another end has taken the outcome over or is under way.
+   */
+  async settleRetriedEnd(): Promise<DraftHostTerminalOutcome | null> {
+    const host = this.host;
+    if (!host) return null;
+    const outcome = await host.terminalOutcome;
+    if (this.host !== host || this.terminalStatus.type !== "failed") return null;
+    this.terminalStatus = outcome === "deleted" ? { type: "completed" } : { type: "failed", givenUp: true };
+    return outcome;
   }
 
   /** Settles a landed publication's recorded predecessor; a refused or failed settle is only reported. */
