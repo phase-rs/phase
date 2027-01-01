@@ -42,13 +42,15 @@ export function CascadeChoiceModal() {
     );
   }
 
-  // CR 608.2g: paid graveyard cast — accepting pays the card's real cost, so
-  // the copy differs from the free Cascade/Ripple/Discover casts. The offer
+  // CR 608.2g: paid cast — accepting pays the card's real cost, so the wording
+  // differs from the free Cascade/Ripple/Discover casts. It does not say where
+  // the card is: often in a graveyard, but the copy of a card that Kaervek, the
+  // Punisher exiled is in exile (CR 707.12). The offer
   // may carry a payment concession (CR 609.4b: Quistis Trepe, Tinybones the
   // Pickpocket) and an additional cost (CR 601.2b: Ogre Battlecaster); both
   // are named when present. A non-mana alternative cost (CR 118.9: Amped
-  // Raptor's energy) replaces the mana cost, so the copy names it instead and
-  // does not say where the card is. No misses to count.
+  // Raptor's energy) replaces the mana cost, so the copy names it instead. No
+  // misses to count.
   if (kind.type === "GraveyardPaidCast") {
     return (
       <CascadeChoiceContent

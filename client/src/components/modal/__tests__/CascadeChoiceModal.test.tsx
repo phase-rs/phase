@@ -144,7 +144,7 @@ describe("CascadeChoiceModal", () => {
     });
   });
 
-  // CR 608.2g + CR 609.4b: the paid graveyard cast (Quistis Trepe, Tinybones the
+  // CR 608.2g + CR 609.4b: the paid cast (Quistis Trepe, Tinybones the
   // Pickpocket) must render PAID-cast copy (NOT the free "without paying" strings)
   // and dispatch GraveyardPaidCastChoice on accept/decline.
   it("renders PAID-cast copy and dispatches GraveyardPaidCastChoice actions", () => {
@@ -160,9 +160,9 @@ describe("CascadeChoiceModal", () => {
 
     render(<CascadeChoiceModal />);
 
-    // (a) PAID-cast copy: the graveyard eyebrow + the pay-its-cost suffix, and
+    // (a) PAID-cast copy: the mana-cost eyebrow + the pay-its-cost suffix, and
     // NOT the free "without paying its mana cost" string.
-    expect(screen.getByText("Cast from Graveyard")).toBeInTheDocument();
+    expect(screen.getByText("Mana Cost")).toBeInTheDocument();
     expect(
       screen.getByText("(pay its mana cost — any type of mana may be spent)"),
     ).toBeInTheDocument();
@@ -186,7 +186,8 @@ describe("CascadeChoiceModal", () => {
   // exactly what it carries — nothing for the plain offer (Helmut Zemo,
   // Toshiro Umezawa), the additional cost for Ogre Battlecaster, the
   // concession by its variant (`AnyColor` relaxes colors only), and both
-  // together when both are present.
+  // together when both are present. It doesn't say where the card is: the copy
+  // that Kaervek, the Punisher offers is in exile (CR 707.12).
   it("names the plain paid cost, the additional cost, the concession variant, and both", () => {
     const renderOffer = (kind: Omit<GraveyardPaidCastOffer, "type" | "hit_card" | "cleanup">) => {
       setWaitingFor({
@@ -199,6 +200,13 @@ describe("CascadeChoiceModal", () => {
 
     let view = renderOffer({});
     expect(screen.getByText("(pay its mana cost)")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Cast Lightning Bolt by paying its mana cost. Or decline and leave it where it is.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("(leave it where it is)")).toBeInTheDocument();
+    expect(screen.queryByText(/graveyard/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/any type of mana|any color of mana/)).not.toBeInTheDocument();
     view.unmount();
 
