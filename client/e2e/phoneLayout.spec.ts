@@ -690,18 +690,26 @@ test.describe("phone 568x320: a choice over the phase button", () => {
 
   test("the phase button gives way to Cancel where they overlap, and works again after", async ({ page }) => {
     await openPayableTargetScene(page);
-    const row = page.locator("[data-board-choice-actions]");
+    const choices = page.locator("[data-board-choice-actions] > button");
+    await expect(choices).toHaveCount(5);
     await settled(page);
     const chip = phaseChip(page);
-    const cancel = row.getByRole("button", { name: "Cancel", exact: true });
-    expect(await hitsSomewhere(chip)).toBe(false);
-    // Clipped away, so it is not drawn either.
-    await expect(chip).toHaveCSS("clip-path", "inset(50%)");
+    const cancel = page.locator("[data-board-choice-actions]").getByRole("button", { name: "Cancel", exact: true });
     const [over, under] = [(await cancel.boundingBox())!, (await chip.boundingBox())!];
     const [left, right] = [Math.max(over.x, under.x), Math.min(over.x + over.width, under.x + under.width)];
     const [top, bottom] = [Math.max(over.y, under.y), Math.min(over.y + over.height, under.y + under.height)];
     expect(right - left).toBeGreaterThan(0);
     expect(bottom - top).toBeGreaterThan(0);
+    const overlap: [number, number] = [(left + right) / 2, (top + bottom) / 2];
+    const cancelTakesTheOverlap = () => cancel.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), overlap);
+    // Choices up, no focus: the button is hit nowhere and clipped away, and Cancel takes the overlap.
+    const expectHidden = async () => {
+      await expect(choices).toHaveCount(5);
+      await expect(chip).toHaveCSS("clip-path", "inset(50%)");
+      expect(await hitsSomewhere(chip)).toBe(false);
+      expect(await cancelTakesTheOverlap()).toBe(true);
+    };
+    await expectHidden();
 
     // Keyboard focus draws the button again. Cancel lies over part of it there, as on main.
     for (let press = 0; press < 60 && !(await chip.evaluate((el) => el === document.activeElement)); press++) {
@@ -709,17 +717,18 @@ test.describe("phone 568x320: a choice over the phase button", () => {
     }
     await expect(chip).toBeFocused();
     await expect(chip).toHaveCSS("clip-path", "none");
-    expect(await cancel.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)),
-      [(left + right) / 2, (top + bottom) / 2])).toBe(true);
+    await expect.poll(() => hitsSomewhere(chip)).toBe(true);
+    expect(await cancelTakesTheOverlap()).toBe(true);
     await chip.blur();
+    await expectHidden();
 
-    await page.touchscreen.tap((left + right) / 2, (top + bottom) / 2);
+    await page.touchscreen.tap(...overlap);
     // Object 1 is the Lightning Bolt being cast: cancelling leaves it in hand, with nothing on the stack.
     await expect.poll(async () => {
       const game = await savedGame(page);
       return [game.waiting_for.type, game.stack.length, game.has_pending_cast, game.players[0].hand.includes(1)];
     }).toEqual(["Priority", 0, false, true]);
-    await expect(row.locator(":scope > button")).toHaveCount(0);
+    await expect(choices).toHaveCount(0);
     await expect.poll(() => hitsSomewhere(chip)).toBe(true);
     await chip.tap();
     await expect(phaseSheet(page)).toBeVisible();
