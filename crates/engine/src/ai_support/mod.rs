@@ -3033,6 +3033,17 @@ pub type LegalActionsFull = (
     HashMap<ObjectId, Vec<GameAction>>,
 );
 
+/// CR 700.13: whether this set of announced targets commits a crime for
+/// `controller`. The announcement flow's own predicate, so a policy can
+/// tell that the targets chosen so far have already committed the crime.
+pub fn targets_commit_crime(
+    state: &GameState,
+    targets: &[TargetRef],
+    controller: PlayerId,
+) -> bool {
+    casting::targets_commit_crime(state, targets, controller)
+}
+
 /// Return only the engine-computed targets for the current target-selection slot.
 ///
 /// Unlike broad candidate enumeration, this accessor never falls back to a

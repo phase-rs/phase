@@ -2,6 +2,7 @@
 use engine::ai_support::is_pact_payment_ability;
 use engine::ai_support::{
     certify_pact_plan, current_target_selection_targets, find_copy_targets, is_pact_payment_cast,
+    targets_commit_crime,
 };
 use engine::game::casting::pending_cast_cost_with_targets;
 use engine::game::combat;
@@ -28,7 +29,8 @@ use engine::types::ability::DelayedTriggerPlayerBinding;
 use engine::types::ability::{
     become_copy_recipient_slot_filter, extract_target_filter_from_effect, AbilityCost,
     AbilityDefinition, AbilityKind, ContinuousModification, ControllerRef, DelayedTriggerCondition,
-    Duration, Effect, QuantityExpr, ReplacementMode, TargetFilter, TargetRef,
+    Duration, Effect, QuantityExpr, ReplacementMode, TargetFilter, TargetRef, TriggerConstraint,
+    TriggerDefinition,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -213,19 +215,10 @@ fn counter_multiplication_reject(
     let watchers = sweep
         .targeting_watchers
         .get_or_insert_with(|| targeting_watchers(state, ctx));
-    if object.zone == Zone::Battlefield
-        && watchers.becomes_target.iter().any(|&(source, def)| {
-            match def.valid_card.as_ref() {
-                None if def.valid_target.is_some() => false, // Pure player subject.
-                None | Some(TargetFilter::SelfRef) => source == *id,
-                Some(filter) => matches_target_filter(
-                    state,
-                    *id,
-                    filter,
-                    &FilterContext::from_source(state, source),
-                ),
-            }
-        })
+    if watchers
+        .becomes_target
+        .iter()
+        .any(|&(source, def)| watches_target(state, source, def, target))
     {
         return None;
     }
@@ -263,36 +256,64 @@ fn source_filter_admits_ability_of(
     }
 }
 
-/// CR 700.13: one announcement commits at most one crime, even if several
-/// targets qualify. A graveyard card belongs to its owner's graveyard.
-fn already_targets_opponent(ctx: &PolicyContext<'_>) -> bool {
-    let opposing = |player| players::is_opponent(ctx.state, ctx.ai_player, player);
-    target_prompt(ctx).is_some_and(|(_, selection)| {
-        selection
-            .selected_slots
-            .iter()
-            .flatten()
-            .any(|target| match target {
-                TargetRef::Player(player) => opposing(*player),
-                TargetRef::Object(id) => {
-                    ctx.state
-                        .objects
-                        .get(id)
-                        .is_some_and(|object| match object.zone {
-                            Zone::Battlefield | Zone::Stack => opposing(object.controller),
-                            Zone::Graveyard => opposing(object.owner),
-                            Zone::Hand | Zone::Library | Zone::Exile | Zone::Command => false,
-                        })
-                }
-            })
-    })
+/// CR 603.2: match both proposed and already chosen permanents against
+/// the same trigger subject. A player-only trigger watches neither.
+fn watches_target(
+    state: &GameState,
+    source: ObjectId,
+    def: &TriggerDefinition,
+    target: &TargetRef,
+) -> bool {
+    let TargetRef::Object(id) = target else {
+        return false;
+    };
+    if state
+        .objects
+        .get(id)
+        .is_none_or(|obj| obj.zone != Zone::Battlefield)
+    {
+        return false;
+    }
+    match def.valid_card.as_ref() {
+        None if def.valid_target.is_some() => false,
+        None | Some(TargetFilter::SelfRef) => source == *id,
+        Some(filter) => matches_target_filter(
+            state,
+            *id,
+            filter,
+            &FilterContext::from_source(state, source),
+        ),
+    }
+}
+
+/// CR 603.2c: repeated occurrences can trigger separately. Until the
+/// announcement reaches the ledger, credit a limited watcher only once.
+/// This undercounts MaxTimesPerTurn when several firings remain.
+fn has_firing_limit(constraint: &TriggerConstraint) -> bool {
+    match constraint {
+        TriggerConstraint::OncePerTurn { .. }
+        | TriggerConstraint::OncePerGame
+        | TriggerConstraint::MaxTimesPerTurn { .. }
+        | TriggerConstraint::OncePerOpponentPerTurn => true,
+        TriggerConstraint::OnlyDuringYourTurn
+        | TriggerConstraint::NthSpellThisTurn { .. }
+        | TriggerConstraint::NthDrawThisTurn { .. }
+        | TriggerConstraint::OnlyDuringOpponentsTurn
+        | TriggerConstraint::OnlyDuringYourMainPhase
+        | TriggerConstraint::AtClassLevel { .. }
+        | TriggerConstraint::EventSourceControlledBy { .. } => false,
+    }
 }
 
 /// CR 603.2: check zone, source and remaining trigger uses once per prompt.
 /// CR 700.13: prefer a harmless opposing target if a crime can still pay.
 fn targeting_watchers<'a>(state: &'a GameState, ctx: &PolicyContext<'_>) -> TargetingWatchers<'a> {
     let mut watchers = TargetingWatchers::default();
-    let crime_available = !already_targets_opponent(ctx);
+    let selected: Vec<_> = target_prompt(ctx)
+        .into_iter()
+        .flat_map(|(_, selection)| selection.selected_slots.iter().flatten().cloned())
+        .collect();
+    let crime_available = !targets_commit_crime(state, &selected, ctx.ai_player);
     let graveyards = state
         .players
         .iter()
@@ -317,6 +338,13 @@ fn targeting_watchers<'a>(state: &'a GameState, ctx: &PolicyContext<'_>) -> Targ
                         })
                         && hypothetical_trigger_fireable(state, source, entry) =>
                 {
+                    if def.constraint.as_ref().is_some_and(has_firing_limit)
+                        && selected
+                            .iter()
+                            .any(|target| watches_target(state, id, def, target))
+                    {
+                        continue;
+                    }
                     watchers.becomes_target.push((id, def));
                 }
                 TriggerMode::CommitCrime

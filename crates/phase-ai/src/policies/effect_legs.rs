@@ -1839,9 +1839,57 @@ mod tests {
             }
         }
 
+        fn loki(sc: &mut GameScenario) {
+            sc.add_creature_from_oracle(P0, "Loki, God of Mischief", 2, 1, "Whenever a player or permanent becomes the target of an ability you control, draw a card. This ability triggers only once each turn.");
+        }
+
+        #[test]
+        fn loki_spares_only_the_first_counterless_target() {
+            let mut sc = board(2);
+            loki(&mut sc);
+            let first = forest(&mut sc, P1);
+            let second = forest(&mut sc, P1);
+            let state = skate(sc, 4);
+            assert_eq!(outcome(&state, first), Ok(0.0));
+            let next = choose(state, first);
+            prompt(&next, "TriggerTargetSelection", 4, 1, true);
+            assert_eq!(outcome(&next, second), Err(EMPTY));
+        }
+
+        #[test]
+        fn loki_also_counts_a_useful_first_target() {
+            let mut sc = board(2);
+            loki(&mut sc);
+            let useful = sc
+                .add_creature(P0, "Grizzly Bears", 2, 2)
+                .with_plus_counters(1)
+                .id();
+            let land = forest(&mut sc, P1);
+            let state = skate(sc, 4);
+            assert_eq!(reading(&state, &object(useful)), Helps);
+            assert_eq!(outcome(&state, land), Ok(0.0));
+            let next = choose(state, useful);
+            prompt(&next, "TriggerTargetSelection", 4, 1, true);
+            assert_eq!(outcome(&next, land), Err(EMPTY));
+        }
+
+        const HOROBI: &str = "Flying\nWhenever a creature becomes the target of a spell or ability, destroy that creature.";
+
+        #[test]
+        fn horobi_spares_each_creature_in_the_same_announcement() {
+            let mut sc = board(2);
+            sc.add_creature_from_oracle(P0, "Horobi, Death's Wail", 4, 4, HOROBI);
+            let first = sc.add_creature(P1, "Grizzly Bears", 2, 2).id();
+            let second = sc.add_creature(P1, "Grizzly Bears", 2, 2).id();
+            let state = skate(sc, 4);
+            assert_eq!(outcome(&state, first), Ok(0.0));
+            let next = choose(state, first);
+            prompt(&next, "TriggerTargetSelection", 4, 1, true);
+            assert_eq!(outcome(&next, second), Ok(0.0));
+        }
+
         #[test]
         fn horobi_spares_creatures_only_while_on_the_battlefield() {
-            const HOROBI: &str = "Flying\nWhenever a creature becomes the target of a spell or ability, destroy that creature.";
             let mut sc = board(2);
             sc.add_creature_from_oracle(P0, "Horobi, Death's Wail", 4, 4, HOROBI);
             let creature = sc.add_creature(P1, "Grizzly Bears", 2, 2).id();
@@ -2151,10 +2199,27 @@ mod tests {
             .id()
         }
 
+        fn zimone(sc: &mut GameScenario) -> ObjectId {
+            sc.add_creature_from_oracle(P0, "Zimone, Paradox Sculptor", 1, 4, "At the beginning of combat on your turn, put a +1/+1 counter on each of up to two target creatures you control.\n{G}{U}, {T}: Double the number of each kind of counter on up to two target creatures and/or artifacts you control.").id()
+        }
+
+        #[test]
+        fn hojo_spares_only_the_first_creature_targeted_by_zimone() {
+            let mut sc = board(2);
+            let source = zimone(&mut sc);
+            let hojo = sc.add_creature_from_oracle(P0, "Professor Hojo", 2, 2, "The first activated ability you activate during your turn that targets a creature you control costs {2} less to activate.\nWhenever one or more creatures you control become the target of an activated ability, draw a card. This ability triggers only once each turn.").id();
+            let state = activate(sc, source, 0);
+            prompt(&state, "TargetSelection", 2, 0, true);
+            assert_eq!(outcome(&state, hojo), Ok(0.0));
+            let next = choose(state, hojo);
+            prompt(&next, "TargetSelection", 2, 1, true);
+            assert_eq!(outcome(&next, source), Err(EMPTY));
+        }
+
         #[test]
         fn zimone_reads_both_optional_slots() {
             let mut sc = board(2);
-            let source = sc.add_creature_from_oracle(P0, "Zimone, Paradox Sculptor", 1, 4, "At the beginning of combat on your turn, put a +1/+1 counter on each of up to two target creatures you control.\n{G}{U}, {T}: Double the number of each kind of counter on up to two target creatures and/or artifacts you control.").id();
+            let source = zimone(&mut sc);
             let own = sc
                 .add_creature(P0, "Grizzly Bears", 2, 2)
                 .with_plus_counters(1)
