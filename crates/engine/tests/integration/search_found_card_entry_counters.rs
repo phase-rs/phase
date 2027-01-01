@@ -317,20 +317,31 @@ fn containment_priest_exiles_the_spacecraft_that_picards_counters_make_a_creatur
 
 /// CR 614.16: Containment Priest reads the counters that would really be put on the Spacecraft.
 /// Broodship is a creature at eight, so Doubling Season's fourteen exile it and seven don't.
-/// With Solemnity the Seedship gets none.
+/// With Winding Constrictor too it is fifteen or sixteen. With Solemnity the Seedship gets none.
 #[test]
 fn containment_priest_reads_the_counters_left_by_counter_replacements() {
-    for (ship, other, expected, held) in [
-        ("Exploration Broodship", None, Zone::Battlefield, charge(7)),
+    for (ship, others, expected, held) in [
         (
             "Exploration Broodship",
-            Some("Doubling Season"),
+            &[][..],
+            Zone::Battlefield,
+            charge(7),
+        ),
+        (
+            "Exploration Broodship",
+            &["Doubling Season"],
+            Zone::Exile,
+            HashMap::new(),
+        ),
+        (
+            "Exploration Broodship",
+            &["Doubling Season", "Winding Constrictor"],
             Zone::Exile,
             HashMap::new(),
         ),
         (
             "Sledge-Class Seedship",
-            Some("Solemnity"),
+            &["Solemnity"],
             Zone::Battlefield,
             HashMap::new(),
         ),
@@ -339,20 +350,64 @@ fn containment_priest_reads_the_counters_left_by_counter_replacements() {
         let picard = add_picard(&mut scenario);
         let mut officers = add_officers(&mut scenario, P0, 6);
         officers.push(picard);
-        card(&mut scenario, "Containment Priest", Zone::Battlefield);
-        if let Some(name) = other {
+        for name in others {
             card(&mut scenario, name, Zone::Battlefield);
         }
+        // Last, so that it doesn't exile the other creatures.
+        card(&mut scenario, "Containment Priest", Zone::Battlefield);
         let found = card(&mut scenario, ship, Zone::Library);
         let mut runner = scenario.build();
         runner.activate(picard, 0).pay_with(&officers).resolve();
         finish_search(&mut runner, found, Some(found));
-        assert_eq!(zone(&runner, found), expected, "{ship}, {other:?}");
-        assert_eq!(counters(&runner, found), held, "{ship}, {other:?}");
+        assert_eq!(zone(&runner, found), expected, "{ship}, {others:?}");
+        assert_eq!(counters(&runner, found), held, "{ship}, {others:?}");
     }
 }
 
-/// Containment Priest ruling: Heliod, Sun-Crowned with too little devotion enters as a noncreature
+/// CR 616.1e: P0's Winding Constrictor adds one and P1's Vorinclex halves, rounded down. P0
+/// chooses the order only as the counters are placed, but either one leaves four of the seven, so
+/// the Seedship isn't a creature and Containment Priest lets it enter.
+#[test]
+fn containment_priest_reads_halved_counters_before_their_order_is_chosen() {
+    for index in [0, 1] {
+        let mut scenario = table();
+        let picard = add_picard(&mut scenario);
+        let mut officers = add_officers(&mut scenario, P0, 6);
+        officers.push(picard);
+        card(&mut scenario, "Winding Constrictor", Zone::Battlefield);
+        let db = shared_card_db().expect("printed fixture");
+        // Containment Priest last, so that it doesn't exile Vorinclex.
+        for name in ["Vorinclex, Monstrous Raider", "Containment Priest"] {
+            scenario.add_real_card(P1, name, Zone::Battlefield, db);
+        }
+        let seedship = card(&mut scenario, "Sledge-Class Seedship", Zone::Library);
+        let mut runner = scenario.build();
+        runner.activate(picard, 0).pay_with(&officers).resolve();
+        pass_until_prompt(&mut runner);
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![seedship],
+            })
+            .expect("search choice");
+        let WaitingFor::ReplacementChoice {
+            player: P0,
+            candidate_count: 2,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected the order: {:?}", runner.state().waiting_for);
+        };
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("choose the first effect");
+        assert_complete(runner.state());
+        assert_eq!(zone(&runner, seedship), Zone::Battlefield);
+        assert_eq!(counters(&runner, seedship), charge(4));
+        assert!(!is_creature(&runner, seedship));
+    }
+}
+
+/// Containment Priest ruling (2021-03-19): Heliod, Sun-Crowned with too little devotion enters as a noncreature
 /// permanent, so it isn't exiled. Centaur Courser is.
 #[test]
 fn containment_priest_lets_neoform_put_an_undevoted_god() {

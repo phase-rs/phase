@@ -6734,9 +6734,9 @@ impl BattlefieldEntrantProjection {
     /// battlefield as the new object (CR 400.7) under the controller it enters under (CR 110.2a), with
     /// the characteristics the event already gives it installed by delivery's own authority (face
     /// down, as-enters choices, enter as a copy, CR 616.1) and the counters it gives it placed
-    /// ([`Self::place_entry_counters`]; the tapped status the event carries is not staged),
-    /// turned back face up when it enters transformed
-    /// (CR 712.10 and 701.27j for a resolving spell; CR 712.11a from another zone),
+    /// ([`Self::place_entry_counters`]; the tapped status the event carries is not staged, nor are
+    /// the counters a token enters with or those a granted `EntersWithAdditionalCounters` adds at
+    /// delivery), turned back face up when it enters transformed (CR 712.10 and 701.27j for a resolving spell; CR 712.11a from another zone),
     /// the carried effect installed on it, and the
     /// full layer pass run (CR 613.1, 613.3, 613.6, 613.7), which a detached applier cannot reproduce.
     /// `None` when the event carries no such effect, is not a battlefield entry, or its entrant can't
@@ -6968,8 +6968,8 @@ impl BattlefieldEntrantProjection {
     /// kind as delivery makes them (CR 614.5), so its own and existing effects that read counters
     /// apply: Sledge-Class Seedship put onto the battlefield with seven charge counters is a
     /// creature (CR 722.2b). CR 614.16: the count is the one the counter replacements leave
-    /// (Doubling Season, Solemnity). When the order of two of them is a player's choice, which
-    /// isn't made yet, the event's own count is read.
+    /// (Doubling Season, Solemnity). Known gap: when a player will choose the order of two of them
+    /// and the orders end on different counts, one order's count is read.
     /// The placement events stay out of the entry's own.
     fn place_entry_counters(
         scratch: &mut GameState,
@@ -6978,29 +6978,21 @@ impl BattlefieldEntrantProjection {
     ) {
         use crate::game::effects::counters;
         for (counter_type, count) in counters::coalesce_entry_counters(counters.iter().cloned()) {
-            let Some(object) = scratch.objects.get(&entrant) else {
+            let Some(actor) = scratch
+                .objects
+                .get(&entrant)
+                .map(|object| object.controller)
+            else {
                 return;
             };
-            let (actor, target) = (object.controller, ObjectIncarnationRef::from_object(object));
-            let placed = match counters::preview_counter_addition(
+            let placed = counters::settled_counter_addition(
                 scratch,
                 actor,
-                target,
+                entrant,
                 counter_type.clone(),
                 count,
                 crate::types::proposed_event::CounterCause::ReplacementOrPrevention,
-            ) {
-                Some(
-                    counters::CounterAdditionPreview::Applied { count }
-                    | counters::CounterAdditionPreview::Transformed { count },
-                ) => count,
-                Some(counters::CounterAdditionPreview::ChoiceRequired { .. }) => count,
-                Some(
-                    counters::CounterAdditionPreview::Prevented
-                    | counters::CounterAdditionPreview::Unsupported,
-                )
-                | None => 0,
-            };
+            );
             counters::apply_counter_addition(
                 scratch,
                 actor,
@@ -19069,6 +19061,7 @@ mod tests {
             chain_referent: crate::types::zones::ChainReferentIntent::Silent,
             enter_with_choices: None,
             enter_as_copy: None,
+            enter_with_counters: &[],
         };
 
         let (scratch, origin, _) = BattlefieldEntrantProjection::place(
