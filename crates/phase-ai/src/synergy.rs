@@ -277,9 +277,10 @@ fn has_spellcast_trigger(card: &CardFace) -> bool {
 mod tests {
     use super::*;
     use engine::game::zones::create_object;
+    use engine::parser::oracle::parse_oracle_text;
     use engine::types::ability::{
         AbilityCost, AbilityDefinition, AbilityKind, PtValue, QuantityExpr, SacrificeCost,
-        TargetFilter, TriggerDefinition,
+        TargetFilter, TriggerDefinition, TypeFilter,
     };
     use engine::types::card_type::CardType;
     use engine::types::identifiers::CardId;
@@ -534,8 +535,6 @@ mod tests {
     /// Voltaic Visionary's linked-exile `PlayCard` trigger is not (CR 607.2a).
     #[test]
     fn parsed_play_card_trigger_is_spellcast_trigger() {
-        use engine::parser::oracle::parse_oracle_text;
-
         let face = |oracle: &str, name: &str, card_type: &str| {
             let parsed = parse_oracle_text(oracle, name, &[], &[card_type.to_string()], &[]);
             CardFace {
@@ -606,9 +605,6 @@ mod tests {
     /// cast and keep their density bonus.
     #[test]
     fn self_sacrifice_cast_trigger_is_not_spellcast_synergy() {
-        use engine::parser::oracle::parse_oracle_text;
-        use engine::types::ability::TypeFilter;
-
         let face = |oracle: &str, name: &str, card_type: &str| {
             let parsed = parse_oracle_text(oracle, name, &[], &[card_type.to_string()], &[]);
             DeckEntry {

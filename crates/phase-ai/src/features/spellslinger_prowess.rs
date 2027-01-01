@@ -451,6 +451,7 @@ fn filter_can_target_player(filter: &TargetFilter) -> bool {
 mod tests {
     use super::*;
     use engine::game::DeckEntry;
+    use engine::parser::oracle::parse_oracle_text;
     use engine::types::ability::{
         AbilityDefinition, AbilityKind, ControllerRef, DigSource, Effect, FilterProp, QuantityExpr,
         TargetFilter, TriggerDefinition, TypedFilter,
@@ -728,8 +729,6 @@ mod tests {
     /// Visionary's linked-exile `PlayCard` trigger is not (CR 607.2a).
     #[test]
     fn parsed_play_card_trigger_is_cast_payoff() {
-        use engine::parser::oracle::parse_oracle_text;
-
         let tide = parse_oracle_text(
             "Whenever you cast a spell, proliferate. (Choose any number of permanents and/or players, then give each another counter of each kind already there.)",
             "Inexorable Tide",
