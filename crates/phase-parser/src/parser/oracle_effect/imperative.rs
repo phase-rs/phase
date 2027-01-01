@@ -10252,11 +10252,13 @@ pub(super) fn parse_utility_imperative_ast(
             consumed += after_each_lower.len() - after.len();
         }
         let target_text = &rest[consumed..];
-        let scope = match parse_mass_quantifier(&rest_lower[consumed..]) {
-            Ok(_) => EffectScope::All,
-            Err(_) => EffectScope::Single,
-        };
+        let quantified = population_quantifier(&rest_lower[consumed..]).is_ok();
         let (target, rem) = parse_target_with_ctx(target_text, ctx);
+        let scope = if quantified {
+            population_scope(&target)
+        } else {
+            EffectScope::Single
+        };
         let rem_lower = rem.trim_start().to_ascii_lowercase();
         // The trailing duration ("until end of turn") is stripped upstream by
         // `strip_trailing_duration`; in that case `rem` is empty. Accept either
@@ -10304,15 +10306,13 @@ pub(super) fn parse_utility_imperative_ast(
     if let Some((_, rest)) =
         nom_on_lower(text, lower, |input| value((), tag("switch ")).parse(input))
     {
-        // "each of up to two …" announces targets; "each creature" doesn't.
-        let lower_rest = rest.to_ascii_lowercase();
-        let scope = match parse_mass_quantifier(&lower_rest) {
-            Ok((after, _)) if tag::<_, _, OracleError<'_>>("of ").parse(after).is_err() => {
-                EffectScope::All
-            }
-            _ => EffectScope::Single,
-        };
+        let quantified = population_quantifier(&rest.to_ascii_lowercase()).is_ok();
         let (target, rem) = parse_target_with_ctx(rest, &mut ctx.clone_player_antecedents());
+        let scope = if quantified {
+            population_scope(&target)
+        } else {
+            EffectScope::Single
+        };
         // Consume "'s power and toughness" or " power and toughness" suffix
         let rem_lower = rem.to_lowercase();
         if tag::<_, _, OracleError<'_>>("'s power and toughness")
