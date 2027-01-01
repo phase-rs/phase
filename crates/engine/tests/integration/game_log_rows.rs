@@ -851,6 +851,12 @@ fn attack_kind_requires_one_reported_recipient() {
         if left == right {
             let expected = [Chip::Card(bears), Chip::Card(elves), chip(target(right))];
             assert_row(row, Some(LogRowKind::Attack), &expected);
+            let wire = serde_json::to_value(row).unwrap();
+            let recipient = wire["segments"].as_array().unwrap().last().unwrap();
+            match expected[2] {
+                Chip::Player(id) => assert_eq!(recipient["value"]["player_id"], json!(id)),
+                Chip::Card(id) => assert_eq!(recipient["value"]["object_id"], json!(id)),
+            }
             if left == Destination::Seat(P1) {
                 check_projected_attack(event, runner.state(), &expected);
             }
