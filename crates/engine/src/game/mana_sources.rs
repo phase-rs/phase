@@ -3613,7 +3613,7 @@ pub(super) fn makes_mana_for_life_total(state: &GameState, player: PlayerId) -> 
 /// neither. An untapped Barbflare Gremlin ("Whenever a player taps a land for mana, if this
 /// creature is tapped, [...]") can start adding mana during payment if a mana ability taps
 /// it first, including as part of Springleaf Drum's activation cost (CR 605.3a + CR 106.12).
-fn has_uncounted_mana_effect(
+pub(super) fn has_uncounted_mana_effect(
     state: &GameState,
     player: PlayerId,
     sources: &[(ObjectId, usize, AbilityDefinition)],

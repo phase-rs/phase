@@ -957,15 +957,22 @@ fn mana_that_triggers_add_counts_beside_trinisphere() {
     assert!(shot.offer().is_some());
     // Caged Sun: "Whenever a land's ability causes you to add one or more mana of the chosen
     // color, add one additional mana of that color." Tropical Island makes {G}{G}, not {U}{U}.
-    let sources = ["Trinisphere", "Caged Sun", "Tropical Island", "Swamp"];
-    let mut dismember = board("Dismember", &sources, 20);
-    for (_, card) in dismember.runner.state_mut().objects.iter_mut() {
-        if card.name == "Caged Sun" {
-            let green = ChosenAttribute::Color(ManaColor::Green);
-            card.chosen_attributes.push(green);
+    let beside_green_sun = |spell, lands: [&'static str; 2]| {
+        let sources = [&["Trinisphere", "Caged Sun"], &lands[..]].concat();
+        let mut board = board(spell, &sources, 20);
+        for (_, card) in board.runner.state_mut().objects.iter_mut() {
+            if card.name == "Caged Sun" {
+                let green = ChosenAttribute::Color(ManaColor::Green);
+                card.chosen_attributes.push(green);
+            }
         }
-    }
+        board
+    };
+    let dismember = beside_green_sun("Dismember", ["Tropical Island", "Swamp"]);
     assert!(dismember.offer().is_some());
+    // So does Mana Confluence, although no cost asks for {G}.
+    let mut shot = beside_green_sun("Gut Shot", ["Mana Confluence", "Wastes"]);
+    shot.cast_to_prompt(&[LifeOnly]);
 }
 
 #[test]
@@ -1548,6 +1555,77 @@ fn artifacts_tapped_for_a_spell_count_for_trinisphere() {
     assert_eq!(dismember.least_life(), Some(4));
     let dismember = board("Dismember", &sources[..2], 20);
     assert!(dismember.offer().is_none());
+}
+
+#[test]
+fn artifacts_and_creatures_tapped_for_a_spell_leave_its_life() {
+    // Statuary and the Tomb together pay the three mana, but the Tomb deals 2 damage.
+    let sources = ["Trinisphere", "Inspiring Statuary", "Ancient Tomb"];
+    assert!(board("Gut Shot", &sources, 3).offer().is_none());
+    assert_eq!(board("Gut Shot", &sources, 5).least_life(), Some(4));
+    // Vault Skirge costs {1}{B/P}, and a creature is tapped for {1}.
+    let skirge = |life| {
+        let mut skirge = board_with(&["Trinisphere", "Ancient Tomb"], |scenario| {
+            let text = "Artifact spells you cast have convoke.";
+            scenario.add_creature_from_oracle(P0, "Chief Engineer", 1, 3, text);
+            let mut skirge = scenario.add_creature_to_hand(P0, "Vault Skirge", 1, 1);
+            skirge.with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::PhyrexianBlack],
+                generic: 1,
+            });
+            skirge.as_artifact_creature().id()
+        });
+        skirge.runner.state_mut().players[0].life = life;
+        skirge
+    };
+    assert!(skirge(3).offer().is_none());
+    assert_eq!(skirge(5).least_life(), Some(4));
+    // Mana Confluence ("{T}, Pay 1 life: Add one mana of any color.") makes {R}. Life for the
+    // symbol would be 1 too much, so the player isn't asked.
+    let sources = [
+        "Trinisphere",
+        "Inspiring Statuary",
+        "Mana Confluence",
+        "Memnite",
+    ];
+    let shot = board("Gut Shot", &sources, 2);
+    assert_eq!(shot.least_life(), Some(1));
+    board("Gut Shot", &sources, 3).cast_to_prompt(&[ManaOrLife]);
+}
+
+#[test]
+fn a_symbol_of_a_color_that_no_source_makes_is_left_to_life() {
+    // Heritage Druid: "Tap three untapped Elves you control: Add {G}{G}{G}." The engine doesn't
+    // search every choice of three Elves.
+    let elves = [
+        "Trinisphere",
+        "Heritage Druid",
+        "Llanowar Elves",
+        "Elvish Mystic",
+    ];
+    board("Gut Shot", &elves, 20).cast_to_prompt(&[LifeOnly]);
+}
+
+#[test]
+fn a_discarded_card_counts_for_its_color_beside_trinisphere() {
+    // Bog Witch: "{B}, {T}, Discard a card: Add {B}{B}{B}." Corrupted Grafstone: "{T}: Choose a
+    // color of a card in your graveyard. Add one mana of that color." It makes {R} only if
+    // Lightning Bolt is discarded, whichever card is the first in hand.
+    let sources = ["Trinisphere", "Bog Witch", "Corrupted Grafstone", "Swamp"];
+    for hand in [["Memnite", "Lightning Bolt"], ["Lightning Bolt", "Memnite"]] {
+        let mut shot = board_with(&sources, |scenario| {
+            let db = shared_card_db().expect("the card fixture is committed");
+            for card in hand {
+                scenario.add_real_card(P0, card, Zone::Hand, db);
+            }
+            scenario.add_real_card(P0, "Gut Shot", Zone::Hand, db)
+        });
+        // The Grafstone enters tapped.
+        for (_, card) in shot.runner.state_mut().objects.iter_mut() {
+            card.tapped = false;
+        }
+        shot.cast_to_prompt(&[ManaOrLife]);
+    }
 }
 
 #[test]

@@ -30620,18 +30620,17 @@ pub(super) fn life_counts_under_minimum(
         pay_by_hand(&mana_window, player, spell_id, &bills, &mut answers, one);
     }
     if !is_answered(&answers) {
-        // CR 702.51a + CR 702.126a: the planner knows convoke and improvise, the search doesn't.
-        let taps_for_mana = spell_tap_payment_mode(&mana_window, player, spell_id).is_some();
-        let left_open = match payable(&mana_window, cost) {
-            true => Open,
-            false => Unpayable,
-        };
-        for (answer, (total, _)) in answers.iter_mut().zip(&bills) {
-            if *answer == Open {
-                *answer = match taps_for_mana && payable(&mana_window, total) {
-                    true => Payable,
-                    false => left_open,
-                };
+        // At the prompt, the open numbers whose own total is `payable` come first: Heritage Druid
+        // makes no {R}.
+        let is_offered = payable(&mana_window, cost);
+        let by_total: Vec<_> = answers
+            .iter()
+            .zip(&bills)
+            .map(|(answer, (total, _))| !one && *answer == Open && payable(&mana_window, total))
+            .collect();
+        for (answer, has_mana) in answers.iter_mut().zip(&by_total) {
+            if *answer == Open && !(is_offered && (*has_mana || !by_total.contains(&true))) {
+                *answer = Unpayable;
             }
         }
     }
@@ -30678,24 +30677,51 @@ pub(crate) fn auto_tap_pays_under_minimum(
 }
 
 /// Where auto-tap makes the mana for the total of `bill` on `board`, whether the life of `bill` is
-/// left then (CR 119.4): Ancient Tomb takes some.
+/// left then (CR 119.4): Ancient Tomb takes some. Convoke, improvise and delve can also pay without
+/// more mana.
 pub(super) fn auto_tap_leaves_life(
     board: &GameState,
     player: PlayerId,
     spell_id: ObjectId,
     (total, life): &(ManaCost, u32),
 ) -> Option<bool> {
-    let mut paid = board.clone();
+    let leaves_life = |paid: &GameState| {
+        super::life_costs::can_pay_life_cast_or_activation_cost(paid, player, *life)
+    };
     let spell_meta = build_spell_meta(board, player, spell_id);
-    can_pay_mana_cost_after_auto_tap_with_context_in_place(
+    let ctx = spell_meta.as_ref().map(PaymentContext::Spell);
+    let mut paid = board.clone();
+    let by_auto_tap = can_pay_mana_cost_after_auto_tap_with_context_in_place(
         &mut paid,
         player,
         Some(spell_id),
         total,
-        spell_meta.as_ref().map(PaymentContext::Spell).as_ref(),
+        ctx.as_ref(),
         &HashSet::new(),
     )
-    .then(|| super::life_costs::can_pay_life_cast_or_activation_cost(&paid, player, *life))
+    .then(|| leaves_life(&paid));
+    if by_auto_tap == Some(true) {
+        return by_auto_tap;
+    }
+    let spend =
+        player_mana_spend_permission_for_payment(board, player, Some(spell_id), ctx.as_ref());
+    let permissions = super::static_abilities::build_cost_permission_context_for_payment(
+        board,
+        player,
+        spend,
+        ctx.as_ref(),
+    );
+    can_pay_with_spell_tap_payments(
+        board,
+        player,
+        spell_id,
+        total,
+        ctx.as_ref(),
+        permissions,
+        None,
+    )
+    .then(|| leaves_life(board))
+    .or(by_auto_tap)
 }
 
 /// CR 601.2g: Answers those of the `answers` that are open, one for each of `bills`: whether
@@ -30714,8 +30740,6 @@ pub(super) fn pay_by_hand(
 ) {
     use PaymentAnswer::{Open, Payable, Unpayable};
 
-    // CR 702.51a + CR 702.126a: convoke and improvise aren't mana abilities.
-    let taps_for_mana = spell_tap_payment_mode(mana_window, player, spell_id).is_some();
     let mut first = mana_window.clone();
     first.set_waiting_for(WaitingFor::ManaPayment {
         player,
@@ -30726,8 +30750,12 @@ pub(super) fn pay_by_hand(
     if spell.zone != Zone::Stack {
         super::zones::remove_from_zone(&mut first, spell_id, spell.zone, spell.owner);
     }
-    let abilities = witness_mana_ability_candidates(mana_window, player).into_iter();
+    let abilities = witness_mana_ability_candidates(mana_window, player);
+    // Caged Sun adds mana to that of its color only.
+    let any_type = super::mana_sources::has_uncounted_mana_effect(mana_window, player, &abilities)
+        .then_some(ManaCost::NoCost);
     let asked: Vec<_> = abilities
+        .into_iter()
         .filter_map(|(.., ability)| ability.cost)
         .map(|cost| activation_mana_component(&cost))
         .chain(bills.iter().map(|(total, _)| total.clone()))
@@ -30735,10 +30763,12 @@ pub(super) fn pay_by_hand(
             ManaCost::Cost { shards, .. } => Some(ManaCost::Cost { shards, generic: 0 }),
             _ => None,
         })
+        .chain(any_type)
         .collect();
     let mut walk = ManaAbilityWalk {
         asked: &asked,
-        is_open: taps_for_mana,
+        answers_all: true,
+        is_open: false,
     };
     let signature = |board: &GameState| mana_window_signature(board, player, &asked);
     let mut seen = HashSet::from([signature(&first)]);
@@ -30871,8 +30901,9 @@ fn mana_window_signature(
         mana,
         life,
         owner.energy,
-        owner.hand.len(),
-        owner.graveyard.len(),
+        // Corrupted Grafstone reads the colors of the cards there.
+        owner.hand.clone(),
+        owner.graveyard.clone(),
     )
 }
 
@@ -31454,6 +31485,7 @@ fn exact_mana_ability_successors(
     exact_mana_action(&state, selection).map_or_else(Vec::new, |action| {
         let mut walk = ManaAbilityWalk {
             asked: &[ManaCost::NoCost],
+            answers_all: false,
             is_open: false,
         };
         after_exact_mana_action(state, player, action, &mut walk)
@@ -31479,6 +31511,8 @@ struct ManaAbilityWalk<'a> {
     /// The costs that the mana is for. Mana of a type that none of them asks for is as good as
     /// any other such mana, so one of those types is enough.
     asked: &'a [ManaCost],
+    /// Whether costs besides a sacrifice and mana in any combination are answered as well.
+    answers_all: bool,
     /// Becomes true where an answer that could be another one is left out.
     is_open: bool,
 }
@@ -31550,26 +31584,31 @@ fn settle_exact_mana_ability_prompts(
         WaitingFor::PayCost {
             player: waiting_player,
             kind:
-                PayCostKind::Sacrifice
+                kind @ (PayCostKind::Sacrifice
                 | PayCostKind::Discard
                 | PayCostKind::ExileFromManaZone { .. }
                 | PayCostKind::TapCreatures {
                     mode: TapCreaturesSelectionMode::Fixed,
                     ..
-                },
+                }),
             choices,
             count: 1,
             resume: CostResume::ManaAbility { .. },
             ..
-        } if *waiting_player == player => choices
-            .iter()
-            .map(|&card| GameAction::SelectCards { cards: vec![card] })
-            .collect(),
+        } if *waiting_player == player
+            && (walk.answers_all || matches!(kind, PayCostKind::Sacrifice)) =>
+        {
+            choices
+                .iter()
+                .map(|&card| GameAction::SelectCards { cards: vec![card] })
+                .collect()
+        }
         WaitingFor::ChooseManaColor {
             player: waiting_player,
             choice,
             context: ManaChoiceContext::ManaAbility(_),
         } if *waiting_player == player => match choice {
+            ManaChoicePrompt::AnyCombination { .. } if !walk.answers_all => Vec::new(),
             ManaChoicePrompt::SingleColor { options } => walk
                 .types_to_try(options)
                 .into_iter()

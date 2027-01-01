@@ -23926,7 +23926,6 @@ fn auto_payment_completes(state: &GameState, player: PlayerId, pending: &Pending
     let survives = || i64::from(life_left(state)) > i64::from(life_of(state));
     let mut after = state.clone();
     match finish_pending_cost_or_cast(&mut after, player, pending.clone(), &mut Vec::new()) {
-        Ok(WaitingFor::ManaPayment { convoke_mode, .. }) if convoke_mode.is_some() => true,
         Ok(WaitingFor::ManaPayment { .. } | WaitingFor::ManaSourceSelection { .. }) => {
             use super::casting::{auto_tap_leaves_life, pay_by_hand, PaymentAnswer};
             let life = life_of(&after) + u32::from(survives());
