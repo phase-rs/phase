@@ -3779,6 +3779,17 @@ impl Payments {
             .chain(self.mana.iter_mut().map(|made| &mut made.place))
     }
 
+    /// The mana spent at `place`, which `state` makes its next payment at.
+    fn spent_at(&self, place: &PaymentPlace, state: &GameState) -> Option<&PaymentMana> {
+        (self.mana.iter()).find(|made| {
+            PaymentPlace {
+                activated: place.activated,
+                ..made.place
+            }
+            .is(&made.minted, place, state)
+        })
+    }
+
     /// These payments, the ids a repetition mints anew starting at `since` and `repetition_since`.
     fn minted_in(&self, since: u64, repetition_since: u64) -> Self {
         let mut made = self.clone();
@@ -3863,14 +3874,7 @@ pub(super) fn repeated_mana(
 ) -> Option<ManaPool> {
     PAYING.with_borrow(|paying| {
         let paying = paying.as_ref()?;
-        let place = paying.place(state, player, source);
-        let paid = (paying.repeats.mana.iter()).find(|made| {
-            PaymentPlace {
-                activated: place.activated,
-                ..made.place
-            }
-            .is(&made.minted, &place, state)
-        })?;
+        let paid = (paying.repeats).spent_at(&paying.place(state, player, source), state)?;
         let pool = &state.players.iter().find(|p| p.id == player)?.mana_pool;
         pool.alike(&paid.spent)
     })
@@ -3915,14 +3919,25 @@ pub(super) fn select_repeated<E>(
     let pool = &(state.players.iter().find(|p| p.id == player))
         .expect("player exists")
         .mana_pool;
-    let payment = match repeated_mana(state, player, source).map(|pool| select(&pool)) {
-        Some(Ok(payment)) => payment,
-        Some(Err(_)) | None => select(pool)?,
+    let repeated = repeated_mana(state, player, source).and_then(|pool| select(&pool).ok());
+    let as_shown = repeated.is_some();
+    let payment = match repeated {
+        Some(payment) => payment,
+        None => select(pool)?,
     };
     PAYING.with_borrow_mut(|paying| {
         if let Some(paying) = paying.as_mut().filter(|paying| paying.first) {
             let place = paying.place(state, player, source);
             paying.made.mana.retain(|made| made.place != place);
+            // CR 733.2a: a payment that could not be made as it was shown is no part of what the
+            // later repetitions repeat.
+            if !as_shown && paying.repeats.spent_at(&place, state).is_some() {
+                paying
+                    .made
+                    .taps
+                    .retain(|made| !made.place.pays_with(&place));
+                return;
+            }
             paying.made.mana.push(PaymentMana {
                 place,
                 minted: Minted::at(state),

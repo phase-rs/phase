@@ -23005,8 +23005,7 @@ fn infusion_cycle(runner: &mut GameRunner) {
 /// the number of creatures you control from your hand without paying their mana costs.") makes
 /// Blinkmoth Infusion, of mana value 14, free once Young Pyromancer's Elementals make P0's
 /// creatures 15. Three Gilded Lotus make 9 of the 8 it costs beside six artifacts, so P0 has one
-/// mana more each time until then: 5. The loop is offered before P0 taps the Lotuses, and a take's
-/// payments tap them for a color of their own, so what it leaves is compared by its amount.
+/// mana more each time until then: 5.
 #[test]
 fn a_loop_is_counted_to_the_repetition_whose_spell_becomes_free() {
     let db = shared_card_db().expect("the checked-in fixture holds the board");
@@ -23038,17 +23037,13 @@ fn a_loop_is_counted_to_the_repetition_whose_spell_becomes_free() {
     assert_eq!(offer_of(&offered).1, IterationCount::Fixed(5));
     act(&mut runner, GameAction::DeclineShortcut);
     runner.state_mut().loop_detection = LoopDetectionMode::Off;
-    infusion_cycle(&mut runner);
     assert!(infusion_rests(runner.state()), "reach");
-    let held = floating(runner.state(), P0);
+    let held = floating(&offered, P0);
     for n in 1..=5 {
         infusion_cycle(&mut runner);
         assert_eq!(floating(runner.state(), P0), held + n, "reach: {n}");
-        let mut take = GameRunner::from_state(taken(&offered, n as u32));
-        infusion_cycle(&mut take);
-        assert_eq!(floating(take.state(), P0), held + n, "{n}");
-        let differs = differing_fields(take.state(), runner.state());
-        assert!(!differs.contains("objects"), "{n}: {differs:?}");
+        let differs = differing_fields(&taken(&offered, n as u32), runner.state());
+        assert!(differs.is_empty(), "{n}: {differs:?}");
     }
     infusion_cycle(&mut runner);
     assert_eq!(floating(runner.state(), P0), held + 5 + 9);
