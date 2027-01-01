@@ -60,32 +60,8 @@ pub fn resolve(
         // CR 607.2b + CR 113.7a: the linking source is the object whose ability
         // this is, even when that object has since left (CR 400.7).
         let link_source = ability.source_ref(state);
-        // Preserve a pre-list legacy save's already-stamped single-slot marker
-        // before pushing a second trigger onto `exile_from_stack_effects`, so
-        // resolving the remaining trigger after reload never drops the first.
-        let promoted_legacy = state.objects.get(&spell_id).and_then(|obj| {
-            if obj.zone == Zone::Stack && obj.exile_from_stack_effects.is_empty() {
-                obj.exile_from_stack_linked_source.map(|legacy_source| {
-                    let legacy_controller = state
-                        .objects
-                        .get(&legacy_source.object_id)
-                        .map(|source_obj| source_obj.controller)
-                        .unwrap_or(obj.controller);
-                    StackExitExileEffect {
-                        source: legacy_source,
-                        controller: legacy_controller,
-                        rider: obj.exile_from_stack_rider.clone(),
-                    }
-                })
-            } else {
-                None
-            }
-        });
         if let Some(obj) = state.objects.get_mut(&spell_id) {
             if obj.zone == Zone::Stack {
-                if let Some(legacy) = promoted_legacy {
-                    obj.exile_from_stack_effects.push(legacy);
-                }
                 // CR 607.2b + CR 603.7a/e + CR 616.1e: record each stamping
                 // source with its own controller and optional on-exile rider so
                 // multiple triggers (e.g. Rod of Absorption + Feather) stay

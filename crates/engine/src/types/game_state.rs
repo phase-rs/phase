@@ -44030,6 +44030,9 @@ const LEGACY_SPELLS_CAST_LAST_TURN_ERROR: &str =
 const LEGACY_DEFERRED_SPELL_DELIVERY_ERROR: &str =
     "RESTORE_INCOMPATIBLE_DEFERRED_SPELL_DELIVERY: legacy deferred_spell_delivery snapshot cannot prove which on-resolution hooks already ran; restore a save taken after the spell's free-cast window closed";
 
+pub const LEGACY_STACK_EXIT_EXILE_ERROR: &str =
+    "RESTORE_INCOMPATIBLE_STACK_EXIT_EXILE: legacy single-slot exile_from_stack_linked_source/exile_from_stack_rider snapshot without exile_from_stack_effects cannot prove which linked stack-exit replacements (Rod of Absorption, Feather, Lilah) apply or preserve their separate consequences (CR 616.1e); restore a save taken before those cast triggers resolved or after the spell left the stack";
+
 pub(crate) const LEGACY_OPEN_VOTE_ERROR: &str =
     "RESTORE_INCOMPATIBLE_OPEN_VOTE: legacy open vote snapshot does not record who votes, what may be voted for, or whose ballot is being carried out; restore a save taken before the vote began or after it finished";
 
@@ -44299,6 +44302,45 @@ fn reject_legacy_deferred_spell_delivery(value: &serde_json::Value) -> Result<()
         None | Some(serde_json::Value::Null) => Ok(()),
         Some(_) => Err(LEGACY_DEFERRED_SPELL_DELIVERY_ERROR.to_string()),
     }
+}
+
+/// CR 616.1e + CR 607.2b + CR 603.7a: builds before `exile_from_stack_effects`
+/// recorded only a single `exile_from_stack_linked_source` and a single
+/// `exile_from_stack_rider` on a resolving spell. When two linked-exile cast
+/// triggers resolved on the same spell (for example Feather, the Redeemed and
+/// Rod of Absorption on Ephemerate), the second trigger either overwrote the
+/// first source while keeping the first rider (a collapsed hybrid) or erased
+/// the first source completely. Because the legacy single-slot fields cannot
+/// identify the independent replacements or prove an earlier trigger was not
+/// overwritten, any snapshot carrying them without `exile_from_stack_effects`
+/// is refused explicitly at every decode boundary.
+fn reject_legacy_stack_exit_exile(value: &serde_json::Value) -> Result<(), String> {
+    let state = value.get("state").unwrap_or(value);
+    let Some(objects) = state.get("objects").and_then(serde_json::Value::as_object) else {
+        return Ok(());
+    };
+    for object in objects.values() {
+        let Some(fields) = object.as_object() else {
+            continue;
+        };
+        let has_legacy_source = fields
+            .get("exile_from_stack_linked_source")
+            .is_some_and(|field| !field.is_null());
+        let has_legacy_rider = fields
+            .get("exile_from_stack_rider")
+            .is_some_and(|field| !field.is_null());
+        if !has_legacy_source && !has_legacy_rider {
+            continue;
+        }
+        let has_list = fields
+            .get("exile_from_stack_effects")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|effects| !effects.is_empty());
+        if !has_list {
+            return Err(LEGACY_STACK_EXIT_EXILE_ERROR.to_string());
+        }
+    }
+    Ok(())
 }
 
 /// Rejects a snapshot that carries a nonzero table-wide `spells_cast_last_turn`.
@@ -47017,6 +47059,7 @@ impl GameStateDecode {
         reject_legacy_exploit_event_evidence(&value)?;
         reject_legacy_raw_prompt_authority(&value)?;
         reject_legacy_deferred_spell_delivery(&value)?;
+        reject_legacy_stack_exit_exile(&value)?;
         reject_legacy_spells_cast_last_turn(&value)?;
         reject_legacy_deferred_random_discard_cost(&value)?;
         if !matches!(mode, GameStateDecodeMode::DirectCurrentRaw) {
@@ -47093,6 +47136,7 @@ impl GameStateDecode {
         reject_legacy_exploit_event_evidence(value)?;
         reject_legacy_raw_prompt_authority(value)?;
         reject_legacy_deferred_spell_delivery(value)?;
+        reject_legacy_stack_exit_exile(value)?;
         reject_legacy_spells_cast_last_turn(value)?;
         reject_legacy_deferred_random_discard_cost(value)?;
         if matches!(

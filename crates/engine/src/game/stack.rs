@@ -1438,7 +1438,7 @@ fn deliver_resolved_spell_off_stack(
             // own source incarnation, controller, and optional on-exile rider,
             // so multiple linked triggers compete independently with buyback,
             // rule exiles (Rebound/Adventure), and each other.
-            for effect in stack_exit_exile_effects(state, spell_id, spell_controller) {
+            for effect in stack_exit_exile_effects(state, spell_id) {
                 super::casting_costs::apply_spell_graveyard_exile_rider(state, spell_id, effect);
             }
         }
@@ -1684,12 +1684,11 @@ fn pending_trigger_prompt_has_no_legal_target_assignment(
 fn stack_exit_exile_effects(
     state: &GameState,
     object_id: ObjectId,
-    default_controller: PlayerId,
 ) -> Vec<crate::types::ability::StackExitExileEffect> {
     state
         .objects
         .get(&object_id)
-        .map(|obj| obj.stack_exit_exile_effects(default_controller))
+        .map(|obj| obj.stack_exit_exile_effects().to_vec())
         .unwrap_or_default()
 }
 
@@ -2951,12 +2950,7 @@ pub(super) fn owe_spell_delivery(
         .get(&spell.object_id)
         .filter(|object| object.zone == Zone::Stack)
         .map(|object| {
-            let default_controller = state
-                .resolving_stack_entry
-                .as_ref()
-                .map(|entry| entry.controller)
-                .unwrap_or(object.controller);
-            let effects = object.stack_exit_exile_effects(default_controller);
+            let effects = object.stack_exit_exile_effects();
             // When multiple linked replacements compete, the chosen one is
             // bound later by `bind_parked_spell_exile_effect` once the
             // CR 616.1 choice settles.

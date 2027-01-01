@@ -4513,23 +4513,13 @@ impl GameObject {
     }
 
     /// CR 614.1a + CR 607.2b + CR 603.7a: All linked stack-exit exile
-    /// replacements stamped on this spell while on the stack. Falls back to
-    /// the legacy single-slot fields when reading a pre-list save or fixture.
-    pub fn stack_exit_exile_effects(
-        &self,
-        default_controller: PlayerId,
-    ) -> Vec<crate::types::ability::StackExitExileEffect> {
-        if !self.exile_from_stack_effects.is_empty() {
-            return self.exile_from_stack_effects.clone();
-        }
-        self.exile_from_stack_linked_source
-            .map(|source| crate::types::ability::StackExitExileEffect {
-                source,
-                controller: default_controller,
-                rider: self.exile_from_stack_rider.clone(),
-            })
-            .into_iter()
-            .collect()
+    /// replacements stamped on this spell while on the stack. Never synthesizes
+    /// a replacement from the legacy single-slot fields
+    /// (`exile_from_stack_linked_source` / `exile_from_stack_rider`), which
+    /// collapsed distinct triggers in pre-list saves (CR 616.1e) and are
+    /// refused explicitly at every decode boundary.
+    pub fn stack_exit_exile_effects(&self) -> &[crate::types::ability::StackExitExileEffect] {
+        &self.exile_from_stack_effects
     }
 
     /// Whether this object currently carries any linked stack-exit exile

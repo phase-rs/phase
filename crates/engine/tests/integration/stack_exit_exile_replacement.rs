@@ -3075,10 +3075,16 @@ fn format_23_marked_omen_spell_replays_to_library() {
         };
         *casting_variant = CastingVariant::Omen;
         let rod_incarnation = state.objects[&rod].incarnation;
+        let rod_ref = engine::types::identifiers::ObjectIncarnationRef::of(rod, rod_incarnation);
         let object = state.objects.get_mut(&spell).expect("Omen Probe object");
-        object.exile_from_stack_linked_source = Some(
-            engine::types::identifiers::ObjectIncarnationRef::of(rod, rod_incarnation),
-        );
+        object.exile_from_stack_linked_source = Some(rod_ref);
+        object
+            .exile_from_stack_effects
+            .push(engine::types::ability::StackExitExileEffect {
+                source: rod_ref,
+                controller: P0,
+                rider: None,
+            });
     }
     let mut recording = ExitRecording::new(runner);
     for _ in 0..8 {
