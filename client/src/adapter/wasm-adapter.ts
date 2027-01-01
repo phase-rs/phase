@@ -83,7 +83,7 @@ import type { DeckSignals } from "../types/deckSignals";
 import { isDeckSignals } from "../types/deckSignals";
 import { boundedSleeveInput } from "./sleeve-input";
 import { EngineWorkerClient } from "./engine-worker-client";
-import { clearLocalInstallationInline, LocalInstallationSuperseded, resumeLocalGameInline, runLocalMutationInline } from "./types";
+import { clearLocalInstallationInline, LocalInstallationSuperseded, restoreGameStateInline, resumeLocalGameInline, runLocalMutationInline } from "./types";
 import {
   ENGINE_QUERIES,
   runEngineQuery,
@@ -2426,14 +2426,12 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
     exportState: () => enqueue(() => wasm.export_game_state_json()),
 
     restoreState: (stateJson: string, source?: GameRestoreSource) =>
-      enqueue(() => {
-        if (source === "admission") {
-          wasm.import_game_state(stateJson);
-          return wasm.clear_game_state();
-        }
-        if (source === "external") return wasm.import_game_state(stateJson);
-        return wasm.restore_game_state(stateJson);
-      }),
+      enqueue(() => restoreGameStateInline(
+        source,
+        () => wasm.restore_game_state(stateJson),
+        () => wasm.import_game_state(stateJson),
+        () => wasm.clear_game_state(),
+      )),
 
     captureLocalCheckpoint: (expectedPosition?: string) =>
       enqueue(() => wasm.capture_local_checkpoint(expectedPosition) as LocalCaptureWire),

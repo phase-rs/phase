@@ -6060,6 +6060,21 @@ export type PersistedGameState = GameState | TrustedGameStateEnvelope;
  * refuses it. */
 export type GameRestoreSource = "external" | "admission";
 
+/** Keep admission and its successful cleanup in the same queued engine operation. */
+export function restoreGameStateInline(
+  source: GameRestoreSource | undefined,
+  restore: () => void,
+  importExternal: () => void,
+  clear: () => void,
+): void {
+  if (source === "admission" || source === "external") {
+    importExternal();
+    if (source === "admission") clear();
+  } else {
+    restore();
+  }
+}
+
 export interface LocalGamePosition {
   installation: string;
   position: string;

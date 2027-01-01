@@ -90,6 +90,7 @@ import {
   type AiActionProposal,
   type GameAction,
   type GameEvent,
+  restoreGameStateInline,
   resumeLocalGameInline,
   runLocalMutationInline,
   type LocalMutationRequest,
@@ -890,13 +891,12 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "restoreState": {
-        if (msg.source === "admission") {
-          // Only asks whether the engine takes the save. As on main, the import
-          // replaces a local game; a hosted one refuses it.
-          import_game_state(msg.stateJson);
-          clear_game_state();
-        } else if (msg.source === "external") import_game_state(msg.stateJson);
-        else restore_game_state(msg.stateJson);
+        restoreGameStateInline(
+          msg.source,
+          () => restore_game_state(msg.stateJson),
+          () => import_game_state(msg.stateJson),
+          clear_game_state,
+        );
         result(msg.id, null);
         break;
       }
