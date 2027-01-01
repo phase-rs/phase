@@ -449,17 +449,20 @@ test("desktop 1920x1080: the right button released first leaves the drag to the 
   await expect(confirm(page, 1)).toBeVisible();
 });
 
-test("desktop 1920x1080: a card in the creatures drawer is clicked, not dragged", async ({ page }) => {
-  await page.setViewportSize(VIEWPORT);
-  await loadPrompt(page, 2, false, 40);
+test("desktop 1280x720: a card in the creatures drawer is clicked, not dragged", async ({ page }) => {
+  // So many creatures that no card size fits their side: the row scrolls and offers the drawer.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await loadPrompt(page, 2, false, 120);
   const drawer = page.locator("[data-battlefield-drawer]");
   const open = () => page.getByTestId("player-area-0").getByRole("button", { name: /^Open creatures drawer/ }).click();
   const press = async () => {
-    const box = await drawer.locator(`[data-permanent-card="${BEARS}"]`).boundingBox();
+    const blocker = drawer.locator(`[data-permanent-card="${BEARS}"]`);
+    await blocker.scrollIntoViewIfNeeded();
+    const box = await blocker.boundingBox();
     if (!box) throw new Error("the blocker is not painted in the drawer");
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
-    await page.mouse.move(box.x + box.width / 2, box.y - 200, { steps: 12 });
+    await page.mouse.move(box.x + box.width / 2, Math.max(5, box.y - 200), { steps: 12 });
   };
 
   await open();
