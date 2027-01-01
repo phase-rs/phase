@@ -7568,8 +7568,9 @@ fn spent_window_does_not_repeat_a_live_life_grant_scan() {
 
         // Cold display on a fresh revision of the same live-grant board must
         // perform zero manual-window work, zero copies, and zero extra scans.
-        // Without offer evidence, Greed beside Pristine Talisman stays
-        // inconclusive; carrying `by_object` reports every unoffered Greed.
+        // No search settled a Greed on this revision, so beside Pristine
+        // Talisman each stays inconclusive, with or without the (nonempty)
+        // offer map: another permanent's offer proves nothing about a Greed.
         let mut cold = state.clone();
         cold.state_revision += 1;
         perf_counters::reset();
@@ -7601,8 +7602,8 @@ fn spent_window_does_not_repeat_a_live_life_grant_scan() {
         let with_offers_window = perf_counters::window_witness_search_snapshot();
         let with_offers_scans = perf_counters::snapshot().static_full_scans;
         assert!(
-            greeds.iter().all(|id| with_offers.contains_key(id)),
-            "cold display carrying offer evidence reports every unoffered Greed"
+            !by_object.is_empty() && greeds.iter().all(|id| !with_offers.contains_key(id)),
+            "the Talisman's own offer does not turn an unsettled Greed into an unpayable one"
         );
         assert_eq!(
             (
@@ -8043,12 +8044,17 @@ fn a_spent_snapshot_turns_later_offers_away_before_any_window_work() {
             && fewer.setup_passes > 0
             && fewer.readiness_passes > 0
             && fewer.offer_screens > 0
+            && fewer.choice_groupings > 0
             && fewer.prechecks > 0,
         "reach-guard: the enumeration did successful window work ({fewer:?})"
     );
     assert!(
         fewer.screens_refused > 0,
         "reach-guard: the readiness passes refused the tapped Drum ({fewer:?})"
+    );
+    assert!(
+        fewer.choice_groupings <= fewer.answer_setups,
+        "every grouping of a prompt's choices was paid for ({fewer:?})"
     );
     assert!(
         within_budget(&fewer),
@@ -8066,6 +8072,7 @@ fn a_spent_snapshot_turns_later_offers_away_before_any_window_work() {
             more.boards,
             more.probes,
             more.copies,
+            more.choice_groupings,
             more.identity_passes
         ),
         (
@@ -8075,10 +8082,11 @@ fn a_spent_snapshot_turns_later_offers_away_before_any_window_work() {
             fewer.boards,
             fewer.probes,
             fewer.copies,
-            fewer.identity_passes
+            fewer.choice_groupings,
+            1
         ),
         "forty more offers after the budget ran out did no setup, traversal, state \
-         copy or pass to identify the board \
+         copy, grouping of choices or pass to identify the board \
          ({fewer:?} vs {more:?})"
     );
     assert!(
@@ -8207,18 +8215,17 @@ fn every_state_copy_of_the_window_is_paid_for_and_none_grows_with_the_offers() {
             let by_object = offered_map
                 .into_inner()
                 .expect("legal_actions_full captured by_object");
-            // A read-out on a fresh revision carrying the decision snapshot's
-            // offer map reports every unoffered activation with zero window work;
-            // a standalone cold read-out without offer evidence also does zero
-            // window work and keeps unproved manual-window activations inconclusive.
+            // A read-out on a fresh revision, where no search settled anything,
+            // does zero window work and keeps every activation the window might
+            // pay inconclusive, with or without the decision's offer map.
             let mut cold = state.clone();
             cold.state_revision += 1;
             let read_out = books(&|| {
                 let reasons =
                     engine::ai_support::activation_block_reasons_with_offered(&cold, &by_object);
                 assert!(
-                    sources.iter().all(|source| reasons.contains_key(source)),
-                    "{:?}: every unoffered activation is reported unpayable",
+                    sources.iter().all(|source| !reasons.contains_key(source)),
+                    "{:?}: an unsettled activation is not reported unpayable",
                     board.producers
                 );
             });
@@ -8286,8 +8293,9 @@ fn every_state_copy_of_the_window_is_paid_for_and_none_grows_with_the_offers() {
 /// pay this now" read-out on every state update, and each reason judges its
 /// ability for a manual payment, so the read-out draws on one window-search
 /// budget too. Forty Azure Mages would each spend a search of their own
-/// without it. The Automaton, whose Altar route is proven, is not reported;
-/// every Mage, whose {U} no window can make, is.
+/// without it. The Automaton, whose Altar route is proven, is not reported.
+/// Neither is a Mage whose search the spent budget cut short or never started:
+/// its cost is not known unpayable, whatever else is offered.
 #[test]
 fn the_block_reason_read_out_bounds_the_window_witness_work() {
     let (runner, automaton, index, mages) = spent_snapshot_board(40);
@@ -8354,9 +8362,243 @@ fn the_block_reason_read_out_bounds_the_window_witness_work() {
         "the Altar funds the Automaton's {{1}} and legal_actions_full already offered it"
     );
     assert!(
-        mages.iter().all(|&mage| reported(mage, 0)),
-        "no window can make a Mage's {{U}}"
+        mages.iter().all(|&mage| !reported(mage, 0)),
+        "no search settled a Mage before the budget ran out: {reasons:?}"
     );
+}
+
+/// CR 118.3 + CR 601.2g + CR 602.2b (#10190 review F4): an ability with no offer
+/// is reported unpayable only when something settled that, never because other
+/// abilities have offers.
+///
+/// 1. Greed ("{B}, Pay 2 life: Draw a card.") at 1 life is payable with a Swamp
+///    and two Pristine Talismans ("{T}: Add {C}. You gain 1 life."). Extravagant
+///    Replication's copies can grow the Talismans past the life witness's budget
+///    (300 here), so the decision can't prove it. The Talismans' own offers keep
+///    the offer map nonempty; Greed stays unreported. Azure Mage's "{3}{U}: Draw
+///    a card." beside it is unaffordable whatever the window does, since no
+///    producer needs a window and its cost pays no life, and is reported.
+/// 2. Beside Ashnod's Altar with few creatures, the decision's search runs to
+///    its end and settles that no window makes Azure Mage's {U}. The same
+///    revision's read-out reports it, on another thread too, while Mindless
+///    Automaton's funded "{1}, Discard a card" is offered and not reported. A
+///    later revision, which nothing settled, reports neither.
+#[test]
+fn an_unsettled_payment_is_not_reported_unpayable_beside_other_offers() {
+    let read_out =
+        |state: &engine::types::game_state::GameState,
+         by_object: &std::collections::HashMap<ObjectId, Vec<GameAction>>| {
+            engine::ai_support::activation_block_reasons_for_viewer_with_offered(
+                state, P0, by_object,
+            )
+        };
+
+    let mut scenario = scenario_at_main();
+    scenario.with_life(P0, 1);
+    let greed = add(&mut scenario, P0, "Greed", Zone::Battlefield);
+    let mut lands_and_talismans = vec![add(&mut scenario, P0, "Swamp", Zone::Battlefield)];
+    lands_and_talismans
+        .extend((0..300).map(|_| add(&mut scenario, P0, "Pristine Talisman", Zone::Battlefield)));
+    let unaffordable = add_azure_mages(&mut scenario, 1)[0];
+    let mut runner = build(scenario);
+    untap_and_settle(&mut runner, &lands_and_talismans);
+    perf_counters::reset();
+    let (actions, _, by_object) = legal_actions_full(runner.state());
+    let window = perf_counters::window_witness_search_snapshot();
+    assert!(
+        ran_out(&window) && within_budget(&window),
+        "reach-guard: the Talismans outgrow the life witness's budget ({window:?})"
+    );
+    assert!(
+        !actions.iter().any(
+            |action| matches!(action, GameAction::ActivateAbility { source_id, .. } if *source_id == greed)
+        ),
+        "reach-guard: the spent search left Greed without an offer"
+    );
+    assert!(
+        by_object.keys().any(|id| lands_and_talismans.contains(id)),
+        "reach-guard: unrelated mana offers keep the map nonempty"
+    );
+    let reasons = read_out(runner.state(), &by_object);
+    assert!(
+        !reasons.contains_key(&greed),
+        "a payable Greed the budget could not prove is not reported: {reasons:?}"
+    );
+    assert!(
+        reasons.contains_key(&unaffordable),
+        "an activation no window could pay is still reported: {reasons:?}"
+    );
+
+    let mut scenario = scenario_at_main();
+    let automaton = add(&mut scenario, P0, "Mindless Automaton", Zone::Battlefield);
+    add(&mut scenario, P0, "Ashnod's Altar", Zone::Battlefield);
+    add(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield);
+    add(&mut scenario, P0, "Island", Zone::Hand);
+    let mage = add_azure_mages(&mut scenario, 1)[0];
+    let runner = build(scenario);
+    let index = automaton_discard_ability_index(&runner, automaton);
+    perf_counters::reset();
+    let (actions, _, by_object) = legal_actions_full(runner.state());
+    let window = perf_counters::window_witness_search_snapshot();
+    assert!(
+        window.boards > 0 && !ran_out(&window) && window.refusals == 0,
+        "reach-guard: every search ran to its end ({window:?})"
+    );
+    assert!(actions.contains(&GameAction::ActivateAbility {
+        source_id: automaton,
+        ability_index: index,
+        payment_mode: CastPaymentMode::Manual,
+    }));
+    let reports = |state: engine::types::game_state::GameState| {
+        let by_object = by_object.clone();
+        let reasons = std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(move || read_out(&state, &by_object))
+            .expect("spawn the read-out worker")
+            .join()
+            .expect("the read-out worker finishes");
+        (
+            reasons.contains_key(&mage),
+            reasons
+                .get(&automaton)
+                .is_some_and(|entries| entries.iter().any(|entry| entry.ability_index == index)),
+        )
+    };
+    assert_eq!(
+        reports(runner.state().clone()),
+        (true, false),
+        "the settled Azure Mage is reported on another worker; the offered Automaton isn't"
+    );
+    let mut later = runner.state().clone();
+    later.state_revision += 1;
+    assert_eq!(
+        reports(later),
+        (false, false),
+        "nothing settled either on a later revision"
+    );
+}
+
+/// CR 601.2g + CR 613.1 (#10190 review F1): every surface judges a board whose
+/// layers are dirty on a flushed copy it prepares itself. Each copy is a view of
+/// that one board, so the board's budget, proofs and settled verdicts carry from
+/// the decision to a refresh and the block-reason read-out on another worker,
+/// though it is spent. Each surface reads the position once, and the copies add
+/// no reading of their own.
+#[test]
+fn surfaces_of_a_board_with_dirty_layers_share_its_spent_budget_across_workers() {
+    let (mut runner, automaton, index, _) = spent_snapshot_board(40);
+    runner.state_mut().layers_dirty.mark_full();
+    let offered = |actions: &[GameAction]| {
+        actions.contains(&GameAction::ActivateAbility {
+            source_id: automaton,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Manual,
+        })
+    };
+
+    perf_counters::reset();
+    let (actions, _, _) = legal_actions_full(runner.state());
+    let first = perf_counters::window_witness_search_snapshot();
+    assert!(offered(&actions), "the Altar funds the Automaton");
+    assert!(
+        ran_out(&first) && within_budget(&first),
+        "reach-guard: the decision spent the board's budget ({first:?})"
+    );
+    assert_eq!(first.identity_passes, 1, "{first:?}");
+
+    let handed_off = runner.state().clone();
+    assert!(
+        handed_off.layers_dirty.is_dirty(),
+        "reach-guard: the handed-off board still has dirty layers"
+    );
+    let (actions, refresh, reasons, read_out) = std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(move || {
+            perf_counters::reset();
+            let (actions, _, by_object) = legal_actions_full(&handed_off);
+            let refresh = perf_counters::window_witness_search_snapshot();
+            perf_counters::reset();
+            let reasons =
+                engine::ai_support::activation_block_reasons_with_offered(&handed_off, &by_object);
+            let read_out = perf_counters::window_witness_search_snapshot();
+            (actions, refresh, reasons, read_out)
+        })
+        .expect("spawn the second worker")
+        .join()
+        .expect("the second worker finishes");
+    assert!(
+        offered(&actions),
+        "the proof made on the first worker's view answers the second's"
+    );
+    for (surface, counters) in [("refresh", refresh), ("read-out", read_out)] {
+        assert_eq!(
+            (
+                counters.charged(),
+                counters.copies,
+                counters.choice_groupings,
+                counters.identity_passes
+            ),
+            (0, 0, 0, 1),
+            "{surface}: no window work on the spent board, and one reading of it ({counters:?})"
+        );
+    }
+    assert!(!reasons
+        .get(&automaton)
+        .is_some_and(|entries| entries.iter().any(|entry| entry.ability_index == index)));
+}
+
+/// CR 107.3a + CR 601.2g (#10190 review F2): a cost prompt's choices are grouped
+/// once, and only after that is paid for, however many answers they have. Hazel of
+/// the Rootbloom's "Tap X untapped tokens you control" asks for the announced X
+/// among her twelve distinct tokens. X = 12 leaves none for Selesnya Evangel's
+/// "Tap an untapped creature you control", so the search goes on to X = 11, whose
+/// first answer of twelve pays: two prompts, two groupings.
+#[test]
+fn each_cost_prompt_groups_its_choices_once_and_pays_for_it() {
+    let mut scenario = scenario_at_main();
+    scenario.with_life(P0, 5);
+    let evangel = scenario
+        .add_creature_from_oracle(P0, "Selesnya Evangel", 1, 1, SELESNYA_EVANGEL)
+        .with_mana_cost(ManaCost::generic(2))
+        .id();
+    let hazel = scenario
+        .add_creature_from_oracle(P0, "Hazel of the Rootbloom", 3, 5, HAZEL_MANA_ABILITY)
+        .with_mana_cost(ManaCost::generic(4))
+        .id();
+    let tokens: Vec<ObjectId> = (0..12)
+        .map(|i| {
+            scenario
+                .add_creature(P0, &format!("Squirrel {i}"), 1, 1)
+                .id()
+        })
+        .collect();
+    let mut runner = build(scenario);
+    as_untapped_tokens(&mut runner, &tokens);
+    untap_and_settle(&mut runner, &[hazel, evangel]);
+    let index = ability_index_of(&runner, evangel, "Saproling");
+
+    perf_counters::reset();
+    assert!(
+        engine::game::casting::can_activate_ability_now_with_payment_mode(
+            runner.state(),
+            P0,
+            evangel,
+            index,
+            CastPaymentMode::Manual,
+        ),
+        "eleven tokens tapped for mana leave one for the cost"
+    );
+    let window = perf_counters::window_witness_search_snapshot();
+    assert!(
+        window.probes >= 2,
+        "reach-guard: X = 12 and X = 11 were both tried ({window:?})"
+    );
+    assert_eq!(
+        window.choice_groupings, 2,
+        "each announced X asked once, and that prompt was grouped once ({window:?})"
+    );
+    // The color prompt each X then raises is prepared and paid for as well.
+    assert_eq!(window.answer_setups, 4, "{window:?}");
 }
 
 /// CR 601.2g (#10190 review F3): the capacity screen ahead of the search is
@@ -9681,10 +9923,8 @@ fn several_state_updates_bound_cumulative_window_witness_work() {
         "Automaton is not reported blocked"
     );
     assert!(
-        mages.iter().all(|&m| reasons_1
-            .get(&m)
-            .is_some_and(|e| e.iter().any(|x| x.ability_index == 0))),
-        "all sixty Mages are reported blocked"
+        mages.iter().all(|m| !reasons_1.contains_key(m)),
+        "no search settled a Mage before the budget ran out, so none is reported"
     );
 
     // Repeat server response on the exact same revision adds zero window work.

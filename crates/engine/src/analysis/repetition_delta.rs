@@ -181,6 +181,11 @@ pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
         "renders a constant; a performance memo checked against the board that asks",
     ),
     (
+        "ManualWindowBoardCache",
+        PositionRead::Unread,
+        "renders a constant; a performance memo of mana-window searches, keyed by its position",
+    ),
+    (
         "DisplayOnly",
         PositionRead::Opaque,
         "renders a constant; its contents are display data",
@@ -583,6 +588,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         // A recording cursor for prompt commands, cleared as each action begins.
         action_prompt_node: _,
         active_copy_token_resolution_tokens,
+        // A shared memo of window searches already paid for (likewise omitted from
+        // `PartialEq for GameState`).
         manual_window_cache: _,
         active_casting_permission_index,
         active_exile_cast_route,

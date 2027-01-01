@@ -396,6 +396,17 @@ fn authority_matrix() -> Value {
             "rebuild_entry": "crate::game::casting_costs::graveyard_exile_x_range_once",
             "derivability": "Each X range is kept with the board it was searched on and reused only on a board that serializes alike; a missing one is searched again. Never serialized, and the viewer projection clears it on its clone, so no command carries it."
         }));
+    // The compressed P0 snapshot predates the manual payment's mana-window memo
+    // (`manual_window_cache`), a serde-skipped cache.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "manual_window_cache",
+            "classification": "derived",
+            "rebuild_entry": "crate::game::casting::window_witness_snapshot_scope",
+            "derivability": "The mana-window searches already paid for, kept under the board position they ran on; a position without an entry is searched again. Never serialized or compared, and only destructures that ignore it name it, so no command carries it."
+        }));
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")

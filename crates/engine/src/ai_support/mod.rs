@@ -3176,10 +3176,10 @@ fn with_flat_legal_actions_inner<R>(
     state: &GameState,
     finish: fn(&GameState, Vec<GameAction>) -> R,
 ) -> R {
-    // Keep decision evidence rooted in the caller's authoritative revision.
-    // Projection and layer-flush snapshots below are registered explicitly as
-    // prepared aliases so their offer proofs survive a later worker handoff.
-    let _window_scope = crate::game::casting::window_witness_snapshot_scope(state);
+    // CR 601.2g: the decision's window evidence belongs to the caller's board.
+    // The copy prepared below is judged as a view of it, so its proofs survive a
+    // later worker handoff.
+    let window_scope = crate::game::casting::window_witness_snapshot_scope(state);
     // CR 601.2h + CR 608.2c: enumerate against the replayed payment shadow so
     // the live choice remains actionable while canonical resources stay staged.
     let payment_projected;
@@ -3189,7 +3189,6 @@ fn with_flat_legal_actions_inner<R>(
     } else {
         state
     };
-    crate::game::casting::register_prepared_window_snapshot(state);
     let priority_probe_storage;
     let flushed_storage;
     let (state, priority_probe) = match &state.waiting_for {
@@ -3202,7 +3201,6 @@ fn with_flat_legal_actions_inner<R>(
             } else {
                 crate::game::casting::PriorityCastProbe::new(state, *player)
             };
-            crate::game::casting::register_prepared_window_snapshot(priority_probe_storage.state());
             (
                 priority_probe_storage.state(),
                 Some(&priority_probe_storage),
@@ -3215,13 +3213,13 @@ fn with_flat_legal_actions_inner<R>(
             flushed_storage = {
                 let mut state = state.clone();
                 layers::flush_layers(&mut state);
-                crate::game::casting::register_prepared_window_snapshot(&state);
                 state
             };
             (&flushed_storage, None)
         }
         _ => (state, None),
     };
+    let _prepared_view = window_scope.prepared_view(state);
 
     let mut actions: Vec<GameAction> =
         if context::target_selection_requires_reducer_validation(state) {
@@ -3607,8 +3605,6 @@ impl BlockReasonCollector<'_> {
                 ability_index,
                 &self.gates,
                 self.search_mode,
-                self.offered_by_object.is_some()
-                    && !self.offered_by_object.unwrap().is_empty(),
             ) {
                 entries.push(AbilityBlockEntry {
                     ability_index,
@@ -3685,6 +3681,13 @@ fn activation_block_reasons_inner(
     };
     let player = *player;
 
+    // CR 601.2g: a display read-out never launches a mana-window search. It
+    // reads the verdicts the board's decision settled, wherever that ran; an
+    // ability with neither an offer nor a verdict may only have met a spent
+    // budget, and the single presence scan below keeps it inconclusive when a
+    // window source could pay it.
+    let window_scope = casting::window_witness_snapshot_scope(state);
+
     // CR 613.1: the read-out must be produced from the SAME state binding the
     // offered actions come from, or `activated_ability_definitions`'
     // layer-sensitive ability indices disagree with the indices the offered
@@ -3704,11 +3707,7 @@ fn activation_block_reasons_inner(
         state
     };
 
-    // CR 601.2g: a display read-out never launches a mana-window search. Even
-    // when an offer map is available, an omitted action may lack a proof
-    // because the shared search budget was spent; the single presence scan
-    // keeps that result inconclusive when a window source could pay it.
-    let _window_witness_scope = casting::window_witness_snapshot_scope(state);
+    let _prepared_view = window_scope.prepared_view(state);
 
     // Share one restriction snapshot and one zero-clone manual-window presence
     // pass across every read-out shape, with or without the offer map.

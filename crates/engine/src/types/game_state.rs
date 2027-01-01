@@ -59813,6 +59813,8 @@ impl GameState {
             // Synchronous-window `ObjectId` lists, never serialized and never compared.
             active_simultaneous_entrants: _,
             active_departure_combat: _,
+            // CR 601.2g: the shared mana-window memo, never serialized and never compared.
+            manual_window_cache: _,
             pre_entry_board_cache: _,
             exile_window_memo: _,
             cached_attack_target_support: _,
@@ -61298,6 +61300,8 @@ fn _gamestate_partition_is_total(s: &GameState) {
         action_prompt_node: _,
         active_simultaneous_entrants: _,
         active_departure_combat: _,
+        // CR 601.2g: the shared mana-window memo, never serialized and never compared.
+        manual_window_cache: _,
         pre_entry_board_cache: _,
         exile_window_memo: _,
         cached_attack_target_support: _,

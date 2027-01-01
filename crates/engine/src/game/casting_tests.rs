@@ -67507,6 +67507,45 @@ fn capacity_multisets_generates_no_over_capacity_selection() {
     assert_eq!(yielded, 40 * 39 * 38 / 6, "every distinct triple, once");
 }
 
+/// CR 601.2g (#10190 review F2): [`capacity_multisets`] lists exactly the
+/// capacity-valid selections of every size, in lexicographic order, whatever the
+/// capacities (empty groups included), and each step is one pass over the groups:
+/// tapping all of two thousand distinct tokens is one selection, and finding that
+/// no other follows it does not search them again.
+#[test]
+fn capacity_multisets_lists_every_valid_selection_in_linear_steps() {
+    for capacities in [
+        vec![],
+        vec![0],
+        vec![3],
+        vec![1, 1, 1, 1],
+        vec![2, 0, 1, 3],
+        vec![0, 2, 2, 0],
+        vec![1, 3, 0, 0, 2],
+    ] {
+        for size in 0..=capacities.iter().sum::<usize>() + 1 {
+            let expected: Vec<Vec<usize>> = if size == 0 {
+                vec![Vec::new()]
+            } else {
+                index_combinations(capacities.len(), size, Repetition::Allowed)
+                    .filter(|picked| {
+                        capacities.iter().enumerate().all(|(group, &cap)| {
+                            picked.iter().filter(|&&at| at == group).count() <= cap
+                        })
+                    })
+                    .collect()
+            };
+            assert_eq!(
+                capacity_multisets(&capacities, size).collect::<Vec<_>>(),
+                expected,
+                "{capacities:?} choosing {size}"
+            );
+        }
+    }
+    assert_eq!(capacity_multisets(&[1; 2000], 2000).count(), 1);
+    assert_eq!(capacity_multisets(&[1; 2000], 1999).count(), 2000);
+}
+
 /// CR 601.2g + CR 605.3a (#10190 review F5): each content fingerprint keeps
 /// the group it opened, however many unkeyed singletons come between, and the
 /// activation's own source stands alone beside its twin. Two Squirrel tokens
@@ -67558,6 +67597,20 @@ fn interchangeable_choice_groups_bind_each_fingerprint_to_its_own_group() {
         vec![vec![0], vec![1]],
         "the source is never grouped with its twin"
     );
+
+    // CR 107.3a (#10190 review F2): one grouping answers every count, and making
+    // those answers groups nothing again.
+    crate::game::perf_counters::reset();
+    let groups = interchangeable_choice_groups(state, &choices, source);
+    let answers: Vec<usize> = (0..=choices.len())
+        .map(|size| interchangeable_choice_answers(&choices, &groups, size).count())
+        .collect();
+    // Two pairs and a singleton: (1 + x + x^2)^2 (1 + x).
+    assert_eq!(answers, vec![1, 3, 5, 5, 3, 1]);
+    assert_eq!(
+        crate::game::perf_counters::window_witness_search_snapshot().choice_groupings,
+        1
+    );
 }
 
 /// CR 601.2g (#10190 review F2): a snapshot's proof that a manual activation is
@@ -67567,7 +67620,7 @@ fn interchangeable_choice_groups_bind_each_fingerprint_to_its_own_group() {
 /// payer still refuses it on that board (it never sacrifices for mana), and a
 /// probe's board with the hand emptied is refused too, though the proof for
 /// the first board stands. Even an unaltered copy of the board is not the
-/// snapshot's root, so it neither reuses nor records a proof.
+/// snapshot's board unless it is listed as a prepared view of it, so it neither reuses nor records a proof.
 #[test]
 fn a_window_cost_proof_answers_only_its_own_board_and_manual_window() {
     let mut scenario = GameScenario::new();

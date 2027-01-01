@@ -2136,24 +2136,25 @@ pub(crate) struct ManaAbilityReach {
 /// `player` controls any manual-window mana producer or life-gaining mana
 /// source. Used by standalone cold `activation_block_reasons` read-outs to
 /// distinguish a conclusively unaffordable cost from an inconclusive one when
-/// no cached proof or offer map is available.
+/// no cached verdict settles it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ColdManualWindowPresence {
     /// CR 601.2g: a permanent carrying an activatable (non-tap, non-untap
     /// cost) mana ability could be activated during the payment window.
     pub(crate) has_choice_mana_producer: bool,
-    /// CR 601.2g + CR 118.3: one permanent that produces mana while paying
-    /// life, or `None` when none does.
+    /// CR 601.2g + CR 119.3: the permanents with a ready mana ability that also
+    /// gains their controller life.
     pub(crate) life_gain_mana_source: ColdLifeGainManaSources,
 }
 
-/// CR 601.2g + CR 118.3: the single life-gaining mana source `player` controls,
-/// or `None`. Kept as an id so a cold read-out can exclude the source it is
-/// currently asking about (the source itself is not "another" permanent).
+/// CR 601.2g + CR 119.3: the life-gaining mana sources `player` controls, as far
+/// as a cold read-out tells them apart: it excludes the source it is asking
+/// about, so one source keeps its id, and two are always one besides it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ColdLifeGainManaSources {
     None,
-    Some(ObjectId),
+    Only(ObjectId),
+    Several,
 }
 
 impl ColdLifeGainManaSources {
@@ -2161,7 +2162,22 @@ impl ColdLifeGainManaSources {
     /// i.e. the window could still pay a life component via a different
     /// permanent even though the source under evaluation cannot.
     pub(crate) fn has_other_than(&self, source_id: ObjectId) -> bool {
-        matches!(self, ColdLifeGainManaSources::Some(other) if *other != source_id)
+        match self {
+            ColdLifeGainManaSources::None => false,
+            ColdLifeGainManaSources::Only(source) => *source != source_id,
+            ColdLifeGainManaSources::Several => true,
+        }
+    }
+
+    /// These sources with `source_id` among them.
+    fn with(self, source_id: ObjectId) -> Self {
+        match self {
+            ColdLifeGainManaSources::None => ColdLifeGainManaSources::Only(source_id),
+            ColdLifeGainManaSources::Only(source) if source == source_id => self,
+            ColdLifeGainManaSources::Only(_) | ColdLifeGainManaSources::Several => {
+                ColdLifeGainManaSources::Several
+            }
+        }
     }
 }
 
@@ -2169,7 +2185,7 @@ impl ColdManualWindowPresence {
     /// CR 601.2g + CR 118.3: scan the battlefield once, without cloning state,
     /// for the two presence facts a cold display read-out needs. A mana ability
     /// whose cost has no tap/untap component is activatable during the window
-    /// (CR 605.3a); a mana ability that gains mana while paying life is a
+    /// (CR 605.3a); a mana ability that also gains its controller life is a
     /// life source.
     pub(crate) fn compute(state: &GameState, player: PlayerId) -> Self {
         let gates = mana_abilities::ManaActivationGates::compute(state);
@@ -2213,9 +2229,7 @@ impl ColdManualWindowPresence {
                 if !mana_ability_gains_controller_life(ability) {
                     continue;
                 }
-                if matches!(life_gain_mana_source, ColdLifeGainManaSources::None) {
-                    life_gain_mana_source = ColdLifeGainManaSources::Some(object_id);
-                }
+                life_gain_mana_source = life_gain_mana_source.with(object_id);
             }
         }
         ColdManualWindowPresence {
@@ -5222,7 +5236,7 @@ pub(crate) fn window_consumable_mana_abilities(
     controller: PlayerId,
     candidates: &[(ObjectId, usize)],
 ) -> Vec<(ObjectId, usize)> {
-    let mut consumable: Vec<ObjectId> = Vec::new();
+    let mut consumable: std::collections::HashSet<ObjectId> = std::collections::HashSet::new();
     for &(object_id, index) in candidates {
         let Some(ability) = state
             .objects
@@ -5237,11 +5251,7 @@ pub(crate) fn window_consumable_mana_abilities(
         let exiled = mana_abilities::exile_cost_choice(state, controller, object_id, ability)
             .filter(|(_, zone, _)| *zone == Zone::Battlefield)
             .map(|(_, _, objects)| objects);
-        for object in sacrificed.into_iter().chain(exiled).flatten() {
-            if !consumable.contains(&object) {
-                consumable.push(object);
-            }
-        }
+        consumable.extend(sacrificed.into_iter().chain(exiled).flatten());
     }
     state
         .battlefield

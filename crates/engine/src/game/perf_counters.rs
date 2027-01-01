@@ -489,6 +489,12 @@ pub struct WindowWitnessSearchCounters {
     pub readiness_passes: u64,
     /// Revisit checks of reached boards.
     pub revisit_checks: u64,
+    /// Prompts whose answers were prepared before the first was tried.
+    pub answer_setups: u64,
+    /// Times a prompt's choices were really grouped
+    /// (`casting::interchangeable_choice_groups`). Not separately charged: each
+    /// is covered by its prompt's answer setup.
+    pub choice_groupings: u64,
     /// Reached boards normalized because a revisit check could not tell them
     /// apart by their key.
     pub normalizations: u64,
@@ -502,9 +508,9 @@ pub struct WindowWitnessSearchCounters {
     /// Nested snapshot scopes (a candidate batch's validation) opened when
     /// the enclosing snapshot's budget was already spent.
     pub scopes_opened_spent: u64,
-    /// Whole-position identity passes (`casting::window_board_key`). Not
-    /// charged, since the identity finds the budget: one per outermost
-    /// snapshot scope, never one per offer.
+    /// Whole-position identity passes, counted where they are made
+    /// (`casting::window_board_key`). Not charged, since the identity finds the
+    /// budget: one per outermost snapshot scope, never one per offer or lookup.
     pub identity_passes: u64,
     /// The whole-state copies that window work really made and the snapshot's
     /// copy budget paid for, wherever in the engine they were made.
@@ -522,6 +528,7 @@ impl WindowWitnessSearchCounters {
             + self.setup_passes
             + self.readiness_passes
             + self.revisit_checks
+            + self.answer_setups
             + self.normalizations
             + self.producer_sizings
     }
@@ -1120,6 +1127,8 @@ thread_local! {
             setup_passes: 0,
             readiness_passes: 0,
             revisit_checks: 0,
+            answer_setups: 0,
+            choice_groupings: 0,
             normalizations: 0,
             producer_sizings: 0,
             screens_refused: 0,
@@ -1869,6 +1878,7 @@ pub(crate) fn record_window_witness_work(work: crate::game::casting::WindowWork,
             WindowWork::SetupPass => &mut c.setup_passes,
             WindowWork::ReadinessPass => &mut c.readiness_passes,
             WindowWork::RevisitCheck => &mut c.revisit_checks,
+            WindowWork::AnswerSetup => &mut c.answer_setups,
             WindowWork::Normalization => &mut c.normalizations,
             WindowWork::ProducerSizing => &mut c.producer_sizings,
             WindowWork::Board => &mut c.boards,
@@ -1882,6 +1892,12 @@ pub(crate) fn record_window_witness_work(work: crate::game::casting::WindowWork,
 #[cfg(feature = "test-support")]
 pub(crate) fn record_window_witness_screen_refused() {
     with_window_witness(|c| c.screens_refused += 1);
+}
+
+/// CR 601.2g: one prompt's choices grouped.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_window_witness_choice_grouping() {
+    with_window_witness(|c| c.choice_groupings += 1);
 }
 
 /// CR 601.2g: one nested snapshot scope opened on a spent budget.
