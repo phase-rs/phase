@@ -408,7 +408,9 @@ function meets(shape: readonly Point[], curve: Curve): boolean {
 /** The parts of a label the player sees: all of it, or what reaches past each side of `cover`. */
 function shownParts(label: Box, cover: LiveRect | null): Point[][] {
   const shape = cornersOf(label);
-  if (!cover) return [shape];
+  const [xs, ys] = [shape.map(({ x }) => x), shape.map(({ y }) => y)];
+  if (!cover || Math.max(...xs) <= cover.left || Math.min(...xs) >= cover.left + cover.width
+    || Math.max(...ys) <= cover.top || Math.min(...ys) >= cover.top + cover.height) return [shape];
   return [
     cut(shape, "x", cover.left, "below"),
     cut(shape, "x", cover.left + cover.width, "above"),
@@ -439,7 +441,7 @@ export function chooseBow(
     return x > Math.min(from.x, tip.x) - near && x < Math.max(from.x, tip.x) + near
       && y > Math.min(from.y, tip.y) - near && y < Math.max(from.y, tip.y) + near
       && !ids.some((id) => ownIds.includes(id));
-  }).map((label) => shownParts(label, cover));
+  }).map((label) => ({ x: label.x, y: label.y, reach: Math.hypot(label.width, label.height) / 2 + 1, parts: shownParts(label, cover) }));
   const side = tip.x >= from.x ? 1 : -1;
   let best = { bow: 0, cost: Infinity };
   for (const choice of BOW_CHOICES) {
@@ -453,7 +455,11 @@ export function chooseBow(
         leaves = true;
       }
     }
-    const crossed = others.filter((parts) => parts.some((part) => meets(part, curve))).length;
+    // A curve stays within the bounds of its three points, so a name well outside them is clear.
+    const [xs, ys] = [[from.x, curve.bend.x, tip.x], [from.y, curve.bend.y, tip.y]];
+    const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    const crossed = others.filter(({ x, y, reach, parts }) => x + reach >= left && x - reach <= right
+      && y + reach >= top && y - reach <= bottom && parts.some((part) => meets(part, curve))).length;
     const middle = middleOf(curve);
     const cost = crossed
       + (leaves ? COST.edge : 0)
