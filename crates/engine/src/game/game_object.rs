@@ -587,12 +587,21 @@ impl From<LinkedAbilitySource> for PairedExileSupplier {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum GrantedExileOrigin {
-    /// Static donor-acquisition grant: abilities acquired from the same
-    /// provider incarnation share this origin.
+    /// Static donor-acquisition grant: abilities acquired from the provider
+    /// incarnation's first acquired pair.
     Provider(ObjectIncarnationRef),
-    /// Transient same-effect grant: abilities installed by the same
-    /// continuous-effect instance share this origin.
+    /// CR 607.5: a later acquired pair copied from the same provider in one
+    /// acquisition. Keeps each pair independently linked.
+    ProviderPair {
+        provider: ObjectIncarnationRef,
+        pair_index: u64,
+    },
+    /// Transient same-effect grant: abilities installed by this
+    /// continuous-effect instance's first acquired pair.
     TransientEffect(u64),
+    /// CR 607.5: a later acquired pair copied by the same transient effect.
+    /// Keeps each pair from a multi-pair donor independently linked.
+    TransientEffectPair { effect_id: u64, pair_index: u64 },
 }
 
 /// CR 607.1 + CR 607.5 + CR 613.1f: known provenance of a linked exile.

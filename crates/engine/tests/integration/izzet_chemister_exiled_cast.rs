@@ -727,4 +727,352 @@ fn quicksilver_overlapping_grants_keep_independent_chemister_pairs() {
             "the exiled card remains exiled after the cast check"
         );
     }
+
+    // Reacquire Quicksilver Elemental's own abilities (including both
+    // Chemister pairs) with its printed ability. The new acquisition must
+    // carry each donor pair's membership forward instead of merging both
+    // pairs onto the new transient effect id (CR 113.2c + CR 607.5).
+    for choose_first in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![
+                blue_mana(),
+                blue_mana(),
+                blue_mana(),
+                blue_mana(),
+                blue_mana(),
+                blue_mana(),
+                blue_mana(),
+                blue_mana(),
+                green_mana(),
+                green_mana(),
+                green_mana(),
+            ],
+        );
+        let quicksilver =
+            scenario.add_real_card(P0, "Quicksilver Elemental", Zone::Battlefield, db);
+        let chemister = scenario
+            .add_creature_from_oracle(P0, "Izzet Chemister", 1, 3, CHEMISTER_ORACLE)
+            .with_mana_cost(ManaCost::generic(3))
+            .id();
+        let touch = scenario.add_real_card(P0, "Touch of Vitae", Zone::Hand, db);
+        let mut runner = scenario.build();
+
+        runner.cast(touch).target_object(quicksilver).resolve();
+        assert_eq!(zone_of(&runner, touch), Zone::Graveyard);
+
+        let printed_gain = ability_index(&runner, quicksilver, |effect, provenance| {
+            matches!(effect, Effect::GainActivatedAbilitiesOfTarget { .. })
+                && matches!(provenance, AbilityProvenance::Characteristic(_))
+        });
+        for _ in 0..2 {
+            runner
+                .activate(quicksilver, printed_gain)
+                .target_object(chemister)
+                .resolve();
+        }
+        let old_cast_grants: Vec<(u64, u64)> = runner.state().objects[&quicksilver]
+            .abilities
+            .iter()
+            .filter_map(|definition| {
+                matches!(&*definition.effect, Effect::CastFromZone { .. }).then(|| {
+                    let grant = definition.activated_ability_grant?;
+                    Some((
+                        grant.transient_id,
+                        definition.granted_pair_index.unwrap_or(0),
+                    ))
+                })?
+            })
+            .collect();
+        assert_eq!(
+            old_cast_grants.len(),
+            2,
+            "the two direct acquisitions must both be present before reacquisition"
+        );
+
+        // Printed "This creature gains all activated abilities of target
+        // creature until end of turn", targeting Quicksilver itself.
+        runner
+            .activate(quicksilver, printed_gain)
+            .target_object(quicksilver)
+            .resolve();
+
+        let object = &runner.state().objects[&quicksilver];
+        let new_casts: Vec<(usize, (u64, u64))> = object
+            .abilities
+            .iter()
+            .enumerate()
+            .filter_map(|(index, definition)| {
+                matches!(&*definition.effect, Effect::CastFromZone { .. }).then(|| {
+                    let grant = definition.activated_ability_grant?;
+                    let key = (
+                        grant.transient_id,
+                        definition.granted_pair_index.unwrap_or(0),
+                    );
+                    (!old_cast_grants.contains(&key)).then_some((index, key))
+                })?
+            })
+            .collect();
+        assert_eq!(
+            new_casts.len(),
+            2,
+            "reacquisition must install both new Chemister pairs, got {:?}",
+            object.abilities
+        );
+        assert_eq!(
+            new_casts[0].1 .0, new_casts[1].1 .0,
+            "both new pairs come from the same reacquisition effect"
+        );
+        assert_ne!(
+            new_casts[0].1 .1, new_casts[1].1 .1,
+            "the reacquisition must carry the two donor pairs into distinct pair slots"
+        );
+
+        let first_pair = new_casts[0].1;
+        let first_exile = object
+            .abilities
+            .iter()
+            .enumerate()
+            .find_map(|(index, definition)| {
+                let grant = definition.activated_ability_grant?;
+                (is_graveyard_exile(definition)
+                    && matches!(definition.cost, Some(AbilityCost::Composite { .. }))
+                    && (
+                        grant.transient_id,
+                        definition.granted_pair_index.unwrap_or(0),
+                    ) == first_pair)
+                    .then_some(index)
+            })
+            .expect("the first reacquired pair's exile ability must exist");
+        runner
+            .activate(quicksilver, first_exile)
+            .target_object(touch)
+            .resolve();
+        assert_eq!(zone_of(&runner, touch), Zone::Exile);
+        assert!(runner.state().objects[&quicksilver].tapped);
+
+        let untap = ability_index_by_definition(&runner, quicksilver, |definition| {
+            matches!(
+                &*definition.effect,
+                Effect::SetTapState {
+                    state: engine::types::ability::TapStateChange::Untap,
+                    ..
+                }
+            )
+        });
+        runner.activate(quicksilver, untap).resolve();
+        assert!(!runner.state().objects[&quicksilver].tapped);
+
+        let chosen_cast = if choose_first {
+            new_casts[0].0
+        } else {
+            new_casts[1].0
+        };
+        let outcome = runner.activate(quicksilver, chosen_cast).resolve();
+        assert_eq!(
+            zone_of(&runner, quicksilver),
+            Zone::Graveyard,
+            "both newly reacquired cast abilities must be legal to sacrifice Quicksilver to"
+        );
+        let offer = match outcome.final_waiting_for() {
+            WaitingFor::CastOffer {
+                kind:
+                    CastOfferKind::FreeCastWindow {
+                        candidates,
+                        remaining_casts,
+                        ..
+                    },
+                ..
+            } => {
+                assert_eq!(*remaining_casts, None);
+                Some(candidates.clone())
+            }
+            WaitingFor::Priority { .. } => None,
+            other => panic!("unexpected waiting state after the cast ability: {other:?}"),
+        };
+        if choose_first {
+            assert_eq!(
+                offer,
+                Some(vec![touch]),
+                "the newly reacquired pair whose exile ability exiled Touch must offer it"
+            );
+        } else {
+            assert!(
+                offer.is_none(),
+                "CR 607.5: the other newly reacquired pair must not see Touch; offer = {offer:?}"
+            );
+        }
+        assert_eq!(
+            zone_of(&runner, touch),
+            Zone::Exile,
+            "the other new cast ability must leave Touch in exile"
+        );
+    }
+}
+
+#[test]
+fn experiment_kraj_static_grant_keeps_each_donor_pair() {
+    let db = shared_card_db().expect("the integration card fixture");
+    let is_graveyard_exile = |definition: &AbilityDefinition| {
+        matches!(
+            &*definition.effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Exile,
+                ..
+            }
+        )
+    };
+    const KRAJ_ORACLE: &str =
+        "Experiment Kraj has all activated abilities of each other creature with a +1/+1 counter on it.\n{T}: Put a +1/+1 counter on target creature.";
+
+    for choose_first in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![
+                blue_mana(),
+                blue_mana(),
+                blue_mana(),
+                blue_mana(),
+                blue_mana(),
+                green_mana(),
+                green_mana(),
+                green_mana(),
+                red_mana(),
+                red_mana(),
+                red_mana(),
+            ],
+        );
+        let quicksilver =
+            scenario.add_real_card(P0, "Quicksilver Elemental", Zone::Battlefield, db);
+        let chemister = scenario
+            .add_creature_from_oracle(P0, "Izzet Chemister", 1, 3, CHEMISTER_ORACLE)
+            .with_mana_cost(ManaCost::generic(3))
+            .id();
+        let kraj = scenario
+            .add_creature_from_oracle(P0, "Experiment Kraj", 4, 6, KRAJ_ORACLE)
+            .id();
+        scenario.with_counter(
+            quicksilver,
+            engine::types::counter::CounterType::Plus1Plus1,
+            1,
+        );
+        let touch = scenario.add_real_card(P0, "Touch of Vitae", Zone::Hand, db);
+        let mut runner = scenario.build();
+
+        runner.cast(touch).target_object(quicksilver).resolve();
+        assert_eq!(zone_of(&runner, touch), Zone::Graveyard);
+
+        let printed_gain = ability_index(&runner, quicksilver, |effect, provenance| {
+            matches!(effect, Effect::GainActivatedAbilitiesOfTarget { .. })
+                && matches!(provenance, AbilityProvenance::Characteristic(_))
+        });
+        for _ in 0..2 {
+            runner
+                .activate(quicksilver, printed_gain)
+                .target_object(chemister)
+                .resolve();
+        }
+
+        // Kraj gains all activated abilities of each other creature with a
+        // +1/+1 counter (Quicksilver carries one from setup), including the
+        // Touch ability Quicksilver gained earlier.
+        let kraj_untap = ability_index_by_definition(&runner, kraj, |definition| {
+            matches!(
+                &*definition.effect,
+                Effect::SetTapState {
+                    state: engine::types::ability::TapStateChange::Untap,
+                    ..
+                }
+            )
+        });
+
+        let provider = engine::types::identifiers::ObjectIncarnationRef::of(
+            quicksilver,
+            runner.state().objects[&quicksilver].incarnation,
+        );
+        let object = &runner.state().objects[&kraj];
+        let casts: Vec<(usize, u64)> = object
+            .abilities
+            .iter()
+            .enumerate()
+            .filter_map(|(index, definition)| {
+                (definition.granting_object == Some(provider)
+                    && matches!(&*definition.effect, Effect::CastFromZone { .. }))
+                .then(|| (index, definition.granted_pair_index.unwrap_or(0)))
+            })
+            .collect();
+        assert_eq!(
+            casts.len(),
+            2,
+            "Kraj must receive both of Quicksilver's Chemister pairs, got {:?}",
+            object.abilities
+        );
+        assert_ne!(
+            casts[0].1, casts[1].1,
+            "the static provider grant must keep the two donor pairs distinct"
+        );
+
+        let first_pair = casts[0].1;
+        let first_exile = object
+            .abilities
+            .iter()
+            .enumerate()
+            .find_map(|(index, definition)| {
+                (definition.granting_object == Some(provider)
+                    && is_graveyard_exile(definition)
+                    && matches!(definition.cost, Some(AbilityCost::Composite { .. }))
+                    && definition.granted_pair_index.unwrap_or(0) == first_pair)
+                    .then_some(index)
+            })
+            .expect("Kraj's copied exile ability for the first pair must exist");
+        runner
+            .activate(kraj, first_exile)
+            .target_object(touch)
+            .resolve();
+        assert_eq!(zone_of(&runner, touch), Zone::Exile);
+        runner.activate(kraj, kraj_untap).resolve();
+        assert!(!runner.state().objects[&kraj].tapped);
+
+        let chosen_cast = if choose_first { casts[0].0 } else { casts[1].0 };
+        let outcome = runner.activate(kraj, chosen_cast).resolve();
+        assert_eq!(
+            zone_of(&runner, kraj),
+            Zone::Graveyard,
+            "both copied cast abilities must be legal to sacrifice Kraj to"
+        );
+        let offer = match outcome.final_waiting_for() {
+            WaitingFor::CastOffer {
+                kind:
+                    CastOfferKind::FreeCastWindow {
+                        candidates,
+                        remaining_casts,
+                        ..
+                    },
+                ..
+            } => {
+                assert_eq!(*remaining_casts, None);
+                Some(candidates.clone())
+            }
+            WaitingFor::Priority { .. } => None,
+            other => panic!("unexpected waiting state after the cast ability: {other:?}"),
+        };
+        if choose_first {
+            assert_eq!(
+                offer,
+                Some(vec![touch]),
+                "the matching copied pair must offer the card its own exile ability exiled"
+            );
+        } else {
+            assert!(
+                offer.is_none(),
+                "CR 607.5: the other copied pair must not see Touch; offer = {offer:?}"
+            );
+        }
+        assert_eq!(zone_of(&runner, touch), Zone::Exile);
+    }
 }

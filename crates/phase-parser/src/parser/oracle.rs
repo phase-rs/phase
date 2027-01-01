@@ -11142,6 +11142,7 @@ fn stays_on_resolution_line(def: &AbilityDefinition) -> bool {
         activation_mana_payment_restriction: _,
         activation_mana_spend_concession: _,
         activated_ability_grant: _,
+        granted_pair_index: _,
         activator_filter: _,
         activation_zone: _,
         ability_tag: _,

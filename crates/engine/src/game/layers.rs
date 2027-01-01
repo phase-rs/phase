@@ -10497,6 +10497,7 @@ fn expand_granted_activated_abilities(
             let Some(provider) = state.objects.get(&provider_id) else {
                 continue;
             };
+            let mut pair_groups: Vec<crate::game::exile_links::AcquiredPairMembership> = Vec::new();
             for ability in provider.abilities.iter() {
                 if ability.kind != crate::types::ability::AbilityKind::Activated {
                     continue;
@@ -10515,7 +10516,18 @@ fn expand_granted_activated_abilities(
                 // ability_index) enforcement in `game/restrictions.rs` applies it.
                 // Guard against duplicating an identical restriction the provider
                 // already prints. `None` (every other grant) leaves it uncapped.
+                let membership =
+                    crate::game::exile_links::acquired_pair_membership(provider, ability);
+                let pair_index = match pair_groups.iter().position(|key| *key == membership) {
+                    Some(index) => index as u64,
+                    None => {
+                        let index = pair_groups.len() as u64;
+                        pair_groups.push(membership);
+                        index
+                    }
+                };
                 let mut donated = ability.clone();
+                donated.granted_pair_index = Some(pair_index);
                 if let Some(restriction) = cap {
                     if !donated.activation_restrictions.contains(restriction) {
                         donated.activation_restrictions.push(restriction.clone());
@@ -16119,6 +16131,8 @@ fn apply_continuous_effect_filtered(
                 // original grant's activation costs.
                 if granted.kind == AbilityKind::Activated {
                     if granted.activated_ability_grant.take().is_some() {
+                        // CR 609.4b: A donor concession belongs to the original
+                        // grant's activation costs, not a later plain grant.
                         granted.activation_mana_spend_concession = None;
                     }
                     // CR 113.2c + CR 607.5 + CR 613.1f: Bind the grant

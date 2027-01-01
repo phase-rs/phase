@@ -792,6 +792,51 @@ pub(crate) fn ability_exile_supplier(
     }
 }
 
+/// CR 607.5: the donor pair an installed ability belongs to before a new
+/// acquisition copies it. Two abilities share a membership when they were
+/// acquired together and must stay linked; separately acquired pairs compare
+/// different.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AcquiredPairMembership {
+    Characteristic,
+    Provider {
+        provider: ObjectIncarnationRef,
+        pair_index: u64,
+    },
+    Transient {
+        effect_id: u64,
+        pair_index: u64,
+    },
+}
+
+/// CR 607.5 + CR 613.1f: the single authority for how an installed ability is
+/// grouped into a linked-ability pair before a new grant copies it.
+pub(crate) fn acquired_pair_membership(
+    source: &crate::game::game_object::GameObject,
+    definition: &crate::types::ability::AbilityDefinition,
+) -> AcquiredPairMembership {
+    let creator = ObjectIncarnationRef::of(source.id, source.incarnation);
+    if let Some(grant) = definition
+        .activated_ability_grant
+        .filter(|grant| grant.recipient == creator)
+    {
+        return AcquiredPairMembership::Transient {
+            effect_id: grant.transient_id,
+            pair_index: definition.granted_pair_index.unwrap_or(0),
+        };
+    }
+    if let Some(provider) = definition
+        .granting_object
+        .filter(|provider| provider.object_id != source.id)
+    {
+        return AcquiredPairMembership::Provider {
+            provider,
+            pair_index: definition.granted_pair_index.unwrap_or(0),
+        };
+    }
+    AcquiredPairMembership::Characteristic
+}
+
 /// CR 607.1a + CR 607.2a + CR 607.5 + CR 602.2a: bind the exile-supplier
 /// identity of an activated ability from the source object as it exists at
 /// announcement, before any cost moves it or removes its abilities. A printed
@@ -821,25 +866,42 @@ pub(crate) fn activation_exile_supplier(
             // grant id onto the installed ability definition before
             // deduplication, so overlapping grants of the same donor stay
             // distinct and both identities survive until announcement.
-            if let Some(effect_id) = definition
+            if let Some(grant) = definition
                 .activated_ability_grant
                 .filter(|grant| grant.recipient == creator)
-                .map(|grant| grant.transient_id)
             {
+                let pair_index = definition.granted_pair_index.unwrap_or(0);
+                let origin = if pair_index == 0 {
+                    crate::game::game_object::GrantedExileOrigin::TransientEffect(
+                        grant.transient_id,
+                    )
+                } else {
+                    crate::game::game_object::GrantedExileOrigin::TransientEffectPair {
+                        effect_id: grant.transient_id,
+                        pair_index,
+                    }
+                };
                 return Some(ExileSupplier::GrantedFrom {
                     recipient: creator,
-                    origin: crate::game::game_object::GrantedExileOrigin::TransientEffect(
-                        effect_id,
-                    ),
+                    origin,
                 });
             }
             if let Some(provider) = definition
                 .granting_object
                 .filter(|provider| provider.object_id != source_id)
             {
+                let pair_index = definition.granted_pair_index.unwrap_or(0);
+                let origin = if pair_index == 0 {
+                    crate::game::game_object::GrantedExileOrigin::Provider(provider)
+                } else {
+                    crate::game::game_object::GrantedExileOrigin::ProviderPair {
+                        provider,
+                        pair_index,
+                    }
+                };
                 return Some(ExileSupplier::GrantedFrom {
                     recipient: creator,
-                    origin: crate::game::game_object::GrantedExileOrigin::Provider(provider),
+                    origin,
                 });
             }
             if definition.granting_object.is_none() && source_prints_self_grant(source, definition)
@@ -2703,11 +2765,37 @@ mod tests {
             (
                 Some(ExileSupplier::GrantedFrom {
                     recipient: ObjectIncarnationRef::of(source, 2),
+                    origin: crate::game::game_object::GrantedExileOrigin::ProviderPair {
+                        provider: ObjectIncarnationRef::of(source, 5),
+                        pair_index: 1,
+                    },
+                }),
+                Some(serde_json::json!({ "type": "GrantedFrom", "data": {
+                    "recipient": ObjectIncarnationRef::of(source, 2),
+                    "origin": { "type": "ProviderPair", "data": {"provider": ObjectIncarnationRef::of(source, 5), "pair_index": 1} },
+                } })),
+            ),
+            (
+                Some(ExileSupplier::GrantedFrom {
+                    recipient: ObjectIncarnationRef::of(source, 2),
                     origin: crate::game::game_object::GrantedExileOrigin::TransientEffect(19),
                 }),
                 Some(serde_json::json!({ "type": "GrantedFrom", "data": {
                     "recipient": ObjectIncarnationRef::of(source, 2),
                     "origin": { "type": "TransientEffect", "data": 19 },
+                } })),
+            ),
+            (
+                Some(ExileSupplier::GrantedFrom {
+                    recipient: ObjectIncarnationRef::of(source, 2),
+                    origin: crate::game::game_object::GrantedExileOrigin::TransientEffectPair {
+                        effect_id: 19,
+                        pair_index: 2,
+                    },
+                }),
+                Some(serde_json::json!({ "type": "GrantedFrom", "data": {
+                    "recipient": ObjectIncarnationRef::of(source, 2),
+                    "origin": { "type": "TransientEffectPair", "data": {"effect_id": 19, "pair_index": 2} },
                 } })),
             ),
             (
