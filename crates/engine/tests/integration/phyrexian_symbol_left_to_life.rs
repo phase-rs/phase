@@ -9,16 +9,22 @@
 
 use engine::ai_support::{legal_actions, legal_actions_full};
 use engine::game::object_reads::Reader;
+use engine::game::perf_counters::{cast_undo_record_snapshot, snapshot};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::ChosenAttribute;
+use engine::types::ability::{
+    CardPlayMode, CastingPermission, ChosenAttribute, Duration, ManaSpendPermission,
+    PlayFromExileProvenance,
+};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, ManaChoice};
 use engine::types::game_state::{ShardChoice, ShardOptions, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaSourcePenalty, ManaType};
 use engine::types::phase::Phase;
-use engine::types::zones::Zone;
+use engine::types::player::PlayerId;
+use engine::types::statics::CastFrequency;
+use engine::types::zones::{EtbTapState, Zone};
 use engine::types::TargetRef;
 
 use crate::support::shared_card_db;
@@ -817,6 +823,25 @@ fn mana_for_the_life_total_is_counted_before_a_tax_is_paid() {
 }
 
 #[test]
+fn a_creature_is_not_offered_where_mana_for_the_life_total_is_too_little() {
+    // Vault Skirge ({1}{B/P}) costs three mana, and at 2 life Sanctum of the Sun makes two.
+    for (life, is_offered) in [(2, false), (3, true)] {
+        let skirge = board_with(&["Trinisphere"], |scenario| {
+            let text = "{T}: Add X mana of any one color, where X is your life total.";
+            scenario.with_life(P0, life);
+            scenario.add_land_from_oracle(P0, "Sanctum of the Sun", text);
+            let mut skirge = scenario.add_creature_to_hand(P0, "Vault Skirge", 1, 1);
+            skirge.with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::PhyrexianBlack],
+                generic: 1,
+            });
+            skirge.id()
+        });
+        assert_eq!(skirge.offer().is_some(), is_offered, "at {life} life");
+    }
+}
+
+#[test]
 fn a_source_that_deals_damage_does_not_take_the_announced_life() {
     // Ancient Tomb deals 2 damage, and life for both symbols is 4.
     let sources = ["Trinisphere", "Ancient Tomb", "Wastes"];
@@ -1114,32 +1139,275 @@ fn life_is_offered_only_where_the_mana_leaves_it() {
     board("Gut Shot", &sources, 5).cast_to_prompt(&[ManaOrLife]);
 }
 
+/// Two lands and seven sources that only change mana ("{1}, {T}: Add one mana of any color."), too
+/// many to try every order. They never make the three mana of a spell beside Trinisphere.
+const TOO_MANY_ORDERS: [&str; 10] = [
+    "Trinisphere",
+    "Wastes",
+    "Forest",
+    "Chromatic Star",
+    "Barbed Sextant",
+    "Golden Egg",
+    "Omni-Cheese Pizza",
+    "Mana Cylix",
+    "Prophetic Prism",
+    "Celestial Prism",
+];
+
 #[test]
 fn where_the_search_for_mana_ends_early_the_spell_stays_offered() {
-    // Two lands make two mana, and "{1}, {T}: Add one mana of any color." never makes more of it.
-    let mut sources = vec!["Trinisphere", "Wastes", "Forest", "Chromatic Star"];
-    assert!(board("Dismember", &sources, 20).offer().is_none());
+    // With one source like that the search tries every order, and finds no payment.
+    assert!(board("Dismember", &TOO_MANY_ORDERS[..4], 20)
+        .offer()
+        .is_none());
     // Blood Celebrant ("{B}, Pay 1 life: Add one mana of any color.") can do it again and again.
     let celebrant = ["Trinisphere", "Blood Celebrant", "Swamp", "Forest"];
     assert!(board("Gut Shot", &celebrant, 20).offer().is_none());
-    // With many such sources the engine doesn't try every order. Then it offers the spell, as it
-    // would for the cost before the announcement, and the player can take it back.
-    sources.extend([
-        "Barbed Sextant",
-        "Golden Egg",
-        "Omni-Cheese Pizza",
-        "Mana Cylix",
-        "Prophetic Prism",
-        "Celestial Prism",
-    ]);
-    let mut dismember = board("Dismember", &sources, 20);
+    // Where it ends at its limit, the engine offers the spell, as it would for the cost before the
+    // announcement, and the player can take it back.
+    let mut dismember = board("Dismember", &TOO_MANY_ORDERS, 20);
     let before = dismember.resources();
-    dismember.cast_to_prompt(&[ManaOrLife; 2]);
+    dismember.cast_to_prompt(&[LifeOnly; 2]);
     dismember.answer(GameAction::SubmitPhyrexianChoices {
         choices: vec![PayLife; 2],
     });
     dismember.answer(GameAction::CancelCast);
     assert_eq!(dismember.resources(), before);
+}
+
+#[test]
+fn where_the_search_for_mana_ends_early_mana_is_not_an_answer() {
+    // No payment was found, so the prompt doesn't show mana for a symbol, and refuses it.
+    let mut dismember = board("Dismember", &TOO_MANY_ORDERS, 20);
+    dismember.cast_to_prompt(&[LifeOnly; 2]);
+    for choices in [[PayMana; 2], [PayLife, PayMana], [PayMana, PayLife]] {
+        let mut runner = GameRunner::from_state(dismember.runner.state().clone());
+        let choices = choices.to_vec();
+        let answer = GameAction::SubmitPhyrexianChoices { choices };
+        assert!(!legal_actions(runner.state()).contains(&answer));
+        assert!(runner.act(answer).is_err());
+    }
+}
+
+/// Listing the legal actions of `runner`: how many copies of the game the search for mana makes,
+/// and on how many boards all layers are computed.
+fn work_of_listing(runner: &GameRunner) -> [u64; 2] {
+    let before = snapshot();
+    assert!(!legal_actions(runner.state()).is_empty());
+    let after = snapshot();
+    [
+        after.state_clone_for_legality - before.state_clone_for_legality,
+        after.layers_full_eval - before.layers_full_eval,
+    ]
+}
+
+#[test]
+fn copies_of_a_spell_share_one_limited_search_for_mana() {
+    // Underworld Breach: "Each nonland card in your graveyard has escape. The escape cost is equal
+    // to the card's mana cost plus exile three other cards from your graveyard."
+    let with_breach = [&TOO_MANY_ORDERS[..], &["Underworld Breach"]].concat();
+    let work = |sources: &[&str], zone: Zone, copies: usize| {
+        let board = board_with(sources, |scenario| {
+            let db = shared_card_db().expect("the card fixture is committed");
+            scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+            for _ in 0..3 {
+                scenario.add_real_card(P0, "Island", Zone::Graveyard, db);
+            }
+            let in_zone = || scenario.add_real_card(P0, "Dismember", zone, db);
+            let dismembers = std::iter::repeat_with(in_zone).take(copies);
+            dismembers.last().expect("a copy")
+        });
+        assert_eq!(board.offer().is_some(), sources.len() > 4);
+        work_of_listing(&board.runner)
+    };
+    // Where every order is tried, and where the search ends at its 256 copies.
+    for (sources, zone, limit) in [
+        (&TOO_MANY_ORDERS[..4], Zone::Hand, 50),
+        (&TOO_MANY_ORDERS, Zone::Hand, 256 + 10),
+        (&with_breach, Zone::Graveyard, 2 * 256 + 20),
+    ] {
+        let (one, seven) = (work(sources, zone, 1), work(sources, zone, 7));
+        assert!(one.iter().all(|count| *count <= limit), "{one:?}");
+        assert!(seven.iter().all(|count| *count <= limit + 50), "{seven:?}");
+    }
+}
+
+#[test]
+fn targets_of_a_spell_share_one_limited_search_for_mana() {
+    // Each target is tried up to the prompt for the symbols, which asks for the search.
+    let work = |targets: usize| {
+        let bears = vec!["Grizzly Bears"; targets];
+        let sources = &TOO_MANY_ORDERS;
+        let mut board = board_against(&bears, Zone::Hand, "Dismember", sources, 20);
+        let offer = board.offer().expect("the spell is offered");
+        board.runner.act(offer).expect("the offer is legal");
+        let waiting_for = &board.runner.state().waiting_for;
+        assert!(matches!(waiting_for, WaitingFor::TargetSelection { .. }));
+        work_of_listing(&board.runner)
+    };
+    let (two, eight) = (work(2), work(8));
+    assert!(two.iter().all(|count| *count <= 256 + 20), "{two:?}");
+    assert!(eight.iter().all(|count| *count <= 256 + 60), "{eight:?}");
+}
+
+#[test]
+fn an_answer_for_the_symbols_starts_at_most_one_more_limited_search_for_mana() {
+    // The prompt is asked with one search, and an answer starts one more: whether auto-tap leaves a
+    // payment that the player can complete.
+    let mut dismember = board("Dismember", &TOO_MANY_ORDERS, 20);
+    dismember.cast_to_prompt(&[LifeOnly; 2]);
+    let recorded = || cast_undo_record_snapshot().values;
+    let recorded_before = recorded();
+    let listing = work_of_listing(&dismember.runner);
+    let before = snapshot().state_clone_for_legality;
+    let choices = vec![PayLife; 2];
+    dismember
+        .runner
+        .act(GameAction::SubmitPhyrexianChoices { choices })
+        .expect("the answer is legal");
+    let answer = snapshot().state_clone_for_legality - before;
+    let limit = 2 * 256 + 20;
+    assert!(listing.iter().all(|count| *count <= limit), "{listing:?}");
+    assert!(answer <= limit, "{answer}");
+    // None of these copies is taken back, so none records how to.
+    assert!(recorded() - recorded_before <= 20);
+}
+
+#[test]
+fn two_copies_that_are_paid_in_different_ways_have_their_own_search_for_mana() {
+    use ManaSpendPermission::AnyTypeOrColor;
+    let here = |owner: PlayerId, zone: Zone| (owner, zone, None);
+    for (spell, sources, life, [unpayable, payable]) in [
+        // Thieving Varmint: "{T}, Pay 1 life: Add two mana of any one color. Spend this mana only
+        // to cast spells you don't own." Skirge Familiar: "Discard a card: Add {B}."
+        (
+            "Dismember",
+            &["Thieving Varmint", "Skirge Familiar"][..],
+            20,
+            [here(P0, Zone::Exile), here(P1, Zone::Exile)],
+        ),
+        // Mana of any type can be spent to cast the second copy.
+        (
+            "Dismember",
+            &["Forest", "Forest", "Skirge Familiar"],
+            1,
+            [
+                here(P0, Zone::Exile),
+                (P0, Zone::Exile, Some(AnyTypeOrColor)),
+            ],
+        ),
+        // Vizier of the Menagerie: "You can spend mana of any type to cast creature spells." Ashnod's
+        // Altar needs both creatures, and then only the permission of the second copy is left.
+        (
+            "Cathedral Membrane",
+            &["Vizier of the Menagerie", "Ashnod's Altar", "Memnite"],
+            1,
+            [
+                here(P0, Zone::Exile),
+                (P0, Zone::Exile, Some(AnyTypeOrColor)),
+            ],
+        ),
+        // Hoarding Broodlord: "Spells you cast from exile have convoke." Future Sight: "You may
+        // play lands and cast spells from the top of your library."
+        (
+            "Dismember",
+            &["Hoarding Broodlord", "Future Sight", "Treasonous Ogre"],
+            12,
+            [here(P0, Zone::Library), here(P0, Zone::Exile)],
+        ),
+    ] {
+        for cards in [[unpayable, payable], [payable, unpayable]] {
+            let mut copies = Vec::new();
+            let sources = [&["Trinisphere"], sources].concat();
+            let mut board = board_with(&sources, |scenario| {
+                let db = shared_card_db().expect("the card fixture is committed");
+                scenario.with_life(P0, life);
+                scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+                scenario.add_real_card(P0, "Island", Zone::Hand, db);
+                let copy = |(owner, zone, _)| scenario.add_real_card(owner, spell, zone, db);
+                copies.extend(cards.map(copy));
+                copies[0]
+            });
+            for (_, object) in board.runner.state_mut().objects.iter_mut() {
+                object.tapped |= object.name == "Hoarding Broodlord";
+            }
+            for ((_, zone, spend), copy) in cards.into_iter().zip(&copies) {
+                let card = board.runner.state_mut().objects.get_mut(copy);
+                if zone == Zone::Exile {
+                    let permissions = &mut card.expect("the card is in exile").casting_permissions;
+                    permissions.push(play_from_exile(spend));
+                }
+            }
+            for (card, copy) in cards.into_iter().zip(copies) {
+                board.spell = copy;
+                assert_eq!(
+                    board.offer().is_some(),
+                    card == payable,
+                    "{sources:?} {cards:?}"
+                );
+            }
+        }
+    }
+}
+
+/// P0 may cast the card from exile this turn.
+fn play_from_exile(mana_spend_permission: Option<ManaSpendPermission>) -> CastingPermission {
+    CastingPermission::PlayFromExile {
+        graveyard_replacement: None,
+        provenance: PlayFromExileProvenance::Impulse,
+        mode: CardPlayMode::Play,
+        duration: Duration::UntilEndOfTurn,
+        granted_to: P0,
+        frequency: CastFrequency::Unlimited,
+        source_id: None,
+        invalidation: None,
+        source_name: None,
+        exiled_by_ability_controller: None,
+        mana_spend_permission,
+        card_filter: None,
+        single_use_group: None,
+        single_use: false,
+        cast_cost_modifier: None,
+        alt_ability_cost: None,
+        without_paying_mana_cost: false,
+        land_enter_tapped: EtbTapState::Unspecified,
+        play_window: None,
+    }
+}
+
+#[test]
+fn a_target_that_makes_the_spell_dearer_has_its_own_search_for_mana() {
+    // At 1 life, Dismember costs {1}{B}{B}. Swamp and two sacrifices to Phyrexian Altar
+    // ("Sacrifice a creature: Add one mana of any color.") make that, but not {1} more.
+    let sources = [
+        "Trinisphere",
+        "Swamp",
+        "Phyrexian Altar",
+        "Memnite",
+        "Ornithopter",
+    ];
+    let mut dismember = board_with(&sources, |scenario| {
+        let text = "Creatures and enchantments you control have \"Spells your opponents cast that \
+                    target this permanent cost {1} more to cast.\"";
+        scenario.with_life(P0, 1);
+        scenario.add_creature_from_oracle(P1, "Callaphe, Beloved of the Sea", 2, 3, text);
+        let db = shared_card_db().expect("the card fixture is committed");
+        scenario.add_real_card(P0, "Dismember", Zone::Hand, db)
+    });
+    let offer = dismember.offer().expect("the spell is offered");
+    dismember.runner.act(offer).expect("the offer is legal");
+    let state = dismember.runner.state();
+    let mut targets: Vec<_> = legal_actions(state)
+        .into_iter()
+        .filter_map(|action| match action {
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(id)),
+            } => Some(state.objects[&id].name.clone()),
+            _ => None,
+        })
+        .collect();
+    targets.sort_unstable();
+    assert_eq!(targets, ["Memnite", "Ornithopter"]);
 }
 
 #[test]

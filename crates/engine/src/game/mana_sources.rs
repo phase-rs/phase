@@ -3595,7 +3595,7 @@ pub(super) fn usable_mana_coverage(
 }
 
 /// Whether `player` can still make mana for a life total (Sanctum of the Sun, untapped).
-pub(super) fn makes_mana_for_life_total(state: &GameState, player: PlayerId) -> bool {
+pub(crate) fn makes_mana_for_life_total(state: &GameState, player: PlayerId) -> bool {
     let sources = super::casting::witness_mana_ability_candidates(state, player);
     sources.iter().any(|(id, _, ability)| {
         let mut counts_life = false;

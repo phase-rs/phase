@@ -23836,31 +23836,25 @@ fn announce_life_under_minimum(
     }))
 }
 
-/// [`super::casting::life_counts_under_minimum`] for `pending`, whose cost is locked: the numbers
-/// that are payable, or else all.
+/// [`super::casting::life_counts_under_minimum`] for `pending`, whose cost is locked.
 pub(super) fn life_counts_to_announce(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
 ) -> Option<Vec<usize>> {
-    use super::casting::PaymentAnswer::Payable;
-
     let (spell_id, variant) = (pending.object_id, pending.casting_variant);
     let payable = |scratch: &GameState, total: &ManaCost| {
         let tap_payment = available_tap_payment(scratch, player, spell_id, variant);
-        payment_planner_accepts(scratch, player, pending, total, tap_payment)
+        // First without the minimum, for which the planner would search again.
+        super::casting::can_pay_cost_after_auto_tap(scratch, player, spell_id, total)
+            || payment_planner_accepts(scratch, player, pending, total, tap_payment)
     };
     let costs = pending.unpaid_spell_costs.iter().map(|leg| Some(&leg.cost));
     let other_life = committed_life_of(state, player, spell_id, costs);
     let cost = &pending.cost;
-    let counts = super::casting::life_counts_under_minimum(
+    super::casting::life_counts_under_minimum(
         state, player, spell_id, cost, other_life, false, payable,
-    )?;
-    let any_certain = counts.iter().any(|(_, answer)| *answer == Payable);
-    let counts = counts
-        .into_iter()
-        .filter(|(_, answer)| (*answer == Payable) == any_certain);
-    Some(counts.map(|(by_life, _)| by_life).collect())
+    )
 }
 
 /// Whether [`announce_life_under_minimum`] asks the prompt that the pending cast is paused at.
