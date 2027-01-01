@@ -944,8 +944,8 @@ pub(crate) fn eliminate_players(
     let fanout_labels = (!leaving_set.is_empty())
         .then(|| fanout_mode_labels(state))
         .flatten();
-    let resolution_cast_election = (!leaving_set.is_empty())
-        .then(|| super::engine_resolution_choices::capture_resolution_cast_election(state))
+    let resolution_cast_offer = (!leaving_set.is_empty())
+        .then(|| super::engine_resolution_choices::capture_resolution_cast_offer(state))
         .flatten();
     super::game_record::record_departure(state, &leaving, losses);
     // CR 104.3: every leaving player loses the game. Emitted inside
@@ -1679,22 +1679,25 @@ pub(crate) fn eliminate_players(
                 }
             };
 
-        // CR 800.4a + CR 608.2g: an open face or form choice for a card that left
-        // with its owner is settled as declined, and its resolution goes on. Placed
-        // with the settlements above, for the same reasons.
-        let resolution_cast_choice =
-            match super::engine_resolution_choices::settle_resolution_cast_election_after_departure(
+        // CR 800.4a + CR 109.5 + CR 608.2g: an open cast during a resolution whose card
+        // left with its owner is settled as declined, and its resolution goes on. A
+        // free-cast window whose player had only taken control of the resolving spell
+        // opens again for the spell's controller. Placed with the settlements above,
+        // for the same reasons.
+        let resolution_cast_settlement =
+            match super::engine_resolution_choices::settle_resolution_cast_offer_after_departure(
                 state,
                 events,
-                resolution_cast_election,
+                resolution_cast_offer,
+                first_event..sweep_end,
                 departure_triggers,
             ) {
                 Ok(settlement) => settlement,
                 Err(error) => {
-                    tracing::error!(%error, "resolution cast choice was not reconciled after a departure");
+                    tracing::error!(%error, "resolution cast offer was not reconciled after a departure");
                     debug_assert!(
                         false,
-                        "resolution cast choice was not reconciled after a departure: {error}"
+                        "resolution cast offer was not reconciled after a departure: {error}"
                     );
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 }
@@ -2240,7 +2243,7 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
-                    resolution_cast_choice,
+                    resolution_cast_settlement,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
@@ -2319,7 +2322,7 @@ pub(crate) fn eliminate_players(
                 departed_seat_zone_choice,
                 departed_seat_optional_offer,
                 zone_choice_candidates,
-                resolution_cast_choice,
+                resolution_cast_settlement,
                 staged_batch_settlement,
                 scoped_unless_poll,
                 token_unless_poll,

@@ -785,93 +785,253 @@ fn a_cast_ends_at_the_payment_when_the_cards_owner_leaves() {
     }
 }
 
-/// CR 608.2c: Etali, Primal Conqueror offers the first nonland card of every
-/// library. When P1 leaves during the form choice of P1's card, P0 can still cast
-/// P2's.
+/// CR 608.2c + CR 800.4a: Etali, Primal Conqueror offers the first nonland card of
+/// every library. P1 leaves while the offer is open, or while P0 chooses the form or
+/// the targets of P1's card. P0 can still cast P2's card, and P1's is not listed.
 #[test]
 fn the_other_offered_cards_remain_when_one_owner_leaves() {
-    let mut scenario = GameScenario::new_n_player(3, 42);
-    scenario.at_phase(Phase::PreCombatMain);
-    let [own] = library(&mut scenario, P0, ["Grizzly Bears"]);
-    let [thresher] = library(&mut scenario, P1, ["Combat Thresher"]);
-    let [elves] = library(&mut scenario, P2, ["Llanowar Elves"]);
-    let etali = scenario.add_real_card(P0, "Etali, Primal Conqueror", Zone::Hand, db());
-    lands(&mut scenario, ManaColor::Red, 7);
-    let mut runner = scenario.build();
-    cast_from_hand(&mut runner, etali);
-    run(&mut runner);
-    assert_window(&runner, &[own, thresher, elves], None);
-    pick(&mut runner, thresher);
-    assert_form_prompt(&runner, thresher, "{2}{W}");
-    concede(&mut runner, P1);
-    assert_window(&runner, &[own, elves], None);
-    pick(&mut runner, elves);
-    assert_window(&runner, &[own], None);
-    decline_window(&mut runner);
-    run(&mut runner);
-    assert_at_rest(&runner);
-    assert_eq!(runner.state().objects[&elves].zone, Zone::Battlefield);
-    assert!(!runner.state().battlefield.contains(&thresher));
+    for (theirs, picked) in [
+        ("Combat Thresher", true),
+        ("Mind Rot", true),
+        ("Mind Rot", false),
+    ] {
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let [own] = library(&mut scenario, P0, ["Grizzly Bears"]);
+        let [theirs_id] = library(&mut scenario, P1, [theirs]);
+        let [elves] = library(&mut scenario, P2, ["Llanowar Elves"]);
+        let etali = scenario.add_real_card(P0, "Etali, Primal Conqueror", Zone::Hand, db());
+        lands(&mut scenario, ManaColor::Red, 7);
+        let mut runner = scenario.build();
+        cast_from_hand(&mut runner, etali);
+        run(&mut runner);
+        assert_window(&runner, &[own, theirs_id, elves], None);
+        if picked {
+            pick(&mut runner, theirs_id);
+            assert_announcing(&runner, P0, theirs_id);
+        }
+        concede(&mut runner, P1);
+        assert_window(&runner, &[own, elves], None);
+        pick(&mut runner, elves);
+        assert_window(&runner, &[own], None);
+        decline_window(&mut runner);
+        run(&mut runner);
+        assert_at_rest(&runner);
+        assert_eq!(runner.state().objects[&elves].zone, Zone::Battlefield);
+        assert!(!runner.state().battlefield.contains(&theirs_id));
+    }
 }
 
-/// CR 800.4a: P1 takes P0's Villainous Wealth with Commandeer and leaves while
-/// choosing the form of P2's exiled card. The choice ends with nothing cast, and the
-/// spell finishes as its caster's again. This pins what happens today: by CR 109.5
-/// the casts P1 did not make would be offered to P0.
+/// An open offer that loses its last card ends, and the game goes on.
 #[test]
-fn a_stolen_spell_finishes_when_the_thief_leaves_at_the_form_choice() {
+fn an_open_offer_ends_when_its_last_cards_leave() {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
-    let [thresher] = library(&mut scenario, P2, ["Combat Thresher"]);
-    let wealth = scenario.add_real_card(P0, "Villainous Wealth", Zone::Hand, db());
-    let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, db());
+    let [bears] = library(&mut scenario, P1, ["Grizzly Bears"]);
+    library(&mut scenario, P2, []);
+    let wealth = wealth_in_hand(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(wealth).x(7).target_player(P1).commit();
+    run(&mut runner);
+    assert_window(&runner, &[bears], None);
+    concede(&mut runner, P1);
+    assert_at_rest(&runner);
+    assert!(runner.state().resolving_stack_entry.is_none());
+    assert_eq!(runner.state().objects[&wealth].zone, Zone::Graveyard);
+    walk(&mut runner, |state| state.active_player == P2);
+}
+
+/// `player` is choosing the form or the targets of `card`.
+#[track_caller]
+fn assert_announcing(runner: &GameRunner, player: PlayerId, card: ObjectId) {
+    let waiting_for = &runner.state().waiting_for;
+    let announcing = match waiting_for {
+        WaitingFor::AlternativeCastChoice { object_id, .. } => *object_id == card,
+        WaitingFor::TargetSelection { pending_cast, .. } => pending_cast.object_id == card,
+        _ => false,
+    };
+    assert!(
+        announcing && waiting_for.acting_player() == Some(player),
+        "REACH: {waiting_for:?}"
+    );
+}
+
+/// Villainous Wealth in P0's hand, and the mana to cast it with X = 7.
+fn wealth_in_hand(scenario: &mut GameScenario) -> ObjectId {
     let mut mana = vec![ManaType::Colorless; 7];
     mana.extend([ManaType::Black, ManaType::Green, ManaType::Blue]);
-    pool(&mut scenario, &mana);
+    pool(scenario, &mana);
+    scenario.add_real_card(P0, "Villainous Wealth", Zone::Hand, db())
+}
+
+/// Commandeer in P1's hand, and the mana to cast it.
+fn commandeer_in_hand(scenario: &mut GameScenario) -> ObjectId {
     let blue = ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]);
     scenario.with_mana_pool(P1, vec![blue; 7]);
+    scenario.add_real_card(P1, "Commandeer", Zone::Hand, db())
+}
+
+/// P0 has cast `spell`. P1 gains control of it with `commandeer`, keeps its targets,
+/// and it resolves until P1 is asked something.
+#[track_caller]
+fn resolve_under_p1(runner: &mut GameRunner, spell: ObjectId, commandeer: ObjectId) {
+    act(runner, GameAction::PassPriority);
+    runner.cast(commandeer).target_object(spell).commit();
+    walk(runner, |state| {
+        !matches!(state.waiting_for, WaitingFor::Priority { .. })
+            || !state.stack.iter().any(|entry| entry.id == commandeer)
+    });
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { .. }
+    ) {
+        act(runner, GameAction::DecideOptionalEffect { accept: false });
+    }
+    run(runner);
+    assert_eq!(runner.state().objects[&spell].controller, P1);
+    assert_eq!(runner.state().waiting_for.acting_player(), Some(P1));
+}
+
+/// Villainous Wealth under P1's control offers P1 the cards `names` of P2's library.
+fn stolen_wealth<const N: usize>(names: [&str; N]) -> (GameRunner, ObjectId, [ObjectId; N]) {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let cards = library(&mut scenario, P2, names);
+    let wealth = wealth_in_hand(&mut scenario);
+    let commandeer = commandeer_in_hand(&mut scenario);
     let mut runner = scenario.build();
     runner.cast(wealth).x(7).target_player(P2).commit();
-    act(&mut runner, GameAction::PassPriority);
-    runner.cast(commandeer).target_object(wealth).commit();
-    walk(&mut runner, |state| {
-        matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. })
-    });
-    act(
-        &mut runner,
-        GameAction::DecideOptionalEffect { accept: false },
-    );
-    run(&mut runner);
-    assert_eq!(runner.state().objects[&wealth].controller, P1);
-    assert_window(&runner, &[thresher], None);
-    pick(&mut runner, thresher);
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::AlternativeCastChoice { player: P1, object_id, .. }
-                if object_id == thresher
-        ),
-        "REACH: {:?}",
-        runner.state().waiting_for
-    );
+    resolve_under_p1(&mut runner, wealth, commandeer);
+    assert_offered_to(&runner, P1, &cards, None);
+    (runner, wealth, cards)
+}
 
-    let result = runner
-        .act(GameAction::Concede { player_id: P1 })
-        .expect("P1 concedes");
-    let finished = result
+/// `player` holds a free-cast window over exactly `cards`.
+#[track_caller]
+fn assert_offered_to(
+    runner: &GameRunner,
+    player: PlayerId,
+    cards: &[ObjectId],
+    budget: Option<u32>,
+) {
+    assert_window(runner, cards, budget);
+    assert_eq!(runner.state().waiting_for.acting_player(), Some(player));
+}
+
+/// How often `spell` is reported resolved while `action` is carried out.
+#[track_caller]
+fn times_resolved(runner: &mut GameRunner, action: GameAction, spell: ObjectId) -> usize {
+    let result = runner.act(action).expect("the action is accepted");
+    result
         .events
         .iter()
         .filter(
-            |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == wealth),
+            |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == spell),
         )
-        .count();
-    assert_eq!(finished, 1);
+        .count()
+}
+
+/// CR 800.4a + CR 109.5 + CR 608.2g: P1 took P0's Villainous Wealth with Commandeer
+/// and leaves while the offer is open, or while choosing the form or the targets of
+/// a card. Nothing of P1's cast is left on that card. The spell is P0's again, so P0
+/// may cast both cards before it finishes.
+#[test]
+fn a_stolen_spells_casts_pass_to_its_caster_when_the_thief_leaves() {
+    for (first, picked) in [
+        ("Combat Thresher", true),
+        ("Mind Rot", true),
+        ("Combat Thresher", false),
+    ] {
+        let (mut runner, wealth, [card, bears]) = stolen_wealth([first, "Grizzly Bears"]);
+        let printed = look(&runner, card);
+        if picked {
+            pick(&mut runner, card);
+            assert_announcing(&runner, P1, card);
+        }
+
+        let concession = GameAction::Concede { player_id: P1 };
+        assert_eq!(times_resolved(&mut runner, concession, wealth), 0);
+        assert_uncast(&runner, card, Zone::Exile, printed);
+        assert_eq!(runner.state().objects[&wealth].controller, P0);
+        assert_offered_to(&runner, P0, &[card, bears], None);
+
+        let mut runner = reload(&runner);
+        pick(&mut runner, bears);
+        assert_offered_to(&runner, P0, &[card], None);
+        if first == "Combat Thresher" {
+            pick(&mut runner, card);
+            elect(&mut runner, card, Alternative);
+            run(&mut runner);
+            assert_entered(&runner, card, thresher_as(Alternative));
+        } else {
+            let decline = GameAction::FreeCastWindowChoice { selection: None };
+            assert_eq!(times_resolved(&mut runner, decline, wealth), 1);
+            run(&mut runner);
+            assert_at_rest(&runner);
+        }
+        assert!(runner.state().resolving_stack_entry.is_none());
+        let spell = &runner.state().objects[&wealth];
+        assert_eq!((spell.zone, spell.controller), (Zone::Graveyard, P0));
+        let bears = &runner.state().objects[&bears];
+        assert_eq!((bears.zone, bears.controller), (Zone::Battlefield, P0));
+        walk(&mut runner, |state| state.active_player == P2);
+    }
+}
+
+/// CR 800.4a + CR 400.7: a spell P1 had already cast this way is exiled when P1
+/// leaves. It is a new object there, not one of the cards Villainous Wealth exiled,
+/// so P0 is offered only the other one.
+#[test]
+fn a_card_the_thief_already_cast_is_not_offered_again() {
+    let (mut runner, _, [thresher, bears]) = stolen_wealth(["Combat Thresher", "Grizzly Bears"]);
+    pick(&mut runner, bears);
+    pick(&mut runner, thresher);
+    assert_announcing(&runner, P1, thresher);
+    concede(&mut runner, P1);
+    assert_offered_to(&runner, P0, &[thresher], None);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
+}
+
+/// CR 109.5 + CR 202.3: "your graveyard and/or hand" of Invoke Calamity is P0's once
+/// P1, who had taken it, leaves. P1 cast one spell of mana value 1, so P0 has one
+/// cast and a total of 5 left, and the spell then exiles itself.
+#[test]
+fn a_window_over_your_own_cards_reads_the_casters() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1, P2] {
+        library(&mut scenario, player, []);
+    }
+    let invoke = scenario.add_real_card(P0, "Invoke Calamity", Zone::Hand, db());
+    let divination = scenario.add_real_card(P0, "Divination", Zone::Graveyard, db());
+    let strike = scenario.add_real_card(P0, "Lightning Strike", Zone::Hand, db());
+    let opt = scenario.add_real_card(P1, "Opt", Zone::Hand, db());
+    let mind_rot = scenario.add_real_card(P1, "Mind Rot", Zone::Hand, db());
+    pool(&mut scenario, &[ManaType::Red; 5]);
+    let commandeer = commandeer_in_hand(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(invoke).commit();
+    resolve_under_p1(&mut runner, invoke, commandeer);
+    assert_offered_to(&runner, P1, &[opt, mind_rot], Some(6));
+    pick(&mut runner, opt);
+    assert_offered_to(&runner, P1, &[mind_rot], Some(5));
+    pick(&mut runner, mind_rot);
+    assert_announcing(&runner, P1, mind_rot);
+
+    concede(&mut runner, P1);
+    assert_offered_to(&runner, P0, &[divination, strike], Some(5));
+    let pick = GameAction::FreeCastWindowChoice {
+        selection: Some(divination),
+    };
+    assert_eq!(times_resolved(&mut runner, pick, invoke), 1);
+    assert_eq!(runner.state().objects[&invoke].zone, Zone::Exile);
+    let hand = runner.state().players[0].hand.len();
+    run(&mut runner);
     assert_at_rest(&runner);
-    assert!(runner.state().resolving_stack_entry.is_none());
-    assert_uncast(&runner, thresher, Zone::Exile, thresher_as(Normal));
-    let spell = &runner.state().objects[&wealth];
-    assert_eq!((spell.zone, spell.controller), (Zone::Graveyard, P0));
-    walk(&mut runner, |state| state.active_player == P2);
+    assert_eq!(runner.state().players[0].hand.len(), hand + 2);
+    // "If those spells would be put into your graveyard, exile them instead."
+    assert_eq!(runner.state().objects[&divination].zone, Zone::Exile);
 }
 
 /// Only P0 may answer or cancel, also for a card that P1 owns.
