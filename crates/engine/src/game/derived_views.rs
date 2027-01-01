@@ -3113,9 +3113,8 @@ pub struct DerivedViews {
 
     /// CR 609.7a + CR 608.2h: the last name of each source that the open damage source
     /// choice offers through an ability on the stack, keyed by that ability's id. The
-    /// ability may be another card's ("that creature ... deals that much damage"). Read
-    /// from the authoritative state, since a viewer's state forgets what a card now in a
-    /// hidden zone was; it was public when it left.
+    /// ability may be another card's ("that creature ... deals that much damage"). A source
+    /// that this viewer may no longer tell from other cards has no name here.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub departed_damage_source_names: BTreeMap<ObjectId, String>,
 
@@ -5112,7 +5111,7 @@ fn derive_views_with_authority(
     if !state.stack.is_empty() {
         views.stack_display_groups = stack_display_groups(state);
         views.stack_entry_details = stack_entry_details(state, authority);
-        views.departed_damage_source_names = departed_damage_source_names(authority);
+        views.departed_damage_source_names = departed_damage_source_names(state, authority);
     }
     views.stack_revealed_cards = stack_revealed_card_names(state);
     views.public_pile_back_catalog_names =
@@ -6603,14 +6602,17 @@ fn departed_copy_order_details(
         .collect()
 }
 
-fn departed_damage_source_names(authority: &GameState) -> BTreeMap<ObjectId, String> {
+fn departed_damage_source_names(
+    state: &GameState,
+    authority: &GameState,
+) -> BTreeMap<ObjectId, String> {
     let WaitingFor::DamageSourceChoice { options, .. } = &authority.waiting_for else {
         return BTreeMap::new();
     };
     departed_damage_source_options(authority, options)
         .into_iter()
         .filter_map(|(option, source)| {
-            Some((option, departed_name(authority, source)?.to_string()))
+            Some((option, departed_name(state, authority, source)?.to_string()))
         })
         .collect()
 }
@@ -6990,20 +6992,38 @@ impl StackRowSource<'_> {
 
 /// CR 608.2h: the name `source` last had, once that object has left and its card may be a
 /// new object (CR 400.7) or no longer exist (a token). `None` while it is still there, where
-/// the exit left no record, and for a nameless source. The name was public when it left, but
-/// a viewer's state no longer has it once the card is hidden, so `authority` answers.
-fn departed_name(authority: &GameState, source: ObjectIncarnationRef) -> Option<&str> {
+/// the exit left no record, for a nameless source, and where `state`, the viewer's, must not
+/// tell.
+///
+/// A viewer's state forgets what a hidden card was. For a card in a hand that came straight
+/// from where the source was, `authority` still answers: everyone saw it return. Anywhere
+/// else, or after one more move, the name would say what a face-down permanent or a drawn
+/// card is, because the card keeps its id (CR 400.2, CR 708.5).
+fn departed_name<'a>(
+    state: &'a GameState,
+    authority: &'a GameState,
+    source: ObjectIncarnationRef,
+) -> Option<&'a str> {
+    let last = |from: &'a GameState| {
+        exit_lki_for_incarnation(from, source.object_id, source.incarnation)
+            .map(|lki| lki.name.as_str())
+            .filter(|name| !name.is_empty())
+    };
     if source.is_current(authority) {
         return None;
     }
-    exit_lki_for_incarnation(authority, source.object_id, source.incarnation)
-        .map(|lki| lki.name.as_str())
-        .filter(|name| !name.is_empty())
+    last(state).or_else(|| {
+        let card = authority.objects.get(&source.object_id)?;
+        let next = source.incarnation.checked_add(1);
+        let returned = card.zone == Zone::Hand && Some(card.incarnation) == next;
+        returned.then(|| last(authority)).flatten()
+    })
 }
 
 /// CR 113.7a: [`departed_name`] of an activated ability's source. A triggered ability keeps
 /// its source's name itself.
 fn departed_activated_source_name<'a>(
+    state: &'a GameState,
     authority: &'a GameState,
     entry: &StackEntry,
 ) -> Option<&'a str> {
@@ -7012,6 +7032,7 @@ fn departed_activated_source_name<'a>(
     };
     let incarnation = ability.announced_source_incarnation?;
     departed_name(
+        state,
         authority,
         ObjectIncarnationRef::of(entry.source_id, incarnation),
     )
@@ -7067,7 +7088,7 @@ fn stack_row_source<'a>(
         | StackEntryKind::KeywordAction { .. }
         | StackEntryKind::CombatDamage { .. } => {
             live = state.objects.get(&entry.source_id);
-            let name = departed_activated_source_name(authority, entry)
+            let name = departed_activated_source_name(state, authority, entry)
                 .or_else(|| live.map(|object| object.name.as_str()));
             // The card's art goes only with the name it has now.
             let (printing, printed_ref) = live

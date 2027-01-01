@@ -2044,6 +2044,75 @@ fn two_sources_returned_to_hand_are_told_apart_by_name() {
     assert_eq!(runner.life(P0), 19);
 }
 
+/// CR 400.2 + CR 708.5: once a departed source has moved on to where the opponent can't tell which
+/// card it is, neither its stack row nor its option says so: manifested from the hand, on top of
+/// the library, or drawn from there. Choosing it still stops its damage.
+#[test]
+fn a_departed_source_that_the_opponent_lost_track_of_has_no_name() {
+    let db = shared_card_db().expect("the committed card fixture");
+    let name = "Prodigal Pyromancer";
+    for (spells, manifested, ends) in [
+        (vec!["Unsummon"], true, Zone::Battlefield),
+        (vec!["Griptide"], false, Zone::Library),
+        (vec!["Griptide", "Reach Through Mists"], false, Zone::Hand),
+    ] {
+        let mut scenario = board();
+        let source = scenario.add_real_card(P1, name, Zone::Battlefield, db);
+        let scroll = scenario.add_real_card(P1, "Scroll of Fate", Zone::Battlefield, db);
+        let moves = spells
+            .iter()
+            .map(|name| scenario.add_real_card(P1, name, Zone::Hand, db))
+            .collect::<Vec<_>>();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Pay No Heed", true, PAY_NO_HEED)
+            .id();
+        let mut runner = scenario.build();
+        start_main_of(&mut runner, P1);
+        announce(&mut runner, P1, source);
+        let target = Some(TargetRef::Player(P0));
+        act(&mut runner, GameAction::ChooseTarget { target });
+        let ability = runner.state().stack.back().expect("the ability").id;
+
+        add_mana(&mut runner, P1, ManaType::Blue, 5);
+        for (index, card) in moves.into_iter().enumerate() {
+            let cast = runner.cast(card);
+            let cast = if index == 0 {
+                cast.target_object(source)
+            } else {
+                cast
+            };
+            cast.commit();
+            resolve_top(&mut runner);
+        }
+        if manifested {
+            announce(&mut runner, P1, scroll);
+            resolve_top(&mut runner);
+            let cards = vec![source];
+            act(&mut runner, GameAction::SelectCards { cards });
+            assert!(runner.state().objects[&source].face_down);
+        }
+        assert_eq!(zone_of(&runner, source), ends);
+
+        give_priority(&mut runner, P0);
+        runner.cast(spell).commit();
+        resolve_top(&mut runner);
+        assert!(offered_sources(&runner).contains(&ability));
+        // A library is hidden from its owner too.
+        let owner = (ends != Zone::Library).then_some(name);
+        for (viewer, told) in [(P0, None), (P1, owner)] {
+            let seen = filter_state_for_viewer(runner.state(), viewer);
+            let views = derive_filtered_views(runner.state(), &seen, Some(viewer));
+            let option = views.departed_damage_source_names.get(&ability);
+            assert_eq!(option.map(String::as_str), told, "{ends:?} {viewer:?}");
+            let row = &views.stack_entry_details[&ability].source_name;
+            assert_eq!(row == name, told.is_some(), "{ends:?} {viewer:?}: {row}");
+        }
+        choose_source(&mut runner, ability);
+        assert_eq!(prevented(&resolve_top(&mut runner)), 1, "{ends:?}");
+        assert_eq!(runner.life(P0), 20, "{ends:?}");
+    }
+}
+
 /// CR 609.7a: "any object referred to by an object on the stack": the creature that Arcbond's
 /// waiting trigger has deal the damage can be chosen once it has died, or has left and come
 /// back (CR 400.7), and is the one that is stopped.
