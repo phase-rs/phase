@@ -3715,6 +3715,9 @@ fn dungeon_rooms_of_two_players_wait_with_their_own_cards() {
         progress[player].current_dungeon == Some(DungeonId::LostMineOfPhandelver)
     }));
     assert_eq!(room.runner.state().stack.len(), 2);
+    while room.runner.state().priority_player != P0 {
+        room.runner.act(GameAction::PassPriority).unwrap();
+    }
     room.runner
         .cast(room.shatter)
         .target_object(room.painter)
