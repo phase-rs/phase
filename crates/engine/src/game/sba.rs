@@ -250,41 +250,7 @@ fn run_state_based_action_iterations(
 ) -> (DepartureResume, bool) {
     // CR 604.2: Re-evaluate layers so computed P/T reflects current static abilities.
     if state.layers_dirty.is_dirty() {
-        // Snapshot P/T before layer re-evaluation for delta logging.
-        let pt_snapshot: Vec<(crate::types::identifiers::ObjectId, i32, i32)> = state
-            .battlefield
-            .iter()
-            .filter_map(|&id| {
-                let obj = state.objects.get(&id)?;
-                Some((
-                    id,
-                    obj.power(Reader::Outside)?,
-                    obj.toughness(Reader::Outside)?,
-                ))
-            })
-            .collect();
-
-        layers::flush_layers(state);
-
-        // Emit events for P/T changes (creatures only — skip objects that lost P/T).
-        for (id, old_p, old_t) in &pt_snapshot {
-            if let Some(obj) = state.objects.get(id) {
-                if let (Some(new_p), Some(new_t)) =
-                    (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
-                {
-                    if new_p != *old_p || new_t != *old_t {
-                        events.push(GameEvent::power_toughness_change(
-                            *id,
-                            obj.incarnation,
-                            crate::types::events::PowerToughnessChangeKind::LayerReevaluation,
-                            (*old_p, *old_t),
-                            (new_p, new_t),
-                        ));
-                    }
-                }
-                // If P/T became None (lost creature type), skip — not meaningful for log.
-            }
-        }
+        flush_layers_reporting_pt_changes(state, events);
     }
 
     // CR 117.5 + CR 704.3 + CR 603.2: inside a post-action pass, control changes
@@ -299,6 +265,7 @@ fn run_state_based_action_iterations(
     let mut performed = false;
     for _ in 0..MAX_SBA_ITERATIONS {
         let mut any_performed = false;
+        let mut unattached = false;
         let iteration_events_start = events.len();
         // CR 704.3 + CR 603.10: each check is its own event, and what a
         // departure in an earlier check triggered is read in the game
@@ -439,14 +406,26 @@ fn run_state_based_action_iterations(
 
             // CR 704.5m: If an Aura is attached to an illegal object or player, it is put into
             // its owner's graveyard.
-            check_unattached_auras(state, events, &mut any_performed, &battlefield_snapshot);
+            check_unattached_auras(
+                state,
+                events,
+                &mut any_performed,
+                &mut unattached,
+                &battlefield_snapshot,
+            );
             if mid_resolution_entry_pauses_sba(state) {
                 return (DepartureResume::Settled, performed || any_performed);
             }
 
             // CR 704.5n: If an Equipment or Fortification is attached to an illegal
             // permanent, it becomes unattached.
-            check_unattached_equipment(state, events, &mut any_performed, &battlefield_snapshot);
+            check_unattached_equipment(
+                state,
+                events,
+                &mut any_performed,
+                &mut unattached,
+                &battlefield_snapshot,
+            );
 
             // CR 704.5y + CR 303.7a: If a permanent has more than one Role controlled
             // by the same player attached to it, all but the newest go to the
@@ -502,6 +481,7 @@ fn run_state_based_action_iterations(
                 state,
                 events,
                 &mut any_performed,
+                &mut unattached,
                 &battlefield_snapshot,
             );
 
@@ -618,12 +598,60 @@ fn run_state_based_action_iterations(
             );
         }
 
+        // CR 704.3 + CR 613.1: whatever came unattached stops applying before the
+        // repeated check. Once per check, so this check read one board throughout.
+        if unattached {
+            flush_layers_reporting_pt_changes(state, events);
+            if departures == DepartureTriggers::PlacedByPass {
+                layers::publish_layer_control_changes(state, events);
+            }
+        }
+
         if !any_performed {
             break;
         }
         performed = true;
     }
     (DepartureResume::Settled, performed)
+}
+
+/// Flushes pending layer work and emits an event for each creature whose P/T changed.
+fn flush_layers_reporting_pt_changes(state: &mut GameState, events: &mut Vec<GameEvent>) {
+    // Snapshot P/T before layer re-evaluation for delta logging.
+    let pt_snapshot: Vec<(crate::types::identifiers::ObjectId, i32, i32)> = state
+        .battlefield
+        .iter()
+        .filter_map(|&id| {
+            let obj = state.objects.get(&id)?;
+            Some((
+                id,
+                obj.power(Reader::Outside)?,
+                obj.toughness(Reader::Outside)?,
+            ))
+        })
+        .collect();
+
+    layers::flush_layers(state);
+
+    // Emit events for P/T changes (creatures only — skip objects that lost P/T).
+    for (id, old_p, old_t) in &pt_snapshot {
+        if let Some(obj) = state.objects.get(id) {
+            if let (Some(new_p), Some(new_t)) =
+                (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
+            {
+                if new_p != *old_p || new_t != *old_t {
+                    events.push(GameEvent::power_toughness_change(
+                        *id,
+                        obj.incarnation,
+                        crate::types::events::PowerToughnessChangeKind::LayerReevaluation,
+                        (*old_p, *old_t),
+                        (new_p, new_t),
+                    ));
+                }
+            }
+            // If P/T became None (lost creature type), skip — not meaningful for log.
+        }
+    }
 }
 
 /// CR 704.5aa + CR 702.179a: If a player controls a permanent with start your engines!
@@ -2008,6 +2036,7 @@ fn check_unattached_auras(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
+    unattached: &mut bool,
     battlefield_snapshot: &[ObjectId],
 ) {
     // CR 702.103f override: Bestow Auras have a special unattached behavior —
@@ -2058,7 +2087,7 @@ fn check_unattached_auras(
                 // sets `attached_to` synchronously, so a freshly resolved
                 // Aura is never observed here with `None` — by the time
                 // SBAs run, an Aura with no host genuinely has no host.
-                let unattached = match obj.attached_to {
+                let is_unattached = match obj.attached_to {
                     Some(crate::game::game_object::AttachTarget::Object(t)) => {
                         !is_valid_attachment_target(state, id, t)
                     }
@@ -2067,7 +2096,7 @@ fn check_unattached_auras(
                     }
                     None => true,
                 };
-                if !unattached {
+                if !is_unattached {
                     return None;
                 }
                 // CR 702.103f: A bestowed Aura that becomes unattached ceases to
@@ -2115,6 +2144,8 @@ fn check_unattached_auras(
                 {
                     events.push(GameEvent::unattached(state, id, old_target.clone()));
                 }
+                // `revert_bestow_form` already marked the layers dirty.
+                *unattached = true;
             }
         }
         *any_performed = true;
@@ -2136,6 +2167,7 @@ fn check_unattached_equipment(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
+    unattached: &mut bool,
     battlefield_snapshot: &[ObjectId],
 ) {
     let to_unattach: Vec<_> = battlefield_snapshot
@@ -2190,6 +2222,8 @@ fn check_unattached_equipment(
         if let Some(equipment) = live_battlefield_object_mut(state, &equipment_id) {
             equipment.attached_to = None;
         }
+        layers::mark_layers_full(state);
+        *unattached = true;
         if let Some(old_target) = old_target
             .as_ref()
             .filter(|target| should_emit_sba_unattached_event(state, target))
@@ -2616,16 +2650,15 @@ fn check_zero_defense(
 ///
 /// CR 604.2 + CR 704.3: the predicate reads LAYER-DERIVED characteristics
 /// (`core_types`, `subtypes`), not printed ones. `check_state_based_actions`
-/// flushes layers once on entry, before its bounded iteration loop, so a type
-/// change made by the action that led to this check (e.g.
-/// `GameState::end_continuous_effect` marking layers full) is already visible on
-/// the first iteration. A type change caused by an SBA *within* the loop is seen
-/// one outer `check_state_based_actions` call later — the same latency every
-/// other type-reading SBA already has. Do not restructure the loop for it.
+/// flushes layers on entry, so a type change made by the action that led to this
+/// check (e.g. `GameState::end_continuous_effect` marking layers full) is
+/// visible on the first iteration. Within the loop, layers are flushed again only
+/// after an iteration that unattached something.
 fn check_illegal_attachment_unattach(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     any_performed: &mut bool,
+    unattached: &mut bool,
     battlefield_snapshot: &[ObjectId],
 ) {
     let to_unattach: Vec<_> = battlefield_snapshot
@@ -2689,6 +2722,8 @@ fn check_illegal_attachment_unattach(
         if let Some(attachment) = live_battlefield_object_mut(state, &attachment_id) {
             attachment.attached_to = None;
         }
+        layers::mark_layers_full(state);
+        *unattached = true;
         // CR 701.3d: "If an Aura, Equipment, or Fortification that was attached
         // to an object or player ceases to be attached to it, that counts as
         // 'becoming unattached'." Emitted through the same filter the CR 704.5n
@@ -2699,9 +2734,9 @@ fn check_illegal_attachment_unattach(
         //
         // Deliberately hand-mutates rather than routing through
         // `effects::attach::unattach`: that helper flushes layers per object and
-        // records a CR 734 journal command, and neither existing SBA unattach
-        // path journals or flushes. (The counter and cease SBAs, by contrast, do
-        // journal through their own removal paths.)
+        // records a CR 734 journal command. The SBA unattach paths journal
+        // nothing and the loop flushes once per check. (The counter and cease
+        // SBAs, by contrast, do journal through their own removal paths.)
         if let Some(old_target) = old_target
             .as_ref()
             .filter(|target| should_emit_sba_unattached_event(state, target))
@@ -9911,5 +9946,123 @@ mod pt_report_arithmetic_tests {
             assert_eq!(state.objects[&bear].toughness(Reader::Outside), Some(2));
             assert_eq!(state.objects[&bear].zone, Zone::Battlefield);
         }
+    }
+}
+
+#[cfg(test)]
+mod unattach_recalculation_tests {
+    use super::*;
+    use crate::game::scenario::{GameScenario, P0};
+    use crate::types::mana::{ManaCost, ManaCostShard};
+
+    const VULSHOK_MORNINGSTAR: &str = "Equipped creature gets +2/+2.\nEquip {2} ({2}: Attach to target creature you control. Equip only as a sorcery.)";
+
+    fn morningstar(scenario: &mut GameScenario) -> ObjectId {
+        scenario
+            .add_artifact_from_oracle(P0, "Vulshok Morningstar", VULSHOK_MORNINGSTAR)
+            .with_subtypes(vec!["Equipment"])
+            .with_mana_cost(ManaCost::generic(2))
+            .id()
+    }
+
+    /// Wires an edge the attach guards would refuse, as on a board where it became
+    /// illegal afterwards, and applies it.
+    fn wire(state: &mut GameState, attachment: ObjectId, host: ObjectId) {
+        state.objects.get_mut(&attachment).unwrap().attached_to = Some(host.into());
+        state
+            .objects
+            .get_mut(&host)
+            .unwrap()
+            .attachments
+            .push(attachment);
+        state.layers_dirty.mark_full();
+        layers::flush_layers(state);
+    }
+
+    fn pt(state: &GameState, id: ObjectId) -> (Option<i32>, Option<i32>) {
+        let obj = &state.objects[&id];
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
+    }
+
+    /// CR 704.5n + CR 704.3: the Equipment falls off, and the repeated check sees
+    /// the host without its toughness bonus.
+    #[test]
+    fn equipment_falling_off_kills_the_damaged_host_in_the_same_check() {
+        let mut scenario = GameScenario::new();
+        let host = scenario
+            .add_creature(P0, "Tel-Jilad Chosen", 2, 1)
+            .from_oracle_text_with_keywords(&["Protection"], "Protection from artifacts")
+            .with_damage_marked(1)
+            .id();
+        let equipment = morningstar(&mut scenario);
+        let mut state = scenario.build().state().clone();
+        wire(&mut state, equipment, host);
+        assert_eq!(pt(&state, host), (Some(4), Some(3)), "reach: the bonus");
+
+        check_state_based_actions(&mut state, &mut Vec::new());
+
+        assert_eq!(state.objects[&equipment].attached_to, None);
+        assert_eq!(state.objects[&host].zone, Zone::Graveyard);
+    }
+
+    /// CR 702.103f: a bestowed Aura that reverts stops buffing its former host.
+    #[test]
+    fn reverted_bestow_aura_stops_applying_within_the_check() {
+        let mut scenario = GameScenario::new();
+        let host = scenario
+            .add_creature(P0, "Mirran Crusader", 2, 2)
+            .from_oracle_text_with_keywords(
+                &["Double strike", "Protection"],
+                "Double strike, protection from black and from green",
+            )
+            .id();
+        let satyr = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Boon Satyr",
+                4,
+                2,
+                "Flash\nBestow {3}{G}{G} (If you cast this card for its bestow cost, it's an Aura spell with enchant creature. It becomes a creature again if it's not attached.)\nEnchanted creature gets +4/+2.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+                generic: 1,
+            })
+            .id();
+        let mut state = scenario.build().state().clone();
+        let obj = state.objects.get_mut(&satyr).unwrap();
+        // Boon Satyr is an enchantment creature.
+        obj.card_types.core_types.push(CoreType::Enchantment);
+        obj.base_card_types = obj.card_types.clone();
+        crate::game::casting::apply_bestow_aura_form(obj);
+        wire(&mut state, satyr, host);
+        assert_eq!(pt(&state, host), (Some(6), Some(4)), "reach: the bonus");
+
+        check_state_based_actions(&mut state, &mut Vec::new());
+
+        assert_eq!(state.objects[&satyr].attached_to, None);
+        assert_eq!(pt(&state, host), (Some(2), Some(2)));
+    }
+
+    /// CR 704.5p: an Equipment animated into a creature unattaches, and its host
+    /// loses the bonus.
+    #[test]
+    fn animated_equipment_unattaching_removes_its_bonus() {
+        let mut scenario = GameScenario::new();
+        let host = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let equipment = morningstar(&mut scenario);
+        scenario.add_enchantment_from_oracle(
+            P0,
+            "March of the Machines",
+            "Each noncreature artifact is an artifact creature with power and toughness each equal to its mana value. (Equipment that's a creature can't equip a creature.)",
+        );
+        let mut state = scenario.build().state().clone();
+        wire(&mut state, equipment, host);
+        assert_eq!(pt(&state, host), (Some(4), Some(4)), "reach: the bonus");
+
+        check_state_based_actions(&mut state, &mut Vec::new());
+
+        assert_eq!(state.objects[&equipment].attached_to, None);
+        assert_eq!(pt(&state, host), (Some(2), Some(2)));
     }
 }

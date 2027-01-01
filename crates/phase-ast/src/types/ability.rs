@@ -998,7 +998,6 @@ mod zone_owner_migration_tests {
         }
     }
 
-    /// Only the parameterized form is ever written, and it round-trips.
     /// `CastThisTurn` with a caster keeps its wire form; without one the
     /// field is omitted.
     #[test]
@@ -1020,6 +1019,7 @@ mod zone_owner_migration_tests {
         }
     }
 
+    /// Only the parameterized form is ever written, and it round-trips.
     #[test]
     fn parameterized_zone_owner_round_trips_and_is_the_only_written_form() {
         let owner = ZoneOwner::Each(PerPlayerScope::TargetedPlayers);
