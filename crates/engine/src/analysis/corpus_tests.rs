@@ -9,7 +9,7 @@
 //!
 //! Three layers, by what each asserts.
 //!
-//! Every corpus row (`drive_row_classifies_corpus_via_shared_pipeline`): its driver
+//! Every corpus row (`drive_rows`): its driver
 //! plays the row's cards through `apply()` and [`corpus::drive_row`] judges the
 //! reading against the row's declaration. The offline `drive_*` / `drive_combo_*`
 //! tests confirm [`detect_loop`] certificates on the same cards; two synthetic loops
@@ -162,15 +162,34 @@ fn corpus_cards_present_and_implementation_status_matches_gating() {
     );
 }
 
-/// Every row's driver reads the outcome its row declares.
+/// Every row's driver reads the outcome its row declares, over the first half of the corpus.
 #[test]
 fn drive_row_classifies_corpus_via_shared_pipeline() {
+    let (confirmed, deferred, _) = drive_rows(0..corpus::corpus_len() / 2);
+    assert!(confirmed > 0 && deferred > 0, "{confirmed}/{deferred}");
+}
+
+/// [`drive_row_classifies_corpus_via_shared_pipeline`] over the second half.
+#[test]
+fn drive_row_classifies_the_rest_of_the_corpus() {
+    let (confirmed, deferred, gated) = drive_rows(corpus::corpus_len() / 2..corpus::corpus_len());
+    assert!(
+        confirmed > 0 && deferred > 0 && gated > 0,
+        "{confirmed}/{deferred}/{gated}"
+    );
+}
+
+/// Drives `rows`, asserts what each declares, and counts the confirmed, deferred and gated.
+fn drive_rows(rows: std::ops::Range<usize>) -> (usize, usize, usize) {
     let db = card_db();
     let (mut confirmed, mut deferred, mut gated) = (0, 0, 0);
     let mut failed = Vec::new();
-    let reports: Vec<corpus::RowReport> = (0..corpus::corpus_len())
-        .map(|idx| corpus::drive_row(db, idx))
-        .collect();
+    let reports: Vec<corpus::RowReport> =
+        rows.clone().map(|idx| corpus::drive_row(db, idx)).collect();
+    let report = |name: &str| {
+        let idx = row_idx(name);
+        rows.contains(&idx).then(|| &reports[idx - rows.start])
+    };
     for report in &reports {
         match &report.status {
             corpus::RowStatus::Confirmed { .. } => confirmed += 1,
@@ -184,10 +203,6 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
     assert!(
         failed.is_empty(),
         "rows failing their declaration: {failed:#?}"
-    );
-    assert!(
-        confirmed > 0 && deferred > 0 && gated > 0,
-        "{confirmed}/{deferred}/{gated}"
     );
 
     // The family check admits any seat's axis, so the opponents' axes are pinned per row.
@@ -243,7 +258,8 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
         ),
     ];
     for (name, axes) in required {
-        match &reports[row_idx(name)].status {
+        let Some(report) = report(name) else { continue };
+        match &report.status {
             corpus::RowStatus::Confirmed { unbounded, .. } => assert!(
                 axes.iter().all(|axis| unbounded.contains(axis)),
                 "{name} must name {axes:?} (got {unbounded:?})"
@@ -268,7 +284,8 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
         "Hellkite Charger + Bear Umbra + Braulios of Pheres Band, the land drop accepted".to_string(),
         "Hellkite Charger + Bear Umbra + Braulios of Pheres Band + Sword of Feast and Famine, the land drop accepted on a standing auto-pass".to_string(),
     ] {
-        let status = &reports[row_idx(&name)].status;
+        let Some(report) = report(&name) else { continue };
+        let status = &report.status;
         assert!(
             matches!(
                 status,
@@ -280,6 +297,7 @@ fn drive_row_classifies_corpus_via_shared_pipeline() {
             "{name}: {status:?}"
         );
     }
+    (confirmed, deferred, gated)
 }
 
 /// CR 401.2 + CR 733.2a: the offer made inside the land drop's own action already reads the
@@ -2753,15 +2771,20 @@ fn separately_placed_attendant_triggers_keep_the_offered_repetition() {
 }
 
 /// CR 701.54a + CR 733.2a: Boromir, Warden of the Tower's loop under Ratadrabik of Urborg tempts P0
-/// once a repetition and nothing runs out, so beside a card that gains something each time it is
-/// offered at the cap: Nazgûl ("Whenever the Ring tempts you, put a +1/+1 counter on each Wraith
-/// you control.") and Faramir, Field Commander ("Whenever the Ring tempts you, if you chose a
-/// creature other than Faramir as your Ring-bearer, create a 1/1 white Human Soldier creature
-/// token.").
+/// once a repetition and nothing runs out. Beside Nazgûl ("Whenever the Ring tempts you, put a
+/// +1/+1 counter on each Wraith you control.") it is offered at the cap and its take is applied.
+/// Beside Faramir, Field Commander ("Whenever the Ring tempts you, if you chose a creature other
+/// than Faramir as your Ring-bearer, create a 1/1 white Human Soldier creature token.") Boromir's
+/// "Creatures you control gain indestructible until end of turn." starts one effect more each time,
+/// so a take would perform every repetition and the loop is refused, an engine limit.
 #[test]
-fn a_payoff_that_watches_the_ring_is_offered_at_the_cap() {
+fn a_payoff_that_watches_the_ring_is_offered_only_where_its_take_is_applied() {
     use crate::analysis::corpus::ResourceFamily;
+    use crate::analysis::resource::ObjectGrowthVerdict;
     use crate::analysis::IterationCount;
+    use crate::game::engine::MAX_SHORTCUT_CYCLES;
+    use crate::game::perf_counters::period_batch_counters;
+    use crate::game::period_confirm::OfferRefusal;
     /// P0's temptations, and the +1/+1 counters and Human Soldiers they made.
     fn progress(state: &GameState) -> (u32, usize) {
         let made = state
@@ -2776,34 +2799,44 @@ fn a_payoff_that_watches_the_ring_is_offered_at_the_cap() {
             .sum();
         (state.ring_tempt_count.get(&P0).copied().unwrap_or(0), made)
     }
-    for (payoff, family) in [
-        ("Nazgûl", ResourceFamily::Counters),
-        ("Faramir, Field Commander", ResourceFamily::Tokens),
-    ] {
-        let board = || {
-            corpus::ratadrabik_boromir_board(card_db(), &[payoff])
-                .expect("Ratadrabik of Urborg + Boromir, Warden of the Tower's board")
-        };
-        let (reading, offered) = board().played_to();
-        let Ok(corpus::Driven::Offered { certificate, count }) = reading else {
-            panic!("{payoff}: {reading:?}");
-        };
-        assert_eq!(
-            count,
-            IterationCount::Fixed(crate::game::engine::MAX_SHORTCUT_CYCLES),
-            "{payoff}"
-        );
-        assert_combo(family, WinKind::Advantage, &certificate);
+    let board = |payoff| {
+        corpus::ratadrabik_boromir_board(card_db(), &[payoff])
+            .expect("Ratadrabik of Urborg + Boromir, Warden of the Tower's board")
+    };
+    let (reading, offer) = board("Nazgûl").played_to();
+    let Ok(corpus::Driven::Offered { certificate, count }) = reading else {
+        panic!("{reading:?}");
+    };
+    assert_eq!(count, IterationCount::Fixed(MAX_SHORTCUT_CYCLES));
+    assert_combo(ResourceFamily::Counters, WinKind::Advantage, &certificate);
+    let before = period_batch_counters();
+    let taken = taken_from(&offer, MAX_SHORTCUT_CYCLES);
+    let batch = period_batch_counters().since(before);
+    assert!(batch.performed <= 5, "{batch:?}");
+    let (temptations, made) = progress(&offer);
+    assert_eq!(
+        progress(&taken),
+        (
+            temptations + MAX_SHORTCUT_CYCLES,
+            made + MAX_SHORTCUT_CYCLES as usize
+        )
+    );
 
-        let (temptations, made) = progress(&offered);
-        let before = board()
-            .played_until(|state| state.stack.is_empty() && progress(state).0 + 1 == temptations);
-        assert_eq!(
-            progress(&before),
-            (temptations - 1, made - 1),
-            "reach: {payoff} gains one each time the Ring tempts P0"
-        );
-    }
+    let (reading, refused) = board("Faramir, Field Commander").played_to();
+    assert!(
+        matches!(
+            reading,
+            Ok(corpus::Driven::Refused(OfferRefusal::Cover(
+                ObjectGrowthVerdict::ResourceRecurrence(None)
+            )))
+        ),
+        "{reading:?}"
+    );
+    let (temptations, made) = progress(&refused);
+    assert!(
+        temptations >= 3 && made as u32 >= temptations - 1,
+        "reach: each temptation but one left a Human Soldier: {temptations}, {made}"
+    );
 }
 
 /// CR 121.4 + CR 733.2a: Sensei's Divining Top cast off the library under Bolas's Citadel draws one
@@ -2828,15 +2861,18 @@ fn the_reservoir_citadel_row_is_confirmed_on_its_library() {
     );
 }
 
-/// CR 733.2a: loops in which nothing runs out are offered at the cap without a repetition performed
-/// to count them.
+/// CR 733.2a: loops in which nothing runs out are offered at the cap with no more repetitions
+/// performed than check the arithmetic they are counted by.
 #[test]
-fn a_loop_nothing_ends_is_offered_without_performing_it() {
+fn a_loop_nothing_ends_is_offered_after_a_few_checked_repetitions() {
     use crate::game::perf_counters::period_batch_counters;
-    for name in [
-        "Scurry Oak + Ivy Lane Denizen",
-        "Springheart Nantuko + Dryad Arbor + Lotus Cobra + Tireless Provisioner",
-        "Selvala, Heart of the Wilds + Staff of Domination",
+    for (name, few) in [
+        ("Scurry Oak + Ivy Lane Denizen", 5),
+        (
+            "Springheart Nantuko + Dryad Arbor + Lotus Cobra + Tireless Provisioner",
+            5,
+        ),
+        ("Selvala, Heart of the Wilds + Staff of Domination", 99),
     ] {
         let before = period_batch_counters();
         let status = corpus::drive_row(card_db(), row_idx(name)).status;
@@ -2844,8 +2880,110 @@ fn a_loop_nothing_ends_is_offered_without_performing_it() {
             matches!(status, corpus::RowStatus::Confirmed { .. }),
             "{name}: {status:?}"
         );
-        assert_eq!(period_batch_counters().since(before).performed, 0, "{name}");
+        let batch = period_batch_counters().since(before);
+        assert!(batch.performed <= few, "{name}: {batch:?}");
     }
+}
+
+/// `count` repetitions declared at `offer` and accepted.
+fn taken_from(offer: &GameState, count: u32) -> GameState {
+    use crate::analysis::decision_template::IterationCount;
+    use crate::analysis::loop_check::ShortcutResponse;
+    let mut runner = GameRunner::from_state(offer.clone());
+    runner
+        .act(GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(count),
+            template: None,
+        })
+        .expect("the count is declared");
+    while matches!(
+        runner.state().waiting_for,
+        WaitingFor::RespondToShortcut { .. }
+    ) {
+        runner
+            .act(GameAction::RespondToShortcut {
+                response: ShortcutResponse::Accept,
+            })
+            .expect("the seat accepts");
+    }
+    runner.state().clone()
+}
+
+/// CR 733.2a: a loop whose segment reads a condition it cannot state, or whose copies ask for new
+/// targets, is applied by arithmetic too, and leaves the board performing every repetition does.
+#[test]
+fn a_take_that_reads_an_unstated_condition_or_a_copy_prompt_applies_what_playing_it_does() {
+    use crate::analysis::repetition_delta::repetition_state_diff;
+    use crate::game::perf_counters::period_batch_counters;
+    use crate::game::period_batch::PerformEveryRepetition;
+    type Build = fn(&CardDatabase) -> Option<corpus::Board>;
+    let boards: [(&str, Build); 3] = [
+        ("Springheart Nantuko", corpus::nantuko_arbor_board),
+        ("Chain of Smog", corpus::witherbloom_smog_board),
+        ("Dualcaster Mage", corpus::dualcaster_twinflame_board),
+    ];
+    for (name, build) in boards {
+        let (_, offer) = build(card_db()).expect("the board").played_to();
+        let before = period_batch_counters();
+        let took = taken_from(&offer, 12);
+        let applied = period_batch_counters().since(before).applied;
+        assert!(applied >= 1, "{name}: {applied} applied");
+        let _every = PerformEveryRepetition::enter();
+        let diff: Vec<String> = repetition_state_diff(&taken_from(&offer, 12), &took)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(diff, Vec::<String>::new(), "{name}");
+    }
+}
+
+/// CR 704.5b + CR 733.2a: Narset's Reversal, Twinning Staff and Archmage Emeritus over Opt: two
+/// cards a repetition of 26, and what a count leaves draws eight more, so 9 is suggested. A take of
+/// 10 is still performed whole, leaves six cards, and loses on the same answers.
+#[test]
+fn a_loop_that_draws_is_suggested_as_often_as_what_it_leaves_can_still_draw() {
+    use crate::ai_support::legal_actions;
+    use crate::analysis::decision_template::IterationCount;
+    use crate::types::game_state::StackEntryKind;
+    let (reading, offer) = corpus::reversal_staff_emeritus_board(card_db(), None)
+        .expect("the board")
+        .played_to();
+    let Ok(corpus::Driven::Offered { count, .. }) = reading else {
+        panic!("offered: {reading:?}");
+    };
+    assert_eq!(count, IterationCount::Fixed(9));
+    let all = taken_from(&offer, 13);
+    assert_eq!(all.players[0].library.len(), 0, "13 may be named");
+    let draws = (offer.stack.iter()).filter(|entry| {
+        matches!(&entry.kind, StackEntryKind::TriggeredAbility { source_name, .. }
+            if source_name == "Archmage Emeritus")
+    });
+    assert_eq!(draws.count(), 2, "reach: two draws lie under the offer");
+    let kept = |took: &GameState| {
+        let mut runner = GameRunner::from_state(took.clone());
+        runner.state_mut().loop_detection = LoopDetectionMode::Off;
+        for _ in 0..200 {
+            let state = runner.state();
+            let action = match &state.waiting_for {
+                WaitingFor::GameOver { .. } => break,
+                WaitingFor::Priority { .. } if state.stack.is_empty() => break,
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                WaitingFor::CopyRetarget { .. } => GameAction::KeepAllCopyTargets,
+                _ => legal_actions(state).swap_remove(0),
+            };
+            runner.act(action).expect("the answer is taken");
+        }
+        runner.state().clone()
+    };
+    let end = kept(&taken_from(&offer, 9));
+    assert!(end.stack.is_empty() && end.game_end.is_none());
+    assert_eq!(end.players[0].library.len(), 0);
+    let ten = taken_from(&offer, 10);
+    assert_eq!(ten.players[0].library.len(), 6);
+    assert_eq!(
+        kept(&ten).waiting_for,
+        WaitingFor::GameOver { winner: Some(P1) }
+    );
 }
 
 /// CR 104.4a: Earthquake ("Earthquake deals X damage to each creature without flying and each

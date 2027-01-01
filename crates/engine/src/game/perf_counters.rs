@@ -210,6 +210,44 @@ thread_local! {
     static BATCHED_JOURNAL_HIGH_WATER: Cell<usize> = const { Cell::new(0) };
 }
 
+/// The lines a period's ends are played out along, and the actions those lines take.
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlayOutCounters {
+    pub lines: u64,
+    pub actions: u64,
+}
+
+#[cfg(feature = "test-support")]
+impl PlayOutCounters {
+    pub fn since(self, earlier: Self) -> Self {
+        Self {
+            lines: self.lines - earlier.lines,
+            actions: self.actions - earlier.actions,
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static PLAY_OUTS: Cell<PlayOutCounters> =
+        const { Cell::new(PlayOutCounters { lines: 0, actions: 0 }) };
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn record_play_out(record: impl FnOnce(&mut PlayOutCounters)) {
+    PLAY_OUTS.with(|cell| {
+        let mut counters = cell.get();
+        record(&mut counters);
+        cell.set(counters);
+    });
+}
+
+#[cfg(feature = "test-support")]
+pub fn play_out_counters() -> PlayOutCounters {
+    PLAY_OUTS.with(Cell::get)
+}
+
 /// One run of the defender walk an offer makes.
 #[cfg(feature = "test-support")]
 pub(crate) fn record_defender_run() {

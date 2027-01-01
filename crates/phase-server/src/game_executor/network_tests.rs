@@ -6304,6 +6304,7 @@ mod oversized_publication {
                     GameEvent::ShortcutRepetition {
                         controller,
                         repetition,
+                        ..
                     } => Some((controller, repetition)),
                     _ => None,
                 })

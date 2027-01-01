@@ -1609,38 +1609,33 @@ fn reordered(frame: &GameState, name: &str, index: usize) -> GameState {
 #[test]
 fn a_milled_card_that_functions_from_the_graveyard_is_a_breakpoint() {
     use engine::analysis::repetition_delta::first_breakpoint;
-    let board = |name: &'static str| {
-        magda_planted(move |state| {
-            plant(state, P0, "Altar of the Brood", Zone::Battlefield);
+    let milled = [
+        ("Narcomoeba", 2),
+        ("Anger", 2),
+        ("Darksteel Colossus", 2),
+        ("Life from the Loam", 2),
+        ("Gravecrawler", 2),
+        ("Training Center", 7),
+    ];
+    let (delta, frames) = magda_planted(|state| {
+        plant(state, P0, "Altar of the Brood", Zone::Battlefield);
+        for (name, _) in milled {
             plant(state, P1, name, Zone::Library);
-        })
-    };
-    for name in [
-        "Narcomoeba",
-        "Anger",
-        "Darksteel Colossus",
-        "Life from the Loam",
-        "Gravecrawler",
-    ] {
-        let (delta, frames) = board(name);
-        assert_eq!(
-            name_of(&frames[2], frames[2].players[2].library[3]),
-            "Adeline, Resplendent Cathar",
-            "reach: milled in the first repetition"
-        );
-        assert_eq!(first_breakpoint(&delta, &frames[2], 100), Some(6), "{name}");
+        }
+    });
+    assert_eq!(
+        name_of(&frames[2], frames[2].players[2].library[3]),
+        "Adeline, Resplendent Cathar",
+        "reach: milled in the first repetition"
+    );
+    assert_eq!(first_breakpoint(&delta, &frames[2], 100), Some(6));
+    for (name, breakpoint) in milled {
         assert_eq!(
             first_breakpoint(&delta, &reordered(&frames[2], name, 5), 100),
-            Some(2),
+            Some(breakpoint),
             "{name}"
         );
     }
-    let (delta, frames) = board("Training Center");
-    assert_eq!(first_breakpoint(&delta, &frames[2], 100), Some(6));
-    assert_eq!(
-        first_breakpoint(&delta, &reordered(&frames[2], "Training Center", 5), 100),
-        Some(7)
-    );
 }
 
 /// CR 104.3c + CR 701.17b: with P1's library cut to its first eight cards, the third repetition

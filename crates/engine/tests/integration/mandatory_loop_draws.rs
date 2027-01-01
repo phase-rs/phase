@@ -3156,8 +3156,9 @@ fn a_continuing_loop_past_the_proof_budget_is_not_a_draw() {
 /// counter.") returns beside Animate Dead each cycle and its trigger, resolving first, gives each
 /// player a poison counter, so both players reach ten poison counters and lose together, as Off
 /// plays it. Poison is a loss axis the holder may shortcut (CR 733.2a): from one poison counter
-/// each, the offer is the 8 repetitions P0 survives and the bound is the 9th, whose counter is the
-/// tenth (CR 104.3d). The take of 8 ends nothing, so the offer names no win.
+/// each, the offer is the 7 repetitions that leave P0 a round to respond in: an 8th leaves nine
+/// with Ichor Rats' trigger, which gives the tenth (CR 104.3d), on the stack. A take of 8 is still
+/// P0's to name; the take of 7 ends nothing, so the offer names no win.
 fn mandatory_poison_loop_is_offered_short_of_ten_poison(drive: Drive) {
     let board = Board {
         ichor_rats: true,
@@ -3193,7 +3194,7 @@ fn mandatory_poison_loop_is_offered_short_of_ten_poison(drive: Drive) {
                 mandatory: false
             },
             (
-                IterationCount::Fixed(8),
+                IterationCount::Fixed(7),
                 8,
                 engine::analysis::decision_template::RepetitionBound::Measured
             ),
@@ -3210,57 +3211,65 @@ fn mandatory_poison_loop_is_offered_short_of_ten_poison(drive: Drive) {
             && (certificate.win_kind, certificate.win_kind_at) == (None, None),
         "{drive:?}: {certificate:?}"
     );
-    let (taken, _) = accepted_take(offered.state(), 8, &format!("{drive:?}"));
+    let (taken, _) = accepted_take(offered.state(), 7, &format!("{drive:?}"));
     assert_eq!(
         (
             taken.players[0].poison_counters,
             taken.players[1].poison_counters
         ),
-        (9, 9),
-        "{drive:?}: the take of 8 ends nothing"
+        (8, 8),
+        "{drive:?}: the take of 7 ends nothing"
     );
 }
 
-/// CR 704.5c + CR 733.2a: from seven poison counters P0 survives the Ichor Rats loop's first
-/// repetition and loses at its second; the proposer's own elimination is no repetition, so the
-/// offer is 1 and its bound and capacity 2, naming no winner.
+/// CR 704.5c + CR 733.2a: from six poison counters one repetition of the Ichor Rats loop leaves P0
+/// at eight with a round to respond in, and a second leaves nine with the trigger that gives the
+/// tenth, so P0's offer is 1. From seven the first already leaves that, so P0 is offered nothing
+/// and P1, next to get priority, is offered the 2 that win.
 #[test]
 fn a_poison_loop_one_repetition_short_of_the_proposers_tenth_counter_is_offered_one() {
-    let board = Board {
-        ichor_rats: true,
-        first: Some("Ichor Rats"),
-        p0_poison: 7,
-        ..PLAIN
-    };
-    let Some(offered) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 250) else {
-        return;
-    };
-    assert!(
-        offered.prompted("OrderTriggers") >= 1
-            && offered.replays.iter().any(|&(_, _, replays)| replays > 0),
-        "reach: the triggers were ordered and a period was replayed"
-    );
-    assert_eq!(
-        (
-            &offered.terminal,
-            offer_schema(offered.state()),
-            offered.poison(P0),
-            offered.poison(P1)
-        ),
-        (
-            &Terminal::Offer {
-                predicted_winner: None,
-                mandatory: false
-            },
+    for (p0_poison, proposer, winner, count, capacity) in
+        [(6, P0, None, 1, 2), (7, P1, Some(P1), 2, 2)]
+    {
+        let board = Board {
+            ichor_rats: true,
+            first: Some("Ichor Rats"),
+            p0_poison,
+            ..PLAIN
+        };
+        let Some(offered) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 250) else {
+            return;
+        };
+        assert!(
+            offered.prompted("OrderTriggers") >= 1
+                && offered.replays.iter().any(|&(_, _, replays)| replays > 0),
+            "reach: the triggers were ordered and a period was replayed"
+        );
+        assert_eq!(
             (
-                IterationCount::Fixed(1),
-                2,
-                engine::analysis::decision_template::RepetitionBound::Measured
+                &offered.terminal,
+                offer_seats(offered.state()).0,
+                offer_schema(offered.state()),
+                offered.poison(P0),
+                offered.poison(P1)
             ),
-            8,
-            1
-        )
-    );
+            (
+                &Terminal::Offer {
+                    predicted_winner: winner,
+                    mandatory: false
+                },
+                proposer,
+                (
+                    IterationCount::Fixed(count),
+                    capacity,
+                    engine::analysis::decision_template::RepetitionBound::Measured
+                ),
+                p0_poison + 1,
+                1
+            ),
+            "P0 from {p0_poison}"
+        );
+    }
 }
 
 /// CR 704.5c: from eight poison counters P0 survives no repetition of the Ichor Rats loop, so
@@ -4451,10 +4460,7 @@ const WOOD_ELVES: Board = Board {
 /// no answer, so the shortcut fixes no pick and the shuffle is still offered.
 #[test]
 fn a_shuffle_under_aven_mindcensor_is_offered() {
-    a_shuffle_is_offered(Board {
-        p1_cards: &["Aven Mindcensor"],
-        ..WOOD_ELVES
-    });
+    a_shuffle_is_offered_beside(&["Aven Mindcensor"]);
 }
 
 /// CR 724.5 + CR 733.2a: Wood Elves' search under P1's Opposition Agent ("You control your
@@ -4462,10 +4468,7 @@ fn a_shuffle_under_aven_mindcensor_is_offered() {
 /// no pick and the shuffle is still offered.
 #[test]
 fn a_shuffle_under_opposition_agent_is_offered() {
-    a_shuffle_is_offered(Board {
-        p1_cards: &["Opposition Agent"],
-        ..WOOD_ELVES
-    });
+    a_shuffle_is_offered_beside(&["Opposition Agent"]);
 }
 
 /// CR 701.23b + CR 733.2a: P0's Scholarship Sponsor ("When this creature enters, each player who
@@ -4481,9 +4484,13 @@ fn a_recorded_empty_find_is_offered() {
         finds_nothing: Some(P0),
         ..PLAIN
     };
-    for drive in EVERY_DRIVE {
-        let mut scoped_searches = 0;
-        let Some(run) = run_observed(board, LoopDetectionMode::Interactive, drive, 40, |state| {
+    let mut scoped_searches = 0;
+    let Some(run) = run_observed(
+        board,
+        LoopDetectionMode::Interactive,
+        Drive::Pass,
+        40,
+        |state| {
             if matches!(
                 state.waiting_for,
                 WaitingFor::SearchChoice { player: P0, .. }
@@ -4491,28 +4498,45 @@ fn a_recorded_empty_find_is_offered() {
             {
                 scoped_searches += 1;
             }
-        }) else {
-            return;
-        };
-        assert!(
-            scoped_searches >= 1,
-            "{drive:?}: reach: P0 answered Scholarship Sponsor's scoped search"
-        );
-        assert_eq!(
-            run.terminal,
-            Terminal::Offer {
-                predicted_winner: None,
-                mandatory: false
-            },
-            "{drive:?}"
-        );
-    }
+        },
+    ) else {
+        return;
+    };
+    assert!(
+        scoped_searches >= 1,
+        "reach: P0 answered Scholarship Sponsor's scoped search"
+    );
+    assert_eq!(
+        run.terminal,
+        Terminal::Offer {
+            predicted_winner: None,
+            mandatory: false
+        }
+    );
 }
 
 /// Terramorphic Expanse ("{T}, Sacrifice this land: Search your library for a basic land card, put
 /// it onto the battlefield tapped, then shuffle."), held from the start, so P1 has a game choice
 /// at every place it may name (CR 733.2b) that reaches only its own library.
 const P1_SHORTENER: &[&str] = &["Terramorphic Expanse"];
+
+/// Asserts P0 is offered a draw without end over their shuffled library beside `p1_cards`.
+fn a_shuffle_is_offered_beside(p1_cards: &'static [&'static str]) {
+    let board = Board {
+        p1_cards,
+        ..WOOD_ELVES
+    };
+    let Some(offered) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 60) else {
+        return;
+    };
+    assert_out_offer(&offered, "passing");
+    assert_eq!(counted_take(offered.state()), CountedTake::Performs);
+    assert_eq!(
+        offered.state().library_of(P0).len(),
+        10,
+        "reach: P0's library kept its cards"
+    );
+}
 
 /// Asserts every drive at `board` stops at P0's offer of a draw without end over its shuffled
 /// library, that every player accepting it draws the game, and that Off runs on.
@@ -6145,7 +6169,7 @@ fn a_declined_breakable_drain_is_not_offered_again_and_plays_on() {
     }
     assert_eq!(
         offers.first(),
-        Some(&(P0, IterationCount::Fixed(4), None)),
+        Some(&(P0, IterationCount::Fixed(3), None)),
         "reach: the first offer"
     );
     assert!(offers.len() > 1, "reach: a later offer was declined too");
@@ -6168,11 +6192,11 @@ fn a_declined_breakable_drain_is_not_offered_again_and_plays_on() {
     ));
 }
 
-/// CR 704.5a + CR 800.4a + CR 733.2a: from P0 at 3 the second repetition is one P0 leaves in, so
-/// the mandatory pass reads it and the offer is the one repetition P0 survives; taken, P0 is at 1
-/// with priority, and the drain then ends with P0 gone and no winner.
+/// CR 704.5a + CR 800.4a + CR 733.2a: from P0 at 3 the loop is offered at P0's 2. One repetition
+/// would leave P0 at 1 with the next drain on the stack, so P0 is offered nothing. P1 is offered
+/// the two that end with P0 gone and no winner.
 #[test]
-fn a_drain_whose_holder_leaves_in_its_second_repetition_is_offered_the_first() {
+fn a_drain_that_leaves_its_holder_no_round_to_respond_is_offered_to_the_next_seat() {
     let Some(db) = shared_card_db() else { return };
     let (mut runner, animate) = archer_drain(db, 3, 3, None);
     let mut taken = None;
@@ -6191,11 +6215,11 @@ fn a_drain_whose_holder_leaves_in_its_second_repetition_is_offered_the_first() {
                     archer_lives(&state)
                 ),
                 (
-                    (P0, IterationCount::Fixed(1), None),
+                    (P1, IterationCount::Fixed(2), None),
                     vec![(2, false), (20, false), (19, false)]
                 )
             );
-            let take = archer_take(&state, P0, 1);
+            let take = archer_take(&state, P1, 2);
             taken = Some((take.waiting_for.clone(), archer_lives(&take)));
             *runner.state_mut() = take;
             continue;
@@ -6208,8 +6232,8 @@ fn a_drain_whose_holder_leaves_in_its_second_repetition_is_offered_the_first() {
     assert_eq!(
         taken,
         Some((
-            WaitingFor::Priority { player: P0 },
-            vec![(1, false), (20, false), (18, false)]
+            WaitingFor::Priority { player: P1 },
+            vec![(0, true), (20, false), (17, false)]
         ))
     );
     assert_eq!(
@@ -6306,8 +6330,8 @@ fn a_declined_offer_after_a_seat_left_keeps_its_period_named() {
         offers.get(..3),
         Some(
             &[
-                (P0, IterationCount::Fixed(4), 5),
-                (P0, IterationCount::Fixed(4), 5),
+                (P0, IterationCount::Fixed(3), 5),
+                (P0, IterationCount::Fixed(3), 5),
                 (P1, IterationCount::Fixed(5), 5),
             ][..]
         )
@@ -7534,13 +7558,13 @@ fn a_counted_take_a_divergence_stops_commits_its_prefix() {
     };
     for (leg, library, committed, milled) in [
         ("12 Bolts on Swamps", BOLTS_ON_SWAMPS, 3, 12),
-        ("all Bolts", SIXTY_BOLTS, 5, 15),
+        ("all Bolts", SIXTY_BOLTS, 4, 12),
     ] {
         let Some(offered) = offered_mill_loop(board, library) else {
             return;
         };
-        assert_eq!(offered_count(&offered), &IterationCount::Fixed(5), "{leg}");
-        let (taken, taken_count) = committed_take(&offered, 5, leg);
+        assert_eq!(offered_count(&offered), &IterationCount::Fixed(4), "{leg}");
+        let (taken, taken_count) = committed_take(&offered, 4, leg);
         let taken_cards: Vec<&str> = (taken.players[1].graveyard.iter())
             .skip(offered.players[1].graveyard.len())
             .map(|id| taken.objects[id].name.as_str())

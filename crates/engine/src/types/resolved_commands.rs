@@ -1442,6 +1442,8 @@ pub enum ResolvedTriggerLedgerEdit {
     MaxTimesPerTurn { expected_old: u32 },
     /// CR 603.2h: this player took this ability's indicated action this turn.
     IndicatedActionTaken { player: PlayerId },
+    /// CR 106.4: this trigger's resolving ability added mana to this player's pool this turn.
+    AddedMana { player: PlayerId },
     /// CR 603.2c: these zone changes were collected by this batched trigger;
     /// each key is `(recorded_turn_number, turn_zone_change_index)`.
     BatchedZoneChanges {
@@ -1673,6 +1675,14 @@ pub enum ResolvedLedgerEdit {
     },
     /// CR 705.2 + CR 705.3: one coin-flip fact.
     CoinFlip { edit: ResolvedCoinFlipLedgerEdit },
+    /// CR 701.54c: the Ring gains its next tier, the fourth being the last.
+    RingTierGained { player: PlayerId },
+    /// CR 701.54a + CR 701.54d: one completed temptation and the Ring-bearer it chose, if any.
+    RingTempted {
+        player: PlayerId,
+        bearer: Option<ObjectId>,
+        expected_count: u32,
+    },
     /// CR 603.3b: one trigger-ordering template slot, keyed by owner and group, moved from
     /// `expected_old` to `resulting` (`None` is an absent slot).
     DecisionTemplateKey {
@@ -1701,6 +1711,8 @@ impl ResolvedLedgerEdit {
             | Self::DecisionTemplateKey { .. }
             | Self::LoopDecisionTallied { .. }
             | Self::TurnTally { .. }
+            | Self::RingTierGained { .. }
+            | Self::RingTempted { .. }
             | Self::CoinFlip {
                 edit: ResolvedCoinFlipLedgerEdit::Result { .. },
             } => JournalRetention::Action,
@@ -3187,6 +3199,10 @@ pub enum ResolvedLedgerEditReplayInvariantError {
         found: u32,
     },
     CreatureAlreadyFought(ObjectIncarnationRef),
+    RingTemptationMismatch {
+        expected: u32,
+        found: u32,
+    },
     CommanderReturnNotDeclinable(ObjectIncarnationRef),
     TrackedSetRowMismatch(TrackedSetId),
     DecisionTemplatePreconditionMismatch,
@@ -3265,6 +3281,9 @@ impl std::fmt::Display for ResolvedLedgerEditReplayInvariantError {
                 f,
                 "resolved ledger append expected history length {expected}, found {found}"
             ),
+            Self::RingTemptationMismatch { expected, found } => {
+                write!(f, "resolved temptation expected count {expected}, found {found}")
+            }
             Self::CreatureAlreadyFought(fighter) => {
                 write!(f, "resolved fight repeats a recorded fighter: {fighter:?}")
             }
@@ -5869,7 +5888,9 @@ pub(crate) fn ledger_edit_is_invalid(edit: &ResolvedLedgerEdit) -> bool {
         ResolvedLedgerEdit::TriggerFired { .. }
         | ResolvedLedgerEdit::OncePerTurnPermission { .. }
         | ResolvedLedgerEdit::CreatureFought { .. }
+        | ResolvedLedgerEdit::RingTierGained { .. }
         | ResolvedLedgerEdit::CommanderZoneReturnDeclined { .. } => false,
+        ResolvedLedgerEdit::RingTempted { expected_count, .. } => *expected_count == u32::MAX,
         ResolvedLedgerEdit::TrackedSet {
             expected_old,
             resulting,

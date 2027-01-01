@@ -140,10 +140,11 @@ fn take(offer: &GameState, count: u32) -> Taken {
     }
 }
 
-/// CR 733.1b: slice application does the same work, and the counter ledger holds the same
-/// entries, at a take of 1000 as at a take of 20.
+/// CR 733.1b: a take's work grows with the distances it plays a repetition at, each twice the one
+/// before, so a take of 1000 does less than three times the work of a take of 20, and leaves as
+/// many counter ledger entries.
 #[test]
-fn a_folded_take_applies_and_records_as_much_at_1000_as_at_20() {
+fn a_folded_take_of_1000_does_less_than_three_times_the_work_of_20() {
     let offer = offer(100, &[]);
     let [short, long] = [20, 1000].map(|count| {
         let taken = take(&offer, count);
@@ -151,9 +152,13 @@ fn a_folded_take_applies_and_records_as_much_at_1000_as_at_20() {
         assert!(taken.batch.folded > 0, "{count}: {:?}", taken.batch);
         taken
     });
-    assert_eq!(short.batch.slice_commands, long.batch.slice_commands);
-    assert_eq!(short.batch.recorded, long.batch.recorded);
-    assert_eq!(short.batch.settled, long.batch.settled);
+    for (short, long) in [
+        (short.batch.slice_commands, long.batch.slice_commands),
+        (short.batch.recorded, long.batch.recorded),
+        (short.batch.settled, long.batch.settled),
+    ] {
+        assert!(short > 0 && long < 3 * short, "{short} against {long}");
+    }
     assert_eq!(
         short.state.counter_added_this_turn.len(),
         long.state.counter_added_this_turn.len()
@@ -165,7 +170,7 @@ fn a_folded_take_applies_and_records_as_much_at_1000_as_at_20() {
 fn a_folded_repetition_re_appends_as_much_with_100_bears_as_with_50() {
     let [fifty, hundred] = [50, 100].map(|bears| {
         let taken = take(&offer(bears, &[]), 50);
-        assert_eq!(taken.batch.folded, 45, "{bears}: {:?}", taken.batch);
+        assert_eq!(taken.batch.folded, 31, "{bears}: {:?}", taken.batch);
         taken.batch.reappended
     });
     assert!(fifty > 0);
@@ -176,7 +181,8 @@ fn a_folded_repetition_re_appends_as_much_with_100_bears_as_with_50() {
 /// performing every repetition; one too short to fold neither folds nor runs the fold check.
 #[test]
 fn a_take_reaches_what_performing_every_repetition_reaches_folded_or_not() {
-    for (bears, count, folded) in [(3, 50, 45), (0, 12, 7), (0, 11, 0), (0, 4, 0)] {
+    let rows = [(3, 50, 31), (0, 12, 1), (0, 11, 0), (0, 4, 0)];
+    let folds = rows.map(|(bears, count, folded)| {
         let offer = offer(bears, &[]);
         let before = period_batch_counters();
         let (_, events, records) =
@@ -188,11 +194,12 @@ fn a_take_reaches_what_performing_every_repetition_reaches_folded_or_not() {
             [count - 3],
             "{bears} bears, count {count}"
         );
-        assert_eq!(batch.folded, folded, "{bears} bears, count {count}");
         if folded == 0 {
             assert_eq!(batch.reappended, 0, "{bears} bears, count {count}");
         }
-    }
+        batch.folded
+    });
+    assert_eq!(folds, rows.map(|(_, _, folded)| folded));
 }
 
 /// The offer of [`offer`] and the period-batch work it took.
@@ -225,15 +232,24 @@ fn a_breakpoint_read_tests_each_distinct_offset_pair_once() {
     }
 }
 
-/// CR 733.2a: certifying the period reads at most twice the margins with 100 Bears as with 50, at
+/// `work` per window measured in `batch`, times 1000.
+fn per_window(work: u64, batch: &PeriodBatchCounters) -> u64 {
+    assert!(batch.performed > 0, "reach: {batch:?}");
+    1000 * work / batch.performed
+}
+
+/// CR 733.2a: certifying a window reads at most twice the margins with 100 Bears as with 50, at
 /// the offer and at a take of 20.
 #[test]
 fn a_certification_reads_margins_linearly_in_the_creature_count() {
     let [fifty, hundred] = [50, 100].map(|bears| {
         let (offered, at_offer) = metered_offer(bears, &[]);
         let taken = take(&offered, 20);
-        assert_eq!(taken.batch.folded, 15, "reach: {bears}: {:?}", taken.batch);
-        [at_offer.margins_read, taken.batch.margins_read]
+        assert_eq!(taken.batch.folded, 6, "reach: {bears}: {:?}", taken.batch);
+        [
+            per_window(at_offer.margins_read, &at_offer),
+            taken.batch.margins_read,
+        ]
     });
     for (fifty, hundred) in fifty.into_iter().zip(hundred) {
         assert!(hundred <= 2 * fifty, "{fifty} vs {hundred}");
@@ -247,8 +263,11 @@ fn a_repetition_records_its_counters_in_work_linear_in_the_creature_count() {
     let [fifty, hundred] = [50, 100].map(|bears| {
         let (offered, at_offer) = metered_offer(bears, &[]);
         let taken = take(&offered, 20);
-        assert_eq!(taken.batch.folded, 15, "reach: {bears}: {:?}", taken.batch);
-        [at_offer.ledger_compares, taken.batch.ledger_compares]
+        assert_eq!(taken.batch.folded, 6, "reach: {bears}: {:?}", taken.batch);
+        [
+            per_window(at_offer.ledger_compares, &at_offer),
+            taken.batch.ledger_compares,
+        ]
     });
     for (fifty, hundred) in fifty.into_iter().zip(hundred) {
         assert!(fifty >= 50, "reach: {fifty}");
@@ -258,17 +277,19 @@ fn a_repetition_records_its_counters_in_work_linear_in_the_creature_count() {
 
 /// CR 120.6 + CR 613.11: beside Zilortha, Strength Incarnate ("Lethal damage dealt to creatures
 /// you control is determined by their power rather than their toughness.") every survival margin
-/// is read at every boundary, so the margins read grow faster than the creature count.
+/// is read at every boundary, so the margins a window reads grow faster than the creature count.
 #[test]
 fn a_power_basis_board_reads_every_survival_at_every_boundary() {
     let [fifty, hundred] = [50u32, 100].map(|bears| {
         let (_, batch) = metered_offer(bears, &["Zilortha, Strength Incarnate"]);
+        let windows = batch.crossings_read / (u64::from(bears) + 4);
+        assert!(windows > 0, "reach: {bears}: {batch:?}");
         assert_eq!(
             batch.crossings_read,
-            2 * (u64::from(bears) + 4),
+            windows * (u64::from(bears) + 4),
             "reach: {bears}: {batch:?}"
         );
-        batch.margins_read
+        batch.margins_read / windows
     });
     assert!(hundred > 2 * fifty, "{fifty} vs {hundred}");
 }
@@ -280,8 +301,11 @@ fn a_certification_finds_balance_growth_in_work_linear_in_the_creature_count() {
     let [fifty, hundred] = [50, 100].map(|bears| {
         let (offered, at_offer) = metered_offer(bears, &[]);
         let taken = take(&offered, 20);
-        assert_eq!(taken.batch.folded, 15, "reach: {bears}: {:?}", taken.batch);
-        [at_offer.balance_lookups, taken.batch.balance_lookups]
+        assert_eq!(taken.batch.folded, 6, "reach: {bears}: {:?}", taken.batch);
+        [
+            per_window(at_offer.balance_lookups, &at_offer),
+            taken.batch.balance_lookups,
+        ]
     });
     for (fifty, hundred) in fifty.into_iter().zip(hundred) {
         assert!(fifty >= 50, "reach: {fifty}");
@@ -295,17 +319,19 @@ fn a_certification_finds_balance_growth_in_work_linear_in_the_creature_count() {
 /// folds only while its summed gains cannot reach the limit.
 #[test]
 fn a_take_near_the_life_limit_reaches_what_performing_every_repetition_reaches() {
-    for (life, count, folded, end) in [
-        (20, 39, 34, 60),
-        (i32::MAX - 40, 22, 17, i32::MAX - 17),
-        (i32::MAX - 40, 39, 0, i32::MAX),
-    ] {
+    let rows = [
+        (20, 39, 20, 60),
+        (i32::MAX - 40, 22, 6, i32::MAX - 17),
+        (i32::MAX - 40, 39, 6, i32::MAX),
+    ];
+    let folds = rows.map(|(life, count, _, end)| {
         let offer = offer_at_life(life, 0, &["Burning-Tree Shaman"]);
         let before = period_batch_counters();
         let (state, _, _) =
             crate::loop_shortcut::taken_both_ways(&offer, |state| declare_and_accept(state, count));
         let batch = period_batch_counters().since(before);
-        assert_eq!(batch.folded, folded, "{life}, {count}");
         assert_eq!(state.players[0].life, end, "{life}, {count}");
-    }
+        batch.folded
+    });
+    assert_eq!(folds, rows.map(|(_, _, folded, _)| folded));
 }

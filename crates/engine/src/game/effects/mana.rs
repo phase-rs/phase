@@ -670,9 +670,19 @@ pub(crate) fn record_triggered_ability_added_mana(
     let Some(definition_ref) = &ability.trigger_definition_ref else {
         return;
     };
-    state
+    let definition_ref = definition_ref.clone();
+    if state
         .triggered_abilities_added_mana_this_turn
-        .insert((definition_ref.clone(), player));
+        .contains(&(definition_ref.clone(), player))
+    {
+        return;
+    }
+    crate::game::ledger::record_trigger_fired(
+        state,
+        definition_ref,
+        crate::types::resolved_commands::ResolvedTriggerLedgerEdit::AddedMana { player },
+    )
+    .expect("the pair is read as absent from the live set");
 }
 
 fn chosen_mana_types_for_prompt(

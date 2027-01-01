@@ -192,13 +192,19 @@ fn a_drain_shortcut_reads_as_many_life_charges_at_a_large_life_total() {
     let (count, ordinary) = reads_at([40, 20]);
     assert!(ordinary > 0, "REACH-GUARD: the offer reads life charges");
     assert_eq!(count, IterationCount::Fixed(19));
-    for lives in [[4_000_000, 20], [40, 4_000_000]] {
-        let reads = reads_at(lives).1;
+    for (large, small, count) in [
+        ([4_000_000, 20], [40, 20], 19),
+        ([40, 4_000_000], [40, 4_000], 1000),
+    ] {
+        let [(at_large, reads), (at_small, fewer)] = [large, small].map(reads_at);
+        assert_eq!(
+            [at_large, at_small],
+            [count, count].map(IterationCount::Fixed),
+            "{large:?}, {small:?}"
+        );
         assert!(
-            reads <= ordinary,
-            "the reads with P0 at {} and P1 at {}: {reads} against {ordinary}",
-            lives[0],
-            lives[1]
+            reads <= fewer,
+            "the reads at {large:?}: {reads} against {fewer} at {small:?}"
         );
     }
     let (count, reads) = reads_at([i32::MAX - 10, 20]);

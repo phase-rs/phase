@@ -10332,8 +10332,7 @@ fn static_rule_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
             ..
         }
         | StaticMode::DoubleTriggers { .. }
-        // A keyword whose rule may count the turn's events, a mode no rule here consults, or text
-        // no scan reads.
+        // A keyword not shown to read nothing, a mode no rule here consults, or text no scan reads.
         | StaticMode::CastWithKeyword { .. }
         | StaticMode::Protection
         | StaticMode::CantBeDestroyed

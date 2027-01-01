@@ -2044,6 +2044,7 @@ pub(crate) enum Count {
     ActivationsThisTurn(AbilityUsageKey),
     ActivationsThisGame(AbilityUsageKey),
     CrimesThisTurn(PlayerId),
+    RingTemptations(PlayerId),
     DrawsThisTurn(PlayerId),
     DrawsThisStep(PlayerId),
     /// CR 508.3a: how many times this turn the object's incarnation was declared as an attacker.
@@ -2090,6 +2091,9 @@ impl Count {
                     .unwrap_or(0),
             )),
             Self::SpellsCastThisTurn => Some(i128::from(state.spells_cast_this_turn)),
+            Self::RingTemptations(id) => Some(i128::from(
+                state.ring_tempt_count.get(id).copied().unwrap_or(0),
+            )),
             Self::SpellsCastThisGame(id) => Some(i128::from(
                 state.spells_cast_this_game.get(id).copied().unwrap_or(0),
             )),
@@ -2355,6 +2359,20 @@ fn restore_producer_order(value: &mut impl AdvanceOperands) {
             sorted.restore();
         }
     });
+}
+
+/// The entries of `slice` that hold an id-sorted vector; no other record of a slice does.
+fn id_sorted_entries(slice: &RepetitionSlice) -> Rc<[usize]> {
+    let holds = |entry: &Arc<ResolvedCommandJournalEntry>| {
+        let mut held = false;
+        entry
+            .clone()
+            .operands(&mut |operand| held |= matches!(operand, Operand::IdSorted(_)));
+        held
+    };
+    (0..slice.entries.len())
+        .filter(|&at| holds(&slice.entries[at]))
+        .collect()
 }
 
 /// The authority that orders a list's elements, declared where the walk visits the list.
@@ -3166,6 +3184,8 @@ impl AdvanceOperands for ResolvedTokenCreationCommand {
         cause.operands(f);
         // The body is compared whole; a copy of the trigger's own source names it here.
         if let crate::types::resolved_commands::ResolvedTokenBody::Copy { copy, .. } = body {
+            copy.source_id.operands(f);
+            copy.donor.operands(f);
             f(Operand::SourceRead(SourceValue::Id(&mut copy.source_id)));
             if let Some(donor) = &mut copy.donor {
                 f(Operand::SourceRead(SourceValue::Reference(donor)));
@@ -3467,6 +3487,7 @@ fn trigger_ledger_operands(
         ResolvedTriggerLedgerEdit::OncePerTurn
         | ResolvedTriggerLedgerEdit::OncePerGame
         | ResolvedTriggerLedgerEdit::OncePerOpponentPerTurn { opponent: _ }
+        | ResolvedTriggerLedgerEdit::AddedMana { player: _ }
         | ResolvedTriggerLedgerEdit::IndicatedActionTaken { player: _ } => {}
         ResolvedTriggerLedgerEdit::MaxTimesPerTurn { expected_old } => reading(
             f,
@@ -3659,6 +3680,19 @@ impl AdvanceOperands for ResolvedLedgerEditCommand {
                 );
             }
             ResolvedLedgerEdit::CreatureFought { fighter } => fighter.operands(f),
+            ResolvedLedgerEdit::RingTierGained { player: _ } => {}
+            ResolvedLedgerEdit::RingTempted {
+                player,
+                bearer,
+                expected_count,
+            } => {
+                bearer.operands(f);
+                reading(
+                    f,
+                    ReadingSubject::Count(Count::RingTemptations(*player)),
+                    ReadingRef::U32(expected_count),
+                );
+            }
             ResolvedLedgerEdit::CommanderZoneReturnDeclined { commander } => commander.operands(f),
             ResolvedLedgerEdit::CoinFlip { edit: _ } => {}
             ResolvedLedgerEdit::DecisionTemplateKey {
@@ -4583,7 +4617,7 @@ impl AdvanceOperands for ResolvedAbility {
 fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMut(Operand<'_>)) {
     {
         let ResolvedAbility {
-            effect: _,
+            effect,
             targets,
             declares_chosen_group: _,
             reads_chosen_group: _,
@@ -4671,6 +4705,19 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             control_change_instruction: _,
             instruction_card_type: _,
         } = ability;
+        {
+            // CR 603.7c: a delayed trigger's effect names the set its creation bound.
+            if let Effect::ChangeZoneAll { target, .. }
+            | Effect::DestroyAll { target, .. }
+            | Effect::Sacrifice { target, .. } = &mut *effect
+            {
+                if let TargetFilter::TrackedSet { id }
+                | TargetFilter::TrackedSetFiltered { id, .. } = target
+                {
+                    id.operands(f);
+                }
+            }
+        }
         targets.operands(f);
         for incarnation in [source_incarnation, announced_source_incarnation]
             .into_iter()
@@ -4924,7 +4971,7 @@ impl AdvanceOperands for TransientContinuousEffect {
             controller: _,
             timestamp,
             duration: _,
-            affected: _,
+            affected,
             affected_recipient,
             fixed_affected_set,
             modifications: _,
@@ -4941,6 +4988,9 @@ impl AdvanceOperands for TransientContinuousEffect {
         f(Operand::Id(Allocator::ContinuousEffect, id));
         source_id.operands(f);
         f(Operand::Id(Allocator::Timestamp, timestamp));
+        if let TargetFilter::SpecificObject { id } = affected {
+            id.operands(f);
+        }
         affected_recipient.operands(f);
         fixed_affected_set.operands(f);
         duration_subject.operands(f);
@@ -5783,6 +5833,20 @@ impl AdvanceOperands for WaitingFor {
             } => {
                 source_id.operands(f);
             }
+            WaitingFor::ChooseRingBearer { candidates, .. } => f(Operand::Offered(candidates)),
+            WaitingFor::CopyRetarget {
+                copy_id,
+                target_slots,
+                effect_source_id,
+                ..
+            } => {
+                copy_id.operands(f);
+                effect_source_id.operands(f);
+                for slot in target_slots {
+                    slot.current.operands(f);
+                    offered_targets(&mut slot.legal_alternatives, f);
+                }
+            }
             WaitingFor::ReplacementDecisionOrder { player: _, objects } => {
                 objects.operands(f);
             }
@@ -5891,7 +5955,6 @@ impl AdvanceOperands for WaitingFor {
             | WaitingFor::WardSacrificeChoice { .. }
             | WaitingFor::UnlessBlightChoice { .. }
             | WaitingFor::UnlessBounceChoice { .. }
-            | WaitingFor::ChooseRingBearer { .. }
             | WaitingFor::ChooseRoomDoor { .. }
             | WaitingFor::ChooseDungeon { .. }
             | WaitingFor::ChooseDungeonRoom { .. }
@@ -5927,7 +5990,6 @@ impl AdvanceOperands for WaitingFor {
             | WaitingFor::EachPlayerCopyChosenSelection { .. }
             | WaitingFor::KeepWithinTotalPowerChoice { .. }
             | WaitingFor::KeepExactPermanentsChoice { .. }
-            | WaitingFor::CopyRetarget { .. }
             | WaitingFor::AssignCombatDamage { .. }
             | WaitingFor::AssignBlockerDamage { .. }
             | WaitingFor::MoveCountersDistribution { .. }
@@ -5955,6 +6017,7 @@ impl AdvanceOperands for GameAction {
                 mana_type: _,
             } => object_id.operands(f),
             GameAction::ChooseLegend { keep } => keep.operands(f),
+            GameAction::ChooseRingBearer { target } => target.operands(f),
             GameAction::OrderTriggers { order } => {
                 f(Operand::ListOpen);
                 f(Operand::List(ListCarrier {
@@ -6038,7 +6101,6 @@ impl AdvanceOperands for GameAction {
             | GameAction::ChooseUnlessCostBranch { .. }
             | GameAction::ChooseActivationCostBranch { .. }
             | GameAction::PayCombatTax { .. }
-            | GameAction::ChooseRingBearer { .. }
             | GameAction::ChoosePair { .. }
             | GameAction::ChooseDungeon { .. }
             | GameAction::ChooseDungeonRoom { .. }
@@ -7198,6 +7260,7 @@ impl AdvanceOperands for GameEvent {
             Self::ShortcutRepetition {
                 controller: _,
                 repetition,
+                stop: _,
             } => {
                 reading(f, ReadingSubject::Repetition, ReadingRef::U32(repetition));
             }
@@ -8358,7 +8421,7 @@ struct MovedOnto {
 /// pool-positional units (`units.1`) to theirs, every identity moved by `rebase`, and the moved
 /// cards' recorded fields checked on `frame`.
 fn move_onto(
-    template: &RepetitionSlice,
+    template: RepetitionSlice,
     units: (&[Positional], &[PoolPositional]),
     prefix: &SourcePrefix,
     rebase: &Rebase,
@@ -8371,7 +8434,7 @@ fn move_onto(
     let (moved, rows, prefix) = resolve_positions(positional, prefix, frame)?;
     let carried = carried(&moved)?;
     let mint = |_, mut pip| rebase.advance(Allocator::Pip, &mut pip).map(|()| pip);
-    let pool = pool_successors(pool, template, mint, frame)?;
+    let pool = pool_successors(pool, &template, mint, frame)?;
     let slice = advance_identities(template, rebase, &moved, &carried, &pool, frame)?;
     card_fields_hold(&slice, &moved, frame, &rows)?;
     Ok(MovedOnto {
@@ -8387,7 +8450,7 @@ fn move_onto(
 /// pool-positional unit to its successor with its producer and source, and each receipt to
 /// `rebase`'s draw in order.
 fn advance_identities(
-    template: &RepetitionSlice,
+    template: RepetitionSlice,
     rebase: &Rebase,
     moved: &[(Positional, Positional)],
     carried: &[(Positional, Positional)],
@@ -8401,7 +8464,7 @@ fn advance_identities(
             .map(|(_, next)| next)
     };
     let producers = producer_map(pool)?;
-    let payment_sources = payment_sources(template, pool, |id| match successor(id) {
+    let payment_sources = payment_sources(&template, pool, |id| match successor(id) {
         Some((_, next)) => Some(next.id),
         None => {
             let mut value = id.0;
@@ -8410,7 +8473,7 @@ fn advance_identities(
                 .map(|()| ObjectId(value))
         }
     });
-    let mut slice = template.clone();
+    let mut slice = template;
     let mut represented = true;
     let mut draws = rebase.draws.as_deref().map(<[Draw]>::iter);
     slice.operands(&mut |operand| match operand {
@@ -9105,7 +9168,7 @@ impl Measured {
             prefix,
             pool,
         } = move_onto(
-            &first,
+            first.clone(),
             (&cards, &pool_positional(&first, s0)),
             &source_prefix(&start_rows, &cards),
             &Rebase::steady(&Marks::of(s0), &strides),
@@ -9182,7 +9245,7 @@ impl Measured {
         if !self.condition_one() {
             return None;
         }
-        let watches = gather_watches(frames, &self.slice);
+        let (watches, unstated) = gather_stated_watches(frames, &self.slice).unzip();
         let observed = watches.as_deref().unwrap_or_default();
         let mut second = Sampler::start(observed, &self.advanced, s1);
         let applied = self.reapplied(s1, |state| second.sample(state))?;
@@ -9204,7 +9267,10 @@ impl Measured {
                 Some(first)
             }
         };
-        let segment = Segment::measure(frames, holder, watches.as_deref(), second, first);
+        let segment = Segment {
+            unstated: unstated.unwrap_or_default(),
+            ..Segment::measure(frames, holder, watches.as_deref(), second, first)
+        };
         let settles = settles(frames, &self.advanced, &self.strides);
         Some(self.delta_from(frames, segment, settles))
     }
@@ -11662,6 +11728,16 @@ fn command_kind(command: &ResolvedRulesCommand) -> CommandKind {
 /// The watches a segment samples, from `s2` and `slice`, the repetition that ends there; `None`
 /// when a functioning read is unstated or a command ends the segment at its first repetition.
 fn gather_watches(frames: [&GameState; 3], slice: &RepetitionSlice) -> Option<Vec<Watch>> {
+    let (watches, unstated) = gather_stated_watches(frames, slice)?;
+    (!unstated).then_some(watches)
+}
+
+/// The watches of [`gather_watches`] and whether a functioning read beside them is unstated; `None`
+/// when a command ends the segment at its first repetition.
+fn gather_stated_watches(
+    frames: [&GameState; 3],
+    slice: &RepetitionSlice,
+) -> Option<(Vec<Watch>, bool)> {
     fn push(watches: &mut Vec<Watch>, watch: Watch) {
         if !watches.contains(&watch) {
             watches.push(watch);
@@ -11669,13 +11745,17 @@ fn gather_watches(frames: [&GameState; 3], slice: &RepetitionSlice) -> Option<Ve
     }
     let [s0, s1, s2] = frames;
     let mut watches = Vec::new();
+    let mut unstated = false;
     // CR 603.4 + CR 608.2c: a fired trigger's effect conditions are read from its pushed entry
     // below.
     for record in functioning_comparators(s2, DefinitionPart::Gate)
         .into_iter()
         .chain(pushed_comparators(slice, s2))
     {
-        push(&mut watches, Watch::of(WatchKey::Condition(record))?);
+        match Watch::of(WatchKey::Condition(record)) {
+            Some(watch) => push(&mut watches, watch),
+            None => unstated = true,
+        }
     }
     let mut every_permanent = false;
     for command in slice
@@ -11723,7 +11803,7 @@ fn gather_watches(frames: [&GameState; 3], slice: &RepetitionSlice) -> Option<Ve
             }
         }
     }
-    Some(watches)
+    Some((watches, unstated))
 }
 
 /// What an operand of a record names whose watches a write of the record can move.
@@ -12026,6 +12106,8 @@ struct Segment {
     loss: PeriodicDelta,
     /// `None` when the segment ends at its first repetition.
     watches: Option<Vec<SampledWatch>>,
+    /// Whether a condition beside the watches states no comparison to sample.
+    unstated: bool,
 }
 
 impl Segment {
@@ -12077,6 +12159,7 @@ impl Segment {
             holder,
             loss: PeriodicDelta::of_segment(frames, &legs, holder),
             watches: sampled,
+            unstated: false,
         }
     }
 
@@ -12425,7 +12508,7 @@ pub(crate) fn foreign_breakpoint(
             positional,
             segment,
             ..
-        } if segment.watches.is_some() => steady_breakpoint(
+        } if segment.watches.is_some() && !segment.unstated => steady_breakpoint(
             positional,
             segment,
             frame,
@@ -12442,8 +12525,22 @@ pub(crate) fn foreign_breakpoint(
 
 /// CR 733.1b + CR 704.3: the first repetition, counted from `frame` (1 is the next), within
 /// `horizon`, that must be performed rather than applied; `Some(1)` on a frame the delta does not
-/// apply from. A repetition a grouped delta cannot re-base is named too.
+/// apply from or where a condition it reads is unstated. A repetition a grouped delta cannot
+/// re-base is named too.
 pub fn first_breakpoint(delta: &CertifiedDelta, frame: &GameState, horizon: u32) -> Option<u32> {
+    if delta.reads_unstated() {
+        return Some(1);
+    }
+    stated_breakpoint(delta, frame, horizon)
+}
+
+/// [`first_breakpoint`] by what the delta states alone: a condition it reads and cannot state is
+/// left to the repetitions a checked application plays.
+pub(crate) fn stated_breakpoint(
+    delta: &CertifiedDelta,
+    frame: &GameState,
+    horizon: u32,
+) -> Option<u32> {
     if !delta.starts_at(frame) {
         return Some(1);
     }
@@ -12470,17 +12567,20 @@ pub(crate) enum Batched {
     /// `k` repetitions applied; the next could not be re-based for a reason that is neither an
     /// unknown key nor a crossing, so it and every later one are performed.
     Ended(u32),
+    /// `k` repetitions applied; one within twice as many, played, did not do what the delta says.
+    Differs(u32),
     /// The application refused, and the state is the frame again.
     Refused,
 }
 
 /// CR 733.1b + CR 733.2a: applies the repetitions after those `delta` was certified over, from
 /// `state`, up to the first within `horizon` that must be performed, leaving `state` at the end of
-/// the last one applied. A frame the delta does not apply from applies none.
+/// the last one applied, as `checks` finds it. A frame the delta does not apply from applies none.
 pub(crate) fn apply_to_breakpoint(
     delta: &CertifiedDelta,
     state: &mut GameState,
     horizon: u32,
+    checks: crate::game::period_batch::Checks<'_>,
 ) -> Batched {
     if !delta.starts_at(state) {
         return Batched::Applied(0);
@@ -12513,10 +12613,12 @@ pub(crate) fn apply_to_breakpoint(
     let k = breakpoint.map_or(horizon, |breakpoint| breakpoint.saturating_sub(1));
     if k >= 1 {
         let restore = state.clone();
-        if crate::game::period_batch::commit(state, delta, k).is_err() {
-            *state = restore;
-            return Batched::Refused;
-        }
+        return crate::game::period_batch::commit_checked(state, delta, k, checks).unwrap_or_else(
+            |_| {
+                *state = restore;
+                Batched::Refused
+            },
+        );
     }
     Batched::Applied(k)
 }
@@ -12621,6 +12723,12 @@ fn grouped_walk(
 }
 
 impl CertifiedDelta {
+    /// Whether a condition a repetition reads states no comparison
+    /// ([`crate::game::ability_scan::ComparatorRead::Unstated`]).
+    pub(crate) fn reads_unstated(&self) -> bool {
+        matches!(&self.stride, Stride::Steady { segment, .. } if segment.unstated)
+    }
+
     pub fn leaf(&self) -> GrowthLeaf {
         match &self.stride {
             Stride::Steady { leaf, .. } => *leaf,
@@ -12721,6 +12829,7 @@ impl CertifiedDelta {
                 strides,
                 plan,
                 template: template.clone(),
+                sorted: id_sorted_entries(template),
                 marks: template_marks.clone(),
                 positional: positional.clone(),
                 carried: carried.clone(),
@@ -12749,6 +12858,7 @@ impl CertifiedDelta {
 }
 
 /// The last applied repetition of a certified delta, which the next one advances from.
+#[derive(Clone)]
 pub(crate) struct Advancing<'a>(Next<'a>);
 
 /// Records of the repetition an [`Advancing`] last advanced, moved later repetitions on by the
@@ -12771,7 +12881,7 @@ impl Carry<'_> {
     ) -> Result<RepetitionSlice, BatchRefusal> {
         const REFUSED: BatchRefusal = BatchRefusal::Unrepresentable;
         let rebase = Rebase::steady_by(&self.marks, self.strides, steps).ok_or(REFUSED)?;
-        let mut slice = advance_identities(&self.records, &rebase, &[], &[], &[], frame)?;
+        let mut slice = advance_identities(self.records.clone(), &rebase, &[], &[], &[], frame)?;
         let steps = i128::from(steps);
         let repetition = self.repetition.checked_add(steps).ok_or(REFUSED)?;
         advance_slots(&mut slice, &[], &self.plan, &self.growth, repetition, steps)?;
@@ -12781,11 +12891,15 @@ impl Carry<'_> {
 
 // One per walk or application, never in a collection, so boxing would only add an allocation.
 #[allow(clippy::large_enum_variant)]
+#[derive(Clone)]
 enum Next<'a> {
     Steady {
         strides: &'a Strides,
         plan: &'a [Planned],
+        /// Taken by each advance, so no other holder makes one copy its records.
         template: RepetitionSlice,
+        /// The entries [`restore_producer_order`] can change.
+        sorted: Rc<[usize]>,
         marks: Marks,
         positional: Vec<Positional>,
         carried: Vec<Carried>,
@@ -12820,6 +12934,7 @@ impl Advancing<'_> {
                 strides,
                 plan,
                 template,
+                sorted,
                 marks,
                 positional,
                 carried,
@@ -12834,7 +12949,7 @@ impl Advancing<'_> {
                     prefix: next_prefix,
                     pool: next_pool,
                 } = move_onto(
-                    template,
+                    std::mem::take(template),
                     (positional, pool),
                     prefix,
                     &Rebase::steady(marks, strides),
@@ -12854,7 +12969,9 @@ impl Advancing<'_> {
                 // The next advance walks the template in the plan's order, so only the result is
                 // sorted.
                 *template = slice.clone();
-                restore_producer_order(&mut slice);
+                for &entry in sorted.iter() {
+                    restore_producer_order(&mut slice.entries[entry]);
+                }
                 *marks = Marks::of(frame);
                 *positional = next_positional;
                 *carried = next_carried;
@@ -13695,7 +13812,7 @@ fn rebase(
     let MovedOnto {
         mut slice, moved, ..
     } = move_onto(
-        &template.slice,
+        template.slice.clone(),
         (&side.cards, &side.pool),
         &side.prefix,
         &rebase,
@@ -14298,6 +14415,7 @@ mod tests {
                 ..Default::default()
             },
             watches,
+            unstated: false,
         };
         let watch = |margins, offsets| {
             Some(vec![SampledWatch {
@@ -14353,6 +14471,7 @@ mod tests {
                 ..Default::default()
             },
             watches: Some(Vec::new()),
+            unstated: false,
         };
         let read = |crossings| steady_breakpoint(&[], &segment, &state, 20, crossings);
         assert_eq!(read(Crossings::Every), Some(2));
@@ -15209,7 +15328,7 @@ mod tests {
             departure: crate::analysis::resource::LibraryDeparture::Mill,
         };
         let advanced = advance_identities(
-            &template,
+            template.clone(),
             &Rebase::steady(&Marks::of(&s1), &strides),
             &[(positional(card, 0), positional(successor, 3))],
             &[],
@@ -15439,7 +15558,7 @@ mod tests {
             departure: crate::analysis::resource::LibraryDeparture::Mill,
         };
         let mut advanced = advance_identities(
-            &template,
+            template.clone(),
             &Rebase::steady(&Marks::of(&s1), &strides),
             &[(positional(card, 0), positional(successor, 3))],
             &[],
@@ -16915,7 +17034,7 @@ mod tests {
         assert!(pool_positional(&a, &s0).is_empty());
         let strides = Strides::measure(&s0, &s1).expect("every mark moved forward");
         let advanced = advance_identities(
-            &a,
+            a.clone(),
             &Rebase::steady(&Marks::of(&s0), &strides),
             &[],
             &[],
@@ -17347,7 +17466,10 @@ pub(crate) mod position_eq_tests {
             .expect("the Ring tempts P0");
         assert_eq!(after.ring_tempt_count[&P0], 5);
         assert!(!repetition_states_equal(&before, &after));
-        assert_eq!(reported(&before, &after), ["ring_tempt_count"]);
+        assert_eq!(
+            reported(&before, &after),
+            ["resolved_rules_journal", "ring_tempt_count"]
+        );
     }
 
     /// CR 607.2a: Borg Cube ("Whenever this Spacecraft enters or attacks, assimilate a creature
@@ -17635,6 +17757,72 @@ mod breakpoint_tests {
             .filter_map(|entry| entry.command.clone())
             .collect();
         (commands, gather_watches([&before, &before, &after], &slice))
+    }
+
+    /// CR 608.2c + CR 733.2a: Prismari Pianist's "If that spell's mana value is 5 or greater" is
+    /// read by every Sprout Swarm and stated by none: the breakpoint is the next repetition,
+    /// nothing foreign is named, and what the segment does state names none. Epic Struggle's twenty
+    /// creatures beside it are stated, and named.
+    #[test]
+    fn a_condition_a_segment_cannot_state_is_left_out_of_its_stated_breakpoint() {
+        const STRUGGLE: &str = "At the beginning of your upkeep, if you control twenty or more creatures, you win the game.";
+        let p0 = PlayerId(0);
+        let creatures = |state: &GameState| state.battlefield.len();
+        let breakpoints = |struggle: bool| {
+            let db = crate::test_support::shared_card_db();
+            let mut scenario = GameScenario::new_n_player(2, 7);
+            scenario.at_phase(Phase::PreCombatMain);
+            for name in ["Witherbloom, the Balancer", "Prismari Pianist"] {
+                scenario.add_real_card(p0, name, Zone::Battlefield, db);
+            }
+            let mut green = scenario.add_creature(p0, "Saproling", 1, 1).id();
+            for _ in 0..3 {
+                scenario.add_creature(p0, "Saproling", 1, 1);
+            }
+            if struggle {
+                scenario.add_enchantment_from_oracle(p0, "Epic Struggle", STRUGGLE);
+            }
+            let sprout = scenario.add_real_card(p0, "Sprout Swarm", Zone::Hand, db);
+            let mut runner = scenario.build();
+            let state = runner.state_mut();
+            for id in state.battlefield.clone() {
+                let object = state.objects.get_mut(&id).expect("a permanent");
+                if object.name == "Saproling" {
+                    object.color = vec![crate::types::mana::ManaColor::Green];
+                }
+            }
+            let mut frames = Vec::new();
+            for _ in 0..6 {
+                runner
+                    .cast(sprout)
+                    .accept_optional()
+                    .convoke_with(&[green])
+                    .commit()
+                    .resolve();
+                let state = runner.state();
+                green = (state.battlefield.iter().copied())
+                    .filter(|id| state.objects[id].name == "Saproling")
+                    .max()
+                    .expect("a Saproling");
+                frames.push(state.clone());
+            }
+            let frame = &frames[5];
+            let delta = certify([&frames[3], &frames[4], frame], GameState::clone, p0)
+                .expect("reach: the casts certify");
+            assert_eq!(creatures(frame), creatures(&frames[4]) + 2, "reach");
+            assert_eq!(first_breakpoint(&delta, frame, 100), Some(1));
+            assert_eq!(
+                foreign_breakpoint(&delta, frame, 100),
+                ForeignCrossing::Unread
+            );
+            (
+                stated_breakpoint(&delta, frame, 100),
+                creatures(frame) - usize::from(struggle),
+            )
+        };
+        assert_eq!(breakpoints(false).0, None);
+        let (named, held) = breakpoints(true);
+        assert_eq!(named, Some((20 - held as u32).div_ceil(2)));
     }
 
     /// CR 701.24a: Elixir of Immortality ("{2}, {T}: You gain 5 life. Shuffle this artifact and
@@ -18035,13 +18223,13 @@ mod grouped_tests {
         let strides = Strides::measure(&before, &after).expect("every mark moved forward");
         let rebase = Rebase::steady(&Marks::of(&before), &strides);
         assert_eq!(
-            advance_identities(&slice, &rebase, &[], &[], &[], &after).map(drop),
+            advance_identities(slice.clone(), &rebase, &[], &[], &[], &after).map(drop),
             Err(BatchRefusal::Unrepresentable)
         );
         slice
             .entries
             .retain(|entry| !matches!(entry.command, Some(ResolvedRulesCommand::RandomDraw(_))));
-        assert!(advance_identities(&slice, &rebase, &[], &[], &[], &after).is_ok());
+        assert!(advance_identities(slice.clone(), &rebase, &[], &[], &[], &after).is_ok());
     }
 
     fn with_objects(next_object_id: u64) -> GameState {

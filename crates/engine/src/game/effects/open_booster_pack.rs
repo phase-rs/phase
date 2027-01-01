@@ -57,7 +57,8 @@ pub fn resolve(
     // open nothing rather than fail the whole resolution.
     let pack = {
         let shelf = state.booster_shelf.clone();
-        let Some(pack) = boosters::open_pack(&shelf, state.rng.draw(RandomDraw::Outcome)) else {
+        let Some(pack) = boosters::open_pack(&shelf, &mut state.rng.draw(RandomDraw::Outcome))
+        else {
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::OpenBoosterPack,
                 source_id: ability.source_id,

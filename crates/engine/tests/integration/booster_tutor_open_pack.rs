@@ -532,7 +532,7 @@ fn cube_source_sizes_refill_without_replacement_and_empty_or_missing_stay_bounde
         let mut direct_rng = runner.state().rng.clone();
         assert!(boosters::open_pack(
             &runner.state().booster_shelf,
-            direct_rng.draw(engine::types::game_state::RandomDraw::Outcome)
+            &mut direct_rng.draw(engine::types::game_state::RandomDraw::Outcome)
         )
         .is_none());
         assert_eq!(

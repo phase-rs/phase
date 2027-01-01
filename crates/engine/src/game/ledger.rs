@@ -831,6 +831,14 @@ pub fn apply_resolved_ledger_edit(
                     return Err(ResolvedLedgerEditReplayInvariantError::TriggerAlreadyRecorded);
                 }
             }
+            ResolvedTriggerLedgerEdit::AddedMana { player } => {
+                if !state
+                    .triggered_abilities_added_mana_this_turn
+                    .insert((trigger.clone(), *player))
+                {
+                    return Err(ResolvedLedgerEditReplayInvariantError::TriggerAlreadyRecorded);
+                }
+            }
             // CR 603.2h: the source's controller took this ability's indicated action.
             ResolvedTriggerLedgerEdit::IndicatedActionTaken { player } => {
                 if !state
@@ -1044,6 +1052,30 @@ pub fn apply_resolved_ledger_edit(
                 if newly_any | newly_kind {
                     state.layers_dirty.mark_full();
                 }
+            }
+        }
+        ResolvedLedgerEdit::RingTierGained { player } => {
+            let level = state.ring_level.entry(*player).or_insert(0);
+            *level = (*level + 1).min(crate::game::effects::ring::RING_LEVEL_CAP);
+        }
+        ResolvedLedgerEdit::RingTempted {
+            player,
+            bearer,
+            expected_count,
+        } => {
+            let count = state.ring_tempt_count.entry(*player).or_default();
+            if *count != *expected_count || ledger_edit_is_invalid(&command.edit) {
+                return Err(
+                    ResolvedLedgerEditReplayInvariantError::RingTemptationMismatch {
+                        expected: *expected_count,
+                        found: *count,
+                    },
+                );
+            }
+            *count += 1;
+            if let Some(bearer) = bearer {
+                state.ring_bearer.insert(*player, Some(*bearer));
+                crate::game::layers::mark_layers_full(state);
             }
         }
         ResolvedLedgerEdit::CreatureFought { fighter } => {

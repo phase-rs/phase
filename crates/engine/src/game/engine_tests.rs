@@ -14060,6 +14060,7 @@ fn elide_middle_repetitions_keeps_the_ends_and_each_departure_between() {
     let marker = |repetition| GameEvent::ShortcutRepetition {
         controller: P0,
         repetition,
+        stop: None,
     };
     let step = |count| GameEvent::CardsDrawn {
         player_id: P0,

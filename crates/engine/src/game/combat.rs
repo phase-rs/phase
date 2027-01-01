@@ -5360,6 +5360,53 @@ pub fn complete_blocker_proposal(
     crate::types::actions::GameAction::DeclareBlockers { assignments }
 }
 
+/// CR 509.1a: two whole declarations of `player`'s among the blocks of `targets`: the one that
+/// blocks only what must be blocked, and that one with further attackers blocked, the most power
+/// first, each by the fewest creatures that may block it, while the declaration stays legal.
+pub(crate) fn fewest_and_most_blocks(
+    state: &GameState,
+    player: PlayerId,
+    targets: &HashMap<ObjectId, Vec<ObjectId>>,
+) -> [Vec<(ObjectId, ObjectId)>; 2] {
+    let complete = |blocks: &[(ObjectId, ObjectId)]| match complete_blocker_proposal(
+        state,
+        player,
+        blocks,
+        CombatTaxPosture::Refuse,
+    ) {
+        crate::types::actions::GameAction::DeclareBlockers { assignments } => assignments,
+        _ => Vec::new(),
+    };
+    let fewest = complete(&[]);
+    let mut most = fewest.clone();
+    let mut attackers: Vec<ObjectId> = targets.values().flatten().copied().collect();
+    let power = |id: &ObjectId| state.objects.get(id)?.power(Reader::Outside);
+    attackers.sort_unstable_by_key(|id| (std::cmp::Reverse(power(id)), *id));
+    attackers.dedup();
+    for attacker in attackers {
+        if most.iter().any(|(_, blocked)| *blocked == attacker) {
+            continue;
+        }
+        let mut free: Vec<_> = (targets.iter())
+            .filter(|(_, blocks)| blocks.contains(&attacker))
+            .filter(|(id, _)| !most.iter().any(|(blocker, _)| blocker == *id))
+            .map(|(id, blocks)| (blocks.len(), *id))
+            .collect();
+        // The one with the fewest other attackers to block goes first, so the others stay free.
+        free.sort_unstable();
+        let gang = free
+            .iter()
+            .take(min_blockers_required(state, attacker) as usize);
+        let more: Vec<_> = (most.iter().copied())
+            .chain(gang.map(|(_, id)| (*id, attacker)))
+            .collect();
+        if complete(&more) == more {
+            most = more;
+        }
+    }
+    [fewest, most]
+}
+
 /// Upper bound on candidate declarations `find_blocker_proposal` examines, so a
 /// wide board with no preferred declaration stays bounded.
 pub const MAX_PREFERRED_BLOCKER_PROPOSALS: usize = 1024;
@@ -17720,6 +17767,29 @@ mod tests {
         state.turn_number = 2;
         state.active_player = PlayerId(0);
         state
+    }
+
+    /// CR 509.1a: of three attackers two creatures block the two strongest, the strongest first,
+    /// and where nothing must be blocked the fewest is none.
+    #[test]
+    fn the_most_blocks_name_every_blocker_the_strongest_attacker_first() {
+        let mut state = setup();
+        let [weak, strong, middle] =
+            [1, 5, 3].map(|power| create_creature(&mut state, PlayerId(0), "Attacker", power, 5));
+        let blockers =
+            [(); 2].map(|()| create_creature(&mut state, PlayerId(1), "Grizzly Bears", 2, 2));
+        state.combat = Some(CombatState {
+            attackers: [weak, strong, middle]
+                .map(|id| AttackerInfo::attacking_player(id, PlayerId(1)))
+                .to_vec(),
+            ..Default::default()
+        });
+        crate::game::layers::evaluate_layers(&mut state);
+        let targets = get_valid_block_targets(&state);
+        assert_eq!(targets.len(), 2, "reach: both may block");
+        let [fewest, most] = fewest_and_most_blocks(&state, PlayerId(1), &targets);
+        assert_eq!(fewest, []);
+        assert_eq!(most, [(blockers[0], strong), (blockers[1], middle)]);
     }
 
     #[test]

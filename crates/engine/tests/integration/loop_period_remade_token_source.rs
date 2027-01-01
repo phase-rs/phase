@@ -361,6 +361,7 @@ pub(crate) fn markers(events: &[GameEvent]) -> Vec<(PlayerId, u32)> {
             GameEvent::ShortcutRepetition {
                 controller,
                 repetition,
+                ..
             } => Some((*controller, *repetition)),
             _ => None,
         })
@@ -1468,10 +1469,12 @@ fn a_take_of_the_bats_capture_keeps_each_seat_that_leaves_in_an_elided_repetitio
     let first = at(&GameEvent::ShortcutRepetition {
         controller: P0,
         repetition: 1,
+        stop: None,
     });
     let last = at(&GameEvent::ShortcutRepetition {
         controller: P0,
         repetition: BOUND,
+        stop: None,
     });
     let lost = |player_id| GameEvent::PlayerLost {
         player_id,

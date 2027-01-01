@@ -466,7 +466,7 @@ fn place_conjured_in_library(
                 // slots available after this insert. Delegates to the single
                 // authority so zone-pipeline exhaustiveness arms stay identical.
                 let slot = zones::random_top_slot_index(
-                    state.rng.draw(RandomDraw::Placement),
+                    &mut state.rng.draw(RandomDraw::Placement),
                     window,
                     head.len() + 1,
                 );

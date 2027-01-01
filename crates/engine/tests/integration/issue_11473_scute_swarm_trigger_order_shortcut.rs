@@ -59,6 +59,7 @@ fn assert_original_scute_resolution_order_preserved(
             GameEvent::ShortcutRepetition {
                 controller,
                 repetition,
+                ..
             } => {
                 assert_eq!(
                     *controller, P0,

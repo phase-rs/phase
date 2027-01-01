@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use rand::SeedableRng;
+use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -153,6 +153,37 @@ pub struct GameRng {
     high_water: u128,
     /// Outcome draws made through this generator; not part of the game's identity.
     outcome_draws: u64,
+    /// What gives the outcomes in the generator's place, in a play-out.
+    fixed: Option<FixedOutcomes>,
+}
+
+/// Outcomes that are each the first of the possible ones, or the last, in turns of eight, so an
+/// effect repeated until it gives another ends.
+#[derive(Clone, Debug)]
+struct FixedOutcomes {
+    word: u64,
+    /// The generator's outcome draws when they were fixed.
+    from: u64,
+    drawn: u64,
+}
+
+impl RngCore for FixedOutcomes {
+    fn next_u32(&mut self) -> u32 {
+        self.next_u64() as u32
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.drawn += 1;
+        if self.drawn % 16 < 8 {
+            self.word
+        } else {
+            !self.word
+        }
+    }
+
+    fn fill_bytes(&mut self, bytes: &mut [u8]) {
+        bytes.fill(self.next_u64() as u8);
+    }
 }
 
 impl GameRng {
@@ -161,6 +192,7 @@ impl GameRng {
             generator: ChaCha20Rng::seed_from_u64(seed),
             high_water: 0,
             outcome_draws: 0,
+            fixed: None,
         }
     }
 
@@ -168,11 +200,25 @@ impl GameRng {
         self.high_water
     }
 
-    pub fn draw(&mut self, kind: RandomDraw) -> &mut ChaCha20Rng {
+    pub fn draw(&mut self, kind: RandomDraw) -> &mut (impl RngCore + ?Sized) {
+        let mut source: &mut dyn RngCore = &mut self.generator;
         if kind == RandomDraw::Outcome {
             self.outcome_draws += 1;
+            if let Some(fixed) = &mut self.fixed {
+                // A recorded draw's receipt spans at least one word.
+                source.next_u32();
+                fixed.drawn = self.outcome_draws - fixed.from;
+                source = fixed;
+            }
         }
-        &mut self.generator
+        source
+    }
+
+    /// The outcomes drawn from here on are their first, where `word` is all zeros, or their last,
+    /// where it is all ones.
+    pub(crate) fn fix_outcomes(&mut self, word: u64) {
+        let (from, drawn) = (self.outcome_draws, 0);
+        self.fixed = Some(FixedOutcomes { word, from, drawn });
     }
 
     pub fn outcome_draws(&self) -> u64 {

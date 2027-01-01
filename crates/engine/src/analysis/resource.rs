@@ -2691,9 +2691,8 @@ impl PredictedDeparture {
     }
 }
 
-/// CR 733.2a: the most of `count` repetitions `holder` survives, so a suggested count never
-/// eliminates the proposer; only the last entry is read because a count stops at the holder's
-/// crossing.
+/// CR 733.2a: the most of `count` repetitions `holder` survives; only the last entry is read
+/// because a count stops at the holder's crossing.
 pub(crate) fn survived_repetitions(
     count: u32,
     departures: &[PredictedDeparture],
@@ -3602,6 +3601,14 @@ impl ResourceVector {
                 || self.tokens_created_by_any_controller() > 0)
     }
 
+    /// CR 118.3 + CR 106.4: this delta without the mana `player`'s own pool loses across it; `None`
+    /// where that pool loses none.
+    pub(crate) fn paid_from_pool_of(&self, player: PlayerId) -> Option<Self> {
+        let mut paid = self.clone();
+        (paid.mana).retain(|&(seat, _), n| seat != player || *n >= 0);
+        (paid.mana.len() < self.mana.len()).then_some(paid)
+    }
+
     /// CR 119.3: `controller`'s own life falls across the cycle.
     pub(crate) fn life_falls_for(&self, controller: PlayerId) -> bool {
         self.life.get(&controller).is_some_and(|&n| n < 0)
@@ -3992,8 +3999,10 @@ pub(crate) fn cost_modifier_reads_changed_projected_resource(
                 return true;
             };
             multipliers.into_iter().any(|qty| {
-                resolve_cost_multiplier(prior, before.controller, *id, qty)
-                    != resolve_cost_multiplier(current, after.controller, *id, qty)
+                prior.players.iter().any(|payer| {
+                    resolve_cost_multiplier(prior, before.controller, payer.id, *id, qty)
+                        != resolve_cost_multiplier(current, after.controller, payer.id, *id, qty)
+                })
             })
         })
 }
@@ -4025,19 +4034,21 @@ fn projected_cost_multipliers<'a>(
 }
 
 /// CR 601.2f: one cost modifier's multiplier, priced on `state` exactly as cost determination
-/// prices it — the source's controller is the payer whose journal the multiplier reads.
+/// prices it for `payer`, who casts the spell the modifier prices.
 fn resolve_cost_multiplier(
     state: &GameState,
     controller: PlayerId,
+    payer: PlayerId,
     source: ObjectId,
     qty: &QuantityRef,
 ) -> i32 {
-    use crate::game::quantity::{resolve_quantity_with_ctx, QuantityContext};
-    resolve_quantity_with_ctx(
+    crate::game::quantity::resolve_quantity_with_spell(
         state,
         &crate::types::ability::QuantityExpr::Ref { qty: qty.clone() },
         controller,
-        QuantityContext::new(source),
+        source,
+        source,
+        payer,
     )
 }
 
@@ -6008,7 +6019,13 @@ pub(crate) fn resource_recurrence_covers(
         without_departed_referent_triggers(prior),
         without_departed_referent_triggers(current),
     );
-    let (prior, current) = (prior.as_ref(), current.as_ref());
+    // CR 733.2a: a proposed period whose price moves is counted by performing it, so the price is
+    // no part of what its frames must share.
+    let repriced = executed.and_then(|_| without_moving_prices(prior.as_ref(), current.as_ref()));
+    let (prior, current) = match &repriced {
+        Some([prior, current]) => (prior, current),
+        None => (prior.as_ref(), current.as_ref()),
+    };
     let buried = floors.map(|(fp, fc)| (buried_ids(prior, fp), buried_ids(current, fc)));
     let buried = buried.as_ref();
     if let Some(cover) = certifying_cover(prior, current, caster, buried, executed) {
@@ -6016,6 +6033,28 @@ pub(crate) fn resource_recurrence_covers(
     }
     let (prior, current) = without_spend(prior, current, caster)?;
     certifying_cover(&prior, &current, caster, buried, executed).map(|_| PairCover::Spend)
+}
+
+/// CR 601.2f: the pair with the cost modifiers that count set aside from both frames where the
+/// price of one moved across it; `None` where none did.
+fn without_moving_prices(prior: &GameState, current: &GameState) -> Option<[GameState; 2]> {
+    if !cost_modifier_reads_changed_projected_resource(prior, current) {
+        return None;
+    }
+    Some([prior, current].map(|state| {
+        let mut frame = state.clone();
+        for id in state.objects.keys() {
+            if projected_cost_multipliers(*id, prior, current).is_empty() {
+                continue;
+            }
+            if let Some(object) = frame.objects.get_mut(id) {
+                object
+                    .static_definitions
+                    .retain(|def| static_mode_projected_count(&def.mode).is_none());
+            }
+        }
+        frame
+    }))
 }
 
 /// The entries below `floor`, by id, so a later removal from the frame cannot shift which are
@@ -19775,6 +19814,37 @@ mod tests {
             !loop_states_equal_modulo_resources(&before, &energy_paid),
             "CR 107.14 + CR 601.2f: the journal the live modifier reads MOVED ⇒ REJECT"
         );
+    }
+
+    /// CR 601.2f + CR 733.2a: a price that moves between two frames is no part of what they must
+    /// share for a period counted by performing it, and still is for a draw (CR 104.4b).
+    #[test]
+    fn a_moving_price_is_set_aside_only_for_a_performed_period() {
+        use crate::types::mana::ManaCost;
+        use crate::types::statics::{CostModifyMode, CostReductionReach};
+        let mut prior = GameState::new_two_player(7);
+        inert_token(&mut prior, 600, 0, "Rakdos, Lord of Riots");
+        let rakdos = prior.objects.get_mut(&ObjectId(600)).unwrap();
+        rakdos
+            .static_definitions
+            .push(StaticDefinition::new(StaticMode::ModifyCost {
+                mode: CostModifyMode::Reduce,
+                amount: ManaCost::generic(1),
+                spell_filter: None,
+                dynamic_count: Some(QuantityRef::EnergyPaidOrLostThisTurn),
+                reach: CostReductionReach::SpillsToGeneric,
+            }));
+        let mut current = prior.clone();
+        current.players[0].energy_paid_or_lost_this_turn = 2;
+        assert!(
+            cost_modifier_reads_changed_projected_resource(&prior, &current),
+            "reach: the price moved"
+        );
+        let covers = |executed: Option<&ExecutedSources>| {
+            resource_recurrence_covers(&prior, &current, PlayerId(0), None, executed).is_some()
+        };
+        assert!(covers(Some(&ExecutedSources::default())));
+        assert!(!covers(None));
     }
 
     /// CR 601.2f + CR 733.2a: the period tie is NOT a "the source must cast itself" carve-out.

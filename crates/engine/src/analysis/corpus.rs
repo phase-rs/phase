@@ -471,7 +471,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Narset's Reversal", "Twinning Staff", "Archmage Emeritus"],
             family: ResourceFamily::Draw,
             win_kind: WinKind::Advantage,
-            spec: offer(13, drive_reversal_staff_emeritus),
+            spec: offer(9, drive_reversal_staff_emeritus),
         },
         ComboRow {
             name: "Aggravated Assault + Sword of Feast and Famine",
@@ -3032,10 +3032,16 @@ fn offer_frame(
     })
 }
 
-/// Each offering driven row's name and the offer frame of its reading.
-pub fn driven_offers(db: &CardDatabase) -> Vec<(&'static str, GameState)> {
+/// Every `parts`-th offering driven row's name and the offer frame of its reading, from row `part`.
+pub fn driven_offers(
+    db: &CardDatabase,
+    part: usize,
+    parts: usize,
+) -> Vec<(&'static str, GameState)> {
     CORPUS
         .iter()
+        .skip(part)
+        .step_by(parts)
         .filter_map(|row| match &row.spec {
             RowSpec::Driven { driver, .. } => {
                 offer_frame(db, MAIN, *driver).map(|frame| (row.name, frame))
@@ -4799,21 +4805,30 @@ fn drive_onyx_smog(db: &CardDatabase) -> Option<Driven> {
 /// Chain of Smog's copies aimed at P0's empty hand, each firing Witherbloom Apprentice's
 /// "Magecraft — Whenever you cast or copy an instant or sorcery spell, each opponent loses 1 life",
 /// declining every precast copy offer.
-fn drive_witherbloom_smog(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn witherbloom_smog_board(db: &CardDatabase) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     put(&mut sc, db, P0, "Witherbloom Apprentice", Zone::Battlefield)?;
     put(&mut sc, db, P0, "Chain of Smog", Zone::Hand)?;
     put_n(&mut sc, db, P0, "Swamp", Zone::Battlefield, 2)?;
-    played(finish(sc), 40, cast_chain_of_smog, |s, a| {
-        chain_of_smog_score(s, a)
-            + 9 * i32::from(matches!(
-                a,
-                GameAction::PrecastCopyShortcut {
-                    response: PrecastCopyShortcutResponse::Decline,
-                    ..
-                }
-            ))
+    Some(Board {
+        runner: finish(sc),
+        stop: 40,
+        play: cast_chain_of_smog,
+        score: |s, a| {
+            chain_of_smog_score(s, a)
+                + 9 * i32::from(matches!(
+                    a,
+                    GameAction::PrecastCopyShortcut {
+                        response: PrecastCopyShortcutResponse::Decline,
+                        ..
+                    }
+                ))
+        },
     })
+}
+
+fn drive_witherbloom_smog(db: &CardDatabase) -> Option<Driven> {
+    witherbloom_smog_board(db)?.played()
 }
 
 fn cast_chain_of_smog(state: &GameState) -> Option<GameAction> {
@@ -4928,16 +4943,16 @@ fn drive_oak_denizen(db: &CardDatabase) -> Option<Driven> {
 
 /// Twinflame on Grizzly Bears held on the stack while Dualcaster Mage's "When this creature enters,
 /// copy target instant or sorcery spell" copies it onto each new Dualcaster.
-fn drive_dualcaster_twinflame(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn dualcaster_twinflame_board(db: &CardDatabase) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     put(&mut sc, db, P0, "Grizzly Bears", Zone::Battlefield)?;
     put(&mut sc, db, P0, "Twinflame", Zone::Hand)?;
     put(&mut sc, db, P0, "Dualcaster Mage", Zone::Hand)?;
     put_n(&mut sc, db, P0, "Mountain", Zone::Battlefield, 5)?;
-    played(
-        finish(sc),
-        40,
-        |s| {
+    Some(Board {
+        runner: finish(sc),
+        stop: 40,
+        play: |s| {
             if !holds_priority(s) {
                 return None;
             }
@@ -4949,13 +4964,17 @@ fn drive_dualcaster_twinflame(db: &CardDatabase) -> Option<Driven> {
                 None
             }
         },
-        |s, a| {
+        score: |s, a| {
             names_id(a, newest(s, "Dualcaster Mage")) * 4
                 + names_card(s, a, "Twinflame") * 2
                 + names_card(s, a, "Grizzly Bears")
                 + accepts(a)
         },
-    )
+    })
+}
+
+fn drive_dualcaster_twinflame(db: &CardDatabase) -> Option<Driven> {
+    dualcaster_twinflame_board(db)?.played()
 }
 
 /// Saheeli Rai's "[−2]: Create a token that's a copy of target artifact or creature you control"
@@ -5065,6 +5084,9 @@ fn drive_parun_ophidian(db: &CardDatabase) -> Option<Driven> {
 /// on Opt, doubled by Twinning Staff's "instead copy it that many times plus an additional time",
 /// with Archmage Emeritus' "Magecraft — Whenever you cast or copy an instant or sorcery spell, draw
 /// a card".
+/// CR 704.5b: of 26 cards each repetition draws two, and what a count leaves on the stack draws
+/// eight more (its two triggers, the magecraft of the two Reversals' four copies and the two Opts
+/// among them), so nine leave enough and a tenth does not.
 pub(crate) fn reversal_staff_emeritus_board(
     db: &CardDatabase,
     armed: Option<&Response>,
@@ -5352,7 +5374,7 @@ fn drive_sieve_assembly(db: &CardDatabase) -> Option<Driven> {
 /// enters, you may pay {1}{G} if this permanent is attached to a creature you control. If you do,
 /// create a token that's a copy of that creature" copies the Arbor, a land entering again, paid
 /// by Lotus Cobra's landfall mana and Tireless Provisioner's Treasure.
-fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
+pub(crate) fn nantuko_arbor_board(db: &CardDatabase) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     for card in [
         "Lotus Cobra",
@@ -5365,10 +5387,10 @@ fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
     }
     put(&mut sc, db, P0, "Springheart Nantuko", Zone::Hand)?;
     put(&mut sc, db, P0, "Forest", Zone::Hand)?;
-    played(
-        finish(sc),
-        30,
-        |s| {
+    Some(Board {
+        runner: finish(sc),
+        stop: 30,
+        play: |s| {
             if !idle(s) {
                 return None;
             }
@@ -5383,7 +5405,7 @@ fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
                 card_id: s.objects[&forest].card_id,
             })
         },
-        |s, a| {
+        score: |s, a| {
             // CR 603.3b: Nantuko's trigger goes on the stack first, so its {1}{G} is paid by
             // Cobra's mana and Provisioner's Treasure, which resolve before it.
             if let (
@@ -5409,7 +5431,11 @@ fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
                 + chooses_color(a, ManaType::Green)
                 + names_card(s, a, "Treasure") * 2
         },
-    )
+    })
+}
+
+fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
+    nantuko_arbor_board(db)?.played()
 }
 
 /// Quirion Ranger "Return a Forest you control to its owner's hand: Untap target creature" returns

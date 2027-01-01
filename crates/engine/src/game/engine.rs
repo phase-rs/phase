@@ -6622,6 +6622,19 @@ fn build_shortcut_schema_within(
     }
 }
 
+/// CR 704.5a + CR 704.5b + CR 704.5c: whether `delta` moves an opponent of `player` toward losing
+/// the game: less life, a smaller library, or more poison counters.
+fn opponent_loses(
+    state: &GameState,
+    delta: &crate::analysis::resource::ResourceVector,
+    player: PlayerId,
+) -> bool {
+    let falls = |axis: &std::collections::BTreeMap<PlayerId, i64>, sign: i64| {
+        (axis.iter()).any(|(&seat, &n)| n * sign < 0 && players::is_opponent(state, player, seat))
+    };
+    falls(&delta.life, 1) || falls(&delta.library_delta, 1) || falls(&delta.poison, -1)
+}
+
 /// CR 733.4 + CR 104.4b: a net-progress mandatory loop draws ONLY if it drives NO player
 /// toward a loss — no life drain, no poison, no decking. Any loss axis means a determinate
 /// loser (Path A) or a staggered pod (fall through), never a draw. The live delta comes
@@ -7581,7 +7594,10 @@ fn materialize_fixed_shortcut(
     let mut relieved = std::collections::BTreeMap::new();
     let derivation = shortcut_consumption_bound(state, proposal, n);
     let mut end = TakeEnd::Boundary;
-    let shortened_run = proposal.shortened_by.and_then(|seat| {
+    let reached = proposal
+        .shortened_by
+        .filter(|_| proposal.period.suggested.is_reached());
+    let shortened_run = reached.and_then(|seat| {
         proposal
             .period
             .receipts
@@ -8694,7 +8710,15 @@ pub(crate) fn period_sign_check(
     let (delta, sign_check_delta, certified_departure) =
         relieved_period_delta(s_n1, s_n2, delta, caster);
     if !delta.progress_for(caster) {
-        return Err(OfferRefusal::NoAxis);
+        // CR 118.3 + CR 106.4: a period paid for from the caster's pool lasts as long as the pool.
+        // One that brings no opponent nearer to losing makes no progress.
+        return if opponent_loses(s_n2, &sign_check_delta, caster)
+            && (delta.paid_from_pool_of(caster)).is_some_and(|paid| paid.progress_for(caster))
+        {
+            Ok(PeriodSign::Spend)
+        } else {
+            Err(OfferRefusal::NoAxis)
+        };
     }
     // CR 118.3 + CR 701.17b: a cost that mills can't be paid from an empty library, so the
     // period is performed only while the library lasts.
@@ -8784,7 +8808,7 @@ fn elide_middle_repetitions(events: &mut Vec<GameEvent>) {
     let markers: Vec<usize> = events
         .iter()
         .enumerate()
-        .filter(|(_, event)| matches!(event, GameEvent::ShortcutRepetition { .. }))
+        .filter(|(_, event)| matches!(event, GameEvent::ShortcutRepetition { stop: None, .. }))
         .map(|(index, _)| index)
         .collect();
     let [_, second, .., last] = markers[..] else {
@@ -8850,6 +8874,7 @@ pub(crate) fn drive_persistent_axis_collapse(
     let take_cost = crate::game::perf_counters::ActiveTake::begin(n);
     let _guard = SimulationProbeGuard::enter(); // held across the whole drive
     let _take = super::engine_casting::ConfirmedTakeGuard::enter();
+    let _work = super::period_batch::CheckedWork::enter(u64::MAX);
     // One rollback snapshot per take: the drive writes `state` in place, and a refused take
     // restores the snapshot and re-drives the delivered prefix, which is deterministic from it.
     let snapshot = state.clone();
@@ -8861,12 +8886,15 @@ pub(crate) fn drive_persistent_axis_collapse(
     let alive = super::period_confirm::seats(state);
     let run = super::period_confirm::TakeRun::of(state, period, controller, statement, declared)
         .with_picks(picks.to_vec());
-    let repetition = super::period_confirm::Repetition::of_period(
+    let mut repetition = super::period_confirm::Repetition::of_period(
         period,
         &run,
         declared,
         super::period_confirm::Frame::Live,
     );
+    if !period.suggested.is_reached() {
+        repetition.starts = super::period_batch::Starts::KeepLast;
+    }
     let performed = match relieved {
         None => super::period_batch::perform(
             state,
@@ -8921,7 +8949,7 @@ pub(crate) fn drive_persistent_axis_collapse(
         Ok(stopped_at) => stopped_at,
         Err(player) => return refused(state, events, player),
     };
-    let delivered = match stopped_at {
+    let mut delivered = match stopped_at {
         None => performed.repetitions,
         Some(stopped_at) => {
             let restart = |state: &mut GameState, events: &mut Vec<GameEvent>| {
@@ -8932,12 +8960,12 @@ pub(crate) fn drive_persistent_axis_collapse(
             };
             // Commit the successful prefix; the caller hands priority back.
             restart(state, events);
-            let counted = period.replayed_departures().is_some();
+            let counted = period.replayed_departures().is_some() && period.suggested.is_reached();
             // A refusal, unlike a departure, stops the take inside the repetition it refused.
             let refused_in = matches!(performed.last, CycleEnd::Refused(_))
                 && stopped_at == performed.repetitions + 1;
-            // CR 733.2a + CR 401.2: a counted period is taken at its count, or up to a card its
-            // stopped repetition shows its holder, or not at all.
+            // CR 733.2a + CR 401.2: a counted period whose count was reached is taken at it, or up
+            // to a card its stopped repetition shows its holder, or not at all.
             let prefix = if counted && !refused_in {
                 0
             } else {
@@ -9009,6 +9037,32 @@ pub(crate) fn drive_persistent_axis_collapse(
             }
         }
     };
+    // CR 733.2a: a count the ask did not reach ends where its proposer still outlives what it
+    // leaves under way.
+    if !period.suggested.is_reached() && state.game_end.is_none() {
+        let took = [&snapshot, &*state];
+        let last = performed.started.filter(|_| stopped_at.is_none());
+        if let Some(outlived) = super::period_confirm::take_stops_at(
+            took,
+            last.as_ref(),
+            period,
+            controller,
+            declared,
+            delivered,
+        ) {
+            *state = snapshot.clone();
+            events.truncate(committed_events);
+            reseed_take(state, controller);
+            let until = super::period_batch::Until::Count(outlived);
+            super::period_batch::perform(state, &repetition, 0, until, Some(&mut *events));
+            events.push(GameEvent::ShortcutRepetition {
+                controller,
+                repetition: outlived,
+                stop: Some(crate::types::events::LoopStop::Loses),
+            });
+            (delivered, *end) = (outlived, TakeEnd::Boundary);
+        }
+    }
     // CR 701.24a: every end of a take randomizes the library it held.
     super::library::release_held_library(state, controller);
     close_take(
@@ -10476,6 +10530,8 @@ pub fn apply_as_current_for_simulation(
     state: &mut GameState,
     action: GameAction,
 ) -> Result<ActionResult, EngineError> {
+    // An ask of a search is not shown to anyone, so it is given no work to check its count with.
+    let _work = super::period_batch::CheckedWork::enter(0);
     apply_as_current_with_mode(state, action, PublicFinalizeMode::RulesOnly)
 }
 

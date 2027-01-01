@@ -4235,7 +4235,7 @@ mod recorded_niv_table {
         };
         let refused = Err(ConstraintUnsatisfied);
         let mut state = runner.state().clone();
-        assert_eq!(submit_at_p2(&mut state, 14), (refused, 62));
+        assert_eq!(submit_at_p2(&mut state, 14), (refused, 132));
         for (seat, toggle) in [
             (P0, clear_may_choices()),
             (P2, end_stop()),
@@ -4259,7 +4259,7 @@ mod recorded_niv_table {
         let mut toggled_first = runner.state().clone();
         accepted_in_window(&mut toggled_first, P0, clear_may_choices());
         assert!(toggled_first.may_trigger_auto_choices.is_empty());
-        assert_eq!(submit_at_p2(&mut toggled_first, 14), (refused, 62));
+        assert_eq!(submit_at_p2(&mut toggled_first, 14), (refused, 132));
         assert_eq!(submit_at_p2(&mut toggled_first, 13), (Ok(()), 0));
         assert!(matches!(
             toggled_first.waiting_for,

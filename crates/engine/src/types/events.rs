@@ -1347,6 +1347,13 @@ pub enum TriggeredAbilityOrigin {
     Delayed,
 }
 
+/// CR 733.2a: why a take ends short of its count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LoopStop {
+    /// CR 104.3: one more could cost its proposer the game, making no new play.
+    Loses,
+}
+
 /// CR 104.3: why a player lost the game.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum LossReason {
@@ -2114,6 +2121,10 @@ pub enum GameEvent {
     ShortcutRepetition {
         controller: PlayerId,
         repetition: u32,
+        /// CR 733.2a: why the take ends after this one, short of its count, where its controller
+        /// must not go on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop: Option<LoopStop>,
     },
     DamageDealt {
         /// Display-only identity of the damage batch that produced this hit.
