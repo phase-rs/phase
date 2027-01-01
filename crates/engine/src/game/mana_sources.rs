@@ -5567,7 +5567,8 @@ enum Fuel {
     Object(ObjectId),
     Counter(ObjectId, u32),
     Life(u32),
-    /// The one activation counted of an ability whose cost or amount isn't fixed.
+    /// The one activation counted of an ability whose cost or amount isn't fixed, or
+    /// whose cost includes mana (Blood Celebrant's {B}).
     Once(ObjectId, usize),
 }
 
@@ -5633,8 +5634,7 @@ fn activation_fuel(
         let candidates = leg.candidates.into_iter().filter(|id| Some(*id) != spell);
         fuel.push((leg.count as u32, candidates.map(unit).collect()));
     }
-    let priced = |cost: &&AbilityCost| !matches!(cost, AbilityCost::Mana { .. });
-    if !fixed || fuel.is_empty() || fuel.len() < costs.iter().filter(priced).count() {
+    if !fixed || fuel.is_empty() || fuel.len() < costs.len() {
         fuel.insert(0, (1, vec![Fuel::Once(source, index)]));
     }
     fuel

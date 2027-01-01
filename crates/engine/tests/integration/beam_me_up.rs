@@ -2705,6 +2705,28 @@ fn treasonous_ogres_share_one_life_total() {
     assert!(!board.offered());
 }
 
+/// Transporter Malfunction costs {3}{R}{R}{R}. Blood Celebrant ("{B}, Pay 1 life: Add
+/// one mana of any color.") makes one {R} of a Swamp's {B}, however much life there is.
+#[test]
+fn blood_celebrant_makes_one_red_mana_of_one_swamp() {
+    let board = |mountains: usize| {
+        let lands = [vec!["Mountain"; mountains], vec!["Plains"; 5 - mountains]].concat();
+        let permanents = [&["Blood Celebrant", "Swamp"][..], &lands].concat();
+        FuelBoard::new("Transporter Malfunction", &permanents)
+    };
+    for mountains in [0, 1] {
+        assert!(!board(mountains).offered(), "{mountains} Mountains");
+    }
+    let mut board = board(2);
+    let (ids, spell) = (board.permanents.clone(), board.spell);
+    cast_as_offered(&mut board.runner, spell);
+    choose_target(&mut board.runner, TargetRef::Player(P1));
+    tap_if_untapped(&mut board.runner, ids[1]);
+    board.activate(ids[0], 0, &[], ManaType::Red);
+    board.finish(&ids[2..], ids[0]);
+    assert_eq!(board.runner.state().players[0].life, 19);
+}
+
 /// Energize costs {3}{U} and, for Terror of the Peaks, 3 life beside the Ogre's 9.
 #[test]
 fn treasonous_ogre_leaves_the_life_an_imposed_cost_needs() {
