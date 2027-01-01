@@ -46797,10 +46797,10 @@ fn attached_subject_attacking_alone_rebind_covers_grants_and_unless_gates() {
 
 /// CR 101.2 + CR 604.1: a leading "if <cond>," on "this spell can't be countered"
 /// attaches the typed condition instead of dropping it (Exquisite Firecraft class);
-/// a condition the static grammar cannot type, or an unmodeled tail after the
-/// phrase (Banefire's "and the damage can't be prevented"), keeps the static behind
-/// the coverage-visible gap marker rather than publishing an unconditional
-/// CantBeCountered.
+/// a condition the static grammar cannot type, or a tail after the phrase that one
+/// definition can't carry (Banefire's "and the damage can't be prevented", owned by
+/// the multi path), keeps the static behind the coverage-visible gap marker rather
+/// than publishing an unconditional CantBeCountered.
 #[test]
 fn leading_if_gates_this_spell_cant_be_countered_or_fails_closed() {
     let gated = parse_static_line(
@@ -46829,6 +46829,100 @@ fn leading_if_gates_this_spell_cant_be_countered_or_fails_closed() {
     let bare = parse_static_line("This spell can't be countered.").expect("bare form");
     assert_eq!(bare.mode, StaticMode::CantBeCountered);
     assert_eq!(bare.condition, None);
+}
+
+/// SHAPE. CR 101.2 + CR 604.2 + CR 615.12: the two-clause line yields both
+/// prohibitions under one gate (Banefire, Demonfire). The ungated form and "was …
+/// or greater" are grammar probes with no printed card; the nearest is Banefire.
+#[test]
+fn uncounterable_unpreventable_line_yields_both_prohibitions_under_one_gate() {
+    let x_is_five_or_more = StaticCondition::QuantityComparison {
+        lhs: QuantityExpr::Ref {
+            qty: QuantityRef::CostXPaid,
+        },
+        comparator: Comparator::GE,
+        rhs: QuantityExpr::Fixed { value: 5 },
+    };
+    let empty_hand = parse_static_condition("you have no cards in hand");
+    assert!(empty_hand.is_some());
+    for (text, condition) in [
+        (
+            "If X is 5 or more, this spell can't be countered and the damage can't be prevented.",
+            Some(x_is_five_or_more.clone()),
+        ),
+        (
+            "If X was 5 or greater, this spell can't be countered and the damage can't be prevented.",
+            Some(x_is_five_or_more),
+        ),
+        (
+            "If you have no cards in hand, this spell can't be countered and the damage can't be prevented.",
+            empty_hand.clone(),
+        ),
+        (
+            "This spell can't be countered and the damage can't be prevented.",
+            None,
+        ),
+    ] {
+        let defs = parse_static_line_multi(text);
+        let [uncounterable, unpreventable] = defs.as_slice() else {
+            panic!("{text}: expected two definitions, got {defs:?}");
+        };
+        assert_eq!(uncounterable.mode, StaticMode::CantBeCountered, "{text}");
+        assert!(uncounterable.active_zones.is_empty(), "{text}");
+        assert_eq!(
+            unpreventable.mode,
+            StaticMode::DamagePreventionDisabled { combat_scope: None },
+            "{text}"
+        );
+        assert_eq!(unpreventable.active_zones, vec![Zone::Stack], "{text}");
+        for def in &defs {
+            assert_eq!(def.affected, Some(TargetFilter::SelfRef), "{text}");
+            assert_eq!(def.condition, condition, "{text}");
+            assert!(
+                !def.condition
+                    .as_ref()
+                    .is_some_and(StaticCondition::contains_unrecognized),
+                "{text}"
+            );
+        }
+    }
+
+    // Card path: Demonfire's line as printed, behind its ability word.
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "Demonfire deals X damage to any target. If a creature dealt damage this way would die this turn, exile it instead.\nHellbent — If you have no cards in hand, this spell can't be countered and the damage can't be prevented.",
+        "Demonfire",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let [uncounterable, unpreventable] = parsed.statics.as_slice() else {
+        panic!(
+            "Demonfire: expected two definitions, got {:?}",
+            parsed.statics
+        );
+    };
+    assert_eq!(uncounterable.condition, empty_hand);
+    assert_eq!(unpreventable.condition, empty_hand);
+}
+
+/// SHAPE. CR 604.1: a gate that doesn't type keeps the two-clause line an honest gap:
+/// one marked `CantBeCountered`, no damage half. Synthetic pairing of Dragonlord's
+/// Prerogative's printed gate with Banefire's body.
+#[test]
+fn uncounterable_unpreventable_line_with_an_untyped_gate_fails_closed() {
+    let defs = parse_static_line_multi(
+        "If you revealed a Dragon card or controlled a Dragon as you cast this spell, this spell can't be countered and the damage can't be prevented.",
+    );
+    let [def] = defs.as_slice() else {
+        panic!("expected one marked definition, got {defs:?}");
+    };
+    assert_eq!(def.mode, StaticMode::CantBeCountered);
+    assert!(
+        def.condition
+            .as_ref()
+            .is_some_and(StaticCondition::contains_unrecognized),
+        "{def:?}"
+    );
 }
 
 /// CR 510.1c + CR 609.4 + CR 611.3a: "[As long as <cond>, ]for each <creature class>
