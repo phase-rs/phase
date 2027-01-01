@@ -17,7 +17,7 @@ import { useLongPress } from "../useLongPress.ts";
 // never seen: `seatActivation` stops a refused release on `window`, and the click after it, so that lift has no drag
 // click here. (Legacy WebKit can send a mouse release with a click and no `pointerup` while a finger is down. The hook
 // cannot see that lift, and its click reaches the card, as on main.)
-// click. Beside the mouse a finger or pen may tap the card (down, up, click), and the keyboard may click. A tap's
+// Beside the mouse a finger or pen may tap the card (down, up, click), and the keyboard may click. A tap's
 // click names its pointer type, names none (nor an id), or says "mouse", under the mouse's pointer id or one of its
 // own. Every click is at the lift's very pixel, the hardest place. Losing the pointer capture is no input of the hook.
 //
