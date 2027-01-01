@@ -304,6 +304,7 @@ mod std_s07_batch5b;
 mod std_small_parser_a_batch;
 mod steadfast_armasaur_lki_toughness;
 mod steelform_sliver_toughness_anthem;
+mod steps_ahead;
 mod steward_of_the_harvest;
 mod stolen_goodies_zero_targets;
 mod stored_face_cleanup_replay;

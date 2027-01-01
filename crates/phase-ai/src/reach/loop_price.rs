@@ -8,8 +8,9 @@
 //! that earns an extra turn or a transformation. A play that a line leaves out starts a line of its
 //! own, and the line that needs the most repetitions counts.
 
+use std::cell::OnceCell;
 use std::collections::{HashSet, VecDeque};
-use std::iter::{zip, Peekable};
+use std::iter::{self, zip, Peekable};
 use std::rc::Rc;
 
 use engine::ai_support::{
@@ -21,11 +22,12 @@ use engine::game::game_object::GameObject;
 use engine::game::layers::{flush_layers, mark_layers_full};
 use engine::game::mana_abilities::{can_activate_mana_ability_now_gated, ManaActivationGates};
 use engine::game::mana_sources::auto_tap_never_activates;
-use engine::game::players::{is_alive, is_opponent, next_player_in_turn_order};
+use engine::game::players::{is_alive, is_opponent};
 use engine::game::quantity::resolve_quantity;
 use engine::game::stack::settle_play;
 use engine::game::static_abilities::player_has_cant_win;
 use engine::game::targeting::find_legal_targets;
+use engine::game::turns::StepAhead;
 use engine::types::ability::{
     is_mana_ability, AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind,
     ActivationRestriction, Effect, QuantityExpr, QuantityRef, TargetFilter, TargetRef,
@@ -88,15 +90,18 @@ pub(crate) fn priced_within(
         Ok(count) if !work.is_out() => count,
         // The one place that says what an offer not tried in full gets. The goals of a walk that
         // ended early say nothing of the counts it didn't come to.
-        _ if goals.0.len() <= most as usize => most as usize,
-        _ => (goals.greatest_count(!player_has_cant_win(offer, player))).unwrap_or(most as usize),
+        _ if goals.after.len() <= most as usize => most as usize,
+        _ => goals.greatest_count().unwrap_or(most as usize),
     };
     (count > 0).then_some(count as u32)
 }
 
-/// The life goals of the proposer after each number of repetitions.
+/// The life goals of the proposer after each number of repetitions. None changes the steps ahead.
 #[derive(Default)]
-struct Goals(Vec<Vec<LifeGoal>>);
+struct Goals {
+    after: Vec<Vec<LifeGoal>>,
+    coming: Coming,
+}
 
 impl Goals {
     /// Adds those at `frame`, when `work` is enough to judge them all.
@@ -105,22 +110,32 @@ impl Goals {
         if work.is_out() {
             return Err(NotInFull);
         }
-        self.0.push(goals);
+        if self.after.is_empty() && !goals.is_empty() {
+            self.coming = Coming::at(frame, player, work)?;
+        }
+        self.after.push(goals);
         Ok(())
     }
 
-    /// Whether every goal that some count reaches holds after `n` repetitions.
-    fn all_hold(&self, n: usize, can_win: bool) -> bool {
-        let is_reached =
-            |i: usize| (self.0.iter()).any(|at| at.get(i).is_some_and(|goal| goal.is_met(can_win)));
-        (self.0[n].iter().enumerate()).all(|(i, goal)| goal.holds || !is_reached(i))
+    /// Whether `goal` can be reached as the game stands.
+    fn is_open(&self, goal: &LifeGoal) -> bool {
+        self.coming.allows(goal) == Some(true)
     }
 
-    /// The greatest count at which they all hold, when some count reaches one.
-    fn greatest_count(&self, can_win: bool) -> Option<usize> {
-        let has_goal = self.0.iter().flatten().any(|goal| goal.is_met(can_win));
-        let mut counts = (0..self.0.len()).rev();
-        counts.find(|&n| has_goal && self.all_hold(n, can_win))
+    /// Whether every goal that `counts` and that some count reaches holds after `n` repetitions.
+    fn all_hold(&self, n: usize, counts: impl Fn(&LifeGoal) -> bool) -> bool {
+        let is_reached = |i: usize| {
+            (self.after.iter()).any(|at| at.get(i).is_some_and(|goal| goal.holds && counts(goal)))
+        };
+        (self.after[n].iter().enumerate()).all(|(i, goal)| goal.holds || !is_reached(i))
+    }
+
+    /// The greatest count at which all that are open hold, when some count reaches one.
+    fn greatest_count(&self) -> Option<usize> {
+        let open = |goal: &LifeGoal| self.is_open(goal);
+        let has_goal = (self.after.iter().flatten()).any(|goal| goal.holds && open(goal));
+        let mut counts = (0..self.after.len()).rev();
+        counts.find(|&n| has_goal && self.all_hold(n, open))
     }
 }
 
@@ -254,7 +269,7 @@ impl<'a> Table<'a> {
             kept.push_front(std::mem::replace(&mut last, frame));
             kept.truncate(KEPT);
         }
-        if goals.0.len() <= walked {
+        if goals.after.len() <= walked {
             return Err(NotInFull);
         }
         // Past the last frame, each repetition moves life as the one before it did.
@@ -299,10 +314,10 @@ impl<'a> Table<'a> {
         let by_a_line = (self.has_winning_line(&self.board, &lands))
             .then(|| self.frames().position(wins_by_then))
             .flatten();
-        let can_win = !player_has_cant_win(self.offer, self.player);
-        let wins =
-            |goals: &Vec<LifeGoal>| goals.iter().any(|goal| goal.wins && goal.is_met(can_win));
-        let by_life = self.goals.0.iter().position(wins);
+        let wins = |goals: &Vec<LifeGoal>| {
+            (goals.iter()).any(|goal| goal.wins && goal.holds && self.goals.is_open(goal))
+        };
+        let by_life = self.goals.after.iter().position(wins);
         match by_life.into_iter().chain(by_a_line).min() {
             Some(count) => Ok(count),
             None => self.price(),
@@ -417,16 +432,27 @@ impl<'a> Table<'a> {
         reached: &mut Peekable<impl Iterator<Item = (usize, GameState)>>,
     ) -> Result<(), NotInFull> {
         let player = self.player;
+        if awaits_life(line, player, self.work) {
+            return Err(NotInFull);
+        }
+        let brought = life_goals(end(line), player, self.work);
+        let later = (line.len() > 1 && !brought.is_empty())
+            .then(|| Coming::at(end(line), player, self.work))
+            .transpose()?;
+        // The same plays aimed elsewhere may end what blocks a goal now.
+        let counts = |goal: &LifeGoal| {
+            (iter::once(&self.goals.coming).chain(&later))
+                .filter_map(|coming| coming.allows(goal))
+                .any(|is_open| is_open || later.is_some())
+        };
         // A goal the line itself brings has no count yet.
-        let goals = |state: &GameState| life_goals(state, player, self.work).len();
-        if awaits_life(line, player, self.work) || goals(end(line)) > goals(&line[0].state) {
+        let counted = |goals: &[LifeGoal]| goals.iter().filter(|goal| counts(goal)).count();
+        if counted(&brought) > counted(&self.goals.after[0]) {
             return Err(NotInFull);
         }
         let actions = || line.iter().flat_map(|played| &played.actions);
-        // The line may take away what keeps the proposer from winning.
-        let can_win = true;
         let pays = |(n, frame): &(usize, GameState)| {
-            self.goals.all_hold(*n, can_win) && self.replay(frame, actions()).is_some()
+            self.goals.all_hold(*n, counts) && self.replay(frame, actions()).is_some()
         };
         while reached.next_if(|one| !pays(one)).is_some() {}
         let (n, frame) = reached.peek().ok_or(NotInFull)?;
@@ -1026,13 +1052,58 @@ fn lives(state: &GameState) -> Vec<i32> {
 struct LifeGoal {
     /// Whether that is the game.
     wins: bool,
+    at: AtStep,
     holds: bool,
 }
 
-impl LifeGoal {
-    /// Whether it holds and is one: a win is none for a player who can't win (CR 101.2).
-    fn is_met(&self, can_win: bool) -> bool {
-        self.holds && (can_win || !self.wins)
+/// CR 603.2b: the step a trigger is for, and whether only in its controller's turn or only in
+/// another's.
+#[derive(Clone, Copy)]
+struct AtStep {
+    step: Phase,
+    own_turn: Option<bool>,
+}
+
+impl AtStep {
+    fn of(trigger: &TriggerDefinition) -> Option<Self> {
+        let own_turn = match trigger.constraint {
+            Some(TriggerConstraint::OnlyDuringYourTurn) => Some(true),
+            Some(TriggerConstraint::OnlyDuringOpponentsTurn) => Some(false),
+            _ => None,
+        };
+        let step = trigger
+            .phase
+            .filter(|_| trigger.mode == TriggerMode::Phase)?;
+        Some(AtStep { step, own_turn })
+    }
+
+    /// Whether one of `steps` is it and begins; `None` when none is it.
+    fn begins(self, steps: &[StepAhead]) -> Option<bool> {
+        let is_it = |one: &&StepAhead| {
+            one.step == self.step && self.own_turn.is_none_or(|own| own == one.own_turn)
+        };
+        steps.iter().filter(is_it).map(|one| one.begins).max()
+    }
+}
+
+/// What decides whether a life goal can be reached: the steps ahead, and whether the player can win.
+#[derive(Default)]
+struct Coming {
+    steps: Vec<StepAhead>,
+    cant_win: bool,
+}
+
+impl Coming {
+    fn at(state: &GameState, player: PlayerId, work: &Work) -> Result<Self, NotInFull> {
+        Ok(Coming {
+            steps: work.steps_ahead(state, player).ok_or(NotInFull)?,
+            cant_win: player_has_cant_win(state, player),
+        })
+    }
+
+    /// CR 101.2 + CR 614.10a: whether `goal` can be reached; `None` when its step isn't ahead.
+    fn allows(&self, goal: &LifeGoal) -> Option<bool> {
+        Some(goal.at.begins(&self.steps)? && !(goal.wins && self.cant_win))
     }
 }
 
@@ -1047,8 +1118,9 @@ fn life_goals(frame: &GameState, player: PlayerId, work: &Work) -> Vec<LifeGoal>
         .filter_map(|(object, trigger)| {
             let ability = trigger.execute.as_deref()?;
             let wins = (chain(ability).filter_map(|step| earns(&step.effect))).max()?;
+            let at = AtStep::of(trigger)?;
             let holds = due_life_total(frame, object, trigger, work)?;
-            Some(LifeGoal { wins, holds })
+            Some(LifeGoal { wins, at, holds })
         })
         .collect()
 }
@@ -1065,8 +1137,7 @@ fn is_of_life(condition: &TriggerCondition) -> bool {
 }
 
 /// CR 603.4: whether `trigger`'s life condition holds at `frame`, and what it asks to be paid can
-/// be paid without the loop's mana; `None` when it has no such condition, or when its step does
-/// not come before an opponent's turn could change that life.
+/// be paid without the loop's mana; `None` when it has no such condition.
 fn due_life_total(
     frame: &GameState,
     object: &GameObject,
@@ -1076,7 +1147,7 @@ fn due_life_total(
     let condition = (trigger.condition.as_ref()).filter(|asked| is_of_life(asked))?;
     let player = object.controller;
     // To judge one may take paying for it on a copy.
-    if !comes_first(frame, player, trigger) || !work.pays(20) {
+    if !work.pays(20) {
         return None;
     }
     let payable = match &*trigger.execute.as_deref()?.effect {
@@ -1092,25 +1163,6 @@ fn due_life_total(
         _ => true,
     };
     Some(holds(frame, object, condition)? && payable)
-}
-
-/// Whether the turn about to begin at `frame` is `player`'s.
-fn comes_next(frame: &GameState, player: PlayerId) -> bool {
-    frame.phase == Phase::End && next_player_in_turn_order(frame, frame.active_player) == player
-}
-
-/// CR 603.2b: whether `trigger` of `player`'s is for a step that comes before an opponent's next
-/// turn.
-fn comes_first(frame: &GameState, player: PlayerId, trigger: &TriggerDefinition) -> bool {
-    let is_own = frame.active_player == player;
-    let this_turn = match trigger.constraint {
-        Some(TriggerConstraint::OnlyDuringYourTurn) => is_own,
-        Some(TriggerConstraint::OnlyDuringOpponentsTurn) => !is_own,
-        _ => true,
-    };
-    trigger.mode == TriggerMode::Phase
-        && (trigger.phase)
-            .is_some_and(|step| comes_next(frame, player) || (this_turn && frame.phase < step))
 }
 
 /// CR 603.4: whether `condition` of `object`'s trigger, a comparison of amounts, holds at `state`.
@@ -1142,10 +1194,31 @@ fn due(state: &GameState, player: PlayerId) -> Vec<bool> {
 /// Whether something of `player`'s that none of `line` could do, but a later step before an
 /// opponent's turn lets it, does something by a life total or life lost.
 fn awaits_life(line: &[Rc<Played>], player: PlayerId, work: &Work) -> bool {
+    use ActivationRestriction::{DuringCombat, DuringYourUpkeep, RequiresCondition};
     let state = end(line);
-    let is_next = comes_next(state, player);
-    let own_turn = is_next || state.active_player == player;
-    let attacks = is_next || (own_turn && state.phase < Phase::EndCombat);
+    let ahead = OnceCell::new();
+    // Steps the engine can't name may come, and a skip may end when a play is made.
+    let may_come = |at: AtStep| {
+        let steps = ahead.get_or_init(|| work.steps_ahead(state, player));
+        (steps.as_deref()).is_none_or(|steps| {
+            at.begins(steps)
+                .is_some_and(|begins| begins || line.len() > 1)
+        })
+    };
+    let own = |step| {
+        may_come(AtStep {
+            step,
+            own_turn: Some(true),
+        })
+    };
+    let own_turn = state.active_player == player;
+    let in_main = matches!(state.phase, Phase::PreCombatMain | Phase::PostCombatMain);
+    let acts_later =
+        || own(Phase::PreCombatMain) || (!(own_turn && in_main) && own(Phase::PostCombatMain));
+    let attacks = || {
+        own(Phase::BeginCombat)
+            || (own_turn && state.phase >= Phase::BeginCombat && state.phase < Phase::EndCombat)
+    };
     let trigger_waits = |object: &GameObject, trigger: &TriggerDefinition| {
         let zones = &trigger.trigger_zones;
         let functions =
@@ -1155,22 +1228,26 @@ fn awaits_life(line: &[Rc<Played>], player: PlayerId, work: &Work) -> bool {
             && trigger.valid_card == Some(TargetFilter::SelfRef);
         functions
             && if trigger.mode == TriggerMode::Phase {
-                comes_first(state, player, trigger)
+                trigger_reads_players(object, trigger)
                     && due_life_total(state, object, trigger, work).is_none()
-                    && trigger_reads_players(object, trigger)
+                    && AtStep::of(trigger).is_some_and(may_come)
             } else {
-                attacks && !enters && reads_life(trigger)
+                !enters && reads_life(trigger) && attacks()
             }
     };
     let ability_waits = |object: &GameObject, index: usize, ability: &AbilityDefinition| {
-        use ActivationRestriction::{DuringCombat, RequiresCondition};
-        let mut limits = ability.activation_restrictions.iter();
-        let waits = is_next
-            || own_turn && limits.any(|one| matches!(one, DuringCombat | RequiresCondition { .. }));
+        let limits = &ability.activation_restrictions;
+        let waits = || {
+            if limits.contains(&DuringYourUpkeep) {
+                return own(Phase::Upkeep);
+            }
+            let is_limited = |one| matches!(one, &DuringCombat | &RequiresCondition { .. });
+            acts_later() || (own_turn && limits.iter().any(is_limited))
+        };
         ability.kind == AbilityKind::Activated
             && object.zone == ability.activation_zone.unwrap_or(Zone::Battlefield)
-            && waits
             && reads_life(ability)
+            && waits()
             && !(line.iter())
                 .any(|played| can_activate_ability_now(&played.state, player, object.id, index))
     };
@@ -1182,9 +1259,9 @@ fn awaits_life(line: &[Rc<Played>], player: PlayerId, work: &Work) -> bool {
                 triggers(object).any(|trigger| trigger_waits(object, trigger))
                     || (object.abilities.iter().enumerate())
                         .any(|(index, ability)| ability_waits(object, index, ability))
-                    || (is_next
-                        && matches!(object.zone, Zone::Hand | Zone::Command)
-                        && reads_life(object))
+                    || (matches!(object.zone, Zone::Hand | Zone::Command)
+                        && reads_life(object)
+                        && acts_later())
             })
 }
 

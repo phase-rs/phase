@@ -2994,6 +2994,8 @@ mod tests {
         type Cards = &'static [&'static str];
 
         const COLOSSUS: &str = "Darksteel Colossus";
+        /// Its rows check the count, not that the engine counters the spell.
+        const TITAN: Cards = &["Frost Titan"];
         const SCOUR: &str = "Scour from Existence";
         /// P1 can't be aimed at, only its creature.
         const WALL: Cards = &["Leyline of Sanctity", "Eldrazi Devastator"];
@@ -3142,12 +3144,33 @@ mod tests {
 
         fn tap_workshop(run: &mut GameRunner) {
             let workshop = named(run.state(), "Mishra's Workshop");
+            tap_for_mana(run, workshop);
+        }
+
+        fn tap_for_mana(run: &mut GameRunner, source: ObjectId) {
             run.act(GameAction::ActivateAbility {
-                source_id: workshop,
-                ability_index: activated_ability(run.state(), workshop, true),
+                source_id: source,
+                ability_index: activated_ability(run.state(), source, true),
                 payment_mode: CastPaymentMode::Auto,
             })
             .expect("the mana ability");
+        }
+
+        /// P0 resolves the card of its hand named `name`, and is asked again.
+        fn resolve_from_hand(run: &mut GameRunner, name: &str) {
+            let lands: Vec<ObjectId> = (run.state().objects.values())
+                .filter(|object| object.name == "Island")
+                .map(|object| object.id)
+                .collect();
+            for land in lands {
+                tap_for_mana(run, land);
+            }
+            let card = named(run.state(), name);
+            run.cast(card).resolve();
+            while run.state().waiting_for != (WaitingFor::Priority { player: P0 }) {
+                run.act(GameAction::PassPriority).expect("a pass");
+            }
+            assert!(run.state().stack.is_empty());
         }
 
         fn companion(run: &mut GameRunner, name: &str) {
@@ -3423,6 +3446,63 @@ mod tests {
             ]);
         }
 
+        /// CR 614.10a: a step or turn that is skipped earns nothing, unless a play ends the skip.
+        #[test]
+        fn a_life_total_asked_for_at_a_skipped_step_earns_nothing() {
+            const SOVEREIGN: Cards = &["Plains", "Felidar Sovereign"];
+            const NEAR_DEATH: Cards = &["Plains", "Near-Death Experience"];
+            const HUB: Cards = &["Eon Hub"];
+            let ending = |row: MonolithRow| row.at(Moment::OpposingEnd);
+            assert_counts(&[
+                ending(takes(1, SOVEREIGN, &[SCOUR])).against(HUB).life(60),
+                ending(declines(SOVEREIGN, &[])).against(HUB).life(60),
+                ending(declines(NEAR_DEATH, &[])).against(HUB),
+                ending(declines(NEAR_DEATH, &[])).against(&["Platinum Angel"]),
+                // At 1 life it wins once the Hub is gone.
+                ending(takes(18, NEAR_DEATH, &[SCOUR])).against(HUB),
+                ending(declines(&["Plains", "Axis of Mortality"], &[])).against(HUB),
+                ending(declines(&["Plains", "Mirror Universe"], &[])).against(HUB),
+                // Meditate skips P0's next turn.
+                ending(takes(
+                    1,
+                    &["Plains", "Island", "Island", "Island", "Felidar Sovereign"],
+                    &["Meditate", SCOUR],
+                ))
+                .life(60)
+                .prepare(|run| resolve_from_hand(run, "Meditate")),
+            ]);
+        }
+
+        /// CR 500.7: an extra turn's upkeep comes before an opponent's turn.
+        #[test]
+        fn a_life_total_asked_for_in_an_extra_turn_is_met() {
+            let walked = |row: MonolithRow| {
+                row.life(60)
+                    .prepare(|run| resolve_from_hand(run, "Time Walk"))
+            };
+            assert_counts(&[
+                // The Sovereign wins at that upkeep without a repetition.
+                walked(declines(
+                    &["Island", "Island", "Felidar Sovereign"],
+                    &["Time Walk", SCOUR],
+                )),
+                walked(takes(
+                    1,
+                    &["Island", "Island", "Plains", "Felidar Sovereign"],
+                    &["Time Walk", SCOUR],
+                ))
+                .against(&["Stranglehold"]),
+                takes(18, &["Island", "Near-Death Experience"], &["Time Walk"]),
+                // 5 pay for both, and leave the Sovereign more than the 40 life it asks for.
+                takes(
+                    5,
+                    &["Island", "Island", "Felidar Sovereign"],
+                    &["Time Warp", COLOSSUS],
+                )
+                .life(60),
+            ]);
+        }
+
         #[test]
         fn a_play_that_does_more_at_little_life_waits_for_it() {
             assert_counts(&[
@@ -3575,14 +3655,13 @@ mod tests {
                 ),
                 takes(6, &["Forest", "Rage Weaver"], &["Grizzly Bears", COLOSSUS]),
                 takes(4, &["Plains", "Plains"], &["Ajani's Presence", COLOSSUS]),
-                takes(5, &["Forest", "Grizzly Bears"], &["Rabid Bite", COLOSSUS])
-                    .against(&["Frost Titan"]),
+                takes(5, &["Forest", "Grizzly Bears"], &["Rabid Bite", COLOSSUS]).against(TITAN),
                 takes(
                     5,
                     &["Forest", "Grizzly Bears", "Runeclaw Bear"],
                     &["Rabid Bite", COLOSSUS],
                 )
-                .against(&["Frost Titan"]),
+                .against(TITAN),
                 takes(5, &["Forest", "Grizzly Bears"], &["Rabid Bite", COLOSSUS])
                     .against(&["Icefall Regent"]),
                 takes(
@@ -3604,9 +3683,9 @@ mod tests {
                 takes(5, &["Swamp", "Swamp"], &["Murder", COLOSSUS]).against(&["Icefall Regent"]),
                 takes(3, &["Plains"], &[COLOSSUS]).against(&["Rhystic Study"]),
                 takes(4, &[], &[COLOSSUS]).against(&["Rhystic Study"]),
-                takes(1, &["Plains", "Scrap Compactor"], &[]).against(&["Frost Titan"]),
-                declines(&["Mountain", "Shivan Hellkite"], &[]).against(&["Frost Titan"]),
-                takes(5, &["Mountain", "Shivan Hellkite"], &[COLOSSUS]).against(&["Frost Titan"]),
+                takes(1, &["Plains", "Scrap Compactor"], &[]).against(TITAN),
+                declines(&["Mountain", "Shivan Hellkite"], &[]).against(TITAN),
+                takes(5, &["Mountain", "Shivan Hellkite"], &[COLOSSUS]).against(TITAN),
                 // 3 pay for it, but the Hatchling can counter it.
                 takes(18, &["Plains", "Plains"], &[COLOSSUS]).against(&["Spiketail Hatchling"]),
                 // All of the mana pays for the spell but not for the tax, and P1 only draws.
@@ -3618,9 +3697,9 @@ mod tests {
                 takes(2, &["Mountain"], &["Heat Ray"])
                     .against(&["Rhystic Study", "Eldrazi Devastator"])
                     .life(4),
-                // Here the spell would be countered.
+                // Here an X that can't pay the tax is no option.
                 declines(&["Mountain"], &["Heat Ray"])
-                    .against(&["Frost Titan"])
+                    .against(TITAN)
                     .life(3),
             ]);
         }
@@ -3919,13 +3998,15 @@ mod tests {
                     .life(4),
                 // All the mana kills P1 as 20 of it do, and leaves nothing for the Study.
                 takes(8, &["Mountain"], &["Blaze"]).against(&["Rhystic Study"]),
+                // The same, where 7 would pay for the 20 but not for the Study.
+                takes(8, TWO, &["Blaze"]).against(&["Rhystic Study"]),
                 // X = 8 takes the Devastator, but leaves too little for the Remora.
                 takes(2, &["Island", "Island"], &["Entrancing Melody"])
                     .against(&["Mystic Remora", "Eldrazi Devastator"])
                     .life(4),
-                // The Titan would counter an X that leaves nothing for it.
+                // Here an X that leaves nothing for the tax is no option.
                 takes(2, &["Swamp", "Swamp"], &["Finale of Eternity"])
-                    .against(&["Frost Titan"])
+                    .against(TITAN)
                     .life(5),
                 // Its trigger takes the Shaman, for which the mana of one round is enough.
                 declines(&["Island", "Island"], &["Extraordinary Journey"]),
@@ -3953,7 +4034,7 @@ mod tests {
                     .against(&["Eldrazi Devastator"]),
                 takes(5, &["Swamp"], &["Disembowel", COLOSSUS]),
                 declines(&["Mountain"], &["Heat Ray"]),
-                takes(2, &["Mountain"], &["Heat Ray"]).against(&["Frost Titan"]),
+                takes(2, &["Mountain"], &["Heat Ray"]).against(TITAN),
                 takes(18, &["Mountain"], &["Heat Ray"]).against(&["Sedgemoor Witch"]),
             ]);
         }
@@ -3970,7 +4051,7 @@ mod tests {
         use engine::game::effects::attach::attach_to;
         use engine::game::scenario::{GameRunner, GameScenario};
         use engine::game::scenario_db::GameScenarioDbExt;
-        use engine::types::ability::AbilityKind;
+        use engine::types::ability::{AbilityKind, Effect};
         use engine::types::game_state::{CastPaymentMode, LoopDetectionMode, ManaChoice};
         use engine::types::mana::ManaType;
         use engine::types::phase::Phase;
@@ -4117,6 +4198,22 @@ mod tests {
                 while !matches!(self.state().waiting_for, WaitingFor::Priority { .. }) {
                     self.answer(choose);
                 }
+            }
+
+            /// Passes and attacks with nothing until `stop` or the end of the game.
+            fn pass_until(&mut self, stop: impl Fn(&GameState) -> bool) {
+                for _ in 0..200 {
+                    match &self.state().waiting_for {
+                        _ if stop(self.state()) => return,
+                        WaitingFor::GameOver { .. } => return,
+                        WaitingFor::Priority { .. } => self.act(GameAction::PassPriority),
+                        WaitingFor::DeclareAttackers { .. } => {
+                            self.run.declare_attackers(&[]).expect("no attackers");
+                        }
+                        _ => self.answer(&no),
+                    }
+                }
+                panic!("the turn does not come");
             }
 
             /// Casts `id` from hand or activates its first ability, giving up `victim` for its cost.
@@ -4366,6 +4463,9 @@ mod tests {
                 let ability = activated_ability(game.state(), monolith, makes_mana);
                 game.activate(monolith, ability);
                 game.until(&no, is_offer);
+                if game.state().waiting_for == (WaitingFor::Priority { player: P1 }) {
+                    game.act(GameAction::PassPriority);
+                }
             }
         }
 
@@ -4402,6 +4502,11 @@ mod tests {
 
         /// P0's Monolith loop with `cards` beside it and `theirs` opposite, taken once.
         fn monolith_taken(cards: Cards, theirs: Cards) -> Game {
+            monolith_taken_after(|_| {}, cards, theirs)
+        }
+
+        /// The same, begun once `prepare` has changed the game.
+        fn monolith_taken_after(prepare: fn(&mut GameState), cards: Cards, theirs: Cards) -> Game {
             let own = [
                 &[
                     ("Basalt Monolith", Battlefield, 1),
@@ -4413,9 +4518,106 @@ mod tests {
             let mut game = Game::new(&[&own.concat(), &foes.concat()]);
             game.count = None;
             game.attach(game.id("Power Artifact"), game.id("Basalt Monolith"));
+            prepare(game.run.state_mut());
             run_monolith_to_offer(&mut game);
             assert_eq!(game.ask(&no, &[]), Some("take"));
             game
+        }
+
+        /// CR 614.10a: Felidar Sovereign asks for its life total at an upkeep that Eon Hub skips.
+        #[test]
+        fn a_win_at_a_skipped_upkeep_comes_once_the_skip_is_gone() {
+            for casts_scour in [true, false] {
+                let mut game = monolith_taken_after(
+                    |state| {
+                        state.players[0].life = 60;
+                        state.active_player = P1;
+                        state.phase = Phase::End;
+                    },
+                    &[
+                        ("Plains", Battlefield, 1),
+                        ("Felidar Sovereign", Battlefield, 1),
+                        ("Scour from Existence", Hand, 1),
+                    ],
+                    &[("Eon Hub", Battlefield, 1)],
+                );
+                let hub = game.foe("Eon Hub");
+                if casts_scour {
+                    let ours = WaitingFor::Priority { player: P0 };
+                    game.pass_until(|state| state.waiting_for == ours);
+                    game.cast(game.id("Scour from Existence"));
+                    game.until(&yes(&[hub]), |_| false);
+                }
+                assert_eq!(game.named("Eon Hub").is_empty(), casts_scour);
+                let turn = game.state().turn_number;
+                game.pass_until(|state| state.turn_number == turn + 2);
+                assert_eq!(game.won(), casts_scour);
+            }
+        }
+
+        /// Casts Finale of Eternity for `x` at as many of P1's creatures as it can, asked once by
+        /// `theirs` for a tax that it `pays` or not, and returns what not paying it would do.
+        fn finale_asked_to_pay(theirs: &'static str, x: u32, pays: bool) -> (Game, Effect) {
+            let mut game = monolith_taken_after(
+                |state| state.players[0].life = 4,
+                &[("Swamp", Battlefield, 2), ("Finale of Eternity", Hand, 1)],
+                &[
+                    (theirs, Battlefield, 1),
+                    ("Eldrazi Devastator", Battlefield, 1),
+                ],
+            );
+            game.cast(game.id("Finale of Eternity"));
+            let ours = WaitingFor::Priority { player: P0 };
+            let mut asked = Vec::new();
+            while game.state().waiting_for != ours || !game.state().stack.is_empty() {
+                let action = match &game.state().waiting_for {
+                    WaitingFor::ChooseXValue { .. } => GameAction::ChooseX { value: x },
+                    WaitingFor::UnlessPayment {
+                        player: P0,
+                        pending_effect,
+                        ..
+                    } => {
+                        asked.push(pending_effect.effect.clone());
+                        GameAction::PayUnlessCost { pay: pays }
+                    }
+                    WaitingFor::Priority { .. } => GameAction::PassPriority,
+                    _ => {
+                        game.answer(&|_, action| match action {
+                            GameAction::DecideOptionalEffect { accept: true } => 1,
+                            action => i32::from(aims_at(action).is_some()),
+                        });
+                        continue;
+                    }
+                };
+                game.act(action);
+            }
+            let finale = &game.state().objects[&game.id("Finale of Eternity")];
+            assert_eq!(finale.zone, Zone::Graveyard);
+            assert_eq!(asked.len(), 1);
+            (game, asked.remove(0))
+        }
+
+        #[test]
+        fn a_refused_tax_lets_the_opponent_draw() {
+            let (game, unless) = finale_asked_to_pay("Rhystic Study", 9, false);
+            assert!(matches!(unless, Effect::Draw { .. }), "{unless:?}");
+            assert_eq!(game.state().players[1].hand.len(), 1);
+            assert!(game.named("Burning-Tree Shaman").is_empty());
+            assert!(game.named("Eldrazi Devastator").is_empty());
+        }
+
+        /// CR 702.21a: Ancient Imperiosaur's ward counters the spell unless its {2} is paid.
+        #[test]
+        fn a_refused_ward_counters_the_spell() {
+            for (x, pays) in [(9, false), (7, true)] {
+                let (game, unless) = finale_asked_to_pay("Ancient Imperiosaur", x, pays);
+                assert!(matches!(unless, Effect::Counter { .. }), "{unless:?}");
+                for name in ["Burning-Tree Shaman", "Ancient Imperiosaur"] {
+                    assert_eq!(game.named(name).is_empty(), pays, "{name}");
+                }
+                // Its toughness is 9.
+                assert_eq!(game.named("Eldrazi Devastator").len(), 1);
+            }
         }
 
         /// CR 118.12a: P1 draws unless P0 pays, and the count leaves the mana to pay.

@@ -7,8 +7,10 @@ use engine::ai_support::{candidate_actions, flat_priority_actions};
 use engine::game::engine::apply_as_current_for_simulation;
 #[cfg(test)]
 use engine::game::perf_counters::{self, PerfCounterSnapshot};
+use engine::game::turns::{steps_ahead, StepAhead};
 use engine::types::actions::GameAction;
 use engine::types::game_state::GameState;
+use engine::types::player::PlayerId;
 
 use super::ActionAdmission;
 
@@ -79,6 +81,18 @@ impl Work {
         self.spend(4 * state.zone_changes_this_turn.len().saturating_sub(moved));
         self.spend(2 * held.saturating_sub(mana(state)));
         is_made
+    }
+
+    /// The steps that come for `player` before an opponent's turn does; `None` when the engine can't
+    /// say or the work is out.
+    pub(super) fn steps_ahead(
+        &self,
+        state: &GameState,
+        player: PlayerId,
+    ) -> Option<Vec<StepAhead>> {
+        self.pays(5 + state.objects.len() / 12 + state.battlefield.len() / 8)
+            .then(|| steps_ahead(state, player))
+            .flatten()
     }
 
     /// The plays `state`'s priority offers, mana abilities aside.
