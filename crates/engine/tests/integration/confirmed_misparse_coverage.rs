@@ -1708,6 +1708,19 @@ fn chosen_group_damage_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `memory_jar_delayed_end_step.rs`.
+#[test]
+fn jar_census_rows_are_retired() {
+    for key in [
+        "memory jar",
+        "magus of the jar",
+        "bottled cloister",
+        "moonring mirror",
+    ] {
+        assert_released_census_row_retired(key, MisparseClass::DroppedQualifier);
+    }
+}
+
 /// Runtime witnesses live in `face_a_dilemma.rs`, `dilemma_real_cards.rs`,
 /// `dilemma_history_readers.rs`, `prototype_resolution_cast.rs`, and
 /// `tell_me_what_you_see_etb.rs`.
