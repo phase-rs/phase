@@ -38,7 +38,8 @@ export function BlockAimArrow({ line }: { line: AimLine | null }) {
     transform: `translate(${line.to.x} ${line.to.y}) rotate(${(angle * 180) / Math.PI})`,
   };
   return createPortal(
-    <svg aria-hidden className="pointer-events-none fixed inset-0 z-[150] h-full w-full overflow-visible">
+    // Marked as an arrow overlay: drawing itself moves no card.
+    <svg aria-hidden data-arrow-overlay="" className="pointer-events-none fixed inset-0 z-[150] h-full w-full overflow-visible">
       {long && <line {...shaft} {...edge} strokeWidth="10" strokeLinecap="round" />}
       <path {...head} {...edge} fill={edge.stroke} strokeWidth="4" strokeLinejoin="round" />
       {long && <line {...shaft} stroke={color} strokeWidth="6" strokeDasharray={line.valid ? undefined : "10 8"} />}

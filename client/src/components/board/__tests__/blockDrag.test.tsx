@@ -638,6 +638,170 @@ describe("the drag uses up only its own click", () => {
   });
 });
 
+// Every way a drag ends, from every pick there can be before it. A drag that stages nothing leaves that pick; one that
+// stages, or outlives its offer, leaves none. Where no lift is seen, the next click is main's: it toggles the pick.
+describe("the pick after a drag", () => {
+  const OTHER = 150;
+  const STARTS = { "nothing picked": null, "this picked": BLOCKER, "another picked": OTHER } as const;
+  const key = (type: "keydown" | "keyup") =>
+    window.dispatchEvent(new KeyboardEvent(type, { key: "Escape", code: "Escape", bubbles: true }));
+  const ENDS: Record<string, { end: () => void; staged?: true; gone?: true; unseen?: true }> = {
+    "Escape": { end: () => { key("keydown"); key("keyup"); }, unseen: true },
+    "a finger": { end: () => press(document.body, { ...mouse, pointerType: "touch", pointerId: 5 }), unseen: true },
+    "lost capture": {
+      end: () => window.dispatchEvent(new PointerEvent("lostpointercapture", { pointerId: 1, pointerType: "mouse" })),
+      unseen: true,
+    },
+    "a release on nothing": { end: () => { stubUnder(() => null); move(window, 300); release(window, 300); } },
+    "a new offer": { end: () => useGameStore.setState({ rewindCount: 1 }), gone: true },
+    "a staged block": { end: () => release(window, 200), staged: true },
+  };
+
+  it.each(Object.keys(STARTS).flatMap((start) => Object.keys(ENDS).map((end) => ({ start, end }))))(
+    "with $start, after $end",
+    ({ start, end }) => {
+      setupBoard();
+      renderBoard();
+      const picked = STARTS[start as keyof typeof STARTS];
+      act(() => { useUiStore.setState({ pendingBlocker: picked }); });
+      const blocker = cardEl(BLOCKER);
+      stubUnder(() => cardEl(ATTACKER_A));
+      press(blocker);
+      act(() => { move(blocker, 40); });
+      act(() => { move(window, 200); });
+      expect(mainLine()).not.toBeNull();
+
+      const how = ENDS[end];
+      act(() => { how.end(); });
+      expect(mainLine()).toBeNull();
+      const after = how.staged || how.gone ? null : picked;
+      expect(useUiStore.getState().pendingBlocker).toBe(after);
+      expect(held(BLOCKER)).toEqual(how.staged ? [ATTACKER_A] : []);
+
+      if (!how.unseen) return;
+      act(() => { fireEvent.click(blocker, { detail: 1, clientX: 500, clientY: 10 }); });
+      expect(useUiStore.getState().pendingBlocker).toBe(picked === BLOCKER ? null : BLOCKER);
+    },
+  );
+});
+
+describe("a card that moves under a still pointer", () => {
+  const frames = () => act(async () => {
+    for (let frame = 0; frame < 4; frame++) await new Promise((next) => requestAnimationFrame(next));
+  });
+  const BLUE = "#38bdf8";
+  const GREY = "#e2e8f0";
+  let under: Element | null = null;
+
+  afterEach(() => { Reflect.deleteProperty(document, "getAnimations"); });
+
+  /** A drag from the blocker, held still on the first attacker with its line blue. */
+  async function aim() {
+    setupBoard();
+    renderCards();
+    under = cardEl(ATTACKER_A);
+    stubUnder(() => under);
+    const blocker = cardEl(BLOCKER);
+    press(blocker);
+    act(() => { move(blocker, 40); });
+    act(() => { move(window, 200); });
+    await frames();
+    expect(mainLine()?.getAttribute("stroke")).toBe(BLUE);
+  }
+
+  const scroll = () => { document.body.dispatchEvent(new Event("scroll")); };
+  const layout = () => { cardEl(BLOCKER).parentElement?.classList.toggle("moved"); };
+  const animating = () => {
+    const running = { playState: "running", effect: { getComputedTiming: () => ({ endTime: 300 }), target: null } };
+    Object.defineProperty(document, "getAnimations", { value: () => [running], configurable: true });
+  };
+
+  it.each([
+    { name: "a scroll", move: async () => { under = null; scroll(); } },
+    { name: "a layout change", move: async () => { under = null; layout(); } },
+    {
+      // The card is still under the pointer when the only event comes, and leaves later with no other.
+      name: "a running animation",
+      move: async () => { animating(); scroll(); await frames(); under = null; },
+    },
+  ])("greys the line after $name, and the release stages nothing", async ({ move: moveCard }) => {
+    await aim();
+    await act(moveCard);
+    await frames();
+    expect(mainLine()?.getAttribute("stroke")).toBe(GREY);
+    act(() => { release(window, 200); });
+    expect(held(BLOCKER)).toEqual([]);
+  });
+
+  it("does not take the attacker that slid under until the pointer moves", async () => {
+    await aim();
+    under = cardEl(ATTACKER_B);
+    await act(async () => { scroll(); });
+    await frames();
+    expect(mainLine()?.getAttribute("stroke")).toBe(GREY);
+    act(() => { release(window, 200); });
+    expect(held(BLOCKER)).toEqual([]);
+
+    press(cardEl(BLOCKER));
+    act(() => { move(cardEl(BLOCKER), 40); });
+    under = cardEl(ATTACKER_A);
+    act(() => { move(window, 200); });
+    under = cardEl(ATTACKER_B);
+    await act(async () => { scroll(); });
+    await frames();
+    act(() => { move(window, 201); });
+    expect(mainLine()?.getAttribute("stroke")).toBe(BLUE);
+    act(() => { release(window, 201); });
+    expect(held(BLOCKER)).toEqual([ATTACKER_B]);
+  });
+
+  it("greys the line when the pointer moved onto a card already in motion", async () => {
+    await aim();
+    under = null;
+    act(() => { move(window, 300); });
+    await frames();
+    animating();
+    under = cardEl(ATTACKER_A);
+    act(() => { move(window, 200); });
+    expect(mainLine()?.getAttribute("stroke")).toBe(BLUE);
+    under = null;
+    await frames();
+    expect(mainLine()?.getAttribute("stroke")).toBe(GREY);
+  });
+
+  it("greys the line when the drag started on a card already in motion", async () => {
+    setupBoard();
+    renderCards();
+    under = cardEl(ATTACKER_A);
+    stubUnder(() => under);
+    animating();
+    press(cardEl(BLOCKER));
+    act(() => { move(cardEl(BLOCKER), 40); });
+    expect(mainLine()?.getAttribute("stroke")).toBe(BLUE);
+    under = null;
+    await frames();
+    expect(mainLine()?.getAttribute("stroke")).toBe(GREY);
+  });
+
+  it("asks once more when its own line is redrawn without a shaft", async () => {
+    await aim();
+    const asked = vi.mocked(document.elementFromPoint).mock.calls.length;
+    // A few pixels from its origin the arrow is its head alone: two nodes leave the page, and no card moves.
+    act(() => { move(window, 5, 0); });
+    await frames();
+    expect(edgeLine()).toBeNull();
+    expect(document.elementFromPoint).toHaveBeenCalledTimes(asked + 1);
+  });
+
+  it("asks nothing further of a still board", async () => {
+    await aim();
+    const asked = vi.mocked(document.elementFromPoint).mock.calls.length;
+    await frames();
+    await frames();
+    expect(document.elementFromPoint).toHaveBeenCalledTimes(asked);
+  });
+});
+
 describe("declaring blockers while a drag is held", () => {
   function adapter() {
     const next = buildGameState({

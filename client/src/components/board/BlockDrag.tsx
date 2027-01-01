@@ -60,6 +60,8 @@ interface BlockDragProps {
 export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function BlockDrag({ objectId }, ref) {
   // The offer the running drag belongs to.
   const dragged = useRef<BlockOffer | null>(null);
+  // The pick as it was before that drag.
+  const before = useRef<ObjectId | null>(null);
   // A press still waiting to become a drag ends with this component: the card may stay.
   const waiting = useRef<(() => void) | null>(null);
   useEffect(() => () => waiting.current?.(), []);
@@ -71,7 +73,8 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
     drop: (_point, target) => {
       if (typeof target !== "number") return;
       const offer = useUiStore.getState().blockOffer;
-      if (offer) toggleBlock(offer, objectId, target);
+      // A staged block puts the blocker down.
+      if (offer && toggleBlock(offer, objectId, target)) useUiStore.getState().setPendingBlocker(null);
     },
     releaseOn: "shown",
     onLostCapture: "cancel",
@@ -82,7 +85,9 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
     },
     onEnd: () => {
       const ui = useUiStore.getState();
-      if (ui.pendingBlocker === objectId) ui.setPendingBlocker(null);
+      if (ui.pendingBlocker !== objectId) return;
+      // A drag that stages nothing leaves the pick as it was.
+      ui.setPendingBlocker(dragged.current && boardOpen(ui, dragged.current) ? before.current : null);
     },
   });
 
@@ -120,6 +125,7 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
       const origin = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
       const previous = ui.pendingBlocker;
       dragged.current = offer;
+      before.current = previous;
       // Rendered before the first sample: picking the blocker turns some piles into pickers.
       flushSync(() => ui.setPendingBlocker(objectId));
       if (beginTracking(origin, move.nativeEvent, card)) return true;

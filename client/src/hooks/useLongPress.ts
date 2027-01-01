@@ -35,9 +35,9 @@ interface UseLongPressOptions {
 /** A drag's lift: its point and the mouse that made it. */
 interface DragLift { x: number; y: number; pointerId: number }
 
-/** Whether `click` can be the one the drag's lift `at` made: not the keyboard's, a script's, a finger's or a pen's, no
- *  other pointer's where it names one, and at the lift's point. Less than 1 px: a lift's point can be fractional where
- *  its click's is whole. */
+/** Whether `click` can be the one the drag's lift `at` made, by what it says: a `detail` above 0 (a keyboard's click has
+ *  none), no pointer type but mouse and no pointer id but the lift's where it names them, and the lift's point. Less than
+ *  1 px: a lift's point can be fractional where its click's is whole. */
 function isDragClick(click: MouseEvent, at: DragLift): boolean {
   const { pointerType: type, pointerId: id } = click as Partial<PointerEvent>;
   return (!type || type === "mouse") && (id === undefined || id === -1 || id === at.pointerId) && click.detail !== 0

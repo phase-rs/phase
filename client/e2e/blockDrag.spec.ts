@@ -82,9 +82,9 @@ function boardObject(key: Key, id: number, owner: PlayerId, zone: Zone, override
   };
 }
 
-// `crowd` adds that many more of the blocker's creature, each with its own counters so that none piles with another: then
+// `crowd` (and `theirs`, for the attacker's side) adds that many more of the blocker's creature, each with its own counters so that none piles with another: then
 // they do not fit their side and the board offers the creatures drawer.
-function blockState(seats: number, extras = false, crowd = 0) {
+function blockState(seats: number, extras = false, crowd = 0, theirs = 0) {
   const blocker: Key = extras ? "banisher priest" : "grizzly bears";
   const objects = [
     boardObject(blocker, BEARS, 0, "Battlefield", extras ? { attachments: [PEEK] } : {}),
@@ -94,6 +94,9 @@ function blockState(seats: number, extras = false, crowd = 0) {
   for (let seat = 2; seat < seats; seat++) objects.push(boardObject("grizzly bears", 300 + seat, seat, "Battlefield"));
   for (let n = 1; n <= crowd; n++) {
     objects.push(boardObject("grizzly bears", 700 + n, 0, "Battlefield", { counters: { P1P1: n }, power: 2 + n, toughness: 2 + n }));
+  }
+  for (let n = 1; n <= theirs; n++) {
+    objects.push(boardObject("grizzly bears", 900 + n, 1, "Battlefield", { counters: { P1P1: n }, power: 2 + n, toughness: 2 + n }));
   }
   if (extras) {
     objects.push(boardObject("bonesplitter", PEEK, 0, "Battlefield", { attached_to: { type: "Object", data: BEARS } }));
@@ -130,7 +133,7 @@ const spy = (page: Page): Promise<EngineSpy> => page.evaluate(() => Reflect.get(
 const committedBlocks = async (page: Page) => (await spy(page)).blocks;
 const sortedPairs = (pairs: number[][]) => pairs.map(([blocker, attacker]) => [blocker, attacker]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 
-async function loadPrompt(page: Page, seats: number, extras = false, crowd = 0) {
+async function loadPrompt(page: Page, seats: number, extras = false, crowd = 0, theirs = 0) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.addInitScript(() => {
     const seen: { blocks: number[][][] } = { blocks: [] };
@@ -183,7 +186,7 @@ async function loadPrompt(page: Page, seats: number, extras = false, crowd = 0) 
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(blockState(seats, extras, crowd)));
+  await page.getByRole("textbox").fill(JSON.stringify(blockState(seats, extras, crowd, theirs)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -478,6 +481,40 @@ test("desktop 1280x720: a card in the creatures drawer is clicked, not dragged",
   await press();
   await page.keyboard.press("Escape");
   await expect(drawer).toHaveCount(0);
+  await page.mouse.up();
+  await noBlockStaged(page);
+});
+
+test("desktop 800x650: the attacker's row scrolled under a still pointer greys the arrow before the release", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 650 });
+  // Twelve creatures on the attacker's side: one row of them does not fit, and it scrolls.
+  await loadPrompt(page, 2, false, 0, 11);
+  const lions = card(page, LIONS);
+  await lions.scrollIntoViewIfNeeded();
+  // How far the row can still scroll either way.
+  const room = await lions.evaluate((element) => {
+    let row = element.parentElement;
+    while (row && !(row.scrollHeight > row.clientHeight + 1 && getComputedStyle(row).overflowY === "auto")) row = row.parentElement;
+    if (!row) return null;
+    row.setAttribute("data-scrolled-row", "");
+    return { down: row.scrollHeight - row.clientHeight - row.scrollTop, up: row.scrollTop };
+  });
+  if (!room) throw new Error("the attacker's row does not scroll");
+  const by = room.down >= room.up ? room.down : -room.up;
+  const box = await lions.boundingBox();
+  const from = await centreOf(page, BEARS);
+  if (!box) throw new Error("the attacker is not painted");
+  // At the edge the card leaves first.
+  const at = { x: box.x + box.width / 2, y: by > 0 ? box.y + box.height - 4 : box.y + 4 };
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x, at.y, { steps: 12 });
+  const line = page.locator("body > svg line[stroke-width='6']");
+  await expect(line).toHaveAttribute("stroke", "#38bdf8");
+
+  await page.locator("[data-scrolled-row]").evaluate((row, top) => row.scrollBy({ top, behavior: "instant" }), by);
+  expect(await lions.evaluate((element, point) => element.contains(document.elementFromPoint(point.x, point.y)), at)).toBe(false);
+  await expect(line).toHaveAttribute("stroke", "#e2e8f0");
   await page.mouse.up();
   await noBlockStaged(page);
 });
