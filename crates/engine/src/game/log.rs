@@ -98,6 +98,18 @@ pub fn resolve_log_entries(
                     } if departed_face_up(*from, record)
                         && arrived_face_down(&batch, *object_id, index, after)
                 );
+                let damage_life_suffix = match inherited_loss {
+                    Some((
+                        _,
+                        GameEvent::LifeChanged {
+                            player_id,
+                            amount,
+                            new_total,
+                            ..
+                        },
+                    )) => life_total_suffix(after, *player_id, *amount, *new_total),
+                    _ => None,
+                };
                 let mut segments = format_segments_inner(
                     event,
                     before,
@@ -105,19 +117,8 @@ pub fn resolve_log_entries(
                     &batch,
                     index,
                     preserve_public_departure_name,
+                    damage_life_suffix,
                 );
-                if let Some((
-                    _,
-                    GameEvent::LifeChanged {
-                        player_id,
-                        amount,
-                        new_total,
-                        ..
-                    },
-                )) = inherited_loss
-                {
-                    append_life_total_suffix(&mut segments, after, *player_id, *amount, *new_total);
-                }
                 name_ability_entries_by_source(&mut segments, before, after);
                 // CR 406.3 + CR 701.24a: a later face-down departure of the same
                 // object in this batch (a shuffled face-down pile manifested or
@@ -1306,16 +1307,18 @@ fn exact_u32_segment(n: u32) -> LogSegment {
     }
 }
 
-fn append_life_total_suffix(
-    segments: &mut Vec<LogSegment>,
+struct LifeTotalSuffix {
+    old: Option<i32>,
+    new: i32,
+}
+
+fn life_total_suffix(
     state: &GameState,
     player: PlayerId,
     amount: i32,
     new_total: LifeTotalReading,
-) {
-    let Some(new) = new_total.total() else {
-        return;
-    };
+) -> Option<LifeTotalSuffix> {
+    let new = new_total.total()?;
     // CR 810.9: a shared seat reports the pool. For an individual seat,
     // subtraction recovers the previous total only when neither value could be clamped.
     let old = if amount.unsigned_abs() < i32::MAX.unsigned_abs()
@@ -1326,12 +1329,24 @@ fn append_life_total_suffix(
     } else {
         None
     };
-    segments.reserve(if old.is_some() { 5 } else { 3 });
+    Some(LifeTotalSuffix { old, new })
+}
+
+fn with_life_total_suffix<const N: usize>(
+    prefix: [LogSegment; N],
+    suffix: Option<LifeTotalSuffix>,
+) -> Vec<LogSegment> {
+    let Some(LifeTotalSuffix { old, new }) = suffix else {
+        return Vec::from(prefix);
+    };
+    let mut segments = Vec::with_capacity(N + if old.is_some() { 5 } else { 3 });
+    segments.extend(prefix);
     segments.push(text(" ("));
     if let Some(old) = old {
         segments.extend([num(old), text(" → ")]);
     }
     segments.extend([num(new), text(")")]);
+    segments
 }
 
 fn phase_label(phase: Phase) -> &'static str {
@@ -1607,7 +1622,15 @@ fn categorize(event: &GameEvent) -> LogCategory {
 /// Exhaustive segment formatting for all event variants.
 #[cfg(test)]
 fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
-    format_segments_inner(event, state, state, &BatchIndex::new(&[], state), 0, false)
+    format_segments_inner(
+        event,
+        state,
+        state,
+        &BatchIndex::new(&[], state),
+        0,
+        false,
+        None,
+    )
 }
 
 fn format_segments_inner(
@@ -1617,6 +1640,7 @@ fn format_segments_inner(
     batch: &BatchIndex,
     index: usize,
     use_public_departure_name: bool,
+    damage_life_suffix: Option<LifeTotalSuffix>,
 ) -> Vec<LogSegment> {
     match event {
         GameEvent::GameStarted => vec![text("Game started")],
@@ -2075,16 +2099,15 @@ fn format_segments_inner(
             amount,
             new_total,
             ..
-        } => {
-            let mut segments = vec![
+        } => with_life_total_suffix(
+            [
                 player_seg(state, *player_id),
                 text(if *amount < 0 { " loses " } else { " gains " }),
                 exact_u32_segment(amount.unsigned_abs()),
                 text(" life"),
-            ];
-            append_life_total_suffix(&mut segments, state, *player_id, *amount, *new_total);
-            segments
-        }
+            ],
+            life_total_suffix(state, *player_id, *amount, *new_total),
+        ),
 
         // Names the rule, not just the loss: the `LifeChanged` event that
         // follows says a player lost life, and only this says why.
@@ -2131,13 +2154,16 @@ fn format_segments_inner(
                 TargetRef::Player(pid) => player_seg(state, *pid),
                 TargetRef::Object(oid) => card_seg(state, *oid),
             };
-            vec![
-                card_seg(state, *source_id),
-                text(" deals "),
-                exact_u32_segment(*amount),
-                text(combat_text),
-                target_seg,
-            ]
+            with_life_total_suffix(
+                [
+                    card_seg(state, *source_id),
+                    text(" deals "),
+                    exact_u32_segment(*amount),
+                    text(combat_text),
+                    target_seg,
+                ],
+                damage_life_suffix,
+            )
         }
 
         GameEvent::DamagePrevented {
@@ -4038,10 +4064,14 @@ mod tests {
     }
 
     fn p1_damage(amount: u32) -> GameEvent {
+        test_damage(TargetRef::Player(PlayerId(1)), amount)
+    }
+
+    fn test_damage(target: TargetRef, amount: u32) -> GameEvent {
         GameEvent::DamageDealt {
             damage_batch_id: Default::default(),
             source_id: ObjectId(7),
-            target: TargetRef::Player(PlayerId(1)),
+            target,
             amount,
             is_combat: false,
             excess: 0,
@@ -4147,6 +4177,30 @@ mod tests {
             [expected.as_slice(); 2],
             "bare and projected loss suffixes"
         );
+    }
+
+    #[test]
+    fn legacy_loss_rows_keep_the_total_when_subtraction_overflows_or_magnitude_exceeds_i32() {
+        let state = life_log_snapshot();
+        for (amount, total, magnitude) in [
+            (-3, i32::MAX - 1, num(3)),
+            (i32::MIN, -2, text("2147483648")),
+        ] {
+            let event = decoded_life_change(amount, Some(serde_json::json!(total)));
+            assert_eq!(
+                resolved_test_rows(&[event], &state),
+                [vec![
+                    player_seg(&state, PlayerId(1)),
+                    text(" loses "),
+                    magnitude,
+                    text(" life"),
+                    text(" ("),
+                    num(total),
+                    text(")"),
+                ]],
+                "legacy loss {amount} reaching {total}"
+            );
+        }
     }
 
     #[test]
@@ -4360,6 +4414,102 @@ mod tests {
             [p1_poison_row(&state), damage],
             "the matched damage gets the suffix"
         );
+    }
+
+    #[test]
+    fn rejected_life_damage_pairings_leave_independent_rows() {
+        let state = life_log_snapshot();
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
+        let poison = (p1, PlayerCounterKind::Poison, 1);
+        let player_hit = || TargetRef::Player(p1);
+        let cases = [
+            ("gain", 1_i32, player_hit(), &[][..]),
+            ("zero life change", 0, player_hit(), &[][..]),
+            (
+                "different damage recipient",
+                -1,
+                TargetRef::Player(p0),
+                &[][..],
+            ),
+            (
+                "object damage recipient",
+                -1,
+                TargetRef::Object(ObjectId(1)),
+                &[][..],
+            ),
+            (
+                "second poison gain",
+                -1,
+                player_hit(),
+                &[poison, poison][..],
+            ),
+            (
+                "wrong counter kind",
+                -1,
+                player_hit(),
+                &[(p1, PlayerCounterKind::Experience, 1)][..],
+            ),
+            (
+                "another seat's poison",
+                -1,
+                player_hit(),
+                &[(p0, PlayerCounterKind::Poison, 1)][..],
+            ),
+            (
+                "zero poison change",
+                -1,
+                player_hit(),
+                &[(p1, PlayerCounterKind::Poison, 0)][..],
+            ),
+            (
+                "poison removal",
+                -1,
+                player_hit(),
+                &[(p1, PlayerCounterKind::Poison, -1)][..],
+            ),
+        ];
+        for (case, amount, target, counters) in cases {
+            let total = 20 + amount;
+            let magnitude = amount.abs();
+            let mut events = vec![decoded_life_change(amount, Some(serde_json::json!(total)))];
+            let mut life_row = vec![
+                player_seg(&state, p1),
+                text(if amount < 0 { " loses " } else { " gains " }),
+                num(magnitude),
+                text(" life"),
+            ];
+            life_row.extend(life_arrow(20, total));
+            let mut expected = vec![life_row];
+            for &(player, counter_kind, delta) in counters {
+                events.push(GameEvent::PlayerCounterChanged {
+                    player,
+                    counter_kind,
+                    delta,
+                });
+                let count = delta.abs();
+                let plural = if count == 1 { "" } else { "s" };
+                expected.push(vec![
+                    player_seg(&state, player),
+                    text(if delta > 0 { " gets " } else { " loses " }),
+                    num(count),
+                    text(&format!(" {counter_kind} counter{plural}")),
+                ]);
+            }
+            let recipient = match &target {
+                TargetRef::Player(seat) => player_seg(&state, *seat),
+                TargetRef::Object(id) => card_seg(&state, *id),
+            };
+            events.push(test_damage(target, magnitude as u32));
+            expected.push(vec![
+                card_seg(&state, ObjectId(7)),
+                text(" deals "),
+                num(magnitude),
+                text(" damage to "),
+                recipient,
+            ]);
+            assert_eq!(resolved_test_rows(&events, &state), expected, "{case}");
+        }
     }
 
     #[test]

@@ -38,6 +38,7 @@ use engine::types::resolved_commands::{
     ResolvedPlayerEdit, ResolvedPlayerEditReplayInvariantError, ResolvedRulesCommand,
 };
 use engine::types::zones::Zone;
+use engine::types::PayCostKind;
 
 const SERRA_ASCENDANT: &str = "Lifelink (Damage dealt by this creature also causes you to gain that much life.)\nAs long as you have 30 or more life, this creature gets +5/+5 and has flying.";
 
@@ -1642,6 +1643,8 @@ fn life_and_damage_rows(entries: &[GameLogEntry]) -> impl Iterator<Item = &[LogS
             {
                 Some(segments)
             }
+            // DamagePrevented puts the unit immediately after the amount.
+            [_, LogSegment::Text(unit), ..] if unit == " damage to " => Some(segments),
             _ => None,
         }
     })
@@ -1672,6 +1675,80 @@ fn assert_life_and_damage_rows(result: &ActionResult, expected: &[Vec<LogSegment
             &expected[..prefix_len]
         );
     }
+}
+
+fn assert_damage_spell_rows(result: &ActionResult, expected: &[Vec<LogSegment>]) {
+    assert_life_and_damage_rows(result, expected);
+    for entry in &result.log_entries {
+        if entry
+            .segments
+            .iter()
+            .any(|segment| matches!(segment, LogSegment::Number(n) if *n < 0))
+        {
+            // A negative chip is allowed only in an exact row asserted above.
+            assert!(
+                expected.contains(&entry.segments),
+                "unexpected negative number: {:?}",
+                entry.segments
+            );
+        }
+    }
+}
+
+/// Drive the Fling/Shock cast and keep every action's published log in scope.
+fn resolve_damage_spell_at_p1(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    sacrifice: Option<ObjectId>,
+) -> ActionResult {
+    let mut action = GameAction::CastSpell {
+        object_id: spell,
+        card_id: runner.state().objects[&spell].card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    };
+    let mut committed = false;
+    for _ in 0..16 {
+        let result = act_applied(runner, action);
+        let state = runner.state();
+        action = match &state.waiting_for {
+            WaitingFor::TargetSelection { selection, .. } => {
+                let target = TargetRef::Player(P1);
+                assert!(selection.current_legal_targets.contains(&target));
+                GameAction::ChooseTarget {
+                    target: Some(target),
+                }
+            }
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                choices,
+                ..
+            } => {
+                let card = sacrifice.expect("only Fling has a sacrifice cost");
+                assert!(choices.contains(&card));
+                GameAction::SelectCards { cards: vec![card] }
+            }
+            WaitingFor::ManaPayment { .. } => GameAction::PassPriority,
+            WaitingFor::Priority { .. } if committed && state.stack.is_empty() => {
+                assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+                return result;
+            }
+            WaitingFor::Priority { .. } => {
+                assert_eq!(state.stack.len(), 1);
+                assert_eq!(state.stack[0].id, spell);
+                assert_eq!(state.objects[&spell].zone, Zone::Stack);
+                if let Some(card) = sacrifice {
+                    assert_eq!(state.objects[&card].zone, Zone::Graveyard);
+                }
+                committed = true;
+                GameAction::PassPriority
+            }
+            prompt => panic!("unexpected prompt during damage spell: {prompt:?}"),
+        };
+        assert!(!result.events.iter().any(is_life_or_damage_event));
+        assert_damage_spell_rows(&result, &[]);
+    }
+    panic!("the damage spell did not finish within 16 actions");
 }
 
 fn words(text: &str) -> LogSegment {
@@ -1767,13 +1844,7 @@ fn fling_under_bloodletter_logs_the_damage_and_the_doubled_loss() {
         "reach guard: Ouroboroid's power reads the cap"
     );
 
-    runner
-        .cast(fling)
-        .target_player(P1)
-        .sacrifice_with(&[ouroboroid])
-        .commit();
-    assert_eq!(runner.state().objects[&ouroboroid].zone, Zone::Graveyard);
-    let result = resolve_committed_spell(&mut runner, fling);
+    let result = resolve_damage_spell_at_p1(&mut runner, fling, Some(ouroboroid));
 
     assert_eq!(runner.life(P1), i32::MIN);
     assert_eq!(runner.state().players[1].life_lost_this_turn, 4_294_967_294);
@@ -1786,7 +1857,7 @@ fn fling_under_bloodletter_logs_the_damage_and_the_doubled_loss() {
         player_hits(&result.events),
         [(fling, P1, i32::MAX as u32, false)]
     );
-    assert_life_and_damage_rows(
+    assert_damage_spell_rows(
         &result,
         &[
             life_row(P1, -i32::MAX, total_tail(None, i32::MIN)),
@@ -1805,7 +1876,7 @@ fn furnace_and_bloodletter_log_both_rows() {
     let (runner, result, shock) = furnace_shock(20, true);
     assert_eq!(runner.life(P1), 12);
     assert_eq!(life_changes(&result.events), [(P1, -8, Some(12))]);
-    assert_life_and_damage_rows(
+    assert_damage_spell_rows(
         &result,
         &[
             life_row(P1, -8, total_tail(Some(20), 12)),
@@ -1821,7 +1892,7 @@ fn furnace_alone_hides_the_equal_loss_row() {
     let (runner, result, shock) = furnace_shock(20, false);
     assert_eq!(runner.life(P1), 16);
     assert_eq!(life_changes(&result.events), [(P1, -4, Some(16))]);
-    assert_life_and_damage_rows(
+    assert_damage_spell_rows(
         &result,
         &[damage_row(
             (shock, "Shock"),
@@ -1841,7 +1912,7 @@ fn furnace_shock_logs_the_destination_limit_without_a_separate_loss() {
     assert_eq!(runner.life(P1), i32::MIN);
     assert_eq!(runner.state().players[1].life_lost_this_turn, 4);
     assert!(!runner.state().players[1].is_eliminated);
-    assert_life_and_damage_rows(
+    assert_damage_spell_rows(
         &result,
         &[damage_row(
             (shock, "Shock"),
@@ -1868,8 +1939,7 @@ fn furnace_shock(p1_start: i32, bloodletter: bool) -> (GameRunner, ActionResult,
     let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
     scenario.with_mana_pool(P0, vec![mana(ManaType::Red)]);
     let mut runner = scenario.build();
-    runner.cast(shock).target_player(P1).commit();
-    let result = resolve_committed_spell(&mut runner, shock);
+    let result = resolve_damage_spell_at_p1(&mut runner, shock, None);
     assert_eq!(player_hits(&result.events), [(shock, P1, 4, false)]);
     (runner, result, shock)
 }
