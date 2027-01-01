@@ -8983,10 +8983,11 @@ fn priest_of_titania_mana_ability_supported() {
 #[test]
 fn distinct_card_type_choose_wires_remainder_on_bottom() {
     use crate::types::ability::{
-        ChooseFromZoneConstraint, LibraryPosition, QuantityExpr, TargetFilter,
+        ChooseFromZoneConstraint, LibraryPosition, TargetFilter, ZoneChoiceCandidateSource,
     };
+    use crate::types::card_type::CoreType;
     let r = parse(
-            "Flying, vigilance, deathtouch, lifelink\nWhen Atraxa enters, reveal the top ten cards of your library. For each card type, you may put a card of that type from among the revealed cards into your hand. Put the rest on the bottom of your library in a random order.",
+            "Flying, vigilance, deathtouch, lifelink\nWhen Atraxa enters, reveal the top ten cards of your library. For each card type, you may put a card of that type from among the revealed cards into your hand. Put the rest on the bottom of your library in a random order. (Artifact, battle, creature, enchantment, instant, land, planeswalker, and sorcery are card types.)",
             "Atraxa, Grand Unifier",
             &[
                 Keyword::Flying,
@@ -9008,23 +9009,31 @@ fn distinct_card_type_choose_wires_remainder_on_bottom() {
         "ETB should not contain Unimplemented effects: {def:?}",
     );
 
-    // Walk the effect chain: RevealTop → ChooseFromZone → ChangeZone(Library→Hand) → PutAtLibraryPosition(Bottom)
+    // Walk the effect chain: RevealTop → ChooseFromZone(Tracked, DistinctCardTypes{9}) →
+    // ChangeZone(Library→Hand) → ChangeZoneAll(Library→Library, LastRevealed, Bottom, random_order: true)
     let choose_def = def
         .sub_ability
         .as_ref()
         .expect("RevealTop should chain to ChooseFromZone");
-    assert!(
-        matches!(
-            &*choose_def.effect,
-            Effect::ChooseFromZone {
-                up_to: true,
-                constraint: Some(ChooseFromZoneConstraint::DistinctCardTypes { .. }),
-                ..
-            }
-        ),
-        "Expected ChooseFromZone with DistinctCardTypes constraint, got {:?}",
-        choose_def.effect,
-    );
+    match &*choose_def.effect {
+        Effect::ChooseFromZone {
+            candidate_source,
+            up_to,
+            constraint: Some(ChooseFromZoneConstraint::DistinctCardTypes { categories }),
+            ..
+        } => {
+            assert_eq!(
+                *candidate_source,
+                ZoneChoiceCandidateSource::Tracked,
+                "revealed-card choice pool must strictly bind to Tracked set (CR 608.2d + CR 701.20b)"
+            );
+            assert!(*up_to, "per-card-type picks must be optional (up_to)");
+            assert_eq!(categories.len(), 9, "must cover all 9 core card types");
+            assert!(categories.contains(&CoreType::Kindred));
+            assert!(categories.contains(&CoreType::Battle));
+        }
+        other => panic!("Expected ChooseFromZone with DistinctCardTypes constraint, got {other:?}"),
+    }
 
     let change_zone_def = choose_def
         .sub_ability
@@ -9036,6 +9045,7 @@ fn distinct_card_type_choose_wires_remainder_on_bottom() {
             Effect::ChangeZone {
                 origin: Some(Zone::Library),
                 destination: Zone::Hand,
+                target: TargetFilter::Any,
                 ..
             }
         ),
@@ -9043,22 +9053,92 @@ fn distinct_card_type_choose_wires_remainder_on_bottom() {
         change_zone_def.effect,
     );
 
-    let bottom_def = change_zone_def
-        .sub_ability
-        .as_ref()
-        .expect("ChangeZone should chain to PutAtLibraryPosition(Bottom) for unchosen cards");
+    let bottom_def = change_zone_def.sub_ability.as_ref().expect(
+        "ChangeZone should chain to ChangeZoneAll(Library→Library, LastRevealed, Bottom) for unchosen cards",
+    );
     assert!(
         matches!(
             &*bottom_def.effect,
-            Effect::PutAtLibraryPosition {
-                target: TargetFilter::ExiledBySource,
-                count: QuantityExpr::Fixed { value: 0 },
-                position: LibraryPosition::Bottom,
+            Effect::ChangeZoneAll {
+                origin: Some(Zone::Library),
+                destination: Zone::Library,
+                target: TargetFilter::LastRevealed,
+                library_position: Some(LibraryPosition::Bottom),
+                random_order: true,
                 ..
             }
         ),
-        "Expected PutAtLibraryPosition(Bottom), got {:?}",
+        "Expected ChangeZoneAll(Library→Library, LastRevealed, Bottom, random_order: true), got {:?}",
         bottom_def.effect,
+    );
+}
+
+#[test]
+fn put_choice_remainder_on_bottom_preserves_random_vs_any_order() {
+    use crate::types::ability::{LibraryPosition, TargetFilter};
+
+    // CR 400.5 vs CR 401.4: PutChoiceRemainderOnBottom preserves DigRestOrder:
+    // "in a random order" lowers to random_order: true; "in any order" lowers to random_order: false.
+    let random_parsed = parse(
+        "When Atraxa enters, reveal the top ten cards of your library. For each card type, you may put a card of that type from among the revealed cards into your hand. Put the rest on the bottom of your library in a random order.",
+        "Atraxa, Grand Unifier",
+        &[],
+        &["Creature"],
+        &["Phyrexian", "Angel"],
+    );
+    let random_bottom = random_parsed.triggers[0]
+        .execute
+        .as_ref()
+        .and_then(|d| d.sub_ability.as_ref())
+        .and_then(|d| d.sub_ability.as_ref())
+        .and_then(|d| d.sub_ability.as_ref())
+        .expect("random-order chain must end in ChangeZoneAll");
+    assert!(
+        matches!(
+            &*random_bottom.effect,
+            Effect::ChangeZoneAll {
+                origin: Some(Zone::Library),
+                destination: Zone::Library,
+                target: TargetFilter::LastRevealed,
+                library_position: Some(LibraryPosition::Bottom),
+                random_order: true,
+                ..
+            }
+        ),
+        "expected random_order: true for 'in a random order', got {:?}",
+        random_bottom.effect,
+    );
+
+    // Nearest printed card: Atraxa, Grand Unifier (no printed card pairs
+    // "for each card type ... put ... into your hand" with "in any order").
+    let any_order_parsed = parse(
+        "When this creature enters, reveal the top ten cards of your library. For each card type, you may put a card of that type from among the revealed cards into your hand. Put the rest on the bottom of your library in any order.",
+        "Test Unifier",
+        &[],
+        &["Creature"],
+        &["Angel"],
+    );
+    let any_order_bottom = any_order_parsed.triggers[0]
+        .execute
+        .as_ref()
+        .and_then(|d| d.sub_ability.as_ref())
+        .and_then(|d| d.sub_ability.as_ref())
+        .and_then(|d| d.sub_ability.as_ref())
+        .expect("any-order chain must end in ChangeZoneAll");
+    assert!(
+        matches!(
+            &*any_order_bottom.effect,
+            Effect::ChangeZoneAll {
+                origin: Some(Zone::Library),
+                destination: Zone::Library,
+                target: TargetFilter::LastRevealed,
+                library_position: Some(LibraryPosition::Bottom),
+                random_order: false,
+                ..
+            }
+        ),
+        "expected random_order: false for 'in any order', got {:?}",
+        any_order_bottom.effect,
     );
 }
 

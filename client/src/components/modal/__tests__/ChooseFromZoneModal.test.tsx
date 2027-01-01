@@ -161,6 +161,77 @@ describe("ChooseFromZone modal", () => {
     confirm([42, 44]);
   });
 
+  it("applies CR 709.4c split-card types off the stack while keeping Adventure and MDFC front-only", () => {
+    const categories = ["Creature", "Instant", "Sorcery", "Land"];
+    const commitMemory = gameObjectFactory.instant().inLibrary().withId(50).named("Commit").params({
+      back_face: {
+        name: "Memory",
+        power: null,
+        toughness: null,
+        card_types: { supertypes: [], core_types: ["Sorcery"], subtypes: [] },
+        mana_cost: { type: "Cost", shards: ["Blue", "Blue"], generic: 4 },
+        keywords: [],
+        abilities: [],
+        color: ["Blue"],
+        layout_kind: "Split",
+      },
+    }).build();
+    const bolt = gameObjectFactory.instant().inLibrary().withId(51).named("Lightning Bolt").build();
+    const bonecrusher = gameObjectFactory.creature(4, 3).inLibrary().withId(52).named("Bonecrusher Giant").params({
+      back_face: {
+        name: "Stomp",
+        power: null,
+        toughness: null,
+        card_types: { supertypes: [], core_types: ["Instant"], subtypes: ["Adventure"] },
+        mana_cost: { type: "Cost", shards: ["Red"], generic: 1 },
+        keywords: [],
+        abilities: [],
+        color: ["Red"],
+        layout_kind: "Adventure",
+      },
+    }).build();
+    const bear = gameObjectFactory.creature(2, 2).inLibrary().withId(53).named("Grizzly Bears").build();
+    const balaGed = gameObjectFactory.sorcery().inLibrary().withId(54).named("Bala Ged Recovery").params({
+      back_face: {
+        name: "Bala Ged Sanctuary",
+        power: null,
+        toughness: null,
+        card_types: { supertypes: [], core_types: ["Land"], subtypes: [] },
+        mana_cost: { type: "NoCost" },
+        keywords: [],
+        abilities: [],
+        color: [],
+        layout_kind: "Modal",
+      },
+    }).build();
+    const divination = gameObjectFactory.sorcery().inLibrary().withId(55).named("Divination").build();
+
+    seed([commitMemory, bolt, bonecrusher, bear, balaGed, divination], {
+      count: categories.length,
+      constraint: { type: "DistinctCardTypes", categories },
+    });
+    render(<CardChoiceModal />);
+
+    // CR 716.4 negative control: Adventure Instant face does not count in library.
+    select(bonecrusher);
+    select(bear);
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    select(bonecrusher);
+    select(bear);
+
+    // CR 712.6a negative control: MDFC back Land face does not count in library.
+    select(balaGed);
+    select(divination);
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    select(balaGed);
+    select(divination);
+
+    // CR 709.4c positive: Commit // Memory covers Sorcery while Lightning Bolt covers Instant.
+    select(commitMemory);
+    select(bolt);
+    confirm([50, 51]);
+  });
+
   it("requires one public recipient and submits the reselected card", () => {
     const first = gameObjectFactory.creature().onBattlefield().withId(10).named("Runeclaw Bear").build();
     const second = gameObjectFactory.creature().onBattlefield().withId(11).named("Silvercoat Lion").build();

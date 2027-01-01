@@ -620,10 +620,18 @@ pub(crate) enum ContinuationAst {
     /// by a later conditional branch. Patches SearchLibrary.reveal without adding
     /// a default ChangeZone.
     SearchRevealResult,
-    /// "Put the rest on the bottom of your library ..." after a tracked-set choice that
-    /// already moved chosen cards out of the library. Appends a library-bottom placement
-    /// step onto the preceding ChangeZone so the unchosen cards are handled by that chain.
-    PutChoiceRemainderOnBottom,
+    /// CR 608.2c + CR 701.20a + CR 400.5 + CR 401.4: "Put the rest on the bottom
+    /// of your library [in a random order | in any order]" after a tracked-set
+    /// library choice that moved chosen cards out of the library. Appends a
+    /// `ChangeZoneAll { origin: Some(Library), destination: Library, target:
+    /// LastRevealed, library_position: Some(Bottom), random_order }` step onto the
+    /// preceding `ChangeZone` so only the unchosen revealed library cards are
+    /// repositioned (never `ExiledBySource`), while keeping `state.revealed_cards`
+    /// live across the choice (CR 701.20a) and retiring them on reorder (CR 701.20d).
+    PutChoiceRemainderOnBottom {
+        #[serde(default, skip_serializing_if = "DigRestOrder::is_preserve")]
+        rest_order: DigRestOrder,
+    },
     /// "Put/shuffle the chosen cards into <zone> and put the rest into <zone>"
     /// after a tracked-set choice. The choice resolver injects chosen cards into
     /// the first continuation and unchosen cards into its immediate sub-ability.

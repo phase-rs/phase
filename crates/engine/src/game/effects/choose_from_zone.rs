@@ -3506,12 +3506,13 @@ impl<'a> PreparedChooseFromZoneConstraint<'a> {
 /// Multi-type objects (e.g. an Artifact Creature) may satisfy any one of their
 /// card types. Shared by `ChooseFromZoneConstraint::DistinctCardTypes` and
 /// `TargetSelectionConstraint::DistinctCardTypes`.
-pub(crate) fn objects_cover_distinct_card_types<'a>(
-    object_core_types: impl IntoIterator<Item = &'a [CoreType]>,
+pub(crate) fn objects_cover_distinct_card_types<S: AsRef<[CoreType]>>(
+    object_core_types: impl IntoIterator<Item = S>,
     categories: &[CoreType],
 ) -> bool {
     let mut card_options: Vec<Vec<usize>> = Vec::new();
     for core_types in object_core_types {
+        let core_types = core_types.as_ref();
         if card_options.len() >= categories.len() {
             return false;
         }
@@ -3539,14 +3540,12 @@ fn selected_cards_cover_distinct_card_types(
     chosen: &[ObjectId],
     categories: &[CoreType],
 ) -> bool {
+    // CR 205.2a + CR 709.4c: read effective card types so an off-stack split
+    // card contributes both halves' card types while non-split layouts keep
+    // their normal/front face.
     let Some(core_types) = chosen
         .iter()
-        .map(|id| {
-            state
-                .objects
-                .get(id)
-                .map(|obj| obj.card_types.core_types.as_slice())
-        })
+        .map(|id| state.objects.get(id).map(|obj| obj.effective_core_types()))
         .collect::<Option<Vec<_>>>()
     else {
         return false;
