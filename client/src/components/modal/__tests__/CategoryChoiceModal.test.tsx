@@ -81,6 +81,18 @@ describe("CategoryChoiceModal", () => {
     expect(screen.getByRole("button", { name: "Grizzly Bears" })).toBeInTheDocument();
   });
 
+  // CR 101.4b: Cataclysm's second player knows what the first one kept.
+  it("lists what an earlier player kept", () => {
+    setUpObjects({
+      40: { ...makeObject(40, "Serra Angel", ["Creature"]), controller: 1, owner: 1 },
+      56: makeObject(56, "Sol Ring", ["Artifact"]),
+    });
+    render(<CategoryChoiceModal data={categoryData({ all_kept: [40] })} />);
+
+    const history = screen.getByRole("list", { name: "Previous choices" });
+    expect(history).toHaveTextContent("Serra Angel · Object #40");
+  });
+
   it("renders the disabled none line for an empty category", () => {
     render(
       <CategoryChoiceModal

@@ -117,3 +117,70 @@ describe("battlefield sacrifice history", () => {
     expect(screen.queryByRole("list", { name: "Previous choices" })).toBeNull();
   });
 });
+
+/** Keldon Firebombers: P0 (five lands) has kept three; P1 (four lands) chooses next. */
+function secondKeeperSnapshot(): EngineSnapshot {
+  const land = (id: number, player: number, name: string) =>
+    gameObjectFactory.land().onBattlefield().ownedBy(player).withId(id).named(name).build();
+  const p0Lands = ["Mountain", "Forest", "Swamp", "Island", "Plains"].map((name, i) => land(10 + i, 0, name));
+  const p1Lands = ["Island", "Plains", "Forest", "Swamp"].map((name, i) => land(20 + i, 1, name));
+  const firebombers = gameObjectFactory.creature(3, 3).onBattlefield().ownedBy(0)
+    .withId(30).named("Keldon Firebombers").build();
+  return {
+    seq: nextSnapshotSeq(),
+    legalResult: buildLegalActionsResult(),
+    state: gameStateFactory.withPlayers(0, 1)
+      .withObjects(...p0Lands, ...p1Lands, firebombers)
+      .waitingFor({
+        type: "KeepExactPermanentsChoice",
+        data: {
+          player: 1,
+          target_player: 1,
+          eligible: p1Lands.map(({ id }) => id),
+          required_count: 3,
+          chooser_scope: "EachPlayerSelf",
+          source_id: firebombers.id,
+          source_controller: 0,
+          remaining_players: [],
+          all_kept: [10, 12, 14],
+          scoped_players: [0, 1],
+        },
+      })
+      .build(),
+  };
+}
+
+// CR 101.4b: a player knows the choices made by the previous players.
+describe("battlefield keeper history", () => {
+  afterEach(() => {
+    cleanup();
+    useGameStore.getState().reset();
+    useMultiplayerStore.setState({ activePlayerId: null, playerNames: new Map() });
+  });
+
+  it("shows P1 the three lands P0 kept before P1 confirms", () => {
+    const { container, dispatch } = renderSnapshot(secondKeeperSnapshot(), 1);
+    const history = screen.getByRole("list", { name: "Previous choices" });
+    expect(within(history).getAllByRole("listitem").map((row) => row.textContent)).toEqual([
+      "Alice — Mountain · Object #10",
+      "Alice — Swamp · Object #12",
+      "Alice — Plains · Object #14",
+    ]);
+    expect(dispatch).not.toHaveBeenCalled();
+
+    for (const id of [20, 21, 22]) {
+      fireEvent.click(container.querySelector(`[data-permanent-card="${id}"]`)!);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Confirm (3/3)" }));
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: "ChooseKeptPermanents",
+      data: { kept: [20, 21, 22] },
+    });
+  });
+
+  it("keeps the history out of the non-acting player's view", () => {
+    renderSnapshot(secondKeeperSnapshot(), 0);
+
+    expect(screen.queryByRole("list", { name: "Previous choices" })).toBeNull();
+  });
+});

@@ -617,6 +617,26 @@ function isCancellablePayCost(
   );
 }
 
+/**
+ * CR 101.4b: a player choosing what to keep knows what earlier players kept.
+ * Labels the engine's public `all_kept` list for the prior-choice display. A
+ * face-down permanent stays unnamed (CR 708.2), as in the engine's own
+ * `public_zone_choices_for_selection`. When one player chooses for everyone
+ * (`ControllerForAll`), there is no earlier chooser to show.
+ */
+export function priorKeptChoices(
+  data: { all_kept: ObjectId[]; chooser_scope?: "EachPlayerSelf" | "ControllerForAll" },
+  objects?: Record<ObjectId, GameObject | undefined>,
+): PublicZoneChoice[] {
+  if (data.chooser_scope === "ControllerForAll") return [];
+  return data.all_kept.flatMap((id) => {
+    const object = objects?.[id];
+    if (!object) return [];
+    const publicName = object.face_down || !object.name ? null : object.name;
+    return [{ player: object.controller, chosen: { id, public_name: publicName } }];
+  });
+}
+
 export function getBoardChoiceView(
   waitingFor: WaitingFor | null | undefined,
   objects?: Record<ObjectId, GameObject | undefined>,
@@ -660,6 +680,7 @@ export function getBoardChoiceView(
         intent: "keep",
         selection: { type: "totalPowerAtMost", power: waitingFor.data.cap },
         response: { type: "ChooseKeptCreatures" },
+        priorChoices: priorKeptChoices(waitingFor.data, objects),
         sourceId: waitingFor.data.source_id,
       };
     // CR 101.4 + CR 701.21a: exact keeper-cardinality selection. The engine
@@ -676,6 +697,7 @@ export function getBoardChoiceView(
           waitingFor.data.minimum_count ?? waitingFor.data.required_count,
         ),
         response: { type: "ChooseKeptPermanents" },
+        priorChoices: priorKeptChoices(waitingFor.data, objects),
         sourceId: waitingFor.data.source_id,
       };
     case "ChooseUntapSubset":

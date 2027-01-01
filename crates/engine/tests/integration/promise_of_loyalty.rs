@@ -1203,14 +1203,46 @@ fn keldon_firebombers_multiplayer_choices_precede_the_sacrifice() {
 
     // No further action between this answer and the checks: one submission
     // must sweep both seats.
-    runner
+    let swept = runner
         .act(GameAction::ChooseKeptPermanents {
             kept: p2_lands[1..].to_vec(),
         })
         .expect("P2 keeps three lands");
+    // CR 701.21a: the unchosen lands of both seats leave as one batch, so each
+    // departure lists the other two. Sequential sweeps would end in the same
+    // zones but list only a seat's own lands.
+    let unchosen = [p0_lands[0], p0_lands[1], p2_lands[0]];
+    let departures: Vec<(ObjectId, Vec<ObjectId>)> = swept
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Battlefield),
+                record,
+                ..
+            } => Some((*object_id, record.co_departed.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(departures.len(), 3, "{departures:?}");
+    for land in unchosen {
+        let mut others: Vec<ObjectId> = unchosen
+            .into_iter()
+            .filter(|other| *other != land)
+            .collect();
+        others.sort_unstable();
+        let (_, co_departed) = departures
+            .iter()
+            .find(|(departed, _)| *departed == land)
+            .expect("every unchosen land departs in this action");
+        let mut co_departed = co_departed.clone();
+        co_departed.sort_unstable();
+        assert_eq!(co_departed, others, "{land:?} leaves with the other two");
+    }
     assert_zone(
         &runner,
-        &[p0_lands[0], p0_lands[1], p2_lands[0]],
+        &unchosen,
         Zone::Graveyard,
         "every unchosen land is sacrificed together",
     );

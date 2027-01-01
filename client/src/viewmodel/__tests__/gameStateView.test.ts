@@ -867,6 +867,39 @@ describe("getBoardChoiceView", () => {
     expect(choice?.selection).toEqual({ type: "exactCount", count: 5 });
   });
 
+  // CR 101.4b: covers Keldon Firebombers and Slaughter the Strong.
+  it.each([
+    { type: "KeepExactPermanentsChoice", bound: { required_count: 3 } },
+    { type: "KeepWithinTotalPowerChoice", bound: { cap: 4 } },
+  ] as const)("shows earlier players' kept permanents for $type", ({ type, bound }) => {
+    const objects = buildObjectMap(
+      buildGameObject({ id: 10, controller: 1, name: "Mountain" }),
+      buildGameObject({ id: 11, controller: 2, name: "Secret", face_down: true }),
+    );
+    const view = (chooser_scope: "EachPlayerSelf" | "ControllerForAll") =>
+      getBoardChoiceView({
+        type,
+        data: {
+          ...bound,
+          player: 0,
+          target_player: 0,
+          eligible: [20],
+          chooser_scope,
+          source_id: 50,
+          remaining_players: [],
+          all_kept: [10, 11],
+          scoped_players: [1, 2, 0],
+        },
+      } as WaitingFor, objects)?.priorChoices;
+
+    expect(view("EachPlayerSelf")).toEqual([
+      { player: 1, chosen: { id: 10, public_name: "Mountain" } },
+      { player: 2, chosen: { id: 11, public_name: null } },
+    ]);
+    // One player chooses for everyone, so nobody chose before them.
+    expect(view("ControllerForAll")).toEqual([]);
+  });
+
   it("maps an up-to keeper's engine bounds to a range that confirms with nothing kept", () => {
     const choice = getBoardChoiceView({
       type: "KeepExactPermanentsChoice",
