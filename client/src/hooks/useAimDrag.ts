@@ -196,7 +196,6 @@ export function useAimDrag(options: AimOptions) {
       owner = newCardGestureHoldOwner();
       heldOwners.current.add(owner);
       useUiStore.getState().acquireCardGestureHold(owner, { hidesPreview: true });
-      if (scroll) scrollFrame = requestAnimationFrame(scrollAtEdge);
       shown = latest.current.accepts(pointer);
       setLine({ from, to: pointer, valid: accepted(shown) });
     }
@@ -228,7 +227,7 @@ export function useAimDrag(options: AimOptions) {
    *  the card gesture hold is taken now, without stopping propagation. */
   const begin = useCallback((origin: AimPoint, event: PointerEvent, card: Element | null): boolean => {
     const pointer = { x: event.clientX, y: event.clientY };
-    return startGesture(origin, event.pointerId, pointer, card?.closest<HTMLElement>("[data-aim-scroll]") ?? null, true, card);
+    return startGesture(origin, event.pointerId, pointer, null, true, card);
   }, [startGesture]);
 
   useEffect(() => {
