@@ -20,7 +20,9 @@ use crate::types::ability::{
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
-use crate::types::keywords::{Keyword, ProtectionColorSet, ProtectionTarget, WardCost};
+use crate::types::keywords::{
+    Keyword, KeywordMatch, ProtectionColorSet, ProtectionTarget, WardCost,
+};
 use crate::types::mana::{ManaColor, ManaCost};
 use crate::types::statics::{
     AdditionalCostTaxAction, CostModifyMode, CrewAction, CrewContributionKind,
@@ -40673,8 +40675,6 @@ fn lose_this_ability_does_not_displace_the_total_or_keyword_removals() {
 /// keyword named with its quality stays that keyword.
 #[test]
 fn lost_keyword_families_lower_to_kind_operands() {
-    use crate::types::keywords::KeywordMatch;
-
     let removed = |text: &str| -> Vec<KeywordMatch> {
         parse_continuous_modifications(text)
             .into_iter()

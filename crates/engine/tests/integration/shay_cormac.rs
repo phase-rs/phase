@@ -14,7 +14,7 @@ use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::{Keyword, KeywordKind, ProtectionTarget};
+use engine::types::keywords::{Keyword, KeywordKind};
 use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -107,7 +107,7 @@ fn legal_targets(runner: &mut GameRunner, spell: ObjectId) -> Vec<ObjectId> {
         .iter()
         .filter_map(|target| match target {
             TargetRef::Object(id) => Some(*id),
-            _ => None,
+            TargetRef::Player(_) => None,
         })
         .collect();
     runner
@@ -533,22 +533,26 @@ fn hammerheim_leaves_other_keywords() {
     let hammerheim = scenario
         .add_land_from_oracle(P0, "Hammerheim", HAMMERHEIM)
         .id();
-    let knight = add_card(&mut scenario, P1, "White Knight", Zone::Battlefield);
-    add_card(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let dragonfly = scenario
+        .add_creature(P1, "Bayou Dragonfly", 1, 1)
+        .from_oracle_text_with_keywords(
+            &["Flying", "Landwalk", "Swampwalk"],
+            "Flying; swampwalk (This creature can't be blocked as long as defending player controls a Swamp.)",
+        )
+        .id();
     let mut runner = scenario.build();
+    let swampwalk = Keyword::Landwalk("Swamp".into());
+    let before = &runner.state().objects[&dragonfly].keywords;
+    assert!(before.contains(&swampwalk) && before.contains(&Keyword::Flying));
 
     runner
         .activate(hammerheim, 1)
-        .target_object(knight)
+        .target_object(dragonfly)
         .resolve();
 
     assert!(runner.state().stack.is_empty());
     assert_eq!(runner.state().transient_continuous_effects.len(), 1);
-    let keywords = &runner.state().objects[&knight].keywords;
-    assert!(keywords.contains(&Keyword::FirstStrike));
-    assert!(
-        keywords.contains(&Keyword::Protection(ProtectionTarget::Color(
-            ManaColor::Black
-        )))
-    );
+    let after = &runner.state().objects[&dragonfly].keywords;
+    assert!(!after.contains(&swampwalk));
+    assert!(after.contains(&Keyword::Flying));
 }

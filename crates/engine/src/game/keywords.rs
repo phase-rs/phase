@@ -2670,7 +2670,7 @@ mod tests {
     use crate::types::counter::CounterType;
     use crate::types::game_state::WaitingFor;
     use crate::types::identifiers::{CardId, ObjectId};
-    use crate::types::keywords::HexproofFilter;
+    use crate::types::keywords::{HexproofFilter, WardCost};
     use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
@@ -2977,8 +2977,6 @@ mod tests {
     /// (CR 702.16a) or cost (CR 702.21a), and nothing outside the family.
     #[test]
     fn family_removal_matches_every_payload_and_no_other_family() {
-        use crate::types::keywords::WardCost;
-
         let protection = KeywordMatch::Kind(KeywordKind::Protection);
         let ward = KeywordMatch::Kind(KeywordKind::Ward);
         for candidate in [
