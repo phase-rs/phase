@@ -472,9 +472,7 @@ async fn run_background_reaper(
 /// game's naming the winner its lapse decides, under the game's lease),
 /// removes and delivers, and finally settles each retired lifetime's draft
 /// pairing by its key from the terminal that lifetime committed. Each
-/// lock is taken and released before the next. A game no draft binding names
-/// keeps its lease from the terminal's decision through its commit and failure
-/// branches. Its two halves are extracted
+/// lock is taken and released before the next. Its two halves are extracted
 /// for the same stated reason [`reap_expired_disconnects`] is: the sweep and
 /// its regression tests must share the production code path, not a
 /// description of it.
@@ -8718,10 +8716,11 @@ enum TerminalCandidate<'a> {
 /// Commits the disconnect terminal of every expired started game it can lock
 /// without waiting, for `reap_expired_disconnects` to deliver. A game that a
 /// draft binding names (`rules`) is decided with the others like it under one
-/// registry guard and released before any write. Every other game is then
-/// decided one at a time and keeps its lease through its commit and failure
-/// branches, so a return into it either reaches it before the decision or
-/// waits until the attempt is over. A lifetime bound to a server-hosted
+/// registry guard, before any write. Every other game is then decided right
+/// before its own write and marked ([`GameSession::terminal_write`]) under the
+/// lease it was decided under, so a return into it either reaches it before
+/// the decision or waits, holding nothing, until the attempt is over. No game
+/// is held across a write. A lifetime bound to a server-hosted
 /// tournament that the store no longer holds active, with no terminal, is
 /// recorded for its rehost.
 async fn prepare_disconnect_terminals(
@@ -8731,8 +8730,6 @@ async fn prepare_disconnect_terminals(
     expired: &[ExpiredDisconnect],
     rules: &HashMap<String, Option<LapseRule>>,
 ) -> DisconnectTerminals {
-    // Draft-bound games are not held across a write: a draft attach locks the
-    // game by code under the draft guard before it compares lifetimes.
     let (bound, unbound): (Vec<_>, Vec<_>) = expired
         .iter()
         .partition(|expired| rules.contains_key(&expired.game_code));
@@ -8757,15 +8754,19 @@ async fn prepare_disconnect_terminals(
     let mut terminals = DisconnectTerminals::default();
     let undecided = unbound.into_iter().map(TerminalCandidate::Undecided);
     for candidate in decided.into_iter().chain(undecided) {
-        let (game_code, _lease, artifact) = match candidate {
+        let (game_code, _writing, artifact) = match candidate {
             TerminalCandidate::Decided(game_code, artifact) => (game_code, None, *artifact),
             TerminalCandidate::Undecided(expired) => {
                 let decided =
                     decide_disconnect_terminal(&*state.lock().await, expired, None, as_of);
-                let Some((lease, artifact)) = decided else {
+                let Some((mut lease, artifact)) = decided else {
                     continue;
                 };
-                (expired.game_code.clone(), Some(lease), artifact)
+                // Marked before the lease is released, and unmarked when
+                // `_writing` drops at the end of this attempt.
+                let (writing, pending) = tokio::sync::watch::channel(());
+                lease.terminal_write = Some(pending);
+                (expired.game_code.clone(), Some(writing), artifact)
             }
         };
         let key = artifact.key.clone();
@@ -25177,7 +25178,7 @@ async fn handle_client_message(
                 //
                 // The identity read may have run before this guard was held,
                 // so the active key is re-read under it.
-                let session = match (early_poll, early_lease) {
+                let mut session = match (early_poll, early_lease) {
                     // A completed future is not polled again.
                     (Some(std::task::Poll::Ready(session)), _) => Ok(session),
                     (_, Some(lease)) => {
@@ -25189,6 +25190,23 @@ async fn handle_client_message(
                     }
                     (_, None) => lock_session(state, &game_code).await,
                 };
+                // The sweep is writing this game's end: wait for the attempt
+                // without holding the game, then let the key below decide.
+                while let Some(mut write) = session
+                    .as_ref()
+                    .ok()
+                    .and_then(|session| session.terminal_write_pending())
+                {
+                    drop(session);
+                    #[cfg(test)]
+                    let _ = context
+                        .socket_hooks
+                        .await_reconnect_lock(write.changed())
+                        .await;
+                    #[cfg(not(test))]
+                    let _ = write.changed().await;
+                    session = lock_session(state, &game_code).await;
+                }
                 let session = match session {
                     Ok(session)
                         if !session_holds_active_key(state, game_db, &session, &full_key).await =>
@@ -47488,9 +47506,9 @@ mod issue_4548_full_create_tests {
         }
     }
 
-    /// An ordinary started game's terminal commit holds its lease, queuing its own return until the commit ends.
+    /// An ordinary started game's terminal commit leaves the game free and marked; its own return waits until the commit ends.
     #[tokio::test]
-    async fn an_ordinary_games_terminal_commit_holds_its_lease_and_queues_its_return() {
+    async fn an_ordinary_games_terminal_commit_marks_the_game_and_its_return_waits() {
         let (url, server, dir, app) = spawn_full_mode_server().await;
         timed(server, async {
             let mut room_a = host_room(&url, 2, true, None).await;
@@ -47542,8 +47560,12 @@ mod issue_4548_full_create_tests {
                 .session(&room_a.code)
                 .expect("room A");
             assert!(
-                handle.try_lock().is_err(),
-                "reach: the sweep holds room A's lease across its commit"
+                handle
+                    .try_lock()
+                    .expect("room A's lease is free while its commit is parked")
+                    .terminal_write_pending()
+                    .is_some(),
+                "reach: room A is marked"
             );
 
             let mut returning_b = connect_and_hello(url.clone()).await;
@@ -48190,9 +48212,9 @@ mod issue_4548_full_create_tests {
         .await;
     }
 
-    /// While one ordinary game's result is being written, another expired game's lease is free.
+    /// An ordinary game is decided and marked only when its own write is next.
     #[tokio::test]
-    async fn the_sweep_holds_one_ordinary_game_at_a_time() {
+    async fn the_sweep_marks_one_ordinary_game_at_a_time() {
         let (url, server, _dir, app) = spawn_full_mode_server().await;
         timed(server, async {
             let room_a = host_room(&url, 2, true, None).await;
@@ -48231,11 +48253,22 @@ mod issue_4548_full_create_tests {
             };
             {
                 let handle = app.sessions.lock().await.session(held).expect("session");
-                assert!(handle.try_lock().is_err(), "the parked game is held");
+                assert!(
+                    handle
+                        .try_lock()
+                        .expect("the parked game is free")
+                        .terminal_write_pending()
+                        .is_some(),
+                    "the parked game is marked"
+                );
                 let handle = app.sessions.lock().await.session(other).expect("session");
                 assert!(
-                    handle.try_lock().is_ok(),
-                    "the other expired game's lease is free while one commit is parked"
+                    handle
+                        .try_lock()
+                        .expect("the other expired game is free")
+                        .terminal_write_pending()
+                        .is_none(),
+                    "the other expired game is not marked before its turn"
                 );
             }
             parked.release();
@@ -48243,6 +48276,117 @@ mod issue_4548_full_create_tests {
             for code in [&room_a.code, &room_b.code] {
                 assert!(!app.sessions.lock().await.contains_game(code));
             }
+        })
+        .await;
+    }
+
+    /// While an ordinary game's end is being written, a player seated in it still moves to a draft match, and another pod's timed selection commits.
+    #[tokio::test]
+    async fn an_ordinary_games_write_stalls_no_draft_handoff_or_pick() {
+        let (url, server, _dir, app) = spawn_fifo_server().await;
+        timed(server, async {
+            let mut pod_b =
+                policy_pod_before_its_last_deck(&url, &app, draft_core::types::PodPolicy::Casual)
+                    .await;
+            app.sessions.lock().await.reconnect.grace_period = UNLAPSING_FULL_GRACE;
+            let frames = submit_last_deck(&mut pod_b).await;
+            seat_match_starts(&mut pod_b, frames).await;
+            let ((target, _game), _) = guest_and_host_pairings(&app, &pod_b.code).await;
+
+            let mut frame = fifo_frame(2, false);
+            if let ClientMessage::CreateDraftWithSettings { timer_seconds, .. } = &mut frame {
+                *timer_seconds = Some(60);
+            }
+            let (code_c, host_c) = create_fifo(&url, &frame).await;
+            let joiner_c = join_fifo(&url, &code_c).await;
+            let mut pod_c = FifoPod {
+                code: code_c,
+                seats: vec![host_c, joiner_c],
+            };
+            start_fifo(&mut pod_c).await;
+
+            let mut room = host_room(&url, 2, true, None).await;
+            let mut seated = connect_and_hello(url.clone()).await;
+            let ServerMessage::GameStarted { .. } =
+                send_and_reply(&mut seated, &password_join(&room.code, None, None)).await
+            else {
+                panic!("expected the guest's GameStarted");
+            };
+            drop(room.host.take().expect("host socket"));
+            await_seat_departed(&app, &room.code, 0).await;
+            lapse_full_seat(&app, &room.code, PlayerId(0)).await;
+            super::game_submission_tests::no_save_pending(&app).await;
+
+            let mut parked = park_first_terminal_commit(&app);
+            let sweep = tokio::spawn({
+                let app = app.clone();
+                async move { full_grace_sweep(&app).await }
+            });
+            tokio::time::timeout(Duration::from_secs(20), parked.entered.notified())
+                .await
+                .expect("the sweep's parked commit");
+            assert_eq!(
+                parked.parked_key(),
+                room.full_key,
+                "reach: the parked commit is the ordinary game's"
+            );
+
+            let token = pod_b.seats[seat_index(&pod_b, target.players[0])]
+                .token
+                .clone();
+            let handoff = exchange(&mut seated, &reattach(&pod_b.code, &token, None)).await;
+            assert_eq!(match_starts(&handoff).len(), 1, "the draft match attaches");
+            applied(&select_head(&app, &mut pod_c, 0).await);
+            assert!(
+                app.game_db
+                    .full_terminal_display(&room.code, None)
+                    .unwrap()
+                    .is_none(),
+                "reach: the ordinary game's write was still parked"
+            );
+
+            parked.release();
+            sweep.await.expect("sweep");
+        })
+        .await;
+    }
+
+    /// A return into a marked game waits, and is let in once the sending half of the mark drops without a result.
+    #[tokio::test]
+    async fn a_dropped_mark_wakes_the_waiting_return() {
+        let (url, server, _dir, app) = spawn_full_mode_server().await;
+        timed(server, async {
+            let mut room = host_room(&url, 2, true, None).await;
+            let mut guest = connect_and_hello(url.clone()).await;
+            let ServerMessage::GameStarted { .. } =
+                send_and_reply(&mut guest, &password_join(&room.code, None, None)).await
+            else {
+                panic!("expected the guest's GameStarted");
+            };
+            app.sessions.lock().await.reconnect.grace_period = UNLAPSING_FULL_GRACE;
+            drop(room.host.take().expect("host socket"));
+            await_seat_departed(&app, &room.code, 0).await;
+            let (writing, pending) = tokio::sync::watch::channel(());
+            lock_session(&app.sessions, &room.code)
+                .await
+                .unwrap()
+                .terminal_write = Some(pending);
+
+            let queued = app.context.socket_hooks.arm_reconnect_queued();
+            let mut returning = connect_and_hello(url.clone()).await;
+            send_test_message(&mut returning, &room.reconnect(), false).await;
+            tokio::time::timeout(Duration::from_secs(20), queued.entered.notified())
+                .await
+                .expect("the return waits on the mark");
+
+            drop(writing);
+            queued.release.notify_one();
+            let ServerMessage::GameStarted { your_player, .. } =
+                settled_reply(&mut returning).await
+            else {
+                panic!("expected the return's GameStarted");
+            };
+            assert_eq!(your_player, PlayerId(0));
         })
         .await;
     }
@@ -48330,8 +48474,12 @@ mod issue_4548_full_create_tests {
                 {
                     let handle = app.sessions.lock().await.session(&game).expect("session");
                     assert!(
-                        handle.try_lock().is_ok(),
-                        "{case:?}: the game's lease is free while its commit is parked"
+                        handle
+                            .try_lock()
+                            .expect("the game's lease is free while its commit is parked")
+                            .terminal_write_pending()
+                            .is_none(),
+                        "{case:?}: a draft-named game is not marked"
                     );
                     assert!(
                         app.draft_sessions.try_lock().is_ok(),
