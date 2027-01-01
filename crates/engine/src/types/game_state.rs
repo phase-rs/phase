@@ -40240,7 +40240,8 @@ pub enum StoredFaceCleanupRules {
     StaysInStoredFace,
 }
 
-/// When a shared draw fixes each player's count.
+/// When an instruction that has players draw one after another fixes each
+/// player's count.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SharedDrawCountRules {
     /// CR 608.2h: determine the counts once when applying the instruction.
@@ -42812,7 +42813,7 @@ declare_game_state! {
     /// set up; anything but the default only while an older recording replays.
     #[serde(skip)]
     pub solved_trigger_rules: SolvedTriggerRules,
-    /// CR 608.2h: when a shared draw fixes its counts. Chosen when the game is
+    /// CR 608.2h: when a draw by several players fixes its counts. Chosen when the game is
     /// set up; anything but the default only while an older recording replays.
     #[serde(skip)]
     pub shared_draw_count_rules: SharedDrawCountRules,
