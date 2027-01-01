@@ -103,6 +103,7 @@ function setupBoard(options: {
     blockOffer: null,
     blockSubmissionOffer: null,
     combatClickHandler: null,
+    flexEditMode: false,
   });
   seedBlockRooms(options.rooms ?? { [BLOCKER]: [2, 1] });
 }
