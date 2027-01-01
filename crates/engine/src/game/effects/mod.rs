@@ -19950,6 +19950,32 @@ pub(crate) fn rebind_departed_controllers_instructions(state: &mut GameState) ->
     })
 }
 
+/// CR 109.5 + CR 800.4a: an open "you may cast" of a resolving spell whose recorded
+/// controller has left the game is made to the player who controls the spell now.
+/// Rebinds the parked offer and returns that player. `None` in the cases
+/// [`rebind_departed_controllers_instructions`] leaves alone, and for any other "you
+/// may" (its options were gathered for the departed player).
+pub(crate) fn rebind_departed_controllers_cast_offer(state: &mut GameState) -> Option<PlayerId> {
+    let entry = state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| matches!(entry.kind, StackEntryKind::Spell { .. }))?;
+    let live = crate::game::stack::resolving_object_controller(state, entry);
+    let frame = state.active_optional_effect_frame()?;
+    if frame.ability.source_id != entry.source_id
+        || !matches!(frame.ability.effect, Effect::CastFromZone { .. })
+        || frame.ability.scoped_player.is_some()
+        || frame.parked_poll.is_some()
+        || crate::game::players::is_alive(state, frame.ability.controller)
+        || !crate::game::players::is_alive(state, live)
+    {
+        return None;
+    }
+    rebind_parked_ability_to_live_controller(state, |state| {
+        Some(state.active_optional_effect_frame_mut()?.ability.as_mut())
+    })
+}
+
 /// CR 608.2c + CR 800.4a: after a control effect ends, the resolving
 /// object's current controller owns the remaining instructions.
 fn rebind_parked_ability_to_live_controller(
@@ -25165,7 +25191,7 @@ fn is_mandatory_direct_zone_pick(effect: &Effect) -> bool {
 }
 
 /// The instruction-level arms of [`OptionalFeasibility::optional_effect_is_infeasible`].
-fn optional_instruction_is_infeasible(
+pub(crate) fn optional_instruction_is_infeasible(
     state: &GameState,
     ability: &ResolvedAbility,
     pending: Option<&crate::types::game_state::StackEntry>,

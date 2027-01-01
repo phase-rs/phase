@@ -1762,9 +1762,14 @@ pub(crate) fn settle_outside_game_subset_after_departure(
 /// or land card from their hand onto the battlefield"; a damaged or lone target
 /// player). A player who left is no longer in the game, so they make no choice:
 /// the offer resolves as declined, and the instruction goes on for the players
-/// still in the game, offering the next seat or finishing it. Reports whether
-/// it settled, so a departed controller's spell the walk continued is not
-/// retired as eliminated.
+/// still in the game, offering the next seat or finishing it.
+///
+/// CR 109.5: a resolving spell's "you may cast" passes to its controller now when the
+/// player it was offered to had only taken control of it
+/// ([`effects::rebind_departed_controllers_cast_offer`]).
+///
+/// Reports whether it settled, so a departed controller's spell the walk continued is
+/// not retired as eliminated.
 pub(crate) fn settle_departed_seat_optional_offer_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -1777,11 +1782,40 @@ pub(crate) fn settle_departed_seat_optional_offer_after_departure(
         return Ok(DepartureSettlement::NotSettled);
     };
     let player = *player;
-    if super::players::is_alive(state, player)
-        || state
+    if super::players::is_alive(state, player) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let passed_to = effects::rebind_departed_controllers_cast_offer(state);
+    if let Some(controller) = passed_to {
+        state.edit_waiting_for(|waiting| {
+            if let WaitingFor::OptionalEffectChoice { player, .. } = waiting {
+                *player = controller;
+            }
+        });
+        let offered: Vec<ObjectId> = state
             .active_optional_effect_frame()
-            .is_none_or(|frame| frame.ability.scoped_player != Some(player))
-    {
+            .into_iter()
+            .flat_map(|frame| &frame.ability.targets)
+            .filter_map(|target| match target {
+                TargetRef::Object(id) => Some(*id),
+                TargetRef::Player(_) => None,
+            })
+            .collect();
+        show_offered_library_cards(state, controller, &offered);
+    }
+    let nobody_can_accept = state.active_optional_effect_frame().is_some_and(|frame| {
+        if passed_to.is_some() {
+            // CR 608.2d: a player can't choose an impossible option.
+            effects::optional_instruction_is_infeasible(
+                state,
+                &frame.ability,
+                state.resolving_stack_entry.as_ref(),
+            )
+        } else {
+            frame.ability.scoped_player == Some(player)
+        }
+    });
+    if !nobody_can_accept {
         return Ok(DepartureSettlement::NotSettled);
     }
     let event_start = events.len();
@@ -1834,6 +1868,24 @@ fn resolving_spell_controller(
     Some(super::stack::resolving_object_controller(state, entry))
 }
 
+/// The zone the resolving spell's pick reads, and the cards in it when that zone is a
+/// graveyard, which can be any player's ([`effects::cast_from_zone::resolution_pick_zone`]).
+/// A hand is the caster's own, so a window reads it again for whoever that is.
+fn resolving_spell_pick_pool(state: &GameState) -> Option<(Zone, Vec<ObjectId>)> {
+    let spell = state.resolving_stack_entry.as_ref()?.ability()?;
+    let zone = effects::cast_from_zone::resolution_pick_zone(spell)?;
+    let pool = if zone == Zone::Graveyard {
+        state
+            .players
+            .iter()
+            .flat_map(|player| player.graveyard.iter().copied())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Some((zone, pool))
+}
+
 /// The [`ResolutionCastOffer`] that is open now, if any.
 pub(crate) fn capture_resolution_cast_offer(state: &GameState) -> Option<ResolutionCastOffer> {
     if let Some(window) = FreeCastWindowResume::from_open_window(&state.waiting_for) {
@@ -1878,6 +1930,7 @@ pub(crate) fn capture_resolution_cast_offer(state: &GameState) -> Option<Resolut
         window: FreeCastWindowResume::from_permission(
             card,
             card.casting_permissions.get(permission_index.0)?,
+            resolving_spell_pick_pool(state),
         ),
         cleanup,
     })
@@ -1893,7 +1946,12 @@ pub(crate) fn capture_resolution_cast_offer(state: &GameState) -> Option<Resolut
 ///   permission and choices went with them (`retire_resolution_cast_permissions` and
 ///   `abandon_pending_casts` in `elimination.rs`), and the card is offered again. An
 ///   offer of one specific card (Knowledge Exploitation) becomes a window over that
-///   card. The spell's other instructions are its controller's too.
+///   card, and a card picked before its cast (Baral's Expertise, Sorcerous Squall) a
+///   window over every card the spell's controller can pick now. Only a free cast is
+///   offered again; one with a cost, or of a transformed card, is given up. The
+///   spell's other instructions are its controller's too. A "may" or a pick that is
+///   still open is handed on by [`settle_departed_seat_optional_offer_after_departure`]
+///   or [`settle_cast_pick_after_departure`].
 /// - Its player left with the resolving object: the offer ends with them.
 /// - Its player is still here, but the card left with its owner. It can't be cast, so
 ///   the offer is settled as if its player had declined, and the resolution goes on.
@@ -1931,26 +1989,7 @@ pub(crate) fn settle_resolution_cast_offer_after_departure(
         };
         effects::rebind_departed_controllers_instructions(state);
         match window.and_then(|window| window.after_departure(controller, &departed)) {
-            Some(window) => {
-                // CR 400.2: a library card offered to the departed player (Knowledge
-                // Exploitation's find) is shown to the player it is offered to now.
-                let hidden: Vec<ObjectId> = window
-                    .member_pool
-                    .iter()
-                    .copied()
-                    .filter(|id| {
-                        state
-                            .objects
-                            .get(id)
-                            .is_some_and(|card| card.zone == Zone::Library)
-                    })
-                    .collect();
-                if !hidden.is_empty() {
-                    state.private_look_ids = hidden;
-                    state.private_look_player = Some(controller);
-                }
-                window.reoffer_or_finish(state, events)
-            }
+            Some(window) => window.reoffer_or_finish(state, events),
             None => finish_with_continuation(state, controller, events),
         }
     } else if let Some(hit_card) = hit_card {
@@ -2167,7 +2206,8 @@ fn zone_choice_departure_refresh(
 ///   bolster does nothing.
 ///
 /// An open `ChangeZone` `EffectZoneChoice` is refreshed by
-/// [`settle_zone_pick_candidates_after_departure`], and an open election of who
+/// [`settle_zone_pick_candidates_after_departure`], a pick of a card to cast by
+/// [`settle_cast_pick_after_departure`], and an open election of who
 /// makes such a choice by [`settle_substitute_election_after_departure`].
 ///
 /// CR 109.5 + CR 800.4a: a chooser who left having only taken control of the
@@ -2198,6 +2238,20 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     departure_sweep: std::ops::Range<usize>,
     departure_triggers: DepartureTriggers,
 ) -> Result<DepartureSettlement, EngineError> {
+    if matches!(
+        state.waiting_for,
+        WaitingFor::EffectZoneChoice {
+            effect_kind: EffectKind::CastFromZone,
+            ..
+        }
+    ) {
+        return settle_cast_pick_after_departure(
+            state,
+            events,
+            departure_sweep,
+            departure_triggers,
+        );
+    }
     if matches!(state.waiting_for, WaitingFor::EffectZoneChoice { .. }) {
         return settle_zone_pick_candidates_after_departure(
             state,
@@ -2514,6 +2568,67 @@ fn settle_zone_pick_candidates_after_departure(
         return Ok(DepartureSettlement::NotSettled);
     }
     answer_prompt_for_departure(state, events, departure_triggers, chooser, Vec::new())
+}
+
+/// CR 109.5 + CR 608.2d + CR 800.4a: bring an open pick of the card to cast ("you may
+/// cast a spell from your hand", Baral's Expertise; "from that player's graveyard",
+/// Sorcerous Squall) back in line with the game. Cards that left can't be picked. When
+/// the player picking had only taken control of the resolving spell, its controller now
+/// picks instead, from their own hand or the same graveyard; a pick from among other
+/// cards (looked at, exiled) keeps those that are left. With nothing to pick, nothing
+/// is cast and the resolution goes on.
+fn settle_cast_pick_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    departure_sweep: std::ops::Range<usize>,
+    departure_triggers: DepartureTriggers,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        zone,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    let (picker, offered, zone) = (*player, cards.clone(), *zone);
+    let (mut chooser, mut cards) = (picker, offered.clone());
+    let departed = moved_by_departure(&events[departure_sweep]);
+    if !super::players::is_alive(state, chooser) {
+        let Some(controller) = effects::rebind_departed_controllers_instructions(state) else {
+            return Ok(DepartureSettlement::NotSettled);
+        };
+        chooser = controller;
+        if matches!(zone, Zone::Hand | Zone::Graveyard) {
+            cards = state
+                .active_ability_continuation()
+                .map(|pick| {
+                    effects::cast_from_zone::current_pick_candidates(state, &pick.chain, zone)
+                })
+                .unwrap_or_default();
+        }
+    }
+    cards.retain(|id| !departed.contains(id));
+    if (chooser, &cards) == (picker, &offered) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let nothing_to_pick = cards.is_empty();
+    state.edit_waiting_for(|waiting| {
+        if let WaitingFor::EffectZoneChoice {
+            player,
+            cards: offered,
+            ..
+        } = waiting
+        {
+            *player = chooser;
+            *offered = cards;
+        }
+    });
+    if nothing_to_pick {
+        return answer_prompt_for_departure(state, events, departure_triggers, chooser, Vec::new());
+    }
+    Ok(DepartureSettlement::NotSettled)
 }
 
 /// CR 800.4a: run the instructions a departure's settlement resumed, and
@@ -13951,6 +14066,30 @@ fn naming_source(
     .then_some(prompted.object_id)
 }
 
+/// CR 400.2 + CR 701.20e: a library is a hidden zone, so `player` looks at those of the
+/// `offered` cards that are in one (Knowledge Exploitation's find) while the offer to
+/// cast them stands.
+fn show_offered_library_cards(
+    state: &mut GameState,
+    player: crate::types::player::PlayerId,
+    offered: &[ObjectId],
+) {
+    let hidden: Vec<ObjectId> = offered
+        .iter()
+        .copied()
+        .filter(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|card| card.zone == Zone::Library)
+        })
+        .collect();
+    if !hidden.is_empty() {
+        state.private_look_ids = hidden;
+        state.private_look_player = Some(player);
+    }
+}
+
 pub(crate) fn finish_with_continuation(
     state: &mut GameState,
     player: crate::types::player::PlayerId,
@@ -14042,13 +14181,15 @@ impl FreeCastWindowResume {
     }
 
     /// What `permission`, held by `card` while it is cast during a resolution, offers:
-    /// the window the cast was made from, or a window over that one card for a free
-    /// "you may cast that card". `None` for a cast with a cost, and for one whose
-    /// refusal moves cards (cascade, discover, ripple); only abilities and a player's
-    /// own library offer those.
+    /// the window the cast was made from, or for another free cast a window over what
+    /// was offered: every card in `pick` the policy admits, or `card` alone for "you may
+    /// cast that card". `None` for a cast with a cost, and for one whose refusal moves
+    /// cards (cascade, discover, ripple); only abilities and a player's own library
+    /// offer those.
     fn from_permission(
         card: &crate::game::game_object::GameObject,
         permission: &crate::types::ability::CastingPermission,
+        pick: Option<(Zone, Vec<ObjectId>)>,
     ) -> Option<Self> {
         use crate::types::ability::{
             CastingPermission, ExileGrantCostProvenance, ResolutionCastSuccessAction,
@@ -14073,19 +14214,20 @@ impl FreeCastWindowResume {
         ) {
             return Self::from_success_action(cleanup.success_action.clone());
         }
-        let only_offers_the_card = *cost == crate::types::mana::ManaCost::zero()
+        let free_and_nothing_else_to_move = *cost == crate::types::mana::ManaCost::zero()
             && cleanup.exiled_misses.is_empty()
             && cleanup.reject_action == ResolutionMvRejectAction::RemainExiled
             && cleanup.delayed_trigger_receipts.is_empty();
-        only_offers_the_card.then(|| Self {
+        let (zone, member_pool) = pick.unwrap_or_else(|| (card.zone, vec![card.id]));
+        free_and_nothing_else_to_move.then(|| Self {
             controller: cleanup.face_policy.controller,
             remaining_casts: Some(1),
             remaining_mv_budget: None,
             face_policy: cleanup.face_policy.clone(),
-            zones: vec![card.zone],
+            zones: vec![zone],
             graveyard_replacement: graveyard_replacement.clone(),
             enters_with_modifications: enters_with_modifications.clone(),
-            member_pool: vec![card.id],
+            member_pool,
         })
     }
 
@@ -14111,6 +14253,13 @@ impl FreeCastWindowResume {
         let controller = self.controller;
         match self.reoffer(state) {
             Some(offer) => {
+                if let WaitingFor::CastOffer {
+                    kind: CastOfferKind::FreeCastWindow { candidates, .. },
+                    ..
+                } = &offer
+                {
+                    show_offered_library_cards(state, controller, candidates);
+                }
                 state.set_waiting_for(offer);
                 state.waiting_for.clone()
             }

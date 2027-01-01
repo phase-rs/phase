@@ -14749,6 +14749,10 @@ fn private_look_outlives_action_boundary(state: &GameState) -> bool {
         WaitingFor::OptionalEffectChoice { .. }
             | WaitingFor::RevealChoice { .. }
             | WaitingFor::DigBottomOrder { .. }
+            | WaitingFor::CastOffer {
+                kind: crate::types::game_state::CastOfferKind::FreeCastWindow { .. },
+                ..
+            }
     ) || state
         .resolution_stack
         .ability_continuations()

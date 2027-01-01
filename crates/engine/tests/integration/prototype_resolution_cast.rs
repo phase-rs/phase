@@ -946,8 +946,8 @@ fn times_resolved(runner: &mut GameRunner, action: GameAction, spell: ObjectId) 
 
 /// CR 800.4a + CR 109.5 + CR 608.2g: P1 took P0's Villainous Wealth with Commandeer
 /// and leaves while the offer is open, or while choosing the form, the targets or the
-/// payment (Bone Splinters' sacrifice) of a card. Nothing of P1's cast is left on that card. The spell is P0's again, so P0
-/// may cast both cards before it finishes.
+/// payment (Bone Splinters' sacrifice) of a card. Nothing of P1's cast is left on that
+/// card. The spell is P0's again, so P0 may cast both cards before it finishes.
 #[test]
 fn a_stolen_spells_casts_pass_to_its_caster_when_the_thief_leaves() {
     for (first, picked) in [
@@ -1003,11 +1003,9 @@ fn a_stolen_spells_casts_pass_to_its_caster_when_the_thief_leaves() {
     }
 }
 
-/// CR 109.5 + CR 608.2g: Knowledge Exploitation finds one card in P2's library. P1, who
-/// had taken it, leaves while choosing that card's targets. P0 sees the card and may
-/// cast it or not; then P2 shuffles and the spell finishes.
-#[test]
-fn a_stolen_spells_one_card_passes_to_its_caster_when_the_thief_leaves() {
+/// Knowledge Exploitation under P1's control, asking P1 whether to cast the Mind Rot
+/// it found in P2's library.
+fn stolen_exploitation() -> (GameRunner, ObjectId, ObjectId) {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let [mind_rot] = library(&mut scenario, P2, ["Mind Rot"]);
@@ -1019,27 +1017,72 @@ fn a_stolen_spells_one_card_passes_to_its_caster_when_the_thief_leaves() {
     resolve_under_p1(&mut runner, exploitation, commandeer);
     let cards = vec![mind_rot];
     act(&mut runner, GameAction::SelectCards { cards });
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::OptionalEffectChoice { .. }
-    ) {
-        act(
-            &mut runner,
-            GameAction::DecideOptionalEffect { accept: true },
-        );
-    }
-    assert_announcing(&runner, P1, mind_rot);
-    let concession = GameAction::Concede { player_id: P1 };
-    assert_eq!(times_resolved(&mut runner, concession, exploitation), 0);
-    assert_offered_to(&runner, P0, &[mind_rot], None);
+    assert_may_cast(&runner, P1);
+    (runner, exploitation, mind_rot)
+}
+
+/// `player` is asked whether to cast what the resolving spell offers.
+#[track_caller]
+fn assert_may_cast(runner: &GameRunner, asked: PlayerId) {
+    let waiting_for = &runner.state().waiting_for;
+    assert!(
+        matches!(waiting_for, WaitingFor::OptionalEffectChoice { player, .. } if *player == asked),
+        "REACH: {waiting_for:?}"
+    );
+}
+
+/// Only P0 sees the face of `card`, which is in P2's library.
+#[track_caller]
+fn assert_only_p0_sees(runner: &GameRunner, card: ObjectId) {
+    let name = &runner.state().objects[&card].name;
     for (viewer, sees_it) in [(P0, true), (P2, false)] {
         let view = filter_state_for_viewer(runner.state(), viewer);
         let named = view
             .objects
-            .get(&mind_rot)
-            .is_some_and(|card| card.name == "Mind Rot");
+            .get(&card)
+            .is_some_and(|card| card.name == *name);
         assert_eq!(named, sees_it, "{viewer:?}");
     }
+}
+
+/// CR 109.5 + CR 608.2d: P1, who had taken Knowledge Exploitation, leaves while asked
+/// whether to cast the card it found. P0 is asked instead, and sees the card.
+#[test]
+fn a_stolen_spells_may_passes_to_its_caster_when_the_thief_leaves() {
+    let (mut runner, exploitation, mind_rot) = stolen_exploitation();
+    let concession = GameAction::Concede { player_id: P1 };
+    assert_eq!(times_resolved(&mut runner, concession, exploitation), 0);
+    assert_may_cast(&runner, P0);
+    assert_only_p0_sees(&runner, mind_rot);
+
+    let mut declined = reload(&runner);
+    let decline = GameAction::DecideOptionalEffect { accept: false };
+    assert_eq!(times_resolved(&mut declined, decline, exploitation), 1);
+    assert_at_rest(&declined);
+
+    accept_optional(&mut runner);
+    assert_announcing(&runner, P0, mind_rot);
+}
+
+/// CR 109.5 + CR 608.2g: Knowledge Exploitation finds one card in P2's library. P1, who
+/// had taken it, leaves while choosing that card's targets. P0 sees the card and may
+/// cast it or not; then P2 shuffles and the spell finishes.
+#[test]
+fn a_stolen_spells_one_card_passes_to_its_caster_when_the_thief_leaves() {
+    let (mut runner, exploitation, mind_rot) = stolen_exploitation();
+    let accept = GameAction::DecideOptionalEffect { accept: true };
+    act(&mut runner, accept);
+    assert_announcing(&runner, P1, mind_rot);
+    let concession = GameAction::Concede { player_id: P1 };
+    assert_eq!(times_resolved(&mut runner, concession, exploitation), 0);
+    assert_offered_to(&runner, P0, &[mind_rot], None);
+    assert_only_p0_sees(&runner, mind_rot);
+    pick(&mut runner, mind_rot);
+    assert_announcing(&runner, P0, mind_rot);
+    assert_only_p0_sees(&runner, mind_rot);
+    act(&mut runner, GameAction::CancelCast);
+    assert_offered_to(&runner, P0, &[mind_rot], None);
+    assert_only_p0_sees(&runner, mind_rot);
 
     let mut declined = reload(&runner);
     let decline = GameAction::FreeCastWindowChoice { selection: None };
@@ -1068,6 +1111,117 @@ fn a_stolen_spells_one_card_passes_to_its_caster_when_the_thief_leaves() {
         .any(|entry| entry.id == mind_rot && entry.controller == P0));
     run(&mut runner);
     assert_at_rest(&runner);
+}
+
+/// How far a spell that asks for a card before casting it has come.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PickStep {
+    May,
+    Pick,
+    Targets,
+}
+
+/// `chooser` is asked to pick one of exactly `expected` to cast.
+#[track_caller]
+fn assert_picks_from(runner: &GameRunner, chooser: PlayerId, expected: &[ObjectId]) {
+    let WaitingFor::EffectZoneChoice { player, cards, .. } = &runner.state().waiting_for else {
+        panic!("no pick: {:?}", runner.state().waiting_for);
+    };
+    assert_eq!((*player, cards.as_slice()), (chooser, expected));
+}
+
+/// CR 109.5 + CR 608.2d + CR 608.2g: Baral's Expertise ("from your hand") and Sorcerous
+/// Squall ("from that player's graveyard") ask whether to cast, then which card, then
+/// its targets. P1, who had taken the spell, leaves at each step. P0 then chooses among
+/// every card P0 could cast: from P0's own hand, or the same graveyard, whose spell is
+/// still exiled afterwards.
+#[test]
+fn a_stolen_spells_pick_passes_to_its_caster_when_the_thief_leaves() {
+    for name in ["Baral's Expertise", "Sorcerous Squall"] {
+        for left_at in [PickStep::May, PickStep::Pick, PickStep::Targets] {
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            scenario.at_phase(Phase::PreCombatMain);
+            library(&mut scenario, P0, []);
+            let milled = library(&mut scenario, P2, ["Mind Rot", "Divination"]);
+            let in_hand = ["Mind Rot", "Divination"]
+                .map(|card| scenario.add_real_card(P0, card, Zone::Hand, db()));
+            scenario.add_real_card(P0, "Serra Angel", Zone::Hand, db());
+            let thiefs = scenario.add_real_card(P1, "Mind Rot", Zone::Hand, db());
+            pool(&mut scenario, &[ManaType::Blue; 9]);
+            let spell = scenario.add_real_card(P0, name, Zone::Hand, db());
+            let commandeer = commandeer_in_hand(&mut scenario);
+            let mut runner = scenario.build();
+            let (offered, p1_casts, zone, used) = if name == "Baral's Expertise" {
+                runner.cast(spell).commit();
+                (in_hand, thiefs, Zone::Hand, Zone::Graveyard)
+            } else {
+                runner.cast(spell).target_player(P2).commit();
+                (milled, milled[0], Zone::Graveyard, Zone::Exile)
+            };
+            resolve_under_p1(&mut runner, spell, commandeer);
+            assert_may_cast(&runner, P1);
+            if left_at != PickStep::May {
+                let accept = GameAction::DecideOptionalEffect { accept: true };
+                act(&mut runner, accept);
+                assert!(
+                    matches!(&runner.state().waiting_for,
+                        WaitingFor::EffectZoneChoice { player: P1, cards, .. } if cards.contains(&p1_casts)),
+                    "REACH: {:?}",
+                    runner.state().waiting_for
+                );
+            }
+            if left_at == PickStep::Targets {
+                let cards = vec![p1_casts];
+                act(&mut runner, GameAction::SelectCards { cards });
+                assert_announcing(&runner, P1, p1_casts);
+            }
+
+            let concession = GameAction::Concede { player_id: P1 };
+            assert_eq!(times_resolved(&mut runner, concession, spell), 0);
+            let mut runner = reload(&runner);
+            let [mind_rot, divination] = offered;
+            if left_at == PickStep::May {
+                accept_optional(&mut runner);
+            }
+            let cast = if left_at == PickStep::Targets {
+                assert_offered_to(&runner, P0, &offered, None);
+                GameAction::FreeCastWindowChoice {
+                    selection: Some(divination),
+                }
+            } else {
+                assert_picks_from(&runner, P0, &offered);
+                let cards = vec![divination];
+                GameAction::SelectCards { cards }
+            };
+            assert_eq!(times_resolved(&mut runner, cast, spell), 1);
+            run(&mut runner);
+            assert_at_rest(&runner);
+            let zones = [mind_rot, divination, spell].map(|id| runner.state().objects[&id].zone);
+            assert_eq!(zones, [zone, used, Zone::Graveyard], "{name} {left_at:?}");
+            assert_eq!(runner.state().objects[&spell].controller, P0);
+        }
+    }
+}
+
+/// CR 800.4a + CR 608.2d: P2 leaves while P0 picks a card from P2's graveyard to cast.
+/// Nothing is left to pick, so Sorcerous Squall finishes.
+#[test]
+fn a_pick_ends_when_its_cards_leave() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    library(&mut scenario, P0, []);
+    let cards = library(&mut scenario, P2, ["Mind Rot", "Divination"]);
+    pool(&mut scenario, &[ManaType::Blue; 9]);
+    let squall = scenario.add_real_card(P0, "Sorcerous Squall", Zone::Hand, db());
+    let mut runner = scenario.build();
+    runner.cast(squall).target_player(P2).commit();
+    run(&mut runner);
+    accept_optional(&mut runner);
+    assert_picks_from(&runner, P0, &cards);
+    let concession = GameAction::Concede { player_id: P2 };
+    assert_eq!(times_resolved(&mut runner, concession, squall), 1);
+    assert_at_rest(&runner);
+    assert!(runner.state().resolving_stack_entry.is_none());
 }
 
 /// CR 800.4a + CR 400.7: a spell P1 had already cast this way is exiled when P1
