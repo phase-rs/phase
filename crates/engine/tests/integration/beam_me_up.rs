@@ -2889,11 +2889,11 @@ fn an_alternative_cost_of_only_mana_is_paid_with_springleaf_drum() {
     assert_eq!(zone(&runner, spell), Zone::Stack);
 }
 
-/// Urza can tap a Springleaf Drum for the mana it would make, so each Drum counts once
-/// (CR 118.3) while the search can finish. Where it can't, the cast stays offered.
+/// Urza can tap a Springleaf Drum for the mana it would make, so a Drum makes one mana either
+/// way (CR 118.3). Where the search can't finish, the cast stays offered.
 #[test]
 fn a_mana_search_cut_short_hides_no_cast() {
-    for (drums, is_offered) in [(2, false), (12, true)] {
+    for drums in [2, 12] {
         let own = [
             vec!["Urza, Lord High Artificer"],
             vec!["Springleaf Drum"; drums],
@@ -2903,6 +2903,447 @@ fn a_mana_search_cut_short_hides_no_cast() {
         // {2}{U}, or one mana more than the Drums make.
         let theirs = vec!["Sphere of Resistance"; drums - 2];
         let board = FuelBoard::with("Open Communications", &own, &theirs, &[], &[]);
-        assert_eq!(board.offered(), is_offered, "{drums} Drums");
+        assert!(!board.offered(), "{drums} Drums");
     }
+
+    // {16}{U}: all creatures but the one to return are sacrificed, and each choice is another
+    // board to try.
+    let own = [&["Phyrexian Altar"][..], &DIFFERENT_CREATURES].concat();
+    let theirs = ["Sphere of Resistance"; 14];
+    assert!(FuelBoard::with("Open Communications", &own, &theirs, &[], &[]).offered());
+}
+
+const DIFFERENT_CREATURES: [&str; 18] = [
+    "Aegis Turtle",
+    "Alaborn Trooper",
+    "Balduvian Bears",
+    "Bear Cub",
+    "Centaur Courser",
+    "Coral Merfolk",
+    "Craw Wurm",
+    "Eager Cadet",
+    "Elite Vanguard",
+    "Elvish Warrior",
+    "Fire Elemental",
+    "Fugitive Wizard",
+    "Glory Seeker",
+    "Goblin Piker",
+    "Gray Ogre",
+    "Grizzly Bears",
+    "Hill Giant",
+    "Horned Turtle",
+];
+
+impl FuelBoard {
+    /// Resolves the spell, which exiles it.
+    fn resolve_into_exile(&mut self) {
+        resolve_all(&mut self.runner);
+        assert_eq!(zone(&self.runner, self.spell), Zone::Exile);
+    }
+}
+
+/// Transporter Malfunction costs {3}{R}{R}{R}. A Swamp's {B} makes one {R}, whichever of
+/// two Blood Celebrants ("{B}, Pay 1 life: Add one mana of any color.") it goes to.
+#[test]
+fn two_blood_celebrants_share_one_swamp() {
+    let board = |lands: [&str; 5]| {
+        let permanents = [&["Blood Celebrant", "Blood Celebrant", "Swamp"][..], &lands].concat();
+        FuelBoard::new("Transporter Malfunction", &permanents)
+    };
+    assert!(!board(["Mountain", "Plains", "Plains", "Plains", "Plains"]).offered());
+
+    let mut board = board(["Mountain", "Mountain", "Plains", "Plains", "Plains"]);
+    let (ids, spell) = (board.permanents.clone(), board.spell);
+    cast_as_offered(&mut board.runner, spell);
+    choose_target(&mut board.runner, TargetRef::Player(P1));
+    tap_if_untapped(&mut board.runner, ids[2]);
+    board.activate(ids[0], 0, &[], ManaType::Red);
+    board.finish(&ids[3..], ids[0]);
+    board.resolve_into_exile();
+    assert_eq!(board.runner.state().players[0].life, 19);
+}
+
+/// Treasonous Ogre's {R} pays the {1} of Azorius Signet ("{1}, {T}: Add {W}{U}.").
+#[test]
+fn treasonous_ogre_starts_azorius_signet() {
+    let mut board = FuelBoard::new(
+        "Open Communications",
+        &["Treasonous Ogre", "Azorius Signet"],
+    );
+    let (ids, spell) = (board.permanents.clone(), board.spell);
+    cast_as_offered(&mut board.runner, spell);
+    for _ in 0..2 {
+        board.activate(ids[0], 0, &[], ManaType::Red);
+    }
+    board.activate(ids[1], 0, &[], ManaType::Blue);
+    board.finish(&[], ids[0]);
+    board.resolve_into_exile();
+    assert_eq!(board.runner.state().players[0].life, 14);
+}
+
+/// Federation Resupply costs {3}{W}. Ironworks gives up an artifact for the Signet's {1},
+/// then the tapped Signet.
+#[test]
+fn azorius_signet_makes_the_only_white_mana() {
+    let board = |relic: &[&str]| {
+        let own = ["Azorius Signet", "Krark-Clan Ironworks", "Grizzly Bears"];
+        FuelBoard::new("Federation Resupply", &[&own[..], relic].concat())
+    };
+    assert!(!board(&[]).offered());
+
+    let mut board = board(&["Darksteel Relic"]);
+    let (ids, spell) = (board.permanents.clone(), board.spell);
+    cast_as_offered(&mut board.runner, spell);
+    sacrifice_to(&mut board.runner, ids[1], ids[3]);
+    board.activate(ids[0], 0, &[], ManaType::White);
+    sacrifice_to(&mut board.runner, ids[1], ids[0]);
+    board.finish(&[], ids[2]);
+    board.resolve_into_exile();
+}
+
+/// Squandered Resources ("Sacrifice a land: Add one mana of any type the sacrificed land
+/// could produce.") makes a second {R} of each tapped Mountain.
+#[test]
+fn squandered_resources_makes_only_the_lands_colors() {
+    let board = |lands: [&str; 3]| {
+        let permanents = [&["Squandered Resources", "Grizzly Bears"][..], &lands].concat();
+        FuelBoard::new("Transporter Malfunction", &permanents)
+    };
+    assert!(!board(["Mountain", "Plains", "Plains"]).offered());
+
+    let mut board = board(["Mountain", "Mountain", "Plains"]);
+    let (ids, spell) = (board.permanents.clone(), board.spell);
+    cast_as_offered(&mut board.runner, spell);
+    choose_target(&mut board.runner, TargetRef::Player(P1));
+    for land in &ids[2..] {
+        tap_if_untapped(&mut board.runner, *land);
+        sacrifice_to(&mut board.runner, ids[0], *land);
+    }
+    board.finish(&[], ids[1]);
+    board.resolve_into_exile();
+}
+
+/// Skyshroud Elf ("{1}: Add {R} or {W}.") makes each {R} of a Forest's {G}.
+#[test]
+fn skyshroud_elf_makes_red_mana_of_green() {
+    let board = |forests: usize| {
+        let permanents = [&["Skyshroud Elf"][..], &vec!["Forest"; forests]].concat();
+        FuelBoard::new("Transporter Malfunction", &permanents)
+    };
+    assert!(!board(4).offered());
+
+    let mut board = board(5);
+    let (ids, spell) = (board.permanents.clone(), board.spell);
+    cast_as_offered(&mut board.runner, spell);
+    choose_target(&mut board.runner, TargetRef::Player(P1));
+    let green = |runner: &GameRunner| {
+        let mut units = runner.state().players[0].mana_pool.units();
+        let unit = units.find(|unit| unit.color == ManaType::Green);
+        unit.expect("green mana floats").pip_id
+    };
+    for forest in &ids[1..4] {
+        tap_if_untapped(&mut board.runner, *forest);
+        let pip_id = green(&board.runner);
+        for action in [
+            GameAction::ActivateAbility {
+                source_id: ids[0],
+                ability_index: 1,
+                payment_mode: CastPaymentMode::Manual,
+            },
+            GameAction::SpendPoolMana { pip_id },
+            GameAction::PassPriority,
+        ] {
+            board.runner.act(action).expect("{G} is spent");
+        }
+        choose_color(&mut board.runner, ManaType::Red);
+    }
+    board.activate(ids[0], 0, &[], ManaType::Green);
+    board.finish(&ids[4..], ids[0]);
+    board.resolve_into_exile();
+}
+
+/// What a count of the mana beforehand can't see leaves the cast to the search.
+#[test]
+fn mana_that_cannot_be_counted_beforehand_is_found() {
+    let (open, resupply, energize) = ("Open Communications", "Federation Resupply", "Energize");
+    let (malfunction, buffer) = ("Transporter Malfunction", "Pattern Buffer Preservation");
+    let (prospector, bears, altar) = ("Skirk Prospector", "Grizzly Bears", "Ashnod's Altar");
+    let (ogre, talisman) = ("Treasonous Ogre", "Pristine Talisman");
+    #[derive(Default)]
+    struct Case {
+        what: &'static str,
+        spell: &'static str,
+        /// The first one is what makes the cast payable.
+        own: Vec<&'static str>,
+        hand: Vec<&'static str>,
+        /// A creature that is summoning sick.
+        sick: Vec<usize>,
+        life_lost: i32,
+    }
+    let case = |what, spell, own: &[&'static str]| Case {
+        what,
+        spell,
+        own: own.to_vec(),
+        ..Case::default()
+    };
+    let amount = "an amount that reads the game: {B} for each mana value of the Altar";
+    let pili_pala = [
+        &["Pili-Pala", "Springleaf Drum", "Mountain"][..],
+        &["Forest"; 5],
+    ]
+    .concat();
+    for case in [
+        case(
+            amount,
+            resupply,
+            &["Priest of Yawgmoth", altar, "Plains", bears],
+        ),
+        case(
+            "a mana trigger",
+            open,
+            &["Mirari's Wake", "Island", prospector, bears],
+        ),
+        case(
+            "an ability that another permanent gives",
+            open,
+            &["Cryptolith Rite", prospector, bears],
+        ),
+        case(
+            "a graveyard that another ability fills",
+            open,
+            &["Titans' Nest", "Blood Pet", "Island", bears],
+        ),
+        case(
+            "an ability that Cursed Totem forbids until it is sacrificed",
+            open,
+            &[
+                "Krark-Clan Ironworks",
+                "Cursed Totem",
+                "Birds of Paradise",
+                bears,
+            ],
+        ),
+        case(
+            "an ability that Margle takes away until it is sacrificed",
+            open,
+            &[
+                "Phyrexian Altar",
+                "Margle, Cousin of Yargle",
+                "Birds of Paradise",
+                "Island",
+            ],
+        ),
+        case("an untap cost", malfunction, &pili_pala),
+        case(
+            "improvise",
+            open,
+            &["Inspiring Statuary", "Island", prospector, bears],
+        ),
+        case(
+            "life for a symbol",
+            buffer,
+            &["K'rrik, Son of Yawgmoth", prospector, bears],
+        ),
+        case(
+            "mana spent as another color",
+            malfunction,
+            &["Chromatic Orrery", altar, bears, bears],
+        ),
+        case(
+            "delve, for the sacrificed Bears too",
+            malfunction,
+            &[
+                "Teval, Arbiter of Virtue",
+                "Phyrexian Altar",
+                bears,
+                bears,
+                bears,
+                bears,
+            ],
+        ),
+        Case {
+            sick: vec![3],
+            ..case(
+                "haste once a card is in the graveyard",
+                energize,
+                &["Anger", altar, "Mountain", "Birds of Paradise"],
+            )
+        },
+        Case {
+            life_lost: 18,
+            ..case(
+                "life that a mana ability gains",
+                energize,
+                &[talisman, talisman, "Island", ogre],
+            )
+        },
+        Case {
+            hand: vec!["Simian Spirit Guide"; 2],
+            ..case("a card in hand", open, &["Island", bears])
+        },
+    ] {
+        let offered = |own: &[&str], hand: &[&str], sick: &[usize]| {
+            let board = FuelBoard::with(case.spell, own, &["Hill Giant"], hand, &[]);
+            let mut board = board.sick(sick);
+            board.runner.state_mut().players[0].life -= case.life_lost;
+            board.offered()
+        };
+        assert!(offered(&case.own, &case.hand, &case.sick), "{}", case.what);
+        let fewer = match case.hand.as_slice() {
+            [] => {
+                let shifted: Vec<_> = case.sick.iter().map(|at| at - 1).collect();
+                offered(&case.own[1..], &[], &shifted)
+            }
+            [_, rest @ ..] => offered(&case.own, rest, &case.sick),
+        };
+        assert!(!fewer, "without {}", case.what);
+    }
+}
+
+/// The only {W} would come of sacrificing the creature that has to be returned.
+#[test]
+fn the_owed_creature_makes_no_mana_in_the_search() {
+    let board = |bears: usize| {
+        let others = ["Phyrexian Altar", "Krark-Clan Ironworks"];
+        let permanents = [&others[..], &["Forest"; 4], &vec!["Grizzly Bears"; bears]].concat();
+        FuelBoard::new("Federation Resupply", &permanents)
+    };
+    assert!(!board(1).offered());
+    assert!(board(2).offered());
+}
+
+/// Springleaf Drum has to tap the Bears without Paradise Mantle ("Equipped creature has
+/// '{T}: Add one mana of any color.'").
+#[test]
+fn creatures_that_differ_by_an_attachment_are_told_apart() {
+    for equipped in [1, 2] {
+        let permanents = [
+            "Springleaf Drum",
+            "Grizzly Bears",
+            "Grizzly Bears",
+            "Island",
+            "Paradise Mantle",
+        ];
+        let mut board = FuelBoard::new("Open Communications", &permanents);
+        let (ids, spell) = (board.permanents.clone(), board.spell);
+        let state = board.runner.state_mut();
+        state.objects.get_mut(&ids[4]).unwrap().attached_to =
+            Some(AttachTarget::Object(ids[equipped]));
+        (state.objects.get_mut(&ids[equipped]).unwrap().attachments).push(ids[4]);
+        state.layers_dirty.mark_full();
+        cast_as_offered(&mut board.runner, spell);
+        board.activate(ids[0], 0, &[ids[3 - equipped]], ManaType::Blue);
+        board.activate(ids[equipped], 0, &[], ManaType::Blue);
+        board.finish(&ids[3..4], ids[1]);
+    }
+}
+
+/// An amount that the caster announces (CR 107.3a, CR 107.1c), and an ability that can be
+/// used only once each turn.
+#[test]
+fn announced_amounts_and_limited_abilities_pay_as_often_as_they_can() {
+    let storage = || CounterType::Generic("storage".to_string());
+    for (permanents, counter, count) in [
+        (
+            &["Mage-Ring Network", "Island", "Grizzly Bears"][..],
+            storage(),
+            2,
+        ),
+        (&["Dreadship Reef", "Forest", "Grizzly Bears"], storage(), 2),
+        (&["Vivi Ornitier"], CounterType::Plus1Plus1, 3),
+    ] {
+        for (count, is_offered) in [(count - 1, false), (count, true)] {
+            let mut board = FuelBoard::new("Open Communications", permanents);
+            let (first, state) = (board.permanents[0], board.runner.state_mut());
+            let object = state.objects.get_mut(&first).unwrap();
+            object
+                .counters_mut(Reader::Outside)
+                .insert(counter.clone(), count);
+            state.layers_dirty.mark_full();
+            assert_eq!(board.offered(), is_offered, "{permanents:?} {count}");
+        }
+    }
+}
+
+/// One mana of its color pays a {2/W} symbol (CR 107.4e), so three creatures sacrificed to
+/// Phyrexian Altar pay {2/W}{2/W}{2/W}.
+#[test]
+fn a_hybrid_symbol_asks_for_one_mana() {
+    for (bears, is_offered) in [(3, false), (4, true)] {
+        let mut scenario = main_phase();
+        add(&mut scenario, P0, "Phyrexian Altar", Zone::Battlefield);
+        add_n(&mut scenario, P0, "Grizzly Bears", bears);
+        let hybrid = cost(0, &[ManaCostShard::TwoWhite; 3]);
+        let spell = scenario
+            .add_spell_to_graveyard(P0, "Hybrid Beam", false)
+            .with_keyword(Keyword::BeamMeUp(hybrid))
+            .id();
+        assert_eq!(offered(&scenario.build(), spell), is_offered, "{bears}");
+    }
+}
+
+/// Apprentice Wizard ("{U}, {T}: Add {C}{C}{C}.") makes three of the four mana and leaves the
+/// Swamp for the last.
+#[test]
+fn mana_that_pays_for_more_mana_is_not_needed_twice() {
+    for (wizards, is_offered) in [(0, false), (1, true), (2, true)] {
+        let mut scenario = main_phase();
+        add_n(&mut scenario, P0, "Apprentice Wizard", wizards);
+        for name in ["Grizzly Bears", "Island", "Swamp", "Blood Pet"] {
+            add(&mut scenario, P0, name, Zone::Battlefield);
+        }
+        let spell = scenario
+            .add_spell_to_graveyard(P0, "Generic Beam", false)
+            .with_keyword(Keyword::BeamMeUp(cost(4, &[])))
+            .id();
+        assert_eq!(offered(&scenario.build(), spell), is_offered, "{wizards}");
+    }
+}
+
+/// The turn a creature entered is nothing to a payment, so Bears that differ only by it need
+/// no more copies of the game than Bears that don't.
+#[test]
+fn creatures_that_entered_on_different_turns_are_one_choice() {
+    let copies = |creatures: [&str; 4], turns: [u32; 4]| {
+        let permanents = [&["Phyrexian Altar"][..], &creatures].concat();
+        let mut board = FuelBoard::new("Open Communications", &permanents);
+        let state = board.runner.state_mut();
+        state.turn_number = 9;
+        for (id, turn) in board.permanents[1..].iter().zip(turns) {
+            let creature = state.objects.get_mut(id).unwrap();
+            creature.entered_battlefield_turn = Some(turn);
+        }
+        perf_counters::reset();
+        assert!(board.offered());
+        perf_counters::snapshot().state_clone_for_legality
+    };
+    let alike = copies(["Grizzly Bears"; 4], [5; 4]);
+    assert_eq!(copies(["Grizzly Bears"; 4], [2, 3, 4, 5]), alike);
+    assert!(
+        copies(
+            ["Grizzly Bears", "Squire", "Gray Ogre", "Hill Giant"],
+            [5; 4]
+        ) > alike
+    );
+}
+
+/// Pili-Pala untaps without end, so nothing proves beforehand that no mana is red. The choices
+/// of a creature to return share the copies of one search.
+#[test]
+fn another_creature_to_return_adds_no_copies_to_a_long_search() {
+    let copies = |others: &[&str]| {
+        let own = [
+            &["Springleaf Drum", "Pili-Pala"][..],
+            &["Forest"; 6],
+            others,
+        ]
+        .concat();
+        let board = FuelBoard::new("Transporter Malfunction", &own);
+        perf_counters::reset();
+        assert!(!board.offered(), "{others:?}");
+        perf_counters::snapshot().state_clone_for_legality
+    };
+    let nine = copies(&DIFFERENT_CREATURES[..9]);
+    let eighteen = copies(&DIFFERENT_CREATURES);
+    assert!(eighteen < nine + nine / 2, "{eighteen} copies after {nine}");
 }

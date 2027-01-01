@@ -1339,6 +1339,7 @@ fn declaration_offerable_with_payment_root(
         )?
         .as_ref()
         .is_some_and(takes_permanent);
+    let copies = std::cell::Cell::new(super::casting::PAYMENT_SEARCH_COPIES);
     let planner_accepts = |probe: &GameState, cost: &ManaCost| {
         payment_planner_accepts(probe, player, &pending, cost, payment_mode)
             || (owes_permanent
@@ -1348,7 +1349,7 @@ fn declaration_offerable_with_payment_root(
                     pending.object_id,
                     cost,
                     &super::casting::PaymentReservation::NONE,
-                    CapacityUse::SharedFuelPlan,
+                    CapacityUse::PaymentSearch(&copies),
                 ))
     };
     let mana_payable = |probe: &GameState| {
@@ -1368,15 +1369,11 @@ fn declaration_offerable_with_payment_root(
         costs: joint_costs.iter().map(|cost| (*cost).clone()).collect(),
     };
     let payable = |probe: &GameState| {
-        mana_payable(probe)
-            && (!owes_permanent
-                || mana_payable_beside_residual(
-                    probe,
-                    player,
-                    pending.object_id,
-                    &owed,
-                    mana_payable,
-                ))
+        if owes_permanent {
+            mana_payable_beside_residual(probe, player, pending.object_id, &owed, mana_payable)
+        } else {
+            mana_payable(probe)
+        }
     };
     let variable_choice = variable_choice_cost
         .as_ref()
@@ -4070,10 +4067,11 @@ fn reserved_alternative_verdict_with_budget(
         super::casting::CastBase::Printed(base),
         pricing,
     );
+    let copies = std::cell::Cell::new(super::casting::PAYMENT_SEARCH_COPIES);
     let capacity_use = if legs.is_empty() {
         CapacityUse::RepeatedSum
     } else {
-        CapacityUse::SharedFuelPlan
+        CapacityUse::PaymentSearch(&copies)
     };
     let payable = |objects: &[(ObjectId, super::casting::ReservedUse)]| {
         totals
@@ -4130,11 +4128,12 @@ pub(super) fn residual_battlefield_legs(
     super::cost_payability::reservable_battlefield_legs(state, player, object_id, costs)
 }
 
-/// CR 118.3 + CR 601.2g-h: whether the mana of `object_id`'s alternative cost,
-/// already payable by `mana_payable` with nothing held, stays payable while some
-/// choice of permanents for `residual`, that cost's non-mana part, is held.
+/// CR 118.3 + CR 601.2g-h: whether `mana_payable` accepts the mana of `object_id`'s
+/// alternative cost while some choice of permanents for `residual`, that cost's non-mana
+/// part, is held.
 ///
-/// A search past [`CARD_HOLD_PROBE_BUDGET`] answers yes; the real payment decides.
+/// Holding a permanent never adds mana, so a search past [`CARD_HOLD_PROBE_BUDGET`]
+/// answers as with nothing held; the real payment decides.
 pub(super) fn mana_payable_beside_residual(
     state: &GameState,
     player: PlayerId,
@@ -4142,9 +4141,10 @@ pub(super) fn mana_payable_beside_residual(
     residual: &AbilityCost,
     mana_payable: impl Fn(&GameState) -> bool,
 ) -> bool {
-    let legs = residual_battlefield_legs(state, player, object_id, residual);
-    if legs.is_empty() {
-        return true;
+    let mut legs = residual_battlefield_legs(state, player, object_id, residual);
+    let needed = legs.iter().map(|leg| leg.count).sum();
+    for leg in &mut legs {
+        leg.candidates = super::casting::distinct_choices(state, &leg.candidates, needed);
     }
     let mana_sources = permanents_that_can_fund_mana(state, player, object_id);
     assign_reserved_legs(
@@ -4154,18 +4154,18 @@ pub(super) fn mana_payable_beside_residual(
         &mut 0,
         CARD_HOLD_PROBE_BUDGET,
         &|objects| {
-            objects.iter().all(|(id, _)| !mana_sources.contains(id))
-                || super::casting::reserved_payment_state(
-                    state,
-                    player,
-                    &super::casting::PaymentReservation {
-                        objects,
-                        ..super::casting::PaymentReservation::NONE
-                    },
-                )
+            if objects.iter().all(|(id, _)| !mana_sources.contains(id)) {
+                return mana_payable(state);
+            }
+            let reserved = super::casting::PaymentReservation {
+                objects,
+                ..super::casting::PaymentReservation::NONE
+            };
+            super::casting::reserved_payment_state(state, player, &reserved)
                 .is_some_and(|held| mana_payable(&held))
         },
-    ) != Some(false)
+    )
+    .unwrap_or_else(|| mana_payable(state))
 }
 
 /// CR 601.2g + CR 601.2h: whether mana abilities used before costs are paid can make
@@ -4175,14 +4175,15 @@ pub(super) fn mana_payable_beside_residual(
 /// estimate returned.
 ///
 /// A search past its copies answers no.
-pub(super) fn mana_window_frees_residual(
+pub(super) fn mana_window_frees_residual<'a>(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
     residual: &AbilityCost,
     mana_cost: &ManaCost,
+    search_use: CapacityUse<'a>,
     mana_payable: impl Fn(&GameState, CapacityUse) -> bool,
-) -> Option<CapacityUse> {
+) -> Option<CapacityUse<'a>> {
     let legs = match residual {
         AbilityCost::Composite { costs } => costs.as_slice(),
         leaf => std::slice::from_ref(leaf),
@@ -4244,11 +4245,10 @@ pub(super) fn mana_window_frees_residual(
             let capacity_use =
                 match residual_battlefield_legs(&next, player, object_id, residual).len() {
                     0 => CapacityUse::RepeatedSum,
-                    _ => CapacityUse::SharedFuelPlan,
+                    _ => search_use,
                 };
             let payable = |board: &GameState| mana_payable(board, capacity_use);
             if residual.is_payable_for_spell(&next, player, object_id)
-                && payable(&next)
                 && mana_payable_beside_residual(&next, player, object_id, residual, payable)
             {
                 return Some(capacity_use);
@@ -4411,7 +4411,7 @@ pub fn alternative_mana_payable_with_nothing_held(
         object_id,
         cost,
         &super::casting::PaymentReservation::NONE,
-        CapacityUse::SharedFuelPlan,
+        CapacityUse::PaymentSearch(&std::cell::Cell::new(super::casting::PAYMENT_SEARCH_COPIES)),
     )
 }
 /// `object_id`'s Oracle alternative's mana, pricing and reservable legs, handed

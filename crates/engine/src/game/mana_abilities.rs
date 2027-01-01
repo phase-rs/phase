@@ -7606,6 +7606,11 @@ fn pay_mana_sub_cost(
     };
     let ctx = activation_context.as_payment_context();
     state.restamp_pool_pip_ids(player);
+    // A payment search on a copy pins units there.
+    let pins = match pins {
+        [] => state.active_payment_pins.as_slice(),
+        pins => pins,
+    };
     let spent = select_cost_with_plan(
         &state.players[player.0 as usize].mana_pool,
         cost,

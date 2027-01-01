@@ -43,7 +43,7 @@ use crate::types::game_state::{
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::keywords::{FlashbackCost, Keyword, KeywordKind, SuspendCount};
 use crate::types::mana::{
-    ActivationManaColorConstraint, CostXSymbol, ManaColor, ManaCost, ManaCostShard,
+    ActivationManaColorConstraint, CostXSymbol, ManaColor, ManaCost, ManaCostShard, ManaShape,
     ManaSourceOutput, ManaSourceSelection, ManaSpellGrant, ManaType, ManaUnit, PaymentContext,
     SpecialAction, SpellCasterRelation, SpellMeta,
 };
@@ -16001,11 +16001,12 @@ pub(super) fn cast_mana_affordable(
     let priced = |base: &ManaCost| {
         cast_mana_totals(state, player, object_id, CastBase::Printed(base), pricing)
     };
+    let copies = Cell::new(PAYMENT_SEARCH_COPIES);
     let payable = |totals: &CastTotals| {
         totals
             .with_reservations(pricing.reserved)
             .any(|(total, reserved)| {
-                let plan = CapacityUse::SharedFuelPlan;
+                let plan = CapacityUse::PaymentSearch(&copies);
                 reserved_mana_payable(state, player, object_id, total, &reserved)
                     || (!pricing.reserved.objects.is_empty()
                         && reserved_assignment_payable(
@@ -28668,15 +28669,16 @@ fn can_cast_prepared_now(
 
     // CR 601.2g: with the objects of the non-mana part held, a repeatable mana ability
     // counts once for each other object it can sacrifice.
-    let beside_residual_payable = |held: &GameState, capacity_use| {
+    let beside_residual_payable = |held: &GameState, capacity_use: CapacityUse| {
         prepared_mana_is_payable(held, player, prepared, None, capacity_use)
     };
+    let copies = Cell::new(PAYMENT_SEARCH_COPIES);
+    let search = CapacityUse::PaymentSearch(&copies);
 
     // CR 118.3 + CR 118.9 + CR 601.2h: The non-mana part of the card's own
     // alternative cost must be payable in full. For Flashback, Escape and Beam me up
     // the cost is the announced instance's (CR 113.2c + CR 601.2b).
-    // `unheld_use` is the estimate for the mana with nothing held. Holding a permanent
-    // never adds mana, so under the held check's own estimate a "no" is final.
+    // `unheld_use` is the estimate for a cast that owes no permanent.
     let (alternative_residual, unheld_use) = match casting_costs::alternative_cost_residual(
         state,
         player,
@@ -28700,10 +28702,11 @@ fn can_cast_prepared_now(
                     prepared.object_id,
                     &residual,
                     &prepared.mana_cost,
+                    search,
                     beside_residual_payable,
                 ) {
                     None => return false,
-                    Some(CapacityUse::SharedFuelPlan) => (None, CapacityUse::SharedFuelPlan),
+                    Some(CapacityUse::PaymentSearch(_)) => (None, search),
                     Some(_) => (None, CapacityUse::Castability),
                 }
             }
@@ -28711,14 +28714,11 @@ fn can_cast_prepared_now(
         Err(_) => return false,
         Ok(residual) => {
             let object_id = prepared.object_id;
-            let legs = residual.iter().flat_map(|residual| {
-                casting_costs::residual_battlefield_legs(state, player, object_id, residual)
+            let owed = residual.filter(|residual| {
+                !casting_costs::residual_battlefield_legs(state, player, object_id, residual)
+                    .is_empty()
             });
-            let unheld_use = match legs.count() {
-                0 => CapacityUse::Castability,
-                _ => CapacityUse::SharedFuelPlan,
-            };
-            (residual, unheld_use)
+            (owed, CapacityUse::Castability)
         }
     };
 
@@ -29001,16 +29001,16 @@ fn can_cast_prepared_now(
         let any = spell_has_legal_targets_with_probe(state, obj.id, player, probe);
         (any, any, false)
     };
-    let base_mana_payable = prepared_mana_is_payable(state, player, prepared, probe, unheld_use)
-        && alternative_residual.as_ref().is_none_or(|residual| {
-            casting_costs::mana_payable_beside_residual(
-                state,
-                player,
-                prepared.object_id,
-                residual,
-                |held| beside_residual_payable(held, CapacityUse::SharedFuelPlan),
-            )
-        });
+    let base_mana_payable = match &alternative_residual {
+        Some(owed) => casting_costs::mana_payable_beside_residual(
+            state,
+            player,
+            prepared.object_id,
+            owed,
+            |held| beside_residual_payable(held, search),
+        ),
+        None => prepared_mana_is_payable(state, player, prepared, probe, unheld_use),
+    };
     let creature_face_ok = if optional_kicker {
         (unpaid_targets_ok && base_mana_payable)
             || (kicked_targets_ok
@@ -31413,6 +31413,18 @@ fn manual_mana_payment_route(
     probe: Option<&PriorityCastProbe>,
     capacity_use: super::mana_sources::CapacityUse,
 ) -> ManualPaymentRoute {
+    let searched = match (source_id, capacity_use) {
+        (Some(spell), CapacityUse::PaymentSearch(copies)) => {
+            payment_sequence_covers(state, player, spell, cost, copies)
+        }
+        _ => None,
+    };
+    match searched {
+        Some(true) => return ManualPaymentRoute::Feasible,
+        Some(false) => return ManualPaymentRoute::Infeasible,
+        // An unfinished search hides no cast that the sum allows.
+        None => {}
+    }
     // CR 117.1d + CR 601.2g + CR 605.3a + CR 605.3b: Before the residual approximation
     // rejects the cast for lacking a manually activated non-tap source, prove
     // the narrow producer -> filter-land route by executing both abilities on
@@ -31457,17 +31469,7 @@ fn manual_mana_payment_route(
     };
 
     let capacity_use = match capacity_use {
-        CapacityUse::SharedFuelPlan => {
-            let context = spell_ctx.as_ref();
-            let cost = (residual_shards.as_slice(), residual_generic);
-            match super::mana_sources::planned_mana_covers(state, player, source_id, context, cost)
-            {
-                Some(true) => return ManualPaymentRoute::Feasible,
-                Some(false) => return ManualPaymentRoute::Infeasible,
-                // An unfinished search hides no cast that the sum allows.
-                None => CapacityUse::RepeatedSum,
-            }
-        }
+        CapacityUse::PaymentSearch(_) => CapacityUse::RepeatedSum,
         sum => sum,
     };
 
@@ -37812,6 +37814,16 @@ pub(super) struct ExileWindowSearch {
     payers: HashSet<ObjectId>,
     /// The source, if the cost still needs it in place ({T}).
     reserved: HashSet<ObjectId>,
+    /// For a search whose mana has to pay a cost.
+    payment: Option<WindowPayment>,
+}
+
+/// What a mana window that has to pay a cost is searched with.
+struct WindowPayment {
+    /// The colors that some symbol asks for. Mana of any other color pays only generic
+    /// costs, so one of them stands for all.
+    asked: HashSet<ManaType>,
+    next_ability: (ObjectId, usize),
 }
 
 impl ExileWindowSearch {
@@ -37821,6 +37833,7 @@ impl ExileWindowSearch {
             conclusive: true,
             payers,
             reserved,
+            payment: None,
         }
     }
 
@@ -37886,9 +37899,25 @@ impl WitnessSearch<'_> {
         }
     }
 
+    /// The colors some cost asks for, when the mana has to pay one.
+    fn asked_colors(&self) -> Option<&HashSet<ManaType>> {
+        match self {
+            Self::GraveyardExile(search) => search.payment.as_ref().map(|payment| &payment.asked),
+            Self::UntapCost => None,
+        }
+    }
+
     /// The bounded payments of `count` of `ranked` to try. The graveyard search
     /// keeps the source while a {T} still needs it, as any other payment is dead.
-    fn object_selections(&mut self, ranked: &[ObjectId], count: usize) -> Vec<Vec<ObjectId>> {
+    fn object_selections(
+        &mut self,
+        board: &GameState,
+        ranked: &[ObjectId],
+        count: usize,
+    ) -> Vec<Vec<ObjectId>> {
+        if self.asked_colors().is_some() {
+            return self.distinct_selections(board, ranked, count);
+        }
         let usable: Vec<ObjectId> = ranked
             .iter()
             .copied()
@@ -37903,6 +37932,28 @@ impl WitnessSearch<'_> {
             MAX_WITNESS_OBJECT_SELECTION_BRANCHES,
         );
         if selections.len() == MAX_WITNESS_OBJECT_SELECTION_BRANCHES {
+            self.left_answers_untried();
+        }
+        selections
+    }
+
+    /// [`Self::object_selections`] for a payment, from as many of each set of interchangeable
+    /// objects as it can take. Objects that could make mana themselves come last.
+    fn distinct_selections(
+        &mut self,
+        board: &GameState,
+        objects: &[ObjectId],
+        count: usize,
+    ) -> Vec<Vec<ObjectId>> {
+        let mut usable = distinct_choices(board, objects, count);
+        usable.sort_by_key(|id| {
+            let object = &board.objects[id];
+            let makes_mana = |ability| super::mana_abilities::is_mana_ability(ability);
+            !object.tapped && object.abilities.iter().any(makes_mana)
+        });
+        let limit = MAX_WITNESS_OBJECT_SELECTION_BRANCHES * usable.len().max(1);
+        let selections = witness_object_selection_branches(&usable, count, limit);
+        if selections.len() == limit {
             self.left_answers_untried();
         }
         selections
@@ -38452,7 +38503,11 @@ fn manual_activation_untap_witness_successors(
             // a simulation copies the game too, and the activation below
             // succeeds or fails by itself.
             WitnessSearch::GraveyardExile(exile) => {
-                if exile.reserved.contains(&src)
+                if let Some(payment) = &exile.payment {
+                    if payment.next_ability != (src, index) {
+                        continue;
+                    }
+                } else if exile.reserved.contains(&src)
                     || !super::mana_abilities::mana_ability_ready_without_simulation_gated(
                         witness,
                         player,
@@ -38609,7 +38664,7 @@ fn settle_witness_mana_ability(
                     });
                 }
             }
-            for chosen in search.object_selections(&ranked, count) {
+            for chosen in search.object_selections(&state, &ranked, count) {
                 let Some(mut next) = search.copy_board(&state) else {
                     return;
                 };
@@ -38677,7 +38732,8 @@ fn settle_witness_mana_ability(
                             })
                     })
                 };
-                if ranked.iter().any(untapped_source) {
+                // A payment search uses such a source by itself first.
+                if exile.payment.is_none() && ranked.iter().any(untapped_source) {
                     exile.mark_inconclusive();
                 }
             } else {
@@ -38699,7 +38755,7 @@ fn settle_witness_mana_ability(
                     })
                 });
             }
-            for chosen in search.object_selections(&ranked, count) {
+            for chosen in search.object_selections(&state, &ranked, count) {
                 let Some(mut next) = search.copy_board(&state) else {
                     return;
                 };
@@ -38746,7 +38802,7 @@ fn settle_witness_mana_ability(
             if let WitnessSearch::GraveyardExile(exile) = &*search {
                 ranked.sort_by_key(|id| !exile.payers.contains(id));
             }
-            for chosen in search.object_selections(&ranked, count) {
+            for chosen in search.object_selections(&state, &ranked, count) {
                 let Some(mut next) = search.copy_board(&state) else {
                     return;
                 };
@@ -38790,10 +38846,13 @@ fn settle_witness_mana_ability(
             if let WitnessSearch::GraveyardExile(exile) = &*search {
                 ranked.sort_by_key(|id| exile.payers.contains(id));
             }
-            for chosen in search.object_selections(&ranked, count) {
+            for chosen in search.object_selections(&state, &ranked, count) {
                 let Some(mut next) = search.copy_board(&state) else {
                     return;
                 };
+                if search.asked_colors().is_some() {
+                    tap_for_mana_before_sacrifice(&mut next, player, &chosen, mana_cost);
+                }
                 let mut events = Vec::new();
                 let Ok(next_waiting) = super::mana_abilities::handle_exile_for_mana_ability(
                     &mut next,
@@ -38879,36 +38938,42 @@ fn settle_witness_mana_ability(
             // CR 107.1c + CR 107.3a + CR 605.3b: answer a mana ability's
             // announced X / chosen counter count through the production
             // reducer action with a deterministic legal amount.
-            search.left_answers_untried();
-            let amount = if min == 0 && max > 0 { 1 } else { min };
-            if amount < min || amount > max {
-                return;
-            }
+            let amounts: Vec<u32> = if search.asked_colors().is_some() {
+                (min..=max).rev().collect()
+            } else {
+                search.left_answers_untried();
+                vec![if min == 0 && max > 0 { 1 } else { min }]
+            };
+            let several = amounts.len() > 1;
             state.set_waiting_for(waiting);
-            if apply_for_seat_with_mode(
-                &mut state,
-                prompt_player,
-                GameAction::SubmitPayAmount { amount },
-                PublicFinalizeMode::RulesOnly,
-            )
-            .is_err()
-            {
-                return;
+            for amount in amounts {
+                if amount < min || amount > max {
+                    return;
+                }
+                let several = several.then(|| search.copy_board(&state));
+                let Some(mut next) = several.unwrap_or_else(|| Some(state.clone())) else {
+                    return;
+                };
+                let answer = GameAction::SubmitPayAmount { amount };
+                let mode = PublicFinalizeMode::RulesOnly;
+                if apply_for_seat_with_mode(&mut next, prompt_player, answer, mode).is_err() {
+                    continue;
+                }
+                let next_waiting = next.waiting_for.clone();
+                settle_witness_mana_ability(
+                    next,
+                    next_waiting,
+                    player,
+                    outer_source,
+                    outer_ability_index,
+                    outer_filter,
+                    outer_requires_untap_symbol,
+                    mana_cost,
+                    depth - 1,
+                    search,
+                    out,
+                );
             }
-            let next_waiting = state.waiting_for.clone();
-            settle_witness_mana_ability(
-                state,
-                next_waiting,
-                player,
-                outer_source,
-                outer_ability_index,
-                outer_filter,
-                outer_requires_untap_symbol,
-                mana_cost,
-                depth - 1,
-                search,
-                out,
-            );
         }
         WaitingFor::CollectEvidenceChoice {
             player: prompt_player,
@@ -38992,10 +39057,17 @@ fn settle_witness_mana_ability(
             context: ManaChoiceContext::ManaAbility(pending),
             ..
         } => {
-            if matches!(choice, ManaChoicePrompt::AnyCombination { .. }) {
+            let mut answers = witness_mana_choices(&choice, mana_cost);
+            let mut untried = matches!(choice, ManaChoicePrompt::AnyCombination { .. });
+            if let Some(asked) = search.asked_colors() {
+                answers = witness_mana_choices(&choice, &cost_symbols(mana_cost));
+                distinct_mana_choices(&mut answers, asked);
+                untried &= answers.len() > 1;
+            }
+            if untried {
                 search.left_answers_untried();
             }
-            for mana_choice in witness_mana_choices(&choice, mana_cost) {
+            for mana_choice in answers {
                 let Some(mut next) = search.copy_board(&state) else {
                     return;
                 };
@@ -39024,6 +39096,8 @@ fn settle_witness_mana_ability(
                 );
             }
         }
+        // Its mana cost can't be paid yet, and a payment search makes that mana first.
+        WaitingFor::ManaAbilityManaPayment { .. } if search.asked_colors().is_some() => {}
         // CR 601.2g + CR 605.3b: every interactive prompt a simulated
         // automatic mana-ability activation can return is settled above
         // (Priority, mana-ability PayCost, ChooseManaColor, RevealChoice,
@@ -39227,6 +39301,228 @@ pub(super) fn exile_window_successors(
         usize::MAX,
         &mut WitnessSearch::GraveyardExile(search),
     )
+}
+
+/// CR 118.3 + CR 601.2h: whether a payment can't tell the objects `a` and `b` apart: nothing
+/// differs but which object and card they are, and when and how they entered.
+pub(super) fn are_interchangeable(state: &GameState, a: ObjectId, b: ObjectId) -> bool {
+    let (Some(one), Some(other)) = (state.objects.get(&a), state.objects.get(&b)) else {
+        return false;
+    };
+    let is_new = |object: &GameObject| object.entered_battlefield_turn == Some(state.turn_number);
+    if a == b || one.name != other.name || is_new(one) != is_new(other) {
+        return a == b;
+    }
+    let mut twin = other.clone();
+    (twin.id, twin.card_id, twin.timestamp) = (one.id, one.card_id, one.timestamp);
+    (twin.incarnation, twin.entry_group) = (one.incarnation, one.entry_group);
+    twin.trigger_base_set_instance = one.trigger_base_set_instance.clone();
+    twin.entered_battlefield_turn = one.entered_battlefield_turn;
+    twin.entered_via_ability_source = one.entered_via_ability_source;
+    let mut used = (state.activated_abilities_this_turn.keys())
+        .chain(state.activated_abilities_this_game.keys());
+    twin == *one && !used.any(|key| key.source == a || key.source == b)
+}
+
+/// `objects` with at most `most` of each set of interchangeable ones.
+pub(super) fn distinct_choices(
+    state: &GameState,
+    objects: &[ObjectId],
+    most: usize,
+) -> Vec<ObjectId> {
+    let mut kept: Vec<ObjectId> = Vec::new();
+    for &id in objects {
+        let same = |known: &&ObjectId| are_interchangeable(state, **known, id);
+        if kept.iter().filter(same).count() < most {
+            kept.push(id);
+        }
+    }
+    kept
+}
+
+/// Those of `answers` to a color prompt that a payment can tell apart. Mana of a color in
+/// `asked` pays for whatever other mana does.
+fn distinct_mana_choices(answers: &mut Vec<ManaChoice>, asked: &HashSet<ManaType>) {
+    let worths = |answer: &ManaChoice| {
+        let colors = match answer {
+            ManaChoice::SingleColor(color) => vec![*color],
+            ManaChoice::Combination(colors) => colors.clone(),
+        };
+        let worth = |color: &ManaType| asked.contains(color).then_some(*color);
+        let mut worths: Vec<_> = colors.iter().map(worth).collect();
+        worths.sort();
+        worths
+    };
+    let any_useful = (answers.iter()).any(|answer| worths(answer).iter().all(Option::is_some));
+    let mut seen = HashSet::new();
+    answers.retain(|answer| {
+        let worths = worths(answer);
+        (!any_useful || worths.iter().any(Option::is_some)) && seen.insert(worths)
+    });
+}
+
+/// How many copies of the game the payment searches for one cast may make.
+pub(super) const PAYMENT_SEARCH_COPIES: u32 = 128;
+
+/// What tells two boards of a payment search apart, beside life.
+#[derive(PartialEq)]
+struct PaymentBoard {
+    objects: HashMap<ObjectId, (Zone, bool, HashMap<CounterType, u32>)>,
+    /// Each floating mana without what a payment can't see.
+    pool: Vec<ManaShape>,
+    energy: u32,
+    limited_uses: HashMap<crate::types::game_state::AbilityUsageKey, u32>,
+}
+
+impl PaymentBoard {
+    fn of(state: &GameState, player: PlayerId, asked: &HashSet<ManaType>) -> Self {
+        let seat = &state.players[player.0 as usize];
+        let cards = seat.hand.iter().chain(&seat.graveyard);
+        let objects = (state.battlefield.iter().chain(cards))
+            .filter_map(|id| state.objects.get(id))
+            .map(|object| {
+                let counters = object.counters(Reader::Ability).clone();
+                (object.id, (object.zone, object.tapped, counters))
+            })
+            .collect();
+        let unasked = (ManaType::ALL.into_iter()).find(|color| !asked.contains(color));
+        let mut pool = Vec::new();
+        for (shape, count) in seat.mana_pool.shapes() {
+            let mut shape = shape.clone();
+            if !asked.contains(&shape.color) {
+                shape.color = unasked.unwrap_or(shape.color);
+            }
+            shape.source_id = ObjectId(0);
+            shape.grants.clear();
+            shape.expiry = None;
+            pool.extend(std::iter::repeat_n(shape, count));
+        }
+        pool.sort_by_key(|shape| shape.color);
+        let limited = |object: &GameObject| {
+            (object.abilities.iter()).any(|ability| !ability.activation_restrictions.is_empty())
+        };
+        Self {
+            objects,
+            pool,
+            energy: seat.energy,
+            limited_uses: (state.activated_abilities_this_turn.clone().into_iter())
+                .filter(|(key, _)| state.objects.get(&key.source).is_some_and(limited))
+                .collect(),
+        }
+    }
+
+    /// Whether it matters which floating mana pays `activation` once mana that no symbol asks
+    /// for goes first.
+    fn has_choice_for(&self, activation: &ManaCost, asked: &HashSet<ManaType>) -> bool {
+        let pays =
+            |shape: &&ManaShape| witness_mana_cost_accepts_mana_type(activation, shape.color);
+        let (wanted, spare): (Vec<_>, Vec<_>) =
+            (self.pool.iter().filter(pays)).partition(|shape| asked.contains(&shape.color));
+        let needed = activation.mana_value() as usize;
+        let chosen = if spare.len() < needed {
+            &wanted
+        } else {
+            &spare
+        };
+        wanted.len() + spare.len() > needed && chosen.iter().any(|shape| *shape != chosen[0])
+    }
+}
+
+/// The symbols of `cost` without its generic part.
+fn cost_symbols(cost: &ManaCost) -> ManaCost {
+    let shards = match cost {
+        ManaCost::Cost { shards, .. } => shards.clone(),
+        _ => Vec::new(),
+    };
+    ManaCost::Cost { shards, generic: 0 }
+}
+
+/// CR 601.2g + CR 605.3a: whether some sequence of `player`'s mana abilities, each really
+/// used on a copy of the game, leaves `cost` payable by the Auto payer. `None` when the
+/// search ends before it knows.
+fn payment_sequence_covers(
+    state: &GameState,
+    player: PlayerId,
+    spell: ObjectId,
+    cost: &ManaCost,
+    copies: &Cell<u32>,
+) -> Option<bool> {
+    let countable = super::mana_sources::CountableMana::of(state, player, spell, cost);
+    let automatic = countable.as_ref().map(|mana| mana.automatic(state));
+    let may_cover = |mana: &Option<super::mana_sources::CountableMana>, board: &GameState| {
+        mana.as_ref().is_none_or(|mana| mana.may_cover(board, cost))
+    };
+    if !may_cover(&countable, state) {
+        return Some(false);
+    }
+    let abilities = witness_mana_ability_candidates(state, player);
+    let costs = (abilities.iter())
+        .filter_map(|(.., ability)| super::mana_abilities::mana_sub_cost_of(&ability.cost));
+    let costs: Vec<_> = costs.chain([cost]).map(cost_symbols).collect();
+    let asks = |color: &ManaType| {
+        (costs.iter()).any(|cost| witness_mana_cost_accepts_mana_type(cost, *color))
+    };
+    let asked: HashSet<ManaType> = ManaType::ALL.into_iter().filter(asks).collect();
+    let life = |board: &GameState| board.players[player.0 as usize].life;
+    let mut search = ExileWindowSearch::new(copies.get(), HashSet::new(), HashSet::new());
+    let mut seen = vec![(life(state), PaymentBoard::of(state, player, &asked))];
+    let mut open = vec![(state.clone(), None)];
+    while let Some((board, steps)) = open.last_mut() {
+        let steps = steps.get_or_insert_with(|| {
+            super::mana_sources::abilities_for_payment_search(board, player, spell).into_iter()
+        });
+        let Some((id, index)) = steps.next() else {
+            open.pop();
+            continue;
+        };
+        search.payment = Some(WindowPayment {
+            asked: asked.clone(),
+            next_ability: (id, index),
+        });
+        let activation =
+            super::mana_abilities::mana_sub_cost_of(&board.objects[&id].abilities[index].cost);
+        if activation.is_some_and(|cost| {
+            PaymentBoard::of(board, player, &asked).has_choice_for(cost, &asked)
+        }) {
+            search.mark_inconclusive();
+        }
+        // CR 118.3a: the player says which floating mana pays.
+        board.restamp_pool_pip_ids(player);
+        let pool = &board.players[player.0 as usize].mana_pool;
+        let spare = pool.units().filter(|unit| !asked.contains(&unit.color));
+        board.active_payment_pins = spare.map(|unit| unit.pip_id).collect();
+        let mut reached = Vec::new();
+        for mut next in exile_window_successors(board, player, spell, None, cost, &mut search) {
+            next.active_payment_pins.clear();
+            super::layers::flush_layers(&mut next);
+            let after = PaymentBoard::of(&next, player, &asked);
+            // Where all mana can be counted, more life is never worse.
+            let stands_in = |(known, board): &(i32, PaymentBoard)| {
+                (*known == life(&next) || (countable.is_some() && *known > life(&next)))
+                    && *board == after
+            };
+            // CR 601.2a: the spell is on the stack by now, so it can't be exiled for mana.
+            let spends_spell = next.objects[&spell].zone != state.objects[&spell].zone;
+            if spends_spell || seen.iter().any(stands_in) || !may_cover(&countable, &next) {
+                continue;
+            }
+            seen.push((life(&next), after));
+            let paused = PausedManaPayment::Unresumable;
+            if may_cover(&automatic, &next)
+                && auto_tap_probe(&next, player, spell, cost, None, paused)
+            {
+                return Some(true);
+            }
+            reached.push((next, None));
+        }
+        copies.set(search.remaining_copies);
+        if search.is_exhausted() {
+            return None;
+        }
+        // The first answer is the one to go on with.
+        open.extend(reached.into_iter().rev());
+    }
+    search.is_conclusive().then_some(false)
 }
 
 /// What tells two boards of that search apart.

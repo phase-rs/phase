@@ -19,10 +19,10 @@ use crate::types::ability::{
     cost_has_component, is_variable_remove_counter_cost_count, ManaSpendRestriction,
 };
 use crate::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, ControllerRef,
-    CostPaidObjectSnapshot, Effect, ManaProduction, PlayerFilter, QuantityExpr, ResolvedAbility,
-    SacrificeCost, TapStateChange, TargetFilter, TriggerDefinition, TriggerDefinitionRef,
-    TypedFilter,
+    AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, ContinuousModification,
+    ControllerRef, CostPaidObjectSnapshot, Effect, ManaProduction, PlayerFilter, QuantityExpr,
+    ResolvedAbility, SacrificeCost, TapStateChange, TargetFilter, TriggerDefinition,
+    TriggerDefinitionRef, TypedFilter,
 };
 use crate::types::actions::GameAction;
 use crate::types::card_type::CoreType;
@@ -40,6 +40,7 @@ use crate::types::mana::{
     ManaSourceQuantity, ManaSourceSelection, ManaType, PaymentContext, TapsForManaSelection,
 };
 use crate::types::player::PlayerId;
+use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 use crate::types::TriggerMode;
 
@@ -3238,7 +3239,7 @@ fn mana_ability_allowed_for_payment(
 
 /// Which payment estimate a mana capacity serves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CapacityUse {
+pub(crate) enum CapacityUse<'a> {
     /// Castability: colored shards are assigned first, and a color chosen on
     /// activation is charged for what that color adds.
     Castability,
@@ -3246,9 +3247,10 @@ pub(crate) enum CapacityUse {
     /// ability (Ashnod's Altar) is sized by its eligible fuel, which other abilities
     /// may count too. Held objects can't be sacrificed, so they aren't fuel.
     RepeatedSum,
-    /// CR 601.2g-h: the mana beside a permanent that an alternative cost takes. Each
-    /// piece of fuel is used once ([`planned_mana_covers`]).
-    SharedFuelPlan,
+    /// CR 601.2g-h: no estimate. The abilities are really used on a copy of the game, beside a
+    /// permanent that an alternative cost takes ([`super::casting::payment_sequence_covers`]).
+    /// All searches for one cast share these copies.
+    PaymentSearch(&'a std::cell::Cell<u32>),
     /// The {X} ceiling sums capacities with no per-color accounting, so a
     /// source whose amount depends on the color it is activated for (Nyx Lotus
     /// with unequal devotion) is left out: the ceiling fails closed.
@@ -5044,7 +5046,6 @@ fn activatable_mana_profiles_for_object(
     controller: PlayerId,
     payment_context: Option<&PaymentContext<'_>>,
     casting_spell: Option<ObjectId>,
-    only: Option<&Option<AbilityCost>>,
 ) -> Vec<ActivatableManaProfile> {
     let Some(obj) = state.objects.get(&object_id) else {
         return Vec::new();
@@ -5064,9 +5065,7 @@ fn activatable_mana_profiles_for_object(
         .abilities
         .iter()
         .enumerate()
-        .filter(|(_, ability)| {
-            only.is_none_or(|cost| *cost == ability.cost) && is_payment_mana_ability(ability)
-        })
+        .filter(|(_, ability)| is_payment_mana_ability(ability))
         .partition(|(_, ability)| {
             !(has_tap_component(&ability.cost)
                 && mana_abilities::mana_sub_cost_of(&ability.cost).is_some())
@@ -5293,7 +5292,7 @@ fn collect_activatable_mana_profiles(
         .filter(|id| Some(**id) != exclude)
         .flat_map(|&id| {
             // `exclude` is the spell being cast when payment is planned for a cast.
-            activatable_mana_profiles_for_object(state, id, player, payment_context, exclude, None)
+            activatable_mana_profiles_for_object(state, id, player, payment_context, exclude)
         })
         .collect()
 }
@@ -5563,40 +5562,27 @@ pub(crate) fn can_cover_shards_with_activatable_mana(
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Fuel {
     Tap(ObjectId),
-    /// Sacrificed, discarded or exiled.
+    /// Sacrificed, returned or exiled.
     Object(ObjectId),
     Counter(ObjectId, u32),
     Life(u32),
-    /// The one activation counted of an ability whose cost or amount isn't fixed, or
-    /// whose cost includes mana (Blood Celebrant's {B}).
-    Once(ObjectId, usize),
 }
 
-/// For each part of the cost of `source`'s mana ability `index`, how much fuel one
-/// activation takes and from which. `cards` are the hand and graveyard cards such costs
-/// can take, and `wanted` is how many activations a payment can need.
+/// The parts of the cost of `source`'s mana `ability` that take a fixed amount of something
+/// the board has only so much of: how much one activation takes, and from which.
+/// `wanted` is how many activations a payment can need.
 fn activation_fuel(
     state: &GameState,
     player: PlayerId,
-    (source, index): (ObjectId, usize),
-    spell: Option<ObjectId>,
-    cards: &std::collections::HashSet<ObjectId>,
+    source: ObjectId,
+    ability: &AbilityDefinition,
     wanted: u32,
 ) -> Vec<(u32, Vec<Fuel>)> {
-    use super::cost_payability::{reservable_battlefield_legs, reservable_card_legs};
-    let object = &state.objects[&source];
-    let ability = &object.abilities[index];
     let costs = match &ability.cost {
         Some(AbilityCost::Composite { costs }) => costs.as_slice(),
         cost => cost.as_slice(),
     };
     let mut fuel = Vec::new();
-    let mut fixed = ability.activation_restrictions.is_empty();
-    if let Effect::Mana { produced, .. } = &*ability.effect {
-        produced.for_each_quantity_expr(&mut |quantity| {
-            fixed &= matches!(quantity, QuantityExpr::Fixed { .. });
-        });
-    }
     for cost in costs {
         let (count, there, unit): (u32, u32, &dyn Fn(u32) -> Fuel) = match cost {
             AbilityCost::Tap => (1, 1, &|_| Fuel::Tap(source)),
@@ -5611,276 +5597,329 @@ fn activation_fuel(
                 counter_type,
                 target: None,
                 ..
-            } => {
-                let there = counter_type.count_in(object.counters(Reader::Ability));
+            } if *count < crate::types::ability::REMOVE_COUNTER_COST_ANY_NUMBER => {
+                let counters = state.objects[&source].counters(Reader::Ability);
+                let there = counter_type.count_in(counters);
                 (*count, there as u32, &|n| Fuel::Counter(source, n))
+            }
+            AbilityCost::Sacrifice(_)
+                if super::cost_payability::object_cost_candidates(state, player, source, cost)
+                    .is_empty() =>
+            {
+                (1, 0, &|_| Fuel::Object(source))
             }
             _ => continue,
         };
-        // Bottomless Vault's "any number" is no count.
-        if count <= there {
-            let units = there.min(count.saturating_mul(wanted));
-            fuel.push((count, (0..units).map(unit).collect()));
-        }
+        let units = there.min(count.saturating_mul(wanted));
+        fuel.push((count, (0..units).map(unit).collect()));
     }
-    let object_legs = reservable_battlefield_legs(state, player, source, costs)
-        .into_iter()
-        .chain(reservable_card_legs(state, player, source, costs, cards));
-    for leg in object_legs {
+    for leg in super::cost_payability::reservable_battlefield_legs(state, player, source, costs) {
         let unit = match leg.reserved_use {
             super::casting::ReservedUse::Untapped => Fuel::Tap,
             super::casting::ReservedUse::Present => Fuel::Object,
         };
-        let candidates = leg.candidates.into_iter().filter(|id| Some(*id) != spell);
-        fuel.push((leg.count as u32, candidates.map(unit).collect()));
+        fuel.push((
+            leg.count as u32,
+            leg.candidates.into_iter().map(unit).collect(),
+        ));
     }
-    if !fixed || fuel.is_empty() || fuel.len() < costs.len() {
-        fuel.insert(0, (1, vec![Fuel::Once(source, index)]));
-    }
+    fuel.retain(|(count, _)| *count > 0);
     fuel
 }
-
-/// The most fuel [`planned_mana_covers`] looks for in one plan, about 50 ms unoptimized.
-const FUEL_PLAN_BUDGET: u32 = 20_000;
 
 /// Most costs that take several objects at once divide this evenly.
 const YIELD_SCALE: u64 = 60;
 
-/// One mana ability of a [`FuelPlan`].
-struct PlannedAbility {
-    mana: (ObjectId, u32, Vec<ActivatableManaProfileKind>),
-    /// Its cost's parts, in [`FuelPlan::legs`].
-    legs: std::ops::Range<usize>,
-    /// How often its fuel would allow it with no other ability activated.
-    times: u32,
-    /// It can pay one of the colored symbols.
-    colored: bool,
+/// A player's mana abilities, when all their mana can be counted for the rest of a payment.
+pub(super) struct CountableMana {
+    player: PlayerId,
+    sources: Vec<(ObjectId, usize, AbilityDefinition)>,
 }
 
-/// CR 601.2g + CR 605.3a: a search over how often each mana ability is activated. A set
-/// of activations is payable if each can be matched to fuel of its own (CR 118.3).
-struct FuelPlan {
-    abilities: Vec<PlannedAbility>,
-    /// How much of which fuel one activation takes, for each part of each cost.
-    legs: Vec<(u32, Vec<usize>)>,
-    /// How many legs can use each piece of fuel.
-    users: Vec<u32>,
-    symbols: Vec<Vec<ManaType>>,
-    generic: u32,
-    /// The abilities by the mana they add for each piece of fuel, the most first.
-    by_yield: Vec<usize>,
-    budget: u32,
-}
+impl CountableMana {
+    /// `None` if `player` may have more mana for `cost` than the abilities they have now show.
+    pub(super) fn of(
+        state: &GameState,
+        player: PlayerId,
+        spell: ObjectId,
+        cost: &ManaCost,
+    ) -> Option<Self> {
+        let mut sources = super::casting::witness_mana_ability_candidates(state, player);
+        sources.retain(|(id, ..)| *id != spell);
+        // CR 107.4f + CR 609.4b: life, or mana of another color, pays for a symbol.
+        let life_colors = super::static_abilities::player_life_payment_colors(state, player);
+        let life_pays =
+            |cost: &ManaCost| mana_payment::cost_has_life_payable_shard(cost, life_colors);
+        let spends_as_other = super::casting::player_mana_spend_permission_for_optional_spell(
+            state,
+            player,
+            Some(spell),
+        );
+        let counted = |(id, _, ability): &(ObjectId, usize, AbilityDefinition)| {
+            state.objects[id].zone == Zone::Battlefield
+                && ability.sub_ability.is_none()
+                && ability.cost_reduction.is_none()
+                && !costs_an_untap(ability)
+                && !mana_abilities::mana_sub_cost_of(&ability.cost).is_some_and(life_pays)
+                && matches!(&*ability.effect, Effect::Mana { produced, .. } if adds_fixed_amount(produced))
+        };
+        // CR 702.51a + CR 702.126a + CR 702.66a: convoke, improvise and delve pay without mana.
+        let countable = sources.iter().all(counted)
+            && !life_pays(cost)
+            && spends_as_other.is_none()
+            && super::casting::spell_tap_payment_mode(state, player, spell).is_none()
+            && !super::casting::spell_has_delve_payment_for(state, player, spell, false)
+            && !has_uncounted_mana_effect(state, player, &sources)
+            && !mana_sources_may_change(state, player);
+        countable.then_some(Self { player, sources })
+    }
 
-impl FuelPlan {
-    /// Finds one more piece of fuel for `leg`, moving other legs to other fuel if needed.
-    /// `spent` names the leg that has each piece.
-    fn take(&mut self, leg: usize, spent: &mut [Option<usize>], asked: &mut Vec<usize>) -> bool {
-        self.budget = self.budget.saturating_sub(1);
-        if asked.contains(&leg) {
-            return false;
+    /// The part of it that the Auto payer uses by itself.
+    pub(super) fn automatic(&self, state: &GameState) -> Self {
+        let uses = |(id, _, ability): &&(ObjectId, usize, AbilityDefinition)| {
+            !auto_tap_excludes_shape(state, self.player, *id, ability)
+        };
+        Self {
+            player: self.player,
+            sources: self.sources.iter().filter(uses).cloned().collect(),
         }
-        asked.push(leg);
-        if let Some(&free) = (self.legs[leg].1.iter()).find(|&&unit| spent[unit].is_none()) {
-            spent[free] = Some(leg);
-            return true;
-        }
-        (0..self.legs[leg].1.len()).any(|index| {
-            let unit = self.legs[leg].1[index];
-            let moved = spent[unit].is_some_and(|other| self.take(other, spent, asked));
-            if moved {
-                spent[unit] = Some(leg);
+    }
+
+    /// CR 118.3 + CR 118.10: whether the mana floating and left to make on `state`, a later
+    /// board of the same payment, may be enough for `cost`. Each activation uses up something
+    /// the board has only so much of, so whatever part of its cost is looked at, that part's
+    /// units, each worth the most mana an ability makes of it, limit all activations together.
+    /// The mana of one needed color, with the colors it is made from, is counted alone too.
+    pub(super) fn may_cover(&self, state: &GameState, cost: &ManaCost) -> bool {
+        use super::mana_payment::{shard_to_mana_type, ShardRequirement};
+        let player = self.player;
+        // Generic mana can be of a color outside `colors`.
+        let symbols = |cost: &ManaCost, colors: &[ManaType]| -> u32 {
+            let ManaCost::Cost { shards, generic } = cost else {
+                return 0;
+            };
+            if colors == ManaType::ALL {
+                // CR 107.4e: one {W} pays {2/W}.
+                let least = |shard: &ManaCostShard| shard.mana_value_contribution().min(1);
+                return generic + shards.iter().map(least).sum::<u32>();
             }
-            moved
-        })
-    }
-
-    /// `spent` after one more activation of `ability`, if there is fuel for it.
-    fn activate(&mut self, ability: usize, spent: &[Option<usize>]) -> Option<Vec<Option<usize>>> {
-        let mut spent = spent.to_vec();
-        let mut legs = self.abilities[ability].legs.clone();
-        let paid = legs
-            .all(|leg| (0..self.legs[leg].0).all(|_| self.take(leg, &mut spent, &mut Vec::new())));
-        paid.then_some(spent)
-    }
-
-    /// Whether some plan that activates the first abilities as often as `times` says pays
-    /// the cost. `None` when the budget ends first.
-    fn pays(&mut self, times: &[u32], spent: &[Option<usize>]) -> Option<bool> {
-        let next = times.len();
-        // More than a plan can add: each remaining ability is colored for the symbols and
-        // counted for the total by itself, and takes only the last part of its cost.
-        let mut able = Vec::new();
-        let mut total = 0;
-        for index in 0..self.abilities.len() {
-            let mut count = times.get(index).copied().unwrap_or(0);
-            total += u64::from(count) * u64::from(self.abilities[index].mana.1) * YIELD_SCALE;
-            if self.abilities[index].colored {
-                let mut left = spent.to_vec();
-                while index >= next
-                    && count < self.abilities[index].times.min(self.symbols.len() as u32)
-                {
-                    let Some(after) = self.activate(index, &left) else {
-                        break;
-                    };
-                    left = after;
-                    count += 1;
+            let one = |shard: &&ManaCostShard| matches!(shard_to_mana_type(**shard), ShardRequirement::Single(color) if colors.contains(&color));
+            shards.iter().filter(one).count() as u32
+        };
+        let left = |(id, _, ability): &&(ObjectId, usize, AbilityDefinition)| {
+            let object = &state.objects[id];
+            object.zone == Zone::Battlefield && !(has_tap_component(&ability.cost) && object.tapped)
+        };
+        let sources: Vec<_> = self.sources.iter().filter(left).collect();
+        // The most mana of `colors` that one activation adds, less what its cost takes of them.
+        let made = |id: ObjectId, ability: &AbilityDefinition, colors: &[ManaType]| -> u32 {
+            let Effect::Mana { produced, .. } = &*ability.effect else {
+                return 0;
+            };
+            let options = mana_options_from_production(state, player, id, produced);
+            if !options.iter().any(|color| colors.contains(color)) {
+                return 0;
+            }
+            let made = match produced {
+                ManaProduction::Fixed { colors, .. } => colors.len() as u32,
+                ManaProduction::Mixed {
+                    colorless_count,
+                    colors,
+                } => colors.len() as u32 + colorless_count,
+                ManaProduction::ChoiceAmongCombinations { options } => {
+                    options.iter().map(Vec::len).max().unwrap_or(0) as u32
                 }
-                let entries = self.symbols.len().min(count as usize);
-                able.extend(std::iter::repeat_n(
-                    self.abilities[index].mana.clone(),
-                    entries,
-                ));
-            }
-        }
-        let mut left = spent.to_vec();
-        for index in self.by_yield.clone() {
-            let ability = &self.abilities[index];
-            let leg = ability.legs.end - 1;
-            let size = self.legs[leg].0;
-            let each = (u64::from(ability.mana.1) * YIELD_SCALE).div_ceil(size.into());
-            let most = if index < next {
-                0
-            } else {
-                ability.times * size
+                ManaProduction::Colorless { count }
+                | ManaProduction::AnyOneColor { count, .. }
+                | ManaProduction::AnyCombination { count, .. }
+                | ManaProduction::ChosenColor { count, .. }
+                | ManaProduction::AnyInCommandersColorIdentity { count, .. } => {
+                    super::quantity::resolve_quantity(state, count, player, id).max(0) as u32
+                }
+                _ => 0,
             };
-            let fuel = (0..most).take_while(|_| self.take(leg, &mut left, &mut Vec::new()));
-            total += each * fuel.count() as u64;
-        }
-        let charge = ResidualShardSearch::new(&able).min_charge(0, self.symbols.clone());
-        if charge.is_none_or(|charge| total < u64::from(charge + self.generic) * YIELD_SCALE) {
-            return Some(false);
-        }
-        if next == self.abilities.len() {
-            return Some(true);
-        }
-        if self.budget == 0 {
-            return None;
-        }
-        let mut plans = vec![spent.to_vec()];
-        while (plans.len() as u32) <= self.abilities[next].times {
-            let Some(after) = self.activate(next, &plans[plans.len() - 1]) else {
-                break;
-            };
-            plans.push(after);
-        }
-        // Nothing else needs the fuel of a basic land.
-        let mut fuel = (self.legs[self.abilities[next].legs.clone()].iter()).flat_map(|leg| &leg.1);
-        let shared = fuel.any(|unit| self.users[*unit] > 1);
-        let fewest = if shared { 0 } else { plans.len() - 1 };
-        for count in (fewest..plans.len()).rev() {
-            let times = [times, &[count as u32]].concat();
-            match self.pays(&times, &plans[count]) {
-                Some(false) => {}
-                answer => return answer,
+            let paid = mana_abilities::mana_sub_cost_of(&ability.cost);
+            made.saturating_sub(paid.map_or(0, |cost| symbols(cost, colors)))
+        };
+        let pool = &state.players[player.0 as usize].mana_pool;
+        let enough = |colors: &[ManaType], needed: u32| {
+            let floating: usize = colors.iter().map(|color| pool.count_color(*color)).sum();
+            let missing = needed.saturating_sub(floating as u32);
+            let mut worths: std::collections::HashMap<_, u64> = std::collections::HashMap::new();
+            for (id, _, ability) in &sources {
+                let made = made(*id, ability, colors);
+                if made == 0 {
+                    continue;
+                }
+                let worth = |count: u32| (u64::from(made) * YIELD_SCALE).div_ceil(count.into());
+                let parts = activation_fuel(state, player, *id, ability, missing);
+                let least = (parts.into_iter())
+                    .min_by_key(|(count, fuel)| worth(*count) * fuel.len() as u64);
+                let Some((count, fuel)) = least else {
+                    return true;
+                };
+                for unit in fuel {
+                    let most = worths.entry(unit).or_default();
+                    *most = worth(count).max(*most);
+                }
             }
-        }
-        Some(false)
+            worths.values().sum::<u64>() >= u64::from(missing) * YIELD_SCALE
+        };
+        let mut needed = (ManaType::ALL.into_iter()).filter(|color| symbols(cost, &[*color]) > 0);
+        enough(&ManaType::ALL, symbols(cost, &ManaType::ALL))
+            && needed.all(|color| {
+                let mut colors = vec![color];
+                for (id, _, ability) in &sources {
+                    let paid = mana_abilities::mana_sub_cost_of(&ability.cost);
+                    if let Some(paid) = paid.filter(|_| made(*id, ability, &colors) > 0) {
+                        let asks = |color: &ManaType| symbols(paid, &[*color]) > 0;
+                        colors.extend(ManaType::ALL.into_iter().filter(asks));
+                        colors.sort();
+                        colors.dedup();
+                    }
+                }
+                enough(&colors, symbols(cost, &colors))
+            })
     }
 }
 
-/// CR 601.2g + CR 605.3a: whether mana abilities `player` can activate while casting
-/// `spell` pay `shards` and `generic`, with each piece of fuel used once. `None` when the
-/// search ends before it knows.
-pub(super) fn planned_mana_covers(
+/// CR 604.1 + CR 613.1: whether an effect may change which mana abilities `player` has or what
+/// pays for them, now or once its source is in another zone (Anger).
+fn mana_sources_may_change(state: &GameState, player: PlayerId) -> bool {
+    fn harmless(modification: &ContinuousModification) -> bool {
+        match modification {
+            ContinuousModification::AddPower { .. }
+            | ContinuousModification::AddToughness { .. } => true,
+            ContinuousModification::AddKeyword { keyword } => *keyword != Keyword::Haste,
+            // How a payment search holds a permanent for another cost.
+            ContinuousModification::GrantStaticAbility { definition } => {
+                matches!(definition.mode, StaticMode::CantPayCost { .. })
+            }
+            _ => false,
+        }
+    }
+    let held = &state.players[player.0 as usize].probe_held_cards;
+    let mut statics = (state.objects.values())
+        .filter(|object| !matches!(object.zone, Zone::Library | Zone::Exile))
+        .flat_map(|object| {
+            (object.static_definitions.iter_all()).map(move |entry| (object, entry))
+        });
+    (state.transient_continuous_effects.iter())
+        .any(|effect| !effect.modifications.iter().all(harmless))
+        || statics.any(|(object, definition)| match definition.mode {
+            StaticMode::Continuous => {
+                // What Cryptolith Rite gives can only go away.
+                let gives_now = object.zone == Zone::Battlefield
+                    && definition.condition.is_none()
+                    && matches!(&definition.affected, Some(TargetFilter::Typed(filter)) if filter.properties.is_empty());
+                let gives = |modification: &ContinuousModification| {
+                    matches!(modification, ContinuousModification::GrantAbility { .. })
+                };
+                !(definition.modifications.iter()).all(|it| harmless(it) || gives_now && gives(it))
+            }
+            StaticMode::CantTap
+            | StaticMode::CantSacrifice { .. }
+            | StaticMode::ReduceAbilityCost { .. } => true,
+            StaticMode::CantPayCost { .. } => !held.contains(&object.id),
+            _ => false,
+        })
+}
+
+/// CR 107.6: whether `ability` untaps something for its cost, which can then be tapped again.
+fn costs_an_untap(ability: &AbilityDefinition) -> bool {
+    cost_has_component(&ability.cost, |node| {
+        matches!(
+            node,
+            AbilityCost::Untap
+                | AbilityCost::TapCreatures {
+                    direction: TapStateChange::Untap,
+                    ..
+                }
+        )
+    })
+}
+
+/// CR 601.2g: the mana abilities, by object and index, that a search for a payment has to
+/// use itself on `state`: those the Auto payer doesn't use, and those whose order or whose
+/// source another ability cares about. Of interchangeable objects it names one.
+pub(super) fn abilities_for_payment_search(
     state: &GameState,
     player: PlayerId,
-    spell: Option<ObjectId>,
-    context: Option<&PaymentContext<'_>>,
-    (shards, generic): (&[ManaCostShard], u32),
-) -> Option<bool> {
-    let symbols = shards.iter().map(|shard| shard_payment_options(*shard));
-    let Some(symbols) = symbols.collect::<Option<Vec<_>>>() else {
-        return Some(false);
-    };
-    let wanted = generic.saturating_add(symbols.len() as u32);
-    let cards = mana_ability_card_fodder(state, player);
-    let mut found = Vec::new();
-    let mut graveyard_changes = Vec::new();
-    for &id in state.battlefield.iter().filter(|id| Some(**id) != spell) {
-        let use_ = CapacityUse::SharedFuelPlan;
-        for (index, net) in mana_ability_capacities(state, id, player, context, use_, spell) {
-            let fuel = activation_fuel(state, player, (id, index), spell, &cards, wanted);
-            // The one {T} of a painland is planned before its color is known.
-            let cost = &state.objects[&id].abilities[index].cost;
-            let kinds =
-                activatable_mana_profiles_for_object(state, id, player, context, spell, Some(cost));
-            if let Some(cost) = cost {
-                cost.for_each_cost_node(&mut |part| {
-                    graveyard_changes.push(graveyard_change_of_cost_node(part));
-                });
-            }
-            let kinds: Vec<_> = kinds.into_iter().map(|profile| profile.kind).collect();
-            // A second Krark-Clan Ironworks adds nothing: the first uses the same fuel.
-            let same = |((_, mana, colors), used): &((_, _, Vec<_>), _)| {
-                *mana == net && *colors == kinds && *used == fuel
-            };
-            if !found.iter().any(same) {
-                found.push(((id, net, kinds), fuel));
-            }
-        }
-    }
-    let pays_symbol = |kinds: &[ActivatableManaProfileKind]| {
-        let mut symbols = symbols.chunks(1);
-        symbols.any(|symbol| {
-            let mut kinds = kinds.iter();
-            kinds.any(|kind| !profile_applications(kind, symbol).is_empty())
-        })
-    };
-    // Colors are settled first, and then the most mana for each activation.
-    found.sort_by_key(|((_, net, kinds), _)| (!pays_symbol(kinds), std::cmp::Reverse(*net)));
-    let mut units = std::collections::HashMap::new();
-    let mut users = Vec::new();
-    let mut legs = Vec::new();
-    let mut abilities = Vec::new();
-    for (mana, fuel) in found {
-        let first = legs.len();
-        let mut times = wanted;
-        for (count, there) in fuel {
-            let count = count.max(1);
-            times = times.min(there.len() as u32 / count);
-            let mut leg = Vec::new();
-            for unit in there {
-                let next = units.len();
-                let unit = *units.entry(unit).or_insert(next);
-                users.resize(units.len(), 0);
-                users[unit] += 1;
-                leg.push(unit);
-            }
-            legs.push((count, leg));
-        }
-        abilities.push(PlannedAbility {
-            colored: pays_symbol(&mana.2),
-            mana,
-            legs: first..legs.len(),
-            times,
-        });
-    }
-    let mut by_yield: Vec<_> = (0..abilities.len()).collect();
-    by_yield.sort_by_key(|&index| {
-        let ability = &abilities[index];
-        let size = u64::from(legs[ability.legs.end - 1].0);
-        std::cmp::Reverse((u64::from(ability.mana.1) * YIELD_SCALE).div_ceil(size))
+    spell: ObjectId,
+) -> Vec<(ObjectId, usize)> {
+    let gates = mana_abilities::ManaActivationGates::compute_for(
+        state,
+        mana_abilities::ManaActivationPurpose::Explicit,
+    );
+    let mut ready = super::casting::witness_mana_ability_candidates(state, player);
+    ready.retain(|(id, index, ability)| {
+        let mode = ManaPayabilityMode::Planning;
+        // CR 304.5 + CR 605.3a: Lion's Eye Diamond makes no mana during a cast.
+        let instant = ActivationRestriction::AsInstant;
+        *id != spell
+            && !ability.activation_restrictions.contains(&instant)
+            && mana_abilities::mana_ability_ready_without_simulation_gated(
+                state, player, *id, *index, ability, mode, &gates,
+            )
     });
-    let mut plan = FuelPlan {
-        abilities,
-        legs,
-        users,
-        symbols,
-        generic,
-        by_yield,
-        budget: FUEL_PLAN_BUDGET,
-    };
-    match plan.pays(&[], &vec![None; units.len()]) {
-        // A sacrificed Blood Pet is a card for Titans' Nest to exile, which isn't counted.
-        Some(false)
-            if graveyard_changes.contains(&GraveyardChange::Adds)
-                && graveyard_changes.contains(&GraveyardChange::Removes) =>
-        {
-            None
+    let mut consumable = std::collections::HashSet::new();
+    let costs_mana =
+        |ability: &AbilityDefinition| mana_abilities::mana_sub_cost_of(&ability.cost).is_some();
+    let (mut order_matters, mut takes_graveyard_cards) = (false, false);
+    for (id, _, ability) in &ready {
+        // Which land pays Azorius Signet's {1}, and when, can matter.
+        order_matters |= costs_mana(ability) || costs_an_untap(ability);
+        if let Some(cost) = &ability.cost {
+            cost.for_each_cost_node(&mut |node| match node {
+                AbilityCost::Sacrifice(_)
+                | AbilityCost::Exile { .. }
+                | AbilityCost::ReturnToHand { .. } => {
+                    takes_graveyard_cards |=
+                        graveyard_change_of_cost_node(node) == GraveyardChange::Removes;
+                    consumable.extend(
+                        super::cost_payability::object_cost_candidates(state, player, *id, node)
+                            .into_iter()
+                            .filter(|other| other != id),
+                    );
+                }
+                _ => {}
+            });
         }
-        answer => answer,
     }
+    ready.retain(|(id, _, ability)| {
+        let makes = match &*ability.effect {
+            Effect::Mana { produced, .. } if adds_fixed_amount(produced) => {
+                mana_options_from_production(state, player, *id, produced)
+            }
+            _ => Vec::new(),
+        };
+        mana_window_use(state, player, *id, ability, takes_graveyard_cards, &gates)
+            != WindowUse::Automatic
+            || (takes_graveyard_cards && cost_includes_sacrifice(&ability.cost))
+            || order_matters
+            || ability.sub_ability.is_some()
+            || makes.is_empty()
+            || (consumable.contains(id)
+                && (makes.len() > 1 || ability.cost != Some(AbilityCost::Tap)))
+    });
+    // An ability that costs mana needs some to float, and one that gives something up for
+    // good leaves less for the others.
+    ready.sort_by_key(|(_, _, ability)| {
+        let pays_life = |node: &AbilityCost| matches!(node, AbilityCost::PayLife { .. });
+        let gives_up =
+            cost_includes_sacrifice(&ability.cost) || cost_has_component(&ability.cost, pays_life);
+        (costs_mana(ability), gives_up)
+    });
+    let mut distinct: Vec<(ObjectId, usize)> = Vec::new();
+    for (id, index, _) in ready {
+        let stands_in = |(other, at): &(ObjectId, usize)| {
+            *at == index && super::casting::are_interchangeable(state, *other, id)
+        };
+        if !distinct.iter().any(stands_in) {
+            distinct.push((id, index));
+        }
+    }
+    distinct
 }
 
 fn land_mana_options(
@@ -10356,7 +10395,7 @@ mod paid_object_label_tests {
     /// battlefield before it.
     fn profiles(member: &str, others: &[&str]) -> Vec<ActivatableManaProfileKind> {
         let (runner, id) = board(member, others);
-        activatable_mana_profiles_for_object(runner.state(), id, P0, None, None, None)
+        activatable_mana_profiles_for_object(runner.state(), id, P0, None, None)
             .into_iter()
             .map(|profile| profile.kind)
             .collect()
