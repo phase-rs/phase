@@ -582,7 +582,7 @@ fn land_play_is_published_once_after_the_entry_choice() {
     assert_eq!(runner.state().players[0].hand.len(), hand_before + 1);
     assert_eq!(runner.state().objects[&drawn].zone, Zone::Hand);
     assert_eq!(runner.state().players[0].lands_played_this_turn, 1);
-    assert_legacy_envelopes(&results[published], runner.state());
+    assert_legacy_envelopes(&results[published], runner.state(), land);
 }
 
 fn remove_row_kinds(envelope: &mut Value) {
@@ -594,7 +594,7 @@ fn remove_row_kinds(envelope: &mut Value) {
     assert_eq!(removed, 1);
 }
 
-fn assert_legacy_envelopes(result: &ActionResult, state: &GameState) {
+fn assert_legacy_envelopes(result: &ActionResult, state: &GameState, land: ObjectId) {
     assert!(!result.events.is_empty());
     assert!(result.log_entries.len() > 1, "exercise order across rows");
     let mut expected_rows = result.log_entries.clone();
@@ -635,7 +635,18 @@ fn assert_legacy_envelopes(result: &ActionResult, state: &GameState) {
     assert_eq!(decoded.log_entries, expected_rows);
     assert_eq!(decoded.events, checkpoint.events);
     assert_eq!(decoded.consumed, 2);
-    // Persisted state can normalize on decode; compare only the log envelope.
+    assert_eq!(decoded.state.waiting_for, state.waiting_for);
+    assert_eq!(decoded.state.objects[&land].zone, state.objects[&land].zone);
+    assert_eq!(decoded.state.players.len(), state.players.len());
+    for (actual, expected) in decoded.state.players.iter().zip(&state.players) {
+        assert_eq!(actual.id, expected.id);
+        assert_eq!(actual.life, expected.life);
+        assert_eq!(
+            actual.lands_played_this_turn,
+            expected.lands_played_this_turn
+        );
+    }
+    // Persisted state can normalize on decode; compare only the log envelope as JSON.
     let reencoded = serde_json::to_value(decoded).unwrap();
     for field in ["log_entries", "events", "consumed"] {
         assert_eq!(reencoded[field], legacy[field], "{field}");
@@ -831,6 +842,15 @@ fn attack_kind_requires_one_reported_recipient() {
         let mut rows = attack_rows(&result.log_entries);
         let row = rows.next().expect("grouped attack row");
         assert!(rows.next().is_none(), "exactly one grouped attack row");
+        assert_eq!(
+            result
+                .log_entries
+                .iter()
+                .filter(|row| row.presentation.kind == Some(LogRowKind::Attack))
+                .count(),
+            usize::from(left == right),
+            "Attack marks across the declaration batch"
+        );
         if left == right {
             let expected = [Chip::Card(bears), Chip::Card(elves), chip(target(right))];
             assert_row(row, Some(LogRowKind::Attack), &expected);
