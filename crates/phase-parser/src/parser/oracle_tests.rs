@@ -12531,7 +12531,7 @@ fn old_aura_flash_drawback_parses_cleanup_sacrifice_trigger() {
     assert!(matches!(
         r.triggers[0].condition,
         Some(TriggerCondition::CastTimingPermission {
-            permission: CastTimingPermission::OwnFlashOption,
+            permission: CastTimingPermission::AsThoughHadFlash,
         })
     ));
     let delayed = r.triggers[0]

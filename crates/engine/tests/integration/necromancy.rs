@@ -6,6 +6,7 @@
 use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
+use engine::types::ability::Effect;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
@@ -19,7 +20,8 @@ const NECROMANCY: &str = "You may cast this spell as though it had flash. If you
 const SOAR: &str = "You may cast this spell as though it had flash. If you cast it any time a sorcery couldn't have been cast, the controller of the permanent it becomes sacrifices it at the beginning of the next cleanup step.\nEnchant creature\nEnchanted creature gets +0/+1 and has flying.";
 const ORRERY: &str = "You may cast spells as though they had flash.";
 const CAGE: &str = "Creature cards in graveyards and libraries can't enter the battlefield.\nPlayers can't cast spells from graveyards or libraries.";
-const DISCARD_WATCHER: &str = "Whenever you discard a card, you gain 1 life.";
+const GLINT_HORN_BUCCANEER: &str = "Haste\nWhenever you discard a card, this creature deals 1 damage to each opponent.\n{1}{R}, Discard a card: Draw a card. Activate only if this creature is attacking.";
+const WHITE_KNIGHT: &str = "First strike\nProtection from black";
 const DISENCHANT: &str = "Destroy target artifact or enchantment.";
 const BOOMERANG: &str = "Return target permanent to its owner's hand.";
 const CLOUDSHIFT: &str =
@@ -148,6 +150,20 @@ fn necromancy_with_no_creature_card_stays_a_plain_enchantment() {
 
     cast(&mut runner, necro, &[]);
 
+    assert!(
+        runner.state().objects[&necro]
+            .trigger_definitions
+            .iter_unchecked()
+            .any(|entry| matches!(
+                entry
+                    .definition
+                    .execute
+                    .as_deref()
+                    .map(|a| a.effect.as_ref()),
+                Some(Effect::ChangeZone { .. })
+            )),
+        "reach-guard: the ETB reanimation trigger exists"
+    );
     assert_eq!(zone(&runner, necro), Zone::Battlefield);
     assert!(!is_aura(&runner, necro));
 }
@@ -250,8 +266,8 @@ fn protection_from_black_sends_necromancy_and_the_creature_to_the_graveyard() {
     let mut scenario = scenario_at(Phase::PreCombatMain);
     let necro = add_necromancy(&mut scenario);
     let creature = scenario
-        .add_creature_to_graveyard(P1, "Black Ward", 2, 2)
-        .from_oracle_text_with_keywords(&["Protection"], "Protection from black")
+        .add_creature_to_graveyard(P1, "White Knight", 2, 2)
+        .from_oracle_text_with_keywords(&["First strike", "Protection"], WHITE_KNIGHT)
         .id();
     let mut runner = scenario.build();
 
@@ -307,7 +323,9 @@ fn an_instant_speed_cast_is_sacrificed_at_that_turns_cleanup() {
 fn a_cleanup_step_cast_is_sacrificed_in_the_repeated_cleanup() {
     let mut scenario = scenario_at(Phase::End);
     let necro = add_necromancy(&mut scenario);
-    scenario.add_artifact_from_oracle(P0, "Discard Watcher", DISCARD_WATCHER);
+    scenario
+        .add_creature(P0, "Glint-Horn Buccaneer", 2, 4)
+        .from_oracle_text_with_keywords(&["Haste"], GLINT_HORN_BUCCANEER);
     let filler: Vec<ObjectId> = (0..7)
         .map(|i| scenario.add_card_to_hand(P0, &format!("Filler {i}")))
         .collect();

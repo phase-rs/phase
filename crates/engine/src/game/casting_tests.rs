@@ -16143,7 +16143,7 @@ fn flash_permission_option_allows_sorcery_outside_normal_window() {
     assert_eq!(state.stack.len(), 1);
     assert_eq!(
         state.objects.get(&obj_id).unwrap().cast_timing_permission,
-        Some((CastTimingPermission::OwnFlashOption, state.turn_number))
+        Some((CastTimingPermission::AsThoughHadFlash, state.turn_number))
     );
 }
 
@@ -16259,7 +16259,7 @@ fn primal_prayers_outside_timing_requires_energy_alternative_cost() {
     assert_eq!(state.stack.len(), 1);
     assert_eq!(
         state.objects.get(&spell_id).unwrap().cast_timing_permission,
-        Some((CastTimingPermission::AsThoughHadFlash, state.turn_number))
+        Some((CastTimingPermission::GrantedFlash, state.turn_number))
     );
 }
 
@@ -19557,7 +19557,7 @@ fn cast_with_keyword_flash_allows_creature_spell_outside_normal_timing() {
     assert_eq!(state.stack.len(), 1);
     assert_eq!(
         state.objects.get(&obj_id).unwrap().cast_timing_permission,
-        Some((CastTimingPermission::AsThoughHadFlash, state.turn_number))
+        Some((CastTimingPermission::GrantedFlash, state.turn_number))
     );
 }
 

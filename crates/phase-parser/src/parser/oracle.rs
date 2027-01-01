@@ -5182,7 +5182,7 @@ fn parse_flash_cleanup_sacrifice_casting_option(
         .destination(Zone::Battlefield)
         .valid_card(TargetFilter::SelfRef)
         .condition(TriggerCondition::CastTimingPermission {
-            permission: CastTimingPermission::OwnFlashOption,
+            permission: CastTimingPermission::AsThoughHadFlash,
         })
         .execute(delayed)
         .description(line.to_string());

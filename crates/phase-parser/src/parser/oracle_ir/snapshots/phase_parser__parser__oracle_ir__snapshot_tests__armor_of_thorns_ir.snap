@@ -107,7 +107,7 @@ expression: "&ir"
               "constraint": null,
               "condition": {
                 "type": "CastTimingPermission",
-                "permission": "OwnFlashOption"
+                "permission": "AsThoughHadFlash"
               },
               "batched": false
             },
