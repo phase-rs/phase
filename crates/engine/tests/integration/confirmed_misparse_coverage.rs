@@ -1655,6 +1655,19 @@ fn cost_card_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `census_release_damage_cards_c.rs`.
+#[test]
+fn damage_card_c_census_rows_are_retired() {
+    for (key, class) in [
+        ("manticore of the gauntlet", MisparseClass::TargetWrong),
+        ("spirit en-kor", MisparseClass::WrongDuration),
+        ("vine snare", MisparseClass::TargetWrong),
+        ("wall of souls", MisparseClass::TargetWrong),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
 /// Runtime witnesses live in `census_release_damage_cards_b.rs`.
 #[test]
 fn damage_card_b_census_rows_are_retired() {

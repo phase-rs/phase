@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { expectReach44 } from "./hitTargetReach";
-import { BOLT_SAVE, openSave, openScene, PLANAR_SAVE, savedGame } from "./phoneLayoutState";
+import { BOLT_SAVE, castBolt, openChupacabraScene, openSave, openScene, PLANAR_SAVE, savedGame } from "./phoneLayoutState";
 
 // Phone layout at the four phone gate sizes, touch, real WASM engine and real layout. Two things are checked:
 // - what a phone player must reach is on screen and is at least 44x44 to a finger (a control's hit area may reach past
@@ -649,13 +649,12 @@ for (const { width, height } of PHONES) {
       });
     }
 
-    test("on the target screen a tap on the phase button just above the choices opens its sheet and picks no target", async ({ page }) => {
+    if (height > width) test("on the target screen a tap on the phase button just above the choices opens its sheet and picks no target", async ({ page }) => {
       await openScene(page, "target", 4);
       await settled(page);
       const chip = page.getByRole("button", { name: /^Current phase:/ }).filter({ visible: true }).first();
       const box = (await chip.boundingBox())!;
-      // The lowest point of the chip's face that no choice's face lies over (on a phone on its side
-      // a choice's face already lies over the chip's foot, as on main): where a choice's tap area
+      // The lowest point of the chip's face that no choice's face lies over: where a choice's tap area
       // would grow over it.
       const y = await page.evaluate(({ x, top, bottom }) => Math.min(bottom, ...Array.from(
         document.querySelectorAll("[data-board-choice-actions] > button"), (choice) => choice.getBoundingClientRect(),
@@ -675,6 +674,155 @@ for (const { width, height } of PHONES) {
     });
   });
 }
+
+const phaseChip = (page: Page) => page.locator("[data-testid='action-rail-status-row'] button[aria-label^='Current phase:']");
+const phaseSheet = (page: Page) => page.getByRole("dialog", { name: "Turn phases" });
+
+/** The first of nine sampled points, middle first, that lands on the control; one clipped to nothing has none. */
+const hitPoint = (control: Locator) => control.evaluate((el): [number, number] | null => {
+  const { left, top, width, height } = el.getBoundingClientRect();
+  return [0.5, 0.1, 0.9].flatMap((x) => [0.5, 0.2, 0.8].map((y): [number, number] => [left + width * x, top + height * y]))
+    .find((point) => el.contains(document.elementFromPoint(...point))) ?? null;
+});
+const hitsSomewhere = async (control: Locator) => (await hitPoint(control)) !== null;
+
+test.describe("phone 568x320: a choice over the phase button", () => {
+  test.use({ viewport: { width: 568, height: 320 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+
+  test("a tap where the phase button was during a target choice opens no phase stops", async ({ page }) => {
+    await castBolt(page);
+    const choices = page.locator("[data-board-choice-actions] > button");
+    await expect(choices).toHaveCount(5);
+    await settled(page);
+    // A point that is the button's own when nothing clips it, outside every choice: there main opens the phase sheet.
+    const chip = phaseChip(page);
+    await chip.evaluate((el: HTMLElement) => el.style.setProperty("clip-path", "none", "important"));
+    const point = await hitPoint(chip);
+    await chip.evaluate((el: HTMLElement) => el.style.removeProperty("clip-path"));
+    expect(point).not.toBeNull();
+    // Every action sent to the engine from here on, whether or not the engine accepts it.
+    await page.evaluate(() => {
+      const sent: string[] = [];
+      Object.assign(window, { sent });
+      const send = Worker.prototype.postMessage as (this: Worker, ...args: unknown[]) => void;
+      Worker.prototype.postMessage = function (this: Worker, ...args: unknown[]) {
+        const message = args[0] as { action?: { type: string }; request?: { command?: { action?: { type: string } } } } | null;
+        const action = message?.request?.command?.action ?? message?.action;
+        if (action) sent.push(action.type);
+        send.apply(this, args);
+      } as typeof Worker.prototype.postMessage;
+    });
+    const sent = () => page.evaluate(() => (window as unknown as { sent: string[] }).sent);
+
+    await page.touchscreen.tap(...point!);
+    // Start the stillness wait over: the one before the tap would let this one return at once.
+    await page.evaluate(() => { delete (window as unknown as { still?: unknown }).still; });
+    await settled(page);
+
+    await expect(phaseSheet(page)).toBeHidden();
+    await expect(choices).toHaveCount(5);
+    expect(await sent()).toEqual([]);
+    // The watch does see a send: Cancel's.
+    await page.locator("[data-board-choice-actions]").getByRole("button", { name: "Cancel", exact: true }).tap();
+    await expect.poll(sent).toEqual(["CancelCast"]);
+  });
+
+  test("the phase button gives way to Cancel where they overlap, and works again after", async ({ page }) => {
+    await castBolt(page);
+    const choices = page.locator("[data-board-choice-actions] > button");
+    await expect(choices).toHaveCount(5);
+    await settled(page);
+    const chip = phaseChip(page);
+    const cancel = page.locator("[data-board-choice-actions]").getByRole("button", { name: "Cancel", exact: true });
+    const [over, under] = [(await cancel.boundingBox())!, (await chip.boundingBox())!];
+    const [left, right] = [Math.max(over.x, under.x), Math.min(over.x + over.width, under.x + under.width)];
+    const [top, bottom] = [Math.max(over.y, under.y), Math.min(over.y + over.height, under.y + under.height)];
+    expect(right - left).toBeGreaterThan(0);
+    expect(bottom - top).toBeGreaterThan(0);
+    const overlap: [number, number] = [(left + right) / 2, (top + bottom) / 2];
+    const cancelTakesTheOverlap = () => cancel.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)), overlap);
+    // Choices up, no focus: the button is hit nowhere and clipped away, and Cancel takes the overlap.
+    const expectHidden = async () => {
+      await expect(choices).toHaveCount(5);
+      await expect(chip).toHaveCSS("clip-path", "inset(50%)");
+      expect(await hitsSomewhere(chip)).toBe(false);
+      expect(await cancelTakesTheOverlap()).toBe(true);
+    };
+    await expectHidden();
+    // Focus that did not come from the keyboard does not draw the button.
+    await chip.evaluate((el: HTMLElement) => el.focus());
+    await expect(chip).toBeFocused();
+    expect(await chip.evaluate((el) => el.matches(":focus-visible"))).toBe(false);
+    await expectHidden();
+    await chip.blur();
+
+    // Keyboard focus draws the button again. Cancel lies over part of it there, as on main.
+    for (let press = 0; press < 60 && !(await chip.evaluate((el) => el === document.activeElement)); press++) {
+      await page.keyboard.press("Tab");
+    }
+    await expect(chip).toBeFocused();
+    await expect(chip).toHaveCSS("clip-path", "none");
+    await expect.poll(() => hitsSomewhere(chip)).toBe(true);
+    expect(await cancelTakesTheOverlap()).toBe(true);
+    await chip.blur();
+    await expectHidden();
+    // A choice holding focus does not draw it either.
+    await cancel.focus();
+    await expect(cancel).toBeFocused();
+    await expectHidden();
+    // Choices that are all disabled are still up.
+    await choices.evaluateAll((buttons) => buttons.forEach((button) => button.setAttribute("disabled", "")));
+    await expectHidden();
+    await choices.evaluateAll((buttons) => buttons.forEach((button) => button.removeAttribute("disabled")));
+
+    await page.touchscreen.tap(...overlap);
+    // Object 900 is the Lightning Bolt being cast: cancelling leaves it in hand, with nothing on the stack.
+    await expect.poll(async () => {
+      const game = await savedGame(page);
+      return [game.waiting_for.type, game.stack.length, game.has_pending_cast, game.players[0].hand.includes(900)];
+    }).toEqual(["Priority", 0, false, true]);
+    await expect(choices).toHaveCount(0);
+    await expect.poll(() => hitsSomewhere(chip)).toBe(true);
+    await chip.tap();
+    await expect(phaseSheet(page)).toBeVisible();
+  });
+});
+
+test.describe("phone 812x375: board choices", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+
+  test("Tab reaches the hidden phase button during a choice and shows it, and Enter opens phase stops", async ({ page }) => {
+    await openSave(page, BOLT_SAVE);
+    const choices = page.locator("[data-board-choice-actions] > button");
+    await expect(choices).toHaveCount(5);
+    const chip = phaseChip(page);
+    expect(await hitsSomewhere(chip)).toBe(false);
+
+    for (let press = 0; press < 60 && !(await chip.evaluate((el) => el === document.activeElement)); press++) {
+      await page.keyboard.press("Tab");
+    }
+    await expect(chip).toBeFocused();
+    await expect.poll(() => hitsSomewhere(chip)).toBe(true);
+    await expect(chip).toHaveCSS("clip-path", "none");
+
+    await page.keyboard.press("Enter");
+    await expect(phaseSheet(page)).toBeVisible();
+    await expect(choices).toHaveCount(5);
+  });
+
+  test("the phase button opens phase stops when a creature target prompt has no choice buttons", async ({ page }) => {
+    await openChupacabraScene(page);
+    await page.getByRole("button", { name: "Resolve", exact: true }).tap();
+    const row = page.locator("[data-board-choice-actions]");
+    await expect(row).toBeAttached();
+    await expect(row.locator(":scope > button")).toHaveCount(0);
+    await expect.poll(async () => (await savedGame(page)).waiting_for.type).toBe("TriggerTargetSelection");
+
+    await expect.poll(() => hitsSomewhere(phaseChip(page))).toBe(true);
+    await phaseChip(page).tap();
+    await expect(phaseSheet(page)).toBeVisible();
+  });
+});
 
 // Below the gate sizes, the four top-right buttons (with an account) start 184px in from the right edge: the social
 // links stay left of them, and get no larger tap area that would reach over a neighbour 2px away.
@@ -750,6 +898,21 @@ test.describe("not a phone: short mouse window, the library order", () => {
       expect(confirm.y).toBeGreaterThan(card.y + card.height / 2);
     });
   }
+});
+
+test.describe("not a phone: 812x375 mouse window", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: false, isMobile: false, deviceScaleFactor: 1 });
+
+  test("the phase button stays usable during target choice in a phone-sized mouse window", async ({ page }) => {
+    await openSave(page, BOLT_SAVE);
+    const choices = page.locator("[data-board-choice-actions]");
+    await expect(choices.getByRole("button", { name: /^Choose:/ })).toHaveCount(4);
+    await expect(choices.getByRole("button", { name: "Choose: Ajani", exact: true })).toBeVisible();
+    await expect(choices.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+    await expect.poll(() => hitsSomewhere(phaseChip(page))).toBe(true);
+    await phaseChip(page).click();
+    await expect(phaseSheet(page)).toBeVisible();
+  });
 });
 
 test.describe("phone 1024x600", () => {
@@ -897,6 +1060,19 @@ test.describe("not a phone: mouse 1024x600", () => {
     // The overflow is seen, but the cue stays hidden without a coarse pointer.
     await expect(page.locator('[data-card-row-edge="right"]')).toHaveCount(1);
     await expect(page.locator("[data-card-row-edge]:visible")).toHaveCount(0);
+  });
+});
+
+// Both sides are 700px or more, so this is no phone.
+test.describe("960x700 touch window", () => {
+  test.use({ viewport: { width: 960, height: 700 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+  test("the phase button opens phase stops during target choice", async ({ page }) => {
+    await openSave(page, BOLT_SAVE);
+    await expect(page.locator("[data-board-choice-actions] > button")).toHaveCount(5);
+    await expect.poll(() => hitsSomewhere(phaseChip(page))).toBe(true);
+    await phaseChip(page).tap();
+    await expect(phaseSheet(page)).toBeVisible();
   });
 });
 
