@@ -146,6 +146,7 @@ fn resolve_log_entries_inner(
                                 run,
                                 before,
                                 after,
+                                &batch,
                             );
                         }
                     }
@@ -1162,6 +1163,7 @@ fn append_cast_targets(
     run: &[GameEvent],
     before: &GameState,
     after: &GameState,
+    batch: &BatchIndex,
 ) {
     let Some(stamp) = super::casting::spell_targeter(after, spell.id) else {
         return;
@@ -1188,6 +1190,7 @@ fn append_cast_targets(
                 if !matches!(old.zone, Zone::Battlefield | Zone::Stack | Zone::Graveyard)
                     || ObjectIdentityBinding::from_object(old)
                         != ObjectIdentityBinding::from_object(new)
+                    || batch.turnings.contains_key(id)
                     || !named_face(old)
                     || !named_face(new)
                     || old.name != new.name
@@ -3508,6 +3511,7 @@ mod tests {
         s.at_phase(Phase::PreCombatMain);
         let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, &db);
         let swat = s.add_real_card(P0, "Deflecting Swat", Zone::Hand, &db);
+        let bears = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, &db);
         for _ in 0..4 {
             s.add_basic_land(P0, ManaColor::Red);
         }
@@ -3574,6 +3578,31 @@ mod tests {
         r.resolve_top();
         assert_eq!((r.life(P0), r.life(P1)), (17, 20));
         assert_eq!(r.state().waiting_for, WaitingFor::Priority { player: P0 });
+
+        // Projection control: same cast and endpoints, only the recorded round trip differs.
+        let mut after = before.clone();
+        let mut events = apply(
+            &mut after,
+            P0,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bears)),
+            },
+        )
+        .unwrap()
+        .events;
+        let project =
+            |events: &[GameEvent]| cast(resolve_action_log_entries(events, &before, &after));
+        assert_eq!(
+            project(&events)[3..],
+            [text(" on "), card_seg(&before, bears)]
+        );
+        events.push(GameEvent::TurnedFaceDown { object_id: bears });
+        events.push(GameEvent::TurnedFaceUp {
+            object_id: bears,
+            incarnation: Some(before.objects[&bears].incarnation),
+            zone: Some(Zone::Battlefield),
+        });
+        assert_eq!(project(&events), original[..3]);
     }
 
     /// CR 309.4b-c: Most room entries are automatic, so the log is where a
