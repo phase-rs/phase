@@ -193,7 +193,7 @@ fn passing_priority_closes_the_window() {
     );
 }
 
-/// CR 601.2a + CR 601.2c + CR 733.1: the choices of a spell still being cast
+/// CR 601.2a + CR 601.2c + CR 734.1: the choices of a spell still being cast
 /// are reversible — backing out of the cast keeps the window open — and
 /// CR 601.2i: the cast completing commits the spell to the stack and closes it.
 #[test]

@@ -1445,7 +1445,7 @@ pub struct ResolvedPrivateLookCommand {
 /// all players as an event without installing a persistent reveal marker in
 /// `public_revealed_cards`. This closes local Undo without keeping the object
 /// visible if it enters or later returns to a hidden hand (CR 402.3), and
-/// without barring CR 733.1 cast reversal (which guards library acts only).
+/// without barring CR 734.1 cast reversal (which guards library acts only).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedFaceDownDisclosureCommand {
     pub object_id: ObjectId,

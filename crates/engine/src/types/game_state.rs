@@ -17520,17 +17520,17 @@ impl GameState {
     }
 
     /// CR 701.20e: `player` looks at `cards`, which are shown only to them (and to
-    /// whoever makes their decisions, CR 723.4). The one authority for a private
+    /// whoever makes their decisions, CR 724.4). The one authority for a private
     /// look: the audience remembers the identities and the journal records the
     /// look, which closes the local Undo's window (`game::undo_window`) and bars a
-    /// CR 733.1 cast reversal while the cards are still in a library. It never
+    /// CR 734.1 cast reversal while the cards are still in a library. It never
     /// touches the public reveal sets, which every viewer reads.
     pub(crate) fn record_private_look(&mut self, player: PlayerId, cards: &[ObjectId]) {
         self.record_private_look_with_audience(player, cards, None);
     }
 
     /// CR 701.20e: `player` looks at `cards`, shown to `audience` (which must
-    /// include `player` and any controller of that player, CR 723.4).
+    /// include `player` and any controller of that player, CR 724.4).
     /// This variant allows callers that have already latched the correct audience
     /// (e.g. a library search under a control effect) to avoid a second live scan
     /// that could pick up a superseded controller.
@@ -17562,7 +17562,7 @@ impl GameState {
     /// CR 701.23a + CR 701.20e: install a prepared hidden-zone search. The searcher
     /// looks at every card of the searched hidden zones as the search begins,
     /// whether or not any matches, so the look is recorded here, once, for the
-    /// audience latched at preparation (CR 723.1a + CR 723.4). A search of public
+    /// audience latched at preparation (CR 724.1a + CR 724.4). A search of public
     /// zones only (CR 400.2) prepares no `ActiveLibrarySearch` and looks at nothing.
     pub(crate) fn begin_active_library_search(&mut self, search: ActiveLibrarySearch) {
         let looked_at: Vec<ObjectId> = search

@@ -5,7 +5,7 @@
 //! can remain undoable while the window is open. Turn, priority, decision,
 //! stack, information, randomness, and player-leave boundaries belong to that
 //! product policy, including disclosures from private looks.
-//! CR 733.1 governs the separate procedure for reversing an illegal action
+//! CR 734.1 governs the separate procedure for reversing an illegal action
 //! or an action that cannot be completed legally.
 //!
 //! The engine keeps that boundary as a monotone counter,
@@ -35,7 +35,7 @@ pub enum UndoBoundary {
     DecisionHandedOff,
     /// CR 601.2i + CR 602.2b + CR 603.3d + CR 608.1: an object was committed to
     /// the stack, or left it. A spell still being announced (CR 601.2a) is not
-    /// committed: backing out of it removes it again (CR 733.1). Nor is a
+    /// committed: backing out of it removes it again (CR 734.1). Nor is a
     /// triggered ability whose modes, targets or division are still being
     /// chosen (CR 603.3d): its placement completes with the last choice.
     StackCommitted,
@@ -204,7 +204,7 @@ fn visibility_disclosed(before: &GameState, after: &GameState) -> bool {
 /// CR 601.2a + CR 601.2i + CR 603.3d: the stack's committed objects, bottom to
 /// top. A spell whose casting is still being proposed is on the stack
 /// (CR 601.2a) but is not yet cast, and backing out of the proposal takes it off
-/// again (CR 733.1); an activated ability is put on the stack only once its
+/// again (CR 734.1); an activated ability is put on the stack only once its
 /// activation completes. A triggered ability is pushed before its modes,
 /// targets and division are chosen (`GameState::pending_trigger_entry`), and is
 /// committed when its placement completes and the engine releases that cursor.
@@ -221,7 +221,7 @@ fn committed_stack(state: &GameState) -> impl Iterator<Item = ObjectId> + '_ {
 /// The hidden zones a reversal barrier guards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HiddenZoneScope {
-    /// CR 733.1: the library alone — the actions an illegal play's reversal
+    /// CR 734.1: the library alone — the actions an illegal play's reversal
     /// may not undo.
     Library,
     /// CR 400.2: both hidden zones, library and hand. Undo also stops at a card
@@ -242,7 +242,7 @@ impl HiddenZoneScope {
 }
 
 /// A journal command that bars reversal in the selected scope. The library
-/// scope covers the library exceptions in CR 733.1. Local Undo's wider scope
+/// scope covers the library exceptions in CR 734.1. Local Undo's wider scope
 /// also guards hand disclosures as product policy. `state` is the state
 /// after the command.
 pub(crate) fn is_reversal_barrier(
@@ -268,7 +268,7 @@ pub(crate) fn is_reversal_barrier(
         }
         // CR 701.20e: looking follows the rules for revealing, shown to one
         // player. Every private look closes local Undo (a prompt answered after
-        // it was made with what it showed); CR 733.1 bars a cast reversal only
+        // it was made with what it showed); CR 734.1 bars a cast reversal only
         // while a looked-at card is still in a library.
         ResolvedRulesCommand::PrivateLook(look) => match scope {
             HiddenZoneScope::HiddenZones => true,
@@ -282,7 +282,7 @@ pub(crate) fn is_reversal_barrier(
         // CR 708.9 + CR 702.37e + CR 702.168d + CR 701.40b + CR 701.58b + CR 702.106c:
         // a face-down object revealed on turn-up or departure closes local Undo
         // without creating a persistent reveal marker. It is NOT a library
-        // barrier: CR 733.1's cast-reversal exception covers only library acts
+        // barrier: CR 734.1's cast-reversal exception covers only library acts
         // (and a move into a library is caught when it is journaled as a resolved
         // `ZoneChange` command).
         ResolvedRulesCommand::FaceDownDisclosure(_) => {
@@ -547,7 +547,7 @@ mod tests {
         );
     }
 
-    /// CR 701.20e + CR 733.1: every private look closes local Undo; it bars a
+    /// CR 701.20e + CR 734.1: every private look closes local Undo; it bars a
     /// cast reversal only while a looked-at card is still in a library.
     #[test]
     fn a_private_look_bars_undo_always_and_cast_reversal_only_in_a_library() {
@@ -590,7 +590,7 @@ mod tests {
         ));
     }
 
-    /// CR 708.9 + CR 733.1: a face-down permanent revealed as it leaves for
+    /// CR 708.9 + CR 734.1: a face-down permanent revealed as it leaves for
     /// the graveyard closes local Undo (HiddenZones) but is not a library
     /// barrier for cast reversal. A public reveal whose object is still in
     /// the library bars both.
