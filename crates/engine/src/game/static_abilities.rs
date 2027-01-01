@@ -1848,18 +1848,18 @@ pub fn player_wins_first_coin_flip_set_each_turn(state: &GameState, player_id: P
     )
 }
 
-/// CR 702.11b + CR 702.11e: Check if `player_id` may target creatures as though
+/// CR 702.11b + CR 702.11e: Check if `player_id` may target permanents as though
 /// they didn't have hexproof, including "hexproof from [quality]" variants
 /// (CR 702.11e: an "as though it didn't have hexproof" effect also defeats
-/// hexproof-from-quality). This is the player-scoped grant (Detection Tower
-/// class — "you may target ... as though it
-/// didn't have hexproof"), keyed on a battlefield `IgnoreHexproof` static with
-/// NO object `affected` filter, plus the per-player transient grant.
+/// hexproof-from-quality). This is the grant with no subject filter: a
+/// battlefield `IgnoreHexproof` static with NO `affected` filter, or a per-player
+/// transient `AddStaticMode { IgnoreHexproof }`.
 ///
-/// Object-scoped `IgnoreHexproof` statics (Nowhere to Run, `affected = Some`)
-/// are deliberately excluded here — they are not player grants and must not
-/// widen the bypass to every target `player_id` chooses. Those are evaluated
-/// per-target by [`target_ignores_hexproof`].
+/// An `IgnoreHexproof` rule that names its subject (`affected = Some`: Nowhere to
+/// Run, Glaring Spotlight, Kaya, Bane of the Dead, Detection Tower) is
+/// deliberately excluded here, because it must not widen the bypass to every
+/// target `player_id` chooses. Those are evaluated per target by
+/// [`target_ignores_hexproof`] and [`player_hexproof_is_bypassed`].
 pub fn player_ignores_hexproof(state: &GameState, player_id: PlayerId) -> bool {
     // CR 702.11b + CR 702.11e existence gate: with no functioning `IgnoreHexproof`
     // static on the board, no player-scoped hexproof-bypass grant is possible, so skip the
@@ -1887,85 +1887,141 @@ pub fn player_ignores_hexproof(state: &GameState, player_id: PlayerId) -> bool {
         || transient_grants_static_mode_to_player(state, player_id, &StaticMode::IgnoreHexproof)
 }
 
-/// CR 702.11b + CR 702.11e + CR 609.4: Whether a FUNCTIONING `IgnoreHexproof`
-/// static whose `condition` currently holds and which is scoped by an object
-/// `affected` filter makes `target_id` targetable, by a spell or ability
-/// `source_controller` controls, as though it had no hexproof (CR 702.11e
-/// extends the bypass to hexproof-from-quality).
+/// CR 609.4 + CR 702.11b + CR 702.11e: every live `IgnoreHexproof` rule that serves
+/// a spell or ability `source_controller` controls, as (source, "you", definition).
 ///
-/// The static's `bypass_beneficiary` decides which players the bypass serves:
-///   - `None` (Nowhere to Run — "... can be the targets of spells and abilities
-///     as though they didn't have hexproof", no "you control" qualifier): the
-///     bypass applies to ANY targeting player. Hexproof (CR 702.11b) only ever
-///     blocks the affected creature's opponents, so removing it opens the
-///     matched permanents to every player.
-///   - `Some(ControllerRef::You)` (Glaring Spotlight — "... spells and abilities
-///     YOU CONTROL as though they didn't have hexproof"): the bypass serves only
-///     the static controller's spells and abilities, so `source_controller` must
-///     be that controller (CR 109.5). Any other player stays blocked by hexproof.
+/// Two sources, in this order:
+///   - printed: a static of a functioning object (Nowhere to Run, Glaring
+///     Spotlight, Kaya, Bane of the Dead). "You" is that object's current
+///     controller (CR 109.5). `game_functioning_statics` leaves out a source whose
+///     abilities are suppressed and a phased-out source.
+///   - held: a static a player holds until a duration ends (Detection Tower). "You"
+///     is the player who activated the ability (CR 109.5). The rule changes no
+///     characteristics, so its subject stays a live filter (CR 611.2c).
 ///
-/// CR 604.1 + CR 613.1: mirrors [`player_ignores_hexproof`] — uses
-/// `game_functioning_statics` (so a source whose abilities are suppressed, or a
-/// phased-out / non-functioning source, grants nothing) and gates each static
-/// through `static_condition_matches_context` with `target_id: Some(target_id)`
-/// so an "as long as ..." condition is honored, and a condition that references
-/// the would-be target (the recipient) is evaluated against that target rather
-/// than skipped. Object-scoped (`affected = Some`) only; the player-scoped
-/// Detection Tower form (`affected = None`) is handled by
-/// [`player_ignores_hexproof`].
+/// The definition's `bypass_beneficiary` decides which players the bypass serves:
+///   - `None` (Nowhere to Run: "... can be the targets of spells and abilities as
+///     though they didn't have hexproof", no "you control" qualifier): ANY
+///     targeting player. Hexproof (CR 702.11b) only ever blocks the affected
+///     creature's opponents, so the bypass opens the matched permanents to every
+///     player.
+///   - `Some(ControllerRef::You)` (Glaring Spotlight, Kaya, Detection Tower: "...
+///     spells and abilities YOU CONTROL as though they didn't have hexproof"): only
+///     "you", so any other player stays blocked by hexproof.
+///
+/// Each reader still has to match the definition's `affected` subject against its
+/// own candidate and evaluate the definition's `condition` for it.
+fn hexproof_bypasses_for(
+    state: &GameState,
+    source_controller: PlayerId,
+) -> impl Iterator<Item = (ObjectId, PlayerId, &StaticDefinition)> {
+    // CR 702.11b + CR 702.11e existence gate: with no functioning `IgnoreHexproof`
+    // static on the board, no printed bypass is possible, so skip the O(battlefield)
+    // scan. Precise post-flush; conservatively all-present before the first flush,
+    // where it falls through to the exact scan.
+    let printed = static_kind_present(state, StaticModeKind::IgnoreHexproof)
+        .then(|| {
+            crate::game::perf_counters::record_static_full_scan();
+            game_functioning_statics(state).map(|(source, def)| (source.id, source.controller, def))
+        })
+        .into_iter()
+        .flatten();
+    // CR 611.2a: the presence index covers functioning objects only, so the held
+    // rules are read outside its gate.
+    let held = player_scoped_transient_grant_definitions(state, None);
+    printed.chain(held).filter(move |(_, controller, def)| {
+        matches!(def.mode, StaticMode::IgnoreHexproof)
+            // CR 609.4 + CR 109.5: honor the "you control" beneficiary qualifier.
+            && ignore_hexproof_beneficiary_allows(
+                state,
+                def.bypass_beneficiary.as_ref(),
+                *controller,
+                source_controller,
+            )
+    })
+}
+
+/// CR 702.11b + CR 702.11e + CR 609.4: Whether an `IgnoreHexproof` rule naming its
+/// subject makes the permanent `target_id` targetable, by a spell or ability
+/// `source_controller` controls, as though it had no hexproof (CR 702.11e extends
+/// the bypass to hexproof-from-quality). [`hexproof_bypasses_for`] decides which
+/// rules are live and whom they serve.
+///
+/// CR 604.1 + CR 613.1: each rule is gated through
+/// `static_condition_matches_context` with `target_id: Some(target_id)`, so an "as
+/// long as ..." condition is honored, and a condition that references the would-be
+/// target (the recipient) is evaluated against that target. The form with no
+/// subject (`affected = None`) is handled by [`player_ignores_hexproof`].
 pub fn target_ignores_hexproof(
     state: &GameState,
     target_id: ObjectId,
     source_controller: PlayerId,
 ) -> bool {
-    // CR 702.11b + CR 702.11e existence gate: with no functioning `IgnoreHexproof`
-    // static on the board, no object-scoped hexproof-bypass grant is possible — skip the O(battlefield)
-    // scan. Precise post-flush; conservatively all-present before the first flush, where it
-    // falls through to the exact scan below. Verdict-identical to the un-gated `.any()`.
-    if !static_kind_present(state, StaticModeKind::IgnoreHexproof) {
-        return false;
-    }
-    crate::game::perf_counters::record_static_full_scan();
-    game_functioning_statics(state).any(|(source_obj, def)| {
-        matches!(def.mode, StaticMode::IgnoreHexproof)
-            && def.affected.as_ref().is_some_and(|filter| {
-                matches_target_filter(
-                    state,
-                    target_id,
-                    filter,
-                    &FilterContext::from_source(state, source_obj.id),
-                )
-            })
-            // CR 609.4 + CR 109.5: honor the "you control" beneficiary qualifier.
-            && ignore_hexproof_beneficiary_allows(
+    hexproof_bypasses_for(state, source_controller).any(|(source_id, controller, def)| {
+        def.affected.as_ref().is_some_and(|filter| {
+            matches_target_filter(
                 state,
-                def.bypass_beneficiary.as_ref(),
-                source_obj.controller,
-                source_controller,
+                target_id,
+                filter,
+                &FilterContext::from_source_with_controller(source_id, controller),
             )
-            && static_condition_matches_context(
-                state,
-                source_obj.id,
-                source_obj.controller,
-                def,
-                &StaticCheckContext {
-                    target_id: Some(target_id),
-                    ..Default::default()
-                },
-            )
+        }) && static_condition_matches_context(
+            state,
+            source_id,
+            controller,
+            def,
+            &StaticCheckContext {
+                target_id: Some(target_id),
+                ..Default::default()
+            },
+        )
     })
 }
 
-/// CR 609.4 + CR 109.5: Whether an object-scoped `IgnoreHexproof` static with the
-/// given `bypass_beneficiary` grants its bypass to a spell or ability controlled
-/// by `source_controller`, given the static's controller is `static_controller`.
+/// CR 702.11c + CR 609.4: Whether an `IgnoreHexproof` rule whose subject names
+/// players ("Your opponents and ...": Kaya, Bane of the Dead, Detection Tower) makes
+/// `player_id` targetable, by a spell or ability `source_controller` controls, as
+/// though that player had no hexproof. The player counterpart of
+/// [`target_ignores_hexproof`].
+///
+/// A subject that names only objects (Glaring Spotlight's "Creatures your opponents
+/// control") never matches a player.
+fn player_hexproof_is_bypassed(
+    state: &GameState,
+    player_id: PlayerId,
+    source_controller: PlayerId,
+) -> bool {
+    hexproof_bypasses_for(state, source_controller).any(|(source_id, controller, def)| {
+        def.affected.as_ref().is_some_and(|filter| {
+            crate::game::filter::player_matches_target_filter_in_context(
+                state,
+                filter,
+                player_id,
+                &FilterContext::from_source_with_controller(source_id, controller),
+            )
+        }) && static_condition_matches_context(
+            state,
+            source_id,
+            controller,
+            def,
+            &StaticCheckContext {
+                player_id: Some(player_id),
+                ..Default::default()
+            },
+        )
+    })
+}
+
+/// CR 609.4 + CR 109.5: Whether an `IgnoreHexproof` rule with the given
+/// `bypass_beneficiary` grants its bypass to a spell or ability controlled by
+/// `source_controller`, given that the rule's "you" is `static_controller`: the
+/// controller of the object that prints it, or the player who holds it.
 ///
 /// `None` = unrestricted (Nowhere to Run) → every player benefits. A
-/// `ControllerRef` is resolved relative to the static controller (CR 109.5):
-/// `You` = the static controller only; `Opponent` = that controller's opponents.
-/// No printed hexproof-bypass targets any other beneficiary scope, so every other
-/// `ControllerRef` fails closed — it never widens the bypass beyond what the card
-/// grants.
+/// `ControllerRef` is resolved relative to that "you" (CR 109.5): `You` = that
+/// player only; `Opponent` = that player's opponents. No printed hexproof-bypass
+/// targets any other beneficiary scope, so every other `ControllerRef` fails
+/// closed — it never widens the bypass beyond what the card grants.
 fn ignore_hexproof_beneficiary_allows(
     state: &GameState,
     beneficiary: Option<&ControllerRef>,
@@ -2299,8 +2355,10 @@ pub fn player_has_shroud(state: &GameState, player_id: PlayerId) -> bool {
 /// - Hexproof — blocks only **opponents'** sources (CR 702.11c);
 /// - Protection — quality match against the source (CR 702.16b / CR 702.16j).
 ///
-/// Detection Tower–class `IgnoreHexproof` does **not** bypass player hexproof:
-/// CR 702.11e speaks to choosing a *creature* as though it lacked hexproof.
+/// An `IgnoreHexproof` rule bypasses player hexproof only when its subject names
+/// players ("Your opponents and ...": Kaya, Bane of the Dead, Detection Tower;
+/// CR 609.4). One that names only creatures (Glaring Spotlight, Nowhere to Run), or
+/// that has no subject filter, does not.
 pub fn player_cannot_be_targeted_by(
     state: &GameState,
     player_id: PlayerId,
@@ -2359,18 +2417,16 @@ pub(crate) fn player_cannot_be_targeted_from(
     // (2HG teammates are not opponents), so reuse `players::is_opponent` rather
     // than a bare `ctrl != player_id` inequality that would treat teammates as
     // opponents.
-    if player_has_hexproof(state, player_id)
-        && crate::game::players::is_opponent(state, player_id, source_controller)
-    {
-        return true;
-    }
     // CR 702.11c + CR 702.11d: "hexproof from [quality]" on a player keeps that
     // player from being the target of opponents' sources with the matching
-    // quality (Veil of Summer). The opponent gate uses the authoritative
-    // `source_controller`, mirroring the plain-hexproof arm above; CR 702.11e's
-    // IgnoreHexproof carve-out is creature-scoped and does not apply here.
+    // quality (Veil of Summer).
+    // CR 609.4 + CR 702.11d: an effect that lets the player be targeted as though
+    // they didn't have hexproof lifts both, because "a 'hexproof from [quality]'
+    // ability is a hexproof ability".
     if crate::game::players::is_opponent(state, player_id, source_controller)
-        && player_has_hexproof_from_source(state, player_id, source)
+        && (player_has_hexproof(state, player_id)
+            || player_has_hexproof_from_source(state, player_id, source))
+        && !player_hexproof_is_bypassed(state, player_id, source_controller)
     {
         return true;
     }

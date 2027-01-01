@@ -1541,9 +1541,10 @@ pub(crate) fn record_post_apply_uncached_source_collection() {
 /// per-loop scans to O(N).
 ///
 /// Also incremented at the two hexproof scan gates in `static_abilities`
-/// (`player_ignores_hexproof`, `target_ignores_hexproof`), which each guard their
-/// O(battlefield) `.any()` behind the O(1) `static_kind_present(IgnoreHexproof)`
-/// presence index — so on a board with zero functioning `IgnoreHexproof` statics this
+/// (`player_ignores_hexproof`, and `hexproof_bypasses_for`, which
+/// `target_ignores_hexproof` and `player_hexproof_is_bypassed` read), which each
+/// guard their O(battlefield) scan behind the O(1)
+/// `static_kind_present(IgnoreHexproof)` presence index — so on a board with zero functioning `IgnoreHexproof` statics this
 /// counter stays at 0 across an entire target enumeration.
 ///
 /// Also incremented by `combat::compute_combat_tax` once per admitted call — i.e.

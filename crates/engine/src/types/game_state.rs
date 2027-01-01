@@ -86148,7 +86148,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             &mut state,
             CardId(1),
             PlayerId(0),
-            "Detection Tower".to_string(),
+            "Ignore Hexproof Source".to_string(),
             Zone::Battlefield,
         );
         state.objects.get_mut(&src).unwrap().static_definitions =
@@ -86166,7 +86166,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(restored
             .static_mode_presence
             .contains(StaticModeKind::Shroud));
-        // Gated-consumer correctness under the all-present default: the Detection Tower grant
+        // Gated-consumer correctness under the all-present default: the no-subject grant
         // is found because the consumer falls through to its exact scan, not the index.
         assert!(crate::game::static_abilities::player_ignores_hexproof(
             &restored,

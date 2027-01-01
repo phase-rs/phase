@@ -1623,6 +1623,57 @@ fn static_ignore_hexproof_with_you_control_qualifier() {
     );
 }
 
+/// CR 609.4 + CR 702.11c: Kaya, Bane of the Dead. SHAPE: one static whose subject is the
+/// opponents themselves and their permanents with hexproof. Runtime:
+/// `detection_tower_hexproof_bypass`.
+#[test]
+fn static_ignore_hexproof_names_players_and_permanents() {
+    let parsed = crate::parser::parse_oracle_text(
+        "Your opponents and permanents your opponents control with hexproof can be the targets of spells and abilities you control as though they didn't have hexproof.\n[−3]: Exile target creature.",
+        "Kaya, Bane of the Dead",
+        &[],
+        &["Planeswalker".to_string()],
+        &["Kaya".to_string()],
+    );
+    let [bypass] = parsed.statics.as_slice() else {
+        panic!("expected one static, got {:?}", parsed.statics);
+    };
+    let mut expected = StaticDefinition::new(StaticMode::IgnoreHexproof)
+        .affected(TargetFilter::Or {
+            filters: vec![
+                TargetFilter::PlayerMatching {
+                    player: Box::new(PlayerFilter::Opponent),
+                },
+                TargetFilter::Typed(
+                    TypedFilter::permanent()
+                        .controller(ControllerRef::Opponent)
+                        .properties(vec![FilterProp::HasKeywordKind {
+                            value: crate::types::keywords::KeywordKind::Hexproof,
+                        }]),
+                ),
+            ],
+        })
+        .bypass_beneficiary(Some(ControllerRef::You));
+    expected.description = bypass.description.clone();
+    assert_eq!(bypass, &expected);
+
+    let [exile] = parsed.abilities.as_slice() else {
+        panic!("expected one loyalty ability, got {:?}", parsed.abilities);
+    };
+    assert!(
+        matches!(
+            &*exile.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                target: TargetFilter::Typed(filter),
+                ..
+            } if filter.type_filters == [TypeFilter::Creature]
+        ),
+        "{:?}",
+        exile.effect
+    );
+}
+
 /// CR 702.16k + CR 702.16i: Player-SUBJECT protection "You have protection from
 /// each of your opponents." (Absolute Virtue) must emit a SINGLE
 /// `PlayerProtection(FromPlayer(Opponent))` def affecting the controller — NOT a

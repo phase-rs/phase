@@ -49088,6 +49088,10 @@ pub struct StaticDefinition {
     ///   though they didn't have hexproof"). A third player in a multiplayer game
     ///   still can't target the affected creatures.
     ///
+    /// The same field scopes a definition a player holds through
+    /// `ContinuousModification::GrantStaticAbility` (Detection Tower). "You" is then
+    /// the player who holds it (CR 109.5).
+    ///
     /// `None` for every other `StaticMode` (unused). Serde-defaulted so existing
     /// serialized statics (all unrestricted) round-trip unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]

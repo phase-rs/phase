@@ -699,7 +699,7 @@ fn find_legal_targets_with_context(
         }
     }
 
-    // Target-invariant player-scoped hexproof bypass (CR 702.11b, Detection Tower):
+    // Target-invariant player-scoped hexproof bypass (CR 702.11b):
     // hoisted ONCE per enumeration and threaded into every `can_target` call below, so the
     // O(battlefield) player-scoped scan runs once rather than once per candidate target.
     let source = BattlefieldTargetingSource::new(state, source_controller, protection_source);
@@ -5946,17 +5946,18 @@ fn can_target_from(
     }
     // CR 702.11b: An "ignore hexproof" effect bypasses Hexproof / Hexproof from
     // [quality] only — never Shroud. Two distinct scopings:
-    //   - player-scoped (Detection Tower): the targeting source's controller may
-    //     target any permanent "as though it didn't have hexproof". This half is
+    //   - no subject filter: the targeting source's controller may target any
+    //     permanent "as though it didn't have hexproof". This half is
     //     target-invariant, so callers hoist it ONCE per enumeration and thread the
-    //     result in as `source_ignores_hexproof`.
-    //   - object-scoped (Nowhere to Run, Glaring Spotlight): specific permanents
-    //     matching a static's `affected` filter may be targeted as though they
-    //     had no hexproof. Whose spells and abilities benefit depends on the
-    //     static's `bypass_beneficiary` (CR 609.4): unqualified (Nowhere to Run)
-    //     opens the permanents to ANY player; a "you control" qualifier (Glaring
-    //     Spotlight) restricts the bypass to the static controller. This half is
-    //     per-object (and now per-source-controller) and stays inside the loop.
+    //     result in as `source.ignores_hexproof`.
+    //   - with a subject (Nowhere to Run, Glaring Spotlight, Kaya, Bane of the
+    //     Dead, Detection Tower), whether printed on a permanent or held by a
+    //     player for a duration: permanents matching the rule's `affected` filter
+    //     may be targeted as though they had no hexproof. Whose spells and
+    //     abilities benefit depends on its `bypass_beneficiary` (CR 609.4):
+    //     unqualified (Nowhere to Run) opens the permanents to ANY player; a "you
+    //     control" qualifier restricts the bypass to the rule's "you". This half is
+    //     per-object and per-source-controller and stays inside the loop.
     let ignores_hexproof = source.ignores_hexproof
         || crate::game::static_abilities::target_ignores_hexproof(state, obj.id, source_controller);
     // CR 702.11b + CR 102.3: Hexproof on a permanent prevents targeting by opponents.
@@ -7470,8 +7471,9 @@ mod tests {
 
     #[test]
     fn ignore_hexproof_lets_controller_target_opponents_hexproof_creature() {
-        // CR 702.11e: Detection Tower — while the targeting player has an active
-        // "ignore hexproof" effect, opponents' hexproof permanents are legal targets.
+        // CR 702.11e: while the targeting player has an active "ignore hexproof"
+        // grant with no subject filter, opponents' hexproof permanents are legal
+        // targets.
         let (mut state, _c0, c1) = setup_with_creatures();
         state
             .objects
@@ -11866,7 +11868,7 @@ mod tests {
     }
 
     /// Test B — positive control (multi-authority). With BOTH a player-scoped
-    /// (`affected = None`, Detection Tower) and an object-scoped (`affected = Some`,
+    /// (`affected = None`, no subject filter) and an object-scoped (`affected = Some`,
     /// Nowhere to Run) `IgnoreHexproof` static present, a hexproof creature IS targetable.
     /// Proves the presence gate does not suppress a real grant (the index reports present,
     /// so the exact scan runs). Test C shares this fixture minus the statics as the
@@ -11881,15 +11883,15 @@ mod tests {
             .unwrap()
             .keywords
             .push(Keyword::Hexproof);
-        // Player-scoped IgnoreHexproof (Detection Tower form), controlled by P0.
-        let tower = create_object(
+        // Player-scoped IgnoreHexproof (no subject filter), controlled by P0.
+        let source = create_object(
             &mut state,
             CardId(50),
             PlayerId(0),
-            "Detection Tower".to_string(),
+            "Ignore Hexproof Source".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&tower).unwrap().static_definitions =
+        state.objects.get_mut(&source).unwrap().static_definitions =
             vec![StaticDefinition::new(StaticMode::IgnoreHexproof)].into();
         // Object-scoped IgnoreHexproof (Nowhere to Run form), controlled by P0.
         let nowhere = create_object(
@@ -11909,7 +11911,7 @@ mod tests {
         crate::game::layers::evaluate_layers(&mut state);
 
         assert!(
-            find_legal_targets(&state, &creature_filter(), PlayerId(0), tower)
+            find_legal_targets(&state, &creature_filter(), PlayerId(0), source)
                 .contains(&TargetRef::Object(c1)),
             "hexproof creature must stay targetable when IgnoreHexproof authorities are present"
         );

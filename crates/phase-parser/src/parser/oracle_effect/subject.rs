@@ -55,7 +55,7 @@ use super::super::oracle_static::{
     cant_block_object_mode, classify_block_exception, parse_additive_type_clause_modifications,
     parse_block_object_filter, parse_cant_attack_defended_scope_nom,
     parse_cant_be_activated_exemption_in_text, parse_chosen_qualifier_subject,
-    parse_continuous_modifications, parse_continuous_subject_filter,
+    parse_continuous_modifications, parse_continuous_subject_filter, parse_ignore_hexproof_static,
     parse_recipient_qualified_grants, parse_replacement_type_with_quoted_ability,
     parse_static_line, parse_static_line_multi, parse_targeting_bypass_tail,
     peel_compound_all_quantified_conjuncts, recipient_qualified_definitions,
@@ -3049,19 +3049,24 @@ fn try_parse_can_attack_with_defender(
 /// of spells and abilities [you control] as though it/they didn't have
 /// hexproof/shroud".
 ///
-/// FAILS CLOSED for every beneficiary/quality combination. The only runtime
-/// hook is the player-scoped `StaticMode::IgnoreHexproof` grant
-/// (`player_ignores_hexproof`), which carries no subject filter: it would widen
-/// "creatures your opponents control with hexproof" to every hexproof permanent
-/// an opponent controls, and `player_cannot_be_targeted_by` never consults it, so
-/// it cannot reach "your opponents" (Detection Tower). Until the grant can carry
-/// the subject filter and reach player hexproof, the clause is surfaced as a
-/// named gap so the card does not count as supported while wrong. The STATIC
-/// form ("… can be the target of … as though …") is parsed separately in
-/// `oracle_static` and is unaffected.
+/// The hexproof sentence (Detection Tower) is the static form held by the ability's
+/// controller for the duration, so `parse_ignore_hexproof_static` reads it and
+/// `player_held_static_grant` keeps its subject and beneficiary together in one
+/// definition. CR 611.2c: the rule changes no characteristics, so the subject stays
+/// live and covers creatures that arrive later.
+///
+/// Every other combination FAILS CLOSED as a named gap: a shroud bypass, and one
+/// that serves "spells and abilities controlled by target player" (Autumn Willow),
+/// have no runtime form. Recognizing the sentence here keeps it from being read as a
+/// grant of the keyword it ignores.
 fn try_parse_targeting_bypass_clause(text: &str) -> Option<ParsedEffectClause> {
     let (text, duration) = strip_leading_duration(text);
     let lower = text.to_lowercase();
+    if let Some([definition]) = parse_ignore_hexproof_static(&TextPair::new(text, &lower), text)
+        .and_then(|definitions| <[StaticDefinition; 1]>::try_from(definitions).ok())
+    {
+        return Some(super::player_held_static_grant(definition, duration));
+    }
     let (tail, _subject_lower) = take_until::<_, _, OracleError<'_>>(" can be the target")
         .parse(lower.as_str())
         .ok()?;
