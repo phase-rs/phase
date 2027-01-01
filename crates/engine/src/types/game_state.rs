@@ -30325,9 +30325,11 @@ pub enum PersistedRestoreError {
     #[error("RESTORE_INCOMPATIBLE_TOKEN_CREATOR: This saved game was made by an earlier version of the game that did not record which permanent created each token. A permanent in this game affects only the tokens created with it, and the save does not show whether token {object_id:?} is one of them, so the game cannot be continued. Load a save from before that token was created or start a new game.")]
     LegacyTokenCreatorNotRestorable { object_id: ObjectId },
     /// CR 607.2c: a save of the same writers holds an ability that refers to the
-    /// tokens created with its source, already waiting or resolving, and does not
-    /// show which object that is or how much of the instruction was followed.
-    #[error("RESTORE_INCOMPATIBLE_TOKEN_CREATOR: This saved game was made by an earlier version of the game that did not record which permanent created each token. An ability of {source_id:?} that affects only the tokens created with its source is already waiting or resolving, and the save does not show which tokens those are, so the game cannot be continued. Load a save from before that ability triggered or start a new game.")]
+    /// tokens created with its source and cannot be put into its current form: it is
+    /// already waiting or resolving and the save does not show which object that is or
+    /// how much of the instruction was followed, or a copy has it in a form its card
+    /// no longer has, or would get it back when an open cast is canceled.
+    #[error("RESTORE_INCOMPATIBLE_TOKEN_CREATOR: This saved game was made by an earlier version of the game that did not record which permanent created each token. An ability of {source_id:?} that affects only the tokens created with its source is waiting, resolving or held by a copy, and the save does not show which tokens those are, so the game cannot be continued. Load a save from before that ability or copy appeared or start a new game.")]
     LegacyCreatedTokenAbilityNotRestorable { source_id: ObjectId },
     /// CR 608.2c + CR 603.2c: a discard instruction paused at a replacement
     /// choice by a writer that did not record who owns its trigger

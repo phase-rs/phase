@@ -12,13 +12,16 @@ are in P1's precombat main phase of turn 3 (the game starts in P0's turn 2) with
   so the journal no longer records how the two Soldiers were made.
 - artisans_same_turn_soldiers: the same board, with Raise the Alarm cast in P1's turn.
   P1 has two Forests and Grizzly Bears in hand.
-The other two come from the second program below.
+The other three come from the second program below.
 - stairwell_cleanup_waiting: P1's end step of turn 3, with Tombstone Stairwell's "destroy all
   tokens created with this enchantment" trigger on the stack. One Tombspawn for P0, two for P1,
   and two Soldiers that P0 made with Raise the Alarm the same turn.
 - arcane_artisan_delayed_exile: P0's precombat main phase of turn 2. P0's Arcane Artisan made a
   Grizzly Bears token and died to Murder, and its delayed exile waits for the end step. Two
   Soldiers are on the battlefield.
+- artisans_token_copy: P1's precombat main phase of turn 3. That turn P0 made a token copy of its
+  Faerie Artisans with Cackling Counterpart, and two Soldiers with Raise the Alarm. P1 has
+  Grizzly Bears in hand.
 
 GameScenario with real cards from the tag's integration database, public actions and
 real turns. No engine changes or edits to the serialized state. The writer captures the
@@ -52,6 +55,12 @@ Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/stairwell_tombspawn.
   gzip SHA-256: e497822e55cdacc718658317682aba9f17adcae3e4443b9e869ed29ffcd5af76
   uncompressed JSON: 179368 bytes, SHA-256
     5f31ac1643b0de3572475955778e27063ecc42cfca7c332d05f511a98c2848e6
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/artisans_token_copy.json.gz
+  gzip size: 15696 bytes
+  gzip SHA-256: 72313915e8f39d73a74cc1cd6d28ca479a2d7ad71220cacc5ab03290d6d22501
+  uncompressed JSON: 178721 bytes, SHA-256
+    fa158fc66aabe5db380a81b6ecfa11c38b63231276cdfbf22f8bbf9226e1fd0a
 
 Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/arcane_artisan_delayed_exile.json.gz
   gzip size: 26620 bytes
@@ -423,4 +432,25 @@ fn generate() {
     r.advance_until_stack_empty();
     assert_eq!(r.state().delayed_triggers.len(), 1);
     save(&mut r, "arcane_artisan_delayed_exile");
+
+    // Cackling Counterpart's token copy of Faerie Artisans, beside Soldiers of this turn.
+    let mut s = board(
+        db,
+        &["Faerie Artisans"],
+        &["Cackling Counterpart", "Raise the Alarm"],
+    );
+    s.add_real_card(P1, "Grizzly Bears", Zone::Hand, db);
+    let mut r = s.build();
+    engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+    let [artisans, counterpart, alarm] =
+        ["Faerie Artisans", "Cackling Counterpart", "Raise the Alarm"].map(|n| find(&r, n));
+    play_until_main(&mut r, P1);
+    r.act(GameAction::PassPriority).unwrap();
+    fund(&mut r, P0);
+    r.cast(counterpart).target_object(artisans).commit();
+    r.advance_until_stack_empty();
+    assert_eq!(tokens(&r, P0, "Faerie Artisans"), 1);
+    fund(&mut r, P0);
+    cast_alarm(&mut r, alarm);
+    save(&mut r, "artisans_token_copy");
 }

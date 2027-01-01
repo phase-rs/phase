@@ -7,7 +7,7 @@ use crate::game::game_object::{
 };
 use crate::types::ability::{
     AbilityProvenance, ContinuousModification, Duration, Effect, FilterProp, ResolvedAbility,
-    TriggerDefinition, TriggerDefinitionOccurrenceRef,
+    TargetFilter, TriggerDefinition, TriggerDefinitionOccurrenceRef,
 };
 use crate::types::ability_visit::effects_mut;
 use crate::types::card::{CardFace, PrintedCardRef};
@@ -990,15 +990,29 @@ pub(crate) fn settle_tokens_of_open_reversals(
     state: &mut GameState,
     db: Option<&CardDatabase>,
 ) -> Result<(), PersistedRestoreError> {
-    let Some(unlinked) = state
+    let unlinked = state
         .objects
         .values()
         .find(|object| object.is_token && object.linked_ability_source.is_none())
-        .map(|object| object.id)
-    else {
-        return Ok(());
-    };
+        .map(|object| object.id);
     for board in crate::game::engine_casting::boards_after_cancel(state) {
+        if let Some((mut board, db)) = board.as_ref().ok().cloned().zip(db) {
+            // CR 707.2: a copy paid as a cost has its copied abilities only in the
+            // inverse edits, which would bring them back in their older form.
+            let stale = restore_copiable_triggers(&mut board, db)
+                .into_iter()
+                .find(|(_, found)| {
+                    !matches!(found, SavedInstruction::Current | SavedInstruction::Other)
+                });
+            if let Some((source_id, _)) = stale {
+                return Err(
+                    PersistedRestoreError::LegacyCreatedTokenAbilityNotRestorable { source_id },
+                );
+            }
+        }
+        let Some(unlinked) = unlinked else {
+            continue;
+        };
         let Ok(mut board) = board else {
             // An inverse that cannot be applied cannot be judged, which matters
             // only if a permanent it might return reads the link.
@@ -1066,7 +1080,7 @@ struct CreatedTokenInstructions {
 
 struct LinkedInstruction {
     current: Effect,
-    /// How v0.156.0 and earlier serialized it: without "created with" in its filters.
+    /// See [`older_form`].
     older: serde_json::Value,
 }
 
@@ -1074,8 +1088,10 @@ struct LinkedInstruction {
 enum SavedInstruction {
     /// It does not refer to the tokens created with its source.
     Other,
-    /// It does, and now does so in the current form.
-    Linked,
+    /// It does, and already had the current form.
+    Current,
+    /// It does, and was put into the current form.
+    Converted,
     /// It acts on tokens, but is no instruction the card has now.
     Unrecognized,
 }
@@ -1099,23 +1115,48 @@ fn has_filter_property(instruction: &serde_json::Value, property: &serde_json::V
     }
 }
 
-/// Removes `property` from every filter in the serialized `instruction`.
-fn remove_filter_property(instruction: &mut serde_json::Value, property: &serde_json::Value) {
-    match instruction {
-        serde_json::Value::Object(fields) => fields
-            .values_mut()
-            .for_each(|field| remove_filter_property(field, property)),
-        serde_json::Value::Array(items) => {
-            items.retain(|item| item != property);
-            items
-                .iter_mut()
-                .for_each(|item| remove_filter_property(item, property));
+/// How v0.156.0 and earlier serialized `instruction`: without "created with" in its
+/// filters, and with "other" as "other than the source" where it means "other than the
+/// token just created" (Faerie Artisans).
+fn older_form(instruction: &Effect) -> serde_json::Value {
+    fn age(instruction: &mut serde_json::Value, aged: &AgedProperties) {
+        match instruction {
+            serde_json::Value::Object(fields) => {
+                fields.values_mut().for_each(|field| age(field, aged));
+            }
+            serde_json::Value::Array(items) => {
+                items.retain(|item| *item != aged.created_by_source);
+                for item in items {
+                    if *item == aged.other_than_created {
+                        *item = aged.other_than_source.clone();
+                    } else {
+                        age(item, aged);
+                    }
+                }
+            }
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::String(_) => {}
         }
-        serde_json::Value::Null
-        | serde_json::Value::Bool(_)
-        | serde_json::Value::Number(_)
-        | serde_json::Value::String(_) => {}
     }
+    struct AgedProperties {
+        created_by_source: serde_json::Value,
+        other_than_created: serde_json::Value,
+        other_than_source: serde_json::Value,
+    }
+    let mut older = serialized(instruction);
+    age(
+        &mut older,
+        &AgedProperties {
+            created_by_source: serialized(&FilterProp::CreatedBySource),
+            other_than_created: serialized(&FilterProp::DistinctFrom {
+                reference: Box::new(TargetFilter::LastCreated),
+            }),
+            other_than_source: serialized(&FilterProp::Another),
+        },
+    );
+    older
 }
 
 fn serialized<T: Serialize>(value: &T) -> serde_json::Value {
@@ -1139,12 +1180,10 @@ impl CreatedTokenInstructions {
         };
         for mut trigger in face.triggers.iter().cloned() {
             let _ = effects_mut::visit_trigger(&mut trigger, &mut |effect: &mut Effect| {
-                let mut older = serialized(effect);
-                if has_filter_property(&older, &property) {
-                    remove_filter_property(&mut older, &property);
+                if has_filter_property(&serialized(effect), &property) {
                     instructions.linked.push(LinkedInstruction {
                         current: effect.clone(),
-                        older,
+                        older: older_form(effect),
                     });
                 } else {
                     instructions.others.push(effect.clone());
@@ -1163,14 +1202,13 @@ impl CreatedTokenInstructions {
         if self.others.contains(saved) || !self.linked.iter().any(same_kind) {
             return SavedInstruction::Other;
         }
+        if self.linked.iter().any(|linked| linked.current == *saved) {
+            return SavedInstruction::Current;
+        }
         let older = serialized(saved);
-        let linked = self
-            .linked
-            .iter()
-            .find(|linked| linked.older == older || linked.current == *saved);
-        if let Some(linked) = linked {
+        if let Some(linked) = self.linked.iter().find(|linked| linked.older == older) {
             *saved = linked.current.clone();
-            SavedInstruction::Linked
+            SavedInstruction::Converted
         } else if has_filter_property(&older, &serialized(&FilterProp::Token)) {
             SavedInstruction::Unrecognized
         } else {
@@ -1214,38 +1252,35 @@ fn trigger_card<'a>(
     }
 }
 
-/// CR 607.2c: gives the triggers of an older save that refer to the tokens created with
-/// their source the current form, which refers to no others. Refreshing a printed face
-/// does this for the card itself. Tokens, copies and mutated permanents keep their saved
-/// triggers.
-fn restore_saved_triggers(state: &mut GameState, db: &CardDatabase) {
-    let instructions = |card: Option<&PrintedCardRef>| {
-        CreatedTokenInstructions::of(db.get_face_by_printed_ref(card?)?)
-    };
-    for (_, object) in state.objects.iter_mut() {
+/// The instructions of `card` that refer to the tokens created with it.
+fn created_token_instructions(
+    card: Option<&PrintedCardRef>,
+    db: &CardDatabase,
+) -> Option<CreatedTokenInstructions> {
+    CreatedTokenInstructions::of(db.get_face_by_printed_ref(card?)?)
+}
+
+/// CR 607.2c + CR 707.2: gives the copiable triggers of an older save that refer to the
+/// tokens created with their source the current form, which refers to no others.
+/// Refreshing a printed face does this for the card itself. Tokens, copies and mutated
+/// permanents keep their saved triggers. Returns what each instruction turned out to be,
+/// with the object that has it.
+fn restore_copiable_triggers(
+    state: &mut GameState,
+    db: &CardDatabase,
+) -> Vec<(ObjectId, SavedInstruction)> {
+    let mut found = Vec::new();
+    for (id, object) in state.objects.iter_mut() {
         let origins = crate::game::printed_cards::base_trigger_printed_origins(object);
         for (slot, origin) in origins.iter().enumerate() {
             let card = origin.as_ref().map(|origin| &origin.printed_ref);
-            if let Some(instructions) = instructions(card) {
+            if let Some(instructions) = created_token_instructions(card, db) {
                 if let Some(trigger) =
                     Arc::make_mut(&mut object.base_trigger_definitions).get_mut(slot)
                 {
-                    instructions.restore_trigger(trigger);
+                    let restored = instructions.restore_trigger(trigger);
+                    found.extend(restored.into_iter().map(|restored| (*id, restored)));
                 }
-            }
-        }
-        for index in 0..object.trigger_definitions.len() {
-            let instructions = instructions(trigger_card(
-                object
-                    .trigger_definitions
-                    .get(index)
-                    .map(|entry| &entry.occurrence),
-                object.printed_ref.as_ref(),
-            ));
-            if let Some((instructions, entry)) =
-                instructions.zip(object.trigger_definitions.get_mut(index))
-            {
-                instructions.restore_trigger(&mut entry.definition);
             }
         }
     }
@@ -1261,13 +1296,48 @@ fn restore_saved_triggers(state: &mut GameState, db: &CardDatabase) {
                     .and_then(Option::as_ref)
                     .map(|origin| &origin.printed_ref)
                     .or(display.printed_ref.as_ref());
-                if let Some(instructions) = instructions(card) {
-                    instructions
+                if let Some(instructions) = created_token_instructions(card, db) {
+                    let restored = instructions
                         .restore_trigger(&mut Arc::make_mut(&mut values.trigger_definitions)[slot]);
+                    let source = effect.source_id;
+                    found.extend(restored.into_iter().map(|restored| (source, restored)));
                 }
             }
         }
     }
+    found
+}
+
+/// CR 607.2c: [`restore_copiable_triggers`], and the same for the triggers the layers
+/// derived from them. Refuses the save when a copy has an instruction about tokens that
+/// its card does not have now.
+fn restore_saved_triggers(
+    state: &mut GameState,
+    db: &CardDatabase,
+) -> Result<(), PersistedRestoreError> {
+    let unrecognized = restore_copiable_triggers(state, db)
+        .into_iter()
+        .find(|(_, found)| matches!(found, SavedInstruction::Unrecognized));
+    if let Some((source_id, _)) = unrecognized {
+        return Err(PersistedRestoreError::LegacyCreatedTokenAbilityNotRestorable { source_id });
+    }
+    for (_, object) in state.objects.iter_mut() {
+        for index in 0..object.trigger_definitions.len() {
+            let card = trigger_card(
+                object
+                    .trigger_definitions
+                    .get(index)
+                    .map(|entry| &entry.occurrence),
+                object.printed_ref.as_ref(),
+            );
+            if let Some((instructions, entry)) =
+                created_token_instructions(card, db).zip(object.trigger_definitions.get_mut(index))
+            {
+                instructions.restore_trigger(&mut entry.definition);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// CR 607.2c + CR 113.7a: the same for the triggered abilities that already exist
@@ -1320,9 +1390,12 @@ fn restore_waiting_abilities(
                 PersistedRestoreError::LegacyCreatedTokenAbilityNotRestorable { source_id },
             );
         }
-        Ok(found
-            .iter()
-            .any(|found| matches!(found, SavedInstruction::Linked)))
+        Ok(found.iter().any(|found| {
+            matches!(
+                found,
+                SavedInstruction::Current | SavedInstruction::Converted
+            )
+        }))
     };
 
     let resolving = state
@@ -1426,7 +1499,7 @@ pub(crate) fn settle_created_token_readers(
 ) -> Result<(), PersistedRestoreError> {
     let waiting = match db {
         Some(db) => {
-            restore_saved_triggers(state, db);
+            restore_saved_triggers(state, db)?;
             restore_waiting_abilities(state, db)?
         }
         None => Vec::new(),
@@ -1826,8 +1899,9 @@ pub(crate) mod legacy_token_link_tests {
         ResolvedStackRemovalCommand, ResolvedTokenCreationCommand,
     };
 
-    /// Removes the "created with" property and the token links from serialized state, as v0.156.0
-    /// and earlier wrote it. Returns how many properties it removed.
+    /// Removes the "created with" property and the token links from serialized state, and writes
+    /// Faerie Artisans' "other" as `Another`, as v0.156.0 and earlier did. Returns how many
+    /// "created with" properties it removed.
     pub(crate) fn strip_created_with(value: &mut serde_json::Value) -> usize {
         match value {
             serde_json::Value::Object(map) => {
@@ -1837,6 +1911,13 @@ pub(crate) mod legacy_token_link_tests {
             serde_json::Value::Array(items) => {
                 let before = items.len();
                 items.retain(|item| item["type"] != "CreatedBySource");
+                if items.len() < before {
+                    for item in items.iter_mut() {
+                        if item["type"] == "DistinctFrom" {
+                            *item = serde_json::json!({ "type": "Another" });
+                        }
+                    }
+                }
                 before - items.len() + items.iter_mut().map(strip_created_with).sum::<usize>()
             }
             _ => 0,

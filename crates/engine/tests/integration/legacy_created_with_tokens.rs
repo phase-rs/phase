@@ -1,5 +1,5 @@
 //! CR 607.2c: saves of the released v0.154.0 writer, which did not record which object's ability
-//! created a token, restored under the "created with" abilities that read that link. Its five
+//! created a token, restored under the "created with" abilities that read that link. Its six
 //! frozen saves are described in fixtures/legacy_saves/v0_154_0.provenance. Every row restores
 //! through the host path, which refreshes the printed faces and so installs the current abilities.
 
@@ -7,16 +7,17 @@ use std::sync::{Arc, LazyLock};
 
 use engine::database::card_db::CardDatabase;
 use engine::game::game_object::{GameObject, ObjectIncarnationRefExt};
+use engine::game::merge::MergeSide;
 use engine::game::printed_cards::{
     install_card_db, rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{CharacteristicSetRef, FaceDownCause, TargetRef};
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::game_state::{
-    is_incompatible_save_refusal, CastPaymentMode, GameState, PayCostKind, PersistedGameState,
-    PersistedRestoreError, PersistedRestoreFinalization, WaitingFor,
+    is_incompatible_save_refusal, CastPaymentMode, CastingVariant, GameState, PayCostKind,
+    PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::keywords::Keyword;
@@ -38,6 +39,9 @@ const CLEANUP_WAITING: &[u8] =
     include_bytes!("../fixtures/legacy_saves/v0_154_0/stairwell_cleanup_waiting.json.gz");
 const DELAYED_EXILE: &[u8] =
     include_bytes!("../fixtures/legacy_saves/v0_154_0/arcane_artisan_delayed_exile.json.gz");
+
+const TOKEN_COPY: &[u8] =
+    include_bytes!("../fixtures/legacy_saves/v0_154_0/artisans_token_copy.json.gz");
 
 const ARTISANS: &str = "Faerie Artisans";
 const BEARS: &str = "Grizzly Bears";
@@ -111,7 +115,8 @@ fn saved_permanents<'a>(save: &'a Value, name: &str) -> Vec<&'a Value> {
 }
 
 /// `save` as the released writer wrote the same board: without the envelope marker, the token
-/// links, the record of a merged permanent's own triggers and the "created with" property.
+/// links, the record of a merged permanent's own triggers and the "created with" property, and with
+/// Faerie Artisans' "other" as `Another`.
 fn as_old_writer(save: &Value) -> Value {
     fn age(value: &mut Value) {
         match value {
@@ -121,7 +126,16 @@ fn as_old_writer(save: &Value) -> Value {
                 map.values_mut().for_each(age);
             }
             Value::Array(items) => {
+                let current = items.len();
                 items.retain(|item| item["type"] != "CreatedBySource");
+                if items.len() < current {
+                    for item in items
+                        .iter_mut()
+                        .filter(|item| item["type"] == "DistinctFrom")
+                    {
+                        *item = json!({ "type": "Another" });
+                    }
+                }
                 items.iter_mut().for_each(age);
             }
             _ => {}
@@ -472,6 +486,94 @@ fn an_older_save_made_while_the_source_is_leaving_is_refused() {
     let saved = save(&runner);
     assert_eq!(refused_ability(&as_old_writer(&saved)), dual_nature);
     restore(&saved).expect("a current save restores");
+}
+
+/// CR 707.2 + CR 607.2c: Cackling Counterpart's token copy of Faerie Artisans is no printed card to
+/// refresh. The released writer saved its "exile all other tokens created with this creature" as
+/// "exile every other token".
+#[test]
+fn released_save_with_a_token_copy_of_the_artisans_spares_other_tokens() {
+    let save = released(TOKEN_COPY);
+    let copies = saved_permanents(&save, ARTISANS);
+    let [copy] = copies
+        .iter()
+        .filter(|artisans| artisans["is_token"] == true)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("one token copy");
+    };
+    assert!(copy.to_string().contains("ChangeZoneAll") && !reads_created_tokens(copy));
+    let copy = ObjectId(copy["id"].as_u64().unwrap());
+
+    let mut runner = restore(&save).expect("the save restores");
+    assert!(reads_created_tokens(&runner.state().objects[&copy]));
+    let before = soldiers(&runner);
+    fund(&mut runner, P1);
+    let bears = hand_card(&runner, P1, BEARS);
+    cast(&mut runner, P1, bears, None);
+    assert_eq!(tokens(&runner, P0, BEARS).len(), 2, "one for each Artisans");
+    assert!(on_battlefield(&runner, copy));
+    assert_eq!(soldiers(&runner), before);
+}
+
+/// CR 702.140e: the same for Faerie Artisans under Gemrazer, whose abilities come from the merge.
+#[test]
+fn an_older_save_of_a_mutated_artisans_spares_other_tokens() {
+    let mut runner = board(&[ARTISANS], &["Gemrazer", "Raise the Alarm"]);
+    let artisans = permanent(&runner, ARTISANS);
+    let gemrazer = hand_card(&runner, P0, "Gemrazer");
+    give_priority(&mut runner, P0);
+    fund(&mut runner, P0);
+    runner
+        .cast(gemrazer)
+        .casting_variant(CastingVariant::Mutate)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(artisans)
+        .commit();
+    runner.pass_both_players();
+    runner
+        .act(GameAction::ChooseMutateMergeSide {
+            side: MergeSide::Top,
+        })
+        .expect("place the spell");
+    settle(&mut runner);
+    assert_eq!(runner.state().objects[&artisans].name, "Gemrazer");
+    play_until(&mut runner, P1, Phase::PreCombatMain);
+    p0_casts(&mut runner, "Raise the Alarm", None);
+    let made = soldiers(&runner);
+
+    let mut runner = restore(&as_old_writer(&save(&runner))).expect("the older save restores");
+    for name in [GIANT, "Goblin Piker"] {
+        fund(&mut runner, P1);
+        let creature = hand_card(&runner, P1, name);
+        cast(&mut runner, P1, creature, None);
+        only(tokens(&runner, P0, name));
+    }
+    assert_eq!(tokens(&runner, P0, GIANT), vec![], "its own token");
+    assert_eq!(soldiers(&runner), made);
+}
+
+/// CR 707.2 + CR 734.1: a Phantasmal Image sacrificed to Kaervek's Spite has its copied ability only
+/// in the record that canceling the cast would apply, in its older form.
+#[test]
+fn an_older_save_whose_cancelled_cast_would_return_a_copy_is_refused() {
+    for copied in [ARTISANS, "Tetravus"] {
+        let mut runner = board(&[copied], &["Phantasmal Image", SPITE, GIANT, BEARS]);
+        let real = permanent(&runner, copied);
+        let image = hand_card(&runner, P0, "Phantasmal Image");
+        fund(&mut runner, P0);
+        runner
+            .cast(image)
+            .replacement_choice(0)
+            .copy_target(real)
+            .resolve();
+        settle(&mut runner);
+        assert_eq!(runner.state().objects[&image].name, copied, "reach");
+        spite_at_the_discard(&mut runner, &[real, image]);
+        let saved = save(&runner);
+        assert_eq!(refused_ability(&as_old_writer(&saved)), image, "{copied}");
+        restore(&saved).expect("a current save restores");
+    }
 }
 
 #[test]
