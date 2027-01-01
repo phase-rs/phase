@@ -96,15 +96,40 @@ fn recipients(pair: [ObjectId; 2], opponents: &[PlayerId]) -> Vec<TargetRef> {
     players.chain(pair.map(TargetRef::Object)).collect()
 }
 
-// CR 603.3d + CR 608.2b: losing either target leaves the other
-// instruction intact. Even a walker you control is a legal second target.
+// CR 603.3d: the trigger needs every target in `slots`, and the choice being
+// made now offers exactly the same ones for the slot at `current`.
+fn offers(r: &GameRunner, who: PlayerId, slots: &[Vec<TargetRef>], current: usize) {
+    let WaitingFor::TriggerTargetSelection {
+        player,
+        target_slots,
+        selection,
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!("{:?}", r.state().waiting_for)
+    };
+    assert_eq!(*player, who);
+    assert_eq!(target_slots.len(), slots.len());
+    for (slot, expected) in target_slots.iter().zip(slots) {
+        assert!(!slot.optional);
+        exact(&slot.legal_targets, expected);
+    }
+    assert_eq!(selection.current_slot, current);
+    exact(&selection.current_legal_targets, &slots[current]);
+}
+
+// CR 603.3d + CR 608.2b: losing either target, or control of the creature,
+// leaves the other instruction intact. Even a walker you control is a legal
+// second target. CR 608.2h: a Manticore that left still deals the damage.
 #[test]
 fn manticore_checks_each_target_independently() {
-    for (walker, bounce_first, bounce_second) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (true, false, true),
+    for (walker, response) in [
+        (false, None),
+        (true, None),
+        (false, Some((P0, "Disperse", 0))),
+        (true, Some((P0, "Disperse", 1))),
+        (false, Some((P0, "Disperse", 2))),
+        (true, Some((P1, "Ray of Command", 0))),
     ] {
         let mut s = three();
         let m = card(&mut s, P0, "Manticore of the Gauntlet", Zone::Hand);
@@ -112,51 +137,50 @@ fn manticore_checks_each_target_independently() {
         let steal = card(&mut s, P0, "Mind Control", Zone::Hand);
         let enemy = card(&mut s, P2, "Hill Giant", Zone::Battlefield);
         let pair = walkers(&mut s);
-        let bounce = card(&mut s, P0, "Disperse", Zone::Hand);
+        let response = response.map(|(player, name, hit)| {
+            let id = [body, pair[0], m][hit];
+            (player, card(&mut s, player, name, Zone::Hand), id)
+        });
         let mut r = s.build();
         r.cast(steal).target_object(body).resolve();
         assert_complete(r.state());
         assert_eq!(r.state().objects[&body].controller, P0);
         r.cast(m).commit();
         round(&mut r);
-        let WaitingFor::TriggerTargetSelection {
-            player: P0,
-            target_slots,
-            ..
-        } = &r.state().waiting_for
-        else {
-            panic!("{:?}", r.state().waiting_for)
-        };
-        assert_eq!(target_slots.len(), 2);
-        assert!(target_slots.iter().all(|slot| !slot.optional));
-        exact(
-            &target_slots[0].legal_targets,
-            &[body, m].map(TargetRef::Object),
-        );
-        exact(&target_slots[1].legal_targets, &recipients(pair, &[P1, P2]));
+        let slots = [
+            [body, m].map(TargetRef::Object).to_vec(),
+            recipients(pair, &[P1, P2]),
+        ];
+        offers(&r, P0, &slots, 0);
         choose(&mut r, TargetRef::Object(body));
+        offers(&r, P0, &slots, 1);
         let target = if walker {
             TargetRef::Object(pair[0])
         } else {
             TargetRef::Player(P2)
         };
         choose(&mut r, target.clone());
-        if bounce_first || bounce_second {
-            let id = if bounce_first { body } else { pair[0] };
-            r.cast(bounce).target_object(id).commit();
+        if let Some((player, spell, id)) = response {
+            priority(&mut r, player);
+            r.cast(spell).target_object(id).commit();
             round(&mut r);
-            assert_eq!(zone(&r, id), Zone::Hand);
+            if player == P0 {
+                assert_eq!(zone(&r, id), Zone::Hand);
+            } else {
+                assert_eq!(r.state().objects[&id].controller, P1);
+            }
         }
-        if bounce_second {
+        let lost = |id| response.is_some_and(|(_, _, hit)| hit == id);
+        if lost(pair[0]) {
             resolve_damage(&mut r, m, &[]);
         } else {
             resolve_damage(&mut r, m, &[(m, target, 3)]);
         }
         assert_eq!(
             count(&r, body, CounterType::Minus1Minus1),
-            u32::from(!bounce_first)
+            u32::from(!lost(body))
         );
-        if !bounce_first {
+        if !lost(body) {
             assert_eq!(stats(&r, body), (2, 2));
         }
         for id in [m, enemy] {
@@ -168,7 +192,7 @@ fn manticore_checks_each_target_independently() {
         );
         assert_eq!(
             zone(&r, pair[0]),
-            if bounce_second {
+            if lost(pair[0]) {
                 Zone::Hand
             } else if walker {
                 Zone::Graveyard
@@ -197,22 +221,11 @@ fn manticore_requires_a_legal_damage_target_when_it_enters() {
         r.cast(m).commit();
         round(&mut r);
         if let Some(pair) = pair {
-            let WaitingFor::TriggerTargetSelection {
-                player: P0,
-                target_slots,
-                ..
-            } = &r.state().waiting_for
-            else {
-                panic!("{:?}", r.state().waiting_for)
-            };
-            assert_eq!(target_slots.len(), 2);
-            exact(
-                &target_slots[0].legal_targets,
-                &[m, friend].map(TargetRef::Object),
-            );
-            exact(&target_slots[1].legal_targets, &pair.map(TargetRef::Object));
+            let slots = [[m, friend], pair].map(|ids| ids.map(TargetRef::Object).to_vec());
+            offers(&r, P0, &slots, 0);
             let id = pair[0];
             choose(&mut r, TargetRef::Object(m));
+            offers(&r, P0, &slots, 1);
             choose(&mut r, TargetRef::Object(id));
             resolve_damage(&mut r, m, &[(m, TargetRef::Object(id), 3)]);
             assert_eq!(zone(&r, id), Zone::Graveyard);
@@ -236,18 +249,7 @@ fn reflect(
     target: TargetRef,
     amount: u32,
 ) {
-    let WaitingFor::TriggerTargetSelection {
-        player,
-        target_slots,
-        ..
-    } = &r.state().waiting_for
-    else {
-        panic!("{:?}", r.state().waiting_for)
-    };
-    assert_eq!(*player, controller);
-    assert_eq!(target_slots.len(), 1);
-    assert!(!target_slots[0].optional);
-    exact(&target_slots[0].legal_targets, &recipients(pair, opponents));
+    offers(r, controller, &[recipients(pair, opponents)], 0);
     let before: Vec<_> = r.state().players.iter().map(|p| (p.id, p.life)).collect();
     choose(r, target.clone());
     resolve_damage(r, source, &[(source, target.clone(), amount)]);
@@ -410,6 +412,26 @@ fn wall_of_souls_reflects_simultaneous_hits_from_two_sources_once() {
     reflect(&mut r, wall, pair, P1, &[P0], TargetRef::Player(P0), 4);
 }
 
+// CR 510.4 + CR 603.2c: each strike is its own event, so the second trigger
+// reflects one point and not the two marked by then.
+#[test]
+fn wall_of_souls_reflects_each_strike_of_a_double_striker_by_itself() {
+    let mut s = three();
+    let blade = card(&mut s, P0, "Boros Swiftblade", Zone::Battlefield);
+    let wall = card(&mut s, P1, "Wall of Souls", Zone::Battlefield);
+    let pair = walkers(&mut s);
+    let mut r = s.build();
+    attack(&mut r, &[blade], P1);
+    r.declare_blockers(&[(wall, blade)]).unwrap();
+    for (strike, target) in [(1, P2), (2, P0)] {
+        damage_round(&mut r, true, &[(blade, TargetRef::Object(wall), 1)]);
+        assert_eq!(marked(&r, wall), strike);
+        let target = TargetRef::Player(target);
+        reflect(&mut r, wall, pair, P1, &[P0, P2], target, 1);
+        assert_eq!(r.between_combat_damage_steps(), strike == 1);
+    }
+}
+
 // CR 115.1d: "target opponent or planeswalker" leaves out a battle that
 // entered through its own spell, for its controller and for its protector.
 #[test]
@@ -422,7 +444,9 @@ fn manticore_and_wall_of_souls_exclude_battles_from_their_damage_targets() {
     let pair = walkers(&mut s);
     let mut r = s.build();
     r.cast(siege).resolve();
-    assert_complete(r.state());
+    let choice = P1.0.to_string();
+    r.act(GameAction::ChooseOption { choice }).unwrap();
+    finish(&mut r);
     let battle = &r.state().objects[&siege];
     assert_eq!(
         (battle.zone, battle.protector()),
@@ -431,17 +455,13 @@ fn manticore_and_wall_of_souls_exclude_battles_from_their_damage_targets() {
     assert_eq!(battle.defense(Reader::Outside), Some(3));
     r.cast(m).commit();
     round(&mut r);
-    let WaitingFor::TriggerTargetSelection {
-        player: P0,
-        target_slots,
-        ..
-    } = &r.state().waiting_for
-    else {
-        panic!("{:?}", r.state().waiting_for)
-    };
-    assert_eq!(target_slots.len(), 2);
-    exact(&target_slots[1].legal_targets, &recipients(pair, &[P1]));
+    let slots = [
+        [giant, m].map(TargetRef::Object).to_vec(),
+        recipients(pair, &[P1]),
+    ];
+    offers(&r, P0, &slots, 0);
     choose(&mut r, TargetRef::Object(m));
+    offers(&r, P0, &slots, 1);
     choose(&mut r, TargetRef::Player(P1));
     resolve_damage(&mut r, m, &[(m, TargetRef::Player(P1), 3)]);
     attack(&mut r, &[giant], P1);
@@ -526,6 +546,26 @@ fn spirit_en_kor_orders_two_shields_against_separate_points() {
         ping(&mut r, third, TargetRef::Object(spirit));
         assert_eq!(marked(&r, spirit), 1);
     }
+}
+
+// CR 614.9: a destination that left the battlefield takes nothing, so the
+// whole hit stays on Spirit.
+#[test]
+fn spirit_en_kor_keeps_the_point_when_its_destination_has_left() {
+    let mut s = table();
+    let spirit = card(&mut s, P0, "Spirit en-Kor", Zone::Battlefield);
+    let guard = card(&mut s, P0, "Hill Giant", Zone::Battlefield);
+    let bounce = card(&mut s, P0, "Disperse", Zone::Hand);
+    let bolt = card(&mut s, P1, "Lightning Bolt", Zone::Hand);
+    let mut r = s.build();
+    r.activate(spirit, 0).target_object(guard).resolve();
+    r.cast(bounce).target_object(guard).resolve();
+    assert_complete(r.state());
+    assert_eq!(zone(&r, guard), Zone::Hand);
+    priority(&mut r, P1);
+    r.cast(bolt).target_object(spirit).commit();
+    resolve_damage(&mut r, bolt, &[(bolt, TargetRef::Object(spirit), 3)]);
+    assert_eq!(zone(&r, spirit), Zone::Graveyard);
 }
 
 // CR 614.9 + CR 616.1: two choices redirect separate points from
@@ -699,6 +739,32 @@ fn moments_peace_and_vine_snare_cover_both_steps_until_cleanup() {
         damage_round(&mut r, true, &[(blade, TargetRef::Player(P0), 1)]);
         end_combat(&mut r);
         assert_eq!(r.life(P0), 18);
+    }
+}
+
+// CR 611.2c + CR 615.1: preventing damage changes no object, so a creature
+// that arrives after the spell resolved is covered as source and recipient.
+#[test]
+fn moments_peace_and_vine_snare_cover_a_creature_that_arrives_later() {
+    for name in ["Moment's Peace", "Vine Snare"] {
+        let mut s = table();
+        let fog = card(&mut s, P1, name, Zone::Hand);
+        let viper = card(&mut s, P1, "Ambush Viper", Zone::Hand);
+        let giant = card(&mut s, P0, "Hill Giant", Zone::Battlefield);
+        let mut r = s.build();
+        priority(&mut r, P1);
+        r.cast(fog).resolve();
+        assert_complete(r.state());
+        priority(&mut r, P1);
+        r.cast(viper).resolve();
+        assert_complete(r.state());
+        attack(&mut r, &[giant], P1);
+        r.declare_blockers(&[(viper, giant)]).unwrap();
+        damage_round(&mut r, true, &[]);
+        end_combat(&mut r);
+        for id in [giant, viper] {
+            assert_eq!((zone(&r, id), marked(&r, id)), (Zone::Battlefield, 0));
+        }
     }
 }
 
