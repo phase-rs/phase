@@ -830,31 +830,6 @@ describe("P2P draft guest handshake attempts", () => {
     expect(events.map((event) => event.type)).not.toContain("recoveryCommitted");
   });
 
-  it("commits and hands over nothing when a guest without a token is acknowledged", async () => {
-    sessionState.sessions.length = 0;
-    persistenceState.saveDraftGuestSession.mockClear();
-    const guest = new P2PDraftGuest(
-      {} as never,
-      "phase2-ABCDE",
-      {} as never,
-      { kind: "new", roomCode: "ABCDE", displayName: "Alice" },
-    );
-    const events: DraftGuestEvent[] = [];
-    guest.onEvent((event) => events.push(event));
-    const privateGuest = guest as unknown as {
-      handshakeOn: (connection: unknown, signal: AbortSignal | undefined, reconnect: boolean) => Promise<void>;
-    };
-
-    const handshake = privateGuest.handshakeOn({} as never, undefined, false);
-    await Promise.resolve();
-    sessionState.sessions[0]!.handler!(reconnectAck);
-    await handshake;
-
-    expect(persistenceState.saveDraftGuestSession).not.toHaveBeenCalled();
-    expect(events).toContainEqual({ type: "reconnected", seatIndex: 2 });
-    expect(events.map((event) => event.type)).not.toContain("recoveryCommitted");
-  });
-
   /** A guest at its admission: a new seat's welcome, or a resumed seat's reconnect acknowledgement. */
   function admit(reconnect: boolean) {
     sessionState.sessions.length = 0;

@@ -61,11 +61,11 @@ use crate::types::ability::{
     CombatRelationSubject, Comparator, ContinuousModification, CopyManaValueLimit,
     CopyRetargetPermission, DamageAssignmentBasis, DamageModification, DelayedTriggerCondition,
     Duration, Effect, FilterProp, ManaProduction, ModalSelectionConstraint, OpponentMayScope,
-    ParsedCondition, PerPlayerScope, PlayerFilter, QuantityExpr, QuantityRef, ReplacementCondition,
-    ReplacementDefinition, ReplacementMode, RestrictionExpiry, SpellStackToGraveyardReplacement,
-    StaticCondition, StaticDefinition, TargetFilter, TargetReadOrigin, ThisWayCause, TieResolution,
-    TriggerCondition, TriggerConstraint, TriggerDefinition, TypeFilter, UnlessPayScaling,
-    VoteSubject, VoteTally, ZoneOwner,
+    ParsedCondition, PerPlayerScope, PlayerFilter, PlayerScope, QuantityExpr, QuantityRef,
+    ReplacementCondition, ReplacementDefinition, ReplacementMode, RestrictionExpiry,
+    SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition, TargetFilter,
+    TargetReadOrigin, ThisWayCause, TieResolution, TriggerCondition, TriggerConstraint,
+    TriggerDefinition, TypeFilter, UnlessPayScaling, VoteSubject, VoteTally, ZoneOwner,
 };
 use crate::types::ability::{HistoryWindow, TurnWindow};
 use crate::types::ability_visit::nodes::visit_ability_def as visit_ability_def_nodes;
@@ -295,7 +295,7 @@ pub(crate) fn check_swallowed_clauses(
         detect_combat_pairing_relation(&cleaned, fragment, &evidence, &mut found);
         detect_cast_mana_source_qualifier(&cleaned, fragment, &evidence, &mut found);
         detect_duration_next_turn(&cleaned, fragment, &evidence, &mut found);
-        detect_optional_may_have(&cleaned, fragment, &evidence, &mut found);
+        detect_optional_may_have(&cleaned, fragment, &scoped, &evidence, &mut found);
         detect_apnap(&cleaned, fragment, &scoped, &mut found);
         detect_modal_dynamic_max_dropped(&cleaned, fragment, &evidence, &mut found);
         detect_damage_subject_conjunction(&cleaned, fragment, &scoped, &mut found);
@@ -5333,7 +5333,12 @@ fn player_counter_difference_guard(sentence: &str, def: &AbilityDefinition) -> O
         && def.multi_target.is_none()
         && **inner
             == QuantityExpr::Ref {
-                qty: QuantityRef::TargetControllerCounter { kind },
+                qty: QuantityRef::SinglePlayerCounter {
+                    kind,
+                    player: PlayerScope::ParentObjectTarget {
+                        possession: crate::types::ability::PossessionAxis::Controller,
+                    },
+                },
             })
     .then_some(())
 }
@@ -7051,6 +7056,7 @@ fn detect_duration_next_turn(
 fn detect_optional_may_have(
     cleaned: &str,
     original: &str,
+    parsed: &ParsedAbilities,
     evidence: &UnitEvidence,
     diagnostics: &mut Vec<OracleDiagnostic>,
 ) {
@@ -7064,7 +7070,7 @@ fn detect_optional_may_have(
     // CR 603.5. THREE of this detector's six markers were DEAD — `Causative`,
     // `HaveCausative` and `HaveItVerb` name no type in the engine (0 pool hits each), so
     // half its evidence list could never have matched anything. Its real evidence is only
-    // the three carriers below.
+    // the typed carriers below.
     if evidence.any::<AbilityDefinition>(|d| d.optional) {
         return;
     }
@@ -7080,6 +7086,18 @@ fn detect_optional_may_have(
     // per-combat player decision.
     if evidence.any::<ContinuousModification>(|m| {
         matches!(m, ContinuousModification::AssignDamageAsThoughUnblocked)
+    }) {
+        return;
+    }
+    // CR 118.9: "rather than pay this spell's mana cost, you may have an opponent gain 3 life"
+    // (Invigorate) is an alternative cost, so the choice lives on the casting option, not on
+    // `def.optional`. Only a cost that acts on another player represents "have"; any other
+    // casting option leaves the clause swallowed.
+    if parsed.casting_options.iter().any(|option| {
+        option
+            .cost
+            .as_ref()
+            .is_some_and(|cost| cost.player_recipient_cost().is_some())
     }) {
         return;
     }
@@ -8234,21 +8252,22 @@ this way, shuffle if you sang a song the whole time you were searching and shuff
     /// `DynamicQty` reports the rejected operand.
     #[test]
     fn dynamic_qty_swallow_carries_the_rejected_operand() {
-        // Phyresis Outbreak. The operand is spanned by the marker's own
+        // Lethal Exploit. The operand is spanned by the marker's own
         // `OperandSpan` and bounded by its own `end_bounds`; a hand-rolled split
         // would produce a different string.
         let parsed = parse_named(
-            "Each opponent gets a poison counter. Then each creature your opponents control \
-             gets -1/-1 until end of turn for each poison counter its controller has.",
-            "Phyresis Outbreak",
-            &["Sorcery"],
+            "Target creature gets -2/-2 until end of turn. It gets an additional -1/-1 until \
+             end of turn for each modified creature you controlled as you cast this spell. \
+             (Equipment, Auras you control, and counters are modifications.)",
+            "Lethal Exploit",
+            &["Instant"],
         );
         let warning = only_swallow(&parsed, "DynamicQty");
 
         assert_eq!(
             warning.gap(),
             Some(&ClauseGap::Quantity {
-                operand: "poison counter its controller has".to_string()
+                operand: "modified creature you controlled as you cast this spell".to_string()
             }),
             "full warning: {warning:?}"
         );
@@ -9325,9 +9344,10 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         );
     }
 
-    /// The eight detector labels that pass `None` and are measured present in the phase-base
-    /// corpus. `ActivateLimit`, `ModalDynamicMaxDropped`, `CombatHistoryRelation` and
-    /// `CastManaSourceQualifier` are deliberately absent: none has a corpus warning.
+    /// The eight detector labels that pass `None`, all but `Optional_MayHave` measured
+    /// present in the phase-base corpus. `ActivateLimit`, `ModalDynamicMaxDropped`,
+    /// `CombatHistoryRelation` and `CastManaSourceQualifier` are deliberately absent: none
+    /// has a corpus warning.
     /// Every printed `CombatHistoryRelation` clause is represented or fails closed,
     /// its filter-subject form included; all three `CastManaSourceQualifier` clauses
     /// are represented. No corpus fixture can reach these detectors. They are bought
@@ -9338,6 +9358,10 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
     /// CR 611.2a) and no corpus card still emits the detector; the detector grammar
     /// stays pinned by the existing duration tests
     /// (`duration_next_turn_accepts_amplifire_upkeep_pt_set`) and the detector code.
+    /// `Optional_MayHave` has no corpus warning: on its last three witnesses
+    /// (Invigorate, Reverent Silence, Skyshroud Cutter) the choice is an alternative cost
+    /// the audit now reads (CR 118.9). It stays in the set because The Legend of Yangchen's
+    /// row, parsed here without its Saga subtype, still fires it; the printed Saga does not.
     ///
     /// "Non-phrase" here means "no gap axis wired at the push site", NOT "no phrase is
     /// nameable". `Replacement` is in this set and its axis names phrases perfectly well —
@@ -9376,7 +9400,7 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
     /// one of them stops.
     #[test]
     fn non_phrase_detectors_carry_no_gap() {
-        // One verbatim-Oracle corpus card per corpus-present non-phrase detector. Several
+        // One verbatim-Oracle corpus card per label in `EXPECTED_NON_PHRASE`. Several
         // also fire a phrase-bearing detector; those records are filtered out below, so a
         // card carrying both is fine.
         //
@@ -9401,6 +9425,10 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         // (CR 611.2a), and a full-pool `coverage-report --warning-detector
         // Duration_NextTurn --warning-full` drilldown measures zero remaining corpus
         // witnesses. The detector grammar stays pinned by the duration tests above.
+        //
+        // The Legend of Yangchen omits its Saga subtype on purpose: `Optional_MayHave` has
+        // no corpus witness either, and this parse is what still fires it (see
+        // `EXPECTED_NON_PHRASE`).
         let fixtures: &[(&str, &str, &[&str])] = &[
             ("Protection Racket", "At the beginning of your upkeep, repeat the following process for each opponent in turn order. Reveal the top card of your library. That player may pay life equal to that card's mana value. If they do, exile that card. Otherwise, put it into your hand.", &["Enchantment"]),
             ("Dementia Sliver", "All Slivers have \"{T}: Choose a card name. Target opponent reveals a card at random from their hand. If that card has the chosen name, that player discards it. Activate only during your turn.\"", &["Creature"]),
@@ -9438,7 +9466,7 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
                 .iter()
                 .map(|d| (*d).to_string())
                 .collect::<BTreeSet<_>>(),
-            "observed non-phrase detector set differs from the corpus-measured eight; \
+            "observed non-phrase detector set differs from the expected eight; \
              observed = {observed:?}"
         );
 
@@ -21049,8 +21077,11 @@ mod typed_carrier_tests {
                 };
                 **inner = QuantityExpr::Offset {
                     inner: Box::new(QuantityExpr::Ref {
-                        qty: QuantityRef::TargetControllerCounter {
+                        qty: QuantityRef::SinglePlayerCounter {
                             kind: PlayerCounterKind::Poison,
+                            player: PlayerScope::ParentObjectTarget {
+                                possession: crate::types::ability::PossessionAxis::Controller,
+                            },
                         },
                     }),
                     offset: -9,

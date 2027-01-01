@@ -1,4 +1,5 @@
 use engine::analysis::repetition_delta::slice_between;
+use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -701,12 +702,25 @@ fn magecraft_observes_the_completed_copy_batch() {
     assert_eq!(library_count(&b.runner), before_display - 1);
 
     let mut staged_events = resolve_display(&mut b.runner, b.display);
-    staged_events.extend(choose_copy(&mut b.runner, &[b.bolt, b.shock], b.bolt));
+    staged_events.extend(choose_copy(&mut b.runner, &[b.bolt, b.shock], b.shock));
+    let pending = |runner: &GameRunner, target| {
+        let WaitingFor::CopyRetarget {
+            player: P0,
+            copy_id,
+            target_slots,
+            can_keep_rest: true,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("{:?}", runner.state().waiting_for)
+        };
+        assert_eq!(target_slots.len(), 1);
+        assert_eq!(target_slots[0].current, Some(target));
+        *copy_id
+    };
+    let shock = pending(&b.runner, TargetRef::Player(P1));
     staged_events.extend(retarget(&mut b.runner, GameAction::KeepAllCopyTargets));
-    assert!(matches!(
-        b.runner.state().waiting_for,
-        WaitingFor::CopyRetarget { player: P0, .. }
-    ));
+    let bolt = pending(&b.runner, TargetRef::Object(b.creature));
     // CR 707.10c + CR 603.2c: staged copies have yet to produce a copy occurrence.
     assert!(!staged_events
         .iter()
@@ -732,10 +746,22 @@ fn magecraft_observes_the_completed_copy_batch() {
             Some((*object_id, *original_id))
         })
         .collect();
-    let [(bolt_copy, original_bolt), (shock_copy, original_shock)] = copied.as_slice() else {
+    let [(shock_copy, original_shock), (bolt_copy, original_bolt)] = copied.as_slice() else {
         panic!("expected two SpellCopied events, got {copied:?}");
     };
     assert_eq!((*original_bolt, *original_shock), (b.bolt, b.shock));
+    assert_eq!((*shock_copy, *bolt_copy), (shock, bolt));
+    for (id, target) in [
+        (shock, TargetRef::Player(P1)),
+        (bolt, TargetRef::Object(b.creature)),
+    ] {
+        let entry = b.runner.state().stack.iter().find(|e| e.id == id).unwrap();
+        assert_eq!(entry.controller, P0);
+        assert_eq!(
+            declared_targets_in_chain(entry.ability().unwrap()),
+            [target]
+        );
+    }
     let first_copied = publication
         .iter()
         .position(|event| matches!(event, GameEvent::SpellCopied { .. }))
@@ -766,7 +792,7 @@ fn magecraft_observes_the_completed_copy_batch() {
             .take(4)
             .map(|entry| entry.id)
             .collect::<Vec<_>>(),
-        [b.bolt, b.shock, *bolt_copy, *shock_copy]
+        [b.bolt, b.shock, *shock_copy, *bolt_copy]
     );
     assert!(stack.iter().skip(4).all(is_magecraft));
 
