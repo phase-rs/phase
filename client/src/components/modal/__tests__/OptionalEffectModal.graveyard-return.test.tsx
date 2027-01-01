@@ -209,6 +209,8 @@ it.each(["ExactInstance", "SameCard"])("remembers a general answer for %s and re
 });
 
 const corrupt: Record<string, (f: Frame) => void> = {
+  searchAccept: f => f.view.outcomes[0].label = { type: "SearchLibrary", library: { type: "You" } },
+  searchDecline: f => f.view.outcomes[1].label = { type: "DontSearch" },
   missingSubmitter: f => f.chooser = undefined,
   explicitViewer: f => {
     f.move.from.player = { type: "Player", id: 0 };
@@ -232,6 +234,7 @@ const corrupt: Record<string, (f: Frame) => void> = {
   blankName: f => f.move.card.name = " ",
   wait: f => Object.assign(f.wait, { type: "OpponentMayChoice", remaining: [] }),
   description: f => f.wait.data.description = " ",
+  objectDescription: f => Object.assign(f.wait.data, { description: {} }),
   occurrence: f => Object.assign(f.view, { interaction_id: "é".repeat(129) }),
   emptyOccurrence: f => Object.assign(f.view, { interaction_id: "" }),
   sourceName: f => f.view.source!.name = "Injected",

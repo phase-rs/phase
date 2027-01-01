@@ -19256,7 +19256,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::CountersOn { .. }
         | QuantityRef::CountersOnObjects { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -29034,7 +29034,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::CountersOn { .. }
             | QuantityRef::CountersOnObjects { .. }
             | QuantityRef::PlayerCounter { .. }
-            | QuantityRef::TargetControllerCounter { .. }
+            | QuantityRef::SinglePlayerCounter { .. }
             | QuantityRef::Power { .. }
             | QuantityRef::BasePower { .. }
             | QuantityRef::Intensity { .. }
@@ -58074,8 +58074,8 @@ fn parse_effect_chain_ir_body(
         // effect always resolves and the `ClampMin { minimum: 0 }` makes the
         // already-at-or-above-`N` case a zero no-op (CR 107.1b; the resolver
         // no-ops at amount 0). The count reads the chosen TARGET player's
-        // counters via `QuantityRef::TargetControllerCounter`, bound at
-        // resolution by `parent_target_controller`.
+        // counters via `QuantityRef::SinglePlayerCounter` scoped to the parent
+        // target, bound at resolution by `parent_target_controller`.
         {
             let chunk_lower = normalized_text.to_ascii_lowercase();
             if let Some((kind, threshold, target)) =
@@ -58086,7 +58086,13 @@ fn parse_effect_chain_ir_body(
                         inner: Box::new(QuantityExpr::Multiply {
                             factor: -1,
                             inner: Box::new(QuantityExpr::Ref {
-                                qty: QuantityRef::TargetControllerCounter { kind },
+                                qty: QuantityRef::SinglePlayerCounter {
+                                    kind,
+                                    player: PlayerScope::ParentObjectTarget {
+                                        possession:
+                                            crate::types::ability::PossessionAxis::Controller,
+                                    },
+                                },
                             }),
                         }),
                         offset: threshold,

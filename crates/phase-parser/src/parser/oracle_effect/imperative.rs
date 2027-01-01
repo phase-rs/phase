@@ -10902,19 +10902,9 @@ pub(super) fn lower_utility_imperative_ast(ast: UtilityImperativeAst) -> Effect 
 
 /// CR 615.7: Strip the optional "the next "/"next " count quantifier and parse
 /// the counted shield quantity with the shared `parse_count_expr` grammar,
-/// returning the quantity and the remaining stream. Single authority for the
-/// quantifier axis shared by [`parse_prevention_amount`] and
-/// `lower::try_parse_prevent_distribute`; a determiner-less "prevent <qty>
-/// damage" is left untouched.
-///
-/// The two callers keep different static placeholders for a dynamic quantity —
-/// `Next(1)` here, `All` in the distribute path (whose shield is natively
-/// expressed as "all damage, split among the targets") — because
-/// `prevent_damage::resolve` never reads the placeholder once `amount_dynamic`
-/// is `Some` — it resolves the dynamic quantity and overwrites `amount` with it.
-/// (`apply_where_x_effect_expression` does read it at parse time: an `All`
-/// placeholder opts the distribute path out of a trailing where-X binder.)
-pub(super) fn parse_counted_prevention_quantity(rest: &str) -> Option<(QuantityExpr, &str)> {
+/// returning the quantity and the remaining stream. A determiner-less "prevent
+/// <qty> damage" is left untouched.
+fn parse_counted_prevention_quantity(rest: &str) -> Option<(QuantityExpr, &str)> {
     let after_quantifier = opt(alt((
         tag::<_, _, OracleError<'_>>("the next "),
         tag("next "),
@@ -10964,8 +10954,7 @@ pub(super) fn parse_prevention_amount(
         return Some((PreventionAmount::All, None));
     }
     // CR 615.7: counted shield. One quantifier axis for "the next" and the
-    // determiner-less "next" (the form `try_parse_prevent_distribute` accepts);
-    // a bare "prevent <qty> damage" is left untouched.
+    // determiner-less "next"; a bare "prevent <qty> damage" is left untouched.
     match parse_counted_prevention_quantity(rest) {
         Some((QuantityExpr::Fixed { value }, _)) => Some((
             PreventionAmount::Next(u32::try_from(value).unwrap_or(0)),
@@ -11094,16 +11083,31 @@ fn resolve_prevent_recipient_with_context(
 /// CR 601.2c + CR 115.6: the declared recipient's announced count in a prevent
 /// clause ("prevent all damage that would be dealt this turn to up to two
 /// target creatures" — Redeem). `Some` only when a leading quantifier
-/// ("up to N" / "any number of") is directly followed by the "target" keyword
-/// after the "dealt [this turn] to" recipient marker.
+/// ("up to N" / "any number of") is directly followed by a declared recipient
+/// noun ([`parse_declared_prevent_recipient`]) after the "dealt [this turn] to"
+/// recipient marker.
 pub(super) fn parse_prevent_recipient_count(text: &str) -> Option<MultiTargetSpec> {
     let lower = text.to_lowercase();
     let (_, recipient) = prevent_recipient_phrase(&lower)?;
     let (after_quantifier, spec) = strip_leading_quantifier(recipient);
-    peek(nom_target::parse_declared_target_prefix)
+    peek(parse_declared_prevent_recipient)
         .parse(after_quantifier)
         .ok()?;
     spec
+}
+
+/// CR 115.1a + CR 115.4: the noun that declares a prevention recipient: "target
+/// creature", "any target", or "targets" after a count (Remedy).
+fn parse_declared_prevent_recipient(input: &str) -> OracleResult<'_, ()> {
+    alt((
+        nom_target::parse_declared_target_prefix,
+        value((), tag("any target")),
+        value(
+            (),
+            terminated(tag("targets"), not(satisfy(char::is_alphanumeric))),
+        ),
+    ))
+    .parse(input)
 }
 
 /// CR 115.1a: the shared recipient marker for declaration classification and counts.
@@ -11136,7 +11140,7 @@ fn parse_prevent_effect(text: &str, parent_target_available: bool) -> Effect {
     parse_prevent_effect_with_context(text, parent_target_available, None)
 }
 
-fn parse_prevent_effect_with_context(
+pub(super) fn parse_prevent_effect_with_context(
     text: &str,
     parent_target_available: bool,
     object_pronoun_ref: Option<TargetFilter>,
@@ -11239,14 +11243,9 @@ fn parse_prevent_effect_with_context(
         let (_, original_recipient) =
             TextPair::new(text, &lower).split_at(lower.len() - recipient.len());
         let (after_quantifier, _) = strip_leading_quantifier(recipient);
-        // Share the declaration authority with other target readers, including
-        // "another target" / "other target"; retain the fixed "any target" shape.
-        peek(alt((
-            nom_target::parse_declared_target_prefix,
-            value((), tag("any target")),
-        )))
-        .parse(after_quantifier)
-        .ok()?;
+        peek(parse_declared_prevent_recipient)
+            .parse(after_quantifier)
+            .ok()?;
         let (filter, remainder) = parse_target(original_recipient.original);
         let (_, remainder) =
             original_recipient.split_at(original_recipient.original.len() - remainder.len());
@@ -13696,10 +13695,10 @@ pub(super) fn lower_put_counter_list(
     clause
 }
 
-/// CR 701.23a + CR 701.23h: Lower a multi-filter library search ("a X card
-/// and a Y card [and a Z card ...], put them onto the battlefield [tapped],
-/// then shuffle") into a single `SearchLibrary` when each printed filter asks
-/// for one card. The prompt exposes the union of legal cards while
+/// CR 701.23a + CR 701.23h + CR 608.2d: Lower a multi-filter search ("a X card
+/// and a Y card [and a Z card ...]" or "a X card and/or a Y card", then its
+/// destination and shuffle) into a single `SearchLibrary` when each printed
+/// filter asks for one card. The prompt exposes the union of legal cards while
 /// `SearchSelectionConstraint::MatchEachFilter` requires the submitted set to
 /// be assignable to each printed description.
 ///
@@ -13717,6 +13716,8 @@ pub(super) fn lower_multi_filter_search_library(
     extra_filters: Vec<TargetFilter>,
     destination: Zone,
     enter_tapped: bool,
+    source_zones: Vec<Zone>,
+    zone_selection: SearchZoneSelection,
 ) -> ParsedEffectClause {
     if !up_to
         && selection_constraint == SearchSelectionConstraint::None
@@ -13736,8 +13737,8 @@ pub(super) fn lower_multi_filter_search_library(
             target_player,
             selection_constraint: SearchSelectionConstraint::MatchEachFilter { filters },
             split: None,
-            zone_selection: Default::default(),
-            source_zones: vec![crate::types::zones::Zone::Library],
+            zone_selection,
+            source_zones,
         });
     }
 
@@ -13747,7 +13748,8 @@ pub(super) fn lower_multi_filter_search_library(
     let change_zone_effect = || Effect::ChangeZone {
         actor: crate::types::ability::LibraryInstructionActor::Controller,
         library_shuffle: Default::default(),
-        origin: Some(Zone::Library),
+        // A multi-zone search moves the card from wherever it was found.
+        origin: (source_zones == [Zone::Library]).then_some(Zone::Library),
         destination,
         target: TargetFilter::Any,
         owner_library: false,
@@ -13784,8 +13786,8 @@ pub(super) fn lower_multi_filter_search_library(
                 target_player: target_player.clone(),
                 selection_constraint: selection_constraint.clone(),
                 split: None,
-                zone_selection: Default::default(),
-                source_zones: vec![crate::types::zones::Zone::Library],
+                zone_selection,
+                source_zones: source_zones.clone(),
             },
         );
         search_def.sub_ability = tail;
@@ -13804,8 +13806,8 @@ pub(super) fn lower_multi_filter_search_library(
         target_player,
         selection_constraint,
         split: None,
-        zone_selection: Default::default(),
-        source_zones: vec![crate::types::zones::Zone::Library],
+        zone_selection,
+        source_zones,
     });
     clause.sub_ability = tail;
     clause
@@ -13885,6 +13887,8 @@ fn lower_target_referenced_search_library(
             extra_filters,
             destination,
             enter_tapped,
+            vec![Zone::Library],
+            SearchZoneSelection::default(),
         )
     };
 
@@ -15776,6 +15780,12 @@ pub(super) fn that_player_library_filter(ctx: &ParseContext) -> TargetFilter {
         super::subject::enchanted_player_anaphor_filter(ctx.relative_player_scope.as_ref())
     {
         return filter;
+    }
+    // CR 508.5 + CR 508.7a: in a trigger body that names the defending player,
+    // "their library" is that attack relation's player, with the reading the
+    // scope carries.
+    if let Some(ControllerRef::DefendingPlayer { reading }) = ctx.relative_player_scope {
+        return TargetFilter::DefendingPlayer { reading };
     }
     if matches!(ctx.relative_player_scope, Some(ControllerRef::ScopedPlayer)) {
         return TargetFilter::ScopedPlayer;
@@ -21264,11 +21274,9 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             multi_destination,
             multi_enter_tapped,
         ),
-        // CR 701.23a + CR 107.1: Dual/N-way search ("a X card and a Y card") lowers
-        // to a chain of independent `SearchLibrary` effects linked via sub_ability,
-        // mirroring `lower_put_counter_list`. Intercepted here because the bare
-        // `Effect` returned by `lower_search_and_creation_ast` cannot express a
-        // chain — only `ParsedEffectClause.sub_ability` can.
+        // CR 701.23a + CR 701.23h: a search for several descriptions lowers to one
+        // `SearchLibrary` whose `MatchEachFilter` constraint holds them. Intercepted here
+        // because the merge needs `extra_filters`, which `lower_search_and_creation_ast` drops.
         ImperativeFamilyAst::Structured(ImperativeAst::SearchCreation(
             SearchCreationImperativeAst::SearchLibrary {
                 filter,
@@ -21283,9 +21291,8 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 multi_enter_tapped,
                 // Multi-filter searches handle destinations per-filter, not via split.
                 split: _,
-                // Multi-filter searches are library-only (default).
-                source_zones: _,
-                zone_selection: _,
+                source_zones,
+                zone_selection,
             },
         )) if !extra_filters.is_empty() => lower_multi_filter_search_library(
             filter,
@@ -21297,6 +21304,8 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             extra_filters,
             multi_destination,
             multi_enter_tapped,
+            source_zones,
+            zone_selection,
         ),
         ImperativeFamilyAst::Structured(ImperativeAst::SearchCreation(
             SearchCreationImperativeAst::Seek {
@@ -21489,10 +21498,6 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             clause.multi_target = multi_target;
             clause
         }
-        // CR 601.2d + CR 615.7: "prevent N damage divided/distributed among [targets]"
-        // — intercepted here so `distribute` and `multi_target` propagate to
-        // `ParsedEffectClause`. The bare Effect returned by `lower_utility_imperative_ast`
-        // cannot carry these fields. Mirrors the ZoneCounter { unless_pay } intercept above.
         ImperativeFamilyAst::Structured(ImperativeAst::Utility(UtilityImperativeAst::Attach {
             attachment,
             target,
@@ -21525,6 +21530,10 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             clause.optional_targeting = host_target.is_some();
             clause
         }
+        // CR 601.2d + CR 615.7: a counted prevention "divided as you choose" (Remedy)
+        // — intercepted here so `distribute` and `multi_target` propagate to
+        // `ParsedEffectClause`. The bare Effect returned by `lower_utility_imperative_ast`
+        // cannot carry these fields. Mirrors the ZoneCounter { unless_pay } intercept above.
         ImperativeFamilyAst::Structured(ImperativeAst::Utility(
             UtilityImperativeAst::Prevent {
                 ref text,
@@ -21534,9 +21543,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
         )) => {
             // CR 615 + CR 608.2c (issue #1094): a bidirectional "dealt to and
             // dealt by <anaphor>" shield must split into two independent
-            // PreventDamage nodes — tried FIRST, before the distribute path
-            // (mutually exclusive markers: no card combines "distributed among"
-            // with "dealt to and dealt by").
+            // PreventDamage nodes; tried before the divided path.
             if let Some(clause) =
                 super::lower::try_parse_bidirectional_prevent(text, parent_target_available)
             {
