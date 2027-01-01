@@ -1854,6 +1854,14 @@ pub enum FreeEntry {
     Number { min: u32, max: u32 },
 }
 
+/// CR 608.2c: the controller's opening bid in a life auction, either printed
+/// ("a bid of 1") or announced on resolution ("a bid of any number").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BidOpening {
+    Fixed(u32),
+    ControllerChooses,
+}
+
 impl Serialize for ChoiceType {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -8859,6 +8867,12 @@ pub enum FilterProp {
     Targets {
         filter: Box<TargetFilter>,
     },
+    /// CR 106.3 + CR 601.2h: at least one mana spent to cast this spell came from a
+    /// source matching `filter`, judged as the source was when it made the mana.
+    /// "that mana from a Treasure was spent to cast" (Rain of Riches).
+    CastWithManaFrom {
+        filter: Box<TargetFilter>,
+    },
     /// CR 115.1 + CR 707.10: Matches objects that could be chosen as a target of
     /// the triggering spell on the stack. Used for Zada, Hedron Grinder's "for
     /// each other creature you control that the spell could target" copy count.
@@ -9034,6 +9048,7 @@ impl FilterProp {
             FilterProp::DifferentNameFrom { .. }
             | FilterProp::DistinctFrom { .. }
             | FilterProp::SharesQuality { .. }
+            | FilterProp::CastWithManaFrom { .. }
             | FilterProp::Targets { .. }
             | FilterProp::TargetsOnly { .. }
             | FilterProp::CanEnchant { .. } => false,
@@ -10083,6 +10098,10 @@ pub enum TargetFilter {
     /// permanent or player": its resolver reads the raw `DamageDealt.target`,
     /// which may be `TargetRef::Player`. Generic filter, targeting, and
     /// quantity paths remain object-only.
+    /// CR 608.2k: a spell-cast event names no target, so inside a cast
+    /// trigger's copy population `DistinctFrom { reference: EventTarget }`
+    /// reads the one object the spell targeted when cast, captured in
+    /// `SpellContext::triggering_spell_target`.
     EventTarget,
     /// CR 603.7c + CR 109.4 + CR 110.2: Resolves to the *controller* of the
     /// triggering event's source object — the player-level counterpart of
@@ -10492,6 +10511,7 @@ fn filter_prop_binds_prior_target(prop: &FilterProp) -> bool {
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
         | FilterProp::HasXInManaCost
@@ -10644,8 +10664,10 @@ pub fn filter_prop_contains(prop: &FilterProp, leaf: &dyn Fn(&TargetFilter) -> b
             to: AttachmentReferent::Host { filter },
         } => recurse(filter),
         FilterProp::SharesQuality { reference, .. } => reference.as_deref().is_some_and(recurse),
-        // CR 115.9b/9c: the stack entry's target-side filters.
-        FilterProp::Targets { filter } | FilterProp::TargetsOnly { filter } => recurse(filter),
+        // CR 115.9b/9c + CR 106.3: the stack entry's target-side and mana-source filters.
+        FilterProp::Targets { filter }
+        | FilterProp::TargetsOnly { filter }
+        | FilterProp::CastWithManaFrom { filter } => recurse(filter),
         // CR 608.2c: prop-level combinators.
         FilterProp::Not { prop } => filter_prop_contains(prop, leaf),
         FilterProp::AnyOf { props } => props.iter().any(|p| filter_prop_contains(p, leaf)),
@@ -10783,7 +10805,9 @@ pub fn player_filter_contains(filter: &PlayerFilter, leaf: &dyn Fn(&TargetFilter
         PlayerFilter::OpponentDealtDamage { source, .. } => source.as_deref().is_some_and(recurse),
         PlayerFilter::ControlsCount { filter, .. } => recurse(filter),
         PlayerFilter::TrackedSetPossessor { filter, .. } => recurse(filter),
-        PlayerFilter::AnyOf { filters } => filters.iter().any(|f| player_filter_contains(f, leaf)),
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
+            filters.iter().any(|f| player_filter_contains(f, leaf))
+        }
         // The excluded players are themselves a player filter, which can box
         // a `TargetFilter` of its own (e.g. `ControlsCount { filter }`).
         PlayerFilter::AllExcept { exclude, .. } => player_filter_contains(exclude, leaf),
@@ -10798,6 +10822,7 @@ pub fn player_filter_contains(filter: &PlayerFilter, leaf: &dyn Fn(&TargetFilter
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
@@ -10951,9 +10976,9 @@ pub fn filter_prop_grammar_any(
             FilterProp::SharesQuality { reference, .. } => reference
                 .as_deref()
                 .is_some_and(|inner| filter_grammar_any(inner, visit)),
-            FilterProp::Targets { filter } | FilterProp::TargetsOnly { filter } => {
-                filter_grammar_any(filter, visit)
-            }
+            FilterProp::Targets { filter }
+            | FilterProp::TargetsOnly { filter }
+            | FilterProp::CastWithManaFrom { filter } => filter_grammar_any(filter, visit),
             // The filter-matched host is part of the filter grammar: its inner
             // filter can itself name a target, event subject or typed quality.
             FilterProp::AttachedTo {
@@ -11100,7 +11125,7 @@ pub fn player_filter_grammar_any(
         }
         PlayerFilter::TrackedSetPossessor { filter, .. } => filter_grammar_any(filter, visit),
         PlayerFilter::AllExcept { exclude, .. } => player_filter_grammar_any(exclude, visit),
-        PlayerFilter::AnyOf { filters } => {
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
             filters.iter().any(|f| player_filter_grammar_any(f, visit))
         }
         PlayerFilter::Controller
@@ -11111,6 +11136,7 @@ pub fn player_filter_grammar_any(
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
@@ -11228,7 +11254,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power {
             target_slot: PowerTargetSlot::Derived | PowerTargetSlot::ReadsAnnounced,
@@ -11594,17 +11620,17 @@ pub fn rewrite_filter_prop<C>(
                 )
             })
         }
-        FilterProp::Targets { filter } | FilterProp::TargetsOnly { filter } => {
-            rewrite_filter_props(
-                filter,
-                rewrite_node,
-                rewrite,
-                post_property,
-                complete,
-                object_information_available,
-                slot_context,
-            )
-        }
+        FilterProp::Targets { filter }
+        | FilterProp::TargetsOnly { filter }
+        | FilterProp::CastWithManaFrom { filter } => rewrite_filter_props(
+            filter,
+            rewrite_node,
+            rewrite,
+            post_property,
+            complete,
+            object_information_available,
+            slot_context,
+        ),
         FilterProp::Not { prop } => rewrite_filter_prop(
             prop,
             rewrite_node,
@@ -11850,17 +11876,19 @@ pub fn rewrite_player_filter_props<C>(
             false,
             None,
         ),
-        PlayerFilter::AnyOf { filters } => filters.iter_mut().for_each(|f| {
-            rewrite_player_filter_props(
-                f,
-                rewrite_node,
-                rewrite,
-                post_property,
-                complete,
-                false,
-                None,
-            )
-        }),
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
+            filters.iter_mut().for_each(|f| {
+                rewrite_player_filter_props(
+                    f,
+                    rewrite_node,
+                    rewrite,
+                    post_property,
+                    complete,
+                    false,
+                    None,
+                )
+            })
+        }
         PlayerFilter::Controller
         | PlayerFilter::Opponent
         | PlayerFilter::DefendingPlayer
@@ -11869,6 +11897,7 @@ pub fn rewrite_player_filter_props<C>(
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
@@ -12115,7 +12144,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power {
             target_slot: PowerTargetSlot::Derived | PowerTargetSlot::ReadsAnnounced,
@@ -12396,8 +12425,28 @@ fn spell_history_prop_is_evaluable(prop: &FilterProp) -> bool {
         }
         FilterProp::Cmc { value, .. } => matches!(value, QuantityExpr::Fixed { .. }),
         FilterProp::ManaValueParity { parity } => matches!(parity, ParitySource::Fixed(_)),
+        FilterProp::CastWithManaFrom { filter } => type_line_filter_is_evaluable(filter),
         FilterProp::AnyOf { props } => props.iter().all(spell_history_prop_is_evaluable),
         FilterProp::Not { prop } => spell_history_prop_is_evaluable(prop),
+        _ => false,
+    }
+}
+
+/// CR 205.1: a `SpellCastRecord` keeps only the type line of each source its mana came from.
+fn type_line_filter_is_evaluable(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Typed(typed) => {
+            typed.controller.is_none()
+                && typed.properties.iter().all(|prop| {
+                    matches!(
+                        prop,
+                        FilterProp::HasSupertype { .. } | FilterProp::NotSupertype { .. }
+                    )
+                })
+        }
+        TargetFilter::And { filters } | TargetFilter::Or { filters } => {
+            filters.iter().all(type_line_filter_is_evaluable)
+        }
         _ => false,
     }
 }
@@ -13215,6 +13264,7 @@ pub fn instruction_object_reach(effect: &Effect) -> InstructionObjectReach<'_> {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -13947,6 +13997,32 @@ impl PlayerScope {
             PlayerScope::AnyTurn | PlayerScope::SpecificPlayer { .. }
         )
     }
+
+    /// CR 122.1 + CR 109.4: whether [`QuantityRef::SinglePlayerCounter`]
+    /// supports this scope. Decoding refuses the others, and coverage reports
+    /// them as unhandled.
+    pub fn supports_single_player_counter(&self) -> bool {
+        match self {
+            // One player reached through a target, the receiving object, or an
+            // attack relation.
+            PlayerScope::ParentObjectTarget { .. }
+            | PlayerScope::RecipientController
+            | PlayerScope::DefendingPlayer { .. } => true,
+            // Canonical elsewhere: "target player" is
+            // ParentObjectTarget { Controller }; Controller / ScopedPlayer /
+            // SourceChosenPlayer are PlayerCounter { CountScope };
+            // Opponent / AllPlayers are aggregates; AnyTurn / SpecificPlayer
+            // are duration-only.
+            PlayerScope::Target
+            | PlayerScope::Controller
+            | PlayerScope::ScopedPlayer
+            | PlayerScope::SourceChosenPlayer
+            | PlayerScope::Opponent { .. }
+            | PlayerScope::AllPlayers { .. }
+            | PlayerScope::AnyTurn
+            | PlayerScope::SpecificPlayer { .. } => false,
+        }
+    }
 }
 
 /// Scope selector for object-axis quantities (Round Π-5). Picks WHICH object
@@ -14430,7 +14506,9 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         FilterProp::CanEnchant { target } => {
             target_filter_has_unsupported_selected_ref(target, true)
         }
-        FilterProp::Targets { filter } | FilterProp::TargetsOnly { filter } => {
+        FilterProp::Targets { filter }
+        | FilterProp::TargetsOnly { filter }
+        | FilterProp::CastWithManaFrom { filter } => {
             target_filter_has_unsupported_selected_ref(filter, true)
         }
         FilterProp::DifferentNameFrom { filter } => {
@@ -14607,7 +14685,7 @@ fn player_filter_has_unsupported_selected_ref(player: &PlayerFilter) -> bool {
         PlayerFilter::TrackedSetPossessor { filter, .. } => {
             target_filter_has_unsupported_selected_ref(filter, true)
         }
-        PlayerFilter::AnyOf { filters } => filters
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => filters
             .iter()
             .any(player_filter_has_unsupported_selected_ref),
         PlayerFilter::AllExcept {
@@ -14627,6 +14705,7 @@ fn player_filter_has_unsupported_selected_ref(player: &PlayerFilter) -> bool {
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
@@ -14776,8 +14855,10 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
             basis: LifeGainBasis::TriggeringEvent,
         }
         | QuantityRef::PreventionDamageAmount { basis: _ }
-        | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::CostXPaid => true,
+        QuantityRef::SinglePlayerCounter { player, .. } => {
+            player_scope_is_selected_dependent(player)
+        }
         QuantityRef::PropertyAggregate(aggregate) => {
             source_has_unsupported_selected_ref_nested(&aggregate.source)
         }
@@ -15890,25 +15971,41 @@ pub enum QuantityRef {
     /// - Rad:    CR 122.1i + CR 729.
     /// - Experience and Ticket are covered only by the generic CR 122.1.
     ///
-    /// Scope is currently limited to `Controller`, `Opponents`, and `All`.
-    /// Targeted-player variants ("target opponent has N experience counters")
-    /// are not yet represented; extending `CountScope` with a `TargetPlayer`
-    /// arm is a future change when a card forces it.
+    /// Scope is any `CountScope` player population (controller, owner, scoped
+    /// or chosen player, opponents, all). A read of one player reached through a target, the receiving object, or an
+    /// attack relation is `SinglePlayerCounter { kind, player }`.
     PlayerCounter {
         kind: PlayerCounterKind,
         scope: CountScope,
     },
-    /// CR 122.1f + CR 109.4 + CR 115.1 + CR 608.2c: The `kind` player-counter
-    /// total on the controller of the resolving ability's first object target —
-    /// "its controller" anaphoring the controller of the targeted object
-    /// (Corrupted Resolve: "counter target spell if its controller is
-    /// poisoned"; `>= 1` poison == "poisoned" per CR 122.1f). Resolved via
-    /// `ability_utils::parent_target_controller`, mirroring the target-relative
-    /// `TargetObjectManaValue` sibling of `ObjectManaValue`. Kept distinct from
-    /// `PlayerCounter { scope }` — that reads an aggregate over a `CountScope`
-    /// player set (controller/opponents/all), whereas this reads one specific
-    /// target-derived player, an axis the aggregate `CountScope` cannot express.
-    TargetControllerCounter { kind: PlayerCounterKind },
+    /// CR 122.1 + CR 109.4: The `kind` player-counter total on one player
+    /// reached through a single-player `PlayerScope`. The supported scopes are:
+    /// - `ParentObjectTarget { .. }`: the controller (or owner) of the
+    ///   resolving ability's first target (CR 115.1); under `Controller`, a
+    ///   player target names itself. "Its controller" names the controller of the targeted object
+    ///   (Corrupted Resolve: "counter target spell if its controller is
+    ///   poisoned"; CR 122.1f: `>= 1` poison is "poisoned"). "Target player"
+    ///   is the player target itself (Vraska, Betrayal's Sting).
+    /// - `RecipientController`: the controller of the object the quantity is
+    ///   being applied to.
+    /// - `DefendingPlayer { .. }`: the defending player of an attack.
+    ///
+    /// CR 810.10a: poison reads the team's total. Reads relative to the
+    /// controller or an iterated player set belong to
+    /// `PlayerCounter { scope: CountScope }`, not here. Decoding refuses every
+    /// other scope ([`PlayerScope::supports_single_player_counter`]).
+    ///
+    /// The legacy `TargetControllerCounter { kind }` tag decodes as
+    /// `player: ParentObjectTarget { possession: Controller }`.
+    #[serde(alias = "TargetControllerCounter")]
+    SinglePlayerCounter {
+        kind: PlayerCounterKind,
+        #[serde(
+            default = "default_single_player_counter_player",
+            deserialize_with = "deserialize_single_player_counter_player"
+        )]
+        player: PlayerScope,
+    },
     /// A variable reference (e.g. "X") resolved from spell payment or "that much" from prior effect.
     Variable { name: String },
     /// CR 208.1 + CR 113.6: Current power of an object, scoped via ObjectScope
@@ -16909,7 +17006,8 @@ impl QuantityRef {
             | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, .. }
             | QuantityRef::CardsDiscardedThisTurn { player }
             | QuantityRef::TokensCreatedThisTurn { player, .. }
-            | QuantityRef::PlayerActionsThisTurn { player, .. } => Some(player),
+            | QuantityRef::PlayerActionsThisTurn { player, .. }
+            | QuantityRef::SinglePlayerCounter { player, .. } => Some(player),
             QuantityRef::LifeAboveStarting
             | QuantityRef::TriggeringDiscoverValue
             | QuantityRef::TriggeringScryLookCount
@@ -16921,7 +17019,6 @@ impl QuantityRef {
             | QuantityRef::CountersOn { .. }
             | QuantityRef::CountersOnObjects { .. }
             | QuantityRef::PlayerCounter { .. }
-            | QuantityRef::TargetControllerCounter { .. }
             | QuantityRef::Variable { .. }
             | QuantityRef::Power { .. }
             | QuantityRef::BasePower { .. }
@@ -17107,7 +17204,7 @@ impl QuantityRef {
             | QuantityRef::PlayerCount { .. }
             | QuantityRef::EventContextPlayerCount { .. }
             | QuantityRef::PlayerCounter { .. }
-            | QuantityRef::TargetControllerCounter { .. }
+            | QuantityRef::SinglePlayerCounter { .. }
             | QuantityRef::Variable { .. }
             | QuantityRef::SelfManaValue
             | QuantityRef::TargetZoneCardCount { .. }
@@ -17202,7 +17299,8 @@ impl QuantityRef {
             | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, .. }
             | QuantityRef::CardsDiscardedThisTurn { player }
             | QuantityRef::TokensCreatedThisTurn { player, .. }
-            | QuantityRef::PlayerActionsThisTurn { player, .. } => Some(player),
+            | QuantityRef::PlayerActionsThisTurn { player, .. }
+            | QuantityRef::SinglePlayerCounter { player, .. } => Some(player),
             QuantityRef::LifeAboveStarting
             | QuantityRef::TriggeringDiscoverValue
             | QuantityRef::TriggeringScryLookCount
@@ -17214,7 +17312,6 @@ impl QuantityRef {
             | QuantityRef::CountersOn { .. }
             | QuantityRef::CountersOnObjects { .. }
             | QuantityRef::PlayerCounter { .. }
-            | QuantityRef::TargetControllerCounter { .. }
             | QuantityRef::Variable { .. }
             | QuantityRef::Power { .. }
             | QuantityRef::BasePower { .. }
@@ -17792,6 +17889,18 @@ pub enum PlayerFilter {
     /// when the ability triggered (`ResolvedAbility::trigger_source`), in
     /// `player_scope_members`.
     OpponentAttackingEnchantedPlayer,
+    /// CR 506.3 + CR 508.6 + CR 506.4: each player a creature is attacking
+    /// right now. Attacking a player's planeswalker or a battle they protect is
+    /// not attacking that player (CR 506.3); an attacker removed from combat
+    /// stops counting (CR 506.4). A live read through
+    /// `combat::player_is_being_attacked`, never the declaration ledger. A
+    /// population: no controller or opponent restriction.
+    ///
+    /// Class: "players being attacked". The parser produces it for Norn's
+    /// Decree's condition; Pack Attack and Commander Liara Portyr read the same
+    /// population in their "the number of players being attacked" quantity,
+    /// which the quantity parser does not yet produce.
+    BeingAttacked,
     /// All players.
     All,
     /// CR 608.2c + CR 109.4 + CR 608.2h: Non-eliminated players matching
@@ -17989,7 +18098,7 @@ pub enum PlayerFilter {
     GrantingObjectCaster,
     /// CR 102.1 + CR 608.2c: the union of `filters`. A player is in the set iff
     /// some member names it, by that member's own semantics. The dual of
-    /// `AllExcept`. Resolved by the ability-aware
+    /// `AllOf` (intersection); `AllExcept` is the difference. Resolved by the ability-aware
     /// `speed_effects::players_for_filter` (each member resolved there,
     /// deduplicated by player id); the player_scope driver routes it there
     /// explicitly and re-imposes APNAP order (CR 101.4), so member order carries
@@ -17997,6 +18106,16 @@ pub enum PlayerFilter {
     /// subjects ('you and target opponent each …') stamp
     /// `AnyOf[Controller, <member>]`.
     AnyOf { filters: Vec<PlayerFilter> },
+    /// CR 102.1 + CR 608.2c: the intersection of `filters`. A player is in the
+    /// set iff every member names it, each by its own semantics; an empty member
+    /// list names nobody (fail-closed — no Oracle text produces one). The dual
+    /// of `AnyOf`. Resolved by the ability-aware
+    /// `speed_effects::players_for_filter` (members resolved there; the first
+    /// member's first-seen order is kept); the player_scope driver routes it
+    /// there and re-imposes APNAP order (CR 101.4). `matches_player_scope`
+    /// answers every-member. Read classifiers take the union of the members'
+    /// reads. Class: "players being attacked [that] are poisoned" — Norn's Decree.
+    AllOf { filters: Vec<PlayerFilter> },
     /// CR 115.1 + CR 601.2c: the first declared PLAYER target of the resolving
     /// ability, read through `filter::target_player_from_ability_or_root`, the
     /// same read as `ControllerRef::TargetPlayer`, root-chain fallback included.
@@ -18264,7 +18383,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         // Numbers, counters on players, and resolution/turn records.
         | QuantityRef::LifeAboveStarting | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount | QuantityRef::TriggeringScryBottomCount
-        | QuantityRef::PlayerCounter { .. } | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::PlayerCounter { .. } | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. } | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::InstructionResultAmount { .. }
@@ -18559,6 +18678,7 @@ impl Effect {
             | Effect::LoseAllPlayerCounters { .. }
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::PutAtLibraryPosition { .. }
             | Effect::ChooseDrawnThisTurnPayOrTopdeck { .. }
@@ -18872,6 +18992,7 @@ pub fn indicated_action_commit(effect: &Effect) -> IndicatedActionCommit {
         | Effect::LoseAllPlayerCounters { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::PutAtLibraryPosition { .. }
         | Effect::ChooseDrawnThisTurnPayOrTopdeck { .. }
@@ -29778,6 +29899,12 @@ pub enum Effect {
         )]
         player: TargetFilter,
     },
+    /// CR 608.2c: an ascending life auction. The payoff chain refers to
+    /// the winning player through ScopedPlayer and their revealed number.
+    BidLife {
+        bidders: PlayerFilter,
+        opening: BidOpening,
+    },
     /// "You and [player] have a [staring | breath-holding] contest" (Eye to Eye,
     /// Mouth to Mouth). The resolving ability's controller and `contestant` take
     /// part in a real-time sustained-clicking adaptation of the physical contest
@@ -32363,6 +32490,7 @@ fn filter_prop_target_slot_filter(
             reference.as_deref().and_then(filter_target_slot_filter)
         }
         crate::types::ability::FilterProp::TargetsOnly { filter }
+        | crate::types::ability::FilterProp::CastWithManaFrom { filter }
         | crate::types::ability::FilterProp::Targets { filter } => {
             filter_target_slot_filter(filter)
         }
@@ -32811,7 +32939,8 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::TokensCreatedThisTurn { player, .. }
         | QuantityRef::PlayerActionsThisTurn { player, .. }
         | QuantityRef::SacrificedThisTurn { player, .. }
-        | QuantityRef::BattlefieldEntriesThisTurn { player, .. } => player_scope_recipient_read(player),
+        | QuantityRef::BattlefieldEntriesThisTurn { player, .. }
+        | QuantityRef::SinglePlayerCounter { player, .. } => player_scope_recipient_read(player),
         QuantityRef::Power { scope, .. }
         | QuantityRef::BasePower { scope }
         | QuantityRef::Intensity { scope }
@@ -32859,6 +32988,7 @@ fn quantity_ref_recipient_read_with(
             | PlayerFilter::HasLostTheGame
             | PlayerFilter::OpponentAttacked { .. }
             | PlayerFilter::OpponentAttackingEnchantedPlayer
+            | PlayerFilter::BeingAttacked
             | PlayerFilter::All
             | PlayerFilter::AllExcept { .. }
             | PlayerFilter::HighestSpeed
@@ -32880,7 +33010,8 @@ fn quantity_ref_recipient_read_with(
             | PlayerFilter::OpponentDealtDamage { .. }
             | PlayerFilter::ControlsCount { .. }
             | PlayerFilter::TrackedSetPossessor { .. }
-            | PlayerFilter::AnyOf { .. } => RecipientRead::Unread,
+            | PlayerFilter::AnyOf { .. }
+            | PlayerFilter::AllOf { .. } => RecipientRead::Unread,
         },
         // Filter-bearing members use records, fresh contexts, or target-slot
         // metadata, not the live recipient binding. Sacrifice/token/entry filters
@@ -32902,7 +33033,6 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::TriggeringScryLookCount
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
@@ -33121,6 +33251,7 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         // recipient. Do not walk their payloads.
         FilterProp::DifferentNameFrom { .. }
         | FilterProp::DistinctFrom { .. }
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::TargetsOnly { .. }
         // CR 701.3a: the filter-matched host axis resolves its host set from the
@@ -33479,6 +33610,7 @@ fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
         | FilterProp::HasXInManaCost
@@ -33707,6 +33839,34 @@ fn default_sum_aggregate() -> AggregateFunction {
 /// Old saves carried no `possession` field; the tag itself meant the controller.
 fn default_parent_object_target_possession() -> PossessionAxis {
     PossessionAxis::Controller
+}
+
+/// Backward-compat default for the legacy `QuantityRef::TargetControllerCounter`
+/// tag. Old saves carried no `player` field; the tag itself meant the parent
+/// target's controller.
+fn default_single_player_counter_player() -> PlayerScope {
+    PlayerScope::ParentObjectTarget {
+        possession: PossessionAxis::Controller,
+    }
+}
+
+/// Refuses an unsupported `QuantityRef::SinglePlayerCounter` scope, so a
+/// malformed save or card row fails to load. The resolver panics on the
+/// duration-only scopes.
+fn deserialize_single_player_counter_player<'de, D>(
+    deserializer: D,
+) -> Result<PlayerScope, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let player = PlayerScope::deserialize(deserializer)?;
+    if player.supports_single_player_counter() {
+        Ok(player)
+    } else {
+        Err(de::Error::custom(format!(
+            "SinglePlayerCounter does not support the player scope {player:?}"
+        )))
+    }
 }
 
 /// Backward-compat default for the legacy
@@ -34222,6 +34382,9 @@ fn normalized_filter_prop(prop: FilterProp) -> FilterProp {
             filter: Box::new(filter.normalized()),
         },
         FilterProp::Targets { filter } => FilterProp::Targets {
+            filter: Box::new(filter.normalized()),
+        },
+        FilterProp::CastWithManaFrom { filter } => FilterProp::CastWithManaFrom {
             filter: Box::new(filter.normalized()),
         },
         FilterProp::Not { prop } => FilterProp::Not {
@@ -36393,6 +36556,7 @@ impl Effect {
             | Effect::ProliferateTarget { .. }
             | Effect::Populate
             | Effect::Clash
+            | Effect::BidLife { .. }
             // A contestant is a player, never a copied stack object.
             | Effect::PhysicalContest { .. }
             | Effect::Behold { .. }
@@ -36838,6 +37002,7 @@ impl Effect {
             | Effect::Intensify { .. }
             | Effect::DraftFromSpellbook { .. }
             | Effect::ChooseOneOf { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             // Digital-only Alchemy (no CR entry): the boon installer and the
             // note resolve their slot as operand, never as a donor.
@@ -37366,6 +37531,7 @@ impl Effect {
             | Effect::Behold { .. }
             | Effect::EndTheTurn
             | Effect::EndCombatPhase
+            | Effect::BidLife { .. }
             | Effect::Vote { .. }
             | Effect::Cleanup { .. }
             | Effect::SearchOutsideGame { .. }
@@ -37929,6 +38095,7 @@ impl Effect {
             | Effect::Behold { .. }
             | Effect::EndTheTurn
             | Effect::EndCombatPhase
+            | Effect::BidLife { .. }
             | Effect::Vote { .. }
             | Effect::Cleanup { .. }
             | Effect::SearchOutsideGame { .. }
@@ -38374,7 +38541,7 @@ impl Effect {
             // library." Either way the card stays in its own library.
             Effect::Clash => false,
             // No card moves: the contest is a real-time click race between two players.
-            Effect::PhysicalContest { .. } => false,
+            Effect::PhysicalContest { .. } | Effect::BidLife { .. } => false,
 
             // CR 701.24a: shuffling randomizes "the cards within it" — a reorder,
             // not a move. `Effect::Shuffle` carries a player filter and no
@@ -38962,6 +39129,7 @@ impl Effect {
             | Effect::PayCost { .. }
             | Effect::PhaseIn { .. }
             | Effect::PhaseOut { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Planeswalk
             | Effect::PreventDamage { .. }
@@ -39644,6 +39812,7 @@ macro_rules! define_effect_quantity_walk {
             | Effect::ProliferateTarget { .. }
             | Effect::Populate
             | Effect::Clash
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Behold { .. }
             | Effect::EndTheTurn
@@ -40089,6 +40258,7 @@ macro_rules! define_nested_definition_walk {
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -40382,6 +40552,7 @@ impl Effect {
             | Effect::CreateEmblem { .. }
             | Effect::CreateBoon { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -40661,6 +40832,7 @@ impl Effect {
             | Effect::CreateEmblem { .. }
             | Effect::CreateBoon { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -40929,6 +41101,7 @@ pub fn effect_variant_name(effect: &Effect) -> &str {
         Effect::ExileFromTopUntil { .. } => "ExileFromTopUntil",
         Effect::RevealUntil { .. } => "RevealUntil",
         Effect::Discover { .. } => "Discover",
+        Effect::BidLife { .. } => "BidLife",
         Effect::PhysicalContest { .. } => "PhysicalContest",
         Effect::Heist { .. } => "Heist",
         Effect::HeistExile => "HeistExile",
@@ -41196,6 +41369,7 @@ pub enum EffectKind {
     ExileFaceDownPile,
     RevealUntil,
     Discover,
+    BidLife,
     PhysicalContest,
     Heist,
     HeistExile,
@@ -41494,6 +41668,7 @@ impl From<&Effect> for EffectKind {
             Effect::ExileFaceDownPile { .. } => EffectKind::ExileFaceDownPile,
             Effect::RevealUntil { .. } => EffectKind::RevealUntil,
             Effect::Discover { .. } => EffectKind::Discover,
+            Effect::BidLife { .. } => EffectKind::BidLife,
             Effect::PhysicalContest { .. } => EffectKind::PhysicalContest,
             Effect::Heist { .. } => EffectKind::Heist,
             Effect::HeistExile => EffectKind::HeistExile,
@@ -46126,7 +46301,7 @@ pub enum TriggerCondition {
     ///
     /// Checked at fire time and again as the ability resolves (CR 603.4),
     /// mirroring `IsMonarch`. The poison read is the TEAM total (CR 810.10a),
-    /// exactly as `QuantityRef::TargetControllerCounter`'s poison arm reads it
+    /// exactly as `QuantityRef::SinglePlayerCounter`'s poison arm reads it
     /// for "its controller is poisoned" (Corrupted Resolve).
     ///
     /// An unresolvable scope makes the condition UNANSWERABLE, not false:
@@ -57518,6 +57693,116 @@ mod tests {
         );
     }
 
+    /// CR 122.1 + CR 109.4: the legacy `TargetControllerCounter { kind }` tag
+    /// carried no player; it always read the parent target's controller.
+    #[test]
+    fn single_player_counter_legacy_target_controller_counter_tag_defaults_to_parent_target_controller(
+    ) {
+        let parent_target_controller = QuantityRef::SinglePlayerCounter {
+            kind: PlayerCounterKind::Poison,
+            player: PlayerScope::ParentObjectTarget {
+                possession: PossessionAxis::Controller,
+            },
+        };
+        let legacy = r#"{"type":"TargetControllerCounter","kind":"Poison"}"#;
+        assert_eq!(
+            serde_json::from_str::<QuantityRef>(legacy).unwrap(),
+            parent_target_controller,
+        );
+
+        let recipient = QuantityRef::SinglePlayerCounter {
+            kind: PlayerCounterKind::Rad,
+            player: PlayerScope::RecipientController,
+        };
+        let json = serde_json::to_string(&recipient).unwrap();
+        assert!(json.contains(r#""type":"SinglePlayerCounter""#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<QuantityRef>(&json).unwrap(),
+            recipient
+        );
+
+        // The integration-card fixture shards carry exactly these bytes.
+        assert_eq!(
+            serde_json::to_string(&parent_target_controller).unwrap(),
+            r#"{"type":"SinglePlayerCounter","kind":"Poison","player":{"type":"ParentObjectTarget","possession":"Controller"}}"#,
+        );
+    }
+
+    /// CR 122.1 + CR 109.4: a single-player counter read decodes only with a
+    /// scope that names one player through a target, the receiving object, or
+    /// an attack relation.
+    #[test]
+    fn single_player_counter_refuses_unsupported_player_scopes() {
+        let read = |player| QuantityRef::SinglePlayerCounter {
+            kind: PlayerCounterKind::Poison,
+            player,
+        };
+        for player in [
+            PlayerScope::ParentObjectTarget {
+                possession: PossessionAxis::Controller,
+            },
+            PlayerScope::ParentObjectTarget {
+                possession: PossessionAxis::Owner,
+            },
+            PlayerScope::RecipientController,
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            },
+        ] {
+            let supported = read(player);
+            let json = serde_json::to_string(&supported).unwrap();
+            assert_eq!(
+                serde_json::from_str::<QuantityRef>(&json).unwrap(),
+                supported
+            );
+        }
+        for player in [
+            PlayerScope::Target,
+            PlayerScope::Controller,
+            PlayerScope::ScopedPlayer,
+            PlayerScope::SourceChosenPlayer,
+            PlayerScope::Opponent {
+                aggregate: AggregateFunction::Max,
+            },
+            PlayerScope::AllPlayers {
+                aggregate: AggregateFunction::Sum,
+                exclude: None,
+            },
+            PlayerScope::AnyTurn,
+            PlayerScope::SpecificPlayer { id: PlayerId(1) },
+        ] {
+            let expected =
+                format!("SinglePlayerCounter does not support the player scope {player:?}");
+            let json = serde_json::to_string(&read(player)).unwrap();
+            let error = serde_json::from_str::<QuantityRef>(&json)
+                .expect_err("an unsupported scope is refused")
+                .to_string();
+            assert!(error.contains(&expected), "{error}");
+        }
+    }
+
+    /// CR 115.1: only scopes that read the announced targets (directly or as a
+    /// recipient-or-target fallback) depend on the selected targets.
+    #[test]
+    fn single_player_counter_selected_dependence_follows_player_scope() {
+        let read = |player| {
+            quantity_ref_has_unsupported_selected_ref(&QuantityRef::SinglePlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                player,
+            })
+        };
+        assert!(read(PlayerScope::ParentObjectTarget {
+            possession: PossessionAxis::Controller,
+        }));
+        assert!(read(PlayerScope::RecipientController));
+        assert!(!read(PlayerScope::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        }));
+    }
+
     #[test]
     fn restriction_parent_object_target_decodes_legacy_controller_and_round_trips_owner() {
         let legacy = r#"{"type":"ParentObjectTargetController"}"#;
@@ -57557,6 +57842,23 @@ mod tests {
             serde_json::json!({
                 "type": "AnyOf",
                 "filters": [{ "type": "Controller" }, { "type": "TargetPlayer" }]
+            })
+        );
+        let deserialized: PlayerFilter = serde_json::from_value(json).unwrap();
+        assert_eq!(deserialized, filter);
+    }
+
+    #[test]
+    fn player_filter_all_of_round_trip() {
+        let filter = PlayerFilter::AllOf {
+            filters: vec![PlayerFilter::BeingAttacked, PlayerFilter::Controller],
+        };
+        let json = serde_json::to_value(&filter).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "AllOf",
+                "filters": [{ "type": "BeingAttacked" }, { "type": "Controller" }]
             })
         );
         let deserialized: PlayerFilter = serde_json::from_value(json).unwrap();
@@ -61362,6 +61664,10 @@ mod monarch_subject_axis_tests {
                 player: player.clone(),
                 action: crate::types::event_kinds::PlayerActionKind::ShuffledLibrary,
             },
+            QuantityRef::SinglePlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                player: player.clone(),
+            },
         ] {
             assert_eq!(reference.player_scope(), Some(&player));
             let borrowed = reference.player_scope().unwrap() as *const PlayerScope;
@@ -61374,6 +61680,35 @@ mod monarch_subject_axis_tests {
         }
         assert!(QuantityRef::SelfManaValue.player_scope().is_none());
         assert!(QuantityRef::TrackedSetSize.player_scope().is_none());
+    }
+
+    /// CR 122.1 + CR 109.4: a single-player counter read varies with the
+    /// affected object only when its player is that object's controller.
+    #[test]
+    fn single_player_counter_recipient_read_follows_its_player_scope() {
+        let read = |player| {
+            quantity_ref_recipient_read(&QuantityRef::SinglePlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                player,
+            })
+        };
+        assert_eq!(
+            read(PlayerScope::RecipientController),
+            RecipientRead::Characteristics
+        );
+        for player in [
+            PlayerScope::ParentObjectTarget {
+                possession: PossessionAxis::Controller,
+            },
+            PlayerScope::ParentObjectTarget {
+                possession: PossessionAxis::Owner,
+            },
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+        ] {
+            assert_eq!(read(player.clone()), RecipientRead::Unread, "{player:?}");
+        }
     }
 
     /// CR 109.4: the mutable player-axis accessor must reach every reference

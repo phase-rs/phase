@@ -474,6 +474,7 @@ pub(crate) fn effect_offers_choice(e: &Effect) -> bool {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -830,6 +831,7 @@ pub(crate) fn node_names_choice(a: &ResolvedAbility) -> bool {
         multi_target: _, // announce-time variable-count bounds (Resolution case caught by timing)
         target_constraints: _, // announce-time cross-target legality, no resolution prompt
         distribution: _, // CR 601.2d concrete pre-assigned portions (announce-time)
+        distribution_order: _, // order tag of those portions
         distribute: _, // CR 601.2d announce-time; CR 608.2d: resolution_time_division
         targets: _,   // concrete announced target refs (already resolved)
         declares_chosen_group: _, // announce-time identity, no resolution prompt
@@ -859,6 +861,7 @@ pub(crate) fn node_names_choice(a: &ResolvedAbility) -> bool {
         controller: _,           // player id
         original_controller: _,  // player id
         scoped_player: _,        // player id (iteration binding)
+        scoped_player_target_slot: _, // CR 608.2b which declared slot named the bound player
         kind: _,                 // AbilityKind tag (no payload)
         context: _,              // SpellContext: cast-time fact snapshot, not a live choice
         description: _,          // display string

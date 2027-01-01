@@ -151,8 +151,8 @@ pub(crate) struct PlayerAntecedents {
     pub relative_opponent: Option<RelativeOpponent>,
     /// The referent of "its controller" / "their controller".
     pub object_controller: Option<ControllerRef>,
-    /// CR 608.2k + CR 608.2c: the object a possessive-pronoun characteristic
-    /// ("its power") in a where-X definition names — the characteristic twin of
+    /// CR 608.2k + CR 608.2c: the object a pronoun names in a where-X or for-each
+    /// count ("its power", "counters on it") — the characteristic twin of
     /// `object_controller`; `None` keeps the `Source` default.
     pub characteristic_pronoun_owner: Option<ObjectScope>,
 }
@@ -1099,6 +1099,11 @@ pub struct ParseContext {
     /// CR 109.4 + CR 115.1: Relative-player scope for "that player controls"
     /// resolution inside trigger effects. Replaces thread-local oracle_target_scope.
     pub relative_player_scope: Option<ControllerRef>,
+    /// CR 506.2 + CR 508.3d: the referent of "the attacking player" that a
+    /// trigger head naming an attacking actor ("whenever a player attacks")
+    /// establishes — the player who declared the attack. `None` keeps the
+    /// event-context reading (Contested Game Ball's damage head).
+    pub attacking_player_ref: Option<TargetFilter>,
     /// CR 110.2a: the player instructed to put an object onto the battlefield
     /// when no control clause is printed. None keeps each object's owner.
     pub instructed_entry_controller: Option<ControllerRef>,
@@ -1767,7 +1772,7 @@ pub struct ParseContext {
     /// Whether earlier instructions in this trigger body declared an object target.
     pub prior_trigger_body_object_target: PriorTriggerBodyTargets,
     /// CR 608.2k: the owner a possessive PRONOUN ("its"/"his"/"her"/"their")
-    /// characteristic binds to while this context is active. Set ONLY by
+    /// characteristic, or "counters on it", binds to while this context is active. Set ONLY by
     /// quantity interpreters parsing a clause whose subject position is known:
     /// the explicit owner of `parse_where_x_quantity_expression_with_owner`
     /// (boon-granted "it"/"that" perpetual tails, where the pronoun names the
@@ -1776,7 +1781,7 @@ pub struct ParseContext {
     /// trigger body whose "it" names the trigger event's object). `None` (the
     /// default every other caller carries) preserves the long-standing `Source`
     /// binding. Explicit self-references ("~'s",
-    /// "this creature's") NEVER consult this field — only the four genuinely
+    /// "this creature's") NEVER consult this field — only the genuinely
     /// anaphoric pronoun surfaces do.
     pub characteristic_pronoun_owner: Option<ObjectScope>,
 }
@@ -1886,6 +1891,7 @@ impl ParseContext {
         Self {
             life_gain_player: self.life_gain_player.clone(),
             relative_player_scope: self.relative_player_scope.clone(),
+            attacking_player_ref: self.attacking_player_ref.clone(),
             relative_opponent_scope: self.relative_opponent_scope,
             plural_opponent_antecedent: self.plural_opponent_antecedent,
             declared_player_scope: self.declared_player_scope.clone(),
