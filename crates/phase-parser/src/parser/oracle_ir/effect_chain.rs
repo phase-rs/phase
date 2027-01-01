@@ -1120,14 +1120,14 @@ pub(crate) struct ClauseIr {
     /// nothing to distribute, including for a clause whose window is trailing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) head_window: Option<Duration>,
-    /// CR 406.3 + CR 701.24a: whether this clause's head exile moves its cards into
-    /// exile face down ("exile all creature cards from target player's graveyard in
-    /// a face-down pile", "exile all cards from your hand face down"). Derived once
+    /// CR 406.3: whether this clause's head exile conceals its cards ("exile all creature
+    /// cards from target player's graveyard in a face-down pile", "exile all cards
+    /// from your hand face down"). Derived once
     /// at [`ClauseDraft::push`] from the clause's printed text
     /// (`conceal_face_down_exile`), which also conceals the instruction's further
     /// exiles on `parsed.sub_ability`; assembly stamps it
-    /// onto the head definition's `face_down_in_exile`. CR 406.3: this records
-    /// concealment only; permission to look is a separate grant.
+    /// onto the head definition's `face_down_in_exile`. This records concealment
+    /// only; permission to look is a separate grant.
     #[serde(default, skip_serializing_if = "ExileConcealment::is_public")]
     pub(crate) exile_concealment: ExileConcealment,
     /// Construction seal: a private field forces all construction through
