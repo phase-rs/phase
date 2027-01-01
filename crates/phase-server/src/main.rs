@@ -25109,10 +25109,10 @@ async fn handle_client_message(
                 let _ = socket.enqueue_reply(msg);
                 return;
             }
-            // A token the registry still indexes to this resident game takes
-            // its place in the game's lease queue before the identity read, so
-            // a return already queued when the grace sweep decides is ahead of
-            // its terminal. A refused request drops the place and never waits.
+            // After the socket-authority checks, a token indexed to the
+            // requested game takes a queue place before the identity read. If
+            // that read rejects the key, the request drops its place without
+            // awaiting it.
             let early_handle = {
                 let mgr = state.lock().await;
                 if mgr.game_for_token(&player_token) == Some(game_code.as_str()) {
@@ -47522,6 +47522,7 @@ mod issue_4548_full_create_tests {
             drop(guest_b);
             await_seat_departed(&app, &room_b.code, 1).await;
 
+            super::game_submission_tests::no_save_pending(&app).await;
             let mut parked_a = park_first_terminal_commit(&app);
             let sweep_a = tokio::spawn({
                 let app = app.clone();
@@ -47592,6 +47593,7 @@ mod issue_4548_full_create_tests {
             await_seat_departed(&app, &room_b.code, 0).await;
 
             fault_terminals(&db_path(&dir));
+            super::game_submission_tests::no_save_pending(&app).await;
             let mut parked_b = park_first_terminal_commit(&app);
             let sweep_b = tokio::spawn({
                 let app = app.clone();
@@ -47692,6 +47694,7 @@ mod issue_4548_full_create_tests {
                 .unwrap()
                 .execute_batch("DROP TRIGGER fault_terminal;")
                 .unwrap();
+            super::game_submission_tests::no_save_pending(&app).await;
             full_grace_sweep(&app).await;
             assert!(
                 app.game_db
@@ -47731,6 +47734,7 @@ mod issue_4548_full_create_tests {
             drop(room.host.take().expect("host socket"));
             await_seat_departed(&app, &room.code, 0).await;
 
+            super::game_submission_tests::no_save_pending(&app).await;
             let identity = app.context.socket_hooks.arm_identity_read();
             let mut returning = connect_and_hello(url.clone()).await;
             send_test_message(&mut returning, &room.reconnect(), false).await;
@@ -47815,6 +47819,7 @@ mod issue_4548_full_create_tests {
                 .await
                 .session(&room.code)
                 .expect("the waiting room");
+            super::game_submission_tests::no_save_pending(&app).await;
             let holder = handle.clone().lock_owned().await;
             let mut returning = connect_and_hello(url.clone()).await;
             send_test_message(&mut returning, &room.reconnect(), false).await;
@@ -47943,6 +47948,7 @@ mod issue_4548_full_create_tests {
                 }
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
+            super::game_submission_tests::no_save_pending(&app).await;
             full_grace_sweep(&app).await;
             while app
                 .game_db
@@ -47973,6 +47979,7 @@ mod issue_4548_full_create_tests {
                 .await
                 .session(&room.code)
                 .expect("session");
+            super::game_submission_tests::no_save_pending(&app).await;
             let identity = app.context.socket_hooks.arm_identity_read();
             let mut sock = connect_and_hello(url.clone()).await;
             send_test_message(
@@ -48016,6 +48023,7 @@ mod issue_4548_full_create_tests {
                 .await
                 .session(&room.code)
                 .expect("session");
+            super::game_submission_tests::no_save_pending(&app).await;
             let holder = handle.clone().lock_owned().await;
             let ClientMessage::Reconnect {
                 game_code,
@@ -48107,6 +48115,7 @@ mod issue_4548_full_create_tests {
                 .await
                 .session(&room.code)
                 .expect("session");
+            super::game_submission_tests::no_save_pending(&app).await;
             let holder = handle.clone().lock_owned().await;
             let identity = app.context.socket_hooks.arm_identity_read();
             let mut returning = connect_and_hello(url.clone()).await;
@@ -48163,6 +48172,7 @@ mod issue_4548_full_create_tests {
                 lapse_full_seat(&app, code, PlayerId(1)).await;
             }
 
+            super::game_submission_tests::no_save_pending(&app).await;
             let mut parked = park_first_terminal_commit(&app);
             let sweep = tokio::spawn({
                 let app = app.clone();
@@ -48192,63 +48202,107 @@ mod issue_4548_full_create_tests {
         .await;
     }
 
-    /// A draft-bound game releases its lease before its terminal commit, so the handle is lockable while parked.
+    /// A game a draft binding names is written with its lease and the shared draft guard free, whether the binding names its lifetime, an older one, or yields no lapse rule.
     #[tokio::test]
     async fn a_draft_bound_games_terminal_commit_releases_its_lease() {
-        let (url, server, _dir, app) = spawn_fifo_server().await;
-        timed(server, async {
-            let (pod, target, game, _starts) =
-                attached_guest_game(&url, &app, draft_core::types::PodPolicy::Casual).await;
-            let key = bound_lifetime(&app, &pod.code, &target.match_id)
-                .await
-                .expect("the pairing's bound lifetime");
-            assert_eq!(
-                app.game_db.load_active_full_key(&game).unwrap(),
-                Some(key.clone()),
-                "reach: the parked commit's key is the game's lifetime"
-            );
-            lapse_full_seat(&app, &game, PlayerId(0)).await;
+        #[derive(Clone, Copy, Debug)]
+        enum Binding {
+            Current,
+            OlderLifetime,
+            WithoutRule,
+        }
+        for case in [
+            Binding::Current,
+            Binding::OlderLifetime,
+            Binding::WithoutRule,
+        ] {
+            let (url, server, _dir, app) = spawn_fifo_server().await;
+            timed(server, async {
+                let (pod, target, game, _starts) =
+                    attached_guest_game(&url, &app, draft_core::types::PodPolicy::Casual).await;
+                let key = bound_lifetime(&app, &pod.code, &target.match_id)
+                    .await
+                    .expect("the pairing's bound lifetime");
+                assert_eq!(
+                    app.game_db.load_active_full_key(&game).unwrap(),
+                    Some(key.clone()),
+                    "reach: the parked commit's key is the game's lifetime"
+                );
+                {
+                    let mut drafts = app.draft_sessions.lock().await;
+                    let draft = drafts.sessions.get_mut(&pod.code).expect("the pod");
+                    match case {
+                        Binding::Current => {}
+                        Binding::OlderLifetime => {
+                            let mut older = key.clone();
+                            older.generation += 1;
+                            draft.active_matches.insert(
+                                target.match_id.clone(),
+                                server_core::persist::MatchBinding::Lifetime(older),
+                            );
+                        }
+                        Binding::WithoutRule => draft
+                            .session
+                            .pairings
+                            .retain(|pairing| pairing.match_id != target.match_id),
+                    }
+                    assert!(
+                        drafts.binding_for_game_code(&game).is_some(),
+                        "reach: a binding still names the game"
+                    );
+                }
+                lapse_full_seat(&app, &game, PlayerId(0)).await;
+                super::game_submission_tests::no_save_pending(&app).await;
 
-            let mut parked = park_first_terminal_commit(&app);
-            let sweep = tokio::spawn({
-                let app = app.clone();
-                async move { full_grace_sweep(&app).await }
-            });
-            tokio::time::timeout(Duration::from_secs(20), parked.entered.notified())
-                .await
-                .expect("the sweep's parked commit");
-            assert_eq!(
-                parked.parked_key(),
-                key,
-                "reach: the parked commit is the game's lifetime"
-            );
-            assert!(
-                app.game_db
+                let mut parked = park_first_terminal_commit(&app);
+                let sweep = tokio::spawn({
+                    let app = app.clone();
+                    async move { full_grace_sweep(&app).await }
+                });
+                tokio::time::timeout(Duration::from_secs(20), parked.entered.notified())
+                    .await
+                    .expect("the sweep's parked commit");
+                assert_eq!(
+                    parked.parked_key(),
+                    key,
+                    "reach: the parked commit is the game's lifetime"
+                );
+                assert!(
+                    app.game_db
+                        .full_terminal_display(&game, None)
+                        .unwrap()
+                        .is_none(),
+                    "reach: the commit is still parked"
+                );
+                {
+                    let handle = app.sessions.lock().await.session(&game).expect("session");
+                    assert!(
+                        handle.try_lock().is_ok(),
+                        "{case:?}: the game's lease is free while its commit is parked"
+                    );
+                    assert!(
+                        app.draft_sessions.try_lock().is_ok(),
+                        "{case:?}: the draft guard is free while the commit is parked"
+                    );
+                }
+                parked.release();
+                sweep.await.expect("sweep");
+                let (terminal_key, display) = app
+                    .game_db
                     .full_terminal_display(&game, None)
                     .unwrap()
-                    .is_none(),
-                "reach: the commit is still parked"
-            );
-            {
-                let handle = app.sessions.lock().await.session(&game).expect("session");
-                assert!(
-                    handle.try_lock().is_ok(),
-                    "the draft-bound game's lease is free while its commit is parked"
+                    .expect("the committed terminal");
+                assert_eq!(terminal_key, key);
+                assert_eq!(
+                    display.winner,
+                    matches!(case, Binding::Current).then_some(PlayerId(1)),
+                    "{case:?}"
                 );
-            }
-            parked.release();
-            sweep.await.expect("sweep");
-            let (terminal_key, display) = app
-                .game_db
-                .full_terminal_display(&game, None)
-                .unwrap()
-                .expect("the committed terminal");
-            assert_eq!(terminal_key, key);
-            assert_eq!(display.winner, Some(PlayerId(1)));
-            assert_eq!(app.game_db.load_active_full_key(&game).unwrap(), None);
-            assert!(!app.sessions.lock().await.contains_game(&game));
-        })
-        .await;
+                assert_eq!(app.game_db.load_active_full_key(&game).unwrap(), None);
+                assert!(!app.sessions.lock().await.contains_game(&game));
+            })
+            .await;
+        }
     }
 }
 
@@ -49844,6 +49898,7 @@ mod game_submission_tests {
                     .await
                     .session(&game_code)
                     .expect("session");
+                no_save_pending(&app).await;
                 let guard = handle.lock().await;
                 let full_key = guard.full_runtime.as_ref().expect("runtime").key.clone();
                 let queued = app.context.socket_hooks.arm_reconnect_queued();
