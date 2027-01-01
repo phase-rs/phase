@@ -1274,6 +1274,16 @@ select.select-dark option {
   }
 }
 
+/* On a phone on its side, clip the chip away while there are board choices. It keeps its space and its place
+   in the Tab order, and keyboard focus shows it. */
+body:has([data-board-choice-actions] > button) [data-mobile-phase-chip]:not(:focus-visible) {
+  @variant touch-phone {
+    @variant landscape {
+      clip-path: inset(50%);
+    }
+  }
+}
+
 /* Layout zoom only on chrome with fixed metrics. Never zoom a card, a
    battlefield, or the rail widget: their dimensions already follow the viewport. */
 .game-scaled-chrome {

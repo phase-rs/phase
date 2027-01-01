@@ -1,0 +1,176 @@
+Frozen released-writer save fixture: the persisted save the released v0.153.0
+engine writes while a spell a Treasure's mana paid for is still being cast.
+
+Never regenerate this file with a newer engine: its value is that it is what
+v0.153.0 wrote, byte for byte. It is written by the generator below, which runs
+on a clean checkout of the tag.
+
+P0 starts with five Mountains, Rain of Riches, Upwelling, Grizzly Bears and
+Llanowar Elves on the battlefield, and Strike It Rich and Soulblast in hand. P0
+casts Strike It Rich with a Mountain's mana, which creates a Treasure. On P0's
+next turn P0 sacrifices the Treasure for red mana in the first main phase, moves
+to the second, and casts Soulblast with that mana and the five Mountains'. The
+save is taken there: turn 4, all six mana are spent, and P0 has to order the two
+creatures Soulblast's cost sacrifices. The mana pools are empty and have no
+`sources`, which v0.153.0 did not record, and no cast of this turn is recorded
+yet.
+
+Generating tag and commit: v0.153.0, b0426e07d890f4064c8de2a241d5fec1fa9bf189
+Toolchain: the tag's `rust-toolchain.toml` (nightly-2026-11-19), rustc
+1.102.0-nightly (65ce8611f 2026-11-18).
+Writer: serde_json::to_string(&PersistedGameState::capture(state)), the released
+  engine's persisted save. The starting board is set up with `GameScenario`; from
+  there on, public actions only, no Debug action. Card data: v0.153.0's committed
+  integration fixture.
+
+Command, in a clean checkout of the tag, with the generator below saved as
+crates/engine/examples/rain_of_riches_v0_153_paying_gen.rs:
+
+  cargo run --locked -p phase-engine --features test-support \
+    --example rain_of_riches_v0_153_paying_gen -- \
+    <out>/rain_of_riches_v0_153_paying_save.json
+
+Output fixture: copy `<out>/rain_of_riches_v0_153_paying_save.json` to
+  crates/engine/tests/fixtures/rain_of_riches_v0_153_paying_save.json.gz after
+`gzip -9n` (the size and SHA-256 below are of the uncompressed JSON)
+Result of the run:
+
+  turn=4 phase=PostCombatMain waiting=PayCost Sacrifice [ObjectId(32), ObjectId(33)]
+    treasure=[ObjectId(36)] soulblast=ObjectId(35)
+  rain_of_riches_v0_153_paying_save.json: 158101 bytes,
+  SHA-256 87cfabf50c5cb81abeb89d45cfdb2791acafada6c8ff14362410ade65cb3fd9f
+
+Do not edit the JSON save by hand.
+
+Generator:
+
+//! v0.153.0 save with a Treasure's mana spent on a spell that is still being cast.
+use engine::ai_support::legal_actions_full;
+use engine::database::card_db::CardDatabase;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, ManaChoice, PersistedGameState, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaType;
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+fn untapped(runner: &GameRunner, subtype: &str) -> Vec<ObjectId> {
+    let state = runner.state();
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            let object = &state.objects[id];
+            !object.tapped && object.card_types.subtypes.iter().any(|t| t == subtype)
+        })
+        .collect()
+}
+
+fn tap(runner: &mut GameRunner, amount: usize) {
+    for land in untapped(runner, "Mountain").into_iter().take(amount) {
+        let (_, _, actions) = legal_actions_full(runner.state());
+        let action = actions[&land]
+            .iter()
+            .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+            .expect("the land taps for mana")
+            .clone();
+        runner.act(action).expect("tap");
+    }
+}
+
+/// Pass priority, or attack with nothing, until `player`'s main phase `phase`.
+fn advance(runner: &mut GameRunner, player: PlayerId, phase: Phase) {
+    while runner.state().active_player != player || runner.state().phase != phase {
+        let action = match runner.state().waiting_for {
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            _ => GameAction::PassPriority,
+        };
+        runner.act(action).expect("only priority and attackers");
+    }
+}
+
+fn main() {
+    let db = CardDatabase::from_integration_fixture_cached().expect("the tag's card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for _ in 0..12 {
+            scenario.add_real_card(player, "Island", Zone::Library, &db);
+        }
+    }
+    for _ in 0..5 {
+        scenario.add_real_card(P0, "Mountain", Zone::Battlefield, &db);
+    }
+    for name in [
+        "Rain of Riches",
+        "Upwelling",
+        "Grizzly Bears",
+        "Llanowar Elves",
+    ] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, &db);
+    }
+    let rich = scenario.add_real_card(P0, "Strike It Rich", Zone::Hand, &db);
+    let soulblast = scenario.add_real_card(P0, "Soulblast", Zone::Hand, &db);
+    let mut runner = scenario.build();
+
+    tap(&mut runner, 1);
+    runner.cast(rich).resolve();
+    runner.advance_until_stack_empty();
+
+    advance(&mut runner, P1, Phase::PreCombatMain);
+    advance(&mut runner, P0, Phase::PreCombatMain);
+    let treasures = untapped(&runner, "Treasure");
+    assert_eq!(treasures.len(), 1);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: treasures[0],
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("crack");
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Red),
+            count: 1,
+        })
+        .expect("red");
+    advance(&mut runner, P0, Phase::PostCombatMain);
+    tap(&mut runner, 5);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 6);
+    let card_id = runner.state().objects[&soulblast].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: soulblast,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Soulblast");
+    let state = runner.state();
+    let WaitingFor::PayCost { kind, choices, .. } = &state.waiting_for else {
+        panic!("{:?}", state.waiting_for);
+    };
+    eprintln!(
+        "turn={} phase={:?} waiting=PayCost {:?} {:?} treasure={:?} soulblast={:?}",
+        state.turn_number, state.phase, kind, choices, treasures, soulblast,
+    );
+    assert_eq!(state.players[0].mana_pool.total(), 0);
+    assert!(state
+        .spells_cast_this_turn_by_player
+        .values()
+        .all(|casts| casts.is_empty()));
+    assert_eq!(state.objects[&soulblast].mana_spent_to_cast_amount, 6);
+    let save = PersistedGameState::capture(state.clone());
+    std::fs::write(
+        std::env::args().nth(1).expect("output path"),
+        serde_json::to_string(&save).expect("serialize"),
+    )
+    .expect("write");
+}
