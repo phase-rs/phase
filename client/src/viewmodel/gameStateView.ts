@@ -660,6 +660,7 @@ export function getBoardChoiceView(
         intent: "keep",
         selection: { type: "totalPowerAtMost", power: waitingFor.data.cap },
         response: { type: "ChooseKeptCreatures" },
+        priorChoices: waitingFor.data.prior_choices,
         sourceId: waitingFor.data.source_id,
       };
     // CR 101.4 + CR 701.21a: exact keeper-cardinality selection. The engine
@@ -676,6 +677,7 @@ export function getBoardChoiceView(
           waitingFor.data.minimum_count ?? waitingFor.data.required_count,
         ),
         response: { type: "ChooseKeptPermanents" },
+        priorChoices: waitingFor.data.prior_choices,
         sourceId: waitingFor.data.source_id,
       };
     case "ChooseUntapSubset":

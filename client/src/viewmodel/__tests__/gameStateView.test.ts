@@ -867,6 +867,39 @@ describe("getBoardChoiceView", () => {
     expect(choice?.selection).toEqual({ type: "exactCount", count: 5 });
   });
 
+  // CR 101.4b: the engine records each answer, so the view adds nothing to it.
+  it.each([
+    { type: "KeepExactPermanentsChoice", bounds: { required_count: 3 } },
+    { type: "KeepExactPermanentsChoice", bounds: { required_count: 2, minimum_count: 0 } },
+    { type: "KeepWithinTotalPowerChoice", bounds: { cap: 4 } },
+  ] as const)("passes the engine's earlier answers through for $type $bounds", ({ type, bounds }) => {
+    const priorChoices = [
+      // Player 1 kept this while controlling it. Player 0 controls it now.
+      { player: 1, chosen: { id: 10, public_name: "Mountain" } },
+      { player: 2, chosen: null },
+    ];
+    const view = (prior_choices?: typeof priorChoices) =>
+      getBoardChoiceView({
+        type,
+        data: {
+          player: 3,
+          target_player: 3,
+          eligible: [20],
+          ...bounds,
+          source_id: 50,
+          remaining_players: [],
+          all_kept: [10],
+          prior_choices,
+          scoped_players: [0, 1, 2, 3],
+        },
+      } as WaitingFor, buildObjectMap(
+        buildGameObject({ id: 10, controller: 0, name: "Mountain" }),
+      ))?.priorChoices;
+
+    expect(view(priorChoices)).toEqual(priorChoices);
+    expect(view()).toBeUndefined();
+  });
+
   it("maps an up-to keeper's engine bounds to a range that confirms with nothing kept", () => {
     const choice = getBoardChoiceView({
       type: "KeepExactPermanentsChoice",

@@ -3872,6 +3872,8 @@ export type WaitingFor =
       source_id: ObjectId;
       remaining_players: PlayerId[];
       all_kept: ObjectId[];
+      // CR 101.4b: what each earlier player kept; absent when nobody chose before.
+      prior_choices?: PublicZoneChoice[];
       scoped_players: PlayerId[];
     } }
   | { type: "EachPlayerCopyChosenSelection"; data: {
@@ -3911,6 +3913,8 @@ export type WaitingFor =
       source_controller?: PlayerId;
       remaining_players: PlayerId[];
       all_kept: ObjectId[];
+      // CR 101.4b: what each earlier player kept; absent when nobody chose before.
+      prior_choices?: PublicZoneChoice[];
       scoped_players: PlayerId[];
     } }
   | { type: "KeepExactPermanentsChoice"; data: {
@@ -3929,6 +3933,8 @@ export type WaitingFor =
       source_controller?: PlayerId;
       remaining_players: PlayerId[];
       all_kept: ObjectId[];
+      // CR 101.4b: what each earlier player kept; absent when nobody chose before.
+      prior_choices?: PublicZoneChoice[];
       scoped_players: PlayerId[];
     } }
   | { type: "CopyRetarget"; data: { player: PlayerId; controller?: PlayerId | null; copy_id: ObjectId; target_slots: CopyTargetSlot[]; current_slot?: number; mode?: CopyChoiceMode | null; picks?: (TargetRef | null)[] | null; can_keep_rest?: boolean; announcer_election?: AnnouncerElection | null } }

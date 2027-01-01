@@ -7,6 +7,7 @@ import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
 import type { ObjectId, WaitingFor } from "../../adapter/types.ts";
 import { ChoiceOverlay, ConfirmButton } from "./ChoiceOverlay.tsx";
+import { PriorZoneChoices } from "./PriorZoneChoices.tsx";
 import { gameButtonClass } from "../ui/buttonStyles.ts";
 
 type CategoryChoice = Extract<WaitingFor, { type: "CategoryChoice" }>;
@@ -65,6 +66,7 @@ export function CategoryChoiceModal({ data }: { data: CategoryChoice["data"] }) 
       subtitle={subtitle}
       footer={<ConfirmButton onClick={handleConfirm} disabled={!readyToConfirm} />}
     >
+      <PriorZoneChoices choices={data.prior_choices} />
       <div className="mb-4 space-y-4">
         {data.categories.map((category, categoryIndex) => {
           const eligible = data.eligible_per_category[categoryIndex] ?? [];

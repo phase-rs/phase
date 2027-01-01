@@ -103016,6 +103016,132 @@ fn keeper_dispose_trigger_entry_points_scope_to_the_printed_players() {
     );
 }
 
+/// Verbatim Oracle text (Scryfall and MTGJSON agree).
+const KELDON_FIREBOMBERS_ORACLE: &str =
+    "When this creature enters, each player sacrifices all lands they control except for three.";
+
+/// CR 101.4 + CR 701.21a: Keldon Firebombers prints the keepers as an exception
+/// to the sacrifice. The trigger body is one keep-three effect scoped to every
+/// player, not a sacrifice of all lands with the exception dropped.
+#[test]
+fn keldon_firebombers_lowers_to_a_keep_three_lands_effect() {
+    let parsed = parse_oracle_text(
+        KELDON_FIREBOMBERS_ORACLE,
+        "Keldon Firebombers",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Soldier".to_string()],
+    );
+    assert_eq!(parsed.triggers.len(), 1, "one enters trigger");
+    let body = parsed.triggers[0]
+        .execute
+        .as_deref()
+        .expect("the trigger must carry a body");
+    let Effect::ChooseAndSacrificeRest {
+        categories,
+        choose_filter: TargetFilter::Typed(choose),
+        sacrifice_filter: TargetFilter::Typed(sacrifice),
+        total_power_cap: None,
+        keeper_constraint:
+            Some(KeeperConstraint::Count {
+                count: QuantityExpr::Fixed { value: 3 },
+            }),
+        keeper_counter: None,
+        ..
+    } = body.effect.as_ref()
+    else {
+        panic!("must lower to a keep-three effect, got {:?}", body.effect);
+    };
+    assert!(categories.is_empty(), "{categories:?}");
+    for filter in [choose, sacrifice] {
+        assert_eq!(filter.type_filters, vec![TypeFilter::Land]);
+        assert!(
+            filter.controller.is_none(),
+            "the seat rides on player_scope: {filter:?}"
+        );
+    }
+    assert_eq!(body.player_scope, Some(PlayerFilter::All));
+    assert!(body.sub_ability.is_none(), "{:?}", body.sub_ability);
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "nothing on the card is swallowed: {:?}",
+        parsed.parse_warnings
+    );
+}
+
+/// The exception order reads scope, domain and number independently, and
+/// reports no connector because it prints none.
+#[test]
+fn keeper_dispose_head_reads_the_exception_order() {
+    // Keldon Firebombers, verbatim trigger body without its period.
+    const FIREBOMBERS: &str = "each player sacrifices all lands they control except for three";
+    let limited =
+        keeper_head("each player chooses five lands they control and sacrifices the rest.")
+            .expect("Limited Resources parses");
+    for text in [FIREBOMBERS.to_string(), format!("{FIREBOMBERS}.")] {
+        assert_eq!(
+            keeper_head(&text),
+            Some(KeeperDisposeHead {
+                scope: KeeperChooserScope::EachPlayer,
+                head: KeeperHead::Choose,
+                quantifier: KeeperQuantifier::Exact(3),
+                // Both cards print the domain "lands they control".
+                filter: limited.filter.clone(),
+                verb: KeeperDisposalVerb::Sacrifice,
+                connector: None,
+                keeper_end: FIREBOMBERS.len(),
+                disposal_span: (0, FIREBOMBERS.len()),
+                remainder_len: None,
+            }),
+            "{text}"
+        );
+    }
+
+    // Synthetic: no printed card pairs "each opponent" with the exception
+    // order. Nearest are Keldon Firebombers for the word order and No One Will
+    // Hear Your Cries for the scope.
+    let opponents =
+        keeper_head("each opponent sacrifices all creatures they control except for two.")
+            .expect("the scope axis is shared by both orders");
+    assert_eq!(opponents.scope, KeeperChooserScope::EachOpponent);
+    assert_eq!(opponents.quantifier, KeeperQuantifier::Exact(2));
+    assert!(
+        matches!(
+            &opponents.filter,
+            TargetFilter::Typed(filter) if filter.type_filters == vec![TypeFilter::Creature]
+        ),
+        "{:?}",
+        opponents.filter
+    );
+
+    // The nomination-first order still records its printed separator.
+    assert_eq!(
+        keeper_head("each player chooses six lands they control, then sacrifices the rest.")
+            .map(|head| head.connector),
+        Some(Some(KeeperTailConnector::Then)),
+        "Planetary Annihilation"
+    );
+}
+
+/// Neighbouring wordings that are not "all <domain> except for <number>" stay
+/// out of the class. Paired positive: Keldon Firebombers' own clause.
+#[test]
+fn keeper_dispose_head_declines_neighbouring_exceptions() {
+    for declined in [
+        // Scourglass: a type list, not a number.
+        "destroy all permanents except for artifacts and lands.",
+        // Choice of Damnations: a number the opponent chose.
+        "that player sacrifices all but that many permanents of their choice.",
+        // Slaughter the Strong: a total-power cap.
+        "each player chooses any number of creatures they control with total power 4 or less, then sacrifices all other creatures they control.",
+    ] {
+        assert!(keeper_head(declined).is_none(), "{declined}");
+    }
+    assert!(
+        keeper_head("each player sacrifices all lands they control except for three.").is_some()
+    );
+}
+
 /// Verbatim Oracle text (Scryfall, 2026-11-24).
 const ARCHFIEND_OF_DEPRAVITY_ORACLE: &str = "Flying\nAt the beginning of each opponent's end step, that player chooses up to two creatures they control, then sacrifices the rest.";
 

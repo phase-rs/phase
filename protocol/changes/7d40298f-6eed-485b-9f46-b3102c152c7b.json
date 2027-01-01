@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "The keep prompts (CategoryChoice, KeepWithinTotalPowerChoice, KeepExactPermanentsChoice) gain prior_choices, what each earlier player kept (CR 101.4b). It is serde-defaulted and omitted when empty, so either side reads the other, but an older peer drops it and its next chooser is shown no earlier answers"
+}

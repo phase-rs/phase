@@ -1,9 +1,15 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject, WaitingFor } from "../../../adapter/types.ts";
+import { CardChoiceModal } from "../CardChoiceModal.tsx";
 import { CategoryChoiceModal } from "../CategoryChoiceModal.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { buildGameObjectWithCoreTypes } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 
@@ -151,6 +157,66 @@ describe("CategoryChoiceModal", () => {
     expect(dispatchMock).toHaveBeenCalledWith({
       type: "SelectCategoryPermanents",
       data: { choices: [null, null] },
+    });
+  });
+});
+
+// CR 101.4b: the engine test `cataclysm_second_prompt_matches_the_client_contract`
+// checks this file against the prompt Cataclysm gives its second player.
+describe("Cataclysm's second player (via CardChoiceModal)", () => {
+  afterEach(() => {
+    cleanup();
+    useGameStore.getState().reset();
+    useMultiplayerStore.setState({ activePlayerId: null, playerNames: new Map() });
+  });
+
+  it("sees what the first player kept and answers all four categories", () => {
+    dispatchMock.mockClear();
+    const waitingFor = JSON.parse(
+      readFileSync(
+        resolve(
+          dirname(fileURLToPath(import.meta.url)),
+          "../../../../../fixtures/adapter-contract/waiting_for_cataclysm_second_player.json",
+        ),
+        "utf8",
+      ),
+    ) as CategoryChoice;
+    const { categories, eligible_per_category: eligible } = waitingFor.data;
+    const objects = Object.fromEntries(
+      eligible.flatMap((ids, index) =>
+        ids.map((id) => [id, makeObject(id, `Candidate ${id}`, [categories[index]])]),
+      ),
+    );
+    useMultiplayerStore.setState({
+      activePlayerId: waitingFor.data.player,
+      playerNames: new Map([[0, "Alice"]]),
+    });
+    useGameStore.setState({
+      gameMode: "online",
+      gameState: buildGameState({ objects, waiting_for: waitingFor }),
+      waitingFor,
+    });
+    render(<CardChoiceModal />);
+
+    const history = within(screen.getByRole("list", { name: "Previous choices" }));
+    expect(
+      history.getAllByRole("listitem").map((row) => row.textContent?.replace(/#\d+$/, "#")),
+    ).toEqual([
+      "Alice — Sol Ring · Object #",
+      "Alice — Grizzly Bears · Object #",
+      "Alice — Glorious Anthem · Object #",
+      "Alice — Mountain · Object #",
+    ]);
+    expect(categories).toEqual(["Artifact", "Creature", "Enchantment", "Land"]);
+    const picks = eligible.map((ids) => ids[ids.length - 1]);
+    categories.forEach((category, index) => {
+      const section = screen.getByRole("heading", { name: category }).parentElement!;
+      fireEvent.click(within(section).getByRole("button", { name: `Candidate ${picks[index]}` }));
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({
+      type: "SelectCategoryPermanents",
+      data: { choices: picks },
     });
   });
 });

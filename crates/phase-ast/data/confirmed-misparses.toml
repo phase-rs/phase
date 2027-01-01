@@ -863,7 +863,6 @@ face = [
   { key = "keeper of the mind", class = "dropped_qualifier", clauses = ["{U}, {T}: Choose target opponent who has at least two more cards in hand than you do as you activate this ability."] },
   { key = "keeper of the secret lair", class = "dropped_qualifier", clauses = ["You may cast Secret Lair spells as though they had flash.", "Secret Lair spells you cast cost {1} less to cast."] },
   { key = "keeper of tresserhorn", class = "missing_effect", clauses = ["and defending player loses 2 life."] },
-  { key = "keldon firebombers", class = "wrong_count", clauses = ["When this creature enters, each player sacrifices all lands they control except for three."] },
   { key = "keldon twilight", class = "dropped_qualifier", clauses = ["At the beginning of each player's end step, if no creatures attacked this turn, that player sacrifices a creature of their choice that they controlled since the beginning of the turn."] },
   { key = "kessig", class = "wrong_object", clauses = ["Whenever chaos ensues, each creature you control gets +2/+2, gains trample, and becomes a Werewolf in addition to its other types until end of turn."] },
   { key = "kestia, the cultivator", class = "condition_wrong", clauses = ["Whenever an enchanted creature or enchantment creature you control attacks, draw a card."] },

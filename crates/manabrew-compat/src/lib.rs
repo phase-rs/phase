@@ -6572,6 +6572,7 @@ mod tests {
                 source_controller: PlayerId(0),
                 remaining_players: vec![],
                 all_kept: vec![],
+                prior_choices: Default::default(),
                 scoped_players: vec![PlayerId(0)],
             }),
             &lookup,
