@@ -80,7 +80,7 @@ for (const { failure, result } of [
         : "The saved game could not be read.";
     await expect(page.getByText(expected, { exact: true })).toBeVisible();
     const announced = page.getByRole("alert").filter({ hasText: expected });
-    await expect(announced).toBeFocused();
+    await expect(announced).toBeVisible();
     await expect(announced).toHaveText(expected);
     await expect(page.getByRole("alertdialog")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
@@ -156,39 +156,26 @@ test("each setup history entry shows and clears its own resume refusal", async (
 
   await page.goForward();
   await expect(first).toBeVisible();
-  await expect(first).toBeFocused();
   await expect(second).toHaveCount(0);
   await page.goBack();
   await expect(second).toBeVisible();
   await expect(first).toHaveCount(0);
 
-  // A dialog of the shell stays open over either entry and keeps the focus.
-  await page.getByRole("button", { name: "Settings", exact: true }).first().click();
-  await expect(page.getByRole("dialog")).toHaveCount(1);
-  await page.goForward();
-  await expect(first).toBeVisible();
-  await expect(first).not.toBeFocused();
-  expect(await page.evaluate(() => document.querySelector('[role="dialog"]')?.contains(document.activeElement))).toBe(true);
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  await page.goBack();
-  await expect(second).toBeVisible();
-
-  // A dialog left open on one entry goes with it, and the other's reason has the focus.
+  // A picker left open on one entry goes with it.
   await page.getByRole("button", { name: /^Format:/ }).click();
   await expect(page.getByRole("dialog")).toHaveCount(1);
   await page.goForward();
   await expect(page.getByRole("dialog")).toHaveCount(0);
-  await expect(first).toBeFocused();
+  await expect(first).toBeVisible();
 
   // Choosing a format hides this entry's reason until the page is left.
   await page.getByRole("button", { name: /^Format:/ }).click();
   await page.getByRole("dialog").getByRole("button", { name: /^Standard/ }).click();
   await expect(first).toHaveCount(0);
   await page.goBack();
-  await expect(second).toBeFocused();
+  await expect(second).toBeVisible();
   await page.goForward();
-  await expect(first).toBeFocused();
+  await expect(first).toBeVisible();
 });
 
 test("a Home import whose saved game cannot be read back leaves the worker free to host", async ({ page }) => {
@@ -205,7 +192,7 @@ test("a Home import whose saved game cannot be read back leaves the worker free 
   await page.getByRole("button", { name: "Load", exact: true }).click();
 
   await expect(page).toHaveURL("http://127.0.0.1:4174/setup");
-  await expect(page.getByText("The saved game could not be read.", { exact: true })).toBeFocused();
+  await expect(page.getByText("The saved game could not be read.", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => Reflect.get(globalThis, "importedSaveSurvives")())).toBe(true);
   expect(await page.evaluate(() => Reflect.get(globalThis, "startHostAfterContinuationRefusal")())).toMatchObject({
     sharedAdapter: true, sharedWorker: true, installed: true, error: "",

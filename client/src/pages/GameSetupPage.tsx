@@ -155,12 +155,6 @@ function GameSetupForm() {
     const state = location.state as { setupError?: string } | null;
     return state?.setupError ?? null;
   });
-  // The box is already there when the page appears, which not every screen
-  // reader announces, so it also takes the focus when nothing else holds it.
-  const setupErrorRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (document.activeElement === document.body) setupErrorRef.current?.focus();
-  }, []);
 
   // Preferences (persisted)
   const lastFormat = usePreferencesStore((s) => s.lastFormat);
@@ -473,10 +467,8 @@ function GameSetupForm() {
             <MenuPanel className="flex flex-col gap-4 px-4 py-4">
               {setupError && (
                 <div
-                  ref={setupErrorRef}
-                  role="alert"
-                  tabIndex={-1}
-                  className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 outline-none [overflow-wrap:anywhere]"
+                                    role="alert"
+                  className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 [overflow-wrap:anywhere]"
                 >
                   {setupError}
                 </div>
