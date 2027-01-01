@@ -712,8 +712,9 @@ impl RetrySchedule {
 /// Makes `attempt` until it succeeds, fails permanently, or fails transiently
 /// with the schedule's budget spent. Each pause doubles up to the schedule's
 /// maximum and is cut to the time left, so the last attempt starts at the
-/// deadline. A single attempt's failure is returned unchanged; a failure after
-/// retrying says how long it was waited for.
+/// deadline. A budget that reaches past the clock's range has no deadline and
+/// is never spent. A single attempt's failure is returned unchanged; a failure
+/// after retrying says how long it was waited for.
 async fn retry_transient<T, F, Fut>(
     schedule: RetrySchedule,
     resource: &str,
@@ -723,7 +724,7 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, FetchFailure>>,
 {
-    let deadline = Instant::now() + schedule.budget;
+    let deadline: Option<Instant> = Instant::now().checked_add(schedule.budget);
     let mut delay = schedule.first_delay;
     let mut attempts: u32 = 0;
     loop {
@@ -744,8 +745,8 @@ where
             FetchFailureKind::Permanent => return Err(failure.into()),
             FetchFailureKind::Transient => {}
         }
-        let time_left = deadline.saturating_duration_since(Instant::now());
-        if time_left.is_zero() {
+        let time_left = deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()));
+        if time_left.is_some_and(|left| left.is_zero()) {
             if attempts == 1 {
                 return Err(failure.into());
             }
@@ -754,13 +755,13 @@ where
                 failure.error, schedule.budget
             )));
         }
-        let retry_in = delay.min(time_left);
+        let retry_in = time_left.map_or(delay, |left| delay.min(left));
         warn!(
             resource,
             url = %failure.url,
             attempt = attempts,
             retry_in_ms = retry_in.as_millis(),
-            time_left_secs = time_left.as_secs(),
+            time_left_secs = time_left.map(|left| left.as_secs()),
             error = %failure.error,
             "data manifest is not available yet; retrying until the wait runs out"
         );
@@ -2901,6 +2902,49 @@ mod tests {
         .await
         .expect_err("no wait is one attempt");
         assert_eq!(calls, 1);
+        assert_eq!(error.to_string(), "unavailable");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wait_past_the_clock_range_keeps_retrying_without_a_deadline() {
+        let start = tokio::time::Instant::now();
+        let mut offsets = Vec::new();
+        let value = retry_transient(
+            RetrySchedule::for_manifest(Duration::from_secs(u64::MAX)),
+            "data manifest",
+            || {
+                offsets.push(start.elapsed());
+                std::future::ready(if offsets.len() < 8 {
+                    Err(failure(FetchFailureKind::Transient))
+                } else {
+                    Ok("manifest")
+                })
+            },
+        )
+        .await
+        .expect("a fetch that becomes available is returned");
+        assert_eq!(value, "manifest");
+        assert_eq!(
+            offsets,
+            [0, 2, 6, 14, 30, 60, 90, 120].map(Duration::from_secs)
+        );
+
+        let mut calls = 0;
+        let error = retry_transient(
+            RetrySchedule::for_manifest(Duration::from_secs(u64::MAX)),
+            "data manifest",
+            || {
+                calls += 1;
+                std::future::ready(Err::<(), _>(failure(if calls < 3 {
+                    FetchFailureKind::Transient
+                } else {
+                    FetchFailureKind::Permanent
+                })))
+            },
+        )
+        .await
+        .expect_err("a permanent failure is final");
+        assert_eq!(calls, 3);
         assert_eq!(error.to_string(), "unavailable");
     }
 }
