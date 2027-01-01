@@ -6,7 +6,7 @@ import { ATTACHMENT_CONTROL_ATTRIBUTE } from "../../game/unTouch.ts";
 import { useAimDrag, type AimPoint } from "../../hooks/useAimDrag.ts";
 import type { DragPress } from "../../hooks/useLongPress.ts";
 import { blockOfferIsSubmitting, useUiStore } from "../../stores/uiStore.ts";
-import { AimDragArrow, BLOCK_AIM_PAINT } from "../targeting/AimDragArrow.tsx";
+import { BlockAimArrow } from "../targeting/AimDragArrow.tsx";
 import { seatReplayOf } from "./seatActivation.ts";
 
 export interface BlockDragHandle {
@@ -128,5 +128,5 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
 
   useImperativeHandle(ref, () => ({ press }), [press]);
 
-  return <AimDragArrow line={line} paint={BLOCK_AIM_PAINT} />;
+  return <BlockAimArrow line={line} />;
 });

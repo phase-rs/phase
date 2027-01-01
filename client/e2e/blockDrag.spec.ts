@@ -131,7 +131,7 @@ async function loadPrompt(page: Page, seats: number, extras = false) {
     const seen: { blocks: number[][][] } = { blocks: [] };
     Object.assign(window, { __engineSpy: seen });
     const isPair = (pair: unknown): pair is number[] => Array.isArray(pair) && pair.length === 2 && pair.every((id) => typeof id === "number");
-    // An event is read only from a worker result's `events` list; one of the wrong shape is recorded as a pair no
+    // An event is read only from the `events` list of a worker result's outcome; one of the wrong shape is recorded as a pair no
     // test expects.
     const record = (event: unknown) => {
       if (!event || typeof event !== "object" || !("type" in event) || event.type !== "BlockersDeclared") return;
@@ -141,8 +141,11 @@ async function loadPrompt(page: Page, seats: number, extras = false) {
     };
     const read = (message: unknown) => {
       if (!message || typeof message !== "object" || !("type" in message) || message.type !== "result") return;
-      const data: unknown = "data" in message ? message.data : null;
-      if (data && typeof data === "object" && "events" in data && Array.isArray(data.events)) data.events.forEach(record);
+      const events = ["data", "outcome", "result", "events"].reduce<unknown>(
+        (value, key) => (value && typeof value === "object" ? Reflect.get(value, key) : undefined),
+        message,
+      );
+      if (Array.isArray(events)) events.forEach(record);
     };
     window.Worker = class extends window.Worker {
       constructor(url: string | URL, options?: WorkerOptions) {
@@ -373,7 +376,7 @@ async function chordStart(page: Page) {
   await mouse.down("left");
   return { mouse, to, mid: { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 } };
 }
-const aim = (page: Page, held: boolean) => expect(page.locator("body > svg line[stroke-width='3.5']")).toHaveCount(held ? 1 : 0);
+const aim = (page: Page, held: boolean) => expect(page.locator("body > svg line[stroke-width='6']")).toHaveCount(held ? 1 : 0);
 
 test("desktop 1920x1080: the right button pressed during the drag, then the left lifted, stages nothing", async ({ page }) => {
   const { mouse, to, mid } = await chordStart(page);

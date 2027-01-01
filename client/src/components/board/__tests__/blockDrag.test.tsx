@@ -145,7 +145,7 @@ function release(target: EventNode, x: number, y = 10, pointer: PointerInit = mo
 }
 
 function mainLine(): SVGLineElement | null {
-  return document.querySelector<SVGLineElement>("body > svg line[stroke-width='3.5']");
+  return document.querySelector<SVGLineElement>("body > svg line[stroke-width='6']");
 }
 
 function edgeLine(): SVGLineElement | null {
@@ -218,12 +218,12 @@ describe("dragging a blocker onto an attacker", () => {
     const freeLine = mainLine();
     expect(freeLine).not.toBeNull();
     expect(freeLine?.getAttribute("stroke")).toBe("#e2e8f0");
-    expect(freeLine?.getAttribute("stroke-dasharray")).toBe("6 5");
+    expect(freeLine?.getAttribute("stroke-dasharray")).toBe("10 8");
     // From the card's center, not from the press at (10, 10).
     expect(freeLine?.getAttribute("x1")).toBe("250");
     expect(freeLine?.getAttribute("y1")).toBe("370");
     const edge = edgeLine();
-    expect(edge?.getAttribute("stroke-width")).toBe("7");
+    expect(edge?.getAttribute("stroke-width")).toBe("10");
     expect(edge?.getAttribute("opacity")).toBe("0.72");
     expect(edge?.getAttribute("stroke-dasharray")).toBeNull();
 
@@ -425,6 +425,38 @@ describe("the drag uses up only its own click", () => {
     fireEvent.pointerUp(blocker, { ...mouse, clientX: 10, clientY: 10 });
     fireEvent.click(blocker, { detail: 1 });
     expect(clickHandler).toHaveBeenCalledExactlyOnceWith(BLOCKER);
+  });
+
+  it("the next mouse press of any button ends the wait for a drag's click that never came", () => {
+    setupBoard();
+    const clickHandler = vi.fn();
+    useUiStore.setState({ combatClickHandler: clickHandler });
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+
+    press(blocker);
+    move(blocker, 40);
+    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
+    act(() => {
+      window.dispatchEvent(new PointerEvent("lostpointercapture", { pointerId: 1 }));
+    });
+    // The right button goes down; a left click made while it is held brings no pointerdown of its own.
+    press(blocker, { ...mouse, button: 2 });
+    fireEvent(blocker, new PointerEvent("click", { pointerId: 1, detail: 1, bubbles: true }));
+    expect(clickHandler).toHaveBeenCalledExactlyOnceWith(BLOCKER);
+  });
+
+  it("leaves the context menu alone while a drag is held", () => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => null);
+
+    press(blocker);
+    move(blocker, 40);
+    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
+    expect(fireEvent.contextMenu(blocker)).toBe(true);
   });
 
   it("another pointer's tap and the keyboard pass while the drag's own click is still to come", () => {

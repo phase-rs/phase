@@ -81,12 +81,13 @@ export function useLongPress(
 
   const onPointerDown = useCallback(
     (e: React.PointerEvent) => {
+      // A mouse press starts only with every button up: the drag before it is over, its click come or not.
+      if (e.pointerType === "mouse") dragClick.current = null;
       if (!e.isPrimary || e.button !== 0) return;
       // A fired finger or pen hold owns the element until it lifts: another press
       // taking over (a mouse beside the finger) would swallow that lift.
       const held = holdRef.current && pointerIdRef.current !== null && pointerTypeRef.current !== "mouse";
       if (held && pointerIdRef.current !== e.pointerId) return;
-      if (dragClick.current === e.pointerId) dragClick.current = null;
       firedRef.current = false;
       holdRef.current = false;
       endDrag();
@@ -190,7 +191,7 @@ export function useLongPress(
 
   // Prevent the native context menu after a long press, but allow desktop right-click.
   const onContextMenu = useCallback((e: React.MouseEvent) => {
-    if (timerRef.current || firedRef.current || dragClick.current !== null) {
+    if (timerRef.current || firedRef.current) {
       e.preventDefault();
     }
   }, []);
