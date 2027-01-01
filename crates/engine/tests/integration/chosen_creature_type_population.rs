@@ -124,32 +124,40 @@ fn tapped(runner: &GameRunner, id: ObjectId) -> bool {
     runner.state().objects[&id].tapped
 }
 
-/// Assert that the game waits for P0 to choose a creature type.
-fn assert_creature_type_prompt(runner: &GameRunner) {
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::NamedChoice {
-                player: P0,
-                choice_type: ChoiceType::CreatureType { .. },
-                ..
-            }
-        ),
-        "the controller must be asked for a creature type, got {:?}",
-        runner.state().waiting_for
-    );
+/// Assert that the game waits for `player` to choose a creature type, and offers
+/// `creature_type`.
+fn assert_creature_type_prompt(runner: &GameRunner, player: PlayerId, creature_type: &str) {
+    match &runner.state().waiting_for {
+        WaitingFor::NamedChoice {
+            player: asked,
+            choice_type: ChoiceType::CreatureType { .. },
+            options,
+            ..
+        } => {
+            assert_eq!(*asked, player, "the controller makes the choice");
+            assert!(
+                options.iter().any(|option| option == creature_type),
+                "{creature_type} must be offered, got {options:?}"
+            );
+        }
+        other => panic!("{player:?} must be asked for a creature type, got {other:?}"),
+    }
 }
 
-fn choose(runner: &mut GameRunner, creature_type: &str) {
+/// Answer the creature type prompt of `player`. `choose_option` on a cast or an
+/// activation would answer for whoever is asked.
+fn choose(runner: &mut GameRunner, player: PlayerId, creature_type: &str) {
+    assert_creature_type_prompt(runner, player, creature_type);
     runner
         .act(GameAction::ChooseOption {
             choice: creature_type.to_string(),
         })
         .expect("answer the creature type prompt");
     runner.advance_until_stack_empty();
+    let active = runner.state().active_player;
     assert!(
-        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "the choice must be asked once, got {:?}",
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == active),
+        "the choice must be asked once, and {active:?} gets priority, got {:?}",
         runner.state().waiting_for
     );
 }
@@ -210,7 +218,7 @@ fn witchs_vengeance_shrinks_the_creatures_of_the_chosen_type_on_resolution() {
 
     // A target prompt would panic here: no target is declared.
     runner.cast(spell).resolve();
-    assert_creature_type_prompt(&runner);
+    assert_creature_type_prompt(&runner, P0, "Human");
     for id in [own_human_knight, hexproof_human, changeling, elf] {
         assert_eq!(
             pt(&runner, id),
@@ -219,7 +227,7 @@ fn witchs_vengeance_shrinks_the_creatures_of_the_chosen_type_on_resolution() {
         );
     }
 
-    choose(&mut runner, "Human");
+    choose(&mut runner, P0, "Human");
     for id in [own_human_knight, hexproof_human, changeling] {
         assert_eq!(pt(&runner, id), (Some(2), Some(2)), "a Human gets -3/-3");
     }
@@ -269,8 +277,7 @@ fn defensive_maneuvers_raises_only_the_toughness_of_the_chosen_type() {
 
     let mut runner = build(scenario);
     runner.cast(spell).resolve();
-    assert_creature_type_prompt(&runner);
-    choose(&mut runner, "Elf");
+    choose(&mut runner, P0, "Elf");
     assert_eq!(pt(&runner, elf), (Some(2), Some(6)));
     assert_eq!(pt(&runner, opposing_elf), (Some(3), Some(7)));
     assert_eq!(pt(&runner, goblin), (Some(2), Some(2)));
@@ -305,8 +312,9 @@ fn tribal_unity_keeps_x_through_the_choice() {
     scenario.with_mana_pool(P0, mana(ManaType::Green, 5));
 
     let mut runner = build(scenario);
-    let outcome = runner.cast(spell).x(2).choose_option("Elf").resolve();
+    let outcome = runner.cast(spell).x(2).resolve();
     assert_eq!(outcome.mana_pool_total(P0), 0, "X must be paid for");
+    choose(&mut runner, P0, "Elf");
     assert_eq!(pt(&runner, elf), (Some(3), Some(3)), "the Elf gets +2/+2");
     assert_eq!(pt(&runner, goblin), (Some(1), Some(1)));
 
@@ -361,10 +369,10 @@ fn tribal_forcemage_pumps_and_grants_trample_when_turned_face_up() {
         })
         .expect("turn face up for {1}{G}");
     runner.advance_until_stack_empty();
-    assert_creature_type_prompt(&runner);
+    assert_creature_type_prompt(&runner, P0, "Elf");
     assert_eq!(pt(&runner, elf), (Some(2), Some(2)));
 
-    choose(&mut runner, "Elf");
+    choose(&mut runner, P0, "Elf");
     assert_eq!(pt(&runner, elf), (Some(4), Some(4)));
     assert!(has_trample(&runner, elf));
     assert_eq!(
@@ -398,7 +406,8 @@ fn extinction_destroys_only_the_chosen_type_on_both_sides() {
     scenario.with_mana_pool(P0, mana(ManaType::Black, 5));
 
     let mut runner = build(scenario);
-    runner.cast(spell).choose_option("Elf").resolve();
+    runner.cast(spell).resolve();
+    choose(&mut runner, P0, "Elf");
 
     assert_eq!(zone(&runner, own_elf), Zone::Graveyard);
     assert_eq!(zone(&runner, opposing_elf), Zone::Graveyard);
@@ -460,8 +469,11 @@ fn extinction_leaves_a_kindred_enchantment_of_the_chosen_type() {
     assert_eq!(runner.state().phase, Phase::PreCombatMain);
     assert_eq!(runner.state().active_player, P1);
     assert_eq!(faeries(&runner), before, "the upkeep triggered once");
-    runner.cast(spell).choose_option("Faerie").resolve();
+    runner.cast(spell).resolve();
+    assert_creature_type_prompt(&runner, P1, "Faerie");
+    assert_eq!(faeries(&runner), before, "nothing dies before the choice");
 
+    choose(&mut runner, P1, "Faerie");
     assert_eq!(zone(&runner, spell), Zone::Graveyard, "Extinction resolved");
     assert_eq!(
         faeries(&runner),
@@ -490,16 +502,14 @@ fn riptide_chronologist_untaps_the_chosen_type_after_its_sacrifice() {
     for id in [own_elf, opposing_elf, own_goblin] {
         runner.state_mut().objects.get_mut(&id).unwrap().tapped = true;
     }
-    runner
-        .activate(chronologist, 0)
-        .choose_option("Elf")
-        .resolve();
-
+    runner.activate(chronologist, 0).resolve();
     assert_eq!(
         zone(&runner, chronologist),
         Zone::Graveyard,
         "the source is gone before the choice is made"
     );
+    choose(&mut runner, P0, "Elf");
+
     assert!(!tapped(&runner, own_elf));
     assert!(!tapped(&runner, opposing_elf));
     assert!(tapped(&runner, own_goblin), "a Goblin stays tapped");
@@ -543,9 +553,10 @@ fn riptide_chronologist_token_untaps_the_chosen_type_after_it_ceased_to_exist() 
         .copied()
         .find(|id| runner.state().objects[id].is_token)
         .expect("Quasiduplicate makes a token");
-    runner.activate(token, 0).choose_option("Wizard").resolve();
-
+    runner.activate(token, 0).resolve();
     assert!(!runner.state().objects.contains_key(&token));
+    choose(&mut runner, P0, "Wizard");
+
     assert!(!tapped(&runner, chronologist), "the original is a Wizard");
     assert!(tapped(&runner, goblin), "a Goblin stays tapped");
 }
@@ -602,10 +613,10 @@ fn species_specialist_keeps_its_entry_choice_beside_a_granted_one() {
         (extinctions[0], "Goblin", goblin, false),
         (extinctions[1], "Elf", elf, true),
     ] {
-        runner.cast(spell).choose_option(creature_type).commit();
+        runner.cast(spell).commit();
         while zone(&runner, dies) == Zone::Battlefield {
             let action = match runner.state().waiting_for {
-                WaitingFor::NamedChoice { .. } => GameAction::ChooseOption {
+                WaitingFor::NamedChoice { player: P0, .. } => GameAction::ChooseOption {
                     choice: creature_type.to_string(),
                 },
                 WaitingFor::Priority { .. } => GameAction::PassPriority,
