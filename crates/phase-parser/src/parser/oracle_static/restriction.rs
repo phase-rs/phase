@@ -2,7 +2,7 @@
 
 use nom::bytes::complete::take_till;
 use nom::character::complete::char;
-use nom::combinator::{all_consuming, opt};
+use nom::combinator::{all_consuming, opt, verify};
 use nom::sequence::{delimited, pair, preceded, terminated};
 
 use crate::parser::oracle_condition::parse_restriction_condition;
@@ -352,6 +352,85 @@ pub(crate) fn is_bare_cant_be_countered_clause(lower: &str) -> bool {
     ))
     .parse(lower)
     .is_ok()
+}
+
+/// CR 604.1: the gate of a spell's own static line. X there is the X announced for
+/// the spell (CR 107.3a + CR 107.3i), read from the spell object as `CostXPaid`;
+/// every other gate goes to the shared static condition grammar.
+fn parse_self_spell_gate(gate_text: &str) -> Option<StaticCondition> {
+    let lower = gate_text.to_lowercase();
+    let threshold = nom_parse_lower(&lower, |input| {
+        all_consuming(nom_condition::parse_announced_x_threshold).parse(input)
+    });
+    match threshold {
+        Some((comparator, amount)) => Some(StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::CostXPaid,
+            },
+            comparator,
+            rhs: QuantityExpr::Fixed {
+                value: i32::try_from(amount).ok()?,
+            },
+        }),
+        None => parse_static_condition(gate_text),
+    }
+}
+
+/// nom: "<this spell> can't be countered and the damage can't be prevented[.]", with
+/// nothing after it. The first clause must name the spell itself.
+fn parse_uncounterable_unpreventable_clause(input: &str) -> OracleResult<'_, TargetFilter> {
+    all_consuming(terminated(
+        verify(nom_target::parse_self_reference, |subject| {
+            matches!(subject, TargetFilter::SelfRef)
+        }),
+        (
+            tag(" can't be countered and the damage "),
+            alt((tag("can't"), tag("cannot"))),
+            tag(" be prevented"),
+            opt(tag(".")),
+        ),
+    ))
+    .parse(input)
+}
+
+/// CR 101.2 + CR 113.6 + CR 604.2 + CR 615.12: "[If <gate>, ]this spell can't be
+/// countered and the damage can't be prevented." (Banefire; Demonfire behind
+/// "Hellbent — "). One static line of the spell states two prohibitions under one
+/// gate, so it yields two definitions that share the condition. Both function on the
+/// stack: `CantBeCountered` by the CR 113.6g default its self-reference already
+/// has, the damage half by naming the zone, because a self-referential
+/// `DamagePreventionDisabled` without zones belongs to a permanent.
+///
+/// Atomic: a gate that doesn't type yields `None`, which leaves the line to the
+/// single-return "can't be countered" arm and its coverage-visible marker.
+pub(crate) fn parse_self_spell_uncounterable_unpreventable_statics(
+    text: &str,
+) -> Option<Vec<StaticDefinition>> {
+    let lower = text.to_lowercase();
+    let tp = TextPair::new(text, &lower);
+    let (gate_text, body) = split_leading_if_gate(&tp);
+    let subject = nom_parse_lower(body.lower, parse_uncounterable_unpreventable_clause)?;
+    let gate = match gate_text {
+        Some(gate_text) => Some((parse_self_spell_gate(gate_text)?, gate_text)),
+        None => None,
+    };
+
+    let uncounterable = StaticDefinition::new(StaticMode::CantBeCountered);
+    let unpreventable =
+        StaticDefinition::new(StaticMode::DamagePreventionDisabled { combat_scope: None })
+            .active_zones(vec![Zone::Stack]);
+    Some(
+        [uncounterable, unpreventable]
+            .into_iter()
+            .map(|def| {
+                let mut def = def.affected(subject.clone()).description(text.to_string());
+                if let Some((condition, gate_text)) = &gate {
+                    attach_gated_condition(&mut def, condition.clone(), gate_text);
+                }
+                def
+            })
+            .collect(),
+    )
 }
 
 /// Parse the subject of "X can't be countered" lines.
@@ -4435,6 +4514,7 @@ pub(crate) fn try_parse_counter_linked_exile_play_permission(
         | FilterProp::PrepareSpell
         | FilterProp::TargetsOnly { .. }
         | FilterProp::Targets { .. }
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
         | FilterProp::Other { .. } => None,
     });
