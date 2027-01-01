@@ -47350,8 +47350,9 @@ mod issue_4548_full_create_tests {
             let holder = handle.clone().lock_owned().await;
             let mut returning = connect_and_hello(url.clone()).await;
             send_test_message(&mut returning, &room.reconnect(), false).await;
-            // The decoder answers a Ping after reading the Reconnect, so the
-            // return's ingress instant precedes the cutoff below.
+            // The socket reads in order and stamps each frame as it reads it,
+            // so a Pong shows the Reconnect's receipt time precedes the cutoff
+            // below. It does not show that the Reconnect was dispatched.
             send_test_message(&mut returning, &ClientMessage::Ping { timestamp: 1 }, false).await;
             let ServerMessage::Pong { timestamp } = recv_server_message(&mut returning).await
             else {
@@ -47404,7 +47405,7 @@ mod issue_4548_full_create_tests {
             assert_eq!(player_id, PlayerId(0));
             assert_eq!(full_key.as_ref(), Some(&room.full_key));
 
-            app.sessions.lock().await.reconnect.grace_period = Duration::from_secs(5);
+            app.sessions.lock().await.reconnect.grace_period = Duration::from_secs(10);
             drop(returning);
             await_seat_departed(&app, &room.code, 0).await;
             let new_absence = app
@@ -47416,7 +47417,7 @@ mod issue_4548_full_create_tests {
                 .expect("the fresh absence");
             assert_eq!(
                 new_absence.lapses_at.duration_since(new_absence.left_at),
-                Duration::from_secs(5),
+                Duration::from_secs(10),
                 "reach: the fresh absence carries the short real grace"
             );
             assert!(
@@ -47453,6 +47454,9 @@ mod issue_4548_full_create_tests {
                     "the fresh absence stays"
                 );
             }
+            // A room's key is retired on the blocking pool, with nothing to
+            // await: give a retirement that was queued the time to land.
+            tokio::time::sleep(Duration::from_millis(250)).await;
             assert_eq!(
                 app.game_db.load_active_full_key(&room.code).unwrap(),
                 Some(room.full_key.clone()),
