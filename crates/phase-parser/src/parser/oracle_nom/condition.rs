@@ -4690,7 +4690,8 @@ fn parse_you_control_superlative_object_condition(
 ///
 /// `filter` is the population for both arms; this function attaches
 /// `FilterProp::OtherThanTriggerObject` so the runtime resolver excludes the
-/// triggering object (CR 608.2c + CR 608.2h).
+/// triggering object. That exclusion is the Oracle word "other", not a
+/// numbered CR.
 fn build_superlative_comparison(
     filter: TargetFilter,
     property: ObjectProperty,
