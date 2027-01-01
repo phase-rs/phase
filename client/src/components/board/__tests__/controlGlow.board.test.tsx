@@ -345,13 +345,13 @@ it.each([1, 4])("glows on an individual staggered Rat, not a collapsed pile repr
 describe("mutate", () => {
   const merge: GameEvent = { type: "Mutated", data: { merged_id: 1, merging_id: 30, controller: 0 } };
   const gemrazer = bear.named("Gemrazer").params({ power: 4, toughness: 4, keywords: ["Reach", "Trample"] });
-  const lifts: { frames: Keyframe[]; options: KeyframeAnimationOptions; startTime: number | null; cancel: () => void }[] = [];
+  const lifts: { node: HTMLElement; frames: Keyframe[]; options: KeyframeAnimationOptions; startTime: number | null; cancel: () => void }[] = [];
   const running = () => lifts.filter((lift) => !vi.mocked(lift.cancel).mock.calls.length);
   beforeEach(() => {
     lifts.length = 0;
     Object.defineProperty(document, "timeline", { configurable: true, value: { currentTime: 1234 } });
     HTMLElement.prototype.animate = function (frames, options) {
-      const lift = { frames: frames as Keyframe[], options: options as KeyframeAnimationOptions, startTime: null, cancel: vi.fn() };
+      const lift = { node: this, frames: frames as Keyframe[], options: options as KeyframeAnimationOptions, startTime: null, cancel: vi.fn() };
       if (lift.frames[0]?.scale) lifts.push(lift);
       return lift as unknown as Animation;
     };
@@ -360,11 +360,14 @@ describe("mutate", () => {
     Reflect.deleteProperty(HTMLElement.prototype, "animate");
     Reflect.deleteProperty(document, "timeline");
   });
-  const expectLift = (duration: number) => {
+  const expectLift = (duration: number, startTime = 1234) => {
     expect(running().length).toBeGreaterThan(0);
     for (const lift of running()) {
       expect(lift.frames.map((frame) => frame.scale)).toEqual(["1", "1.08", "1"]);
-      expect(lift).toMatchObject({ startTime: 1234, options: { duration } });
+      expect(lift).toMatchObject({ startTime, options: { duration } });
+      // The tile's own parts move, not the tile and not the ring.
+      expect(lift.node.parentElement).toBe(tile());
+      expect(lift.node).not.toBe(glow());
     }
   };
 
@@ -382,6 +385,10 @@ describe("mutate", () => {
     expect(glow()?.parentElement).toBe(tile());
     expect(glow()).toHaveStyle({ color: "#ffd66e", animationDuration: "900ms" });
     expectLift(900);
+    act(() => vi.advanceTimersByTime(899));
+    expect(glow()).not.toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(glow()).toBeNull();
   });
 
   it("restarts for a second merge and keeps its clock on a new tile", () => {
@@ -389,13 +396,15 @@ describe("mutate", () => {
     publish(board(gemrazer).build(), [merge]);
     const first = glow();
     act(() => vi.advanceTimersByTime(300));
-    publish(board(gemrazer).build(), [{ ...merge }]);
+    Object.assign(document.timeline, { currentTime: 2000 });
+    // The second merge goes underneath: one more ability, the same face.
+    publish(board(gemrazer.params({ keywords: ["Reach", "Trample", "Vigilance"] })).build(), [{ ...merge }]);
     expect(glow()).not.toBe(first);
     const count = running().length;
     // A new tile keeps the report's tick, not the tick it mounted at.
     Object.assign(document.timeline, { currentTime: 5000 });
     view.rerender(<Rows revision={1} />);
-    expectLift(450);
+    expectLift(450, 2000);
     expect(running()).toHaveLength(count);
     act(() => vi.advanceTimersByTime(450));
     expect(glow()).toBeNull();
@@ -417,10 +426,12 @@ describe("mutate", () => {
   });
 
   it.each([
-    { kind: "history without a live report", present: false, reduced: false },
-    { kind: "reduced motion", present: true, reduced: true },
-  ])("stays dark for $kind", ({ present, reduced }) => {
+    { kind: "history without a live report", present: false, reduced: false, speed: 1 },
+    { kind: "reduced motion", present: true, reduced: true, speed: 1 },
+    { kind: "instant speed", present: true, reduced: false, speed: 0 },
+  ])("stays dark for $kind", ({ present, reduced, speed }) => {
     media.reduced = reduced;
+    usePreferencesStore.setState({ animationSpeedMultiplier: speed });
     show(board(bear).build());
     publish(board(gemrazer).build(), [merge], present);
     expect(glow()).toBeNull();

@@ -53,7 +53,7 @@ useGameStore.subscribe((next, previous) => {
     const multiplier = pace();
     if (multiplier) for (const event of reports) {
       if (event.type !== "ControllerChanged" && event.type !== "Mutated") continue;
-      // CR 702.140c: a merge lights the surviving creature gold and pulses it once.
+      // A mutate merge (CR 702.140c): the surviving creature glows gold and pulses once.
       const mutated = event.type === "Mutated";
       const id = event.type === "Mutated" ? event.data.merged_id : event.data.object_id;
       // A later merge takes over from a running glow; a control report does not.
