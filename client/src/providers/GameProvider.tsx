@@ -2153,7 +2153,11 @@ export function GameProvider({
         if (soloDraft) reportLocalSetupError(error);
         else {
           // A resume this one superseded may have installed its game and skipped its cleanup.
-          if (!cancelled) void adapter.resetGameState();
+          if (!cancelled) {
+            void adapter.resetGameState().catch((resetError: unknown) => {
+              console.warn("Could not clear the unpublished saved game", resetError);
+            });
+          }
           reportLocalResumeError(error, "saveUnreadable");
         }
         return;

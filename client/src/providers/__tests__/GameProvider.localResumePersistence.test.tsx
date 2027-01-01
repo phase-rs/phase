@@ -811,6 +811,25 @@ describe("local GameProvider resume with usable installed state", () => {
     expect(io.records.get(savedKey)).toBe(saved);
   });
 
+  it("reports the unreadable save once when the engine reset fails too", async () => {
+    const gameId = "unreadable-with-failing-reset";
+    const { savedKey } = seedSavedGame(gameId);
+    io.get.mockImplementation(async (key: string) => {
+      if (key === savedKey) throw new Error("read failed");
+      return io.records.get(key);
+    });
+    const { resetGame } = installBackend({ resumeLocalGame: vi.fn() });
+    const resetError = new Error("worker gone");
+    resetGame.mockRejectedValue(resetError);
+    const warn = vi.spyOn(console, "warn");
+    const onResumeFailed = vi.fn();
+    render(<GameProvider gameId={gameId} mode="local" onResumeFailed={onResumeFailed}><div /></GameProvider>);
+
+    await waitFor(() => expect(warn).toHaveBeenCalledWith("Could not clear the unpublished saved game", resetError));
+    expect(onResumeFailed).toHaveBeenCalledExactlyOnceWith("The saved game could not be read.");
+    warn.mockRestore();
+  });
+
   it.each(["provider effect", "engine claim"] as const)("does not issue a deferred reset after a successor %s", async (successor) => {
     const gameId = "late-before-next-provider";
     const successorId = "next-provider";
