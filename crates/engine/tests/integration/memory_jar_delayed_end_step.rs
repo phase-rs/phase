@@ -435,8 +435,7 @@ fn duplicity_leaving_puts_the_pile_into_the_graveyard() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let duplicity = scenario
-        .add_spell_to_hand_from_oracle(P0, "Duplicity", false, DUPLICITY_ORACLE)
-        .as_enchantment()
+        .add_enchantment_to_hand_from_oracle(P0, "Duplicity", DUPLICITY_ORACLE)
         .id();
     let destroy = scenario
         .add_spell_to_hand_from_oracle(P0, "Test Removal", true, "Destroy target enchantment.")
@@ -547,8 +546,7 @@ fn duplicity_keeps_swapped_hands_hidden() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let duplicity = scenario
-        .add_spell_to_hand_from_oracle(P0, "Duplicity", false, DUPLICITY_ORACLE)
-        .as_enchantment()
+        .add_enchantment_to_hand_from_oracle(P0, "Duplicity", DUPLICITY_ORACLE)
         .id();
     let originals = hand(&mut scenario, P0, 3);
     libraries(&mut scenario);
@@ -610,13 +608,11 @@ fn resolve_induced_amnesia() -> (GameRunner, ObjectId, ObjectId, Vec<ObjectId>) 
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let amnesia = scenario
-        .add_spell_to_hand_from_oracle(
+        .add_enchantment_to_hand_from_oracle(
             P0,
             "Induced Amnesia",
-            false,
             "When this enchantment enters, target player exiles all cards from their hand face down, then draws that many cards.\nWhen this enchantment is put into a graveyard from the battlefield, return the exiled cards to their owner's hand.",
         )
-        .as_enchantment()
         .id();
     let destroy = scenario
         .add_spell_to_hand_from_oracle(P0, "Test Removal", true, "Destroy target enchantment.")
