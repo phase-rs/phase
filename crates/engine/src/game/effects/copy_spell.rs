@@ -567,6 +567,9 @@ fn prepare_from_source(
         // CR 707.2 + CR 707.10: the redirect belongs to the spell cast through
         // the grant. The copy acquires the original's choices and characteristics.
         crate::game::casting_costs::retire_spell_graveyard_replacement_rider(&mut copy_obj);
+        // CR 707.2 + CR 707.10: "that spell can't be countered" (Overmaster, Cavern of
+        // Souls' mana) isn't a copiable value or a choice, and the copy isn't cast.
+        crate::game::zones::retire_cast_counterprohibition(&mut copy_obj);
         // CR 123.1 + CR 707.2: stickers and their changes aren't copiable values.
         crate::game::stickers::remove_stickers_from_copy(&mut copy_obj);
         copy_obj.id = copy_id;
