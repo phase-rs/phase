@@ -1,7 +1,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { nextSnapshotSeq, type GameEvent, type GameState, type ManaColor, type UndoOutcome } from "../../../adapter/types.ts";
+import { nextSnapshotSeq, type GameEvent, type GameObject, type GameState, type ManaColor, type UndoOutcome } from "../../../adapter/types.ts";
 import type * as DrawTiming from "../../../animation/cardFlightTiming.ts";
 import { carryControlGlow } from "../../../animation/controlGlow.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
@@ -16,6 +16,7 @@ import { buildCommanderFormatConfig, buildLegalActionsResult, buildStackEntry, g
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
 import { BattlefieldRow } from "../BattlefieldRow.tsx";
+import recorded from "./mutateMerges.json";
 
 vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
   ...await importOriginal<typeof Dispatch>(), dispatchAction: vi.fn(),
@@ -342,22 +343,38 @@ it.each([1, 4])("glows on an individual staggered Rat, not a collapsed pile repr
 });
 
 describe("mutate", () => {
-  const merge: GameEvent = { type: "Mutated", data: { merged_id: 1, merging_id: 30, controller: 0 } };
-  // Gemrazer on top of the Bears: its name, cost, type and 4/4. Underneath it adds its abilities only.
-  const gemrazer = bear.named("Gemrazer").withCost(["Green"], 3)
-    .params({ card_types: { subtypes: ["Beast"] }, power: 4, toughness: 4, keywords: ["Reach", "Trample"] });
-  const gemrazerUnder = bear.params({ keywords: ["Reach", "Trample"] });
+  // The engine's own states and reports: Gemrazer cast on Grizzly Bears (on top, or underneath), then a
+  // second Gemrazer underneath the first merge. The Bears are object 121, the two cards 128 and 129.
+  type Merge = { before: GameObject; after: GameObject; card: GameObject; events: GameEvent[] };
+  const { top, underneath, second } = recorded as unknown as Record<"top" | "underneath" | "second", Merge>;
+  const host = top.after.id;
+  const real = (permanent: GameObject, ...components: GameObject[]): GameState => {
+    const state = board().build();
+    // A merged card is in no zone of its own: the battlefield lists the permanent only.
+    return { ...state, battlefield: [host], objects: { ...state.objects,
+      ...Object.fromEntries([permanent, ...components].map((object) => [object.id, object])) } };
+  };
+  const mergedTile = () => document.querySelector(`[data-permanent-card="${host}"]`);
+  const held = (object: GameObject, controller: number) => ({ ...object, controller });
+  const handover = (from: number, to: number): GameEvent => ({
+    type: "ControllerChanged", data: { object_id: host, old_controller: from, new_controller: to },
+  });
+  // The recorded merge with only the seat changed to 1, for the opponent's view of it.
+  const seatOne = (object: GameObject) => ({ ...object, owner: 1, controller: 1 });
+  const theirs: Merge = {
+    before: seatOne(top.before), after: seatOne(top.after), card: seatOne(top.card),
+    events: top.events.map((event) => event.type === "Mutated" ? { ...event, data: { ...event.data, controller: 1 } } : event),
+  };
 
   it.each([
-    { kind: "on top", host: bear, merged: gemrazer, caster: 0 },
-    { kind: "underneath", host: bear, merged: gemrazerUnder, caster: 0 },
-    // CR 702.140a: the spell mutates only onto a creature its caster owns.
-    { kind: "on an opponent's merge", host: bear.ownedBy(1), merged: gemrazer.ownedBy(1), caster: 1 },
-  ])("glows gold $kind", ({ host, merged, caster }) => {
+    { kind: "on top", merge: top },
+    { kind: "underneath", merge: underneath },
+    { kind: "on an opponent's merge", merge: theirs },
+  ])("glows gold $kind", ({ merge }) => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
-    show(board(host).build());
-    publish(board(merged).build(), [{ type: "Mutated", data: { merged_id: 1, merging_id: 30, controller: caster } }]);
-    expect(glow()?.parentElement).toBe(tile());
+    show(real(merge.before));
+    publish(real(merge.after, merge.card), merge.events);
+    expect(glow()?.parentElement).toBe(mergedTile());
     expect(glow()).toHaveStyle({ color: "#ffd66e", animationDuration: "900ms" });
     act(() => vi.advanceTimersByTime(899));
     expect(glow()).not.toBeNull();
@@ -366,24 +383,26 @@ describe("mutate", () => {
   });
 
   it("glows when a remote update brings the merge through dispatch", async () => {
-    show(board(bear).build());
+    show(real(top.before));
     await act(async () => {
       const done = processRemoteUpdate(
-        { state: board(gemrazer).build(), seq: nextSnapshotSeq(), legalResult: buildLegalActionsResult() }, [merge]);
-      await vi.advanceTimersByTimeAsync(300);
+        { state: real(top.after, top.card), seq: nextSnapshotSeq(), legalResult: buildLegalActionsResult() }, top.events);
+      for (let waited = 0; waited < 3000 && !useGameStore.getState().gameState?.objects[host].merged_components; waited += 50) {
+        await vi.advanceTimersByTimeAsync(50);
+      }
+      await vi.advanceTimersByTimeAsync(0);
       await done;
     });
-    expect(glow()?.parentElement).toBe(tile());
+    expect(glow()?.parentElement).toBe(mergedTile());
     expect(glow()).toHaveStyle({ color: "#ffd66e" });
   });
 
   it("restarts for a second merge and lasts its own time", () => {
-    show(board(bear).build());
-    publish(board(gemrazer).build(), [merge]);
+    show(real(top.before));
+    publish(real(top.after, top.card), top.events);
     const first = glow();
     act(() => vi.advanceTimersByTime(300));
-    // Dreamtail Heron goes underneath: flying joins, the face stays.
-    publish(board(gemrazer.params({ keywords: ["Reach", "Trample", "Flying"] })).build(), [{ ...merge }]);
+    publish(real(second.after, top.card, second.card), second.events);
     expect(glow()).not.toBe(first);
     act(() => vi.advanceTimersByTime(300));
     expect(glow()).not.toBeNull();
@@ -393,29 +412,35 @@ describe("mutate", () => {
 
   // The control ring always wins: gold shows only where there would be no ring for a change of controller.
   const seat = (controller: number) => getSeatColor(controller, [1, 2, 0]);
-  const merged = (controller: number) => board(gemrazer.controlledBy(controller)).build();
+  // The merge that comes next for the permanent on the board: the first, or the second onto the merged one.
+  const current = () => useGameStore.getState().gameState!.objects[host];
+  const next = () => current().merged_components?.length ? second : top;
+  const merge = (controller: number, ...reports: GameEvent[]) => {
+    const step = next();
+    publish(real(held(step.after, controller), step.card), reports.length ? reports : step.events);
+  };
   const steps = {
-    merge: () => publish(merged(0), [{ ...merge }]),
-    "control change": () => publish(board(bear.controlledBy(1)).build(), [change(0, 1)]),
-    "merge, then control change in one step": () => publish(merged(1), [{ ...merge }, change(0, 1)]),
-    "control change, then merge in one step": () => publish(merged(1), [change(0, 1), { ...merge }]),
-    "control there and back": () => publish(board(bear).build(), [change(0, 1), change(1, 0)]),
-    "control there and back with a merge": () => publish(merged(0), [change(0, 1), { ...merge }, change(1, 0)]),
+    merge: () => merge(0),
+    "control change": () => publish(real(held(current(), 1)), [handover(0, 1)]),
+    "merge, then control change in one step": () => merge(1, ...next().events, handover(0, 1)),
+    "control change, then merge in one step": () => merge(1, handover(0, 1), ...next().events),
+    "control there and back": () => publish(real({ ...current() }), [handover(0, 1), handover(1, 0)]),
+    "control there and back with a merge": () => merge(0, handover(0, 1), ...next().events, handover(1, 0)),
     "merge after control went there and back": () => {
-      publish(board(bear).build(), [change(0, 1), change(1, 0)]);
+      publish(real({ ...current() }), [handover(0, 1), handover(1, 0)]);
       act(() => vi.advanceTimersByTime(50));
-      publish(merged(0), [{ ...merge }]);
+      merge(0);
     },
   };
   const rings = {
-    no: () => show(board(bear).build()),
+    no: () => show(real(top.before)),
     "the gold": () => {
-      show(board(bear).build());
-      publish(merged(0), [{ ...merge }]);
+      show(real(top.before));
+      merge(0);
     },
     "the control": () => {
-      show(board(bear.controlledBy(1)).build());
-      publish(board(bear).build(), [change(1, 0)]);
+      show(real(held(top.before, 1)));
+      publish(real(top.before), [handover(1, 0)]);
     },
   };
   // "kept" is the ring that was already running; the others are a new one, or none.
@@ -449,8 +474,8 @@ describe("mutate", () => {
     { kind: "another game", end: () => useGameStore.setState((s) => ({ gameSessionGeneration: s.gameSessionGeneration + 1 })) },
     { kind: "speed set to instant", end: () => usePreferencesStore.setState({ animationSpeedMultiplier: 0 }) },
   ])("ends the glow on $kind", ({ end }) => {
-    show(board(bear).build());
-    publish(board(gemrazer).build(), [merge]);
+    show(real(top.before));
+    publish(real(top.after, top.card), top.events);
     expect(glow()).not.toBeNull();
     act(() => { end(); });
     expect(glow()).toBeNull();
@@ -463,13 +488,13 @@ describe("mutate", () => {
   ])("stays dark for $kind", ({ present, reduced, speed }) => {
     media.reduced = reduced;
     usePreferencesStore.setState({ animationSpeedMultiplier: speed });
-    show(board(bear).build());
-    publish(board(gemrazer).build(), [merge], present);
+    show(real(top.before));
+    publish(real(top.after, top.card), top.events, present);
     expect(glow()).toBeNull();
     // The same board with a live report and motion does glow.
     media.reduced = false;
     usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
-    publish(board(gemrazer).build(), [{ ...merge }]);
+    publish(real(top.after, top.card), [...top.events]);
     expect(glow()).not.toBeNull();
   });
 });
