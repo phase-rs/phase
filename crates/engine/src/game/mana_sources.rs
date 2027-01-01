@@ -20,9 +20,9 @@ use crate::types::ability::{
 };
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, ControllerRef,
-    CostPaidObjectSnapshot, DelayedTriggerCondition, Effect, ManaProduction, PlayerFilter,
-    QuantityExpr, ResolvedAbility, SacrificeCost, TapStateChange, TargetFilter, TriggerDefinition,
-    TriggerDefinitionRef, TypedFilter,
+    CostPaidObjectSnapshot, Effect, ManaProduction, PlayerFilter, QuantityExpr, ResolvedAbility,
+    SacrificeCost, TapStateChange, TargetFilter, TriggerDefinition, TriggerDefinitionRef,
+    TypedFilter,
 };
 use crate::types::actions::GameAction;
 use crate::types::card_type::CoreType;
@@ -40,7 +40,6 @@ use crate::types::mana::{
     ManaSourceQuantity, ManaSourceSelection, ManaType, PaymentContext, TapsForManaSelection,
 };
 use crate::types::player::PlayerId;
-use crate::types::triggers::trigger_mode_observes_mana_event;
 use crate::types::zones::Zone;
 use crate::types::TriggerMode;
 
@@ -4600,17 +4599,17 @@ impl ManaCeiling {
 /// than [`has_uncounted_mana_effect`], which reads ability definitions, because a basic
 /// land type's own mana ability (CR 305.6) may have none.
 fn board_may_add_uncounted_mana(state: &GameState) -> bool {
-    super::replacement::produced_mana_may_be_replaced(state) || board_has_mana_observer(state)
-}
+    use crate::types::ability::DelayedTriggerCondition;
+    use crate::types::triggers::trigger_mode_observes_mana_event;
 
-pub(crate) fn board_has_mana_observer(state: &GameState) -> bool {
-    state
-        .battlefield
-        .iter()
-        .chain(state.command_zone.iter())
-        .filter_map(|id| state.objects.get(id))
-        .flat_map(|object| object.trigger_definitions.iter_all())
-        .any(|entry| trigger_mode_observes_mana_event(&entry.definition().mode))
+    super::replacement::produced_mana_may_be_replaced(state)
+        || state
+            .battlefield
+            .iter()
+            .chain(state.command_zone.iter())
+            .filter_map(|id| state.objects.get(id))
+            .flat_map(|object| object.trigger_definitions.iter_all())
+            .any(|entry| trigger_mode_observes_mana_event(&entry.definition().mode))
         || state.delayed_triggers.iter().any(|delayed| {
             matches!(
                 &delayed.condition,

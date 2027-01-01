@@ -5,12 +5,14 @@ use engine::ai_support::{
     LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandMana, LandPlayFacts, PaidLand,
 };
 use engine::game::mana_sources::{activatable_mana_actions_for_player, produced_mana_for_action};
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{mana_action_source_scans, reset_mana_action_source_scans};
 use engine::game::scenario::GameRunner;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::ChosenAttribute;
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
 use engine::types::game_state::{ManaChoice, PayCostKind, ReplacementChoiceKind, WaitingFor};
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -433,6 +435,7 @@ fn entrant_facts() {
         Haste,
         Coffers,
         Urborg,
+        TapTrigger(&'static str, Option<&'static str>),
         ManaTrigger(&'static str, i32),
         ManaReplacement(&'static str, PlayerId),
         Ultima,
@@ -507,7 +510,13 @@ fn entrant_facts() {
     let grotto_pool = [cc.clone(), rainbow.clone()].concat();
     type Rows = Vec<Vec<ManaType>>;
     #[derive(Clone, Copy)]
+    enum TapEffect {
+        Damage,
+        Wind,
+    }
+    #[derive(Clone, Copy)]
     struct Face<'a> {
+        effect: Option<TapEffect>,
         raw: &'a Rows,
         all: Option<&'a Rows>,
         free: &'a Rows,
@@ -515,6 +524,7 @@ fn entrant_facts() {
     }
     fn known<'a>(raw: &'a Rows, real: &'a Rows, free: &'a Rows) -> Face<'a> {
         Face {
+            effect: None,
             raw,
             all: Some(real),
             free,
@@ -523,6 +533,7 @@ fn entrant_facts() {
     }
     fn unknown<'a>(raw: &'a Rows, real: &'a Rows, free: &'a Rows) -> Face<'a> {
         Face {
+            effect: None,
             raw,
             all: None,
             free,
@@ -535,6 +546,21 @@ fn entrant_facts() {
     let lab = clean(&blue);
     let ultima_lab = known(&uc, &blue, &blue);
     let blocked = known(&blue, &blue, &empty);
+    let decree = TapTrigger("Royal Decree", None);
+    let decree_flare = TapTrigger("Royal Decree", Some("Mana Flare"));
+    let winds = TapTrigger("Freyalise's Winds", None);
+    let hit = Face {
+        effect: Some(TapEffect::Damage),
+        ..known(&red, &red, &empty)
+    };
+    let double_hit = Face {
+        effect: Some(TapEffect::Damage),
+        ..known(&rr, &rr, &empty)
+    };
+    let wind = Face {
+        effect: Some(TapEffect::Wind),
+        ..blocked
+    };
     let flare = clean(&double_blue);
     let damage = known(&double_blue, &double_blue, &empty);
     let reflection = unknown(&blue, &double_blue, &empty);
@@ -556,6 +582,10 @@ fn entrant_facts() {
         ("Island", Basic, lab, lab, 2),
         ("Island", ManaTrigger("Overabundance", 1), damage, damage, 2),
         ("Island", ManaTrigger("Mana Flare", 0), flare, flare, 2),
+        ("Mountain", decree, hit, lab, 2),
+        ("Forest", decree, clean(&green), lab, 2),
+        ("Mountain", decree_flare, double_hit, flare, 2),
+        ("Island", winds, wind, wind, 2),
         (
             "Island",
             ManaReplacement("Mana Reflection", P0),
@@ -617,9 +647,9 @@ fn entrant_facts() {
             let (front, back) = match setup {
                 Commander | Outside(_) => (T, "Burnwillow Clearing"),
                 Coffers => (F, "Fell Mire"),
-                Urborg | ManaTrigger(..) | ManaReplacement(..) | Basic | Plain | Funded | Haste
-                | Ultima | Snowfall | GremlinUntapped | GremlinTapped | Throne | Sun(_) | Tide
-                | Encampment | Grotto => (H, "Hydroelectric Laboratory"),
+                Urborg | TapTrigger(..) | ManaTrigger(..) | ManaReplacement(..) | Basic | Plain
+                | Funded | Haste | Ultima | Snowfall | GremlinUntapped | GremlinTapped | Throne
+                | Sun(_) | Tide | Encampment | Grotto => (H, "Hydroelectric Laboratory"),
             };
             let seats = if name == DUAL || setup == Commander {
                 4
@@ -705,6 +735,12 @@ fn entrant_facts() {
                 }
                 Urborg => {
                     s.add_real_card(P1, "Urborg, Tomb of Yawgmoth", Zone::Battlefield, db);
+                }
+                TapTrigger(card, companion) => {
+                    helper = Some(s.add_real_card(P1, card, Zone::Battlefield, db));
+                    if let Some(other) = companion {
+                        s.add_real_card(P1, other, Zone::Battlefield, db);
+                    }
                 }
                 ManaTrigger(card, loss) => {
                     damage = loss;
@@ -909,7 +945,37 @@ fn entrant_facts() {
                         assert!(tap.state().objects[&elves].tapped);
                     }
                     // CR 120.3a: each point of damage costs one life.
-                    let loss = damage + i32::from(face == "Shivan Reef" && colored);
+                    let mut loss = damage + i32::from(face == "Shivan Reef" && colored);
+                    if let Some(effect) = expected_face.effect {
+                        // CR 605.3b + CR 605.4a: mana arrives before the ordinary trigger resolves.
+                        let state = tap.state();
+                        let mana: Vec<_> = state.players[0]
+                            .mana_pool
+                            .units()
+                            .map(|u| u.color)
+                            .collect();
+                        assert_eq!(&[mana], expected_face.real.as_slice(), "{label} {face}");
+                        // CR 603.3 + CR 603.3a: the watcher's controller puts its trigger on the stack.
+                        assert_eq!(state.stack.len(), 1);
+                        assert_eq!(state.stack[0].source_id, helper.unwrap());
+                        assert_eq!(state.stack[0].controller, P1);
+                        assert_eq!(state.players[0].life, next.players[0].life);
+                        tap.advance_until_stack_empty();
+                        assert_eq!(tap.state().players[1].life, next.players[1].life);
+                        match effect {
+                            TapEffect::Damage => loss += 1,
+                            TapEffect::Wind => {
+                                // CR 122.1: the wind counter marks the permanent that tapped.
+                                let wind = CounterType::Generic("wind".into());
+                                assert_eq!(
+                                    tap.state().objects[&id]
+                                        .counters(Reader::Outside)
+                                        .get(&wind),
+                                    Some(&1)
+                                );
+                            }
+                        }
+                    }
                     check_entry(tap.state(), id, face, true, next.players[0].life - loss);
                     let pool = &tap.state().players[0].mana_pool;
                     let mut added = pool
@@ -1012,16 +1078,16 @@ fn entrant_facts() {
                 w.tap_simulations,
             ];
             let expected = match setup {
-                Basic => [2, 1, 2, 6, 1, 1, 1, 2, 2, 0],
-                Commander => [2, 0, 2, 6, 2, 1, 0, 2, 1, 0],
+                Basic => [2, 1, 2, 6, 1, 1, 1, 2, 2, 2],
+                Commander => [2, 0, 2, 6, 2, 1, 0, 2, 1, 1],
                 Outside(_) => [2, 0, 2, 4, 2, 1, 0, 2, 0, 0],
-                Plain | Funded | Haste | Coffers | Urborg | Encampment => {
-                    [2, 1, 2, 4, 1, 1, 1, 2, reads, 0]
-                }
+                Coffers => [2, 1, 2, 4, 1, 1, 1, 2, reads, 1],
                 ManaReplacement(..) => [2, 1, 2, 4, 1, 1, 1, 2, 0, 0],
-                ManaTrigger(..) | Ultima | Snowfall | GremlinUntapped | GremlinTapped | Throne
-                | Sun(_) | Tide => [2, 1, 2, 4, 1, 1, 1, 2, reads, reads],
-                Grotto => [2, 1, 2, 4, 1, 1, 1, 2, reads, 2],
+                Plain | Haste | Urborg | TapTrigger(..) | ManaTrigger(..) | Ultima | Snowfall
+                | GremlinUntapped | GremlinTapped | Throne | Sun(_) | Tide => {
+                    [2, 1, 2, 4, 1, 1, 1, 2, reads, reads]
+                }
+                Funded | Encampment | Grotto => [2, 1, 2, 4, 1, 1, 1, 2, reads, 2],
             };
             if work != expected {
                 failures.push(format!("{label} work {work:?}, expected {expected:?}"));
@@ -1288,7 +1354,7 @@ fn e4_outlook_and_e5_consumed_witness() {
         assert_eq!(fact(&a, ids[1]).tapped_left_behind, None, "{name}");
         assert_eq!(fact(&a, ids[2]).tapped_left_behind, Some(0), "{name}");
         if name == "Bala Ged Recovery" {
-            assert_eq!(comparison_work(&a), [1, 0, 3, 1, 0]);
+            assert_eq!(comparison_work(&a), [1, 0, 3, 1, 1]);
         }
     }
     let (r, ids) = position(&["Root Maze"], &["Swamp", "Forest"]);
@@ -1509,8 +1575,8 @@ fn prohibited_hand(n: usize, card: &str, named: &str) {
             matches!(root.other_root_action, Some(GameAction::CastSpell {object_id, ..}) if object_id == ban)
         );
         if card == "Tangled Florahedron" {
-            assert_eq!(comparison_work(&forecast.unwrap()), [1, 0, 4, 3, 0]);
-            assert_eq!(comparison_work(&root), [1, 0, 4, 3, 0]);
+            assert_eq!(comparison_work(&forecast.unwrap()), [1, 0, 4, 3, 3]);
+            assert_eq!(comparison_work(&root), [1, 0, 4, 3, 3]);
         }
     }
     let outcome = r.cast(ban).resolve();
