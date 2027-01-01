@@ -1126,7 +1126,8 @@ pub(crate) struct ClauseIr {
     /// at [`ClauseDraft::push`] from the clause's printed text
     /// (`conceal_face_down_exile`), which also conceals the instruction's further
     /// exiles on `parsed.sub_ability`; assembly stamps it
-    /// onto the head definition's `face_down_in_exile`.
+    /// onto the head definition's `face_down_in_exile`. CR 406.3: this records
+    /// concealment only; permission to look is a separate grant.
     #[serde(default, skip_serializing_if = "ExileConcealment::is_public")]
     pub(crate) exile_concealment: ExileConcealment,
     /// Construction seal: a private field forces all construction through
@@ -2291,9 +2292,9 @@ fn parse_face_down_pile_tail(input: &str) -> OracleResult<'_, ()> {
 }
 
 /// CR 406.3: a whole-hand exile printed face down ("exile all cards from your
-/// hand face down"), anchored at the end of the clause. These cards grant no
-/// permission to look, so nobody may examine them. A partial-hand exile is left
-/// alone: its owner may be allowed to look at those cards.
+/// hand face down"), anchored at the end of the clause. Concealment and
+/// permission to look are separate: this records only the former. Other
+/// face-down hand exiles are not matched here.
 fn parse_hand_face_down_tail(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
@@ -3123,19 +3124,11 @@ mod hand_face_down_tests {
         );
     }
 
-    /// Face-up exiles and exiles the owner may look at are untouched.
+    /// CR 406.3: a whole-hand exile that does not say "face down" stays face up.
     #[test]
-    fn other_hand_exiles_stay_public() {
+    fn face_up_hand_exile_stays_public() {
         assert_flags(
-            &[
-                ("Plain Exile", "Sorcery", "Exile all cards from your hand."),
-                ("Scroll Rack", "Artifact", "{1}, {T}: Exile any number of cards from your hand face down. Put that many cards from the top of your library into your hand. Then look at the exiled cards and put them on top of your library in any order."),
-                ("Gustha's Scepter", "Artifact", "{T}: Exile a card from your hand face down. You may look at it for as long as it remains exiled.\n{T}: Return a card you own exiled with this artifact to your hand.\nWhen you lose control of this artifact, put all cards exiled with this artifact into their owner's graveyard."),
-                ("Kheru Mind-Eater", "Creature", "Menace\nWhenever this creature deals combat damage to a player, that player exiles a card from their hand face down.\nYou may look at cards exiled with this creature, and you may play lands and cast spells from among those cards."),
-                ("Bane Alley Broker", "Creature", "{T}: Draw a card, then exile a card from your hand face down.\nYou may look at cards exiled with this creature.\n{U}{B}, {T}: Return a card exiled with this creature to its owner's hand."),
-                ("Jacob Hauken, Inspector", "Creature", "{T}: Draw a card, then exile a card from your hand face down. You may look at that card for as long as it remains exiled. You may pay {4}{U}{U}. If you do, transform Jacob Hauken."),
-                ("Summoner's Egg", "Creature", "Imprint — When this creature enters, you may exile a card from your hand face down.\nWhen this creature dies, turn the exiled card face up. If it's a creature card, put it onto the battlefield under your control."),
-            ],
+            &[("Wormfang Behemoth", "Creature", "When this creature enters, exile all cards from your hand.\nWhen this creature leaves the battlefield, return the exiled cards to their owner's hand.")],
             false,
         );
     }

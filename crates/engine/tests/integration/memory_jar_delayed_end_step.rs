@@ -8,7 +8,8 @@
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::{
-    filter_events_for_viewer, filter_state_for_viewer, HIDDEN_CARD_NAME,
+    filter_events_for_viewer, filter_state_for_unseated_viewer, filter_state_for_viewer,
+    HIDDEN_CARD_NAME,
 };
 use engine::types::ability::{
     AbilityDefinition, Effect, QuantityExpr, QuantityRef, TargetFilter, TargetRef,
@@ -22,6 +23,8 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const MEMORY_JAR_ORACLE: &str = "{T}, Sacrifice this artifact: Each player exiles all cards from their hand face down and draws seven cards. At the beginning of the next end step, each player discards their hand and returns to their hand each card they exiled this way.";
+
+const DUPLICITY_ORACLE: &str = "When this enchantment enters, exile the top five cards of your library face down.\nAt the beginning of your upkeep, you may exile all cards from your hand face down. If you do, put all other cards you own exiled with this enchantment into your hand.\nAt the beginning of your end step, discard a card.\nWhen you lose control of this enchantment, put all cards exiled with this enchantment into their owner's graveyard.";
 
 fn object_zone(runner: &engine::game::scenario::GameRunner, object: ObjectId) -> Zone {
     runner.state().objects[&object].zone
@@ -78,11 +81,8 @@ fn find_delayed_ability(ability: &AbilityDefinition) -> Option<&AbilityDefinitio
         })
 }
 
-/// A seat that is not in the game.
-const UNSEATED: PlayerId = PlayerId(9);
-
-/// CR 406.3: each card is face down in exile and no viewer, owner included,
-/// is shown it.
+/// CR 406.3: each card is face down in exile and neither player, owner
+/// included, nor a spectator is shown it.
 fn assert_hidden_in_exile(state: &GameState, cards: &[ObjectId]) {
     assert!(!cards.is_empty());
     for id in cards {
@@ -90,7 +90,13 @@ fn assert_hidden_in_exile(state: &GameState, cards: &[ObjectId]) {
         assert_eq!(real.zone, Zone::Exile, "{}", real.name);
         assert!(real.face_down, "{} is face up", real.name);
         assert_ne!(real.name, HIDDEN_CARD_NAME);
-        for viewer in [P0, P1, UNSEATED] {
+        assert_eq!(
+            filter_state_for_unseated_viewer(state).objects[id].name,
+            HIDDEN_CARD_NAME,
+            "{} shown to a spectator",
+            real.name
+        );
+        for viewer in [P0, P1] {
             assert_eq!(
                 filter_state_for_viewer(state, viewer).objects[id].name,
                 HIDDEN_CARD_NAME,
@@ -114,6 +120,10 @@ fn assert_returned(state: &GameState, owner: PlayerId, cards: &[ObjectId]) {
         );
         assert_eq!(
             filter_state_for_viewer(state, opponent).objects[id].name,
+            HIDDEN_CARD_NAME
+        );
+        assert_eq!(
+            filter_state_for_unseated_viewer(state).objects[id].name,
             HIDDEN_CARD_NAME
         );
     }
@@ -355,16 +365,47 @@ fn two_memory_jars_each_return_their_own_exiled_cards() {
     assert_hidden_in_exile(runner.state(), &p0_hand);
     assert_hidden_in_exile(runner.state(), &first_draws);
     let second_draws: Vec<_> = runner.state().players[0].hand.iter().copied().collect();
-    let turn = runner.state().turn_number;
-    drive_to(&mut runner, turn, Phase::End);
 
-    // The later trigger discards what the earlier one returned, so exactly one
-    // of the two exiled sets ends up in hand.
-    let in_zone = |ids: &[ObjectId], zone| ids.iter().all(|id| object_zone(&runner, *id) == zone);
-    let kept_original = in_zone(&p0_hand, Zone::Hand) && in_zone(&first_draws, Zone::Graveyard);
-    let kept_first_draws = in_zone(&first_draws, Zone::Hand) && in_zone(&p0_hand, Zone::Graveyard);
-    assert!(kept_original != kept_first_draws);
-    assert!(in_zone(&second_draws, Zone::Graveyard));
+    for _ in 0..50 {
+        if matches!(runner.state().waiting_for, WaitingFor::OrderTriggers { .. }) {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("reach end step");
+    }
+    let WaitingFor::OrderTriggers { triggers, .. } = runner.state().waiting_for.clone() else {
+        panic!("expected both delayed triggers to be ordered");
+    };
+    let index_of = |jar| {
+        triggers
+            .iter()
+            .position(|trigger| trigger.source_id == jar)
+            .expect("delayed trigger of this Jar")
+    };
+    // Index 0 goes on the bottom, so the first Jar's trigger resolves first.
+    let order = vec![index_of(second), index_of(first)];
+    runner
+        .act(GameAction::OrderTriggers { order })
+        .expect("order triggers");
+    assert_eq!(runner.state().stack.len(), 2);
+    for _ in 0..2 {
+        runner.act(GameAction::PassPriority).expect("resolve first");
+    }
+    assert_eq!(runner.state().stack.len(), 1);
+
+    assert_returned(runner.state(), P0, &p0_hand);
+    assert_hidden_in_exile(runner.state(), &first_draws);
+    let in_zone = |runner: &GameRunner, ids: &[ObjectId], zone| {
+        ids.iter().all(|id| object_zone(runner, *id) == zone)
+    };
+    assert!(in_zone(&runner, &second_draws, Zone::Graveyard));
+
+    runner.advance_until_stack_empty();
+
+    // The later trigger discards what the earlier one returned.
+    assert_returned(runner.state(), P0, &first_draws);
+    assert!(in_zone(&runner, &p0_hand, Zone::Graveyard));
 }
 
 #[test]
@@ -386,6 +427,35 @@ fn memory_jar_activated_by_the_nonactive_player_hides_both_hands() {
 
     assert_returned(runner.state(), P0, &p0_hand);
     assert_returned(runner.state(), P1, &p1_hand);
+}
+
+#[test]
+#[ignore = "known limitation (tracked in the PR description): Duplicity leaving the battlefield leaves its cards in exile (CR 603.10d)"]
+fn duplicity_leaving_puts_the_pile_into_the_graveyard() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let duplicity = scenario
+        .add_spell_to_hand_from_oracle(P0, "Duplicity", false, DUPLICITY_ORACLE)
+        .as_enchantment()
+        .id();
+    let destroy = scenario
+        .add_spell_to_hand_from_oracle(P0, "Test Removal", true, "Destroy target enchantment.")
+        .id();
+    libraries(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner.cast(duplicity).resolve();
+    drive(&mut runner, |_| true);
+    let pile: Vec<_> = runner.state().exile.iter().copied().collect();
+    assert_eq!(pile.len(), 5);
+
+    runner.cast(destroy).target_object(duplicity).resolve();
+    drive(&mut runner, |_| true);
+
+    assert_eq!(object_zone(&runner, duplicity), Zone::Graveyard);
+    for id in &pile {
+        assert_eq!(object_zone(&runner, *id), Zone::Graveyard);
+    }
 }
 
 fn cast_ignorant_bliss() -> (GameRunner, Vec<ObjectId>) {
@@ -458,12 +528,16 @@ fn assert_hand_swap(runner: &mut GameRunner, originals: &[ObjectId]) {
     assert_hidden_in_exile(runner.state(), &pile);
     let in_hand: Vec<_> = runner.state().players[0].hand.iter().copied().collect();
     assert!(originals.iter().all(|id| in_hand.contains(id)));
+    let sorted = |mut ids: Vec<ObjectId>| {
+        ids.sort_by_key(|id| id.0);
+        ids
+    };
 
     drive_to(runner, turn + 2, Phase::Upkeep);
 
     let newly_exiled: Vec<_> = runner.state().exile.iter().copied().collect();
-    assert!(!newly_exiled.is_empty());
-    assert!(originals.iter().any(|id| newly_exiled.contains(id)));
+    // The whole hand moved, and nothing else stayed behind.
+    assert_eq!(sorted(newly_exiled.clone()), sorted(in_hand));
     assert_hidden_in_exile(runner.state(), &newly_exiled);
     assert_returned(runner.state(), P0, &pile);
 }
@@ -473,12 +547,7 @@ fn duplicity_keeps_swapped_hands_hidden() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let duplicity = scenario
-        .add_spell_to_hand_from_oracle(
-            P0,
-            "Duplicity",
-            false,
-            "When this enchantment enters, exile the top five cards of your library face down.\nAt the beginning of your upkeep, you may exile all cards from your hand face down. If you do, put all other cards you own exiled with this enchantment into your hand.\nAt the beginning of your end step, discard a card.\nWhen you lose control of this enchantment, put all cards exiled with this enchantment into their owner's graveyard.",
-        )
+        .add_spell_to_hand_from_oracle(P0, "Duplicity", false, DUPLICITY_ORACLE)
         .as_enchantment()
         .id();
     let originals = hand(&mut scenario, P0, 3);

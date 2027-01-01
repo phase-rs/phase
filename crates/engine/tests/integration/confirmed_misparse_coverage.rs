@@ -1684,7 +1684,12 @@ fn damage_card_a_census_rows_are_retired() {
 /// Runtime witnesses live in `memory_jar_delayed_end_step.rs`.
 #[test]
 fn jar_census_rows_are_retired() {
-    for key in ["memory jar", "magus of the jar"] {
+    for key in [
+        "memory jar",
+        "magus of the jar",
+        "bottled cloister",
+        "moonring mirror",
+    ] {
         assert_released_census_row_retired(key, MisparseClass::DroppedQualifier);
     }
 }
