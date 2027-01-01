@@ -676,6 +676,7 @@ fn legend_rule_entrant<'a>(ctx: &PolicyContext<'a>) -> Option<&'a str> {
         | GameAction::ChooseStartingPlayer { .. }
         | GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChooseOption { .. }
+        | GameAction::SubmitBid { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
         | GameAction::SubmitPilePartition { .. }
@@ -1047,6 +1048,7 @@ fn own_permanent_entry(effect: &Effect, source: &GameObject) -> Option<EntryFace
         | Effect::LoseAllPlayerCounters { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
+        | Effect::BidLife { .. }
         | Effect::Discover { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
