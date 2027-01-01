@@ -5251,8 +5251,8 @@ mod lifecycle_tests {
             generation: 1,
         };
 
-        // Build StateUpdate on a fresh thread (empty thread-local window cache)
-        // to prove `d.by_object` reuse works across threads without re-searching.
+        // Build StateUpdate on a fresh thread: the offer map and the verdicts
+        // settled with it, which the board carries, both cross to that worker.
         let reasons = std::thread::Builder::new()
             .stack_size(32 * 1024 * 1024)
             .spawn(move || {
@@ -5321,7 +5321,10 @@ mod lifecycle_tests {
         use std::sync::Arc;
         use std::thread::ThreadId;
 
-        crate::socket_test_hooks::run_async_test_with_blocking_limit(Some(4), || async {
+        /// The blocking pool's size: the most jobs it can hold on distinct workers.
+        const WORKERS: usize = 4;
+
+        crate::socket_test_hooks::run_async_test_with_blocking_limit(Some(WORKERS), || async {
             let db = Arc::new(
                 CardDatabase::from_integration_fixture().expect("the integration fixture loads"),
             );
@@ -5330,33 +5333,33 @@ mod lifecycle_tests {
             // Helper: pin `avoid` busy on a blocking thread so the next
             // `executor.with_session` job is guaranteed to run on a different
             // blocking-pool worker thread (real worker handoff, never vacuous).
+            // Each job holds its worker until released, so the next one runs on
+            // another: within one pool's worth of jobs `avoid` is reached, unless
+            // that thread is gone, and a thread's id is never reused.
             async fn pin_worker(
                 avoid: ThreadId,
             ) -> Vec<(
                 tokio::sync::oneshot::Sender<()>,
                 tokio::task::JoinHandle<()>,
             )> {
-                let mut pins = Vec::new();
-                for _ in 0..8 {
+                let mut others = Vec::new();
+                let mut pinned = Vec::new();
+                for _ in 0..WORKERS {
                     let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
                     let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
                     let handle = tokio::task::spawn_blocking(move || {
-                        let tid = std::thread::current().id();
-                        let _ = ready_tx.send(tid);
-                        if tid == avoid {
-                            let _ = release_rx.blocking_recv();
-                        }
+                        let _ = ready_tx.send(std::thread::current().id());
+                        let _ = release_rx.blocking_recv();
                     });
                     let tid = ready_rx.await.expect("pin worker reported ThreadId");
                     if tid == avoid {
-                        pins.push((release_tx, handle));
+                        pinned.push((release_tx, handle));
                         break;
-                    } else {
-                        drop(release_tx);
-                        let _ = handle.await;
                     }
+                    others.push((release_tx, handle));
                 }
-                pins
+                release_pins(others).await;
+                pinned
             }
 
             async fn release_pins(
