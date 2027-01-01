@@ -1,11 +1,7 @@
 //! Real-card engine witnesses for "face a dilemma". `face_a_dilemma` covers
-//! ordinary casts, activations, triggers, and stack copies. Here a random
-//! modal trigger's dilemma observers are placed above the whole original
-//! trigger batch (CR 603.3b).
-//!
-//! These witnesses do not establish whole-card support: the six dilemma
-//! observers remain marked unsupported until casting a fresh modal card copy
-//! announces modes (CR 707.12 + CR 601.2b).
+//! ordinary casts, activations, triggers, stack copies, and cast copies of
+//! cards. Here a random modal trigger's dilemma observers are placed above the
+//! whole original trigger batch (CR 603.3b).
 
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
@@ -17,7 +13,7 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::PlayerActionKind;
-use engine::types::game_state::{CastOfferKind, CastPaymentMode, StackEntryKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::log::LogSegment;
 use engine::types::mana::ManaColor;
@@ -304,19 +300,15 @@ fn cast_targeting_leaving_the_stack_below(
     panic!("the response spell did not resolve within the window budget");
 }
 
-/// Open-defect witness for `jett reno, problem solver` (`Misparse:other`):
 /// CR 608.2h and the card's 2026-10-07 ruling ("If she's not on the battlefield
-/// at that time, use her power as she last existed on the battlefield") require
-/// the power check to read last-known information after she leaves. P0 attacks
-/// with the printed 1/2 Jett so her tap trigger is on the stack, casts Giant
-/// Growth on her (+3/+3, now power 4) and resolves it, then returns her to hand
-/// with Unsummon and resolves it, and finally lets the trigger resolve. She
-/// should draw: her last battlefield power was 4. The engine instead reads the
-/// trigger-time power (1) and surveils. This row keeps the coverage witness but
-/// asserts only the outcome-neutral floor (exactly one of draw / surveil
-/// happened), so the last-known-information fix does not break it.
+/// at that time, use her power as she last existed on the battlefield"): P0
+/// attacks with the printed 1/2 Jett so her tap trigger is on the stack, casts
+/// Giant Growth on her (+3/+3, now power 4) and resolves it, then returns her to
+/// hand with Unsummon and resolves it, and finally lets the trigger resolve. Her
+/// last battlefield power was 4, so she draws; neither her power when the
+/// ability triggered (1) nor the card in hand's (1) counts.
 #[test]
-fn jett_reno_leaving_after_a_pump_resolves_to_one_outcome() {
+fn jett_reno_leaving_after_a_pump_draws() {
     let Some(db) = shared_card_db() else {
         return;
     };
@@ -385,148 +377,23 @@ fn jett_reno_leaving_after_a_pump_resolves_to_one_outcome() {
         }
     }
     assert!(runner.state().stack.is_empty(), "the stack settled");
-    // CR 608.2h: Jett's power as she last existed on the battlefield (4) selects
-    // the draw; the engine currently reads trigger-time power (1) and surveils
-    // instead (the typed `other` gap row below records it). Only the shared
-    // floor is asserted so fixing the quantity does not break this row: exactly
-    // one of the two outcomes happened, for P0.
-    let surveilled = surveils == vec![(P0, 1)];
-    let drew = hand_len(&runner, P0) == hand_before + 1;
-    assert!(
-        surveilled ^ drew,
-        "the trigger resolved to exactly one outcome (surveil {surveils:?}, drew {drew})"
-    );
+    assert!(surveils.is_empty(), "no surveil: {surveils:?}");
+    assert_eq!(hand_len(&runner, P0), hand_before + 1, "she draws a card");
 }
 
-/// All nine printed "face a dilemma" cards report `Misparse:other`. The six
-/// observers miss the dilemma when a fresh modal card copy is cast without
-/// announcing modes (CR 707.12 + CR 601.2b). Captain Benjamin Sisko's activated
-/// ability and The Caretaker's resolution cast miss the prototype option
-/// (CR 718.3a + CR 702.160a). Jett Reno, Problem Solver reads trigger-time
-/// power instead of last-known power after she leaves (CR 608.2h). Palantír
-/// of Orthanc (`wrong_object`) is the reach-guard marked face and Grizzly Bears
-/// the unmarked control.
+/// Captain Benjamin Sisko and The Caretaker report no gap. Shakedown Heavy, a
+/// card whose census row stays, still reports its own: the reader works.
 #[test]
-fn all_nine_dilemma_class_cards_report_a_gap() {
+fn the_two_dilemma_cards_with_free_casts_report_no_gap() {
     let db = CardDatabase::from_integration_fixture().expect("integration fixture loads");
-    let gaps_of = |name: &str| {
+    let gaps = |name: &str| {
         card_face_gaps(
             db.get_face_by_name(name)
                 .unwrap_or_else(|| panic!("{name} is in the integration fixture")),
         )
     };
-
-    assert_eq!(
-        gaps_of("Palantír of Orthanc"),
-        vec!["Misparse:wrong_object".to_string()],
-        "reach-guard: a marked face reports its typed gap"
-    );
-    assert!(gaps_of("Grizzly Bears").is_empty(), "unmarked control");
-
-    for name in [
-        "Captain Benjamin Sisko",
-        "The Caretaker",
-        "Jett Reno, Problem Solver",
-        "Elim Garak, Simple Tailor",
-        "Gabriel Lorca, Mirror Menace",
-        "Melkotian Adjudicator",
-        "Obsidian Order Operative",
-        "Seven of Nine",
-        "Tell Me What You See",
-    ] {
-        assert_eq!(
-            gaps_of(name),
-            vec!["Misparse:other".to_string()],
-            "{name} reports its typed gap"
-        );
+    assert_eq!(gaps("Shakedown Heavy"), ["Misparse:wrong_object"], "REACH");
+    for name in ["Captain Benjamin Sisko", "The Caretaker"] {
+        assert!(gaps(name).is_empty(), "{name}: {:?}", gaps(name));
     }
-}
-
-/// Open-defect witness for `captain benjamin sisko` (`Misparse:other`):
-/// CR 718.3a + CR 702.160a require a free-cast window to evaluate a prototype
-/// card with its alternative mana cost. P0 controls Sisko and two other
-/// Officers (three total), so the window admits spells with mana value 3 or
-/// less. The top five include Combat Thresher (normal mana value 7; prototype
-/// {2}{W} is mana value 3) and Grizzly Bears (mana value 2). The engine
-/// projects only the front face, so it offers Bears and not Thresher. This row
-/// keeps the coverage witness but asserts only the supported offer (Bears), so
-/// the prototype-admission follow-up does not break it.
-#[test]
-fn sisko_free_cast_window_offers_the_non_prototype_spell() {
-    let Some(db) = shared_card_db() else {
-        return;
-    };
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    // The top five: both spell cards plus three lands.
-    scenario.add_real_card(P0, "Combat Thresher", Zone::Library, db);
-    scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
-    for _ in 0..3 {
-        scenario.add_real_card(P0, "Island", Zone::Library, db);
-    }
-    let sisko = scenario.add_real_card(P0, "Captain Benjamin Sisko", Zone::Battlefield, db);
-    for _ in 0..2 {
-        scenario
-            .add_creature(P0, "Officer", 1, 1)
-            .with_subtypes(vec!["Officer"]);
-    }
-    // The activated cost {2}{W}{U}{B}{R}{G} is paid by seven colored lands.
-    for color in [
-        ManaColor::White,
-        ManaColor::Blue,
-        ManaColor::Black,
-        ManaColor::Red,
-        ManaColor::Green,
-        ManaColor::White,
-        ManaColor::Blue,
-    ] {
-        scenario.add_basic_land(P0, color);
-    }
-    let mut runner = scenario.build();
-    runner
-        .act(GameAction::ActivateAbility {
-            source_id: sisko,
-            ability_index: 0,
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("activate Sisko");
-    let mut offered: Vec<String> = Vec::new();
-    let mut saw_window = false;
-    for _ in 0..64 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::CastOffer {
-                kind: CastOfferKind::FreeCastWindow { candidates, .. },
-                ..
-            } => {
-                saw_window = true;
-                offered.extend(
-                    candidates
-                        .iter()
-                        .map(|id| runner.state().objects[id].name.clone()),
-                );
-                runner
-                    .act(GameAction::FreeCastWindowChoice { selection: None })
-                    .expect("decline the free-cast window");
-            }
-            WaitingFor::Priority { .. } => {
-                if runner.state().stack.is_empty() {
-                    break;
-                }
-                runner
-                    .act(GameAction::PassPriority)
-                    .expect("pass priority while the ability resolves");
-            }
-            other => panic!("unexpected prompt {other:?}; offered {offered:?}"),
-        }
-    }
-    assert!(saw_window, "REACH: the free-cast window opened");
-    assert!(runner.state().stack.is_empty(), "the stack settled");
-    assert!(
-        offered.iter().any(|name| name == "Grizzly Bears"),
-        "REACH: a legal non-prototype spell is offered: {offered:?}"
-    );
-    // CR 718.3a: Combat Thresher's prototype {2}{W} form (mana value 3) is a
-    // legal offer, but the engine does not yet project it (the typed `other`
-    // gap row records that), so its presence or absence is deliberately not
-    // asserted: fixing the projection must not break this row.
 }

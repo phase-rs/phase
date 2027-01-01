@@ -6,6 +6,12 @@ import { isWaitingForHandled } from "../../../game/waitingForRegistry.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { TriggerOrderModal } from "../TriggerOrderModal.tsx";
 
+const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchActionMock,
+}));
+
 vi.mock("../../../hooks/useLocalizedCardContent.ts", () => ({
   useLocalizedCardContent: (name: string) =>
     name === "Island" ? { name: "Île" } : null,
@@ -36,7 +42,6 @@ describe("TriggerOrderModal", () => {
     cleanup();
     useGameStore.setState({
       waitingFor: null,
-      dispatch: vi.fn().mockResolvedValue([]),
     });
   });
 
@@ -45,10 +50,9 @@ describe("TriggerOrderModal", () => {
   });
 
   it("resets local order when a same-sized engine prompt replaces the current one", async () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = dispatchActionMock.mockClear();
     useGameStore.setState({
       waitingFor: orderTriggersPrompt(["Dina", "Mazirek"]),
-      dispatch,
     });
 
     render(<TriggerOrderModal />);
@@ -76,7 +80,6 @@ describe("TriggerOrderModal", () => {
   it("uses the visible localized card name for drag and move controls", () => {
     useGameStore.setState({
       waitingFor: orderTriggersPrompt(["Island", "Mountain"]),
-      dispatch: vi.fn().mockResolvedValue([]),
     });
 
     render(<TriggerOrderModal />);
@@ -100,7 +103,6 @@ describe("TriggerOrderModal", () => {
           })),
         },
       },
-      dispatch: vi.fn().mockResolvedValue([]),
     });
 
     render(<TriggerOrderModal />);
@@ -118,7 +120,6 @@ describe("TriggerOrderModal", () => {
         ["Llanowar Elves", "Soul Warden"],
         ["{T}: Add {G}.", "Whenever another creature enters, gain 1 life."],
       ),
-      dispatch: vi.fn().mockResolvedValue([]),
     });
 
     render(<TriggerOrderModal />);

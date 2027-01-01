@@ -1,5 +1,6 @@
 import { act } from "react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import i18n from "i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameState, LifeProjection, LifeTier, TargetRef, WaitingFor } from "../../../adapter/types.ts";
@@ -25,6 +26,13 @@ import {
   buildTargetSelectionWaitingFor,
   targetSelectionWaitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
+import japanese from "../../../i18n/locales/ja/game.json";
+
+const dispatchActionMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchActionMock,
+}));
 
 function setViewportWidth(width: number) {
   Object.defineProperty(window, "innerWidth", {
@@ -99,6 +107,32 @@ describe("OpponentHud", () => {
     render(<OpponentHud />);
 
     expect(screen.getByTitle("This player's turn is next.")).toHaveTextContent("Next Up");
+  });
+
+  it("describes the designations on the holder's board tab without changing its action label", async () => {
+    const { playerNames } = useMultiplayerStore.getState();
+    useMultiplayerStore.setState({ playerNames: new Map([[1, "Ada"], [2, "Lin"]]) });
+    useGameStore.setState({ gameState: createGameState({ monarch: 1, initiative: 1 }) });
+    i18n.addResourceBundle("ja", "game", japanese, true, true);
+    try {
+      await i18n.changeLanguage("ja");
+      render(<OpponentHud />);
+      expect(screen.getByRole("button", { name: "Adaの盤面を表示" }))
+        .toHaveAccessibleDescription("統治者、イニシアチブ");
+      expect(screen.getByRole("button", { name: "Linの盤面を表示" }))
+        .not.toHaveAccessibleDescription(/統治者|イニシアチブ/);
+
+      await act(async () => { await i18n.changeLanguage("en"); });
+      expect(screen.getByRole("button", { name: "View Ada's board" }))
+        .toHaveAccessibleDescription("Monarch and Initiative");
+      expect(screen.getByRole("button", { name: "View Lin's board" }))
+        .not.toHaveAccessibleDescription(/Monarch|Initiative/);
+    } finally {
+      cleanup();
+      await i18n.changeLanguage("en");
+      i18n.removeResourceBundle("ja", "game");
+      useMultiplayerStore.setState({ playerNames });
+    }
   });
 
   it("draws a life bar under the name in a comfortable tab and none in a compact or split tab", () => {
@@ -606,9 +640,8 @@ describe("OpponentHud", () => {
     }
 
     function mountWithTargeting(legalPlayers: number[] = [1, 2, 3]) {
-      const dispatch = vi.fn().mockResolvedValue([]);
+      const dispatch = dispatchActionMock.mockClear();
       const wf = targetSelectionWaitingFor(legalPlayers);
-      useGameStore.setState({ dispatch });
       act(() => {
         useGameStore.setState({
           gameState: createGameState({ waiting_for: wf }),
@@ -814,13 +847,12 @@ describe("OpponentHud", () => {
   // with or without the fix. The four seated FFA-disambiguation tests above are
   // this row's reach guards.
   it("offers no target commit on a multiplayer tab to a spectating client", () => {
-    const dispatch = vi.fn().mockResolvedValue([]);
+    const dispatch = dispatchActionMock.mockClear();
     const wf = targetingLocalSeat([{ Player: 1 }]);
     act(() => {
       useMultiplayerStore.setState({ isSpectator: true });
       useUiStore.setState({ focusedOpponent: 1 });
       useGameStore.setState({
-        dispatch,
         gameMode: "spectate",
         gameState: createGameState({ waiting_for: wf }),
         waitingFor: wf,
@@ -840,10 +872,9 @@ describe("OpponentHud", () => {
   // means `isMultiplayer` is false and exactly one plate renders.
   describe("1v1 opponent pill", () => {
     function mountOneOnOne(waitingFor: WaitingFor) {
-      const dispatch = vi.fn().mockResolvedValue([]);
+      const dispatch = dispatchActionMock.mockClear();
       act(() => {
         useGameStore.setState({
-          dispatch,
           gameState: createGameState({
             players: buildPlayers([
               { id: 0, life: 20 },

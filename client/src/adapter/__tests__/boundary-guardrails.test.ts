@@ -234,6 +234,15 @@ describe("adapter boundary guardrails", () => {
     expect(isWaitingForHandled(waitingFor)).toBe(true);
   });
 
+  it("handles the entry blocking attacker choice waiting payload", () => {
+    const waitingFor: WaitingFor = {
+      type: "EntryBlockingAttackerChoice",
+      data: { player: 0, object_id: 42, valid_attackers: [10, 11] },
+    };
+
+    expect(isWaitingForHandled(waitingFor)).toBe(true);
+  });
+
   it("handles the token-host waiting payload", () => {
     const waitingFor: WaitingFor = {
       type: "ChooseTokenHost",

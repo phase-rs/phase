@@ -4,13 +4,17 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import type { DragControls } from "framer-motion";
 
 import type { ReplacementCandidateSummary } from "../../../adapter/types.ts";
-import { useGameStore, type GameStore } from "../../../stores/gameStore.ts";
+import { useGameStore } from "../../../stores/gameStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { ReplacementModal } from "../ReplacementModal.tsx";
 
-const dispatchMock = vi.fn<GameStore["dispatch"]>().mockResolvedValue([]);
+const dispatchMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchMock,
+}));
 
 interface ItemDragProps {
   dragListener?: boolean;
@@ -70,7 +74,6 @@ const THREE_EFFECTS: ReplacementCandidateSummary[] = [
 function renderOrderingPrompt(candidates = THREE_EFFECTS) {
   setGameStoreForTest({
     gameState: gameStateFactory.replacementChoice({ candidates }).build(),
-    dispatch: dispatchMock,
   });
   render(<ReplacementModal />);
 }

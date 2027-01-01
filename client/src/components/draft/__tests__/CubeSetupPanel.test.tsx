@@ -64,4 +64,30 @@ describe("CubeSetupPanel start refusal", () => {
     expect(await screen.findByText(message)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Start Cube Draft" })).toBeEnabled();
   });
+
+  it("F5: rejects fractional Packs input and blocks submission before lobby installation", async () => {
+    const user = userEvent.setup();
+    const onStart = vi.fn();
+    render(<CubeSetupPanel onStart={onStart} startLabel="Create Pod" />);
+
+    await user.type(screen.getByPlaceholderText(/1 Lightning Bolt/), "1 Opt");
+    const packs = screen.getByRole("spinbutton", { name: "Packs" });
+    fireEvent.change(packs, { target: { value: "2.5" } });
+
+    expect(
+      screen.getByText("Seats, packs, pack size, and minimum deck size must be whole numbers."),
+    ).toBeInTheDocument();
+    const createButton = screen.getByRole("button", { name: "Create Pod" });
+    expect(createButton).toBeDisabled();
+    fireEvent.click(createButton);
+    expect(onStart).not.toHaveBeenCalled();
+
+    // Restoring a whole number re-enables submission and passes the exact integer.
+    fireEvent.change(packs, { target: { value: "4" } });
+    expect(createButton).toBeEnabled();
+    await user.click(createButton);
+    expect(onStart).toHaveBeenCalledWith(expect.objectContaining({
+      settings: expect.objectContaining({ pack_count: 4 }),
+    }));
+  });
 });

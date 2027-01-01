@@ -21,8 +21,10 @@ use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::parser::oracle::{parse_oracle_text, ParsedAbilities};
 use engine::types::ability::{
-    AbilityCondition, AbilityDefinition, ContinuousModification, CopyChooseScope, Duration, Effect,
-    PerPlayerScope, PlayerFilter, SubAbilityLink, TargetFilter, ZoneOwner,
+    filter_grammar_any, AbilityCondition, AbilityDefinition, CardTypeSetSource, Comparator,
+    ContinuousModification, ControllerRef, CopyChooseScope, Duration, Effect, FilterGrammarNode,
+    FilterProp, PerPlayerScope, PlayerFilter, QuantityExpr, QuantityRef, SubAbilityLink,
+    TargetFilter, ZoneOwner,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -910,22 +912,53 @@ fn chaos_defiler_random_consumer_stays_unsupported() {
     );
 }
 
-/// Highcliff Felidar's "greatest power among creatures that player controls" is
-/// a per-opponent comparison the search filter cannot express; the choice stays
-/// unparsed rather than comparing across every creature.
+/// Highcliff Felidar's "greatest power among creatures that player controls"
+/// ranks each opponent's creatures against that opponent's own (CR 608.2c):
+/// the per-opponent choice parses with its ranked population bound to the
+/// iterated player, followed by a destroy of the chosen set. Runtime in
+/// `highcliff_felidar_greatest_power_per_opponent`.
 #[test]
-fn highcliff_felidar_relative_superlative_stays_unsupported() {
+fn highcliff_felidar_superlative_is_scoped_to_each_opponent() {
     let text = "Vigilance\nWhen this creature enters, for each opponent, choose a creature with the greatest power among creatures that player controls. Destroy those creatures.";
     let parsed = parse(text, "Highcliff Felidar", &["Vigilance"], &["Creature"]);
-    let defs = all_defs(&parsed);
+    assert!(has_per_opponent_choice(&parsed), "{:#?}", parsed.triggers);
+    assert!(has_set_destroy(&parsed), "{:#?}", parsed.triggers);
+    assert!(!has_unimplemented(&parsed), "{:#?}", parsed.triggers);
     assert!(
-        !defs
-            .iter()
-            .any(|d| matches!(&*d.effect, Effect::ChooseFromZone { .. })),
-        "{:#?}",
+        parsed.triggers[0]
+            .execute
+            .as_deref()
+            .is_some_and(|execute| execute.repeat_for.is_none()),
+        "the opponent iteration is the choice's, not a repeat: {:#?}",
         parsed.triggers
     );
-    assert!(has_unimplemented(&parsed));
+    let Some(Effect::ChooseFromZone {
+        filter: Some(filter),
+        ..
+    }) = parsed.triggers[0].execute.as_deref().map(|d| &*d.effect)
+    else {
+        panic!("the trigger body is the choice: {:#?}", parsed.triggers);
+    };
+    let population_is_scoped = |pop: &TargetFilter| {
+        matches!(pop, TargetFilter::Typed(typed)
+            if typed.controller == Some(ControllerRef::ScopedPlayer))
+    };
+    assert!(
+        filter_grammar_any(filter, &|node| matches!(
+            node,
+            FilterGrammarNode::Prop(FilterProp::PtComparison {
+                comparator: Comparator::EQ,
+                value: QuantityExpr::Ref {
+                    qty: QuantityRef::PropertyAggregate(aggregate),
+                },
+                ..
+            }) if matches!(
+                aggregate.source(),
+                CardTypeSetSource::Objects { filter: pop } if population_is_scoped(pop)
+            )
+        )),
+        "the ranked population is the iterated opponent's creatures: {filter:#?}"
+    );
 }
 
 /// Benthic Anomaly's copy of one of the chosen creatures is the rule's second

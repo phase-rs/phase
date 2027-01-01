@@ -291,6 +291,7 @@ pub(crate) fn add_connive_counters(
             counter_type: CounterType::Plus1Plus1,
             // CR 614.16: connive's counter is placed by a resolving ability.
             cause: CounterCause::ResolvingEffect,
+            ability_tag: None,
         },
         count,
         applied: HashSet::new(),

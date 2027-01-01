@@ -547,7 +547,7 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
         GameAction::SelectModes { indices } => {
             bound_list("SelectModes.indices", indices.len())?;
         }
-        // CR 732.2a: a client-supplied loop-shortcut declaration. The prior comment here
+        // CR 733.2a: a client-supplied loop-shortcut declaration. The prior comment here
         // ("`count` is a small enum — nothing unbounded") was FALSE: `IterationCount::Fixed`
         // wraps an unbounded `u32` and IS the real DoS vector — bounded here as a coarse
         // WS-level belt (mirrors `ChooseManaColor.count`; the engine's MAX_SHORTCUT_CYCLES is
@@ -577,7 +577,7 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
                         PinnedDecision::Targets { targets, .. } => {
                             bound_list("DeclareShortcut.template.targets", targets.len())?;
                             for target in targets {
-                                // CR 732.2a: each schedule STEP now carries a `Ranking` — its
+                                // CR 733.2a: each schedule STEP now carries a `Ranking` — its
                                 // own `Vec<AnnouncementSubject>` — so the outer schedule bound
                                 // no longer covers the whole payload. Every arm bounds its
                                 // rankings, INCLUDING `Constant`: it was a no-op only while it
@@ -772,6 +772,7 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
         | GameAction::ChooseStartingPlayer { .. }
         | GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChoosePile { .. }
+        | GameAction::SubmitBid { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::ChooseBranch { .. }
         | GameAction::SubmitLifeRedistribution { .. }
@@ -839,12 +840,13 @@ pub fn guard_game_action_payload(action: &GameAction) -> Result<(), String> {
         | GameAction::SetPriorityYield { .. }
         | GameAction::SetMayTriggerAutoChoice { .. }
         | GameAction::SetTriggerOrderTemplate { .. }
-        // CR 732.2b/c: a typed enum + a single `u32` — nothing unbounded.
+        | GameAction::SetLoopRecordingKey { .. }
+        // CR 733.2b/c: a typed enum + a single `u32` — nothing unbounded.
         | GameAction::RespondToShortcut { .. }
-        // CR 732.2a-c: opaque epoch/route/breakpoint ids and a typed response
+        // CR 733.2a-c: opaque epoch/route/breakpoint ids and a typed response
         // carry only bounded scalars.
         | GameAction::PrecastCopyShortcut { .. }
-        // CR 732.2a: the decline is payloadless — nothing to bound.
+        // CR 733.2a: the decline is payloadless — nothing to bound.
         | GameAction::DeclineShortcut
         | GameAction::Concede { .. } => {}
     }
@@ -877,6 +879,14 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn blocking_attacker_choice_uses_the_admitted_choose_target_action() {
+        let action = GameAction::ChooseTarget {
+            target: Some(engine::types::ability::TargetRef::Object(ObjectId(7))),
+        };
+        assert_eq!(guard_game_action_payload(&action), Ok(()));
     }
 
     #[test]

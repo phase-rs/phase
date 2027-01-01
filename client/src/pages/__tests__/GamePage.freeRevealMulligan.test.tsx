@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router";
 
 import type { GameAction, WaitingFor } from "../../adapter/types.ts";
+import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { gameStateFactory } from "../../test/factories/gameStateFactory.ts";
+import { gameObjectFactory } from "../../test/factories/gameObjectFactory.ts";
+import { gameStateFactory, playerFactory } from "../../test/factories/gameStateFactory.ts";
 import { GamePage } from "../GamePage.tsx";
 
 const { dispatchMock } = vi.hoisted(() => ({ dispatchMock: vi.fn() }));
@@ -174,6 +176,33 @@ describe("GamePage free-reveal mulligan", () => {
 
     expect(dispatchMock).toHaveBeenCalledTimes(1);
     expect(dispatchMock).toHaveBeenCalledWith(FREE_REVEAL);
+  });
+
+  it("keeps the buttons locked after the card entrances finish while a draw flight is outstanding", async () => {
+    const cards = [7, 9].map((id) => gameObjectFactory.creature().withId(id).named(`Card ${id}`).inHand().build());
+    const state = gameStateFactory
+      .withPlayers(playerFactory.withId(0).withHand(7, 9).build(), 1)
+      .withObjects(...cards)
+      .waitingFor(OPEN_ROUND)
+      .build();
+    // The last card flew in; only the first one has an entrance of its own.
+    const land = useAnimationStore.getState().holdDrawVeil(9);
+    act(() => {
+      useGameStore.setState({
+        gameId: "free-reveal", gameMode: "online", gameState: state, waitingFor: OPEN_ROUND, legalActions: [KEEP, MULLIGAN],
+      });
+    });
+    const { container } = renderGamePage();
+    expect(container.querySelector('[data-draw-hand-card="7"]')).not.toBeNull();
+    // Let card 7's entrance (0.1 s delay + 0.4 s) finish while card 9's flight is still held.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 900)); });
+
+    expect(screen.queryByRole("button", { name: "Keep Hand" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Mulligan/ })).toBeNull();
+
+    act(land);
+    expect(await screen.findByRole("button", { name: "Keep Hand" }, { timeout: 3_000 })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Mulligan/ })).toBeInTheDocument();
   });
 
   it("derives no free-reveal button when the engine issued none", async () => {

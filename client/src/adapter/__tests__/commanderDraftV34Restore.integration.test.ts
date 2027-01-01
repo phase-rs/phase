@@ -17,7 +17,9 @@ vi.mock("@wasm/draft", async (importOriginal) => {
 import { loadSavedDeck } from "../../constants/storage";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import * as connection from "../../network/connection";
-import { decodeDraftWireMessage, encodeDraftWireMessage, type DraftP2PMessage } from "../../network/draftProtocol";
+import {
+  decodeDraftWireMessage, encodeDraftWireMessage, type DraftP2PMessage, type DraftReceivedMessage,
+} from "../../network/draftProtocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import {
   getDraftStore,
@@ -44,7 +46,7 @@ import type { DraftCardPlacement, DraftWorkspaceState } from "../../components/d
 import type { DraftDeckPayload } from "../../network/draftProtocol";
 import * as deckCompatibility from "../../services/deckCompatibility";
 import * as engineRuntime from "../../services/engineRuntime";
-import { saveDraftHostSession } from "../../services/draftPersistence";
+import { clearActiveDraftPod, saveActiveDraftPod, saveDraftHostSession } from "../../services/draftPersistence";
 import type { DraftCardInstance } from "../draft-adapter";
 
 class LinkedDraftConnection extends FakeDataConnection {
@@ -60,7 +62,7 @@ class LinkedDraftConnection extends FakeDataConnection {
     void this.other?.simulateData(bytes);
   }
 
-  async draftMessages(): Promise<DraftP2PMessage[]> {
+  async draftMessages(): Promise<DraftReceivedMessage[]> {
     return Promise.all(this.sentRaw.map(decodeDraftWireMessage));
   }
 }
@@ -71,7 +73,7 @@ class LinkedDraftConnection extends FakeDataConnection {
  * (re-encoded on the real wire format) before delivery. Order is preserved.
  */
 class RewritingDraftConnection extends LinkedDraftConnection {
-  rewrite?: (message: DraftP2PMessage) => DraftP2PMessage | null;
+  rewrite?: (message: DraftReceivedMessage) => DraftP2PMessage | null;
   private delivery: Promise<void> = Promise.resolve();
 
   override send(bytes: unknown): void {
@@ -178,7 +180,7 @@ it("settles a v34 Commander Draft receipt and publishes the latest accepted comm
     await useMultiplayerDraftStore.getState().leave(true);
     await host?.dispose();
     await awaitSavedDeckLibraryIdle();
-    await delMany(records.map(([key]) => key), disk);
+    await delMany([...records.map(([key]) => key), "phase-active-draft-pod-generation"], disk);
     await resetSavedDeckLibraryForTests();
     uninstallWebLocks();
     vi.restoreAllMocks();
@@ -240,6 +242,13 @@ it.each(["designated", "undesignated"] as const)(
       });
       const persisted = await loadDraftHostSession(peerId);
       if (persisted.type !== "admitted") throw new Error("Expected persisted grant fixture");
+      // A recovery resumes the pod the stored locator leads to, as the saved
+      // pod resume does, so the locator names this record before resuming.
+      saveActiveDraftPod({
+        id: peerId, roomCode: session.roomCode!, kind: session.kind, podSize: session.podSize,
+        hostDisplayName: session.hostDisplayName, tournamentFormat: session.tournamentFormat,
+        podPolicy: session.podPolicy, phase: "deckbuilding", pickCount: 0, updatedAt: Date.now(),
+      });
 
       vi.spyOn(connection, "hostRoom").mockResolvedValue({
         roomCode: session.roomCode!, peerId,
@@ -350,8 +359,9 @@ it.each(["designated", "undesignated"] as const)(
     } finally {
       cleanup();
       await pod().leave(true);
+      clearActiveDraftPod();
       await awaitSavedDeckLibraryIdle();
-      await delMany([hostKey], disk);
+      await delMany([hostKey, "phase-active-draft-pod-generation"], disk);
       await resetSavedDeckLibraryForTests();
       uninstallWebLocks();
       vi.unstubAllGlobals();
@@ -511,6 +521,7 @@ it("repairs a guest's legacy grant through the real decoder and draft-core, and 
           { instance_id: "faceless-kept", name: faceless, zone: "deck" },
           { instance_id: "displaced", name: piper, zone: "pool" },
         ],
+        drafted_deck: expect.any(Array),
       });
       const answer = policyCalls.mock.results[index].value as {
         remove_virtual_ids: string[];
@@ -558,7 +569,7 @@ it("repairs a guest's legacy grant through the real decoder and draft-core, and 
     await useMultiplayerDraftStore.getState().leave(true);
     for (const host of hosts) await host.dispose();
     await awaitSavedDeckLibraryIdle();
-    await delMany([hostKey, guestKey], disk);
+    await delMany([hostKey, guestKey, "phase-active-draft-pod-generation"], disk);
     await resetSavedDeckLibraryForTests();
     uninstallWebLocks();
     vi.restoreAllMocks();

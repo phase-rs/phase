@@ -1058,6 +1058,7 @@ fn is_evasion_modification(modification: &ContinuousModification) -> bool {
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -1082,7 +1083,7 @@ fn is_evasion_modification(modification: &ContinuousModification) -> bool {
         | ContinuousModification::SetColor { .. }
         | ContinuousModification::AddColor { .. }
         | ContinuousModification::SwitchPowerToughness
-        | ContinuousModification::AssignDamageFromToughness
+        | ContinuousModification::AssignDamageFrom { .. }
         | ContinuousModification::AssignDamageAsThoughUnblocked
         | ContinuousModification::AssignNoCombatDamage
         | ContinuousModification::ChangeController

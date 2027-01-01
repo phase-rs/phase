@@ -1,5 +1,9 @@
-use crate::database::synthesis::install_changeling_cda_for_keywords;
-use crate::game::effects::token_copy::{copies_own_source, copy_source, CopySourceReferent};
+use crate::database::synthesis::{
+    install_changeling_cda_for_keywords, install_copy_exception_equip_ability,
+};
+use crate::game::effects::token_copy::{
+    copies_own_source, copy_source, CopySource, CopySourceReferent,
+};
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::DisplayIdentity;
 use crate::game::game_object::ObjectIncarnationRefExt;
@@ -7,14 +11,15 @@ use crate::game::layers::{remove_subtype_set, subtype_matches_core_types};
 use crate::game::printed_cards::ensure_keyword_triggers_for_copiable_values;
 use crate::types::ability::{
     AbilityDefinition, AbilityProvenance, AnnouncedThisAbility, CharacteristicSetRef,
-    ContinuousModification, CopiableValues, CopyEffectInstanceRef, CopyRecipient, Duration, Effect,
-    EffectError, EffectKind, ResolvedAbility, StaticDefinition, TargetFilter, TargetRef,
-    TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerPrintedOrigin,
+    ContinuousModification, CopiableValues, CopyEffectInstanceRef, CopyRecipient,
+    CostPaidObjectSnapshot, Duration, Effect, EffectError, EffectKind, ResolvedAbility,
+    StaticDefinition, TargetChoiceTiming, TargetFilter, TargetRef, TriggerDefinition,
+    TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerPrintedOrigin,
 };
 use crate::types::card::PrintedLoyalty;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    AbilityUsageKey, GameState, PendingCounterAddition, PendingEffectResolved,
+    AbilityUsageKey, GameState, PendingCounterAddition, PendingEffectResolved, StackEntry,
     TransientContinuousEffectBindings,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
@@ -22,12 +27,122 @@ use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::CounterCause;
 
-/// CR 707.2 / CR 613.1a: Become a copy of target permanent via a layer-1 copy effect.
+/// CR 400.7j + CR 608.2c: "that card" in a copy that follows a move is the one
+/// object the move put there. It becomes the copy step's own target, so an
+/// event referent can't stand in for it.
+pub(crate) fn bind_moved_pick(
+    chain: &mut ResolvedAbility,
+    source_id: ObjectId,
+    moved: &CostPaidObjectSnapshot,
+) {
+    if chain.source_id != source_id
+        || !chain.targets.is_empty()
+        || !matches!(
+            chain.effect,
+            Effect::BecomeCopy {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        )
+    {
+        return;
+    }
+    chain.replace_target_occurrences(vec![(
+        TargetRef::Object(moved.object_id),
+        Some(ObjectIncarnationRef::of(moved.object_id, moved.incarnation)),
+    )]);
+}
+
+/// CR 607.2a + CR 115.10a: "a card exiled with it" is an untargeted
+/// choice for the controller's optional self-copy. Once accepted, the
+/// instruction keeps its resolution timing until the card is bound.
+pub(super) fn linked_copy_filter(ability: &ResolvedAbility) -> Option<&TargetFilter> {
+    let Effect::BecomeCopy {
+        recipient: CopyRecipient::Source,
+        target,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    (target.references_exiled_by_source()
+        && ability.targets.is_empty()
+        && ability.illegal_local_target_slots.is_empty()
+        && !ability.has_authoritative_empty_binding()
+        && ability.multi_target.is_none()
+        && !ability.optional_targeting
+        && ability.distribution.is_none()
+        && ability.optional_for.is_none()
+        && (ability.optional || ability.target_choice_timing == TargetChoiceTiming::Resolution)
+        && crate::types::ability::optional_addressee_is_always_controller(
+            &ability.effect,
+            ability.optional_player.as_ref(),
+            false,
+        ))
+    .then_some(target)
+}
+
+/// CR 400.7 + CR 702.26b: only the original, phased-in permanent can
+/// become the copy. CR 113.8 + CR 800.4a: a departed trigger controller
+/// cannot make a choice, even if the permanent and a single card remain.
+pub(super) fn linked_copy_candidates(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<Vec<ObjectId>> {
+    let filter = linked_copy_filter(ability)?;
+    if !crate::game::players::is_alive(state, ability.controller)
+        || !ability.source_is_current(state)
+        || !state
+            .objects
+            .get(&ability.source_id)
+            .is_some_and(|o| o.is_phased_in_permanent())
+    {
+        return Some(Vec::new());
+    }
+    let mut cards = super::resolved_battlefield_object_ids(state, ability, filter);
+    // CR 800.4a: a departed owner's cards leave the game even though
+    // their records remain in exile.
+    cards.retain(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|card| crate::game::players::is_alive(state, card.owner))
+    });
+    Some(cards)
+}
+
+/// CR 608.2d: an empty linked pool leaves no legal copy to accept.
+pub(super) fn linked_copy_is_infeasible(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    pending: Option<&StackEntry>,
+) -> bool {
+    let Some(entry) = pending else {
+        return linked_copy_candidates(state, ability).is_some_and(|cards| cards.is_empty());
+    };
+    if linked_copy_filter(ability).is_none() {
+        return false;
+    }
+    // CR 607.2a + CR 608.2h: read later exiles through the pending
+    // trigger's own link, just as when it actually resolves.
+    let Some((board, prepared)) = super::stack_reach::resolution_board(state, entry, ability)
+    else {
+        return true;
+    };
+    linked_copy_candidates(&board, &prepared).is_none_or(|cards| cards.is_empty())
+}
+
+/// CR 707.2 / CR 613.1a: Become a copy of the selected object via a layer-1 copy effect.
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    // CR 609.3: if a departure left the choice with no legal card,
+    // the shared choice handler could neither bind a card nor ask for one.
+    if super::awaits_resolution_object_choice(ability) {
+        return Ok(());
+    }
     let (recipient, duration, additional_modifications) = match &ability.effect {
         Effect::BecomeCopy {
             recipient,
@@ -55,8 +170,8 @@ pub fn resolve(
     // CR 707.2 + CR 608.2h: the copy source is read once, through the
     // copy-source authority. "It becomes a copy of this creature" (`SelfRef`,
     // The Flood of Mars) copies the ability's own source, with its last-known
-    // copiable values once it has left; any other copy source is the declared
-    // object target.
+    // copiable values once it has left. The object slot otherwise holds
+    // the declared target or the card chosen on resolution (CR 608.2d).
     let source = if copies_own_source(&ability.effect) {
         copy_source(state, ability, CopySourceReferent::OwnSource)
             .ok_or(EffectError::ObjectNotFound(ability.source_id))?
@@ -81,6 +196,17 @@ pub fn resolve(
             .ok_or(EffectError::ObjectNotFound(target_id))?
     };
 
+    if matches!(recipient, CopyRecipient::Exchange) {
+        return resolve_copy_exchange(
+            state,
+            ability,
+            source,
+            duration,
+            additional_modifications,
+            events,
+        );
+    }
+
     // Display identity follows the copy: carry the source's image routing so the
     // copying object renders the copied source's art. Not a CR 707.2 copiable
     // value (kept off `CopiableValues`); rides on the modification so it reverts
@@ -103,6 +229,59 @@ pub fn resolve(
     };
 
     apply_copy_values_to_recipients(state, ability, &recipient, copy, events)
+}
+
+/// CR 707.2 + CR 707.2b: the ability's source and `chosen` become copies of each
+/// other (Kallist Rhoka; see [`CopyRecipient::Exchange`] for the reading). Both
+/// copiable-value sets are read before either copy is installed, so the second
+/// copy never reads what the first one wrote (CR 707.3).
+///
+/// CR 609.3: each half happens if it can. The source may have left the zone the
+/// ability captured it in (Kallist countered with its cast trigger on the
+/// stack); it then becomes nothing, and the chosen permanent still copies its
+/// last-known copiable values (CR 608.2h). The text says "becomes a copy", not
+/// "exchange", so CR 701.12a's all-or-nothing rule doesn't apply.
+fn resolve_copy_exchange(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    chosen: CopySource,
+    duration: Duration,
+    additional_modifications: Vec<ContinuousModification>,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let own = copy_source(state, ability, CopySourceReferent::OwnSource);
+    let chosen_id = chosen.incarnation.object_id;
+    let source_is_current = ability.source_is_current(state);
+
+    let mut install = |recipient: ObjectId, copied: CopySource| {
+        let duration_subject = state
+            .objects
+            .get(&recipient)
+            .map(ObjectIncarnationRef::from_object)
+            .ok_or(EffectError::ObjectNotFound(recipient))?;
+        apply_precomputed_copy_values(
+            state,
+            recipient,
+            PrecomputedCopyValues {
+                source_id: ability.source_id,
+                controller: ability.controller,
+                duration_subject,
+                duration: duration.clone(),
+                values: copied.values,
+                display: copied.display,
+                additional_modifications: additional_modifications.clone(),
+                effect_kind: EffectKind::from(&ability.effect),
+            },
+            events,
+        )
+    };
+    if source_is_current {
+        install(ability.source_id, chosen)?;
+    }
+    if let Some(own) = own {
+        install(chosen_id, own)?;
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -270,12 +449,16 @@ fn install_copy_values(
         modifications.extend(legacy_layered_modifications.into_iter().cloned());
     }
 
-    let recipient = ObjectIncarnationRef::from_object(
-        state
-            .objects
-            .get(&recipient_id)
-            .ok_or(EffectError::ObjectNotFound(recipient_id))?,
-    );
+    let recipient_object = state
+        .objects
+        .get(&recipient_id)
+        .ok_or(EffectError::ObjectNotFound(recipient_id))?;
+    // CR 400.7: the copy ends with the permanent it was installed on. CR 400.7a: a
+    // copy of a permanent SPELL also applies to the permanent that spell becomes,
+    // so it names the object only by id; `zones::prune_object_bound_effects_on_exit`
+    // ends it on every other exit from the stack.
+    let affected_recipient = (recipient_object.zone != crate::types::zones::Zone::Stack)
+        .then(|| ObjectIncarnationRef::from_object(recipient_object));
     state.add_transient_continuous_effect_with_bindings(
         source_id,
         controller,
@@ -284,7 +467,7 @@ fn install_copy_values(
         modifications,
         None,
         TransientContinuousEffectBindings {
-            affected_recipient: Some(recipient),
+            affected_recipient,
             duration_subject: Some(duration_subject),
             granting_object: None,
             fixed_affected_set: None,
@@ -316,6 +499,7 @@ fn install_copy_values(
             // CR 614.16: copy-entry exceptions are entering-with-counters
             // placements (replacement-driven entry modification).
             cause: CounterCause::ReplacementOrPrevention,
+            ability_tag: None,
         })
         .collect();
         for (index, addition) in additions.iter().cloned().enumerate() {
@@ -325,6 +509,7 @@ fn install_copy_values(
                 counter_type,
                 count,
                 cause,
+                ability_tag: _,
             } = addition
             else {
                 continue;
@@ -495,6 +680,9 @@ impl<'a> CopyExceptionOperation<'a> {
             | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
             | ContinuousModification::GrantReplacement { .. }
             | ContinuousModification::RemoveAllAbilities
+            // CR 613.1f: a layer-6 ability removal, not a copiable value — it
+            // is layered like `RemoveAllAbilities`, never folded into the copy.
+            | ContinuousModification::RemoveSourceAbility { .. }
             | ContinuousModification::RemoveType { .. }
             | ContinuousModification::RemoveSubtype { .. }
             | ContinuousModification::SetDynamicPower { .. }
@@ -514,7 +702,7 @@ impl<'a> CopyExceptionOperation<'a> {
             | ContinuousModification::AddChosenKeyword
             | ContinuousModification::AddStaticMode { .. }
             | ContinuousModification::SwitchPowerToughness
-            | ContinuousModification::AssignDamageFromToughness
+            | ContinuousModification::AssignDamageFrom { .. }
             | ContinuousModification::AssignDamageAsThoughUnblocked
             | ContinuousModification::AssignNoCombatDamage
             | ContinuousModification::ChangeController
@@ -838,7 +1026,7 @@ fn activated_definition(
         // supplied the slot, so an ability lost in layer 6 in response is
         // still "this ability".
         AbilityProvenance::Characteristic(CharacteristicSetRef::Copied(copy_effect)) => {
-            definition_for_usage_key(copy_effect_abilities(state, copy_effect)?, key)
+            definition_for_usage_key(&copy_effect_values(state, copy_effect)?.abilities, key)
         }
         AbilityProvenance::Granted => selected
             .cloned()
@@ -876,12 +1064,11 @@ fn donor_definition_for_text(
         .cloned()
 }
 
-/// CR 707.2 + CR 613.1a: the abilities in the `CopyValues` payload of one
-/// installed copy effect.
-fn copy_effect_abilities(
+/// CR 707.2 + CR 613.1a: the `CopyValues` payload of one installed copy effect.
+pub(crate) fn copy_effect_values(
     state: &GameState,
     copy_effect: CopyEffectInstanceRef,
-) -> Option<&[AbilityDefinition]> {
+) -> Option<&CopiableValues> {
     let effect = state
         .transient_continuous_effects
         .iter()
@@ -891,7 +1078,7 @@ fn copy_effect_abilities(
     else {
         return None;
     };
-    Some(values.abilities.as_slice())
+    Some(values)
 }
 
 /// CR 707.9a + CR 602.5c + CR 609.4b: retain the selected ability with its
@@ -933,11 +1120,7 @@ fn granted_definition(
             });
         }
     }
-    definition.granting_object = None;
-    definition.grant_chain.clear();
-    definition.activated_ability_grant = None;
-    definition.activation_mana_spend_concession = None;
-    definition
+    definition.without_acquisition()
 }
 
 /// CR 707.2 + CR 400.7: an object's copiable values at one incarnation, read at
@@ -1023,15 +1206,34 @@ impl FoldableCopyException<'_> {
                 values.name = name.clone();
                 values.name_origin = crate::types::ability::CopiedNameOrigin::Exception;
             }
-            Self::SetPower { value } => values.power = Some(*value),
-            Self::SetToughness { value } => values.toughness = Some(*value),
+            // CR 208.4b: the exception also sets the base without a perpetual bonus.
+            Self::SetPower { value } => {
+                values.power = Some(*value);
+                if let Some((power, _)) = &mut values.perpetual_base_pt {
+                    *power = *value;
+                }
+            }
+            Self::SetToughness { value } => {
+                values.toughness = Some(*value);
+                if let Some((_, toughness)) = &mut values.perpetual_base_pt {
+                    *toughness = *value;
+                }
+            }
             Self::AddKeyword { keyword } => {
+                let added = !values.keywords.contains(keyword);
                 crate::game::keywords::grant_keyword_instance_into(
                     &mut values.keywords,
                     keyword.clone(),
                     |keyword| keyword,
                     crate::game::keywords::RedundantGrant::KeepEarlier,
                 );
+                if added {
+                    install_copy_exception_equip_ability(
+                        keyword,
+                        &values.mana_cost,
+                        &mut values.abilities,
+                    );
+                }
                 // CR 702.73a + CR 604.3a: Changeling acquired through a copy effect
                 // (Omni-Changeling's "except it has changeling") is the
                 // characteristic-defining ability, which applies first in layer 4
@@ -1166,7 +1368,11 @@ fn apply_copy_values_to_recipients(
     let recipient_ids: Vec<ObjectId> = match recipient {
         // CR 707.2: the ability's own source becomes the copy. Every incumbent
         // self-copy card (Mirage Mirror, Thespian's Stage, Lazav, …).
-        crate::types::ability::CopyRecipient::Source => {
+        //
+        // `Exchange` never reaches here: `resolve` hands it to
+        // `resolve_copy_exchange`, which reads both donors first.
+        crate::types::ability::CopyRecipient::Source
+        | crate::types::ability::CopyRecipient::Exchange => {
             return install_copy_values(state, ability.source_id, copy, &this_ability, events)
         }
         // CR 115.1: an announced recipient — the FIRST declared object target
@@ -1198,10 +1404,16 @@ fn apply_copy_values_to_recipients(
             .collect(),
         crate::types::ability::CopyRecipient::Untargeted(filter) => {
             let ctx = FilterContext::from_ability(ability);
+            // CR 608.2c: "each OTHER creature becomes a copy of target creature"
+            // (Mirrorweave) leaves out the creature being copied. The filter's
+            // `Another` names only the ability's source.
+            let copied = super::destroy::filter_excludes_other(filter)
+                .then_some(copy.duration_subject.object_id);
             state
                 .battlefield
                 .iter()
                 .copied()
+                .filter(|id| Some(*id) != copied)
                 .filter(|id| matches_target_filter(state, *id, filter, &ctx))
                 .collect()
         }
@@ -1235,11 +1447,12 @@ mod tests {
 
     use super::*;
     use crate::database::synthesis::KeywordTriggerInstaller;
+    use crate::game::game_object::GameObject;
     use crate::game::layers::{compute_current_copiable_values, evaluate_layers};
     use crate::game::printed_cards::intrinsic_copiable_values;
     use crate::game::turns::execute_cleanup;
     use crate::game::zones::{create_object, move_to_zone};
-    use crate::types::ability::{Effect, StaticCondition, TargetFilter, TargetRef};
+    use crate::types::ability::{AbilityCost, Effect, StaticCondition, TargetFilter, TargetRef};
     use crate::types::card::PrintedLoyalty;
     use crate::types::card_type::{CardType, CoreType};
     use crate::types::counter::CounterType;
@@ -3015,7 +3228,7 @@ mod tests {
             ContinuousModification, ControllerRef, StaticDefinition, TypedFilter,
         };
         use crate::types::keywords::PartnerType;
-        use crate::types::statics::StaticMode;
+        use crate::types::statics::{RuleModExemptionAction, StaticMode};
 
         let mut state = GameState::new_two_player(42);
         let target = create_creature(&mut state, 1, PlayerId(0), "Target Bear", 2, 2);
@@ -3024,12 +3237,13 @@ mod tests {
         {
             let src = state.objects.get_mut(&source).unwrap();
             src.base_keywords = vec![Keyword::Partner(PartnerType::Generic)];
-            src.base_static_definitions = Arc::new(vec![StaticDefinition::new(
-                StaticMode::LegendRuleDoesntApply,
-            )
-            .affected(TargetFilter::Typed(
-                TypedFilter::default().controller(ControllerRef::You),
-            ))]);
+            src.base_static_definitions =
+                Arc::new(vec![StaticDefinition::new(StaticMode::RuleModExemption {
+                    action: RuleModExemptionAction::LegendRule,
+                })
+                .affected(TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::You),
+                ))]);
         }
 
         let ability = ResolvedAbility::new(
@@ -3067,13 +3281,15 @@ mod tests {
         assert!(
             check_static_ability(
                 &state,
-                StaticMode::LegendRuleDoesntApply,
+                StaticMode::RuleModExemption {
+                    action: RuleModExemptionAction::LegendRule,
+                },
                 &StaticCheckContext {
                     target_id: Some(source),
                     ..Default::default()
                 },
             ),
-            "LegendRuleDoesntApply static must be retained on the copy"
+            "legend-rule RuleModExemption static must be retained on the copy"
         );
     }
 
@@ -3798,5 +4014,84 @@ mod tests {
                 >= 1,
             "Persist copy must re-enter with a -1/-1 counter"
         );
+    }
+
+    /// CR 707.9b + CR 208.4b: an exception that sets power or toughness also sets that
+    /// half of the base without the perpetual bonus.
+    #[test]
+    fn a_folded_power_or_toughness_exception_sets_its_half_of_the_perpetual_base() {
+        let object = GameObject::new(
+            ObjectId(1),
+            CardId(1),
+            PlayerId(0),
+            "Copy".to_string(),
+            Zone::Battlefield,
+        );
+        let mut values = crate::game::printed_cards::intrinsic_copiable_values(&object);
+        let mut fold = |perpetual_base_pt, exception: FoldableCopyException<'_>| {
+            values.perpetual_base_pt = perpetual_base_pt;
+            exception.apply(&mut values, None, &[]);
+            values.perpetual_base_pt
+        };
+        let power = FoldableCopyException::SetPower { value: &7 };
+        let toughness = FoldableCopyException::SetToughness { value: &8 };
+        assert_eq!(fold(Some((2, 3)), power), Some((7, 3)));
+        assert_eq!(fold(Some((2, 3)), toughness), Some((2, 8)));
+        assert_eq!(fold(None, power), None);
+        assert_eq!(fold(None, toughness), None);
+    }
+
+    /// CR 707.9a + CR 702.6a: the folded (copy effect) and stamped (copy token,
+    /// extra keyword) exception paths give an added equip keyword the same ability,
+    /// written with the object's mana cost, and none without a mana cost (CR 118.6).
+    #[test]
+    fn every_copy_exception_path_installs_the_equip_ability() {
+        let keyword = Keyword::Equip(ManaCost::SelfManaCost);
+        for (mana_cost, expected) in [
+            (ManaCost::generic(3), Some(ManaCost::generic(3))),
+            (ManaCost::NoCost, None),
+        ] {
+            let mut object = GameObject::new(
+                ObjectId(1),
+                CardId(1),
+                PlayerId(0),
+                "Copy".to_string(),
+                Zone::Battlefield,
+            );
+            object.mana_cost = mana_cost.clone();
+
+            let mut values = crate::game::printed_cards::intrinsic_copiable_values(&object);
+            values.mana_cost = mana_cost.clone();
+            FoldableCopyException::AddKeyword { keyword: &keyword }.apply(&mut values, None, &[]);
+
+            let mut stamped = object.clone();
+            crate::game::effects::token_copy::apply_immediate_copy_token_modifications_to_object(
+                &mut stamped,
+                &[ContinuousModification::AddKeyword {
+                    keyword: keyword.clone(),
+                }],
+                &[],
+            );
+            let mut extra = object.clone();
+            crate::game::effects::token::grant_copy_extra_keywords(
+                &mut extra,
+                std::slice::from_ref(&keyword),
+            );
+
+            for abilities in [
+                &values.abilities,
+                &stamped.abilities,
+                &stamped.base_abilities,
+                &extra.abilities,
+                &extra.base_abilities,
+            ] {
+                let costs: Vec<_> = abilities.iter().map(|a| a.cost.clone()).collect();
+                let expected: Vec<_> = expected
+                    .iter()
+                    .map(|cost| Some(AbilityCost::Mana { cost: cost.clone() }))
+                    .collect();
+                assert_eq!(costs, expected, "{mana_cost:?}");
+            }
+        }
     }
 }

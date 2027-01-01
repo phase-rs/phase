@@ -174,12 +174,21 @@ fn setup_end_step_game(p1_pts: &[(i32, i32)]) -> (GameRunner, ObjectId, Vec<Obje
 /// Drive P1's precombat main through an empty combat into P1's end step.
 fn advance_to_p1_end_step(runner: &mut GameRunner) {
     runner.advance_to_combat();
-    runner
-        .act(GameAction::DeclareAttackers {
-            attacks: vec![],
-            bands: vec![],
-        })
-        .expect("declare no attackers to cross combat");
+    // Submit an empty declaration while the engine still requests attackers.
+    for _ in 0..16 {
+        if !matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            break;
+        }
+        runner
+            .act(GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            })
+            .expect("declare no attackers to cross combat");
+    }
     runner.advance_to_end_step();
     assert_eq!(
         runner.state().phase,
@@ -324,7 +333,8 @@ fn bow_end_step_at_eight_taps_and_abandons() {
                     matches!(
                         kind,
                         PayCostKind::TapCreatures {
-                            mode: TapCreaturesSelectionMode::Aggregate(_)
+                            mode: TapCreaturesSelectionMode::Aggregate(_),
+                            ..
                         }
                     ),
                     "expected Aggregate selection semantics, got {kind:?}"
@@ -520,7 +530,8 @@ fn bow_end_step_split_power_across_heroes_abandons() {
                     matches!(
                         kind,
                         PayCostKind::TapCreatures {
-                            mode: TapCreaturesSelectionMode::VariableX
+                            mode: TapCreaturesSelectionMode::VariableX,
+                            ..
                         }
                     ),
                     "each hero taps any subset of their own creatures, got {kind:?}"
@@ -1332,7 +1343,8 @@ fn bow_end_step_partial_selection_below_eight_taps_nothing() {
                     matches!(
                         kind,
                         PayCostKind::TapCreatures {
-                            mode: TapCreaturesSelectionMode::VariableX
+                            mode: TapCreaturesSelectionMode::VariableX,
+                            ..
                         }
                     ),
                     "each hero taps any subset of their own creatures, got {kind:?}"
@@ -1451,7 +1463,8 @@ fn bow_end_step_negative_power_counts_against_the_total() {
                     matches!(
                         kind,
                         PayCostKind::TapCreatures {
-                            mode: TapCreaturesSelectionMode::Aggregate(_)
+                            mode: TapCreaturesSelectionMode::Aggregate(_),
+                            ..
                         }
                     ),
                     "expected Aggregate selection semantics, got {kind:?}"

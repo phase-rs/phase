@@ -96,6 +96,7 @@ fn tap_choices(runner: &GameRunner, expected: usize) -> &[ObjectId] {
         kind:
             PayCostKind::TapCreatures {
                 mode: TapCreaturesSelectionMode::Fixed,
+                direction: engine::types::ability::TapStateChange::Tap,
             },
         choices,
         count,
@@ -1669,7 +1670,7 @@ fn reiterating_bolt_settles_replicate_at_deferred_sacrifice_commit() {
     let events = act(&mut runner, GameAction::PassPriority);
     assert!(events
         .iter()
-        .any(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id: P0 } if *object_id == memnite)));
+        .any(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id: P0, .. } if *object_id == memnite)));
     assert_bolt_replicate_settled(&mut runner, spell, creature, &events);
 }
 
@@ -1841,7 +1842,7 @@ fn reiterating_bolt_leaves_energy_for_the_mana_ability_that_funds_it() {
         assert_eq!(runner.state().players[0].energy, energy - 1);
         assert!(runner.state().objects[&hub].tapped);
         if cancel {
-            // CR 733.1: cancel the spell and keep the completed mana ability.
+            // CR 734.1: cancel the spell and keep the completed mana ability.
             act(&mut runner, GameAction::CancelCast);
             assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
             assert!(runner.state().objects[&hub].tapped);

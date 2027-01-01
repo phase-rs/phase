@@ -964,6 +964,12 @@ impl ActionIds<'_> {
                 OutsideGameChoiceSource::Companion { .. } => {
                     matches!(selection, OutsideGameSelection::Companion).then_some("companion")
                 }
+                OutsideGameChoiceSource::LimitedBasicLand { land_type, .. } => matches!(
+                    selection,
+                    OutsideGameSelection::LimitedBasicLand { land_type: chosen }
+                        if chosen == land_type
+                )
+                .then_some("basic land supply"),
                 // An exiled card is an object in the game, already named by
                 // its object label above.
                 OutsideGameChoiceSource::FaceUpExile { .. } => None,
@@ -2821,6 +2827,9 @@ mod tests {
                 reveal: true,
                 up_to: true,
                 destination: Zone::Hand,
+                constraint: Default::default(),
+                stage: Default::default(),
+                selection_mode: Default::default(),
             };
         }
 
@@ -2843,17 +2852,24 @@ mod tests {
                     },
                     count: 1,
                     name: "Pithing Needle".to_string(),
+                    max_selectable: None,
+                    conflict_keys: Vec::new(),
                 },
                 OutsideGameChoiceEntry {
                     source: OutsideGameChoiceSource::FaceUpExile { object_id: exiled },
                     count: 1,
                     name: "Sol Ring".to_string(),
+                    max_selectable: None,
+                    conflict_keys: Vec::new(),
                 },
             ],
             count: 1,
             reveal: true,
             up_to: true,
             destination: Zone::Hand,
+            constraint: Default::default(),
+            stage: Default::default(),
+            selection_mode: Default::default(),
         };
         assert_eq!(
             chosen(
@@ -2880,6 +2896,8 @@ mod tests {
                 },
                 count: 1,
                 name: "Fear of Missing Out".to_string(),
+                max_selectable: None,
+                conflict_keys: Vec::new(),
             },
         );
         assert_eq!(
@@ -2895,6 +2913,8 @@ mod tests {
                 },
                 count: 1,
                 name: "Lurrus of the Dream-Den".to_string(),
+                max_selectable: None,
+                conflict_keys: Vec::new(),
             },
         );
         assert_eq!(

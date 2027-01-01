@@ -311,6 +311,7 @@ mod tests {
             controller,
             original_controller: None,
             scoped_player: None,
+            scoped_player_target_slot: None,
             target_chooser: None,
             source_id: ObjectId(1),
             cast_occurrence: None,
@@ -338,6 +339,7 @@ mod tests {
             context: SpellContext::default(),
             optional_targeting: false,
             optional: false,
+            printed_clause: Default::default(),
             accepted_counter_placement: None,
             optional_player: None,
             optional_for: None,
@@ -355,6 +357,7 @@ mod tests {
             cost_paid_objects: Vec::new(),
             effect_context_object: None,
             amassed_army_object: None,
+            sacrificed_object: None,
             ability_index: None,
             may_trigger_origin: None,
             repeat_for: None,
@@ -367,6 +370,7 @@ mod tests {
             forward_result: false,
             unless_pay: None,
             distribution: None,
+            distribution_order: Default::default(),
             distribute: None,
             target_selection_mode: crate::types::ability::TargetSelectionMode::Chosen,
             chosen_players: Vec::new(),
@@ -704,6 +708,7 @@ mod tests {
             active_player: PlayerId(0),
             phase: Phase::CombatDamage,
             current_trigger_event: Some(GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(1),
                 target: TargetRef::Player(PlayerId(1)),
                 amount: 5,
@@ -2177,6 +2182,7 @@ mod tests {
             Some(GameEvent::CardsDrawn {
                 player_id,
                 count: 1,
+                hand_slot: None,
             })
         };
         let targeted = ExtraPhaseRecipient::TargetedPlayer(TargetFilter::Player);
@@ -2285,6 +2291,7 @@ mod tests {
                 Some(GameEvent::CardsDrawn {
                     player_id: PlayerId(0),
                     count: 1,
+                    hand_slot: None,
                 }),
                 vec![]
             ),

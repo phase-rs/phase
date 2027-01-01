@@ -32,7 +32,7 @@ enum Class {
 const PAY_ABILITY_COST_WITH_LOYALTY_TALLY: &[(&str, &str, Class)] = &[
     (
         "game/casting.rs",
-        "activate_with_cost_carrier",
+        "activate_with_cost_carrier_inner",
         Class::Guarded("DirectPay"),
     ),
     (
@@ -66,6 +66,11 @@ const PAY_ABILITY_COST_WITH_LOYALTY_TALLY: &[(&str, &str, Class)] = &[
         Class::Guarded("LibraryAggregateTierOne"),
     ),
     (
+        "game/casting_costs.rs",
+        "surface_next_interactive_activation_cost_leg",
+        Class::Guarded("RotationSymbolBeforeUntap"),
+    ),
+    (
         "game/planeswalker.rs",
         "finalize_loyalty_activation",
         Class::LoyaltyNoCarrier,
@@ -96,6 +101,13 @@ const PAY_ABILITY_COST: &[(&str, &str, Class)] = &[
 ];
 
 const PAY_ABILITY_MANA_WITH_RESUME: &[(&str, &str, Class)] = &[
+    (
+        "game/casting_costs.rs",
+        "finalize_mana_payment_with_resume",
+        Class::Guarded("ManaResume"),
+    ),
+    // The trial payment on a copy, behind the same guard and with the same
+    // locked cost as the payment it precedes.
     (
         "game/casting_costs.rs",
         "finalize_mana_payment_with_resume",

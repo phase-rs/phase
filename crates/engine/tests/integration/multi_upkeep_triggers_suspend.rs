@@ -90,7 +90,7 @@ fn add_suspended_card(
     let id = create_object(state, card_id, owner, name.to_string(), Zone::Exile);
 
     let suspend_kw = Keyword::Suspend {
-        count: time_counters,
+        count: engine::types::keywords::SuspendCount::Fixed(time_counters),
         cost: ManaCost::default(),
     };
     let trigger = build_suspend_upkeep_removal_trigger();
@@ -214,7 +214,7 @@ fn suspended_cards_tick_beside_exiled_cards_without_exile_triggers() {
             TargetFilter::SpecificObject { id: granted },
             vec![ContinuousModification::AddKeyword {
                 keyword: Keyword::Suspend {
-                    count: 0,
+                    count: engine::types::keywords::SuspendCount::Fixed(0),
                     cost: ManaCost::default(),
                 },
             }],

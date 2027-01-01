@@ -2,6 +2,8 @@ import type { Easing } from "framer-motion";
 import { useCallback, useEffect, useLayoutEffect, useState, type RefObject } from "react";
 
 import { PERMANENT_SPRING, springPeakMultiplier } from "../components/board/permanentSpring.ts";
+import { SCROLLPORT } from "../components/board/useTiltClearance.ts";
+import { scrollportRect } from "../utils/visibleRect.ts";
 import { sampleLunge } from "./attackLunge.ts";
 import type { CardLunge, LungeIntent } from "./attackLungeLedger.ts";
 
@@ -98,8 +100,10 @@ export interface SeatCard {
 export function readSeat(area: Element): SeatCard[] {
   return Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]"), (element) => {
     const box = element.getBoundingClientRect();
-    const moved = element.style.transform || getComputedStyle(element).transform;
-    const matrix = moved && moved !== "none" ? new DOMMatrixReadOnly(getComputedStyle(element).transform) : null;
+    // A counted pile steps and turns on its own wrapper; the card inside it stands still.
+    const mover = element.closest<HTMLElement>("[data-group-visual]") ?? element;
+    const moved = mover.style.transform || getComputedStyle(mover).transform;
+    const matrix = moved && moved !== "none" ? new DOMMatrixReadOnly(getComputedStyle(mover).transform) : null;
     const scale = (matrix && Math.hypot(matrix.a, matrix.b)) || 1;
     return { element, box, matrix, width: box.width / scale, height: box.height / scale };
   });
@@ -128,7 +132,8 @@ export function attackRoomPx(card: HTMLElement | null, direction: 1 | -1, turned
 
 /**
  * How far, in the card's own CSS pixels, it can step up (-1) or down (1) before
- * it leaves its own area, whose edge on that side is the line between the seats.
+ * it leaves its own area, whose edge on that side is the line between the seats,
+ * or the row it is in where that scrolls and cuts it off sooner.
  * No room is reserved for the step, so rows keep their card size and the step
  * shortens instead. `turnedDeg` is the angle the card rests at while attacking: the card's
  * layout box is measured and turned here, so a tap still in flight changes
@@ -146,13 +151,20 @@ export function freeAttackRoom(card: HTMLElement | null, direction: 1 | -1, turn
   const shifted = self ? self.matrix?.m42 ?? 0 : transform && transform !== "none" ? new DOMMatrixReadOnly(transform).m42 : 0;
   // Its own lunge scale is taken off its width too: the answer must not depend on the frame it was asked in.
   const across = painted.left + painted.width / 2;
-  const reachX = (self?.width ?? painted.width) / 2;
+  const own2d = !self && transform && transform !== "none" ? new DOMMatrixReadOnly(transform) : null;
+  const reachX = (self?.width ?? painted.width / ((own2d && Math.hypot(own2d.a, own2d.b)) || 1)) / 2;
   const halfHeight = turnedHalfHeight(card, turnedDeg) * zoom;
   const centre = painted.top + painted.height / 2 - shifted * zoom;
   const front = centre + direction * halfHeight;
   // The attacker stays on its own side of the table: its area's edge in the direction of the step is the line between the seats.
   const edge = own.getBoundingClientRect();
   let room = direction > 0 ? edge.bottom - front : front - edge.top;
+  // A scrolling row or pile grid cuts the card off sooner than its seat's edge.
+  const scroller = card.closest(SCROLLPORT);
+  if (scroller) {
+    const scrollBox = scrollportRect(scroller);
+    room = Math.min(room, direction > 0 ? scrollBox.bottom - front : front - scrollBox.top);
+  }
   // No other card of the seat is stepped over either: a card in a line in front of this one (the next line of a wrapped row or an open
   // pile; its centre more than half this card's height ahead) with any horizontal overlap ends the room where its painted box begins,
   // and leaves none if the two already meet. It is taken where its own layout puts it, so a neighbour that steps forward itself does
@@ -170,6 +182,9 @@ export function freeAttackRoom(card: HTMLElement | null, direction: 1 | -1, turn
   return Math.max(0, room / zoom);
 }
 
+/** A card mid-swing, or rocking from a blow: painted off its layout until it comes back. */
+const MOVING_IN_PLACE = "[data-slamming], [data-combat-recoil]";
+
 /** Whether a mutation can change what the measurement reads. The attack chevrons hang off their card and move nothing. A card
  * sliding up or down or growing in place (`translateY`, and on a card `scale`, inside `transform`: the attack step and lunge) cannot
  * either: every card is taken where its layout puts it, at its own size. An uneven `scale(x, y)` is a layout animation, and counts. */
@@ -178,9 +193,9 @@ function movesLayout(record: MutationRecord): boolean {
   if (target.closest?.("[data-attack-arrow]")) return false;
   // A combat swing writes `translate`/`scale`/`rotate`/`filter` every frame and restores them all when it lands: it moves no layout,
   // and measuring the swinging card mid-flight would read it past the line and take its attack step away.
-  if (record.type === "attributes" && record.attributeName === "style" && target.closest?.("[data-slamming]")) return false;
+  if (record.type === "attributes" && record.attributeName === "style" && target.closest?.(MOVING_IN_PLACE)) return false;
   if (record.type !== "attributes" || record.attributeName !== "style") return true;
-  const own = target.hasAttribute("data-permanent-card") ? /(?<![\w-])(translateY\([^)]*\)|scale\([^,)]*\))\s*/g : /(?<![\w-])translateY\([^)]*\)\s*/g;
+  const own = target.hasAttribute("data-permanent-card") || target.hasAttribute("data-group-visual") ? /(?<![\w-])(translateY\([^)]*\)|scale\([^,)]*\))\s*/g : /(?<![\w-])translateY\([^)]*\)\s*/g;
   const still = (style: string | null) => (style ?? "")
     .replace(own, "")
     .replace(/(?<![\w-])transform:\s*(none)?\s*(;|$)/g, "")
@@ -203,7 +218,7 @@ function watchArea(area: Element): SeatWatch {
   const read = () => {
     // A swing paints its card off its layout (`translate`/`scale`) until it lands, which the reading would take for where the card
     // stands: a change while one runs is read once every swing in the seat has landed.
-    if (area.querySelector("[data-slamming]")) {
+    if (area.querySelector(MOVING_IN_PLACE)) {
       frame = requestAnimationFrame(read);
       return;
     }

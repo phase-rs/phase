@@ -40,6 +40,25 @@ describe("BracketPanelTrack", () => {
     expect(screen.getAllByText("You ▼")).toHaveLength(1);
   });
 
+  it("fills B2 through B5 for a B5 estimate and colours B5 rose", () => {
+    const { container } = render(<BracketPanelTrack tier="cedh" declared={null} />);
+    expect([1, 2, 3, 4, 5].map((n) => segment(container, n).dataset.filled)).toEqual([
+      "false",
+      "true",
+      "true",
+      "true",
+      "true",
+    ]);
+    expect(segment(container, 5).children[1]).toHaveClass("bg-rose-500");
+    expect(screen.getByText("B5 ▲")).toBeInTheDocument();
+  });
+
+  it("puts the You marker over a declared B5", () => {
+    const { container } = render(<BracketPanelTrack tier="optimized" declared={5} />);
+    expect(within(segment(container, 5)).getByText("You ▼")).toBeInTheDocument();
+    expect(screen.getAllByText("You ▼")).toHaveLength(1);
+  });
+
   it("is hidden from screen readers", () => {
     const { container } = render(<BracketPanelTrack tier="core" declared={null} />);
     expect(container.firstElementChild).toHaveAttribute("aria-hidden", "true");

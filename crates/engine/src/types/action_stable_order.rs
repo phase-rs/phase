@@ -501,6 +501,12 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
             };
             cmp_val(a0, b0)
         }
+        GameAction::SubmitBid { amount: a0 } => {
+            let GameAction::SubmitBid { amount: b0 } = b else {
+                unreachable!("cmp_payload: same-variant invariant");
+            };
+            cmp_val(a0, b0)
+        }
         GameAction::ChooseOption { choice: a0 } => {
             let GameAction::ChooseOption { choice: b0 } = b else {
                 unreachable!("cmp_payload: same-variant invariant");
@@ -1083,6 +1089,12 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
         }
         GameAction::SetTriggerOrderTemplate { op: a0 } => {
             let GameAction::SetTriggerOrderTemplate { op: b0 } = b else {
+                unreachable!("cmp_payload: same-variant invariant");
+            };
+            cmp_val(a0, b0)
+        }
+        GameAction::SetLoopRecordingKey { key: a0 } => {
+            let GameAction::SetLoopRecordingKey { key: b0 } = b else {
                 unreachable!("cmp_payload: same-variant invariant");
             };
             cmp_val(a0, b0)

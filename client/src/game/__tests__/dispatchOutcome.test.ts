@@ -2,10 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EngineAdapter, EngineSnapshot, GameAction, SubmitResult } from "../../adapter/types";
 import { AdapterError, AdapterErrorCode, nextSnapshotSeq } from "../../adapter/types";
+import { director } from "../../animation/director";
 import { audioManager } from "../../audio/AudioManager";
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
+import { useUiStore } from "../../stores/uiStore";
 import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
 import { gameObjectFactory } from "../../test/factories/gameObjectFactory";
 import { buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory";
@@ -672,12 +674,15 @@ describe("an action a browser host answered after its AI follow-up already moved
   const advanced = () => seed({ submitAction: vi.fn().mockResolvedValue({ events: [], log_entries: [], delivery: "advanced" }) });
 
   it("is superseded by the follow-up, not applied: the board it reads and the store accepts is the AI's", async () => {
-    const adapter = advanced();
+    const cast = { type: "SpellCast", data: { card_id: 100, controller: 0, object_id: 100 } } as const;
+    const adapter = seed({ submitAction: vi.fn().mockResolvedValue({ events: [cast], delivery: "advanced" }) });
     // The host's post-submit read is a different board from the one on screen.
     adapter.getSnapshot.mockResolvedValue({ state: choiceState, legalResult: buildLegalActionsResult({ actions: [] }), seq: nextSnapshotSeq() });
     await expect(dispatchActionWithOutcome(pass, 0)).resolves.toEqual({ status: "superseded", cause: "later-board" });
     expect(adapter.getSnapshot).toHaveBeenCalled();
     expect(useGameStore.getState().gameState).toEqual(choiceState);
+    expect(useGameStore.getState().eventHistory).toContain(cast);
+    expect(useGameStore.getState().presentedEvents).toBeNull();
     expect(useGameStore.getState().gameState).not.toEqual(state);
   });
 
@@ -738,5 +743,142 @@ describe("the void dispatch API keeps its contract", () => {
     expect(useAppNotificationStore.getState().notification).toBeNull();
     useGameStore.setState({ gameMode: "spectate" });
     await expect(dispatchAction(pass, 0)).resolves.toBeUndefined();
+  });
+});
+
+describe("a dialog prompt's answer while it animates", () => {
+  const answer: GameAction = { type: "DecideOptionalEffect", data: { accept: true } };
+  const lifeLoss: SubmitResult = { events: [{ type: "LifeChanged", data: { player_id: 1, amount: -3 } }] };
+  afterEach(() => useUiStore.setState({ answeredPrompt: null }));
+
+  function hold() {
+    const play = deferred<void>();
+    vi.spyOn(director, "play").mockImplementation(() => play.promise);
+    return play;
+  }
+
+  function seedChoice(snapshotSeq: () => number) {
+    seed({
+      submitAction: vi.fn().mockResolvedValue(lifeLoss),
+      getSnapshot: vi.fn(async () => ({ state, legalResult: legal, seq: snapshotSeq() })),
+    });
+    useGameStore.setState({ gameState: choiceState, waitingFor: choiceState.waiting_for });
+  }
+
+  it("marks the prompt answered before the next board is committed", async () => {
+    seedChoice(nextSnapshotSeq);
+    const play = hold();
+
+    const pending = dispatchAction(answer, 0);
+    await flushDispatchContinuations();
+    expect(useUiStore.getState().answeredPrompt).toBe(choiceState.waiting_for);
+    expect(useGameStore.getState().waitingFor).toBe(choiceState.waiting_for);
+
+    play.resolve();
+    await pending;
+    expect(useGameStore.getState().waitingFor).toEqual(state.waiting_for);
+  });
+
+  it("gives the prompt back when no newer board arrives", async () => {
+    seedChoice(() => 0);
+    useGameStore.setState({ lastCommittedSeq: 1 });
+    const play = hold();
+
+    const pending = dispatchAction(answer, 0);
+    await flushDispatchContinuations();
+    expect(useUiStore.getState().answeredPrompt).toBe(choiceState.waiting_for);
+    play.resolve();
+    await pending;
+
+    expect(useGameStore.getState().waitingFor).toBe(choiceState.waiting_for);
+    expect(useUiStore.getState().answeredPrompt).toBeNull();
+  });
+
+  it("keeps the dialog up while this player is still being asked", async () => {
+    const again = { ...choiceState, waiting_for: { ...choiceState.waiting_for } };
+    seed({
+      submitAction: vi.fn().mockResolvedValue(lifeLoss),
+      getSnapshot: vi.fn(async () => ({ state: again, legalResult: legal, seq: nextSnapshotSeq() })),
+    });
+    useGameStore.setState({ gameState: choiceState, waitingFor: choiceState.waiting_for });
+    const play = hold();
+
+    const pending = dispatchAction(answer, 0);
+    await flushDispatchContinuations();
+    expect(useUiStore.getState().answeredPrompt).toBeNull();
+
+    play.resolve();
+    await pending;
+  });
+
+  it.each([
+    ["another seat is asked next", { ...choiceState.waiting_for, data: { ...choiceState.waiting_for.data, player: 1 } }, lifeLoss],
+    ["the reply is an old one", state.waiting_for, { ...lifeLoss, stale: true }],
+  ])("keeps the dialog when %s", async (_case, next, reply) => {
+    seed({
+      submitAction: vi.fn().mockResolvedValue(reply),
+      getSnapshot: vi.fn(async () => ({
+        state: { ...state, waiting_for: next as typeof state.waiting_for }, legalResult: legal, seq: nextSnapshotSeq(),
+      })),
+    });
+    useGameStore.setState({ gameState: choiceState, waitingFor: choiceState.waiting_for });
+    const play = hold();
+
+    const pending = dispatchAction(answer, 0);
+    await flushDispatchContinuations();
+    expect(useUiStore.getState().answeredPrompt).toBeNull();
+
+    play.resolve();
+    await pending;
+  });
+
+  it("marks it when the answer ends the game", async () => {
+    seed({
+      submitAction: vi.fn().mockResolvedValue(lifeLoss),
+      getSnapshot: vi.fn(async () => ({
+        state: { ...state, waiting_for: { type: "GameOver" as const, data: { winner: 0 } } },
+        legalResult: legal, seq: nextSnapshotSeq(),
+      })),
+    });
+    useGameStore.setState({ gameState: choiceState, waitingFor: choiceState.waiting_for });
+    const play = hold();
+
+    const pending = dispatchAction(answer, 0);
+    await flushDispatchContinuations();
+    expect(useUiStore.getState().answeredPrompt).toBe(choiceState.waiting_for);
+
+    play.resolve();
+    await pending;
+  });
+
+  it("leaves a newer mark when an overtaken answer settles", async () => {
+    seedChoice(nextSnapshotSeq);
+    const play = hold();
+    const pending = dispatchAction(answer, 0);
+    await flushDispatchContinuations();
+
+    // An undo restores the prompt, and it is answered again before the first settles.
+    abandonPendingDispatches({ cause: "undo" });
+    const restored = { ...choiceState.waiting_for };
+    useGameStore.setState({ waitingFor: restored });
+    useUiStore.getState().setAnsweredPrompt(restored);
+    play.resolve();
+    await pending;
+
+    expect(useUiStore.getState().answeredPrompt).toBe(restored);
+  });
+
+  it.each(["TargetSelection", "DeclareAttackers"])("marks nothing for a %s prompt, which is no dialog", async (type) => {
+    seedChoice(nextSnapshotSeq);
+    useGameStore.setState({ waitingFor: { type, data: { player: 0 } } as unknown as typeof choiceState.waiting_for });
+    const play = hold();
+
+    const pending = dispatchAction(answer, 0);
+    await flushDispatchContinuations();
+    expect(director.play).toHaveBeenCalled();
+    expect(useUiStore.getState().answeredPrompt).toBeNull();
+
+    play.resolve();
+    await pending;
   });
 });

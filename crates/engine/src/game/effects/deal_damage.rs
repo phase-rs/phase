@@ -1,3 +1,6 @@
+use crate::game::game_record::{
+    DamageAttribution, DamageNoteDealer, FanoutAttribution, ShownDamageDealers,
+};
 use crate::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
@@ -34,13 +37,15 @@ use crate::types::ability::{
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
+use crate::types::display_only::DisplayOnly;
+use crate::types::events::PreventedHit;
 use crate::types::events::{DamageResultSource, GameEvent};
 use crate::types::game_state::{
-    CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope, DrainStatus,
-    EventLosses, GameState, HeldBatchRider, PendingContinuation, PendingDamagePostCounter,
-    PendingLifelinkGain, PendingPlayerScopeSacrificeCompletion, PreventedDamageEntry,
-    ReplacementChoiceKind, ResidentDrainPolicy, RiderTiming, StackEntryKind, TriggerSourceRead,
-    WaitingFor,
+    prevented_shares, CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope,
+    DrainStatus, EventLosses, GameState, HeldBatchRider, PendingContinuation,
+    PendingDamagePostCounter, PendingLifelinkGain, PendingPlayerScopeSacrificeCompletion,
+    PreventedDamageEntry, ReplacementChoiceKind, ResidentDrainPolicy, RiderTiming, StackEntryKind,
+    TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::{DamageDeliveryOwnerId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, KeywordKind, MatchedProtectionQuality};
@@ -48,6 +53,7 @@ use crate::types::player::{PlayerCounterKind, PlayerId};
 use crate::types::proposed_event::{CounterCause, CounterPlacement, ProposedEvent};
 use crate::types::resolution::ChildStackDepth;
 use crate::types::resolved_commands::ResolvedObjectStatus;
+use crate::types::statics::{DamageResultKeyword, StaticMode, StaticModeKind};
 use crate::types::zones::Zone;
 
 /// Source attributes needed for damage application (CR 120.3).
@@ -343,35 +349,37 @@ fn resolve_effect_recipients(
 /// creatures, neither of them fights or deals damage"). A one-sided fight is
 /// half a fight and must gate identically.
 fn target_damage_source(state: &GameState, ability: &ResolvedAbility) -> Option<DamageContext> {
-    let bound_id = match ability.context.target_damage_source {
+    match ability.context.target_damage_source {
         // CR 608.2b: the chain descent saw the declared subject pruned.
-        Some(TargetDamageSourceBinding::Illegal) => return None,
-        // The descent prepended the subject, so the positional contract holds:
-        // `targets[0]` IS the subject.
-        Some(TargetDamageSourceBinding::Bound) => match ability.targets.first() {
-            Some(TargetRef::Object(id)) => *id,
-            _ => return None,
-        },
+        Some(TargetDamageSourceBinding::Illegal) => None,
+        Some(TargetDamageSourceBinding::Bound) => {
+            DamageContext::from_source(state, bound_damage_source_id(state, ability)?)
+        }
         // No binding means this clause's target subject is local to the node,
         // rather than inherited from an earlier effect. It is not subject to
         // the battlefield-creature precondition used for a source bound through
         // chain descent; this arm keeps the local-target lookup — first object
         // anywhere in the list, ability source as the last resort — unchanged.
-        None => {
-            return Some(
-                ability
-                    .targets
-                    .iter()
-                    .find_map(|t| match t {
-                        TargetRef::Object(id) => DamageContext::from_source(state, *id),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| {
-                        DamageContext::fallback(ability.source_id, ability.controller)
-                    }),
-            )
-        }
+        None => Some(
+            ability
+                .targets
+                .iter()
+                .find_map(|target| match target {
+                    TargetRef::Object(id) => DamageContext::from_source(state, *id),
+                    TargetRef::Player(_) => None,
+                })
+                .unwrap_or_else(|| DamageContext::fallback(ability.source_id, ability.controller)),
+        ),
+    }
+}
+
+fn bound_damage_source_id(state: &GameState, ability: &ResolvedAbility) -> Option<ObjectId> {
+    // The descent prepended the subject, so targets[0] is the subject.
+    let Some(TargetRef::Object(bound_id)) = ability.targets.first() else {
+        return None;
     };
+
+    let bound_id = *bound_id;
 
     // CR 400.7 + CR 608.2b: a pinned referent that became a new object is not
     // the object that was chosen, so it deals nothing.
@@ -388,7 +396,7 @@ fn target_damage_source(state: &GameState, ability: &ResolvedAbility) -> Option<
         return None;
     }
 
-    DamageContext::from_source(state, bound_id)
+    Some(bound_id)
 }
 
 /// CR 120.1 + CR 701.14b + CR 702.26b: whether an object named as the SUBJECT of
@@ -676,6 +684,7 @@ pub(crate) fn emit_or_accumulate_protection_prevention(
     source_id: ObjectId,
     target: &TargetRef,
     amount: u32,
+    is_combat: bool,
     quality: MatchedProtectionQuality,
     events: &mut Vec<GameEvent>,
 ) {
@@ -686,13 +695,87 @@ pub(crate) fn emit_or_accumulate_protection_prevention(
             source_id,
             target,
             amount,
+            0,
+            is_combat,
         );
     } else {
         events.push(GameEvent::DamagePrevented {
+            damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
             source_id,
             target: target.clone(),
             amount,
+            hits: PreventedHit::alone(source_id, amount, 0, is_combat),
+            is_combat: DisplayOnly::new(Some(is_combat)),
         });
+    }
+}
+
+/// CR 120.4b + CR 614.6: a gated or replaceable event does not guarantee
+/// delivery of the proposed amount to this recipient.
+pub(crate) fn damage_is_not_fixed(
+    replacements: &replacement::PreparedDamageReplacements<'_>,
+    context: &DamageContext,
+    target: &TargetRef,
+    amount: u32,
+    is_combat: bool,
+) -> bool {
+    if amount == 0 {
+        return false;
+    }
+
+    let DamageGateOutcome::Proposed(proposed) =
+        pre_replacement_damage_gate(replacements.board(), context, target, amount, is_combat)
+    else {
+        return true;
+    };
+
+    replacements.damage_has_replacement(&proposed)
+}
+
+fn event_has_replacement(state: &GameState, proposed: &ProposedEvent) -> bool {
+    !replacement::find_applicable_replacements(state, proposed, replacement::replacement_registry())
+        .is_empty()
+}
+
+/// CR 120.4b + CR 614.6 + CR 616.1: run a noncombat hit through the
+/// resolver's replacements without consuming shields or answering choices.
+/// Return the final recipient and amount, or no forecast for a choice or
+/// a substitute event whose results cannot be valued as damage.
+fn forecast_damage_delivery(
+    replacements: &mut replacement::PreparedDamageReplacements<'_>,
+    probes_left: &mut usize,
+    source: &DamageContext,
+    target: &TargetRef,
+    amount: u32,
+) -> Option<(TargetRef, u32)> {
+    let state = replacements.board();
+    let DamageGateOutcome::Proposed(proposed) =
+        pre_replacement_damage_gate(state, source, target, amount, false)
+    else {
+        return Some((target.clone(), 0));
+    };
+    if !replacements.damage_has_replacement(&proposed) {
+        return Some((target.clone(), amount));
+    }
+    // try_forecast admits an uncached hit only with a probe in reserve.
+    *probes_left -= 1;
+    let mut events = Vec::new();
+    match replacements.probe(proposed, &mut events) {
+        ReplacementResult::Execute(ProposedEvent::Damage { target, amount, .. }) => {
+            Some((target, amount))
+        }
+        // CR 615.6: prevention leaves no damage. Cross-event substitutions
+        // also stop the pipeline, but do not emit a prevention event.
+        ReplacementResult::Prevented
+            if events
+                .iter()
+                .any(|event| matches!(event, GameEvent::DamagePrevented { .. })) =>
+        {
+            Some((target.clone(), 0))
+        }
+        ReplacementResult::Execute(_)
+        | ReplacementResult::Prevented
+        | ReplacementResult::NeedsChoice(_) => None,
     }
 }
 
@@ -704,15 +787,54 @@ pub(crate) fn apply_damage_to_target(
     is_combat: bool,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageResult, EffectError> {
+    let mut naming = DamageAttribution::Unnamed.for_recipients(state, 1);
+    apply_damage_to_target_naming(state, ctx, target, amount, is_combat, &mut naming, events)
+}
+
+fn apply_damage_to_target_naming(
+    state: &mut GameState,
+    ctx: &DamageContext,
+    target: TargetRef,
+    amount: u32,
+    is_combat: bool,
+    attribution: &mut FanoutAttribution,
+    events: &mut Vec<GameEvent>,
+) -> Result<DamageResult, EffectError> {
     let proposed = match pre_replacement_damage_gate(state, ctx, &target, amount, is_combat) {
         DamageGateOutcome::Proposed(proposed) => proposed,
         DamageGateOutcome::Gated => return Ok(DamageResult::Applied(0)),
     };
 
     match replacement::replace_event(state, proposed, events) {
-        ReplacementResult::Execute(event) => Ok(apply_damage_after_replacement(
-            state, ctx, event, is_combat, events,
-        )),
+        ReplacementResult::Execute(event) => {
+            let excess_to_player = ctx.excess_recipient.is_some()
+                && matches!(
+                    &event,
+                    ProposedEvent::Damage {
+                        target: TargetRef::Object(_),
+                        ..
+                    }
+                );
+            if excess_to_player {
+                // The creature leg has no player-target dealer; hand the fresh
+                // attribution to the whole redirect's player leg instead.
+                let _ = attribution.dealer(state, &event, ctx);
+                Ok(apply_damage_after_replacement_with_redirect(
+                    state,
+                    ctx,
+                    &event,
+                    is_combat,
+                    None,
+                    Some(attribution),
+                    events,
+                ))
+            } else {
+                let dealer = attribution.dealer(state, &event, ctx);
+                Ok(apply_damage_after_replacement_with_dealer(
+                    state, ctx, &event, is_combat, dealer, events,
+                ))
+            }
+        }
         ReplacementResult::Prevented => {
             // CR 615.5: A prevention effect's additional effect (e.g.
             // Phyrexian Hydra's "Put a -1/-1 counter on ~ for each 1 damage
@@ -768,16 +890,6 @@ fn park_damage_context(state: &mut GameState, ctx: &DamageContext) {
     }
 }
 
-/// CR 120.3 + CR 120.4b: Apply a post-replacement `ProposedEvent::Damage` to the game state.
-///
-/// Extracted from `apply_damage_to_target`'s Execute arm so the same logic can be
-/// invoked by `handle_replacement_choice` when a player accepts a damage replacement
-/// choice. Handles wither/infect (CR 702.80 / CR 702.90), planeswalker loyalty
-/// (CR 120.3c / CR 306.8), creature damage marking (CR 120.3e), poison
-/// (CR 702.90 / CR 702.164c),
-/// life loss (CR 120.3a), excess damage (CR 120.10), damage record tracking, and
-/// lifelink (CR 702.15b / CR 120.3f).
-///
 /// CR 120.10: Compute excess damage beyond lethal/loyalty/defense for one
 /// damage leg. If a permanent has multiple card types among creature,
 /// planeswalker, and battle, its excess damage is the greatest calculated
@@ -904,10 +1016,35 @@ pub(crate) fn apply_damage_after_replacement(
     is_combat: bool,
     events: &mut Vec<GameEvent>,
 ) -> DamageResult {
+    apply_damage_after_replacement_with_dealer(state, ctx, &event, is_combat, None, events)
+}
+
+/// CR 120.4c: process the results without re-running damage replacements.
+/// The caller may opt in to naming a source only on an uninterrupted delivery.
+pub(in crate::game) fn apply_damage_after_replacement_with_dealer(
+    state: &mut GameState,
+    ctx: &DamageContext,
+    event: &ProposedEvent,
+    is_combat: bool,
+    dealer: Option<DamageNoteDealer<'_>>,
+    events: &mut Vec<GameEvent>,
+) -> DamageResult {
+    apply_damage_after_replacement_with_redirect(state, ctx, event, is_combat, dealer, None, events)
+}
+
+/// [`apply_damage_after_replacement_with_dealer`], plus the fresh attribution
+/// an unscheduled whole excess redirect hands to its player leg.
+fn apply_damage_after_replacement_with_redirect(
+    state: &mut GameState,
+    ctx: &DamageContext,
+    event: &ProposedEvent,
+    is_combat: bool,
+    dealer: Option<DamageNoteDealer<'_>>,
+    redirect_attribution: Option<&mut FanoutAttribution>,
+    events: &mut Vec<GameEvent>,
+) -> DamageResult {
     let ProposedEvent::Damage {
-        target: ref t,
-        amount: actual_amount,
-        ..
+        target: t, amount, ..
     } = event
     else {
         debug_assert!(
@@ -916,7 +1053,9 @@ pub(crate) fn apply_damage_after_replacement(
         );
         return DamageResult::Applied(0);
     };
+    let actual_amount = *amount;
 
+    let counter_result = damage_results_in_counters(state, ctx, t);
     let recipient = match t {
         TargetRef::Object(object) => state.objects.get(object),
         TargetRef::Player(_) => None,
@@ -981,7 +1120,7 @@ pub(crate) fn apply_damage_after_replacement(
                 );
             }
 
-            if is_creature && (ctx.has_wither || ctx.has_infect) {
+            if counter_result {
                 // CR 120.3d + CR 702.80a / CR 702.90c: Wither and infect
                 // damage causes the source's controller to PUT -1/-1 counters
                 // on the creature — a put-counters event, so it routes
@@ -1017,6 +1156,7 @@ pub(crate) fn apply_damage_after_replacement(
                     // resume consumes; the shared funnel drain skips combat
                     // stashes.
                     state.pending_damage_post_counter = Some(Box::new(PendingDamagePostCounter {
+                        damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
                         damage_delivery_owner: (!is_combat)
                             .then(current_damage_delivery_owner)
                             .flatten(),
@@ -1108,7 +1248,7 @@ pub(crate) fn apply_damage_after_replacement(
             {
                 return DamageResult::Applied(0);
             }
-            if ctx.has_infect {
+            if counter_result {
                 // CR 120.3b + CR 614.17: Infect deals damage to players as poison
                 // counters. Route through the player-counter replacement pipeline
                 // so "players can't get poison counters" / poison-doublers apply;
@@ -1166,10 +1306,11 @@ pub(crate) fn apply_damage_after_replacement(
                 }
             } else {
                 // CR 120.3a: Damage to a player causes life loss.
-                if super::life::apply_damage_life_loss(
+                if super::life::apply_attributed_damage_life_loss(
                     state,
                     *player_id,
                     ctx.source_id,
+                    dealer,
                     actual_amount,
                     events,
                 )
@@ -1275,11 +1416,19 @@ pub(crate) fn apply_damage_after_replacement(
                 // primary player-damage path uses (gate + CR 614/615 replacement).
                 // A pause here propagates NeedsChoice; the redirect leg carries
                 // `lifelink_bonus`, so the combined lifelink is still gained on resume.
+                // Only a whole redirect keeps the fresh naming attribution: a true
+                // split stays unnamed and conservative.
+                let naming = if primary_amount == 0 {
+                    redirect_attribution
+                } else {
+                    None
+                };
                 match deliver_legacy_excess(
                     state,
                     redirect_ctx,
                     controller,
                     redirect_excess,
+                    naming,
                     events,
                 ) {
                     Ok(ExcessLifelinkHandoff::Delivered) => {}
@@ -1362,6 +1511,228 @@ pub(crate) fn owed_toxic_poison(ctx: &DamageContext, actual_amount: u32, is_comb
     }
 }
 
+/// CR 609.4 + CR 120.3b + CR 120.3d: predict whether damage to this recipient
+/// produces poison or -1/-1 counters. A projected object supplies hypothetical
+/// characteristics when it is the source or recipient, as for an animated land.
+pub fn damage_would_result_in_counters(
+    state: &GameState,
+    source: ObjectId,
+    target: &TargetRef,
+    projected_object: Option<&crate::game::game_object::GameObject>,
+) -> bool {
+    damage_would_result_in_counters_with_statics(state, source, target, projected_object, None)
+}
+
+fn damage_would_result_in_counters_with_statics(
+    state: &GameState,
+    source: ObjectId,
+    target: &TargetRef,
+    projected_object: Option<&crate::game::game_object::GameObject>,
+    statics: Option<&[replacement::DamageStatic<'_>]>,
+) -> bool {
+    let projected_source = projected_object.filter(|object| object.id == source);
+    classify_damage_result(state, target, projected_object, statics, |keyword| {
+        let kind = match keyword {
+            DamageResultKeyword::Infect => KeywordKind::Infect,
+            DamageResultKeyword::Wither => KeywordKind::Wither,
+        };
+        projected_source.map_or_else(
+            || keywords::object_has_effective_keyword_kind(state, source, kind),
+            |object| keywords::has_keyword_kind(object, kind),
+        )
+    })
+}
+
+/// CR 120.2b + CR 608.2h: capture the bound dealer as resolution would read it.
+pub(super) fn bound_stack_damage_source(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<DamageContextSnapshot> {
+    let Effect::DealDamage { damage_source, .. } = &ability.effect else {
+        return None;
+    };
+    let context = match damage_source {
+        Some(DamageSource::Target) => match ability.context.target_damage_source {
+            Some(TargetDamageSourceBinding::Illegal) => None,
+            Some(TargetDamageSourceBinding::Bound) => bound_damage_source_id(state, ability),
+            None => ability
+                .targets
+                .iter()
+                .enumerate()
+                .find_map(|(index, target)| match *target {
+                    TargetRef::Object(id) => Some((index, id)),
+                    TargetRef::Player(_) => None,
+                })
+                .filter(|&(index, id)| {
+                    state.objects.contains_key(&id)
+                        && ability.target_pin_is_current(id, state)
+                        && ability.target_occurrence_is_current(index, state)
+                })
+                .map(|(_, id)| id),
+        }
+        .and_then(|id| DamageContext::from_source(state, id)),
+        Some(DamageSource::EachTarget) => None,
+        // The resolution board has bound this entry's event and referents.
+        None
+        | Some(
+            DamageSource::TriggeringSource
+            | DamageSource::EventTarget
+            | DamageSource::Referent { .. },
+        ) => single_damage_source(state, ability, *damage_source),
+    }?;
+    Some(DamageContextSnapshot::from(&context))
+}
+
+/// CR 120.3d: classify pending damage. An unknown dealer supplies no source
+/// keywords, but statics can still change the result for the recipient.
+pub fn stack_damage_would_result_in_counters(
+    state: &GameState,
+    source: Option<DamageContextSnapshot>,
+    target: &TargetRef,
+) -> bool {
+    stack_damage_with_statics(state, source, target, None)
+}
+
+fn stack_damage_with_statics(
+    state: &GameState,
+    source: Option<DamageContextSnapshot>,
+    target: &TargetRef,
+    statics: Option<&[replacement::DamageStatic<'_>]>,
+) -> bool {
+    source.map_or_else(
+        || classify_damage_result(state, target, None, statics, |_| false),
+        |snapshot| {
+            damage_results_in_counters_with_statics(state, &snapshot.into(), target, statics)
+        },
+    )
+}
+
+pub(crate) fn damage_results_in_counters(
+    state: &GameState,
+    ctx: &DamageContext,
+    target: &TargetRef,
+) -> bool {
+    damage_results_in_counters_with_statics(state, ctx, target, None)
+}
+
+fn damage_results_in_counters_with_statics(
+    state: &GameState,
+    ctx: &DamageContext,
+    target: &TargetRef,
+    statics: Option<&[replacement::DamageStatic<'_>]>,
+) -> bool {
+    classify_damage_result(state, target, None, statics, |kind| {
+        ctx.has_damage_result_keyword(kind)
+    })
+}
+
+impl DamageContext {
+    fn has_damage_result_keyword(&self, kind: DamageResultKeyword) -> bool {
+        match kind {
+            DamageResultKeyword::Infect => self.has_infect,
+            DamageResultKeyword::Wither => self.has_wither,
+        }
+    }
+
+    /// CR 702.90b: infect on the source guarantees poison instead of life loss.
+    /// Conditional statics still have to be evaluated at delivery.
+    pub(crate) fn guarantees_player_poison(&self) -> bool {
+        source_deals_counters(false, |kind| self.has_damage_result_keyword(kind))
+    }
+}
+
+/// CR 120.3b + CR 120.3d: infect applies to players and creatures, wither only to creatures.
+fn source_deals_counters(
+    creature: bool,
+    source_has_keyword: impl Fn(DamageResultKeyword) -> bool,
+) -> bool {
+    source_has_keyword(DamageResultKeyword::Infect)
+        || (creature && source_has_keyword(DamageResultKeyword::Wither))
+}
+
+/// CR 120.3a + CR 120.3b + CR 120.3d: only infect can replace player
+/// life loss with poison. Wither changes damage results only for creatures.
+fn damage_result_static_may_apply(state: &GameState, target: &TargetRef) -> bool {
+    let presence = &state.static_mode_presence;
+    presence.contains_damage_keyword(DamageResultKeyword::Infect)
+        || (matches!(target, TargetRef::Object(_))
+            && presence.contains_damage_keyword(DamageResultKeyword::Wither))
+}
+
+/// CR 609.4 + CR 120.3b + CR 120.3d: read functioning statics against the
+/// final recipient, using each static's own source to anchor its filter.
+fn classify_damage_result(
+    state: &GameState,
+    target: &TargetRef,
+    projected_object: Option<&crate::game::game_object::GameObject>,
+    statics: Option<&[replacement::DamageStatic<'_>]>,
+    source_has_keyword: impl Fn(DamageResultKeyword) -> bool,
+) -> bool {
+    let projected_recipient =
+        projected_object.filter(|object| *target == TargetRef::Object(object.id));
+    // CR 120.3c + CR 120.3e: a noncreature permanent never takes counters here.
+    let creature = match target {
+        TargetRef::Object(id)
+            if !projected_recipient
+                .or_else(|| state.objects.get(id))
+                .is_some_and(|object| {
+                    object.card_types.core_types.contains(&CoreType::Creature)
+                }) =>
+        {
+            return false;
+        }
+        TargetRef::Object(_) => true,
+        TargetRef::Player(_) => false,
+    };
+    if source_deals_counters(creature, source_has_keyword) {
+        return true;
+    }
+    if !damage_result_static_may_apply(state, target) {
+        return false;
+    }
+
+    replacement::any_damage_static(
+        state,
+        statics,
+        StaticModeKind::DamageAsThoughSourceHad,
+        |(source, definition)| {
+            let StaticMode::DamageAsThoughSourceHad { keyword } = definition.mode else {
+                return false;
+            };
+            let changes_result = match keyword {
+                DamageResultKeyword::Wither => creature,
+                DamageResultKeyword::Infect => true,
+            };
+            if !changes_result {
+                return false;
+            }
+            definition
+                .affected
+                .as_ref()
+                .is_none_or(|affected| match target {
+                    TargetRef::Object(id) => {
+                        let ctx = filter::FilterContext::from_source(state, source.id);
+                        projected_recipient.map_or_else(
+                            || filter::matches_target_filter(state, *id, affected, &ctx),
+                            |object| {
+                                filter::matches_target_filter_on_object(
+                                    state, object, affected, &ctx,
+                                )
+                            },
+                        )
+                    }
+                    TargetRef::Player(player) => filter::player_matches_target_filter_in_state(
+                        state,
+                        affected,
+                        *player,
+                        Some(source.controller),
+                        Some(source.id),
+                    ),
+                })
+        },
+    )
+}
+
 /// CR 120.3d + CR 120.4c: infect or wither damage to a creature
 /// proposes a counter placement by the damage source's controller.
 fn creature_damage_counter_proposal(
@@ -1371,23 +1742,248 @@ fn creature_damage_counter_proposal(
     amount: u32,
     cause: CounterCause,
 ) -> Option<ProposedEvent> {
-    if amount == 0 || !(ctx.has_infect || ctx.has_wither) {
+    if amount == 0 || !damage_results_in_counters(state, ctx, &TargetRef::Object(object_id)) {
         return None;
     }
-    let object = state.objects.get(&object_id)?;
-    if !object.card_types.core_types.contains(&CoreType::Creature) {
-        return None;
-    }
-    Some(ProposedEvent::AddCounter {
+    Some(damage_counter_placement(
+        ctx.controller,
+        object_id,
+        amount,
+        cause,
+    ))
+}
+
+fn damage_counter_placement(
+    actor: PlayerId,
+    object_id: ObjectId,
+    count: u32,
+    cause: CounterCause,
+) -> ProposedEvent {
+    ProposedEvent::AddCounter {
         placement: CounterPlacement::Object {
-            actor: ctx.controller,
+            actor,
             object_id,
             counter_type: CounterType::Minus1Minus1,
             cause,
+            ability_tag: None,
         },
-        count: amount,
+        count,
         applied: HashSet::new(),
-    })
+    }
+}
+
+/// CR 120.3d + CR 614.1 + CR 614.17: can a replacement or prohibition
+/// alter the proposed placement of damage's -1/-1 counters?
+pub fn damage_counter_placement_can_change(
+    state: &GameState,
+    actor: Option<PlayerId>,
+    object_id: ObjectId,
+    count: u32,
+    cause: CounterCause,
+) -> bool {
+    if count == 0 {
+        return false;
+    }
+    let has_candidate = |actor| {
+        let event = damage_counter_placement(actor, object_id, count, cause);
+        !replacement::find_applicable_replacements(
+            state,
+            &event,
+            replacement::replacement_registry(),
+        )
+        .is_empty()
+    };
+    match actor {
+        Some(actor) => has_candidate(actor),
+        None => state.players.iter().any(|player| has_candidate(player.id)),
+    }
+}
+
+/// Bound expensive misses across all passes of one combat decision. Small
+/// static lists and empty placement buckets need neither a probe nor a memo.
+const MAX_COMBAT_PROBES: usize = 32;
+
+/// The stack entry binds the resolution context, including last-known information.
+/// Two instructions on it may deal different amounts to the same recipient.
+#[derive(Hash, PartialEq, Eq)]
+struct StackHit {
+    entry: ObjectId,
+    dealer: Option<ObjectId>,
+    recipient: ObjectId,
+    amount: u32,
+}
+
+/// Independent combat hits on one immutable board. Only costly queries are
+/// cached, so storage stays bounded even for a full attacker × blocker matrix.
+pub struct CombatDamageForecast<'a> {
+    replacements: replacement::PreparedDamageReplacements<'a>,
+    probes_left: usize,
+    stack_hits: HashMap<StackHit, CreatureDamageForecast>,
+    results: HashMap<(ObjectId, TargetRef), bool>,
+    placements: HashMap<(PlayerId, ObjectId, u32), bool>,
+}
+
+impl<'a> CombatDamageForecast<'a> {
+    pub fn new(state: &'a GameState) -> Self {
+        Self {
+            replacements: replacement::PreparedDamageReplacements::new(state),
+            probes_left: MAX_COMBAT_PROBES,
+            stack_hits: HashMap::new(),
+            results: HashMap::new(),
+            placements: HashMap::new(),
+        }
+    }
+
+    pub fn original(&self) -> &'a GameState {
+        self.replacements.original()
+    }
+
+    pub(crate) fn prepare(&mut self) -> &replacement::PreparedDamageReplacements<'a> {
+        self.replacements.prepare();
+        &self.replacements
+    }
+
+    /// Charge a hypothetical board before cloning it for animation or combat resolution.
+    pub fn reserve_projection(&mut self) -> Option<()> {
+        self.probes_left = self.probes_left.checked_sub(1)?;
+        Some(())
+    }
+
+    /// CR 608.2h + CR 702.16e + CR 120.3d: use the bound dealer, including
+    /// last-known keywords. One miss covers prevention, result and placement.
+    /// Exhaustion returns `None`; prevented damage is a known zero hit.
+    pub fn stack_hit(
+        &mut self,
+        entry: ObjectId,
+        source: Option<DamageContextSnapshot>,
+        recipient: ObjectId,
+        amount: u32,
+    ) -> Option<CreatureDamageForecast> {
+        let object = self.original().objects.get(&recipient)?;
+        let target = TargetRef::Object(recipient);
+        let deathtouch = source.is_some_and(|dealer| dealer.has_deathtouch);
+        // CR 120.3e: ordinary marked damage needs no discovery or memo, even
+        // after all probes have been spent on other hits.
+        if keywords::protection_qualities(object).next().is_none()
+            && !damage_result_static_may_apply(self.original(), &target)
+            && !stack_damage_with_statics(self.original(), source, &target, Some(&[]))
+        {
+            return Some(CreatureDamageForecast {
+                marked: amount,
+                minus_counters: Some(0),
+                deathtouch: amount > 0 && deathtouch,
+            });
+        }
+        let key = StackHit {
+            entry,
+            dealer: source.map(|dealer| dealer.source_id),
+            recipient,
+            amount,
+        };
+        if let Some(&hit) = self.stack_hits.get(&key) {
+            return Some(hit);
+        }
+        self.reserve_projection()?;
+        let statics = Some(self.replacements.damage_statics());
+        let prevented = replacement::protection_prevents_stack_damage_with_statics(
+            self.original(),
+            source.map(|dealer| dealer.source_id),
+            object,
+            statics,
+        );
+        let delivered = if prevented { 0 } else { amount };
+        let counters =
+            delivered > 0 && stack_damage_with_statics(self.original(), source, &target, statics);
+        let uncertain = counters
+            && damage_counter_placement_can_change(
+                self.replacements.prepare(),
+                source.map(|dealer| dealer.controller),
+                recipient,
+                delivered,
+                CounterCause::ResolvingEffect,
+            );
+        let hit = CreatureDamageForecast {
+            marked: if counters { 0 } else { delivered },
+            minus_counters: (!uncertain).then_some(if counters { delivered } else { 0 }),
+            deathtouch: delivered > 0 && deathtouch,
+        };
+        self.stack_hits.insert(key, hit);
+        Some(hit)
+    }
+
+    /// CR 609.4 + CR 120.3b + CR 120.3d: hypothetical characteristics are
+    /// specific to this exchange and must never alias a live-object memo.
+    pub fn results_in_counters(
+        &mut self,
+        source: ObjectId,
+        target: &TargetRef,
+        projected: Option<&crate::game::game_object::GameObject>,
+    ) -> Option<bool> {
+        let statics = if damage_result_static_may_apply(self.replacements.board(), target) {
+            self.replacements.damage_statics()
+        } else {
+            &[]
+        };
+        let costly = statics.len() > MAX_COMBAT_PROBES;
+        let key = (costly && projected.is_none()).then(|| (source, target.clone()));
+        if let Some(&result) = key.as_ref().and_then(|key| self.results.get(key)) {
+            return Some(result);
+        }
+        if costly {
+            self.probes_left = self.probes_left.checked_sub(1)?;
+        }
+        let result = damage_would_result_in_counters_with_statics(
+            self.replacements.board(),
+            source,
+            target,
+            projected,
+            Some(statics),
+        );
+        if let Some(key) = key {
+            self.results.insert(key, result);
+        }
+        Some(result)
+    }
+
+    /// CR 120.3d + CR 120.4c: the actor, recipient and amount fully specify
+    /// a combat -1/-1 placement. An exhausted miss is unknown, never a veto
+    /// or a guarantee that the counters land.
+    pub fn counter_placement_can_change(
+        &mut self,
+        actor: PlayerId,
+        recipient: ObjectId,
+        count: u32,
+    ) -> Option<bool> {
+        use crate::types::replacements::ReplacementEvent;
+
+        if count == 0 {
+            return Some(false);
+        }
+        let board = self.replacements.prepare();
+        // CR 702.150a: the only virtual AddCounter candidate modifies loyalty counters.
+        if !board
+            .replacement_index
+            .by_event
+            .contains_key(&ReplacementEvent::AddCounter)
+            && board.pending_damage_replacements.is_empty()
+        {
+            return Some(false);
+        }
+        let key = (actor, recipient, count);
+        if let Some(&result) = self.placements.get(&key) {
+            return Some(result);
+        }
+        self.probes_left = self.probes_left.checked_sub(1)?;
+        let result = damage_counter_placement_can_change(
+            board,
+            Some(actor),
+            recipient,
+            count,
+            CounterCause::Other,
+        );
+        self.placements.insert(key, result);
+        Some(result)
+    }
 }
 
 /// CR 616.1 + CR 120.3d: ordering replacements for combat damage's creature
@@ -1485,7 +2081,7 @@ fn damage_result_may_prompt(
         count,
         applied: HashSet::new(),
     };
-    let result_may_prompt = if ctx.has_infect {
+    let result_may_prompt = if damage_results_in_counters(state, ctx, target) {
         may_prompt(&poison(amount))
     } else {
         super::life::life_loss_may_prompt(state, player_id, amount)
@@ -1544,6 +2140,7 @@ fn park_player_damage_results(
     );
     state.pending_damage_post_loss =
         Some(Box::new(crate::types::game_state::PendingDamagePostLoss {
+            damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
             damage_delivery_owner: (!is_combat).then(current_damage_delivery_owner).flatten(),
             source_id: ctx.source_id,
             source_incarnation: ctx.source_incarnation,
@@ -1655,6 +2252,7 @@ fn emit_damage_dealt_at_recipient(
             |recipient| recipient.incarnation,
         );
         events.push(GameEvent::DamageDealt {
+            damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
             source_id,
             target: target.clone(),
             amount: dealt_amount,
@@ -1804,22 +2402,280 @@ fn emit_damage_dealt_at_recipient(
 /// the game can bring into play has a static condition for which `reads` holds.
 /// Every object in any zone counts, and so does every card outside the game that
 /// an effect can fetch (a Wish from the sideboard, a companion): those live as
-/// `DeckEntry`s in `deck_pools`, not in `state.objects`.
+/// `DeckEntry`s in `deck_pools`, not in `state.objects`. Reads the saved faces
+/// only (`outside: None`): the decode-time restore runs before any card
+/// database exists, and the loop-analysis caller keeps its earlier behaviour.
 pub(crate) fn game_has_damage_history_reader(
     state: &GameState,
     reads: fn(&crate::types::ability::StaticCondition) -> bool,
 ) -> bool {
-    let def_reads =
-        |def: &crate::types::ability::StaticDefinition| def.condition.as_ref().is_some_and(reads);
-    state.objects.values().any(|obj| {
-        obj.static_definitions.iter_all().any(def_reads)
-            || obj.base_static_definitions.iter().any(def_reads)
-    }) || state.deck_pools.iter().any(|pool| {
+    game_has_history_reader(
+        state,
+        HistoryReaderProbe {
+            static_condition: Some(reads),
+            trigger_condition: None,
+            outside: None,
+        },
+    )
+}
+
+/// The live game's authorities for cards it can bring in from outside it
+/// (CR 400.11b), read after card-database rehydration. A recovery checkpoint
+/// board is probed with the live game's authorities, since its own are not
+/// rebuilt until the restore finishes.
+#[derive(Clone, Copy)]
+pub(crate) struct OutsideCards<'a> {
+    /// Where an outside card's current faces are looked up; `None` reads only
+    /// the faces the cards were saved with.
+    pub(crate) db: Option<&'a crate::database::CardDatabase>,
+    /// The sealed-booster stock `Effect::OpenBoosterPack` takes cards from.
+    pub(crate) shelf: &'a crate::types::game_state::BoosterShelf,
+    /// The faces conjure-style effects create cards from.
+    pub(crate) registry: &'a HashMap<String, crate::types::card::CardFace>,
+}
+
+/// The conditions that read one recorded history, one optional predicate per
+/// condition kind. [`game_has_history_reader`] looks for a condition the set
+/// predicate holds for; an unset kind is not looked for.
+#[derive(Clone, Copy)]
+pub(crate) struct HistoryReaderProbe<'a> {
+    /// Holds for a static condition that reads the history.
+    pub(crate) static_condition: Option<fn(&crate::types::ability::StaticCondition) -> bool>,
+    /// Holds for a trigger condition LEAF that reads the history; it is tested
+    /// against every leaf of a trigger's condition tree.
+    pub(crate) trigger_condition: Option<fn(&crate::types::ability::TriggerCondition) -> bool>,
+    /// The outside-card authorities to read besides the pool entries' saved
+    /// faces; `None` reads only `deck_pools` as saved.
+    pub(crate) outside: Option<OutsideCards<'a>>,
+}
+
+/// CR 611.3a + CR 707.2a + CR 400.11b: whether anything the game can bring
+/// into play has a condition that reads the history `probe` names. Every
+/// object in any zone counts, and so does every card outside the game that an
+/// effect can fetch (a Wish from the sideboard, a companion): those live as
+/// `DeckEntry`s in `deck_pools`, not in `state.objects`. A pool entry is read
+/// as its saved face, plus its current faces when `probe.outside` carries a
+/// database; with `probe.outside` set, the unused revealed companions, the
+/// pending outside-game choices, the booster shelf and the conjure registry
+/// are read the same way.
+///
+/// Static conditions are read from each object's static definitions and the
+/// outside cards' static abilities. Trigger conditions are read from every
+/// definition an object, an outside card or an active continuous effect
+/// carries (both faces, granted definitions included), through the one
+/// definition walk (`ability_visit::granter_symbols::each_node`), so a trigger
+/// granted by a static ability ("Creatures you control have ...") is found.
+/// With a database in `probe.outside`, an ability that creates a random copy
+/// from the database's pool counts as a trigger reader.
+pub(crate) fn game_has_history_reader(state: &GameState, probe: HistoryReaderProbe<'_>) -> bool {
+    probe
+        .static_condition
+        .is_some_and(|reads| game_has_static_history_reader(state, reads, probe.outside))
+        || probe
+            .trigger_condition
+            .is_some_and(|reads| game_has_trigger_history_reader(state, reads, probe.outside))
+}
+
+/// CR 400.11b: calls `visit` with every face of every card the game can bring
+/// in from outside it, each read through
+/// [`crate::game::printed_cards::outside_card_faces`]. Without `outside`, only
+/// the `deck_pools` entries' saved faces.
+fn for_each_outside_card_face(
+    state: &GameState,
+    outside: Option<OutsideCards<'_>>,
+    visit: &mut impl FnMut(&crate::types::card::CardFace),
+) {
+    use crate::game::printed_cards::outside_card_faces;
+    use crate::types::game_state::{BoosterShelf, OutsideGameChoiceSource, WaitingFor};
+
+    let db = outside.and_then(|outside| outside.db);
+    let mut read = |saved: &crate::types::card::CardFace| {
+        for face in outside_card_faces(saved, db) {
+            visit(face);
+        }
+    };
+    // CR 400.11a: cards in a sideboard are outside the game, where a Wish
+    // searches. The companion list is read as well, so the scan is conservative.
+    for entry in state.deck_pools.iter().flat_map(|pool| {
         pool.current_sideboard
             .iter()
             .chain(pool.current_companion.iter())
-            .any(|entry| entry.card.static_abilities.iter().any(def_reads))
-    })
+    }) {
+        read(&entry.card);
+    }
+    let Some(outside) = outside else {
+        return;
+    };
+    // CR 702.139a + CR 702.139c: a revealed companion stays outside the game
+    // until it is put into its owner's hand.
+    for companion in state
+        .players
+        .iter()
+        .filter_map(|player| player.companion.as_ref())
+        .filter(|companion| !companion.used)
+    {
+        read(&companion.card.card);
+    }
+    if let WaitingFor::OutsideGameChoice { choices, .. } = &state.waiting_for {
+        for choice in choices {
+            match &choice.source {
+                // CR 400.11b: an opened pack's cards remain selectable.
+                OutsideGameChoiceSource::BoosterPack { card, .. }
+                | OutsideGameChoiceSource::Companion { card }
+                | OutsideGameChoiceSource::LimitedBasicLand { card, .. } => read(card),
+                // Selecting a sideboard choice takes the pool entry, read
+                // above; a face-up exiled card is an object.
+                OutsideGameChoiceSource::Sideboard { .. }
+                | OutsideGameChoiceSource::FaceUpExile { .. } => {}
+            }
+        }
+    }
+    // CR 400.11b: `Effect::OpenBoosterPack` takes a card from the shelf.
+    match outside.shelf {
+        BoosterShelf::Cube(cards) => cards.iter().for_each(&mut read),
+        BoosterShelf::Products(products) => {
+            for product in products {
+                product
+                    .commons
+                    .iter()
+                    .chain(&product.uncommons)
+                    .chain(&product.rares)
+                    .chain(&product.mythics)
+                    .for_each(&mut read);
+            }
+        }
+    }
+    outside.registry.values().for_each(read);
+}
+
+fn game_has_static_history_reader(
+    state: &GameState,
+    reads: fn(&crate::types::ability::StaticCondition) -> bool,
+    outside: Option<OutsideCards<'_>>,
+) -> bool {
+    let def_reads =
+        |def: &crate::types::ability::StaticDefinition| def.condition.as_ref().is_some_and(reads);
+    if state.objects.values().any(|obj| {
+        obj.static_definitions.iter_all().any(def_reads)
+            || obj.base_static_definitions.iter().any(def_reads)
+    }) {
+        return true;
+    }
+    let mut found = false;
+    for_each_outside_card_face(state, outside, &mut |face| {
+        found |= face.static_abilities.iter().any(def_reads);
+    });
+    found
+}
+
+fn game_has_trigger_history_reader(
+    state: &GameState,
+    reads: fn(&crate::types::ability::TriggerCondition) -> bool,
+    outside: Option<OutsideCards<'_>>,
+) -> bool {
+    use crate::types::ability::CardSelectionMode;
+    use crate::types::ability_visit::{granter_symbols, DefinitionNode};
+
+    // CR 707.2a: a random pool producer (the Momir emblem) creates a copy of a
+    // card the database admits, and the copy acquires that card's abilities.
+    // No index of the database's history readers exists, so with a database
+    // the producer counts as a reader.
+    let random_pool = outside.and_then(|outside| outside.db).is_some();
+    let mut found = false;
+    let mut visit = |node: DefinitionNode<'_>| match node {
+        DefinitionNode::Trigger(def) => {
+            found |= def
+                .condition
+                .as_ref()
+                .is_some_and(|condition| condition.any_leaf(reads));
+        }
+        DefinitionNode::Ability(def) => {
+            found |= random_pool
+                && matches!(
+                    *def.effect,
+                    Effect::CreateTokenCopyFromPool {
+                        selection: CardSelectionMode::Random,
+                        ..
+                    }
+                );
+        }
+        DefinitionNode::Static(_) | DefinitionNode::Replacement(_) => {}
+    };
+    for obj in state.objects.values() {
+        let roots = obj
+            .abilities
+            .iter()
+            .chain(obj.base_abilities.iter())
+            .map(DefinitionNode::Ability)
+            .chain(
+                obj.trigger_definitions
+                    .iter_all()
+                    .map(|entry| DefinitionNode::Trigger(&entry.definition)),
+            )
+            .chain(
+                obj.base_trigger_definitions
+                    .iter()
+                    .map(DefinitionNode::Trigger),
+            )
+            .chain(
+                obj.static_definitions
+                    .iter_all()
+                    .chain(obj.base_static_definitions.iter())
+                    .map(DefinitionNode::Static),
+            )
+            .chain(
+                obj.replacement_definitions
+                    .iter_all()
+                    .chain(obj.base_replacement_definitions.iter())
+                    .map(DefinitionNode::Replacement),
+            );
+        for root in roots {
+            granter_symbols::each_node(root, &mut visit);
+        }
+        // CR 712.1: a double-faced card's other face is part of the same card.
+        if let Some(face) = &obj.back_face {
+            let roots = face
+                .abilities
+                .iter()
+                .map(DefinitionNode::Ability)
+                .chain(
+                    face.trigger_definitions
+                        .iter_all()
+                        .map(DefinitionNode::Trigger),
+                )
+                .chain(
+                    face.static_definitions
+                        .iter_all()
+                        .map(DefinitionNode::Static),
+                )
+                .chain(
+                    face.replacement_definitions
+                        .iter_all()
+                        .map(DefinitionNode::Replacement),
+                );
+            for root in roots {
+                granter_symbols::each_node(root, &mut visit);
+            }
+        }
+    }
+    for effect in state.transient_continuous_effects.iter() {
+        for modification in &effect.modifications {
+            granter_symbols::each_node_in(modification, &mut visit);
+        }
+    }
+    for_each_outside_card_face(state, outside, &mut |card| {
+        let roots = card
+            .abilities
+            .iter()
+            .map(DefinitionNode::Ability)
+            .chain(card.triggers.iter().map(DefinitionNode::Trigger))
+            .chain(card.static_abilities.iter().map(DefinitionNode::Static))
+            .chain(card.replacements.iter().map(DefinitionNode::Replacement));
+        for root in roots {
+            granter_symbols::each_node(root, &mut visit);
+        }
+    });
+    found
 }
 
 /// Restore-time reconstruction of `GameObject::dealt_damage_kinds` for a save
@@ -2170,11 +3026,13 @@ pub(crate) fn wither_infect_post_counter_core(
                 // primary player-damage path uses (gate + CR 614/615 replacement).
                 // A pause here propagates NeedsChoice; the redirect leg carries
                 // `lifelink_bonus`, so the combined lifelink is still gained on resume.
+                // The post-counter tail stays unnamed.
                 match deliver_legacy_excess(
                     state,
                     redirect_ctx,
                     controller,
                     redirect_excess,
+                    None,
                     events,
                 ) {
                     Ok(ExcessLifelinkHandoff::Delivered) => {}
@@ -2553,10 +3411,17 @@ pub(crate) fn tally_map_from_record_entries(
             amount: entry.amount,
             damage_source: entry.damage_source,
             runtime_execute: entry.runtime_execute,
+            hits: DisplayOnly::new(prevented_shares(entry.hits.get())),
+            is_combat: entry.is_combat,
         };
-        map.entry((entry.key, entry.recipient.clone()))
-            .and_modify(|previous| previous.merge(prevented))
-            .or_insert(prevented);
+        match map.entry((entry.key, entry.recipient.clone())) {
+            std::collections::hash_map::Entry::Occupied(mut previous) => {
+                previous.get_mut().merge(prevented)
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(prevented);
+            }
+        }
     }
     map
 }
@@ -2776,12 +3641,17 @@ fn run_damage_batch_phases(
     open_batch_prevention_tally(state, &prevention_tally);
     // CR 614.6 + CR 615.5 + CR 616.1: while the batch settles its original replacement choices,
     // a replacement's action or rider is held in the batch's ledger, not run between them.
-    if redirect.is_none() && replacement::damage_may_require_allocation(state) {
+    let hits = portions.iter().filter_map(|portion| {
+        let (BatchPortion::Gated { ctx, .. } | BatchPortion::Ungated { ctx, .. }) = portion;
+        let hit = portion.raw()?;
+        Some((hit.source, ctx.source_incarnation, hit.target))
+    });
+    if redirect.is_none() && replacement::damage_batch_needs_consult(state, hits) {
         redirect = Some(Box::default());
     }
     open_damage_replacements(
         state,
-        ability.context.direct_damage_result,
+        ability.context.direct_damage_result.clone(),
         held,
         redirect.as_ref().map(|_| DamageIntercept::Collect),
     );
@@ -3243,10 +4113,37 @@ fn run_damage_batch_phases(
     {
         lifelink = Some(commit_split_damage(state, &mut replaced, legacy_credit));
     }
+    let attribution = if matches!(schedule.origin, DamageBatchOrigin::InternalDamage { .. })
+        || legacy_damage_portion(ability)
+        || matches!(ability.effect, Effect::ResumeDamageBatch { .. })
+    {
+        DamageAttribution::Unnamed
+    } else {
+        DamageAttribution::for_resolution(state, ability)
+    };
+    // CR 120.4b + CR 120.4c + CR 120.3f: joining results for one gain
+    // doesn't partition a hit. Read in the committed, merged delivery order.
+    let mut dealers = if (lifelink.is_some() || replaced.len() > 1)
+        && state
+            .damage_batch_ledger
+            .as_ref()
+            .is_some_and(|ledger| ledger.damage_partition == DamageBatchSplit::Intact)
+    {
+        attribution.read_batch(
+            state,
+            replaced.iter().map(|(ctx, event)| {
+                let hit = (!ctx.guarantees_player_poison()).then_some(event);
+                (ctx.controller, hit)
+            }),
+        )
+    } else {
+        ShownDamageDealers::default()
+    };
+    let mut single = attribution.for_recipients(state, 1);
     for (index, (ctx, event)) in replaced.iter().enumerate() {
-        let delivered = if let Some(results) = &mut lifelink {
+        if let Some(results) = &mut lifelink {
             let remaining = &replaced[index..];
-            if stage_split_gains_before_result(state, remaining, results, events) {
+            if stage_split_gains_before_result(state, remaining, results, &mut dealers, events) {
                 if state.game_end.is_some() {
                     return Ok(DamageTail::Caller);
                 }
@@ -3267,15 +4164,26 @@ fn run_damage_batch_phases(
                     events,
                 );
             }
-            apply_committed_split_damage(state, ctx, event, events)
-        } else {
-            if let ProposedEvent::Damage { target, .. } = event {
-                if !recipient_present(state, target) {
-                    continue;
-                }
+        } else if let ProposedEvent::Damage { target, .. } = event {
+            if !recipient_present(state, target) {
+                continue;
             }
-            apply_damage_after_replacement(state, ctx, event.clone(), false, events)
+        }
+        let before = state.resolution_stack.last_post_replacement_frame_id();
+        let dealer = dealers.get(index);
+        let delivered = if lifelink.is_some() {
+            apply_committed_split_damage(state, ctx, event, dealer, events)
+        } else {
+            let dealer = if replaced.len() == 1 {
+                single.dealer(state, event, ctx)
+            } else {
+                dealer.map(DamageNoteDealer::Shown)
+            };
+            apply_damage_after_replacement_with_dealer(state, ctx, event, false, dealer, events)
         };
+        if state.resolution_stack.last_post_replacement_frame_id() != before {
+            dealers.clear();
+        }
         // CR 104.1: a delivery that ended the game ends the batch.
         if state.game_end.is_some() {
             return Ok(DamageTail::Caller);
@@ -3300,7 +4208,7 @@ fn run_damage_batch_phases(
         }
     }
     if let Some(results) = &mut lifelink {
-        if stage_split_gains_before_result(state, &[], results, events) {
+        if stage_split_gains_before_result(state, &[], results, &mut dealers, events) {
             if state.game_end.is_some() {
                 return Ok(DamageTail::Caller);
             }
@@ -3401,12 +4309,14 @@ fn run_damage_batch_phases(
         }
         // CR 101.4 + CR 616.1: compare the two queues before taking either
         // rider. A pause must retain the other queue's front for the answer.
+        let damage_batch_id = state.current_damage_batch_id();
         let outcome = prevention.as_mut().and_then(|entries| {
             crate::game::combat_damage::drain_prevention_prefix(
                 state,
                 entries,
                 next.map(|rider| rider.authority),
                 schedule.origin,
+                damage_batch_id,
                 events,
             )
         });
@@ -3667,6 +4577,7 @@ fn apply_committed_split_damage(
     state: &mut GameState,
     context: &DamageContext,
     proposal: &ProposedEvent,
+    dealer: Option<&crate::game::game_record::ShownDamageDealer>,
     events: &mut Vec<GameEvent>,
 ) -> DamageResult {
     let mut context = context.clone();
@@ -3693,7 +4604,14 @@ fn apply_committed_split_damage(
             return DamageResult::Applied(*amount);
         }
     }
-    apply_damage_after_replacement(state, &context, proposal.clone(), false, events)
+    apply_damage_after_replacement_with_dealer(
+        state,
+        &context,
+        proposal,
+        false,
+        dealer.map(DamageNoteDealer::Shown),
+        events,
+    )
 }
 
 fn damage_result_rank(state: &GameState, proposal: &ProposedEvent) -> Option<usize> {
@@ -3711,6 +4629,7 @@ fn stage_split_gains_before_result(
     state: &mut GameState,
     remaining: &[(DamageContext, ProposedEvent)],
     results: &mut SplitLifelinkResults,
+    dealers: &mut ShownDamageDealers,
     events: &mut Vec<GameEvent>,
 ) -> bool {
     use crate::game::combat_damage::{
@@ -3758,7 +4677,8 @@ fn stage_split_gains_before_result(
         }
         match stage_damage_lifelink_gain(state, gain, events) {
             GainStageOutcome::Staged(gain) => results.staged.push(gain),
-            GainStageOutcome::Done => {}
+            GainStageOutcome::Suppressed => {}
+            GainStageOutcome::SettledInline => dealers.clear(),
             GainStageOutcome::Paused(reason) => {
                 if matches!(reason, GainStagePause::ReplacementChoice) {
                     results.awaiting = Some(gain.controller);
@@ -4319,10 +5239,13 @@ fn perform_damage_rider_sacrifices(
 
 /// CR 120.4a–b: partition original damage before proposing either leg for
 /// replacement. Both legs keep the source snapshot and go through the same batch.
+/// Returns the scheduler's split (any overflow gathers committed delivery and
+/// lifelink) and the display attribution's split (a residual or pooled delivery;
+/// a whole redirect to one controller is a single whole leg).
 fn partition_original_damage(
     state: &GameState,
     portions: &mut Vec<(DamageContext, TargetRef, u32)>,
-) -> DamageBatchSplit {
+) -> (DamageBatchSplit, DamageBatchSplit) {
     let allocations: Vec<_> = portions
         .iter()
         .enumerate()
@@ -4365,8 +5288,10 @@ fn partition_original_damage(
         context.excess_recipient = None;
     }
     if allocations.is_empty() {
-        return DamageBatchSplit::Intact;
+        return (DamageBatchSplit::Intact, DamageBatchSplit::Intact);
     }
+    let original_count = portions.len();
+    let single_overflow = allocations.len() == 1;
     for (index, primary, overflow, controller) in allocations {
         let (context, _, amount) = &mut portions[index];
         *amount = primary;
@@ -4376,7 +5301,15 @@ fn partition_original_damage(
         };
         portions.push((context, TargetRef::Player(controller), overflow));
     }
-    DamageBatchSplit::Split
+    let original_delivery = portions[..original_count]
+        .iter()
+        .any(|(_, _, amount)| *amount > 0);
+    let display = if single_overflow && !original_delivery {
+        DamageBatchSplit::Intact
+    } else {
+        DamageBatchSplit::Split
+    };
+    (DamageBatchSplit::Split, display)
 }
 
 /// CR 615.12: a freshly started damage instruction needs one owner for any additional
@@ -4386,6 +5319,7 @@ fn damage_instruction_schedule(
     state: &GameState,
     ability: &ResolvedAbility,
     ctx: &DamageContext,
+    recipients: usize,
 ) -> Option<DamageBatchSchedule> {
     let pause_observers = if !legacy_damage_portion(ability)
         && replacement::damage_may_have_unpreventable_rider(
@@ -4399,14 +5333,20 @@ fn damage_instruction_schedule(
     };
     // CR 614.9 + CR 616.2: whole redirects can bring multiple hits
     // together before an amount-dependent replacement becomes applicable.
+    // CR 615.8 + CR 608.2f + CR 616.1: a "the next time" shield covers every
+    // recipient of one instruction, even across a replacement-order choice.
+    // Damage to a single recipient, with no excess to redirect, cannot be split.
+    let one_shot_may_be_split = (recipients > 1 || ctx.excess_recipient.is_some())
+        && replacement::damage_may_have_one_shot_shield(state);
     (pause_observers == DamagePauseObservers::All
         || replacement::damage_may_split(state)
-        || (!legacy_damage_portion(ability) && replacement::damage_may_require_allocation(state)))
-    .then_some(DamageBatchSchedule {
-        origin: DamageBatchOrigin::IndividualDamageInstruction,
-        pause_observers,
-        ..DamageBatchSchedule::default()
-    })
+        || (!legacy_damage_portion(ability)
+            && (replacement::damage_may_require_allocation(state) || one_shot_may_be_split)))
+        .then_some(DamageBatchSchedule {
+            origin: DamageBatchOrigin::IndividualDamageInstruction,
+            pause_observers,
+            ..DamageBatchSchedule::default()
+        })
 }
 
 fn legacy_damage_portion(ability: &ResolvedAbility) -> bool {
@@ -4426,9 +5366,16 @@ pub(crate) fn run_object_damage_batch(
     mut portions: Vec<(DamageContext, TargetRef, u32)>,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
-    let partition = partition_original_damage(state, &mut portions);
+    let (partition, display_partition) = partition_original_damage(state, &mut portions);
     if partition == DamageBatchSplit::Split {
         schedule.split = DamageBatchSplit::Split;
+        if let Some(ledger) = state
+            .damage_batch_ledger
+            .as_mut()
+            .filter(|_| display_partition == DamageBatchSplit::Split)
+        {
+            ledger.damage_partition = DamageBatchSplit::Split;
+        }
     }
     let portions = portions
         .into_iter()
@@ -4462,7 +5409,10 @@ pub(crate) fn resolve_internal_damage_step(
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<DamageDeliveryOwnerId>, EffectError> {
     if !replacement::damage_may_split(state) {
-        apply_damage_to_target(state, &ctx, target, amount, false, events)?;
+        let display_id = state.allocate_damage_batch_id();
+        replacement::with_damage_result_batch(state, Some(display_id), |state| {
+            apply_damage_to_target(state, &ctx, target, amount, false, events)
+        })?;
         return Ok(None);
     }
     run_owned_hero_damage(
@@ -4564,18 +5514,30 @@ fn deliver_legacy_excess(
     context: DamageContext,
     target: PlayerId,
     amount: u32,
+    attribution: Option<&mut FanoutAttribution>,
     events: &mut Vec<GameEvent>,
 ) -> Result<ExcessLifelinkHandoff, EffectError> {
     if !replacement::damage_may_split(state) {
-        return apply_damage_to_target(
-            state,
-            &context,
-            TargetRef::Player(target),
-            amount,
-            false,
-            events,
-        )
-        .map(|damage| match damage {
+        let result = match attribution {
+            Some(attribution) => apply_damage_to_target_naming(
+                state,
+                &context,
+                TargetRef::Player(target),
+                amount,
+                false,
+                attribution,
+                events,
+            ),
+            None => apply_damage_to_target(
+                state,
+                &context,
+                TargetRef::Player(target),
+                amount,
+                false,
+                events,
+            ),
+        };
+        return result.map(|damage| match damage {
             DamageResult::Applied(0) => ExcessLifelinkHandoff::NoDamage,
             DamageResult::Applied(_) => ExcessLifelinkHandoff::Delivered,
             DamageResult::NeedsChoice => ExcessLifelinkHandoff::Paused,
@@ -4954,6 +5916,7 @@ pub(crate) fn park_damage_batch(
     // CR 113.7a + CR 608.2h: the parked members resume through the parent's latch,
     // filtered per member (`member_damage_context`), exactly as they were built.
     node.trigger_source = ability.trigger_source.clone();
+    node.context.damage_batch_id = DisplayOnly::new(state.current_damage_batch_id());
     node.context.parked_damage_batch =
         (parked != ParkedDamageBatch::default()).then(|| Box::new(parked));
     let pending = PendingContinuation::new(Box::new(node), state);
@@ -5161,8 +6124,9 @@ fn legacy_damage_batch_carrier(
         parent.controller,
     );
     let mut carrier = keep_chain_identity(state, node, parent);
-    carrier.context.settled_damage_guards = pending.settled_damage_guards.clone().into();
+    carrier.context.settled_damage_guards = pending.settled_damage_guards.clone();
     carrier.context.damage_delivery_owner = Some(owner);
+    carrier.context.damage_batch_id = pending.damage_batch_id;
     carrier.context.direct_damage_result = None;
     carrier.context.parked_damage_batch = Some(Box::new(ParkedDamageBatch {
         split: queue,
@@ -5241,6 +6205,7 @@ fn empty_legacy_damage_result_reader(
                 excess: None,
                 recipient: AwaitedDamageRecipient::None,
                 fight_fought_creature: None,
+                exact_recipients: _,
             })
         ))
     .then_some(pending.chain.as_ref())
@@ -5401,10 +6366,11 @@ pub(crate) fn hold_riders_for_awaited_portion(
     }
     // CR 608.2f + CR 700.1: restore the actual owner, including inside
     // another batch. Never append a nested answer to its enclosing ledger.
-    replacement::with_damage_batch(state, &ability, |state| {
+    let display_id = *ability.context.damage_batch_id.get();
+    replacement::with_resumed_damage_batch(state, &ability, display_id, |state| {
         open_damage_replacements(
             state,
-            ability.context.direct_damage_result,
+            ability.context.direct_damage_result.clone(),
             parked.held,
             redirect.as_ref().map(|_| DamageIntercept::Collect),
         );
@@ -5460,7 +6426,9 @@ pub(crate) fn hold_riders_for_awaited_portion(
             .damage_batch_ledger
             .as_ref()
             .and_then(|ledger| ledger.joined_damage_run.clone());
+        let damage_batch_id = DisplayOnly::new(state.current_damage_batch_id());
         if let Some(batch) = awaiting_batch(state, source, incarnation, owner) {
+            batch.context.damage_batch_id = damage_batch_id;
             if batch.context.parked_damage_batch.is_some()
                 || redirect.is_some()
                 || !held.is_empty()
@@ -5682,10 +6650,10 @@ fn inspect_damage_decision<T>(
     if consult.awaited.is_some() || parked.awaited_context.is_some() {
         return Err(EngineError::StaleAction);
     }
-    replacement::with_damage_batch(state, &ability, |state| {
+    replacement::with_damage_batch_context(state, &ability, None, |state| {
         open_damage_replacements(
             state,
-            ability.context.direct_damage_result,
+            ability.context.direct_damage_result.clone(),
             Vec::new(),
             Some(DamageIntercept::Collect),
         );
@@ -5906,6 +6874,7 @@ pub(crate) fn resolve_resume_damage_batch(
                 portion.source,
                 ability.controller,
                 &ability.trigger_source,
+                None,
             ),
             target: portion.target.clone(),
             amount: portion.amount,
@@ -5913,7 +6882,8 @@ pub(crate) fn resolve_resume_damage_batch(
         .collect();
     let kind = *kind;
     let (resume_ability, parked) = damage_resume_parts(ability);
-    replacement::with_damage_batch(state, &resume_ability, |state| {
+    let display_id = *resume_ability.context.damage_batch_id.get();
+    replacement::with_resumed_damage_batch(state, &resume_ability, display_id, |state| {
         run_damage_batch(
             state,
             &resume_ability,
@@ -6017,6 +6987,7 @@ fn remaining_damage_chain(
         let mut node = keep_chain_identity(state, node, ability);
         node.context.direct_damage_result = Some(DamageInstructionResult::ContinuationPortion);
         node.context.damage_delivery_owner = current_damage_delivery_owner();
+        node.context.damage_batch_id = DisplayOnly::new(state.current_damage_batch_id());
         if own_source {
             node.source_incarnation = ability.source_incarnation;
             node.announced_source_incarnation = ability.announced_source_incarnation;
@@ -6104,6 +7075,7 @@ fn stashed_tail(
             state,
             ability,
             owned_prefix.as_deref().unwrap_or(dealt_before_pause),
+            super::exact_recipient_accumulator(&tail),
         );
         tail.set_direct_damage_result(Some(awaiting), owner);
     }
@@ -6122,6 +7094,7 @@ fn keep_chain_identity(
 ) -> ResolvedAbility {
     node.context = ability.context.clone();
     node.ability_index = ability.ability_index;
+    node.inherit_announced_usage_key(ability.announced_usage_key.as_deref());
     // CR 608.2f + CR 700.1: a remaining portion of a simultaneous batch keeps the guards
     // the batch read; nothing else is such a portion (`apply_parent_chain_context`).
     node.context.settled_damage_guards = replacement::settled_damage_guards(state).into();
@@ -6344,15 +7317,7 @@ pub(super) fn prepare_joined_damage_run(
 fn can_collect_joined_damage(ability: &ResolvedAbility) -> bool {
     !super::is_damage_continuation_node(ability)
         && ability.context.parked_damage_batch.is_none()
-        && !ability.optional
-        && ability.optional_for.is_none()
-        && ability.unless_pay.is_none()
-        && ability.repeat_for.is_none()
-        && ability.repeat_until.is_none()
-        && ability.player_scope.is_none()
-        && !ability.forward_result
-        && ability.modal_instruction_ordinal.is_none()
-        && ability.reads_chosen_group.is_none()
+        && super::is_plain_instruction(ability)
         && !awaits_resolution_recipient_choice(ability)
         && (ability.distribution.is_some()
             || crate::game::ability_utils::resolution_time_division(ability).is_none())
@@ -6616,17 +7581,12 @@ fn pause_for_resolution_division(
         )
         .map(|_| ());
     }
-    let player = ability
-        .target_chooser
-        .as_ref()
-        .and_then(|chooser| {
-            crate::game::targeting::resolve_effect_player_ref(state, ability, chooser)
-        })
-        .unwrap_or(ability.controller);
+    let player = crate::game::targeting::target_choosing_player(state, ability);
     let mut node = ability.clone();
     node.sub_ability = None;
     node.else_ability = None;
     node.context.damage_delivery_owner = current_damage_delivery_owner();
+    node.context.damage_batch_id = DisplayOnly::new(state.current_damage_batch_id());
     state.set_waiting_for(crate::types::game_state::WaitingFor::DistributeAmong {
         player,
         total,
@@ -6771,7 +7731,20 @@ fn resolve_with_splice(
     // Other implicit-target filters (`Controller`) keep the pre-existing
     // "fall back when targets are empty" semantic.
     let effective_targets = damage_recipients(state, ability);
-    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
+    // CR 608.2b: when a divided-damage spell or ability has some illegal targets
+    // at resolution, the original division still applies but damage assigned to
+    // illegal targets (pruned from `effective_targets`) is not dealt at all.
+    let live_distribution: Option<Vec<(TargetRef, u32)>> =
+        ability.distribution.as_ref().map(|dist| {
+            dist.iter()
+                .filter(|(target, _)| effective_targets.contains(target))
+                .cloned()
+                .collect()
+        });
+    let recipients = live_distribution
+        .as_ref()
+        .map_or(effective_targets.len(), Vec::len);
+    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx, recipients) {
         let portions = collect_deal_damage_portions(ability, &ctx, effective_targets, num_dmg);
         return run_object_damage_batch(
             state,
@@ -6789,9 +7762,24 @@ fn resolve_with_splice(
     // recipients behind its answer (`park_recipients_behind_paused_rider`).
     let boundary = state.resolution_stack.capture_child_boundary();
     let dealing_from = damage_delivery_mark();
-    if let Some(distribution) = &ability.distribution {
+    let attribution =
+        if legacy_damage_portion(ability) || splice == RemainingDamageSplice::BeforeContinuation {
+            DamageAttribution::Unnamed
+        } else {
+            DamageAttribution::for_resolution(state, ability)
+        };
+    let mut attribution = attribution.for_recipients(state, recipients);
+    if let Some(distribution) = live_distribution.as_deref() {
         for (i, (target, amount)) in distribution.iter().enumerate() {
-            match apply_damage_to_target(state, &ctx, target.clone(), *amount, false, events)? {
+            match apply_damage_to_target_naming(
+                state,
+                &ctx,
+                target.clone(),
+                *amount,
+                false,
+                &mut attribution,
+                events,
+            )? {
                 DamageResult::Applied(_)
                     if replacement::damage_batch_has_paused_rider(state)
                         && park_recipients_behind_paused_rider(
@@ -6825,7 +7813,15 @@ fn resolve_with_splice(
         }
     } else {
         for (i, target) in effective_targets.iter().enumerate() {
-            match apply_damage_to_target(state, &ctx, target.clone(), num_dmg, false, events)? {
+            match apply_damage_to_target_naming(
+                state,
+                &ctx,
+                target.clone(),
+                num_dmg,
+                false,
+                &mut attribution,
+                events,
+            )? {
                 DamageResult::Applied(_)
                     if replacement::damage_batch_has_paused_rider(state)
                         && park_recipients_behind_paused_rider(
@@ -6874,16 +7870,52 @@ fn collect_deal_damage_portions(
     recipients: Vec<TargetRef>,
     amount: u32,
 ) -> Vec<DamagePortion> {
-    match &ability.distribution {
-        Some(distribution) => distribution
-            .iter()
-            .map(|(target, amount)| (ctx.clone(), target.clone(), *amount))
-            .collect(),
-        None => recipients
-            .into_iter()
-            .map(|target| (ctx.clone(), target, amount))
-            .collect(),
+    damage_shares(ability, &recipients, Some(amount))
+        .map(|(target, share)| (ctx.clone(), target, share))
+        .collect()
+}
+
+/// CR 601.2d + CR 608.2b + CR 608.2d: a committed division supplies the shares
+/// for each still-legal recipient in `recipients` (filtering out announced
+/// targets that became illegal before resolution), even when the undivided
+/// amount is unknown to a forecast.
+fn damage_shares<'a>(
+    ability: &'a ResolvedAbility,
+    recipients: &'a [TargetRef],
+    uniform: Option<u32>,
+) -> impl Iterator<Item = (TargetRef, u32)> + 'a {
+    let uniform = uniform.filter(|_| ability.distribution.is_none());
+    ability
+        .distribution
+        .iter()
+        .flatten()
+        .filter(|(target, _)| recipients.contains(target))
+        .cloned()
+        .chain(uniform.into_iter().flat_map(|amount| {
+            recipients
+                .iter()
+                .cloned()
+                .map(move |target| (target, amount))
+        }))
+}
+
+/// CR 601.2d: retain the prepared node's amounts before the resolution board
+/// is dropped. Undivided nonconstant quantities remain unknown.
+pub(super) fn pending_damage_shares(
+    ability: &ResolvedAbility,
+    recipients: &[TargetRef],
+) -> Vec<(TargetRef, u32)> {
+    let Effect::DealDamage { amount, .. } = &ability.effect else {
+        return Vec::new();
+    };
+    if recipients.is_empty() {
+        return Vec::new();
     }
+    let uniform = match amount {
+        QuantityExpr::Fixed { value } => Some((*value).max(0) as u32),
+        _ => None,
+    };
+    damage_shares(ability, recipients, uniform).collect()
 }
 
 /// CR 120.3 + CR 120.4b: Resume applying a damage event that already completed
@@ -7131,12 +8163,95 @@ fn member_damage_context(
     member_id: ObjectId,
     controller: PlayerId,
     trigger_source: &Option<crate::types::game_state::TriggerSourceContext>,
+    pinned_incarnation: Option<u64>,
 ) -> DamageContext {
     let latch = trigger_latch_for_member(trigger_source, member_id);
-    // CR 120.1: each-source batch members are target objects, not the ability
-    // source — no announcement epoch of their own travels here, so no pinned
-    // read applies; `None` preserves today's live-or-latch behavior exactly.
-    damage_context_for_subject(state, member_id, controller, latch.as_ref(), None)
+    // CR 608.2h + CR 400.7: a caller that identified the member before it could
+    // leave supplies that incarnation. `None` is the live-or-latch read.
+    damage_context_for_subject(
+        state,
+        member_id,
+        controller,
+        latch.as_ref(),
+        pinned_incarnation,
+    )
+}
+
+/// CR 120.1: one source of an `EachSourceDealsDamage` batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchSourceMember {
+    /// On the battlefield: current information answers.
+    Live(ObjectId),
+    /// CR 608.2h: identified earlier in this resolution and gone since. The
+    /// object as it most recently existed deals the damage.
+    Departed(ObjectIncarnationRef),
+}
+
+impl BatchSourceMember {
+    fn object_id(self) -> ObjectId {
+        match self {
+            Self::Live(id) => id,
+            Self::Departed(pin) => pin.object_id,
+        }
+    }
+
+    fn departed_incarnation(self) -> Option<u64> {
+        match self {
+            Self::Live(_) => None,
+            Self::Departed(pin) => Some(pin.incarnation),
+        }
+    }
+}
+
+/// CR 608.2h + CR 400.7: the sources a back-reference ("each of those
+/// creatures") had already identified that have since left the battlefield, each
+/// with a surviving last-known record.
+///
+/// Only a source filter naming specific objects identifies any. A class ("each
+/// creature you control") is judged as the instruction applies, so a creature
+/// that left first was never one of its sources. A tracked set identifies the
+/// members it pinned as they were selected; a member recorded by the action
+/// that moved it ("sacrificed this way") was not selected on the battlefield.
+/// Announced targets that were illegal as the resolution began are already gone
+/// from `ability.targets` (CR 608.2b), so a stale pin there names a target that
+/// left during this resolution.
+fn departed_identified_sources(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    sources: &TargetFilter,
+) -> Vec<ObjectIncarnationRef> {
+    let identified: Vec<ObjectIncarnationRef> = match sources {
+        TargetFilter::TrackedSet { id } => {
+            let set = if id.0 == 0 {
+                crate::game::targeting::resolve_tracked_set_id(state)
+            } else {
+                Some(*id)
+            };
+            let origins = set.and_then(|set| state.tracked_set_member_origins.get(&set));
+            set.and_then(|set| state.tracked_object_sets.get(&set))
+                .into_iter()
+                .flatten()
+                .filter_map(|member| {
+                    let origin = origins?.get(member)?;
+                    origin
+                        .departed_from
+                        .is_none()
+                        .then(|| ObjectIncarnationRef::of(*member, origin.departure_incarnation))
+                })
+                .collect()
+        }
+        TargetFilter::ParentTarget => (0..ability.targets.len())
+            .filter_map(|index| ability.target_pin_at(index))
+            .collect(),
+        _ => Vec::new(),
+    };
+    identified
+        .into_iter()
+        .filter(|pin| {
+            !pin.is_current(state)
+                && filter::exit_lki_for_incarnation(state, pin.object_id, pin.incarnation).is_some()
+        })
+        .collect()
 }
 
 /// CR 120.2b: the object that deals a single-source `DealDamage` node's damage,
@@ -7223,44 +8338,510 @@ fn single_damage_source(
     }
 }
 
-/// CR 608.2d + CR 702.2b + CR 704.5h: does the source dealing a paused
-/// resolution-time division have deathtouch? With deathtouch, any nonzero share
-/// destroys a creature recipient, so the question decides which divisions are
-/// lethal.
-///
-/// The answer binds the source exactly as the resume path does: it asks
-/// [`single_damage_source`] about the same stored node that
-/// [`resume_resolution_division`] resolves, so the prompt-time fact cannot
-/// diverge from the damage actually dealt (a node whose subject is gone deals
-/// no damage and has no deathtouch; a fallback source carries none). Keywords
-/// are read live (CR 702.2d: deathtouch functions from any zone); no player acts
-/// between the prompt and its answer, so the source cannot change in between.
-///
-/// `AnnouncedTargets` answers `false`: the announce-time source lives on the
-/// pending cast or trigger, not on the prompt.
-pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionScope) -> bool {
-    match scope {
-        DistributionScope::ResolutionCandidates { pending_effect } => {
-            let Effect::DealDamage { damage_source, .. } = &pending_effect.effect else {
-                return false;
-            };
-            match damage_source {
-                // CR 120.1: a multi-source node never pauses for a division (it
-                // resolves through `resolve_each_target_power_damage`); a
-                // deserialized prompt carrying one has no single source.
-                Some(DamageSource::EachTarget) => false,
-                Some(
-                    DamageSource::Target
-                    | DamageSource::TriggeringSource
-                    | DamageSource::EventTarget
-                    | DamageSource::Referent { .. },
+/// Candidate generation and resolution-time ranking each own one prompt
+/// scope. Bound replacement pipeline probes independently of the pool and
+/// recipient count. Unmodified hits need no pipeline work.
+pub const MAX_DIVISION_PROBES: usize = 32;
+
+/// CR 601.2d + CR 603.3d + CR 608.2d: the dealer for one pending damage
+/// division. Bind once per prompt, using the same live or last-known source
+/// characteristics as resolution (CR 608.2h).
+pub struct DivisionDamage<'a> {
+    source: Option<DamageContext>,
+    replacements: replacement::PreparedDamageReplacements<'a>,
+    probes_left: usize,
+    // The board and dealer are fixed for this scope. Cache even unresolved
+    // hits so a follow-up certainty check never replays replacements.
+    forecasts: HashMap<(TargetRef, u32), DivisionDamageForecast>,
+    // Only for proven unmodified hits, keyed by live toughness and marked damage.
+    marked_damage_thresholds: HashMap<(i32, u32), u32>,
+}
+
+/// CR 120.3d + CR 120.3e: contributions of one hit to a creature.
+/// A prohibited or unresolved counter placement gives no reliable counter
+/// count, but the delivered hit can still carry deathtouch (CR 702.2b).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CreatureDamageForecast {
+    pub marked: u32,
+    pub minus_counters: Option<u32>,
+    pub deathtouch: bool,
+}
+
+/// CR 120.4c: guaranteed results at the announced recipient. A permanent
+/// can be both a creature and a planeswalker.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DivisionDamageForecast {
+    pub creature_damage: Option<CreatureDamageForecast>,
+    pub kills_creature: bool,
+    pub kills_planeswalker: bool,
+    pub lethal_to_player: bool,
+    pub loyalty_loss: u32,
+    pub life_loss: u32,
+}
+
+impl<'a> DivisionDamage<'a> {
+    pub(crate) fn new(state: &'a GameState, source: Option<DamageContext>) -> Self {
+        Self {
+            source,
+            replacements: replacement::PreparedDamageReplacements::new(state),
+            probes_left: MAX_DIVISION_PROBES,
+            forecasts: HashMap::new(),
+            marked_damage_thresholds: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn prepared_replacements(&mut self) -> &GameState {
+        self.replacements.prepare()
+    }
+
+    /// Bind a live dealer while its spell or ability is selecting targets.
+    pub fn from_source(state: &'a GameState, source_id: ObjectId) -> Self {
+        Self::new(state, DamageContext::from_source(state, source_id))
+    }
+
+    pub fn pending(state: &'a GameState, scope: &DistributionScope) -> Self {
+        let ability = match scope {
+            DistributionScope::DamageReplacement { .. } => None,
+            DistributionScope::AnnouncedTargets => state
+                .pending_cast
+                .as_ref()
+                .map(|cast| cast.ability.as_ref())
+                .or_else(|| {
+                    state
+                        .pending_trigger
+                        .as_ref()
+                        .map(|trigger| trigger.ability.as_ref())
+                }),
+            DistributionScope::ResolutionCandidates { pending_effect } => {
+                Some(pending_effect.as_ref())
+            }
+        };
+        Self::new(
+            state,
+            ability.and_then(|ability| {
+                let Effect::DealDamage { damage_source, .. } = &ability.effect else {
+                    return None;
+                };
+                // Multi-source damage never pauses for a division.
+                if matches!(damage_source, Some(DamageSource::EachTarget)) {
+                    return None;
+                }
+                single_damage_source(state, ability, *damage_source)
+            }),
+        )
+    }
+
+    /// CR 120.3d + CR 120.3e + CR 120.4c: forecast a positive share of damage
+    /// dealt to a creature, accounting for replacements of the resulting counters.
+    pub fn kills(&mut self, target: &TargetRef, share: u32) -> bool {
+        self.forecast(target, share).kills_creature
+    }
+
+    /// CR 704.5f + CR 704.5g + CR 704.5h: assess combined hits on the
+    /// same board as the individual forecasts, reusing its replacement index.
+    pub fn aggregate_kills(&mut self, id: ObjectId, damage: CreatureDamageForecast) -> bool {
+        let state = self.replacements.prepare();
+        state
+            .objects
+            .get(&id)
+            .is_some_and(|object| damage.kills(state, object))
+    }
+
+    /// CR 120.4b + CR 120.4c: establish delivery once before forecasting
+    /// each independent result. Credit only damage reaching this recipient.
+    pub fn forecast(&mut self, target: &TargetRef, share: u32) -> DivisionDamageForecast {
+        self.try_forecast(target, share).unwrap_or_default()
+    }
+
+    pub(crate) fn probe_budget_spent(&self) -> bool {
+        self.probes_left == 0
+            || (self.forecasts.len() >= MAX_DIVISION_PROBES && self.has_costly_discovery())
+    }
+
+    fn has_costly_discovery(&self) -> bool {
+        use crate::game::functioning_abilities::static_kind_present;
+        use crate::types::replacements::ReplacementEvent;
+
+        // CR 120.4b + CR 120.4c: even a miss scans the relevant damage,
+        // life-loss and counter buckets, plus floating replacements. After
+        // the first hit, discovery always uses this scope's prepared index.
+        let board = self.replacements.board();
+        // Keep the cap when other static checks can still walk the board,
+        // or the prepared candidate list itself would take unbounded work.
+        static_kind_present(board, StaticModeKind::Other)
+            || static_kind_present(board, StaticModeKind::LethalDamageDeterminedByPower)
+            || self.replacements.damage_statics().len() > MAX_DIVISION_PROBES
+            || !board.pending_damage_replacements.is_empty()
+            || board.replacement_index.by_event.keys().any(|event| {
+                matches!(
+                    event,
+                    ReplacementEvent::DamageDone
+                        | ReplacementEvent::DealtDamage
+                        | ReplacementEvent::Destroy
+                        | ReplacementEvent::LoseLife
+                        | ReplacementEvent::LifeReduced
+                        | ReplacementEvent::PayLife
+                        | ReplacementEvent::AddCounter
+                        | ReplacementEvent::RemoveCounter
                 )
-                | None => single_damage_source(state, pending_effect, *damage_source)
-                    .is_some_and(|ctx| ctx.has_deathtouch),
+            })
+    }
+
+    /// A memo hit is free. A missing result after exhaustion must not be
+    /// interpreted as a nonlethal hit partway through a threshold search.
+    pub fn try_forecast(
+        &mut self,
+        target: &TargetRef,
+        share: u32,
+    ) -> Option<DivisionDamageForecast> {
+        let Some(source) = &self.source else {
+            return Some(DivisionDamageForecast::default());
+        };
+        let key = (target.clone(), share);
+        if let Some(hit) = self.forecasts.get(&key) {
+            return Some(*hit);
+        }
+        if self.probe_budget_spent() {
+            return None;
+        }
+        // Life locks and loyalty removal have separate static discovery.
+        if self.forecasts.len() >= MAX_DIVISION_PROBES {
+            let board = self.replacements.board();
+            match target {
+                TargetRef::Player(_) => return None,
+                TargetRef::Object(id)
+                    if board.objects.get(id).is_some_and(|object| {
+                        object
+                            .card_types
+                            .core_types
+                            .contains(&CoreType::Planeswalker)
+                    }) =>
+                {
+                    return None
+                }
+                TargetRef::Object(_) => {}
             }
         }
-        DistributionScope::AnnouncedTargets | DistributionScope::DamageReplacement { .. } => false,
+        // One-off targeting hits with no replacement need no scratch copy.
+        // Prepare before repeat discovery, even if the first hit was clear.
+        if !self.forecasts.is_empty() {
+            self.replacements.prepare();
+        }
+        let hit = Self::forecast_uncached(
+            &mut self.replacements,
+            &mut self.probes_left,
+            source,
+            target,
+            share,
+        )?;
+        self.forecasts.insert(key, hit);
+        Some(hit)
     }
+
+    fn forecast_uncached(
+        replacements: &mut replacement::PreparedDamageReplacements<'_>,
+        probes_left: &mut usize,
+        source: &DamageContext,
+        target: &TargetRef,
+        share: u32,
+    ) -> Option<DivisionDamageForecast> {
+        let mut result = DivisionDamageForecast::default();
+        let Some((recipient, delivered)) =
+            forecast_damage_delivery(replacements, probes_left, source, target, share)
+        else {
+            return Some(result);
+        };
+        if recipient != *target {
+            return Some(result);
+        }
+        let state = replacements.board();
+        match target {
+            TargetRef::Player(player) => {
+                // CR 120.3a + CR 120.3b: infect gives poison instead of life loss.
+                if delivered == 0
+                    || damage_results_in_counters_with_statics(
+                        state,
+                        source,
+                        target,
+                        Some(replacements.damage_statics()),
+                    )
+                {
+                    return Some(result);
+                }
+                let Some(pool) = crate::game::players::LossPool::life(state, *player) else {
+                    return Some(result);
+                };
+                if super::life::proposed_damage_life_loss(
+                    state,
+                    *player,
+                    source.source_id,
+                    delivered,
+                )
+                .is_some_and(|loss| !event_has_replacement(state, &loss))
+                {
+                    result.life_loss = delivered;
+                    // CR 704.5a + CR 704.6a + CR 101.2: compare this hit to
+                    // the applicable life total and honor effects that keep the
+                    // player in the game at 0 life.
+                    result.lethal_to_player = i64::from(delivered) >= pool.to_threshold
+                        && !crate::game::sba::player_survives_zero_life(state, *player);
+                }
+            }
+            TargetRef::Object(id) => {
+                let Some(object) = state.objects.get(id) else {
+                    return Some(result);
+                };
+                if object.card_types.core_types.contains(&CoreType::Creature) {
+                    let hit = Self::creature_damage(
+                        replacements,
+                        source,
+                        object,
+                        delivered,
+                        probes_left,
+                    )?;
+                    result.kills_creature = hit.kills(state, object);
+                    result.creature_damage = Some(hit);
+                }
+                if delivered == 0 {
+                    return Some(result);
+                }
+                // CR 120.3c + CR 704.5i: only actual loyalty removal can
+                // reduce a planeswalker to zero.
+                if object
+                    .card_types
+                    .core_types
+                    .contains(&CoreType::Planeswalker)
+                    && !counters::counter_removal_blocked(state, *id, &CounterType::Loyalty)
+                    && !event_has_replacement(
+                        state,
+                        &ProposedEvent::RemoveCounter {
+                            object_id: *id,
+                            counter_type: CounterType::Loyalty,
+                            count: delivered,
+                            loyalty_cost_root: None,
+                            applied: HashSet::new(),
+                        },
+                    )
+                {
+                    // CR 120.3c + CR 120.4c: damage dealt to a planeswalker removes that many
+                    // loyalty counters and reports that loss regardless of the exemption.
+                    // CR 704.5i: only a planeswalker not exempt from the zero-loyalty
+                    // state-based action is put into its owner's graveyard at 0 loyalty;
+                    // ask the engine's live exemption authority (Sanctum Lurker, CR 109.5).
+                    let loyalty = object.loyalty(Reader::Outside).unwrap_or(0);
+                    result.loyalty_loss = delivered.min(loyalty);
+                    result.kills_planeswalker = loyalty > 0
+                        && delivered >= loyalty
+                        && !crate::game::sba::zero_loyalty_exempt(state, *id);
+                }
+            }
+        }
+        Some(result)
+    }
+
+    fn creature_damage(
+        replacements: &replacement::PreparedDamageReplacements<'_>,
+        source: &DamageContext,
+        object: &crate::game::game_object::GameObject,
+        delivered: u32,
+        probes_left: &mut usize,
+    ) -> Option<CreatureDamageForecast> {
+        let state = replacements.board();
+        let deathtouch = delivered > 0 && source.has_deathtouch;
+        if delivered == 0
+            || !damage_results_in_counters_with_statics(
+                state,
+                source,
+                &TargetRef::Object(object.id),
+                Some(replacements.damage_statics()),
+            )
+        {
+            return Some(CreatureDamageForecast {
+                marked: delivered,
+                minus_counters: Some(0),
+                deathtouch,
+            });
+        }
+
+        let actor = source.controller;
+        let cause = CounterCause::ResolvingEffect;
+        let minus_counters =
+            if damage_counter_placement_can_change(state, Some(actor), object.id, delivered, cause)
+            {
+                use counters::CounterAdditionPreview;
+                // CR 120.4c: replacing the resulting counters needs its own
+                // probe, even when delivery already used the last one.
+                *probes_left = probes_left.checked_sub(1)?;
+                match counters::preview_counter_addition(
+                    state,
+                    actor,
+                    ObjectIncarnationRef::from_object(object),
+                    CounterType::Minus1Minus1,
+                    delivered,
+                    cause,
+                ) {
+                    Some(
+                        CounterAdditionPreview::Applied { count }
+                        | CounterAdditionPreview::Transformed { count },
+                    ) => Some(count),
+                    Some(
+                        CounterAdditionPreview::Prevented
+                        | CounterAdditionPreview::ChoiceRequired { .. }
+                        | CounterAdditionPreview::Unsupported,
+                    )
+                    | None => None,
+                }
+            } else {
+                Some(delivered)
+            };
+
+        Some(CreatureDamageForecast {
+            marked: 0,
+            minus_counters,
+            deathtouch,
+        })
+    }
+
+    /// CR 120.3e + CR 704.5g + CR 702.12b: for a fixed dealer, ordinary
+    /// marked damage has the same lethal boundary on destructible creatures
+    /// with the same toughness and damage already marked.
+    fn marked_damage_key(&mut self, target: &TargetRef) -> Option<(i32, u32)> {
+        let source = self.source.as_ref()?;
+        if source.has_infect || source.has_wither || self.probe_budget_spent() {
+            return None;
+        }
+        self.replacements.prepare();
+        if self.has_costly_discovery() || !self.replacements.damage_statics().is_empty() {
+            return None;
+        }
+        let TargetRef::Object(id) = target else {
+            return None;
+        };
+        let state = self.replacements.board();
+        let object = state.objects.get(id)?;
+        if !object.card_types.core_types.contains(&CoreType::Creature)
+            || object
+                .card_types
+                .core_types
+                .contains(&CoreType::Planeswalker)
+            || object.has_keyword(&Keyword::Indestructible)
+        {
+            return None;
+        }
+        // CR 120.4b: even with empty indexed and floating replacement lists,
+        // protection and shield counters can still prevent any positive hit.
+        let DamageGateOutcome::Proposed(proposed) =
+            pre_replacement_damage_gate(state, source, target, 1, false)
+        else {
+            return None;
+        };
+        if self.replacements.damage_has_replacement(&proposed)
+            || crate::game::sba::lethal_destruction_replaced(state, *id)
+        {
+            return None;
+        }
+        Some((
+            object.toughness(Reader::Outside)?,
+            object.damage_marked(Reader::Outside),
+        ))
+    }
+
+    pub(crate) fn shared_lethal_share(&mut self, target: &TargetRef, budget: u32) -> Option<u32> {
+        let Some(key) = self.marked_damage_key(target) else {
+            return self.lethal_share(target, budget);
+        };
+        if let Some(&needed) = self.marked_damage_thresholds.get(&key) {
+            return (needed <= budget).then_some(needed);
+        }
+        let needed = self.lethal_share(target, budget)?;
+        self.marked_damage_thresholds.insert(key, needed);
+        Some(needed)
+    }
+
+    /// CR 601.2d + CR 608.2d: use the same result for constructing divisions
+    /// as for pricing the offered shares.
+    pub fn lethal_share(&mut self, target: &TargetRef, budget: u32) -> Option<u32> {
+        let TargetRef::Object(id) = target else {
+            return None;
+        };
+        let object = self.replacements.board().objects.get(id)?;
+        if !object.card_types.core_types.contains(&CoreType::Creature) {
+            return None;
+        }
+        self.minimum_share(target, budget, |hit| hit.kills_creature)
+    }
+
+    /// CR 120.3a + CR 704.5a: only delivered life loss that would eliminate
+    /// this player qualifies for an opposing-player top-up.
+    pub(crate) fn lethal_player_share(&mut self, target: &TargetRef, budget: u32) -> Option<u32> {
+        if !matches!(target, TargetRef::Player(_)) {
+            return None;
+        }
+        self.minimum_share(target, budget, |hit| hit.lethal_to_player)
+    }
+
+    fn minimum_share(
+        &mut self,
+        target: &TargetRef,
+        budget: u32,
+        lethal: impl Fn(DivisionDamageForecast) -> bool,
+    ) -> Option<u32> {
+        // Search the affordable range. Partial prevention can raise the
+        // lethal threshold, and amplification can lower it.
+        if budget == 0 || !lethal(self.try_forecast(target, budget)?) {
+            return None;
+        }
+        let (mut low, mut high) = (1, budget);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if lethal(self.try_forecast(target, mid)?) {
+                high = mid;
+            } else {
+                low = mid + 1;
+            }
+        }
+        Some(low)
+    }
+}
+
+impl CreatureDamageForecast {
+    /// CR 704.5f + CR 613.11: exclude creatures already at zero toughness
+    /// and use the live rule for determining lethal marked damage.
+    pub fn kills(&self, state: &GameState, object: &crate::game::game_object::GameObject) -> bool {
+        let toughness = object.toughness(Reader::Outside).unwrap_or(0);
+        if toughness <= 0 {
+            return false;
+        }
+        // CR 122.1a + CR 704.5f: zero toughness bypasses indestructible.
+        let count = self.minus_counters.unwrap_or(0);
+        if count == 0 && self.marked == 0 && !self.deathtouch {
+            return false;
+        }
+        if count >= toughness as u32 {
+            return true;
+        }
+        // CR 704.5g + CR 704.5h: shrinking can make marked damage lethal.
+        // Deathtouch still applies if the counters cannot land.
+        let marked = object
+            .damage_marked(Reader::Outside)
+            .saturating_add(self.marked);
+        (marked > 0 || self.deathtouch)
+            && crate::game::lethal_damage::is_destroyed_by_lethal_damage(
+                state,
+                object,
+                marked.saturating_add(count),
+                self.deathtouch,
+                &[],
+            )
+            && !crate::game::sba::lethal_destruction_replaced(state, object.id)
+    }
+}
+
+/// CR 702.2b: read the same dealer as the division's damage forecast.
+pub fn division_source_has_deathtouch(state: &GameState, scope: &DistributionScope) -> bool {
+    DivisionDamage::pending(state, scope)
+        .source
+        .is_some_and(|source| source.has_deathtouch)
 }
 
 /// CR 120.2b: the objects that may deal a `DealDamage` node's damage: the one
@@ -7366,22 +8947,57 @@ pub(crate) fn resolution_recipient_candidates(
         return Vec::new();
     };
     let resolved = super::resolved_object_filter(state, ability, target);
-    let objects = super::resolved_battlefield_population_ids(state, ability, target)
+    // A leg naming an already-determined player carries no card type, so as an
+    // object filter it would admit every permanent that player controls. Only
+    // the other legs describe objects.
+    let object_target = match target {
+        TargetFilter::Or { filters } => TargetFilter::Or {
+            filters: filters
+                .iter()
+                .filter(|leg| leg.bound_player_controller_ref().is_none())
+                .cloned()
+                .collect(),
+        },
+        leaf => leaf.clone(),
+    };
+    let objects = super::resolved_battlefield_population_ids(state, ability, &object_target)
         .into_iter()
         .map(TargetRef::Object);
+    // CR 608.2d: a leg naming an already-determined player ("that player or a
+    // planeswalker that player controls") is read from the resolving ability;
+    // the context-free player matcher below rejects such references.
+    let legs = match &resolved {
+        TargetFilter::Or { filters } => filters.as_slice(),
+        leaf => std::slice::from_ref(leaf),
+    };
+    let bound_players: Vec<_> = legs
+        .iter()
+        .filter_map(TargetFilter::bound_player_controller_ref)
+        .filter_map(|reference| {
+            filter::controller_ref_player(
+                state,
+                ability.source_id,
+                Some(ability.controller),
+                Some(ability),
+                &reference,
+            )
+        })
+        .collect();
     let players = state
         .players
         .iter()
         .map(|player| player.id)
         .filter(|&player| {
+            // CR 800.4: a player who has left the game is not offered.
             crate::game::players::player_exists_for_choice(state, player)
-                && filter::player_matches_target_filter_in_state(
-                    state,
-                    &resolved,
-                    player,
-                    Some(ability.controller),
-                    Some(ability.source_id),
-                )
+                && (bound_players.contains(&player)
+                    || filter::player_matches_target_filter_in_state(
+                        state,
+                        &resolved,
+                        player,
+                        Some(ability.controller),
+                        Some(ability.source_id),
+                    ))
         })
         .map(TargetRef::Player);
     objects.chain(players).collect()
@@ -7639,7 +9255,9 @@ fn resolve_all_portions(
         return Ok(DamageTail::Caller);
     };
 
-    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
+    if let Some(schedule) =
+        damage_instruction_schedule(state, ability, &ctx, recipient_amounts.len())
+    {
         let portions = recipient_amounts
             .into_iter()
             .map(|(target, amount)| (ctx.clone(), target, amount))
@@ -7656,8 +9274,18 @@ fn resolve_all_portions(
 
     let boundary = state.resolution_stack.capture_child_boundary();
     let dealing_from = damage_delivery_mark();
+    let attribution = DamageAttribution::for_resolution(state, ability);
+    let mut attribution = attribution.for_recipients(state, recipient_amounts.len());
     for (i, (target, num_dmg)) in recipient_amounts.iter().enumerate() {
-        match apply_damage_to_target(state, &ctx, target.clone(), *num_dmg, false, events)? {
+        match apply_damage_to_target_naming(
+            state,
+            &ctx,
+            target.clone(),
+            *num_dmg,
+            false,
+            &mut attribution,
+            events,
+        )? {
             // CR 608.2c + CR 616.1: a rider that left its prompt standing (Dralnu, Lich Lord's
             // sacrifice) holds the remaining recipients behind its answer.
             DamageResult::Applied(_)
@@ -7708,39 +9336,39 @@ struct CollectedDamage {
     recipient_amounts: Vec<(TargetRef, u32)>,
 }
 
-fn collect_all_damage(
+/// CR 608.2c: pre-resolution object selection for `Effect::DamageAll`.
+///
+/// Shares [`collect_all_damage_objects`] with [`collect_all_damage`] so the
+/// pre-damage population snapshotted for a following
+/// `Effect::EachSourceDealsDamage` (`"each of those creatures deals damage ..."`)
+/// can never diverge from the objects the `DamageAll` instruction itself targets.
+pub(crate) fn selection_before_resolution(
     state: &GameState,
     ability: &ResolvedAbility,
-) -> Result<Option<CollectedDamage>, EffectError> {
-    let (amount, target_filter, player_filter, damage_source): (
-        &QuantityExpr,
-        TargetFilter,
-        Option<PlayerFilter>,
-        Option<DamageSource>,
-    ) = match &ability.effect {
-        Effect::DamageAll {
-            amount,
-            target,
-            player_filter,
-            damage_source,
-        } => (
-            amount,
-            target.clone(),
-            player_filter.clone(),
-            *damage_source,
-        ),
-        _ => return Err(EffectError::MissingParam("DamageAll amount".to_string())),
+) -> Vec<ObjectId> {
+    let Effect::DamageAll {
+        target,
+        damage_source,
+        ..
+    } = &ability.effect
+    else {
+        return Vec::new();
     };
-    // CR 107.1b: Ability-context resolve so X-damage-to-all ("Deal X damage to each...")
-    // reads the caster-chosen X. Recipient-relative quantities defer resolution
-    // into the per-recipient loop below.
-    let amount_uses_recipient = quantity_expr_uses_recipient(amount);
-    let shared_num_dmg = if amount_uses_recipient {
-        None
-    } else {
-        Some(resolve_quantity_with_targets(state, amount, ability).max(0) as u32)
-    };
+    collect_all_damage_objects(state, ability, target.clone(), *damage_source)
+        .ok()
+        .flatten()
+        .map(|(_, objects)| objects)
+        .unwrap_or_default()
+}
 
+/// Shared object-selection authority for [`collect_all_damage`] and
+/// [`selection_before_resolution`].
+fn collect_all_damage_objects(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_filter: TargetFilter,
+    damage_source: Option<DamageSource>,
+) -> Result<Option<(DamageContext, Vec<ObjectId>)>, EffectError> {
     let target_filter =
         crate::game::effects::resolved_object_filter(state, ability, &target_filter);
 
@@ -7865,6 +9493,47 @@ fn collect_all_damage(
         .filter(|id| filter::matches_target_filter(state, **id, &target_filter, &filter_ctx))
         .copied()
         .collect();
+    Ok(Some((ctx, matching_objects)))
+}
+
+fn collect_all_damage(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Result<Option<CollectedDamage>, EffectError> {
+    let (amount, target_filter, player_filter, damage_source): (
+        &QuantityExpr,
+        TargetFilter,
+        Option<PlayerFilter>,
+        Option<DamageSource>,
+    ) = match &ability.effect {
+        Effect::DamageAll {
+            amount,
+            target,
+            player_filter,
+            damage_source,
+        } => (
+            amount,
+            target.clone(),
+            player_filter.clone(),
+            *damage_source,
+        ),
+        _ => return Err(EffectError::MissingParam("DamageAll amount".to_string())),
+    };
+    // CR 107.1b: Ability-context resolve so X-damage-to-all ("Deal X damage to each...")
+    // reads the caster-chosen X. Recipient-relative quantities defer resolution
+    // into the per-recipient loop below.
+    let amount_uses_recipient = quantity_expr_uses_recipient(amount);
+    let shared_num_dmg = if amount_uses_recipient {
+        None
+    } else {
+        Some(resolve_quantity_with_targets(state, amount, ability).max(0) as u32)
+    };
+
+    let Some((ctx, matching_objects)) =
+        collect_all_damage_objects(state, ability, target_filter, damage_source)?
+    else {
+        return Ok(None);
+    };
 
     // CR 120.3: Collect matching player IDs when the effect also targets players.
     // The player set is part of the same damage event as the object set.
@@ -7960,16 +9629,24 @@ fn collect_matching_players(
                             source_id,
                         )
                     }
-                    // CR 102.1 + CR 608.2c: the union of the members, answered
-                    // member by member by the generic predicate authority.
-                    PlayerFilter::AnyOf { .. } => crate::game::effects::matches_player_scope(
-                        state,
-                        p.id,
-                        &player_filter,
-                        source_controller,
-                        source_id,
-                    ),
-                    PlayerFilter::Opponent => p.id != source_controller,
+                    // CR 102.1 + CR 608.2c: the union / intersection of the
+                    // members, answered member by member by the generic
+                    // predicate authority.
+                    PlayerFilter::AnyOf { .. } | PlayerFilter::AllOf { .. } => {
+                        crate::game::effects::matches_player_scope(
+                            state,
+                            p.id,
+                            &player_filter,
+                            source_controller,
+                            source_id,
+                        )
+                    }
+                    // CR 102.2 + CR 102.3: opponents are all players not on the
+                    // controller's team (teammates excluded); single authority
+                    // `players::is_opponent`.
+                    PlayerFilter::Opponent => {
+                        crate::game::players::is_opponent(state, source_controller, p.id)
+                    }
                     PlayerFilter::DefendingPlayer => {
                         crate::game::targeting::resolve_event_context_target_for_event_or_state(
                             state,
@@ -7983,11 +9660,17 @@ fn collect_matching_players(
                             |target| matches!(target, TargetRef::Player(pid) if pid == p.id),
                         )
                     }
+                    // CR 102.3: opponent who lost life this turn; team-aware
+                    // opponent gate via `players::is_opponent`.
                     PlayerFilter::OpponentLostLife => {
-                        p.id != source_controller && p.life_lost_this_turn > 0
+                        crate::game::players::is_opponent(state, source_controller, p.id)
+                            && p.life_lost_this_turn > 0
                     }
+                    // CR 102.3: opponent who gained life this turn; team-aware
+                    // opponent gate via `players::is_opponent`.
                     PlayerFilter::OpponentGainedLife => {
-                        p.id != source_controller && p.life_gained_this_turn > 0
+                        crate::game::players::is_opponent(state, source_controller, p.id)
+                            && p.life_gained_this_turn > 0
                     }
                     // CR 104.5 / CR 800.4: Players who lost have left the game;
                     // this filter is quantity-only and has no live damage recipient.
@@ -8008,9 +9691,10 @@ fn collect_matching_players(
                             source_id,
                         )
                     }
-                    // CR 508.6: opponent the subject attacked within scope.
+                    // CR 508.6 + CR 102.3: opponent the subject attacked within
+                    // scope; team-aware gate via `players::is_opponent`.
                     PlayerFilter::OpponentAttacked { subject, scope } => {
-                        p.id != source_controller
+                        crate::game::players::is_opponent(state, source_controller, p.id)
                             && state.opponent_attacked(
                                 subject,
                                 scope,
@@ -8031,6 +9715,15 @@ fn collect_matching_players(
                             source_id,
                         )
                     }
+                    // CR 506.3 + CR 508.6 + CR 506.4: each player being attacked
+                    // right now. Delegates to the single scope authority.
+                    PlayerFilter::BeingAttacked => crate::game::effects::matches_player_scope(
+                        state,
+                        p.id,
+                        &player_filter,
+                        source_controller,
+                        source_id,
+                    ),
                     PlayerFilter::HighestSpeed => {
                         crate::game::speed::effective_speed(state, p.id)
                             == crate::game::speed::highest_speed(state)
@@ -8050,11 +9743,15 @@ fn collect_matching_players(
                     PlayerFilter::OwnersOfCardsExiledBySource => {
                         crate::game::players::owns_card_exiled_by_source(state, p.id, source_id)
                     }
-                    PlayerFilter::TriggeringPlayer => state
-                        .current_trigger_event
-                        .as_ref()
-                        .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
-                        .is_some_and(|pid| pid == p.id),
+                    // CR 603.2c + CR 608.2c: every player the triggering event names.
+                    PlayerFilter::TriggeringPlayer => {
+                        crate::game::targeting::triggering_event_players(
+                            state,
+                            state.current_trigger_event.as_ref(),
+                            &state.current_trigger_events,
+                        )
+                        .contains(&p.id)
+                    }
                     // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's
                     // controller. Delegates to the single scope authority.
                     PlayerFilter::TriggeringSourceController => {
@@ -8242,9 +9939,12 @@ fn resolve_each_player_portions(
         return Ok(DamageTail::Caller);
     };
 
-    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx) {
-        let portions =
-            collect_player_damage_portions(state, ability, &ctx, amount_expr, player_ids);
+    // CR 608.2f + CR 608.2h: the damage is dealt simultaneously and each
+    // player's amount is determined once, so work out every amount before any
+    // damage is dealt (a teammate's damage or lifelink moves life totals).
+    let portions = collect_player_damage_portions(state, ability, &ctx, amount_expr, player_ids);
+
+    if let Some(schedule) = damage_instruction_schedule(state, ability, &ctx, portions.len()) {
         return run_object_damage_batch(
             state,
             ability,
@@ -8257,42 +9957,28 @@ fn resolve_each_player_portions(
 
     let boundary = state.resolution_stack.capture_child_boundary();
     let dealing_from = damage_delivery_mark();
-    for (i, pid) in player_ids.iter().enumerate() {
-        // CR 120.3: Resolve quantity scoped to this player. Thread the ability's
-        // object targets so an `ObjectManaValue { scope: Target }` leaf (Lady
-        // Loki's "that nonland card's mana value" — the injected exile-until hit)
-        // resolves against the hit rather than to 0.
-        let dmg = crate::game::quantity::resolve_quantity_scoped_for_ability(
-            state,
-            amount_expr,
-            ability,
-            *pid,
-        )
-        .max(0) as u32;
-        if dmg > 0 {
-            let result =
-                apply_damage_to_target(state, &ctx, TargetRef::Player(*pid), dmg, false, events)?;
+    let attribution = DamageAttribution::for_resolution(state, ability);
+    let mut attribution = attribution.for_recipients(state, portions.len());
+    for (i, (_, target, dmg)) in portions.iter().enumerate() {
+        if *dmg > 0 {
+            let result = apply_damage_to_target_naming(
+                state,
+                &ctx,
+                target.clone(),
+                *dmg,
+                false,
+                &mut attribution,
+                events,
+            )?;
             let rider_paused = crate::game::replacement::damage_batch_has_paused_rider(state);
             if matches!(result, DamageResult::NeedsChoice) || rider_paused {
                 // CR 120.3 + CR 616.1e: Remaining players must resume after the
-                // replacement choice resolves. Pre-resolve per-player amounts now
-                // so each continuation node carries a Fixed quantity.
-                let remaining: Vec<(TargetRef, u32)> = player_ids[i + 1..]
+                // replacement choice resolves; each continuation node carries its
+                // already-determined amount as a Fixed quantity.
+                let remaining: Vec<(TargetRef, u32)> = portions[i + 1..]
                     .iter()
-                    .filter_map(|&next_pid| {
-                        // Thread `ability.targets` here too — otherwise every
-                        // opponent AFTER the first (once a replacement pause
-                        // occurs) would pre-resolve an `ObjectManaValue
-                        // { scope: Target }` leaf to 0.
-                        let next_dmg = crate::game::quantity::resolve_quantity_scoped_for_ability(
-                            state,
-                            amount_expr,
-                            ability,
-                            next_pid,
-                        )
-                        .max(0) as u32;
-                        (next_dmg > 0).then_some((TargetRef::Player(next_pid), next_dmg))
-                    })
+                    .filter(|(_, _, amount)| *amount > 0)
+                    .map(|(_, target, amount)| (target.clone(), *amount))
                     .collect();
                 // CR 608.2c + CR 616.1: this player's rider left its prompt standing; the
                 // remaining players wait behind it. With none left, the chain already
@@ -8405,16 +10091,24 @@ fn collect_each_player_damage<'a>(
                             *relation,
                         ) && !excluded.contains(&p.id)
                     }
-                    // CR 102.1 + CR 608.2c: the union of the members, answered
-                    // member by member by the generic predicate authority.
-                    PlayerFilter::AnyOf { .. } => crate::game::effects::matches_player_scope(
-                        state,
-                        p.id,
-                        &player_filter,
-                        ability.controller,
-                        ability.source_id,
-                    ),
-                    PlayerFilter::Opponent => p.id != ability.controller,
+                    // CR 102.1 + CR 608.2c: the union / intersection of the
+                    // members, answered member by member by the generic
+                    // predicate authority.
+                    PlayerFilter::AnyOf { .. } | PlayerFilter::AllOf { .. } => {
+                        crate::game::effects::matches_player_scope(
+                            state,
+                            p.id,
+                            &player_filter,
+                            ability.controller,
+                            ability.source_id,
+                        )
+                    }
+                    // CR 102.2 + CR 102.3: opponents are all players not on the
+                    // controller's team (teammates excluded); single authority
+                    // `players::is_opponent`.
+                    PlayerFilter::Opponent => {
+                        crate::game::players::is_opponent(state, ability.controller, p.id)
+                    }
                     PlayerFilter::DefendingPlayer => {
                         crate::game::targeting::resolve_event_context_target_for_event_or_state(
                             state,
@@ -8428,11 +10122,17 @@ fn collect_each_player_damage<'a>(
                             |target| matches!(target, TargetRef::Player(pid) if pid == p.id),
                         )
                     }
+                    // CR 102.3: opponent who lost life this turn; team-aware
+                    // opponent gate via `players::is_opponent`.
                     PlayerFilter::OpponentLostLife => {
-                        p.id != ability.controller && p.life_lost_this_turn > 0
+                        crate::game::players::is_opponent(state, ability.controller, p.id)
+                            && p.life_lost_this_turn > 0
                     }
+                    // CR 102.3: opponent who gained life this turn; team-aware
+                    // opponent gate via `players::is_opponent`.
                     PlayerFilter::OpponentGainedLife => {
-                        p.id != ability.controller && p.life_gained_this_turn > 0
+                        crate::game::players::is_opponent(state, ability.controller, p.id)
+                            && p.life_gained_this_turn > 0
                     }
                     // CR 104.5 / CR 800.4: Players who lost have left the game;
                     // this filter is quantity-only and has no live damage recipient.
@@ -8456,18 +10156,20 @@ fn collect_each_player_damage<'a>(
                     // CR 508.6 + CR 102.2: opponent of the controller attacking
                     // the enchanted player. Delegates to the single scope
                     // authority (live, kind-preserving, team-aware).
-                    PlayerFilter::OpponentAttackingEnchantedPlayer => {
-                        crate::game::effects::matches_player_scope(
-                            state,
-                            p.id,
-                            &player_filter,
-                            ability.controller,
-                            ability.source_id,
-                        )
-                    }
-                    // CR 508.6: opponent the subject attacked within scope.
+                    // CR 506.3 + CR 508.6 + CR 506.4: each player being attacked
+                    // right now, through the same authority.
+                    PlayerFilter::OpponentAttackingEnchantedPlayer
+                    | PlayerFilter::BeingAttacked => crate::game::effects::matches_player_scope(
+                        state,
+                        p.id,
+                        &player_filter,
+                        ability.controller,
+                        ability.source_id,
+                    ),
+                    // CR 508.6 + CR 102.3: opponent the subject attacked within
+                    // scope; team-aware gate via `players::is_opponent`.
                     PlayerFilter::OpponentAttacked { subject, scope } => {
-                        p.id != ability.controller
+                        crate::game::players::is_opponent(state, ability.controller, p.id)
                             && state.opponent_attacked(
                                 *subject,
                                 *scope,
@@ -8499,11 +10201,15 @@ fn collect_each_player_damage<'a>(
                             ability.source_id,
                         )
                     }
-                    PlayerFilter::TriggeringPlayer => state
-                        .current_trigger_event
-                        .as_ref()
-                        .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
-                        .is_some_and(|pid| pid == p.id),
+                    // CR 603.2c + CR 608.2c: every player the triggering event names.
+                    PlayerFilter::TriggeringPlayer => {
+                        crate::game::targeting::triggering_event_players(
+                            state,
+                            state.current_trigger_event.as_ref(),
+                            &state.current_trigger_events,
+                        )
+                        .contains(&p.id)
+                    }
                     // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's
                     // controller. Delegates to the single scope authority.
                     PlayerFilter::TriggeringSourceController => {
@@ -8659,6 +10365,10 @@ fn collect_player_damage_portions(
     players
         .into_iter()
         .map(|player| {
+            // CR 120.3: Resolve quantity scoped to this player. Thread the
+            // ability's object targets so an `ObjectManaValue { scope: Target }`
+            // leaf (Lady Loki's "that nonland card's mana value" — the injected
+            // exile-until hit) resolves against the hit rather than to 0.
             let amount = crate::game::quantity::resolve_quantity_scoped_for_ability(
                 state, amount, ability, player,
             )
@@ -8754,6 +10464,7 @@ fn resolve_each_deals_equal_to_power_portions(
                     source_id,
                     ability.controller,
                     &ability.trigger_source,
+                    None,
                 ),
                 target: TargetRef::Object(recipient_id),
                 amount: power as u32,
@@ -8835,11 +10546,12 @@ fn resolve_each_source_deals_damage_portions(
     };
 
     // CR 608.2 + CR 120.1: ordinary source classes are evaluated against the
-    // battlefield. A pairwise targeted batch instead uses the exact announced
-    // objects stamped on this damage node; a missing target is absent, and an
-    // object whose incarnation is no longer current or which is no longer on
-    // the battlefield cannot deal damage.
-    let source_ids: Vec<ObjectId> = match recipient {
+    // battlefield; a back-reference also keeps the members it had identified
+    // that have left since (CR 608.2h). A pairwise targeted batch instead uses
+    // the exact announced objects stamped on this damage node; a missing target
+    // is absent, and an object whose incarnation is no longer current or which
+    // is no longer on the battlefield cannot deal damage.
+    let members: Vec<BatchSourceMember> = match recipient {
         EachDamageRecipient::OtherBatchSource { source_filters } => ability
             .targets
             .iter()
@@ -8858,7 +10570,7 @@ fn resolve_each_source_deals_damage_portions(
                         ability,
                     )
                     .is_empty())
-                .then_some(*id)
+                .then_some(BatchSourceMember::Live(*id))
             })
             .collect(),
         EachDamageRecipient::Shared(_)
@@ -8867,13 +10579,23 @@ fn resolve_each_source_deals_damage_portions(
             let resolved_sources =
                 crate::game::effects::resolved_object_filter(state, ability, sources);
             let filter_ctx = filter::FilterContext::from_ability(ability);
+            let departed = departed_identified_sources(state, ability, sources);
             state
                 .battlefield
                 .iter()
+                // CR 400.7: a departed member's id can name a new object, which
+                // is not the creature this instruction refers to.
                 .filter(|id| {
-                    filter::matches_target_filter(state, **id, &resolved_sources, &filter_ctx)
+                    !departed.iter().any(|pin| pin.object_id == **id)
+                        && filter::matches_target_filter(
+                            state,
+                            **id,
+                            &resolved_sources,
+                            &filter_ctx,
+                        )
                 })
-                .copied()
+                .map(|id| BatchSourceMember::Live(*id))
+                .chain(departed.iter().map(|pin| BatchSourceMember::Departed(*pin)))
                 .collect()
         }
     };
@@ -8895,7 +10617,8 @@ fn resolve_each_source_deals_damage_portions(
     // recipient so combined lethal/excess is computed once all sources have
     // marked). Each source carries its OWN `DamageContext` (CR 120.1 identity).
     let mut entries: Vec<(ObjectId, DamageContext, TargetRef, u32)> = Vec::new();
-    for &source_id in &source_ids {
+    for &member in &members {
+        let source_id = member.object_id();
         // CR 120.1 + CR 608.2h: each batch member deals its OWN characteristic;
         // resolved per source (live object, LKI fallback via the new scope's
         // resolve arms — the same instant semantics as the one-time uniform
@@ -8903,8 +10626,21 @@ fn resolve_each_source_deals_damage_portions(
         // members deal nothing (skip) — entry-set-equivalent to the uniform
         // path's `if amt > 0` gate.
         let amt = if per_source {
+            let pinned_amount = match member {
+                BatchSourceMember::Live(_) => None,
+                BatchSourceMember::Departed(pin) => {
+                    let mut pinned = amount.clone();
+                    crate::game::effects::pin_referent_quantity_scope(&mut pinned, pin, |scope| {
+                        matches!(scope, crate::types::ability::ObjectScope::BatchSource)
+                    });
+                    Some(pinned)
+                }
+            };
             crate::game::quantity::resolve_quantity_with_targets_and_damage_source(
-                state, amount, ability, source_id,
+                state,
+                pinned_amount.as_ref().unwrap_or(amount),
+                ability,
+                source_id,
             )
             .max(0) as u32
         } else {
@@ -8918,6 +10654,7 @@ fn resolve_each_source_deals_damage_portions(
             source_id,
             ability.controller,
             &ability.trigger_source,
+            member.departed_incarnation(),
         );
         match recipient {
             EachDamageRecipient::Shared(_) => {
@@ -8926,28 +10663,32 @@ fn resolve_each_source_deals_damage_portions(
                 }
             }
             // CR 109.4 + CR 120.3a: each source deals to the player that
-            // controls it.
+            // controls it, or that last controlled one that left (CR 608.2h).
             EachDamageRecipient::EachController => {
-                let controller = state
-                    .objects
-                    .get(&source_id)
-                    .map(|obj| obj.controller)
-                    .unwrap_or(ctx.controller);
+                let controller = match member {
+                    BatchSourceMember::Live(id) => state.objects.get(&id).map(|obj| obj.controller),
+                    BatchSourceMember::Departed(_) => None,
+                }
+                .unwrap_or(ctx.controller);
                 entries.push((source_id, ctx, TargetRef::Player(controller), amt));
             }
             // CR 120.1 + CR 120.3: each source is both the source and the
             // recipient of its own damage ("each creature deals damage to
             // itself"); every entry joins the one simultaneous batch.
-            EachDamageRecipient::Itself => {
-                entries.push((source_id, ctx, TargetRef::Object(source_id), amt));
-            }
+            // CR 120.1a: one that left is no longer a permanent to be dealt it.
+            EachDamageRecipient::Itself => match member {
+                BatchSourceMember::Live(id) => {
+                    entries.push((id, ctx, TargetRef::Object(id), amt));
+                }
+                BatchSourceMember::Departed(_) => {}
+            },
             // CR 120.1 + CR 608.2c: the relation exists only for an exact
             // two-object batch. With zero/one surviving choices there is no
             // "other" object, so this source produces no damage entry.
-            EachDamageRecipient::OtherBatchSource { .. } if source_ids.len() == 2 => {
-                if let Some(other) = source_ids
+            EachDamageRecipient::OtherBatchSource { .. } if members.len() == 2 => {
+                if let Some(other) = members
                     .iter()
-                    .copied()
+                    .map(|member| member.object_id())
                     .find(|candidate| *candidate != source_id)
                 {
                     entries.push((source_id, ctx, TargetRef::Object(other), amt));
@@ -9021,6 +10762,396 @@ mod tests {
     use crate::types::zones::Zone;
 
     #[test]
+    fn combat_forecast_bounds_placement_misses_and_keeps_cached_answers() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let target = scenario.add_creature(P1, "Watchwolf", 3, 3).id();
+        scenario.add_creature_from_oracle(
+            P1, "Vizier of Remedies", 2, 1,
+            "If one or more -1/-1 counters would be put on a creature you control, that many -1/-1 counters minus one are put on it instead.",
+        );
+        let mut runner = scenario.build();
+        crate::game::layers::evaluate_layers(runner.state_mut());
+        let state = runner.state();
+        let mut forecast = CombatDamageForecast::new(state);
+        for count in 1..=MAX_COMBAT_PROBES as u32 {
+            assert_eq!(
+                forecast.counter_placement_can_change(P0, target, count),
+                Some(true)
+            );
+        }
+        assert_eq!(
+            forecast.counter_placement_can_change(P0, target, 1),
+            Some(true)
+        );
+        assert_eq!(forecast.counter_placement_can_change(P1, target, 1), None);
+        assert_eq!(forecast.counter_placement_can_change(P0, source, 1), None);
+        assert_eq!(forecast.reserve_projection(), None);
+        assert_eq!(
+            forecast.counter_placement_can_change(P0, target, 0),
+            Some(false)
+        );
+        assert_eq!(
+            forecast.results_in_counters(source, &TargetRef::Object(target), None),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn combat_forecast_bounds_large_static_lists_without_aliasing_projections() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+
+        let mut scenario = GameScenario::new();
+        let source = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let target = scenario.add_creature(P1, "Watchwolf", 3, 3).id();
+        for _ in 0..=MAX_COMBAT_PROBES {
+            scenario.add_enchantment_from_oracle(
+                P0, "Everlasting Torment",
+                "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            );
+        }
+        let mut runner = scenario.build();
+        crate::game::layers::evaluate_layers(runner.state_mut());
+        let state = runner.state();
+        let mut forecast = CombatDamageForecast::new(state);
+        let recipient = TargetRef::Object(target);
+        assert_eq!(
+            forecast.results_in_counters(source, &recipient, None),
+            Some(true)
+        );
+        for _ in 1..MAX_COMBAT_PROBES {
+            forecast.reserve_projection().unwrap();
+        }
+        assert_eq!(
+            forecast.results_in_counters(source, &recipient, None),
+            Some(true)
+        );
+        assert_eq!(
+            forecast.results_in_counters(source, &recipient, Some(&state.objects[&target])),
+            None
+        );
+        assert_eq!(
+            forecast.results_in_counters(source, &TargetRef::Player(P1), None),
+            Some(false)
+        );
+        let (defender, work) = replacement::measure_replacement_work(|| {
+            crate::game::combat_damage::forecast_defender_damage(state, source, &[], P1)
+        });
+        let defender = defender.expect("ordinary unblocked damage is determinate");
+        assert_eq!((defender.life_loss, defender.poison), (2, 0));
+        assert_eq!(work.static_walks, 0);
+        assert_eq!(
+            forecast.counter_placement_can_change(P0, target, 2),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn division_reuses_a_verified_lethal_boundary() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+
+        let mut scenario = GameScenario::new();
+        let dealer = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let [first, second] = std::array::from_fn(|_| {
+            TargetRef::Object(scenario.add_creature(P1, "Watchwolf", 3, 3).id())
+        });
+        let protected = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let aura = scenario.add_enchantment_from_oracle(
+            P1, "Spider Umbra",
+            "Enchant creature\nEnchanted creature gets +1/+1 and has reach. (It can block creatures with flying.)\nUmbra armor (If enchanted creature would be destroyed, instead remove all damage from it and destroy this Aura.)",
+        ).with_subtypes(vec!["Aura"]).id();
+        let mut runner = scenario.build();
+        crate::game::effects::attach::attach_to(runner.state_mut(), aura, protected);
+        crate::game::layers::evaluate_layers(runner.state_mut());
+        assert_eq!(
+            runner.state().objects[&protected].toughness(Reader::Outside),
+            Some(3)
+        );
+        let mut damage = DivisionDamage::from_source(runner.state(), dealer);
+        assert_eq!(damage.shared_lethal_share(&first, 67), Some(3));
+        let prior = damage.forecasts.len();
+        assert!(prior > 0);
+        assert_eq!(damage.shared_lethal_share(&second, 65), Some(3));
+        assert_eq!(damage.shared_lethal_share(&second, 2), None);
+        assert_eq!(damage.forecasts.len(), prior);
+        assert_eq!(damage.probes_left, MAX_DIVISION_PROBES);
+        // CR 702.89a: the same toughness and damage are insufficient for
+        // reuse when umbra armor can replace this creature's destruction.
+        assert_eq!(
+            damage.shared_lethal_share(&TargetRef::Object(protected), 65),
+            None
+        );
+    }
+
+    #[test]
+    fn division_forecasts_bound_unrelated_replacement_discovery() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        for with_phytohydra in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_mana_pool(
+                P0,
+                vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+            );
+            let spell = scenario
+                .add_spell_to_hand_from_oracle(
+                    P0,
+                    "Flame Slash",
+                    false,
+                    "Flame Slash deals 4 damage to target creature.",
+                )
+                .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+                .id();
+            if with_phytohydra {
+                scenario.add_creature_from_oracle(
+                    P1, "Phytohydra", 1, 1,
+                    "If damage would be dealt to this creature, put that many +1/+1 counters on it instead.",
+                );
+            }
+            let bears: Vec<_> = (0..=MAX_DIVISION_PROBES)
+                .map(|_| scenario.add_creature(P1, "Grizzly Bears", 2, 2).id())
+                .collect();
+            let mut runner = scenario.build();
+            crate::game::layers::evaluate_layers(runner.state_mut());
+            let mut damage = DivisionDamage::from_source(runner.state(), spell);
+            let (_, work) = replacement::measure_replacement_work(|| {
+                for &bear in &bears[..MAX_DIVISION_PROBES] {
+                    assert!(damage.kills(&TargetRef::Object(bear), 4));
+                }
+                assert_eq!(
+                    damage
+                        .try_forecast(&TargetRef::Object(bears[MAX_DIVISION_PROBES]), 4)
+                        .is_some(),
+                    !with_phytohydra,
+                );
+                assert!(damage.kills(&TargetRef::Object(bears[0]), 4));
+            });
+            assert_eq!(work.index_rebuilds, 1);
+            assert_eq!(work.pipeline_entries, 0);
+            // CR 704.5g: four marked damage destroys the targeted Bears.
+            let outcome = runner.cast(spell).target_objects(&[bears[0]]).resolve();
+            assert_eq!(outcome.zone_of(bears[0]), Zone::Graveyard);
+            assert!(outcome.state().stack.is_empty());
+            assert!(matches!(
+                outcome.final_waiting_for(),
+                WaitingFor::Priority { .. }
+            ));
+        }
+    }
+
+    #[test]
+    fn division_forecasts_reuse_amplified_and_substituted_hits() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+
+        for substitute in [false, true] {
+            let mut scenario = GameScenario::new();
+            let dealer = scenario.add_creature(P0, "Dealer", 2, 2).id();
+            let target = if substitute {
+                scenario.add_creature_from_oracle(
+                    P1, "Phytohydra", 1, 1,
+                    "If damage would be dealt to this creature, put that many +1/+1 counters on it instead.",
+                ).id()
+            } else {
+                scenario.add_enchantment_from_oracle(
+                    P0, "Furnace of Rath",
+                    "If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.",
+                );
+                scenario.add_creature(P1, "Recipient", 3, 5).id()
+            };
+            let mut runner = scenario.build();
+            crate::game::layers::evaluate_layers(runner.state_mut());
+            let state = runner.state();
+            let mut damage = DivisionDamage::from_source(state, dealer);
+            let recipient = TargetRef::Object(target);
+            let lethal = if substitute { None } else { Some(3) };
+            assert_eq!(damage.lethal_share(&recipient, 4), lethal);
+            let entries = damage.forecasts.len();
+            assert_eq!(entries, if substitute { 1 } else { 3 });
+            for amount in [4, 2, 3, 4] {
+                let expected = DivisionDamage::from_source(state, dealer)
+                    .try_forecast(&recipient, amount)
+                    .expect("fresh probe budget");
+                assert_eq!(
+                    expected.creature_damage.map(|hit| hit.marked),
+                    (!substitute).then_some(2 * amount)
+                );
+                assert_eq!(damage.forecast(&recipient, amount), expected);
+            }
+            assert_eq!(damage.lethal_share(&recipient, 4), lethal);
+            assert_eq!(damage.forecasts.len(), 3);
+        }
+    }
+
+    /// Drive real Arc Lightning through the production cast, target-selection,
+    /// and announced-division prompts up to the open
+    /// `WaitingFor::DistributeAmong { scope: AnnouncedTargets }` division, and
+    /// assert the announced targets are echoed back.
+    fn cast_arc_lightning_to_announced_division(
+        runner: &mut crate::game::scenario::GameRunner,
+        spell: ObjectId,
+        targets: Vec<TargetRef>,
+    ) {
+        use crate::game::scenario::P0;
+
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: runner.state().objects[&spell].card_id,
+                targets: vec![],
+                payment_mode: Default::default(),
+            })
+            .expect("announce Arc Lightning");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        runner
+            .act(GameAction::SelectTargets {
+                targets: targets.clone(),
+            })
+            .expect("announce Arc Lightning targets");
+        let WaitingFor::DistributeAmong {
+            player: P0,
+            unit: DistributionUnit::Damage,
+            total: 3,
+            scope: DistributionScope::AnnouncedTargets,
+            targets: announced,
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected Arc Lightning's division")
+        };
+        assert_eq!(*announced, targets);
+    }
+
+    /// F3 reach: real Arc Lightning "deals 3 damage divided as you choose among
+    /// one, two, or three targets." cast through the production CastSpell,
+    /// target-selection, and announced-division pipeline. Its announced
+    /// 1-damage share on a 1-loyalty Jace Beleren still removes one loyalty
+    /// counter (CR 120.3c + CR 120.4c), but the `DivisionDamage::pending`
+    /// forecast must not report Jace as killed while a live CR 704.5i
+    /// zero-loyalty exemption keeps it on the battlefield. Sanctum Lurker's
+    /// static is controller-scoped (CR 109.5), so only a Lurker P1 controls
+    /// protects P1's Jace; the absent-Lurker and P0-controlled-Lurker legs are
+    /// controls where Jace is not exempt. The actual resolution outcome matches
+    /// the forecast: P1 takes the 2-damage share, and Jace stays at 0 loyalty
+    /// on the battlefield or is put into P1's graveyard. Printed Jace Beleren
+    /// parsed from verbatim Oracle text models the reach's 1-loyalty Jace
+    /// planeswalker; the Jace token created by Lurker's "empower Jace 1" draws
+    /// its abilities from the engine registry `jace_token_abilities`, not
+    /// printed Oracle text.
+    #[test]
+    fn division_forecast_reports_loyalty_loss_without_killing_a_protected_planeswalker() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+        use crate::types::phase::Phase;
+
+        const SANCTUM_LURKER_ORACLE: &str = "When this creature enters, empower Jace 1.\n\
+Planeswalkers you control aren't put into their owners' graveyards for having 0 loyalty.\n\
+Planeswalkers you control have \"[+2]: This planeswalker deals 1 damage to each opponent and you gain 1 life.\"";
+        const JACE_BELEREN_ORACLE: &str = "[+2]: Each player draws a card.\n\
+[\u{2212}1]: Target player draws a card.\n\
+[\u{2212}10]: Target player mills twenty cards.";
+        const ARC_LIGHTNING_ORACLE: &str =
+            "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.";
+
+        for lurker_owner in [None, Some(P0), Some(P1)] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_mana_pool(
+                P0,
+                vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 3],
+            );
+            let arc = scenario
+                .add_spell_to_hand_from_oracle(P0, "Arc Lightning", false, ARC_LIGHTNING_ORACLE)
+                .with_mana_cost(parse_mtgjson_mana_cost("{2}{R}"))
+                .id();
+            let jace = scenario
+                .add_planeswalker_from_oracle(P1, "Jace Beleren", "Jace", 1, JACE_BELEREN_ORACLE)
+                .id();
+            if let Some(owner) = lurker_owner {
+                scenario.add_creature_from_oracle(
+                    owner,
+                    "Sanctum Lurker",
+                    3,
+                    2,
+                    SANCTUM_LURKER_ORACLE,
+                );
+            }
+            let mut runner = scenario.build();
+            crate::game::layers::evaluate_layers(runner.state_mut());
+
+            cast_arc_lightning_to_announced_division(
+                &mut runner,
+                arc,
+                vec![TargetRef::Object(jace), TargetRef::Player(P1)],
+            );
+            let distribution = vec![(TargetRef::Object(jace), 1), (TargetRef::Player(P1), 2)];
+            let decision = crate::ai_support::build_decision_context(runner.state());
+            assert!(
+                decision.candidates.iter().any(|candidate| {
+                    candidate.action
+                        == GameAction::DistributeAmong {
+                            distribution: distribution.clone(),
+                        }
+                }),
+                "the engine must offer the announced 1/2 split (lurker_owner={lurker_owner:?})"
+            );
+            let forecast = {
+                let state = runner.state();
+                let mut damage =
+                    DivisionDamage::pending(state, &DistributionScope::AnnouncedTargets);
+                damage.forecast(&TargetRef::Object(jace), 1)
+            };
+            assert_eq!(
+                forecast.loyalty_loss, 1,
+                "CR 120.3c/120.4c: Arc Lightning's announced 1-damage share still reports one \
+                 loyalty counter removed (lurker_owner={lurker_owner:?})"
+            );
+            assert_eq!(
+                forecast.kills_planeswalker,
+                lurker_owner != Some(P1),
+                "CR 704.5i/109.5: only a P1-controlled Lurker exempts P1's Jace from the \
+                 zero-loyalty state-based action (lurker_owner={lurker_owner:?})"
+            );
+
+            runner
+                .act(GameAction::DistributeAmong { distribution })
+                .expect("commit the announced 1-damage share");
+            assert_eq!(runner.state().stack.len(), 1);
+            runner.resolve_top();
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(
+                state.players[1].life, 18,
+                "the 2-damage share dealt to P1 resolved (lurker_owner={lurker_owner:?})"
+            );
+            let jace_zone = state.objects[&jace].zone;
+            if lurker_owner == Some(P1) {
+                assert_eq!(
+                    jace_zone,
+                    Zone::Battlefield,
+                    "P1's Lurker keeps P1's 0-loyalty Jace on the battlefield"
+                );
+                assert_eq!(state.objects[&jace].loyalty(Reader::Outside), Some(0));
+            } else {
+                assert_eq!(
+                    jace_zone,
+                    Zone::Graveyard,
+                    "without P1's Lurker exemption the 0-loyalty Jace is put into its owner's graveyard"
+                );
+                assert!(state.players[1].graveyard.contains(&jace));
+            }
+            assert_eq!(forecast.kills_planeswalker, jace_zone == Zone::Graveyard);
+        }
+    }
+
+    #[test]
     fn damage_origins_round_trip_and_omit_single_origin_defaults() {
         use crate::types::game_state::DamageRow;
 
@@ -9056,6 +11187,43 @@ mod tests {
             let restored: (DamageOccurrence, DamageRow) = serde_json::from_value(encoded).unwrap();
             assert_eq!(restored, (hit, row));
         }
+    }
+
+    /// No printed card reads an announced key after a parked damage node; Comet, Stellar
+    /// Pup's 4–5 row is the nearest printed parking.
+    #[test]
+    fn parked_damage_node_keeps_the_chain_ability_identity() {
+        use crate::types::game_state::AbilityUsageKey;
+
+        let state = GameState::new_two_player(42);
+        let source = ObjectId(200);
+        let key = AbilityUsageKey {
+            source,
+            provenance: None,
+            description: Some("Ashling the Pilgrim".to_string()),
+            fingerprint: "ashling".to_string(),
+            grant_chain: Vec::new(),
+        };
+        let mut ability = ResolvedAbility::new(
+            Effect::unimplemented("chain probe", "chain probe"),
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        ability.ability_index = Some(3);
+        ability.announced_usage_key = Some(Box::new(key.clone()));
+        let node = keep_chain_identity(
+            &state,
+            ResolvedAbility::new(
+                Effect::unimplemented("parked probe", "parked probe"),
+                vec![],
+                source,
+                PlayerId(0),
+            ),
+            &ability,
+        );
+        assert_eq!(node.ability_index, Some(3));
+        assert_eq!(node.announced_usage_key.as_deref(), Some(&key));
     }
 
     #[test]
@@ -9153,6 +11321,7 @@ mod tests {
                     amount: 0,
                     excess: None,
                     recipient: AwaitedDamageRecipient::None,
+                    exact_recipients: None,
                     fight_fought_creature: None,
                 }),
                 batch_owner,
@@ -9887,6 +12056,110 @@ mod tests {
             .map(|record| record.source_incarnation)
             .collect();
         assert_eq!(records, vec![Some(incarnation)]);
+    }
+
+    /// CR 608.2h + CR 400.7 + CR 702.15b: tracked sources that left the battlefield
+    /// after they were selected deal damage as they last existed there, across a
+    /// replacement pause and even when one is back under the same id as a new object.
+    #[test]
+    fn each_source_departed_tracked_members_deal_their_last_known_damage() {
+        use crate::game::zones::move_to_zone;
+
+        let mut state = GameState::new_two_player(42);
+        state.priority_player = PlayerId(0);
+        state.active_player = PlayerId(0);
+        let mut creature = |card: u64, owner: u8, name: &str, power: i32| {
+            let id = create_object(
+                &mut state,
+                CardId(card),
+                PlayerId(owner),
+                name.to_string(),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.set_power(Some(power));
+            obj.set_copiable_base_power(Some(power));
+            obj.set_toughness(Some(20));
+            obj.set_copiable_base_toughness(Some(20));
+            id
+        };
+        let recipient = creature(30, 1, "Recipient", 0);
+        let stays = creature(31, 0, "Stays", 1);
+        let returns = creature(32, 0, "Returns", 2);
+        let leaves = creature(33, 0, "Leaves", 3);
+        let unselected = creature(34, 0, "Unselected", 4);
+        // Battlefield-only power and lifelink, which the graveyard card lacks.
+        for id in [returns, leaves] {
+            let obj = state.objects.get_mut(&id).unwrap();
+            let pumped = obj.power(Reader::Ability).unwrap() + 5;
+            obj.set_power(Some(pumped));
+            obj.keywords.push(Keyword::Lifelink);
+        }
+
+        let selected = vec![stays, returns, leaves];
+        let set = crate::game::effects::publish_fresh_tracked_set(&mut state, selected.clone());
+        crate::game::effects::stamp_member_observations(&mut state, set);
+        let selected_incarnations: Vec<_> = selected
+            .iter()
+            .map(|id| (*id, Some(state.objects[id].incarnation)))
+            .collect();
+
+        let mut events = Vec::new();
+        for id in [returns, leaves, unselected] {
+            move_to_zone(&mut state, id, Zone::Graveyard, &mut events);
+        }
+        move_to_zone(&mut state, returns, Zone::Battlefield, &mut events);
+        assert_ne!(
+            Some(state.objects[&returns].incarnation),
+            selected_incarnations[1].1,
+            "reach-guard: the returned card is a new object"
+        );
+        install_optional_damage_replacement(&mut state);
+
+        let ability = ResolvedAbility::new(
+            Effect::EachSourceDealsDamage {
+                sources: TargetFilter::TrackedSet { id: set },
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::BatchSource,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
+                    },
+                },
+                recipient: EachDamageRecipient::Shared(TargetFilter::Any),
+            },
+            vec![TargetRef::Object(recipient)],
+            ObjectId(100),
+            PlayerId(0),
+        );
+        let life_before = state.players[0].life;
+        resolve_each_source_deals_damage(&mut state, &ability, &mut events).unwrap();
+        let mut pauses = 0;
+        while matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }) {
+            pauses += 1;
+            assert!(pauses <= 3, "one pause per source");
+            // Decline: the damage is dealt unchanged.
+            apply_as_current(&mut state, GameAction::ChooseReplacement { index: 1 })
+                .expect("answer the damage replacement");
+        }
+        assert!(
+            pauses > 1,
+            "reach-guard: a later source resumed from a park"
+        );
+
+        let mut dealt: Vec<_> = state
+            .damage_dealt_this_turn
+            .iter()
+            .map(|record| (record.source_id, record.source_incarnation, record.amount))
+            .collect();
+        dealt.sort();
+        let expected: Vec<_> = selected_incarnations
+            .iter()
+            .zip([1, 7, 8])
+            .map(|((id, incarnation), amount)| (*id, *incarnation, amount))
+            .collect();
+        assert_eq!(dealt, expected);
+        assert_eq!(state.players[0].life - life_before, 7 + 8);
     }
 
     /// CR 120.3 + CR 616.1e + CR 202.3e: Lady Loki, Agent of Chaos — when a
@@ -11248,6 +13521,7 @@ mod tests {
 
         let stash = |source: ObjectId, stage: DamagePostLossStage| {
             Some(Box::new(PendingDamagePostLoss {
+                damage_batch_id: Default::default(),
                 damage_delivery_owner: None,
                 source_id: source,
                 source_incarnation: None,
@@ -11298,6 +13572,7 @@ mod tests {
         toxic_poison: u32,
     ) -> crate::types::game_state::PendingDamagePostLoss {
         crate::types::game_state::PendingDamagePostLoss {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
             source_id: source,
             source_incarnation: None,
@@ -14723,6 +16998,7 @@ mod tests {
         // resolver reads this via extract_player_from_event to identify the
         // triggering player.
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id,
             target: TargetRef::Player(triggered_opponent),
             amount: 5,
@@ -14767,6 +17043,58 @@ mod tests {
             state.players[other_opponent.0 as usize].life,
             life_other_before - 5,
             "non-triggering opponent must receive the source's damage"
+        );
+    }
+
+    /// CR 603.2c + CR 608.2c: `PlayerFilter::TriggeringPlayer` recipients are every
+    /// player of the triggering event batch, for both player-damage effects.
+    ///
+    /// The events are hand-built: no printed card reaches this effect with a
+    /// several-player batch. Breeches, Brazen Plunderer is the nearest.
+    #[test]
+    fn damage_to_triggering_players_hits_every_player_of_the_event_batch() {
+        let occurrence = |player: u8| GameEvent::CombatDamageDealtToPlayer {
+            player_id: PlayerId(player),
+            source_amounts: vec![(ObjectId(1000), 2)],
+            total_damage: 2,
+            source_incarnations: vec![],
+        };
+        let lives_after = |effect: Effect, resolve: fn(&mut GameState, &ResolvedAbility)| {
+            let mut state = GameState::new(FormatConfig::standard(), 4, 42);
+            state.current_trigger_event = Some(occurrence(1));
+            state.current_trigger_events = vec![occurrence(1), occurrence(2)];
+            let ability = ResolvedAbility::new(effect, vec![], ObjectId(1000), PlayerId(0));
+            resolve(&mut state, &ability);
+            state.players.iter().map(|p| p.life).collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            lives_after(
+                Effect::DamageEachPlayer {
+                    amount: QuantityExpr::Fixed { value: 3 },
+                    player_filter: PlayerFilter::TriggeringPlayer,
+                    damage_source: None,
+                },
+                |state, ability| {
+                    resolve_each_player(state, ability, &mut Vec::new())
+                        .expect("DamageEachPlayer resolves");
+                },
+            ),
+            [20, 17, 17, 20]
+        );
+        assert_eq!(
+            lives_after(
+                Effect::DamageAll {
+                    amount: QuantityExpr::Fixed { value: 3 },
+                    target: TargetFilter::Typed(TypedFilter::creature()),
+                    player_filter: Some(PlayerFilter::TriggeringPlayer),
+                    damage_source: None,
+                },
+                |state, ability| {
+                    resolve_all(state, ability, &mut Vec::new()).expect("DamageAll resolves");
+                },
+            ),
+            [20, 17, 17, 20]
         );
     }
 
@@ -15468,6 +17796,104 @@ mod tests {
         );
     }
 
+    /// CR 608.2d + CR 120.4c + CR 702.2b: the target creature deals the
+    /// return damage. Solemnity blocks the counters, but not deathtouch.
+    #[test]
+    fn division_lethal_share_under_solemnity_tracks_the_actual_dealer() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::types::phase::Phase;
+
+        for deathtouch in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let master = scenario.add_creature_from_oracle(
+                P0, "Master of the Wild Hunt", 3, 3,
+                "At the beginning of your upkeep, create a 2/2 green Wolf creature token.\n{T}: Tap all untapped Wolf creatures you control. Each Wolf tapped this way deals damage equal to its power to target creature. That creature deals damage equal to its power divided as its controller chooses among any number of those Wolves.",
+            ).id();
+            let wolves = [(); 2].map(|()| {
+                scenario
+                    .add_creature(P0, "Watchwolf", 3, 3)
+                    .with_subtypes(vec!["Wolf"])
+                    .id()
+            });
+            let dealer = if deathtouch {
+                scenario.add_creature(P1, "Pestilent Spirit", 3, 2)
+                    .from_oracle_text_with_keywords(&["Menace", "Deathtouch"],
+                        "Menace, deathtouch\nInstant and sorcery spells you control have deathtouch. (Any amount of damage they deal to a creature is enough to destroy it.)")
+                    .id()
+            } else {
+                scenario.add_creature(P1, "Kalonian Tusker", 3, 3).id()
+            };
+            scenario.add_enchantment_from_oracle(
+                P0, "Everlasting Torment",
+                "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            );
+            scenario.add_enchantment_from_oracle(
+                P1, "Solemnity",
+                "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
+            );
+            let mut runner = scenario.build();
+            crate::game::layers::evaluate_layers(runner.state_mut());
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: master,
+                    ability_index: 0,
+                    payment_mode: Default::default(),
+                })
+                .expect("activate Master");
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(dealer)),
+                })
+                .expect("choose the return damage source");
+            runner.resolve_top();
+            let state = runner.state();
+            let WaitingFor::DistributeAmong {
+                player: P1,
+                total: 3,
+                unit: DistributionUnit::Damage,
+                targets,
+                scope: scope @ DistributionScope::ResolutionCandidates { .. },
+            } = &state.waiting_for
+            else {
+                panic!("expected the dealer's controller to divide three damage")
+            };
+            assert_eq!(targets.len(), 2);
+            let mut damage = DivisionDamage::pending(state, scope);
+            for wolf in wolves {
+                let target = TargetRef::Object(wolf);
+                assert!(targets.contains(&target));
+                assert_eq!(damage.lethal_share(&target, 3), deathtouch.then_some(1));
+            }
+            let spread = vec![(targets[0].clone(), 1), (targets[1].clone(), 2)];
+            let offers_spread = crate::ai_support::build_decision_context(state).candidates.iter().any(|candidate| {
+                matches!(&candidate.action, GameAction::DistributeAmong { distribution } if distribution.len() == 2)
+            });
+            assert_eq!(
+                offers_spread, deathtouch,
+                "only deathtouch makes a lethal spread"
+            );
+            runner
+                .act(GameAction::DistributeAmong {
+                    distribution: spread,
+                })
+                .expect("divide the damage");
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            for wolf in wolves {
+                assert_eq!(
+                    state.objects[&wolf].zone,
+                    if deathtouch {
+                        Zone::Graveyard
+                    } else {
+                        Zone::Battlefield
+                    }
+                );
+            }
+        }
+    }
+
     /// CR 608.2d + CR 702.2b + CR 704.5h: `division_source_has_deathtouch` reads
     /// the paused node's damage source — the TARGET creature, not the ability's
     /// source — exactly as the resume path binds it.
@@ -16162,6 +18588,45 @@ mod tests {
         }
     }
 
+    /// "That player or a planeswalker that player controls": a union naming an
+    /// already-determined player is a described recipient only when every
+    /// planeswalker leg is that same player's.
+    #[test]
+    fn a_bound_player_and_their_planeswalkers_are_a_described_recipient() {
+        let planeswalker_of = |controller: ControllerRef| {
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Planeswalker).controller(controller))
+        };
+        let union = |player: TargetFilter, object: TargetFilter| TargetFilter::Or {
+            filters: vec![player, object],
+        };
+        let chosen = ControllerRef::ChosenPlayer { index: 0 };
+        let chosen_player = TargetFilter::Typed(TypedFilter::default().controller(chosen.clone()));
+
+        for filter in [
+            union(
+                TargetFilter::TriggeringPlayer,
+                planeswalker_of(ControllerRef::TriggeringPlayer),
+            ),
+            union(chosen_player.clone(), planeswalker_of(chosen.clone())),
+        ] {
+            assert!(names_resolution_chosen_recipient(&filter), "{filter:?}");
+        }
+        for filter in [
+            union(TargetFilter::TriggeringPlayer, described_planeswalker()),
+            union(
+                TargetFilter::TriggeringPlayer,
+                planeswalker_of(ControllerRef::You),
+            ),
+            union(
+                chosen_player,
+                planeswalker_of(ControllerRef::TriggeringPlayer),
+            ),
+            union(TargetFilter::TriggeringPlayer, planeswalker_of(chosen)),
+        ] {
+            assert!(!names_resolution_chosen_recipient(&filter), "{filter:?}");
+        }
+    }
+
     /// A node awaits its recipient only while nothing is chosen: not once timed
     /// for the stack, bound, divided, sourced by a targets-positional referent,
     /// aimed at a determined recipient, or parked on its own pool.
@@ -16360,6 +18825,112 @@ mod tests {
 
         state.current_trigger_event = None;
         assert!(collect(&state).is_empty(), "no trigger event names nobody");
+    }
+
+    /// CR 102.2 + CR 102.3: both damage collectors delegate the four
+    /// opponent-relative player filters (`Opponent`, `OpponentLostLife`,
+    /// `OpponentGainedLife`, `OpponentAttacked`) to the single team-aware
+    /// `players::is_opponent` authority. In four-seat Two-Headed Giant
+    /// (P0+P1 vs P2+P3) controller P0's opponents are P2 and P3 only; teammate
+    /// P1 is excluded even when it satisfies each arm's predicate or attacked
+    /// ledger. 1v1 and FFA controls preserve individual-seat populations, the
+    /// positive `All` leg proves the traversal is live, and the P2-controller
+    /// binding proves the controller is threaded rather than hard-coded.
+    #[test]
+    fn collectors_use_team_aware_opponent_relation_for_opponent_filters() {
+        use crate::types::ability::{AttackSubject, CombatHistoryScope};
+        use std::collections::HashSet;
+
+        let p0 = PlayerId(0);
+        let p1 = PlayerId(1);
+        let p2 = PlayerId(2);
+        let p3 = PlayerId(3);
+
+        let both = |state: &GameState, filter: PlayerFilter, controller: PlayerId| {
+            let matching =
+                collect_matching_players(state, filter.clone(), controller, ObjectId(900), None);
+            let ability = ResolvedAbility::new(
+                Effect::DamageEachPlayer {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                    player_filter: filter,
+                    damage_source: None,
+                },
+                vec![],
+                ObjectId(900),
+                controller,
+            );
+            let each = collect_each_player_damage(state, &ability)
+                .expect("DamageEachPlayer collection succeeds")
+                .expect("None damage_source yields a damage context")
+                .players;
+            (matching, each)
+        };
+        let assert_both = |state: &GameState,
+                           filter: PlayerFilter,
+                           controller: PlayerId,
+                           expected: &[PlayerId]| {
+            let (matching, each) = both(state, filter.clone(), controller);
+            assert_eq!(
+                matching, expected,
+                "collect_matching_players: {filter:?} controller {controller:?}"
+            );
+            assert_eq!(
+                each, expected,
+                "collect_each_player_damage: {filter:?} controller {controller:?}"
+            );
+        };
+
+        // 4-seat Two-Headed Giant: P0+P1 vs P2+P3, active player P0.
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        // Teammate P1 satisfies every life predicate; controller P0 also
+        // satisfies the lost-life/gained-life predicates; opponent P3 loses
+        // no life and opponent P2 gains no life, so each arm distinguishes
+        // the team-aware relation gate from its predicate.
+        state.players[p0.0 as usize].life_lost_this_turn = 1;
+        state.players[p1.0 as usize].life_lost_this_turn = 2;
+        state.players[p2.0 as usize].life_lost_this_turn = 1;
+        state.players[p3.0 as usize].life_lost_this_turn = 0;
+        state.players[p0.0 as usize].life_gained_this_turn = 1;
+        state.players[p1.0 as usize].life_gained_this_turn = 1;
+        state.players[p2.0 as usize].life_gained_this_turn = 0;
+        state.players[p3.0 as usize].life_gained_this_turn = 1;
+        state
+            .attacked_defenders_this_turn
+            .insert(p0, HashSet::from([p1, p2]));
+
+        assert_both(&state, PlayerFilter::Opponent, p0, &[p2, p3]);
+        assert_both(&state, PlayerFilter::OpponentLostLife, p0, &[p2]);
+        assert_both(&state, PlayerFilter::OpponentGainedLife, p0, &[p3]);
+        assert_both(
+            &state,
+            PlayerFilter::OpponentAttacked {
+                subject: AttackSubject::You,
+                scope: CombatHistoryScope::ThisTurn,
+            },
+            p0,
+            &[p2],
+        );
+        assert_both(&state, PlayerFilter::All, p0, &[p0, p1, p2, p3]);
+        // Controller binding: an opposite-team controller (P2) excludes its
+        // teammate P3 and names P0 and P1; APNAP order starts at active P0.
+        assert_both(&state, PlayerFilter::Opponent, p2, &[p0, p1]);
+
+        // 1v1 control: the only opponent is the other player.
+        let two = GameState::new_two_player(42);
+        assert_both(&two, PlayerFilter::Opponent, p0, &[p1]);
+        assert_both(&two, PlayerFilter::All, p0, &[p0, p1]);
+        assert_both(&two, PlayerFilter::Opponent, p1, &[p0]);
+
+        // FFA control: individual seats mean every living other player is an
+        // opponent. Eliminated P3 is a preservation control: the living-seat
+        // APNAP iteration already excludes it before the collector predicate,
+        // so it is absent from both Opponent and All.
+        let mut ffa = GameState::new(FormatConfig::standard(), 4, 0);
+        assert_both(&ffa, PlayerFilter::Opponent, p0, &[p1, p2, p3]);
+        assert_both(&ffa, PlayerFilter::All, p0, &[p0, p1, p2, p3]);
+        ffa.players[p3.0 as usize].is_eliminated = true;
+        assert_both(&ffa, PlayerFilter::Opponent, p0, &[p1, p2]);
+        assert_both(&ffa, PlayerFilter::All, p0, &[p0, p1, p2]);
     }
 }
 
@@ -16682,8 +19253,10 @@ mod attacked_referent_recipient_tests {
             .clear();
         state.current_trigger_event = Some(GameEvent::PermanentTapped {
             object_id: triggering_creature,
+            player: None,
             caused_by: None,
             incarnation: Some(triggering_old),
+            origin: None,
         });
         let mut ability = stamped(each_player(Some(DamageSource::TriggeringSource)), source);
         ability.trigger_source = host_latch;

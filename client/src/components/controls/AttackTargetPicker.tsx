@@ -1,11 +1,12 @@
 import type { TFunction } from "i18next";
-import { type RefObject, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { createPortal } from "react-dom";
 import { Trans, useTranslation } from "react-i18next";
 
 import type { AttackTarget, GameObject, ObjectId } from "../../adapter/types.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
+import { liveAttackKey, readAttackTargetDraft } from "../../game/choiceDraft.ts";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
@@ -16,6 +17,7 @@ import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { useUiStore } from "../../stores/uiStore.ts";
 import { formatCounterType } from "../../viewmodel/cardProps.ts";
 import { isTeammateSeat } from "../../viewmodel/gameStateView.ts";
 import {
@@ -71,6 +73,10 @@ const SCREEN_ZOOM = { zoom: "var(--corner-zoom, 1)" };
 // 44px on touch.
 const TARGET_SIZE = "pointer-coarse:min-h-11";
 
+function AttackTargetLabel({ label, color }: { label: string; color: string | undefined }) {
+  return <span className="mx-1 font-bold" style={color ? { color } : undefined}>{label}</span>;
+}
+
 /**
  * Attack-target selection for multiplayer / multi-defender games.
  *
@@ -82,6 +88,9 @@ const TARGET_SIZE = "pointer-coarse:min-h-11";
  *   counts are tuned with +/- steppers; whole-stack and even-split shortcuts
  *   fill buckets fast. Confirm stays disabled until Unassigned is empty, since
  *   every declared attacker must be given a target.
+ *
+ * Closing the window keeps the targets, so a player can go back to the board for another attacker,
+ * or after the engine refused the attack, and carry on (`readAttackTargetDraft`).
  *
  * Frontend display layer only: it merely arranges the attacker→target choices
  * the player makes and hands the flat array to the engine, which validates it.
@@ -107,13 +116,21 @@ export function AttackTargetPicker({
   onCancel,
 }: AttackTargetPickerProps) {
   const { t } = useTranslation(["game", "common"]);
-  const [mode, setMode] = useState<"all" | "distribute">("all");
+  const [kept] = useState(() => readAttackTargetDraft(selectedAttackers));
+  const [mode, setMode] = useState<"all" | "distribute">(kept?.mode ?? "all");
   const [peeked, setPeeked] = useState(false);
-  // Every attacker starts in the Unassigned bucket (null). Keyed by attacker
+  // Every attacker without a kept target starts in the Unassigned bucket (null). Keyed by attacker
   // ObjectId so a stack's members can land on different targets.
   const [assignments, setAssignments] = useState<AssignmentMap>(
-    () => new Map(selectedAttackers.map((id) => [id, null] as const)),
+    () => kept?.assignments ?? new Map(selectedAttackers.map((id) => [id, null] as const)),
   );
+  // The game and the board go on while the dialog is open. A creature taken out of the attack gives
+  // up its target, as it does in the kept draft, and so does one whose target the engine no longer
+  // offers it (an opponent conceded). Every other choice stays.
+  const keeps = ([id, target]: [ObjectId, AttackTarget | null]) => selectedAttackers.includes(id)
+    && (target === null || attackTargetsForAttacker(id, validTargetsByAttacker, validTargets)
+      .some((offered) => attackTargetKey(offered) === attackTargetKey(target)));
+  if (![...assignments].every(keeps)) setAssignments(new Map([...assignments].filter(keeps)));
   const [expandedStack, setExpandedStack] = useState<string | null>(null);
   const shouldReduceMotion = useReducedMotion();
   const titleId = useId();
@@ -145,6 +162,20 @@ export function AttackTargetPicker({
       if (opener !== null && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, [openerRef]);
+
+  const setAttackTargetAssignments = useUiStore(s => s.setAttackTargetAssignments);
+  // These remain the player's draft, never inferred legality. Publishing the
+  // same immutable map lets the battlefield expose differently aimed members.
+  useEffect(() => {
+    setAttackTargetAssignments(mode === "distribute" ? assignments : null);
+  }, [assignments, mode, setAttackTargetAssignments]);
+  useEffect(() => () => setAttackTargetAssignments(null), [setAttackTargetAssignments]);
+  const setAttackTargetDraft = useUiStore(s => s.setAttackTargetDraft);
+  function keepTargets() {
+    // The live key: the choices already follow whatever changed while the window was open.
+    const key = liveAttackKey();
+    setAttackTargetDraft(key === null ? null : { key, mode, assignments });
+  }
 
   const gameState = useGameStore((s) => s.gameState);
   const playerNames = useMultiplayerStore((s) => s.playerNames);
@@ -216,11 +247,12 @@ export function AttackTargetPicker({
       if (target == null) continue;
       const key = attackTargetKey(target);
       const preview = previews?.[String(attackerId)];
+      const lifeLoss = preview?.life_loss_by_target?.[key];
       const current = totals.get(key) ?? { attackers: 0, damage: 0, lifeLoss: 0 };
       totals.set(key, {
         attackers: current.attackers + 1,
         damage: current.damage + (preview?.damage ?? 0),
-        lifeLoss: current.lifeLoss + (preview?.life_loss ?? 0),
+        lifeLoss: current.lifeLoss + (lifeLoss ?? 0),
       });
     }
     return totals;
@@ -301,6 +333,7 @@ export function AttackTargetPicker({
     // `attackAllTargets` is already the intersection of every selected
     // attacker's engine-provided legal set, so any offered target is legal for
     // all of them (CR 508.1c). No client legality re-check.
+    keepTargets();
     onConfirm(selectedAttackers.map((id) => [id, target]));
   }
 
@@ -396,6 +429,7 @@ export function AttackTargetPicker({
   /** Cancel hands focus back to the opener; submit does not (see the effect). */
   function handleCancel() {
     cancelRequested.current = true;
+    keepTargets();
     onCancel();
   }
 
@@ -409,6 +443,7 @@ export function AttackTargetPicker({
       const target = assignments.get(id);
       return target ? [[id, target]] : [];
     });
+    keepTargets();
     onConfirm(attacks);
   }
 
@@ -518,9 +553,8 @@ export function AttackTargetPicker({
                               t={t}
                               i18nKey="attackTargetPicker.attackWith"
                               count={selectedAttackers.length}
-                              values={{ label: getTargetLabel(target), count: selectedAttackers.length }}
                               components={{
-                                name: <span className="mx-1 font-bold" style={color ? { color } : undefined} />,
+                                name: <AttackTargetLabel label={getTargetLabel(target)} color={color} />,
                               }}
                             />
                           </button>
@@ -984,7 +1018,7 @@ function StackLabel({ stack, t, hoverProps, counterTouch }: StackLabelProps) {
         <span className="truncate text-sm font-medium text-gray-100">
           {stack.name || t("attackTargetPicker.creatureFallback", { id: stack.ids[0] })}
         </span>
-        {/* CR 732.2a: ∞ badge is count-independent — a single-member pile still
+        {/* CR 733.2a: ∞ badge is count-independent — a single-member pile still
             reads `∞` (mirrors the main board, GroupedPermanent.tsx). */}
         {(stack.isUnboundedPile || stack.count > 1) && (
           <span className="shrink-0 rounded bg-gray-700 px-1 text-[10px] font-bold text-gray-100">
@@ -1001,7 +1035,7 @@ function StackLabel({ stack, t, hoverProps, counterTouch }: StackLabelProps) {
         <div className="mt-0.5 flex flex-wrap gap-1">
           {counters.map((row) => {
             const type = row.counter;
-            // CR 732.2a / CR 701.34a: an accepted counter-growth loop pumps this counter
+            // CR 733.2a / CR 701.34a: an accepted counter-growth loop pumps this counter
             // unboundedly — render ∞ instead of the (still-finite) real count.
             const unbounded = isUnbounded(row);
             return (

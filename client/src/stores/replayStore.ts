@@ -3,6 +3,8 @@ import { create } from "zustand";
 import type { GameState, ReplayHeader } from "../adapter/types";
 import { ReplayAdapter } from "../adapter/replay-adapter";
 import { useGameStore } from "./gameStore";
+import { useMultiplayerStore } from "./multiplayerStore";
+import { useUiStore } from "./uiStore";
 
 interface ReplayStoreState {
   adapter: ReplayAdapter | null;
@@ -91,6 +93,12 @@ export const useReplayStore = create<ReplayStore>()((set, get) => ({
       const state = await adapter.seek(0);
       throwIfStale();
 
+      // Replay headers carry no roster. The spectator board uses seat labels.
+      useMultiplayerStore.setState({
+        playerNames: new Map(),
+        opponentDisplayName: null,
+        playerAvatars: new Map(),
+      });
       useGameStore.setState({
         gameId: "replay",
         gameMode: "spectate",
@@ -174,6 +182,8 @@ export const useReplayStore = create<ReplayStore>()((set, get) => ({
     stopPlayTimer();
     get().adapter?.dispose();
     set({ ...initialState });
+    // Leaving playback leaves no viewer open for the next session.
+    useUiStore.getState().setSchemesDialogOpen(false);
     useGameStore.setState({
       gameId: null,
       gameMode: null,

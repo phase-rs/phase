@@ -18,6 +18,8 @@ const probe = vi.hoisted(() => ({
   controller: { start: vi.fn(), stop: vi.fn(), dispose: vi.fn() },
 }));
 
+vi.mock("@wasm/draft", () => ({ default: vi.fn(async () => {}) }));
+
 vi.mock("../../network/connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../network/connection")>()),
   hostRoom: vi.fn(async (_signal?: AbortSignal, options?: { preferredRoomCode?: string }) => ({
@@ -47,15 +49,26 @@ vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
   // draft-core's workspace operations: contract-faithful fakes.
   ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
   DraftAdapter: class {
+    static forLease(_lease: unknown, binding: unknown) {
+      return binding;
+    }
     async loadCardDatabase() {}
     async draftProcedure() {
       return {
         pod_size: 4, human_seats: 3, min_pod_size: 4, max_pod_size: 8,
         allowed_pod_sizes: [4, 6, 8], packs_per_player: 3, cards_per_pick: 2,
         pick_selection_mode: "Direct", distribution: "PickAndPass",
-        allowed_set_layouts: ["Uniform"], min_deck_size: 60, cube_min_deck_size: 60,
-        commanders_required: 1, post_draft_play: "None",
+        allowed_set_layouts: ["UniformByRound", "Chaos"], min_deck_size: 60, cube_min_deck_size: 60,
+        commanders_required: 1, post_draft_play: "CompleteImmediately",
         launch_capability: "CommanderMultiplayer", match_config: { match_type: "Bo1" },
+      };
+    }
+    async draftLobbyMetadata() {
+      return {
+        source: { type: "Set", data: { layout: { UniformByRound: { codes: ["CMR"] } } } },
+        pack_count: 3,
+        pack_set_codes: ["CMR", "CMR", "CMR"],
+        pick_clock: "Timed",
       };
     }
     async exportSession() {

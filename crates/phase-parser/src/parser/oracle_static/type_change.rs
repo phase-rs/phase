@@ -5,6 +5,7 @@ use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
 use nom::character::complete::multispace0;
+use nom::combinator::not;
 use nom::sequence::delimited;
 
 /// CR 611.3a + CR 613.1d/f + CR 613.4b: an inverted conditional type change
@@ -545,20 +546,46 @@ fn animated_additive_span_pt_and_keywords(
 
 /// CR 205.1 / CR 205.3a: Extract additive-type modifications from a predicate
 /// like `"are Food artifacts in addition to their other types"` or its
-/// compound/granted-ability variants. Used both as the body of
-/// `parse_subject_additive_type_static` (pure additive predicates) and as a
-/// fallback inside `parse_continuous_modifications` (compound predicates
-/// whose leading `have …` clause is already consumed upstream).
+/// compound/granted-ability variants: the type words, then every conjunct of
+/// the tail after the "in addition to … types" phrase. Used as the body of
+/// `parse_subject_additive_type_static` (pure additive predicates) and by the
+/// other callers that hold only the predicate and have no reader of their own
+/// for its tail.
 ///
 /// Returns `None` when:
 /// * the clause does not contain an additive-type phrase,
 /// * the type-word region is a placeholder handled by another specialized
 ///   extractor (`every basic land type`, `the chosen type`), or
-/// * no valid type or subtype was recognized (unknown words are dropped —
-///   the curated `SUBTYPES` list is authoritative).
+/// * no valid type or subtype was recognized and the tail grants nothing
+///   (unknown words are dropped — the curated `SUBTYPES` list is authoritative).
 pub(crate) fn parse_additive_type_clause_modifications(
     text: &str,
 ) -> Option<Vec<ContinuousModification>> {
+    let (mut modifications, tail) = parse_additive_type_clause(text)?;
+    // CR 613.1f: route the trailing "and has <X>" conjunct through the shared
+    // `parse_continuous_modifications` authority — the same one the sibling
+    // `parse_enchanted_is_type` uses for its own trailing clause — rather than the
+    // quoted-ability-only `parse_quoted_ability_modifications`. It subsumes the
+    // quoted-ability parse and adds bare keyword handling, so a bare "and has
+    // <keyword>" (Aurification's "…other creature types and has defender") composes
+    // an `AddKeyword` instead of being silently dropped. Safe from the mutual
+    // recursion with this function: the trailing clause carries no
+    // "in addition to … types" phrase, so the additive reader inside it declines.
+    modifications.extend(parse_continuous_modifications(&tail));
+    (!modifications.is_empty()).then_some(modifications)
+}
+
+/// CR 205.1b + CR 613.1d: the type words of an additive-type clause, and the
+/// unread tail after its "in addition to … types" phrase. Callers that already
+/// read the whole predicate (`parse_continuous_modifications_for`) take only
+/// the type words, so each grant conjunct in the tail is read once.
+///
+/// Returns `None` when the clause does not contain an additive-type phrase or
+/// the type-word region is a placeholder handled by another specialized
+/// extractor (`every basic land type`, `the chosen type`).
+pub(crate) fn parse_additive_type_clause(
+    text: &str,
+) -> Option<(Vec<ContinuousModification>, String)> {
     type VE<'a> = OracleError<'a>;
 
     let lower = text.to_lowercase();
@@ -621,20 +648,10 @@ pub(crate) fn parse_additive_type_clause_modifications(
     // is already combinator-extracted above; gate it against the fixed CR
     // phrase here (mirrors the adjacent placeholder `matches!`).
     if normalized_type_words == "every land type" {
-        return Some(vec![ContinuousModification::AddAllLandTypes]);
+        return Some((vec![ContinuousModification::AddAllLandTypes], String::new()));
     }
-    // CR 613.1f: route the trailing "and has <X>" conjunct through the shared
-    // `parse_continuous_modifications` authority — the same one the sibling
-    // `parse_enchanted_is_type` uses for its own trailing clause — rather than the
-    // quoted-ability-only `parse_quoted_ability_modifications`. It subsumes the
-    // quoted-ability parse and adds bare keyword handling, so a bare "and has
-    // <keyword>" (Aurification's "…other creature types and has defender") composes
-    // an `AddKeyword` instead of being silently dropped. Safe from the mutual
-    // recursion with this function: the trailing clause carries no
-    // "in addition to … types" phrase, so the additive fallback inside it declines.
     let after_suffix_original =
         &clause_original[clause_original.len() - after_suffix_lower.len()..];
-    let granted_modifications = parse_continuous_modifications(after_suffix_original);
 
     // The word-split is the BASE and stays authoritative for every type token in
     // the span — it is the only reader that sees a compound span ("… creatures
@@ -660,8 +677,7 @@ pub(crate) fn parse_additive_type_clause_modifications(
         }
     }
 
-    modifications.extend(granted_modifications);
-    (!modifications.is_empty()).then_some(modifications)
+    Some((modifications, after_suffix_original.to_string()))
 }
 
 /// CR 205.1: Map a bare type word (singular or plural) to its `CoreType`.
@@ -1355,6 +1371,16 @@ pub(crate) fn parse_enchanted_is_type(
             }
         }
 
+        // CR 113.10 + CR 613.1f: "N/N ... creature with ..." grants the whole
+        // keyword list to the enchanted permanent. Decline an incomplete list.
+        let mut inline_grants = Vec::new();
+        if inline_pt.is_some() && granted_core_types.contains(&CoreType::Creature) {
+            if let Ok((tail, _)) = tag::<_, _, VE>("with ").parse(extra) {
+                inline_grants =
+                    super::oracle_effect::animation::parse_animation_conjunct_keywords(tail)?;
+            }
+        }
+
         if let Some(retained) = retained_core_type {
             if !granted_core_types.contains(&retained) {
                 granted_core_types.push(retained);
@@ -1442,6 +1468,7 @@ pub(crate) fn parse_enchanted_is_type(
                 .iter()
                 .any(|m| matches!(m, LossMember::CardTypes));
         }
+        clause_mods.extend(inline_grants);
 
         // CR 205.1a + CR 613.1d (Layer 4): Two independent conditions each require
         // SetCardTypes (replacing) rather than AddType (additive):
@@ -1695,79 +1722,39 @@ pub(crate) fn parse_becomes_type_addition_modifications(
     super::oracle_effect::animation::parse_becomes_type_modifications(descriptor_original)
 }
 
-/// CR 613.1d: the bare replacement-form type-change copula, shared by the
-/// scan and the re-parse in
-/// [`parse_bare_type_change_replacement_modifications`]. "becomes a/an" and
-/// "is a/an" are twin verbs for the same Layer-4 replacement effect, in static
-/// position (Nim Deathmantle: "Equipped creature gets +2/+2, has intimidate,
-/// and is a black Zombie") and in one-shot position (Werewolf Pack Leader:
-/// "Until end of turn, ... and is a Werewolf"), so they share one descriptor
-/// grammar; the additive "in addition to" marker is declined downstream
-/// (owned by the additive path). Returns whether the "is" twin matched, so
-/// the caller can decline the basic-land descriptors the CR 305.7 paths own.
-fn parse_bare_type_change_copula(input: &str) -> OracleResult<'_, bool> {
+/// The verb of a replacement-form type change: "becomes a Dinosaur", or the last
+/// conjunct of a grant list, "has intimidate, and is a black Zombie" (Nim
+/// Deathmantle). A conjunct that goes on to count its power and toughness off
+/// each affected object (Spark Rupture) is left alone: that count would be read
+/// from the source.
+fn parse_type_replacement_verb(input: &str) -> OracleResult<'_, &str> {
     alt((
-        value(false, alt((tag("becomes a "), tag("becomes an ")))),
-        value(true, alt((tag("is a "), tag("is an ")))),
+        preceded(tag("becomes "), alt((tag("a "), tag("an ")))),
+        delimited(
+            tag("and is "),
+            alt((tag("a "), tag("an "))),
+            not(take_until("power and toughness")),
+        ),
     ))
     .parse(input)
 }
 
-/// CR 608.2c + CR 613.1d: whether an "is" copula match sits inside a
-/// condition rather than the instruction payload — "as long as X is a
-/// Goblin card" (Conspicuous Snoop), "if that creature is a Dwarf"
-/// (Tarelily), "that target is a creature" (Meddle). Such copulas test
-/// characteristics; they never issue type changes. The last clause-head
-/// ("as long as", word-boundary "if") wins; the copula is
-/// condition-internal when no clause terminator (comma or period) follows
-/// the head. "becomes" needs no twin guard: static conditions never use it.
-fn parse_condition_clause_head(input: &str) -> OracleResult<'_, ()> {
-    value((), alt((tag("as long as "), tag("if ")))).parse(input)
-}
-
-fn bare_is_copula_in_condition(before_lower: &str) -> bool {
-    let Some((_, _, after_head)) = nom_primitives::scan_last_at_word_boundaries_with_offset(
-        before_lower,
-        parse_condition_clause_head,
-    ) else {
-        return false;
-    };
-    !after_head.contains([',', '.'])
-}
-
-/// CR 205.1a-b + CR 613.1d: bare "becomes/is a/an <descriptor>" type-changing
+/// CR 205.1a-b + CR 613.1d: bare "becomes a/an <descriptor>" type-changing
 /// effects are replacement-form changes. Setting core card types replaces the
 /// previous card-type set except for CR 205.1b's artifact-creature exception;
 /// setting creature subtypes replaces the object's previous creature types.
-pub(crate) fn parse_bare_type_change_replacement_modifications(
+pub(crate) fn parse_bare_becomes_type_replacement_modifications(
     tp: &TextPair<'_>,
 ) -> Vec<ContinuousModification> {
     type VE<'a> = OracleError<'a>;
 
-    // An "is" copula inside a condition is declined and the scan continues
-    // past it, so a payload copula later in the line still matches. The
-    // "becomes" twin breaks on its first match, preserving its established
-    // single-shot behavior exactly.
-    let mut search_lower = tp.lower;
-    let (after_article_lower, is_copula) = loop {
-        let Some((_, tail_lower)) =
-            nom_primitives::scan_split_at_phrase(search_lower, parse_bare_type_change_copula)
-        else {
-            return Vec::new();
-        };
-        let Ok::<_, nom::Err<VE<'_>>>((after_article_lower, is_copula)) =
-            parse_bare_type_change_copula(tail_lower)
-        else {
-            return Vec::new();
-        };
-        if is_copula {
-            let before_end = tp.lower.len() - tail_lower.len();
-            if bare_is_copula_in_condition(&tp.lower[..before_end]) {
-                search_lower = after_article_lower;
-                continue;
-            }
-        }
-        break (after_article_lower, is_copula);
+    let Some((_, tail_lower)) =
+        nom_primitives::scan_split_at_phrase(tp.lower, |i| parse_type_replacement_verb(i))
+    else {
+        return Vec::new();
+    };
+    let Ok((after_article_lower, _)) = parse_type_replacement_verb(tail_lower) else {
+        return Vec::new();
     };
     let (descriptor_lower, retained_core_type) =
         if let Some((descriptor_lower, retained_core_type)) =
@@ -1795,32 +1782,6 @@ pub(crate) fn parse_bare_type_change_replacement_modifications(
     if descriptor_lower.is_empty() {
         return Vec::new();
     }
-    // CR 613.1d: a bare replacement copula clause runs to the sentence end
-    // ("and is a black Zombie." — Nim Deathmantle). A comma inside an `is`
-    // descriptor means the copula sits in a condition ("as long as X is a
-    // Goblin card, ..." — Snoop) or a stripped-condition slice ("...and
-    // that target is a creature, change ..." — Meddle via subject-split
-    // dispatch, whose slice lost the "If" head), never a type-change
-    // payload. `is`-only: static conditions never use "becomes", so the
-    // twin keeps its established single-shot behavior exactly. No
-    // non-additive, non-basic-land, non-reminder payload copula in the
-    // corpus carries a comma descriptor (full-DB diff, 36,406 faces).
-    if is_copula && descriptor_lower.contains(',') {
-        return Vec::new();
-    }
-    // CR 305.7: an "is a/an <basic land type>" descriptor is owned by the
-    // dedicated land-type-change paths (`parse_land_type_change`, the
-    // "enchanted land is a" arm), which emit `SetBasicLandType` (the subtype
-    // + ability swap) rather than the generic subtype replacement. Decline
-    // — using the same list predicate the dedicated path uses. Single-type
-    // forms ("is an Island") defer here; multi-type forms ("is a Mountain,
-    // Forest, and Plains") never reach the predicate because the comma
-    // guard above declines them first. "becomes" keeps its established
-    // behavior: no path splits that copula for basic lands, so declining
-    // it would strand the line as a gap.
-    if is_copula && parse_basic_land_type_list(descriptor_lower).is_some() {
-        return Vec::new();
-    }
 
     let start = tp.lower.len() - after_article_lower.len();
     let end = start + descriptor_lower.len();
@@ -1832,21 +1793,6 @@ pub(crate) fn parse_bare_type_change_replacement_modifications(
         return Vec::new();
     };
     let animation_modifications = super::oracle_effect::animation::animation_modifications(&spec);
-    // CR 205.3: the "is" twin must not mint subtypes from card names —
-    // "Enchanted permanent is a Sol Ring" (Ensoul Ring) names a card, not
-    // types, and the animation grammar accepts any capitalized word as a
-    // subtype. Every emitted subtype must be registered; otherwise decline
-    // so the line keeps its honest gap marker. ("becomes" keeps its
-    // established unvalidated behavior.)
-    if is_copula
-        && animation_modifications.iter().any(|modification| {
-            matches!(modification, ContinuousModification::AddSubtype { subtype }
-                if !super::super::oracle_util::parse_subtype(subtype)
-                    .is_some_and(|(_, consumed)| consumed == subtype.len()))
-        })
-    {
-        return Vec::new();
-    }
     if let Some(core_type) = retained_core_type {
         let mut modifications = animation_modifications;
         if !modifications.contains(&ContinuousModification::AddType { core_type }) {
@@ -2102,7 +2048,7 @@ pub(super) fn maybe_replace_card_types(
     body_lower: &str,
 ) -> Vec<ContinuousModification> {
     if nom_primitives::scan_contains(body_lower, "in addition to")
-        || nom_primitives::scan_contains(body_lower, "still a")
+        || super::grammar::split_type_retention_clause(body_lower).is_some()
     {
         return modifications;
     }
@@ -2508,9 +2454,10 @@ fn parse_chosen_color_additive_suffix<'a>(input: &'a str, pronoun: &str) -> Orac
 /// Painter's Servant / Mycosynth Lattice Oxford subject. "Cards that aren't on
 /// the battlefield" means every zone where a card can sit *except* the
 /// battlefield and the stack (stack objects are spells, covered by a sibling
-/// leg). Matches the zone set used by off-battlefield keyword grants
-/// (`keyword_grant` "cards you own that aren't on the battlefield") plus
-/// Library (Painter applies in all zones globally, not only "you own").
+/// leg). The owned-card phrase has its own encoding,
+/// `shared::owned_off_battlefield_card_properties`, which includes the stack: a
+/// spell you own is a card that isn't on the battlefield (CR 112.1), whoever
+/// controls it.
 fn off_battlefield_card_zones() -> Vec<Zone> {
     vec![
         Zone::Library,
@@ -3156,16 +3103,14 @@ pub(crate) fn parse_compound_all_subjects_type_replacement(
     )?;
     let modifications =
         super::oracle_effect::animation::animation_modifications_with_replacement(&spec, false);
-    if modifications.is_empty()
-        || !modifications.iter().any(|modification| {
-            matches!(
-                modification,
-                ContinuousModification::AddType {
-                    core_type: CoreType::Creature
-                }
-            )
-        })
-    {
+    let grants_creature = modifications.iter().any(|modification| match modification {
+        ContinuousModification::AddType { core_type } => *core_type == CoreType::Creature,
+        ContinuousModification::SetCardTypes { core_types } => {
+            core_types.contains(&CoreType::Creature)
+        }
+        _ => false,
+    });
+    if !grants_creature {
         return None;
     }
 

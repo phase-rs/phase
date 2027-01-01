@@ -2,8 +2,20 @@ import { AnimatePresence } from "framer-motion";
 import { useCallback, useMemo, useState, type ReactElement } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { ModalChoice } from "../../adapter/types.ts";
+import type { ModalChoice, ModeUnavailableReason, WaitingFor } from "../../adapter/types.ts";
+
+function unavailableReasonKey(reason: ModeUnavailableReason) {
+  switch (reason) {
+    case "AlreadyChosen":
+      return "modeChoice.alreadyChosen" as const;
+    case "NoLegalTarget":
+      return "modeChoice.noLegalTargets" as const;
+    case "Unavailable":
+      return "modeChoice.unavailable" as const;
+  }
+}
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { DialogShell } from "./DialogShell.tsx";
 import { PEEK_OPTION_CLEARANCE } from "./peekTabGeometry.ts";
@@ -12,8 +24,28 @@ export function ModeChoiceModal() {
   const { t } = useTranslation(["game", "common"]);
   const canActForWaitingState = useCanActForWaitingState();
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
-  const [selected, setSelected] = useState<number[]>([]);
+  const interactionId = useGameStore(
+    (s) => s.viewerInteraction?.interactionIds?.[0] ?? s.viewerInteraction?.opportunities[0]?.interactionId,
+  );
+  const waitingForIdentity = useGameStore((s) => s.gameState?.derived?.waiting_for_identity);
+  const dispatch = useGameDispatch();
+  // Scope local picks to the engine's prompt occurrence identity so unrelated
+  // snapshot refreshes (phase stops, chat, debug hand reveal) keep in-progress
+  // picks, while a new prompt or close/reopen (including A -> null -> A) resets
+  // synchronously without remounting DialogShell or breaking its AnimatePresence
+  // exit animation.
+  const promptKey: string | WaitingFor | null = interactionId ?? waitingForIdentity ?? waitingFor;
+  const [selectionState, setSelectionState] = useState<{
+    promptKey: string | WaitingFor | null;
+    indices: number[];
+  }>({ promptKey, indices: [] });
+  if (selectionState.promptKey !== promptKey) {
+    setSelectionState({ promptKey, indices: [] });
+  }
+  const selected = selectionState.promptKey === promptKey ? selectionState.indices : [];
+  const clearSelected = useCallback(() => {
+    setSelectionState({ promptKey, indices: [] });
+  }, [promptKey]);
 
   const isModeChoice = waitingFor?.type === "ModeChoice" || waitingFor?.type === "AbilityModeChoice";
   const isAbilityMode = waitingFor?.type === "AbilityModeChoice";
@@ -23,13 +55,15 @@ export function ModeChoiceModal() {
     : waitingFor.type === "AbilityModeChoice"
       ? waitingFor.data.source_id
       : waitingFor.data.pending_cast.object_id;
-  const unavailableModes: number[] = useMemo(
-    () =>
-      isModeChoice && "unavailable_modes" in waitingFor.data
-        ? (waitingFor.data.unavailable_modes ?? [])
-        : [],
-    [isModeChoice, waitingFor],
-  );
+  const unavailableReasonByIndex = useMemo(() => {
+    const map = new Map<number, ModeUnavailableReason>();
+    if (isModeChoice && "unavailable_modes" in waitingFor.data) {
+      for (const entry of waitingFor.data.unavailable_modes ?? []) {
+        map.set(entry.index, entry.reason);
+      }
+    }
+    return map;
+  }, [isModeChoice, waitingFor]);
   const isMyChoice = isModeChoice && canActForWaitingState;
 
   // CR 700.2i: pawprint points-budget selection math. When `mode_pawprints` is
@@ -46,37 +80,38 @@ export function ModeChoiceModal() {
 
   const toggleMode = useCallback(
     (index: number) => {
-      if (unavailableModes.includes(index)) return;
-      setSelected((prev) => {
-        if (!modal) return prev;
+      if (unavailableReasonByIndex.has(index)) return;
+      setSelectionState((state) => {
+        const prev = state.promptKey === promptKey ? state.indices : [];
+        if (!modal) return { promptKey, indices: prev };
 
         if (modal.allow_repeat_modes) {
           if (isBudget) {
             const spentPrev = prev.reduce((sum, i) => sum + (pawprints[i] ?? 0), 0);
             if (spentPrev + (pawprints[index] ?? 0) > budget) {
-              return prev;
+              return { promptKey, indices: prev };
             }
           } else if (prev.length >= modal.max_choices) {
-            return prev;
+            return { promptKey, indices: prev };
           }
-          return [...prev, index].sort((a, b) => a - b);
+          return { promptKey, indices: [...prev, index].sort((a, b) => a - b) };
         }
 
         if (prev.includes(index)) {
-          return prev.filter((value) => value !== index);
+          return { promptKey, indices: prev.filter((value) => value !== index) };
         }
         if (isBudget) {
           const spentPrev = prev.reduce((sum, i) => sum + (pawprints[i] ?? 0), 0);
           if (spentPrev + (pawprints[index] ?? 0) > budget) {
-            return prev;
+            return { promptKey, indices: prev };
           }
         } else if (prev.length >= modal.max_choices) {
-          return prev;
+          return { promptKey, indices: prev };
         }
-        return [...prev, index].sort((a, b) => a - b);
+        return { promptKey, indices: [...prev, index].sort((a, b) => a - b) };
       });
     },
-    [modal, unavailableModes, isBudget, pawprints, budget],
+    [modal, unavailableReasonByIndex, isBudget, pawprints, budget, promptKey],
   );
 
   const handleConfirm = useCallback(() => {
@@ -90,13 +125,13 @@ export function ModeChoiceModal() {
       return;
     }
     dispatch({ type: "SelectModes", data: { indices } });
-    setSelected([]);
-  }, [modal, selected, dispatch, isBudget, pawprints]);
+    clearSelected();
+  }, [modal, selected, dispatch, isBudget, pawprints, clearSelected]);
 
   const handleCancel = useCallback(() => {
-    dispatch({ type: "CancelCast" });
-    setSelected([]);
-  }, [dispatch]);
+    void dispatch({ type: "CancelCast" });
+    clearSelected();
+  }, [dispatch, clearSelected]);
 
   const isOpen = isModeChoice && isMyChoice && modal != null;
   let dialog: ReactElement | null = null;
@@ -142,7 +177,7 @@ export function ModeChoiceModal() {
         )}
         {!isSingleChoice && selected.length > 0 && (
           <button
-            onClick={() => setSelected([])}
+            onClick={clearSelected}
             className="min-h-11 rounded-[16px] border border-white/8 bg-white/5 px-6 py-2 font-semibold text-slate-200 transition hover:bg-white/8"
           >
             {t("modeChoice.clear")}
@@ -183,8 +218,8 @@ export function ModeChoiceModal() {
               // is greyed like an unavailable mode (unless it's already selected in
               // a non-repeat modal, where the row toggles it back off).
               const budgetBlocked = isBudget && !canAdd(index) && !(isSelected && !modal.allow_repeat_modes);
-              const isUnavailable = unavailableModes.includes(index);
-              const isDisabled = isUnavailable || budgetBlocked;
+              const unavailableReason = unavailableReasonByIndex.get(index);
+              const isDisabled = unavailableReason !== undefined || budgetBlocked;
               return (
                 <button
                   key={index}
@@ -193,7 +228,7 @@ export function ModeChoiceModal() {
                     if (isDisabled) return;
                     if (isSingleChoice) {
                       dispatch({ type: "SelectModes", data: { indices: [index] } });
-                      setSelected([]);
+                      clearSelected();
                     } else {
                       toggleMode(index);
                     }
@@ -212,8 +247,8 @@ export function ModeChoiceModal() {
                     </span>
                   )}
                   <span className={`font-semibold ${isDisabled ? "text-slate-500" : "text-white"}`}>{desc}</span>
-                  {isUnavailable && (
-                    <span className="ml-2 text-xs text-slate-500">{t("modeChoice.alreadyChosen")}</span>
+                  {unavailableReason !== undefined && (
+                    <span className="ml-2 text-xs text-slate-500">{t(unavailableReasonKey(unavailableReason))}</span>
                   )}
                   {count > 0 && (
                     <span className="ml-2 inline-flex min-w-6 items-center justify-center rounded-full bg-cyan-300/20 px-2 py-0.5 text-xs font-semibold text-cyan-100">

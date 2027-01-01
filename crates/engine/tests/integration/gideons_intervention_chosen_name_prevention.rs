@@ -458,6 +458,7 @@ fn damage_events(
                 source_id,
                 target: victim,
                 amount,
+                ..
             } = event
             {
                 if *source_id == source && victim == target {

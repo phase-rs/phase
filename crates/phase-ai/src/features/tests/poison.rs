@@ -174,12 +174,25 @@ fn scoped_poison_counts_only_for_opponent_only_scopes() {
             true,
         ),
         (Some(PlayerFilter::AnyOf { filters: vec![] }), false),
+        (
+            Some(PlayerFilter::AllOf {
+                filters: vec![PlayerFilter::All, PlayerFilter::Opponent],
+            }),
+            true,
+        ),
+        (
+            Some(PlayerFilter::AllOf {
+                filters: vec![PlayerFilter::Controller, PlayerFilter::All],
+            }),
+            false,
+        ),
+        (Some(PlayerFilter::AllOf { filters: vec![] }), false),
         (Some(PlayerFilter::OpponentOtherThanTriggering), true),
         (Some(all_except(PlayerRelation::Opponent)), true),
         (Some(all_except(PlayerRelation::All)), false),
     ];
     for (player_scope, credited) in cases {
-        // No printed card has the `Controller` / `AnyOf` / `OpponentOtherThanTriggering` / `AllExcept` scope shapes; nearest printed: Prologue to Phyresis.
+        // No printed card has the `Controller` / `AnyOf` / `AllOf` / `OpponentOtherThanTriggering` / `AllExcept` scope shapes; nearest printed: Prologue to Phyresis.
         let mut face = poison_spell("Scoped Poisoner", TargetFilter::Controller);
         face.abilities[0].player_scope = player_scope.clone();
         for scope in [AbilityScope::Potential, AbilityScope::Unconditional] {
@@ -591,23 +604,21 @@ fn detects_proliferate_inside_a_modal_ability_mode() {
 
 const CREATURE: &[CoreType] = &[CoreType::Creature];
 
-/// CR 702.90b: infect converts the damage itself, so the yield is power.
+/// CR 609.4 + CR 702.90b: the engine may classify damage as poison even
+/// when the creature has no printed infect keyword.
 #[test]
-fn infect_yields_its_power_in_poison() {
-    assert_eq!(poison_yield_parts(CREATURE, &[Keyword::Infect], 3), 3);
-    assert_eq!(poison_yield_parts(CREATURE, &[Keyword::Infect], 0), 0);
-    // A negative power deals no damage, so it converts nothing.
-    assert_eq!(poison_yield_parts(CREATURE, &[Keyword::Infect], -2), 0);
+fn converted_damage_counts_without_a_printed_keyword() {
+    assert_eq!(poison_yield_parts(CREATURE, &[], 3), 3);
 }
 
 /// CR 702.164b: total toxic value is the SUM of every toxic ability's N, and
 /// CR 702.164c adds it on top of the damage's other results — so an ordinary
 /// (non-infect) creature's power contributes nothing.
 #[test]
-fn toxic_sums_and_ignores_power() {
-    assert_eq!(poison_yield_parts(CREATURE, &[Keyword::Toxic(2)], 5), 2);
+fn toxic_sums_without_converted_damage() {
+    assert_eq!(poison_yield_parts(CREATURE, &[Keyword::Toxic(2)], 0), 2);
     assert_eq!(
-        poison_yield_parts(CREATURE, &[Keyword::Toxic(2), Keyword::Toxic(1)], 5),
+        poison_yield_parts(CREATURE, &[Keyword::Toxic(2), Keyword::Toxic(1)], 0),
         3,
         "CR 702.164b: total toxic value is the sum of all N"
     );
@@ -617,19 +628,13 @@ fn toxic_sums_and_ignores_power() {
 /// to the damage's other results" — an infect creature with toxic gets both.
 #[test]
 fn infect_and_toxic_stack() {
-    assert_eq!(
-        poison_yield_parts(CREATURE, &[Keyword::Infect, Keyword::Toxic(2)], 3),
-        5
-    );
-    assert_eq!(
-        poison_yield_parts(CREATURE, &[Keyword::Poisonous(1), Keyword::Infect], 2),
-        3
-    );
+    assert_eq!(poison_yield_parts(CREATURE, &[Keyword::Toxic(2)], 3), 5);
+    assert_eq!(poison_yield_parts(CREATURE, &[Keyword::Poisonous(1)], 2), 3);
 }
 
 #[test]
 fn non_source_yields_no_poison() {
-    assert_eq!(poison_yield_parts(CREATURE, &[Keyword::Flying], 7), 0);
+    assert_eq!(poison_yield_parts(CREATURE, &[Keyword::Flying], 0), 0);
     // CR 702.90/702.164/702.70 are all combat-damage abilities — a noncreature
     // face carrying one converts nothing.
     assert_eq!(

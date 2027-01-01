@@ -6,12 +6,16 @@ import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { RespondToPrecastCopyShortcutModal } from "../PrecastCopyShortcutModal.tsx";
 
-const dispatchMock = vi.fn();
+const dispatchMock = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
+vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  dispatchAction: dispatchMock,
+}));
 
 const EPOCH = 7;
 const BREAKPOINT = 99;
 
-// CR 732.2b: the responder's window as the engine publishes it. `breakpoint_ids` lists every
+// CR 733.2b: the responder's window as the engine publishes it. `breakpoint_ids` lists every
 // boundary issued to this responder, whether or not the reducer would accept a Shorten there.
 const respondWaitingFor: WaitingFor = {
   type: "RespondToPrecastCopyShortcut",
@@ -39,7 +43,6 @@ function seed(legalActions: GameAction[]) {
   setGameStoreForTest({
     gameState,
     waitingFor: respondWaitingFor,
-    dispatch: dispatchMock,
     legalActions,
   });
 }

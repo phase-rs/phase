@@ -1,8 +1,8 @@
 import { useLayoutEffect, type RefObject } from "react";
 
-/** The horizontal offset a transform adds to the element (a screen shake), so
- *  a box measured from it follows the board's layout, not a frame of its shake. */
-function translateX(element: HTMLElement): number {
+/** The horizontal offset a transform adds to the element (a screen shake, a drag), so
+ *  a box measured from it follows the layout, not a frame of the movement. */
+export function translateX(element: HTMLElement): number {
   const transform = getComputedStyle(element).transform;
   if (!transform || transform === "none" || typeof DOMMatrixReadOnly === "undefined") return 0;
   return new DOMMatrixReadOnly(transform).m41;
@@ -17,7 +17,7 @@ function translateX(element: HTMLElement): number {
 export function boardColumnInsets(element: HTMLElement): { left: number; right: number } {
   const box = element.getBoundingClientRect();
   if (!box.width) return { left: 0, right: 0 };
-  const shift = translateX(element.closest<HTMLElement>("[data-game-board-column]") ?? element);
+  const shift = translateX(element);
   return { left: box.left - shift, right: window.innerWidth - (box.right - shift) };
 }
 
@@ -36,9 +36,6 @@ export function boardColumnInsets(element: HTMLElement): { left: number; right: 
 export function usePublishBoardInsets(
   boardRef: RefObject<HTMLElement | null>,
   targetRef: RefObject<HTMLElement | null>,
-  // Publish in the same commit as a track change. A ResizeObserver alone
-  // misses an origin-only swap and runs after animation frame readers.
-  gridColumns?: string,
 ) {
   useLayoutEffect(() => {
     let frame = 0;
@@ -75,5 +72,5 @@ export function usePublishBoardInsets(
       cancelAnimationFrame(frame);
       detach();
     };
-  }, [boardRef, targetRef, gridColumns]);
+  }, [boardRef, targetRef]);
 }

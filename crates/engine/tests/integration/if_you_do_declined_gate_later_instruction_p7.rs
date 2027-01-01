@@ -25,12 +25,13 @@ use engine::game::specialize::SpecializeFaceMap;
 use engine::game::static_abilities::{check_static_ability, StaticCheckContext};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{
-    AbilityCondition, AbilityCost, ContinuousModification, Effect, EffectKind, QuantityExpr,
-    RepeatContinuation, ResolvedAbility, SubAbilityLink, TargetFilter, TargetRef,
-    UnlessPayModifier,
+    AbilityCondition, AbilityCost, ContinuousModification, Effect, EffectKind,
+    ObjectSelectionCardinality, QuantityExpr, RepeatContinuation, ResolvedAbility, SubAbilityLink,
+    TargetFilter, TargetRef, UnlessPayModifier,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
+use engine::types::counter::parse_counter_type;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
@@ -51,6 +52,7 @@ const KRENKO_BARON_OF_TIN_STREET: &str = "Haste\n{T}, Sacrifice an artifact: Put
 const KALASTRIA_HIGHBORN: &str = "Whenever this creature or another Vampire you control dies, you may pay {B}. If you do, target player loses 2 life and you gain 2 life.";
 const HELLKITE_CHARGER: &str = "Flying, haste\nWhenever this creature attacks, you may pay {5}{R}{R}. If you do, untap all attacking creatures and after this phase, there is an additional combat phase.";
 const HOLLOW_SPECTER: &str = "Flying\nWhenever this creature deals combat damage to a player, you may pay {X}. If you do, that player reveals X cards from their hand and you choose one of them. That player discards that card.";
+const PEAT_BOG: &str = "This land enters tapped with two depletion counters on it.\n{T}, Remove a depletion counter from this land: Add {B}{B}. If there are no depletion counters on this land, sacrifice it.";
 const ARDENT_DUSTSPEAKER: &str = "Whenever this creature attacks, you may put an instant or sorcery card from your graveyard on the bottom of your library. If you do, exile the top two cards of your library. You may play those cards this turn.";
 const KHERU_LICH_LORD: &str = "At the beginning of your upkeep, you may pay {2}{B}. If you do, return a creature card at random from your graveyard to the battlefield. It gains flying, trample, and haste. Exile that card at the beginning of your next end step. If it would leave the battlefield, exile it instead of putting it anywhere else.";
 const LOYAL_UNICORN: &str = "Vigilance\nLieutenant — At the beginning of combat on your turn, if you control your commander, prevent all combat damage that would be dealt to creatures you control this turn. Other creatures you control gain vigilance until end of turn.";
@@ -85,7 +87,8 @@ fn grant_priority(runner: &mut GameRunner, player: PlayerId) {
     state.waiting_for = WaitingFor::Priority { player };
 }
 
-/// Drives the game until the stack is empty. Targets are chosen in `wants`
+/// Drives the game until the stack is empty or a player must pick cards to reveal
+/// or choose among revealed ones (the caller answers from there). Targets are chosen in `wants`
 /// order (then none), the optional action is answered `accept`, and `pay` is
 /// added to the deciding player's pool when the action is accepted. Every
 /// submitted action must be accepted.
@@ -140,6 +143,9 @@ fn drive(
                 return events;
             }
             WaitingFor::Priority { .. } => runner.act(GameAction::PassPriority),
+            WaitingFor::RevealChoice { .. } | WaitingFor::ChooseFromZoneChoice { .. } => {
+                return events
+            }
             other => panic!("unexpected wait {other:?}"),
         };
         events.extend(result.expect("the action is accepted").events);
@@ -199,7 +205,8 @@ fn tokens_named(runner: &GameRunner, name: &str) -> Vec<ObjectId> {
 }
 
 fn attack_with(runner: &mut GameRunner, attacker: ObjectId) {
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![(attacker, AttackTarget::Player(P1))],
@@ -994,46 +1001,174 @@ fn hellkite_charger_declined_adds_no_combat_phase() {
     assert!(runner.state().objects[&hellkite].tapped);
 }
 
-fn hollow_specter(accept: bool) -> (GameRunner, Vec<GameEvent>) {
+/// Hollow Specter connects with P1, who holds Grizzly Bears and Hill Giant, and P0
+/// answers "you may pay {X}" with `accept` and enough mana for X = `x`.
+fn hollow_specter(accept: bool, x: usize) -> (GameRunner, [ObjectId; 2], Vec<GameEvent>) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::DeclareAttackers);
     let specter = scenario
         .add_creature_from_oracle(P0, "Hollow Specter", 2, 2, HOLLOW_SPECTER)
         .id();
-    scenario.add_card_to_hand(P1, "H1");
-    scenario.add_card_to_hand(P1, "H2");
+    let hand = [("Grizzly Bears", 2, 2), ("Hill Giant", 3, 3)].map(|(name, power, toughness)| {
+        scenario
+            .add_creature_to_hand(P1, name, power, toughness)
+            .id()
+    });
     let mut runner = scenario.build();
     attack_with(&mut runner, specter);
-    let events = drive(&mut runner, &[], accept, mana(1, ManaType::Colorless));
-    (runner, events)
+    let events = drive(&mut runner, &[], accept, mana(x, ManaType::Colorless));
+    (runner, hand, events)
 }
 
 /// J-6 (b2): Hollow Specter declined: nothing is revealed or discarded.
 /// GREEN AT BASE; red under M-4 (measured).
 #[test]
 fn hollow_specter_declined_reveals_and_discards_nothing() {
-    let (runner, events) = hollow_specter(false);
+    let (runner, _, events) = hollow_specter(false, 1);
     assert_eq!(runner.life(P1), 18, "combat damage was dealt");
     assert!(resolved(&events).is_empty());
     assert_eq!(runner.state().players[1].hand.len(), 2);
 }
 
-/// J-6 (b2) at X = 1, paid. CR 701.20a: "reveals X cards from their hand and
-/// you choose one of them" is a counted reveal whose chooser rider the reveal
-/// verb does not read, so the clause is an honest gap instead of a whole-hand
-/// reveal (the count-position migration; base resolved `[Reveal, DiscardCard]`
-/// with both cards revealed). The discard after the gap still resolves and
-/// discards nothing: no card was chosen.
+/// J-6 (b2) paid at X = 1. CR 701.20a + CR 608.2d: the damaged player picks which
+/// card to reveal, and only that card can be chosen and discarded.
 #[test]
-fn hollow_specter_paid_x1_reaches_the_honest_reveal_gap() {
-    let (runner, events) = hollow_specter(true);
-    let kinds = resolved(&events);
-    // Reach guard: the declined row resolves nothing, so a non-empty list is
-    // the paid branch running.
-    assert!(!kinds.is_empty());
-    assert_eq!(kinds, vec![EffectKind::DiscardCard]);
-    assert_eq!(runner.state().players[1].hand.len(), 2);
-    assert!(runner.state().players[1].graveyard.is_empty());
+fn hollow_specter_paid_x1_discards_the_one_revealed_card() {
+    let (mut runner, [bears, giant], _) = hollow_specter(true, 1);
+    let WaitingFor::RevealChoice {
+        player,
+        cards,
+        cardinality,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("P1 must pick a card, got {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(*cards, [bears, giant]);
+    assert_eq!(
+        *cardinality,
+        ObjectSelectionCardinality::Exactly { count: 1 }
+    );
+    runner
+        .act(GameAction::SelectCards { cards: vec![giant] })
+        .expect("P1 reveals Hill Giant");
+    let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &runner.state().waiting_for else {
+        panic!("P0 must choose, got {:?}", runner.state().waiting_for);
+    };
+    assert_eq!((*player, cards.as_slice()), (P0, [giant].as_slice()));
+    runner
+        .act(GameAction::SelectCards { cards: vec![giant] })
+        .expect("P0 chooses Hill Giant");
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+}
+
+/// J-6 (b2) paid at X = 2 against a two-card hand: the whole hand is revealed without
+/// asking its owner. CR 608.2c: "one of them" is one of those two cards, and only the
+/// chosen one is discarded.
+#[test]
+fn hollow_specter_paid_x2_offers_the_whole_two_card_hand() {
+    let (mut runner, [bears, giant], _) = hollow_specter(true, 2);
+    let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &runner.state().waiting_for else {
+        panic!("P0 must choose, got {:?}", runner.state().waiting_for);
+    };
+    assert_eq!((*player, cards.as_slice()), (P0, [bears, giant].as_slice()));
+    runner
+        .act(GameAction::SelectCards { cards: vec![giant] })
+        .expect("P0 chooses Hill Giant");
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+}
+
+/// CR 605.3b + CR 701.21a + CR 608.2c + CR 609.3: Hollow Specter's {X} is paid with a
+/// Peat Bog on its last depletion counter, whose own text sacrifices it during the
+/// payment. "One of them" still names only the cards that player revealed: none from an
+/// empty hand, so P0 is offered nothing, and never the Peat Bog.
+#[test]
+fn hollow_specter_paid_with_a_sacrificed_peat_bog_offers_nothing_from_an_empty_hand() {
+    for hand in [&[][..], &["Grizzly Bears", "Hill Giant", "Gray Ogre"][..]] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::DeclareAttackers);
+        let specter = scenario
+            .add_creature_from_oracle(P0, "Hollow Specter", 2, 2, HOLLOW_SPECTER)
+            .id();
+        let peat_bog = scenario.add_land_from_oracle(P0, "Peat Bog", PEAT_BOG).id();
+        scenario.with_counter(peat_bog, parse_counter_type("depletion"), 1);
+        let hand: Vec<ObjectId> = hand
+            .iter()
+            .map(|name| scenario.add_creature_to_hand(P1, name, 2, 2).id())
+            .collect();
+        let mut runner = scenario.build();
+        attack_with(&mut runner, specter);
+        let events = drive(&mut runner, &[], true, vec![]);
+        assert_eq!(runner.life(P1), 18, "combat damage was dealt");
+        assert!(!resolved(&events).is_empty());
+        assert_eq!(runner.state().objects[&peat_bog].zone, Zone::Graveyard);
+
+        if let [bears, giant, ogre] = hand[..] {
+            assert!(
+                matches!(
+                    &runner.state().waiting_for,
+                    WaitingFor::RevealChoice {
+                        player: P1,
+                        cardinality: ObjectSelectionCardinality::Exactly { count: 2 },
+                        ..
+                    }
+                ),
+                "X = 2 was paid with the Peat Bog, got {:?}",
+                runner.state().waiting_for
+            );
+            runner
+                .act(GameAction::SelectCards {
+                    cards: vec![giant, ogre],
+                })
+                .expect("P1 reveals two cards");
+            assert!(
+                matches!(
+                    &runner.state().waiting_for,
+                    WaitingFor::ChooseFromZoneChoice { player: P0, cards, .. }
+                        if *cards == [giant, ogre]
+                ),
+                "{:?}",
+                runner.state().waiting_for
+            );
+            runner
+                .act(GameAction::SelectCards { cards: vec![ogre] })
+                .expect("P0 chooses Gray Ogre");
+            assert_eq!(runner.state().objects[&ogre].zone, Zone::Graveyard);
+            assert_eq!(runner.state().objects[&giant].zone, Zone::Hand);
+            assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+        }
+        assert!(
+            matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        assert!(runner.state().stack.is_empty());
+        assert!(runner.state().active_ability_continuation().is_none());
+        let owner = &runner.state().players[1];
+        let discarded = usize::from(!hand.is_empty());
+        assert_eq!(owner.graveyard.len(), discarded);
+        assert_eq!(owner.hand.len(), hand.len() - discarded);
+    }
+}
+
+/// J-6 (b2) paid at X = 0. CR 609.3: no card is revealed, so none is discarded.
+#[test]
+fn hollow_specter_paid_x0_discards_nothing() {
+    let (runner, hand, events) = hollow_specter(true, 0);
+    // Reach guard: the declined row resolves nothing.
+    assert!(!resolved(&events).is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    for card in hand {
+        assert_eq!(runner.state().objects[&card].zone, Zone::Hand);
+    }
 }
 
 /// J-6 (b3): Ardent Dustspeaker declined: nothing is exiled and no play
@@ -1197,7 +1332,7 @@ fn iroh_declined_creates_no_ally() {
     runner.advance_to_phase(Phase::BeginCombat);
     let events = drive(
         &mut runner,
-        &[TargetRef::Object(c1), TargetRef::Player(P1)],
+        &[TargetRef::Player(P1), TargetRef::Object(c1)],
         false,
         vec![],
     );
@@ -1289,6 +1424,7 @@ fn a_declined_gate_that_would_repeat_its_later_instructions_resolves_nothing_aft
         ("counted unless", |gate| {
             gate.repeat_for = Some(QuantityExpr::Fixed { value: 2 });
             gate.unless_pay = Some(UnlessPayModifier {
+                kind: Default::default(),
                 cost: AbilityCost::PayLife {
                     amount: QuantityExpr::Fixed { value: 1 },
                 },

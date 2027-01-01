@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createDraftPeerSession } from "../draftPeerSession";
 import * as protocol from "../draftProtocol";
-import type { DraftP2PMessage } from "../draftProtocol";
+import type { DraftP2PMessage, DraftReceivedMessage } from "../draftProtocol";
 import { FakeDraftDataConnection } from "./fakeDraftDataConnection";
 
 function deferred<T>() {
@@ -132,7 +132,7 @@ describe("DraftPeerSession receive ordering", () => {
       })
       .mockResolvedValueOnce(secondMessage);
     const { conn, session } = createTestSession();
-    const received: DraftP2PMessage[] = [];
+    const received: DraftReceivedMessage[] = [];
     session.onMessage((msg) => { received.push(msg); });
 
     const first = conn.receiveRaw(new Uint8Array([1]));
@@ -228,7 +228,7 @@ describe("DraftPeerSession receive ordering", () => {
     expect(compressed[0]).toBe(0x01);
     expect(raw[0]).toBe(0x00);
     const { conn, session } = createTestSession();
-    const received: DraftP2PMessage[] = [];
+    const received: DraftReceivedMessage[] = [];
     session.onMessage((msg) => { received.push(msg); });
 
     await Promise.all([conn.receiveRaw(compressed), conn.receiveRaw(new Uint8Array(raw).buffer)]);
@@ -338,5 +338,31 @@ describe("DraftPeerSession receive ordering", () => {
     expect(observed).not.toHaveBeenCalled();
     expect(decode).toHaveBeenCalledTimes(1);
     expect(disconnected).toHaveBeenCalledExactlyOnceWith(end === "local close" ? "retired" : "connection failed");
+  });
+});
+
+describe("DraftPeerSession initial frame", () => {
+  it("dispatches a frame the connection received before the session, ahead of later frames", async () => {
+    const conn = new FakeDraftDataConnection();
+    const session = createDraftPeerSession(conn as never, {}, {
+      data: await protocol.encodeDraftWireMessage(firstMessage),
+      receivedAtMonotonic: 0,
+    });
+    const observed: DraftReceivedMessage[] = [];
+    // Attached right after creation, as the host does, before any decode settles.
+    session.onMessage((message) => { observed.push(message); });
+    await conn.receiveRaw(await protocol.encodeDraftWireMessage(secondMessage));
+    expect(observed).toEqual([firstMessage, secondMessage]);
+    session.close();
+  });
+
+  it("ignores an initial frame that is not binary, as it ignores a live one", async () => {
+    const conn = new FakeDraftDataConnection();
+    const session = createDraftPeerSession(conn as never, {}, { data: "not bytes", receivedAtMonotonic: 0 });
+    const observed = vi.fn();
+    session.onMessage(observed);
+    await conn.receiveRaw(await protocol.encodeDraftWireMessage(secondMessage));
+    expect(observed).toHaveBeenCalledExactlyOnceWith(secondMessage);
+    session.close();
   });
 });

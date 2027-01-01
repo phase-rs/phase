@@ -26,7 +26,8 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
-    AbilityDefinition, Effect, TargetFilter, TargetRef, TriggerCondition, TypedFilter,
+    AbilityDefinition, ControllerRef, Effect, TargetFilter, TargetRef, TriggerCondition,
+    TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, PlayerActionKind};
@@ -350,10 +351,10 @@ fn light_paws_parses_with_no_unimplemented() {
         trigger.condition,
         Some(TriggerCondition::WasCast {
             zone: None,
-            controller: None,
+            controller: Some(ControllerRef::You),
             owner: None,
         }),
-        "Light-Paws' intervening-if must be the zoneless WasCast"
+        "Light-Paws' intervening-if (\"if you cast it\") must be caster-scoped WasCast (CR 109.5)"
     );
     assert!(
         trigger.optional,

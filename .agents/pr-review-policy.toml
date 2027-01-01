@@ -52,6 +52,14 @@ patterns = [
   # workflows themselves.
   "scripts/check_action_pins.py",
   "scripts/check_action_pins_tests.py",
+  # The same holds for what decides whether a merge owes browser tests and
+  # whether they passed.
+  ".github/actions/build-browser-wasm/**",
+  ".github/actions/run-browser-tests/**",
+  "scripts/browser-gate.mjs",
+  "scripts/browser-gate.test.mjs",
+  "scripts/browser-shards.mjs",
+  "scripts/browser-shards.test.mjs",
   "AGENTS.md",
   "CLAUDE.md",
   "GEMINI.md",

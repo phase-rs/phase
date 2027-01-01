@@ -344,6 +344,7 @@ fn classes(f: TargetFilter) -> Vec<(&'static str, Effect)> {
         (
             "Search",
             Effect::SearchLibrary {
+                zone_selection: Default::default(),
                 source_zones: vec![Zone::Library],
                 filter: TargetFilter::Any,
                 count: q(1),
@@ -364,6 +365,7 @@ fn classes(f: TargetFilter) -> Vec<(&'static str, Effect)> {
                 choice_optional: false,
                 reveal: false,
                 cardinality: engine::types::ability::ObjectSelectionCardinality::SINGLE,
+                choice_count: None,
             },
         ),
         (

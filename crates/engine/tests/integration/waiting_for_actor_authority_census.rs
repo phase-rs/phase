@@ -866,9 +866,18 @@ fn every_waiting_for_arm_declares_its_acting_authority() {
     // `WaitingFor::acting_authority` as `ActingAuthority::One(player)`. Not
     // actorless: it cannot advance without that player's
     // `GameAction::ChooseDrawStepPlayer`.
-    if declared.len() != 152 {
+    // 152 -> 153 is adjudicated: CR 509.4 added `EntryBlockingAttackerChoice`. It names
+    // one acting `player` — the added blocking token's controller — and is classified by
+    // `WaitingFor::acting_authority` as `ActingAuthority::One(player)`. Not actorless:
+    // it cannot advance without that player's `GameAction::ChooseTarget`.
+    // 153 -> 154 is adjudicated: `AuctionBid` (CR 608.2d) names one acting `player` — the
+    // seat choosing an opening bid or answering the high bid — and is classified by
+    // `WaitingFor::acting_authority` as `ActingAuthority::One(player)`. Not actorless:
+    // that player's `GameAction::SubmitBid` advances it. If they leave the game instead,
+    // `effects::auction` settles the bidding or asks the next seat.
+    if declared.len() != 154 {
         failures.push(format!(
-            "PIN declared.len()={} != 152.\n\
+            "PIN declared.len()={} != 154.\n\
              \n\
              Adding a `WaitingFor` variant IS the counted event this gate exists to make loud. \
              Repair it by ADJUDICATING, not by bumping the number:\n\

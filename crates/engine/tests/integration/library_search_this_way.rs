@@ -9,33 +9,33 @@
 //! production cast / activate / trigger path; the found card is a real printed card loaded from the
 //! card database by name, a textless filler, the printed Rune of Sustenance where the found card's
 //! own text matters, or the synthetic `FICTIONAL_CHOICE_AURA` where no printed card's text parses.
-//! Not asserted: a shuffle after a graveyard or hand find with the library searchable. The engine
-//! pools the zones into one search and has no action for the printed zone election (CR 608.2d: the
-//! player announces the choice while applying the effect), so the 37 cards keep their
-//! `confirmed-misparses.toml` rows and stay unsupported; this file proves the guard, not the
-//! election. For the two peers, as for the 37 cards, a graveyard-only election is not proven here;
-//! they are not claimed beyond their existing coverage status.
+//! An "and/or" search asks which of its zones to search (CR 608.2d). The per-card tables answer
+//! with every listed zone; the tests at the end of the file choose fewer.
 //!
-//! Dark Supplicant and Arachnus Spinner are not claimed: their printed found cards are Scion of
-//! Darkness and Arachnus Web, which the committed card data does not faithfully parse
-//! (`confirmed-misparses.toml`: `dropped_qualifier` for Scion of Darkness, `wrong_object` for
-//! Arachnus Web).
+//! Arachnus Spinner is not claimed here: its parse still carries an extra battlefield move
+//! (`confirmed-misparses.toml`: `extra_effect`). `reported_card_regressions.rs` covers its search.
 //!
 //! Gideon's Resolve, Liberating Combustion and Chandra's Outburst are not claimed either: their
 //! printed found planeswalkers (Gideon, Martial Paragon; Chandra, Pyrogenius; Chandra, Bold
 //! Pyromancer) carry `Unimplemented` effects in the production card data, so their rows are omitted
 //! rather than written against parser-gap cards.
 
+use engine::game::effects::search_library::is_zone_choice;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::turn_control::authorized_submitter_for_player;
+use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{PersistedGameState, PersistedRestoreFinalization, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
@@ -844,7 +844,7 @@ fn round_trip(runner: &GameRunner) -> GameRunner {
 }
 
 /// Answer every prompt the way a player who wants the found card would (or declines the optional search when
-/// `accept` is false); there is no zone question to answer. When `restore_at_choice` is true the state is
+/// `accept` is false); a zone question is answered with every listed zone. When `restore_at_choice` is true the state is
 /// serialized and restored at the copy choice, before the choice is answered.
 fn drive(
     runner: &mut GameRunner,
@@ -868,6 +868,10 @@ fn drive(
                 break;
             }
             WaitingFor::Priority { .. } => runner.act(GameAction::PassPriority),
+            ref zones @ WaitingFor::ChooseOneOfBranch { .. } if is_zone_choice(zones) => {
+                obs.prompts.push(name);
+                runner.act(GameAction::ChooseBranch { index: 0 })
+            }
             WaitingFor::OptionalEffectChoice { player: P0, .. } => {
                 obs.prompts.push(name);
                 runner.act(GameAction::DecideOptionalEffect { accept })
@@ -1417,4 +1421,867 @@ fn as_enters_choice_entry_between_search_and_shuffle_keeps_the_shuffle() {
         );
         assert_eq!(o.shuffles, 1, "{}: {o:?}", spec.name);
     }
+}
+
+// Leaving a card unfound in a search of several zones (CR 701.23b + CR 400.2).
+
+const KASSANDRA: &str = r####"Haste
+When Kassandra enters, search your graveyard, hand, and library for a card named The Spear of Leonidas, put it onto the battlefield, then shuffle.
+Whenever a creature you control with a legendary Equipment attached to it deals combat damage to a player, draw a card."####;
+const SPEAR: &str = r####"Whenever equipped creature attacks, choose one —
+• Bull Rush — It gains double strike until end of turn.
+• Summon — Create Phobos, a legendary 3/2 red Horse creature token.
+• Revelation — Discard two cards, then draw two cards.
+Equip {2}"####;
+const DOOMSDAY: &str = r####"Search your library and graveyard for five cards and exile the rest. Put the chosen cards on top of your library in any order. You lose half your life, rounded up."####;
+
+/// Passes priority and accepts a printed "may" up to the search prompt, returning the offered cards
+/// and the number to find.
+fn reach_search(runner: &mut GameRunner, obs: &mut Obs, found: ObjectId) -> (Vec<ObjectId>, usize) {
+    for _ in 0..20 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::SearchChoice { cards, count, .. } => return (cards, count),
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { player: P0, .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            ref zones @ WaitingFor::ChooseOneOfBranch { .. } if is_zone_choice(zones) => {
+                obs.prompts.push(variant_name(zones));
+                GameAction::ChooseBranch { index: 0 }
+            }
+            other => panic!("unexpected prompt before the search: {other:?}"),
+        };
+        let result = runner.act(action).expect("advance to the search");
+        count_events(obs, &result.events, found);
+    }
+    panic!("the search prompt was never reached");
+}
+
+/// Submits `pick` at the open search prompt and drives the resolution to its end.
+fn finish_search(runner: &mut GameRunner, obs: &mut Obs, found: ObjectId, pick: Vec<ObjectId>) {
+    let result = runner
+        .act(GameAction::SelectCards { cards: pick })
+        .expect("the selection is legal");
+    count_events(obs, &result.events, found);
+    drive(runner, found, obs, true, false);
+    assert!(obs.stuck.is_none(), "{obs:?}");
+    assert!(obs.completed, "the resolution completed: {obs:?}");
+}
+
+fn refuses(runner: &mut GameRunner, pick: Vec<ObjectId>) {
+    let error = runner
+        .act(GameAction::SelectCards { cards: pick })
+        .expect_err("the selection must be refused");
+    assert!(
+        format!("{error:?}").contains("Must select exactly"),
+        "{error:?}"
+    );
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::SearchChoice { .. }),
+        "a refused selection leaves the prompt open"
+    );
+}
+
+fn move_to(runner: &mut GameRunner, card: ObjectId, zone: Zone) {
+    if runner.state().objects[&card].zone != zone {
+        assert!(!move_object_for_test(
+            runner.state_mut(),
+            ZoneMoveRequest::pregame(card, zone),
+            &mut Vec::new()
+        ));
+    }
+}
+
+/// Liliana's Scorn cast up to its search, with one Liliana, Death Mage in each of `zones`.
+fn scorn_search(zones: &[Zone]) -> (GameRunner, Obs, Vec<ObjectId>) {
+    let spec = spec_named("Liliana's Scorn");
+    let mut scn = GameScenario::new();
+    scn.at_phase(Phase::PreCombatMain);
+    scn.add_card_to_library_top(P0, "Cover One");
+    scn.add_card_to_library_top(P0, "Cover Two");
+    let copies: Vec<_> = zones
+        .iter()
+        .map(|_| add_found(&mut scn, spec.found))
+        .collect();
+    let spell = scn
+        .add_spell_to_hand_from_oracle(P0, spec.name, false, spec.oracle)
+        .with_mana_cost(mana_cost(spec))
+        .id();
+    let target = scn.add_creature(P1, "Opp Bear", 2, 2).id();
+    scn.with_mana_pool(P0, pool());
+    let mut runner = scn.build();
+    runner.state_mut().active_player = P0;
+    for (card, zone) in copies.iter().zip(zones) {
+        move_to(&mut runner, *card, *zone);
+    }
+    let _ = runner.cast(spell).target_object(target).commit();
+    let mut obs = Obs::default();
+    let (offered, count) = reach_search(&mut runner, &mut obs, copies[0]);
+    assert_eq!(count, 1);
+    assert_eq!(offered.len(), copies.len(), "every copy is offered");
+    assert!(copies.iter().all(|card| offered.contains(card)));
+    (runner, obs, copies)
+}
+
+/// CR 701.23b: the library is hidden and the search states a name, so the card there may be left.
+#[test]
+fn multi_zone_search_may_leave_a_library_card_unfound() {
+    let (mut runner, mut obs, copies) = scorn_search(&[Zone::Library]);
+    finish_search(&mut runner, &mut obs, copies[0], vec![]);
+    assert_eq!(obs.found_zone, Some(Zone::Library), "{obs:?}");
+    assert_eq!(obs.searched, 1, "{obs:?}");
+    assert_eq!(obs.shuffles, 1, "{obs:?}");
+}
+
+/// CR 400.2: a match in a searched graveyard must be found, also with another match in the library.
+#[test]
+fn multi_zone_search_must_find_a_graveyard_match() {
+    for zones in [&[Zone::Graveyard][..], &[Zone::Graveyard, Zone::Library]] {
+        let (mut runner, mut obs, copies) = scorn_search(zones);
+        refuses(&mut runner, vec![]);
+        finish_search(&mut runner, &mut obs, copies[0], vec![copies[0]]);
+        assert_eq!(obs.found_zone, Some(Zone::Hand), "{zones:?}: {obs:?}");
+    }
+}
+
+/// Kassandra, Eagle Bearer cast up to her enters search, with The Spear of Leonidas in `zone`.
+fn kassandra_search(zone: Zone, muzzled: bool) -> (GameRunner, Obs, ObjectId) {
+    let mut scn = GameScenario::new();
+    scn.at_phase(Phase::PreCombatMain);
+    scn.add_card_to_library_top(P0, "Cover One");
+    scn.add_card_to_library_top(P0, "Cover Two");
+    if muzzled {
+        scn.add_artifact_from_oracle(P1, "Mindlock Orb", MINDLOCK);
+    }
+    let spear = scn
+        .add_artifact_to_hand_from_oracle(P0, "The Spear of Leonidas", SPEAR)
+        .with_subtypes(vec!["Equipment"])
+        .as_legendary()
+        .with_mana_cost(printed_cost(2, &[ManaCostShard::Red]))
+        .id();
+    let kassandra = scn
+        .add_creature_to_hand_from_oracle(P0, "Kassandra, Eagle Bearer", 2, 2, KASSANDRA)
+        .with_subtypes(vec!["Human", "Assassin", "Warrior"])
+        .as_legendary()
+        .with_mana_cost(printed_cost(1, &[ManaCostShard::Red, ManaCostShard::White]))
+        .id();
+    scn.with_mana_pool(P0, pool());
+    let mut runner = scn.build();
+    runner.state_mut().active_player = P0;
+    move_to(&mut runner, spear, zone);
+    let _ = runner.cast(kassandra).commit();
+    let mut obs = Obs::default();
+    let (offered, count) = reach_search(&mut runner, &mut obs, spear);
+    assert!(
+        obs.prompts.is_empty(),
+        "\"and\" asks no zone question: {obs:?}"
+    );
+    assert_eq!(offered, vec![spear]);
+    assert_eq!(count, 1);
+    (runner, obs, spear)
+}
+
+/// CR 701.23b: the same choice exists for a search printed with "and".
+#[test]
+fn and_search_may_leave_a_library_card_unfound() {
+    let (mut runner, mut obs, spear) = kassandra_search(Zone::Library, false);
+    finish_search(&mut runner, &mut obs, spear, vec![]);
+    assert_eq!(obs.found_zone, Some(Zone::Library), "{obs:?}");
+    assert_eq!(obs.shuffles, 1, "{obs:?}");
+}
+
+/// CR 400.2 + CR 701.23b: the hand is hidden too. With Mindlock Orb the graveyard and hand are the
+/// searched zones, and a card in hand may be left there.
+#[test]
+fn search_without_the_library_may_leave_a_hand_card_unfound() {
+    let (mut runner, mut obs, spear) = kassandra_search(Zone::Hand, true);
+    finish_search(&mut runner, &mut obs, spear, vec![]);
+    assert_eq!(obs.found_zone, Some(Zone::Hand), "{obs:?}");
+    assert_eq!(obs.searched, 0, "{obs:?}");
+}
+
+/// CR 400.2: the graveyard card must be found.
+#[test]
+fn and_search_must_find_a_graveyard_card() {
+    let (mut runner, mut obs, spear) = kassandra_search(Zone::Graveyard, false);
+    refuses(&mut runner, vec![]);
+    finish_search(&mut runner, &mut obs, spear, vec![spear]);
+    assert_eq!(obs.found_zone, Some(Zone::Battlefield), "{obs:?}");
+}
+
+/// CR 701.23b covers stated qualities only: Doomsday's "five cards" stays exact.
+#[test]
+fn multi_zone_search_without_a_stated_quality_stays_exact() {
+    let mut scn = GameScenario::new();
+    scn.at_phase(Phase::PreCombatMain);
+    for name in ["One", "Two", "Three", "Four", "Five", "Six"] {
+        scn.add_card_to_library_top(P0, name);
+    }
+    let spell = scn
+        .add_spell_to_hand_from_oracle(P0, "Doomsday", false, DOOMSDAY)
+        .with_mana_cost(printed_cost(0, &[ManaCostShard::Black; 3]))
+        .id();
+    scn.with_mana_pool(P0, pool());
+    let mut runner = scn.build();
+    runner.state_mut().active_player = P0;
+    let _ = runner.cast(spell).commit();
+    let mut obs = Obs::default();
+    let (offered, count) = reach_search(&mut runner, &mut obs, spell);
+    assert_eq!(count, 5);
+    assert_eq!(offered.len(), 6);
+    refuses(&mut runner, vec![]);
+    refuses(&mut runner, offered[..4].to_vec());
+    runner
+        .act(GameAction::SelectCards {
+            cards: offered[..5].to_vec(),
+        })
+        .expect("five cards are legal");
+}
+
+// Choosing which of an "and/or" search's zones to search (CR 608.2d).
+
+const P2: PlayerId = PlayerId(2);
+const FINALE: &str = r####"Search your library and/or graveyard for a creature card with mana value X or less and put it onto the battlefield. If you search your library this way, shuffle. If X is 10 or more, creatures you control get +X/+X and gain haste until end of turn."####;
+const TRICKSTER: &str = r####"Whenever an opponent shuffles their library, you may put a +1/+1 counter on this creature."####;
+const SCION: &str = r####"Trample
+Whenever this creature deals combat damage to a player, you may put target creature card from that player's graveyard onto the battlefield under your control.
+Cycling {3} ({3}, Discard this card: Draw a card.)"####;
+const AGENT: &str = r####"Flash
+You control your opponents while they're searching their libraries.
+While an opponent is searching their library, they exile each card they find. You may play those cards for as long as they remain exiled, and you may spend mana as though it were mana of any color to cast them."####;
+const MINDCENSOR: &str = r####"Flash
+Flying
+If an opponent would search a library, that player searches the top four cards of that library instead."####;
+const AUDITORE: &str = r####"Choose one or both —
+• Return target creature to its owner's hand.
+• Target player searches their library and/or graveyard for a card named Ezio, Blade of Vengeance, reveals it, and puts it into their hand. If they search their library this way, they shuffle."####;
+
+const EITHER: [&str; 3] = [
+    "Search graveyard and library",
+    "Search graveyard",
+    "Search library",
+];
+const OF_THREE: [&str; 7] = [
+    "Search graveyard, hand, and library",
+    "Search graveyard and hand",
+    "Search graveyard and library",
+    "Search hand and library",
+    "Search graveyard",
+    "Search hand",
+    "Search library",
+];
+
+/// Passes priority and accepts P0's printed "may" until another prompt, or the end of the
+/// resolution.
+fn advance(runner: &mut GameRunner, events: &mut Vec<GameEvent>) {
+    for _ in 0..30 {
+        let action = match runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { player: P0, .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            _ => return,
+        };
+        events.extend(runner.act(action).expect("advance").events);
+    }
+    panic!(
+        "the resolution never settled: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+fn act_and_advance(runner: &mut GameRunner, events: &mut Vec<GameEvent>, action: GameAction) {
+    events.extend(runner.act(action).expect("the action is legal").events);
+    advance(runner, events);
+}
+
+/// The player asked and the options of the open zone choice.
+fn zone_prompt(runner: &GameRunner) -> (PlayerId, Vec<String>) {
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseOneOfBranch {
+            player,
+            branch_descriptions,
+            ..
+        } => (*player, branch_descriptions.clone()),
+        other => panic!("expected the zone choice, got {other:?}"),
+    }
+}
+
+fn choose_zones(runner: &mut GameRunner, events: &mut Vec<GameEvent>, option: &str) {
+    let (_, options) = zone_prompt(runner);
+    let index = options
+        .iter()
+        .position(|description| description == option)
+        .unwrap_or_else(|| panic!("no option {option:?} in {options:?}"));
+    act_and_advance(runner, events, GameAction::ChooseBranch { index });
+}
+
+fn offered(runner: &GameRunner) -> Vec<ObjectId> {
+    match &runner.state().waiting_for {
+        WaitingFor::SearchChoice { cards, .. } => cards.clone(),
+        other => panic!("expected the search, got {other:?}"),
+    }
+}
+
+fn pick(runner: &mut GameRunner, events: &mut Vec<GameEvent>, cards: Vec<ObjectId>) {
+    act_and_advance(runner, events, GameAction::SelectCards { cards });
+}
+
+fn done(runner: &GameRunner) {
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            && runner.state().stack.is_empty()
+            && runner.state().resolution_stack.is_empty(),
+        "the resolution completed: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+fn performed(events: &[GameEvent], wanted: PlayerActionKind) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            matches!(event, GameEvent::PlayerPerformedAction { player_id, action, .. }
+                if *player_id == P0 && *action == wanted)
+        })
+        .count()
+}
+
+fn shuffles(events: &[GameEvent]) -> usize {
+    performed(events, PlayerActionKind::ShuffledLibrary)
+}
+
+fn searches(events: &[GameEvent]) -> usize {
+    performed(events, PlayerActionKind::SearchedLibrary)
+}
+
+fn hidden_views(events: &[GameEvent]) -> usize {
+    events
+        .iter()
+        .filter(|event| matches!(event, GameEvent::HiddenSearchViewed { .. }))
+        .count()
+}
+
+fn library(runner: &GameRunner) -> Vec<ObjectId> {
+    runner.state().library_of(P0).iter().copied().collect()
+}
+
+fn zone_of(runner: &GameRunner, card: ObjectId) -> Zone {
+    runner.state().objects[&card].zone
+}
+
+struct Finale {
+    runner: GameRunner,
+    events: Vec<GameEvent>,
+    bears: Vec<ObjectId>,
+    mine: ObjectId,
+    trickster: ObjectId,
+}
+
+/// Three players; P1 has Cosi's Trickster and, optionally, one more printed permanent. P0 casts
+/// Finale of Devastation with `x`, with four Forests in the library and a Grizzly Bears in each of
+/// `bears` (a library one is put under the Forests, fifth from the top).
+fn finale(x: u32, bears: &[Zone], theirs: Option<(&str, &str, i32, i32)>) -> Finale {
+    let mut scn = GameScenario::new_n_player(3, 42);
+    scn.at_phase(Phase::PreCombatMain);
+    let cards: Vec<_> = bears
+        .iter()
+        .map(|zone| {
+            let cost = printed_cost(1, &[ManaCostShard::Green]);
+            match zone {
+                Zone::Library => scn
+                    .add_creature_to_library_top(P0, "Grizzly Bears", 2, 2)
+                    .with_mana_cost(cost)
+                    .id(),
+                _ => scn
+                    .add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2)
+                    .with_mana_cost(cost)
+                    .id(),
+            }
+        })
+        .collect();
+    for _ in 0..4 {
+        scn.add_card_to_library_top(P0, "Forest");
+    }
+    let mine = scn.add_creature(P0, "My Bear", 2, 2).id();
+    let trickster = scn
+        .add_creature_from_oracle(P1, "Cosi's Trickster", 1, 1, TRICKSTER)
+        .id();
+    if let Some((name, oracle, power, toughness)) = theirs {
+        if power == 0 {
+            scn.add_artifact_from_oracle(P1, name, oracle);
+        } else {
+            scn.add_creature_from_oracle(P1, name, power, toughness, oracle);
+        }
+    }
+    let spell = scn
+        .add_spell_to_hand_from_oracle(P0, "Finale of Devastation", false, FINALE)
+        .with_mana_cost(printed_cost(
+            0,
+            &[ManaCostShard::X, ManaCostShard::Green, ManaCostShard::Green],
+        ))
+        .id();
+    scn.with_mana_pool(P0, pool());
+    let mut runner = scn.build();
+    runner.state_mut().active_player = P0;
+    let _ = runner.cast(spell).x(x).commit();
+    let mut events = Vec::new();
+    advance(&mut runner, &mut events);
+    Finale {
+        runner,
+        events,
+        bears: cards,
+        mine,
+        trickster,
+    }
+}
+
+/// Accepts Cosi's Trickster's "may" if it triggered, and returns how often it did.
+fn trickster_triggers(game: &mut Finale) -> u32 {
+    let mut count = 0;
+    while matches!(
+        game.runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P1, .. }
+    ) {
+        count += 1;
+        act_and_advance(
+            &mut game.runner,
+            &mut game.events,
+            GameAction::DecideOptionalEffect { accept: true },
+        );
+    }
+    done(&game.runner);
+    let counters = game.runner.state().objects[&game.trickster]
+        .counters(Reader::Outside)
+        .get(&CounterType::Plus1Plus1)
+        .copied()
+        .unwrap_or(0);
+    assert_eq!(counters, count, "one counter per accepted trigger");
+    count
+}
+
+/// CR 608.2d: a graveyard-only choice is no library search, so nothing is looked at or shuffled.
+#[test]
+fn graveyard_only_choice_leaves_the_library_alone() {
+    let mut game = finale(2, &[Zone::Graveyard], None);
+    assert_eq!(
+        zone_prompt(&game.runner),
+        (P0, EITHER.map(String::from).to_vec())
+    );
+    let before = library(&game.runner);
+    choose_zones(&mut game.runner, &mut game.events, "Search graveyard");
+    assert_eq!(offered(&game.runner), game.bears);
+    pick(&mut game.runner, &mut game.events, game.bears.clone());
+    assert_eq!(trickster_triggers(&mut game), 0);
+    assert_eq!(zone_of(&game.runner, game.bears[0]), Zone::Battlefield);
+    assert_eq!(searches(&game.events), 0);
+    assert_eq!(shuffles(&game.events), 0);
+    assert_eq!(hidden_views(&game.events), 0);
+    assert_eq!(library(&game.runner), before);
+}
+
+/// CR 701.23b + CR 701.24a: a library-only choice offers the library's cards, lets them be left,
+/// and shuffles.
+#[test]
+fn library_only_choice_searches_and_shuffles_the_library() {
+    let mut game = finale(2, &[Zone::Graveyard, Zone::Library], None);
+    choose_zones(&mut game.runner, &mut game.events, "Search library");
+    assert_eq!(offered(&game.runner), vec![game.bears[1]]);
+    pick(&mut game.runner, &mut game.events, vec![]);
+    assert_eq!(trickster_triggers(&mut game), 1);
+    assert_eq!(zone_of(&game.runner, game.bears[1]), Zone::Library);
+    assert_eq!(searches(&game.events), 1);
+    assert_eq!(shuffles(&game.events), 1);
+    assert_eq!(hidden_views(&game.events), 1);
+}
+
+/// CR 608.2c: X and the rest of the spell survive the zone choice.
+#[test]
+fn x_and_the_following_instructions_survive_the_zone_choice() {
+    for option in ["Search graveyard", "Search library"] {
+        let mut game = finale(10, &[], None);
+        choose_zones(&mut game.runner, &mut game.events, option);
+        assert_eq!(
+            trickster_triggers(&mut game),
+            u32::from(option != "Search graveyard")
+        );
+        let mine = &game.runner.state().objects[&game.mine];
+        assert_eq!(
+            (mine.power(Reader::Outside), mine.toughness(Reader::Outside)),
+            (Some(12), Some(12)),
+            "{option}"
+        );
+        assert!(mine.has_keyword(&Keyword::Haste), "{option}");
+    }
+}
+
+/// CR 608.2d + CR 101.2: a prohibited library is an impossible option and isn't offered.
+#[test]
+fn prohibited_library_is_not_offered() {
+    let mut game = finale(
+        2,
+        &[Zone::Graveyard],
+        Some(("Mindlock Orb", MINDLOCK, 0, 0)),
+    );
+    // One searchable zone is left, so there is no zone choice.
+    assert_eq!(offered(&game.runner), game.bears);
+    pick(&mut game.runner, &mut game.events, game.bears.clone());
+    done(&game.runner);
+    assert_eq!(shuffles(&game.events), 0);
+    assert_eq!(searches(&game.events), 0);
+}
+
+/// Opposition Agent controls the searcher only while a library is searched, so the searcher picks
+/// the zones and the pick of zones decides who makes the finds.
+#[test]
+fn searcher_picks_the_zones_under_opposition_agent() {
+    for (option, submitter, destination) in [
+        ("Search graveyard", P0, Zone::Battlefield),
+        ("Search library", P1, Zone::Exile),
+        ("Search graveyard and library", P1, Zone::Exile),
+    ] {
+        let mut game = finale(
+            2,
+            &[Zone::Graveyard, Zone::Library],
+            Some(("Opposition Agent", AGENT, 3, 2)),
+        );
+        assert_eq!(zone_prompt(&game.runner).0, P0);
+        assert_eq!(
+            authorized_submitter_for_player(game.runner.state(), P0),
+            P0,
+            "{option}: the caster chooses the zones"
+        );
+        choose_zones(&mut game.runner, &mut game.events, option);
+        assert_eq!(
+            authorized_submitter_for_player(game.runner.state(), P0),
+            submitter,
+            "{option}"
+        );
+        let cards = offered(&game.runner);
+        let expected = match option {
+            "Search graveyard" => vec![game.bears[0]],
+            "Search library" => vec![game.bears[1]],
+            _ => game.bears.clone(),
+        };
+        assert_eq!(cards, expected, "{option}");
+        pick(&mut game.runner, &mut game.events, vec![cards[0]]);
+        trickster_triggers(&mut game);
+        assert_eq!(zone_of(&game.runner, cards[0]), destination, "{option}");
+    }
+}
+
+/// CR 701.23f: Aven Mindcensor narrows the library portion, which is still a library search.
+#[test]
+fn mindcensor_narrows_only_the_library_portion() {
+    let mut game = finale(
+        2,
+        &[Zone::Library],
+        Some(("Aven Mindcensor", MINDCENSOR, 2, 1)),
+    );
+    assert_eq!(
+        library(&game.runner)[4],
+        game.bears[0],
+        "fifth from the top"
+    );
+    choose_zones(&mut game.runner, &mut game.events, "Search library");
+    assert_eq!(trickster_triggers(&mut game), 1);
+    assert_eq!(zone_of(&game.runner, game.bears[0]), Zone::Library);
+    assert_eq!(shuffles(&game.events), 1);
+
+    let mut game = finale(
+        2,
+        &[Zone::Library],
+        Some(("Aven Mindcensor", MINDCENSOR, 2, 1)),
+    );
+    choose_zones(&mut game.runner, &mut game.events, "Search graveyard");
+    assert_eq!(trickster_triggers(&mut game), 0);
+    assert_eq!(shuffles(&game.events), 0);
+}
+
+/// CR 400.2: the zone choice and a graveyard-only search show another player no library card.
+#[test]
+fn zone_choice_reveals_no_library_card_to_an_opponent() {
+    let mut game = finale(2, &[Zone::Graveyard], None);
+    let hidden = |runner: &GameRunner, viewer: PlayerId| {
+        let view = filter_state_for_viewer(runner.state(), viewer);
+        library(runner)
+            .iter()
+            .all(|card| view.objects[card].name == HIDDEN_CARD_NAME)
+    };
+    let view = filter_state_for_viewer(game.runner.state(), P2);
+    match &view.waiting_for {
+        WaitingFor::ChooseOneOfBranch {
+            player,
+            branch_descriptions,
+            continuation,
+            ..
+        } => {
+            assert_eq!(*player, P0);
+            assert_eq!(branch_descriptions, &EITHER);
+            assert!(continuation.is_none());
+        }
+        other => panic!("expected the zone choice, got {other:?}"),
+    }
+    assert!(hidden(&game.runner, P2));
+    choose_zones(&mut game.runner, &mut game.events, "Search graveyard");
+    assert_eq!(offered(&game.runner), game.bears);
+    assert!(hidden(&game.runner, P2));
+    assert!(hidden(&game.runner, P0));
+
+    let mut game = finale(2, &[Zone::Library], None);
+    choose_zones(&mut game.runner, &mut game.events, "Search library");
+    assert!(!hidden(&game.runner, P0), "the searcher sees the library");
+    assert!(hidden(&game.runner, P2));
+}
+
+/// The open zone choice survives a save and restore.
+#[test]
+fn restored_zone_choice_finishes_the_search() {
+    let mut game = finale(2, &[Zone::Graveyard], None);
+    game.runner = round_trip(&game.runner);
+    choose_zones(&mut game.runner, &mut game.events, "Search graveyard");
+    pick(&mut game.runner, &mut game.events, game.bears.clone());
+    done(&game.runner);
+    assert_eq!(zone_of(&game.runner, game.bears[0]), Zone::Battlefield);
+    assert_eq!(shuffles(&game.events), 0);
+}
+
+/// Liliana's Scorn: the printed "may" is asked first, then the zones; one copy is found and moved
+/// to hand once.
+#[test]
+fn optional_search_asks_to_search_then_which_zones() {
+    let spec = spec_named("Liliana's Scorn");
+    let mut scn = GameScenario::new();
+    scn.at_phase(Phase::PreCombatMain);
+    scn.add_card_to_library_top(P0, "Cover One");
+    let copies = [
+        add_found(&mut scn, spec.found),
+        add_found(&mut scn, spec.found),
+    ];
+    let spell = scn
+        .add_spell_to_hand_from_oracle(P0, spec.name, false, spec.oracle)
+        .with_mana_cost(mana_cost(spec))
+        .id();
+    let target = scn.add_creature(P1, "Opp Bear", 2, 2).id();
+    scn.with_mana_pool(P0, pool());
+    let mut runner = scn.build();
+    runner.state_mut().active_player = P0;
+    move_to(&mut runner, copies[0], Zone::Graveyard);
+    move_to(&mut runner, copies[1], Zone::Library);
+    let _ = runner.cast(spell).target_object(target).commit();
+    let mut events = Vec::new();
+    for _ in 0..10 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { .. }
+        ) {
+            break;
+        }
+        events.extend(runner.act(GameAction::PassPriority).expect("pass").events);
+    }
+    act_and_advance(
+        &mut runner,
+        &mut events,
+        GameAction::DecideOptionalEffect { accept: true },
+    );
+    choose_zones(&mut runner, &mut events, "Search graveyard and library");
+    let cards = offered(&runner);
+    assert_eq!(cards, copies);
+    refuses(&mut runner, vec![]);
+    refuses(&mut runner, cards.clone());
+    pick(&mut runner, &mut events, vec![copies[1]]);
+    done(&runner);
+    assert_eq!(zone_of(&runner, copies[1]), Zone::Hand);
+    assert_eq!(zone_of(&runner, copies[0]), Zone::Graveyard);
+    let moves = events
+        .iter()
+        .filter(|event| {
+            matches!(event, GameEvent::ZoneChanged { object_id, .. } if copies.contains(object_id))
+        })
+        .count();
+    assert_eq!(moves, 1);
+    assert_eq!(shuffles(&events), 1);
+}
+
+/// CR 608.2d: with three listed zones every non-empty set can be chosen, and only a chosen library
+/// is searched and shuffled.
+#[test]
+fn three_zone_searches_offer_every_set_of_zones() {
+    for card in ["Dark Supplicant", "Gate to the Afterlife"] {
+        for (option, zones) in [
+            ("Search hand", &[Zone::Hand][..]),
+            ("Search graveyard and hand", &[Zone::Graveyard, Zone::Hand]),
+            (
+                "Search graveyard, hand, and library",
+                &[Zone::Graveyard, Zone::Hand, Zone::Library],
+            ),
+        ] {
+            let (mut runner, mut events, copies) = three_zone_search(card, false);
+            assert_eq!(
+                zone_prompt(&runner),
+                (P0, OF_THREE.map(String::from).to_vec()),
+                "{card}"
+            );
+            choose_zones(&mut runner, &mut events, option);
+            let cards = offered(&runner);
+            assert_eq!(cards.len(), zones.len(), "{card}: {option}");
+            assert!(
+                cards
+                    .iter()
+                    .all(|id| zones.contains(&zone_of(&runner, *id))),
+                "{card}: {option}"
+            );
+            pick(&mut runner, &mut events, vec![cards[0]]);
+            done(&runner);
+            assert_eq!(zone_of(&runner, cards[0]), Zone::Battlefield, "{card}");
+            assert!(copies.contains(&cards[0]));
+            let library = usize::from(zones.contains(&Zone::Library));
+            assert_eq!(shuffles(&events), library, "{card}: {option}");
+            assert_eq!(searches(&events), library, "{card}: {option}");
+        }
+    }
+    let (runner, events, _) = three_zone_search("Dark Supplicant", true);
+    assert_eq!(
+        zone_prompt(&runner).1,
+        [
+            "Search graveyard and hand",
+            "Search graveyard",
+            "Search hand"
+        ]
+    );
+    assert_eq!(shuffles(&events), 0);
+}
+
+/// Dark Supplicant or Gate to the Afterlife activated, with one copy of the sought card in each of
+/// the graveyard, hand and library.
+fn three_zone_search(card: &str, muzzled: bool) -> (GameRunner, Vec<GameEvent>, Vec<ObjectId>) {
+    let mut scn = GameScenario::new();
+    scn.at_phase(Phase::PreCombatMain);
+    scn.add_card_to_library_top(P0, "Cover One");
+    scn.add_card_to_library_top(P0, "Cover Two");
+    if muzzled {
+        scn.add_artifact_from_oracle(P1, "Mindlock Orb", MINDLOCK);
+    }
+    let supplicant = card == "Dark Supplicant";
+    let copies: Vec<_> = (0..3)
+        .map(|_| {
+            if supplicant {
+                scn.add_creature_to_hand_from_oracle(P0, "Scion of Darkness", 6, 6, SCION)
+                    .id()
+            } else {
+                add_found(&mut scn, Found::Named("God-Pharaoh's Gift"))
+            }
+        })
+        .collect();
+    let spec = spec_named("Gate to the Afterlife");
+    let (source, clerics) = if supplicant {
+        let source = scn
+            .add_creature_from_oracle(
+                P0,
+                "Dark Supplicant",
+                1,
+                1,
+                "{T}, Sacrifice three Clerics: Search your graveyard, hand, and/or library for a card named Scion of Darkness and put it onto the battlefield. If you search your library this way, shuffle.",
+            )
+            .with_subtypes(vec!["Human", "Cleric"])
+            .id();
+        let clerics: Vec<_> = (0..3)
+            .map(|_| {
+                scn.add_creature(P0, "Cleric", 1, 1)
+                    .with_subtypes(vec!["Cleric"])
+                    .id()
+            })
+            .collect();
+        (source, clerics)
+    } else {
+        for i in 0..6 {
+            scn.add_creature_to_graveyard(P0, &format!("Graveyard Filler {i}"), 1, 1);
+        }
+        let source = scn
+            .add_artifact_from_oracle(P0, spec.name, spec.oracle)
+            .id();
+        (source, vec![])
+    };
+    scn.with_mana_pool(P0, pool());
+    let mut runner = scn.build();
+    runner.state_mut().active_player = P0;
+    move_to(&mut runner, copies[0], Zone::Graveyard);
+    move_to(&mut runner, copies[2], Zone::Library);
+    let mut activation = runner.activate(source, 0);
+    if !clerics.is_empty() {
+        activation = activation.pay_with(&clerics);
+    }
+    let mut events = activation.resolve().events().to_vec();
+    advance(&mut runner, &mut events);
+    (runner, events, copies)
+}
+
+/// CR 608.2c: "If you do, search" still holds after the zone choice.
+#[test]
+fn last_light_keeps_its_if_you_do_across_the_zone_choice() {
+    let mut scn = GameScenario::new();
+    scn.at_phase(Phase::PreCombatMain);
+    let spec = spec_named("Last Light of Durin's Day");
+    let source = scn
+        .add_enchantment_from_oracle(P0, spec.name, spec.oracle)
+        .id();
+    scn.with_counter(source, CounterType::Generic("quest".to_string()), 5);
+    let dragon = add_found(&mut scn, spec.found);
+    let mountain = scn.add_real_card(
+        P0,
+        "Mountain",
+        Zone::Hand,
+        shared_card_db().expect("integration card fixture"),
+    );
+    let mut runner = scn.build();
+    runner.state_mut().active_player = P0;
+    let card_id = runner.state().objects[&mountain].card_id;
+    let mut events = Vec::new();
+    act_and_advance(
+        &mut runner,
+        &mut events,
+        GameAction::PlayLand {
+            object_id: mountain,
+            card_id,
+        },
+    );
+    assert_eq!(
+        zone_prompt(&runner).1,
+        ["Search hand and library", "Search hand", "Search library"]
+    );
+    choose_zones(&mut runner, &mut events, "Search hand");
+    pick(&mut runner, &mut events, vec![dragon]);
+    done(&runner);
+    assert_eq!(zone_of(&runner, dragon), Zone::Battlefield);
+    assert_eq!(zone_of(&runner, source), Zone::Graveyard);
+    assert_eq!(shuffles(&events), 0);
+}
+
+/// CR 608.2d: the target player of Auditore Ambush is the searcher, so they choose the zones. The
+/// shuffle isn't asserted: the parser drops its condition.
+#[test]
+fn auditore_ambush_asks_the_searching_player() {
+    let mut scn = GameScenario::new();
+    scn.at_phase(Phase::PreCombatMain);
+    scn.add_card_to_library_top(P1, "Their Cover");
+    let spell = scn
+        .add_spell_to_hand_from_oracle(P0, "Auditore Ambush", false, AUDITORE)
+        .with_mana_cost(printed_cost(
+            2,
+            &[ManaCostShard::Blue, ManaCostShard::Black],
+        ))
+        .id();
+    scn.with_mana_pool(P0, pool());
+    let mut runner = scn.build();
+    runner.state_mut().active_player = P0;
+    let _ = runner.cast(spell).modes(&[1]).target_player(P1).commit();
+    let mut events = Vec::new();
+    advance(&mut runner, &mut events);
+    assert_eq!(
+        zone_prompt(&runner),
+        (P1, EITHER.map(String::from).to_vec())
+    );
+    choose_zones(&mut runner, &mut events, "Search graveyard");
+    done(&runner);
 }

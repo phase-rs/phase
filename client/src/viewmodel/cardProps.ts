@@ -1,9 +1,15 @@
 import type { ParseKeys } from "i18next";
 import type { AttachTarget, CardType, GameObject, Keyword, ManaColor, ObjectId } from "../adapter/types";
+import type { GameMode } from "../stores/gameStore";
 import { isChangeling } from "./keywordProps";
 
 const ROMAN = ["", "I", "II", "III", "IV", "V"] as const;
 export const FACE_DOWN_CARD_NAME = "Face-down card";
+
+/** A hand card its watcher may not see shows a back, as every other player's does. A seated player's own hand never does. */
+export function isWatchedCardBack(obj: Pick<GameObject, "display_visible_to_viewer">, gameMode: GameMode | null): boolean {
+  return gameMode === "spectate" && obj.display_visible_to_viewer !== true;
+}
 
 /**
  * Whether the engine's viewer-scoped projection requires rendering this card
@@ -12,6 +18,10 @@ export const FACE_DOWN_CARD_NAME = "Face-down card";
  */
 export function shouldRenderCardBack(obj: Pick<GameObject, "face_down" | "display_visible_to_viewer"> | undefined): boolean {
   return obj?.face_down === true && obj.display_visible_to_viewer !== true;
+}
+/** Whether an object shows the card called `name` in the open: a name from the past must not lead to a card that is hidden now. */
+export function isOpenlyNamed(obj: Pick<GameObject, "face_down" | "name" | "back_face">, name: string): boolean {
+  return !obj.face_down && (obj.name === name || obj.back_face?.name === name);
 }
 /** Convert a small integer (1–5) to a Roman numeral string. Values outside the
  *  table fall back to the arabic numeral for a positive integer, or "" for a
@@ -56,7 +66,7 @@ export interface PTDisplay {
 }
 
 /**
- * CR 701.42a + CR 712.4a: a melded permanent is one object represented by both
+ * CR 701.42a + CR 713.1a: a melded permanent is one object represented by both
  * cards of a meld pair, whose back faces combine into one oversized card face.
  * Keyed on the engine's `merge_kind`, never inferred from names or components.
  */
@@ -194,7 +204,7 @@ export function formatCounterTooltip(
 ): string {
   const label = formatCounterType(type);
   if (translate) {
-    // CR 732.2a / CR 701.34a: an unbounded counter renders `∞` on the badge, so its
+    // CR 733.2a / CR 701.34a: an unbounded counter renders `∞` on the badge, so its
     // tooltip summary must say "unbounded" rather than interpolate the finite count.
     if (isUnbounded) {
       return translate("counterTooltip.summaryUnbounded", {
@@ -233,7 +243,7 @@ export function formatTypeLine(cardTypes: CardType, keywords?: Keyword[]): strin
 
 /**
  * True when `obj`'s stored `back_face` is a SEPARATELY PRINTED face the UI can
- * present on its own — a CR 712 transform/modal/meld back face, or an
+ * present on its own — a CR 712 transform/modal or CR 713 meld back face, or an
  * Adventure/Omen/Prepare alternative spell.
  *
  * False for CR 710 Kamigawa flip cards. Their alternative half is printed
@@ -248,7 +258,7 @@ export function formatTypeLine(cardTypes: CardType, keywords?: Keyword[]): strin
 export function hasOtherPrintedFace(
   obj: Pick<GameObject, "back_face" | "face_down">,
 ): boolean {
-  // CR 712.16: a double-faced permanent can't be face down — a face-down
+  // CR 712.13: a double-faced permanent can't be turned face down — a face-down
   // permanent's `back_face` is its STORED REAL FACE (morph/manifest), not
   // another printed face, so it must not raise the DFC affordance (#7547).
   return (
@@ -256,6 +266,27 @@ export function hasOtherPrintedFace(
     obj.back_face != null &&
     obj.back_face.layout_kind !== "Flip"
   );
+}
+
+/**
+ * The other face of a double-faced `obj` (CR 712) when `faceName` names it, else
+ * null: the face now up is the one to show. A surface that names a card passes the
+ * name it shows, because the object can turn over while that name stays on screen.
+ * Adventure and split halves share one image, and a meld back has no image under
+ * its front card's oracle id, so naming one changes nothing.
+ */
+export function namedOtherFace(
+  obj: Pick<GameObject, "name" | "back_face" | "face_down">,
+  faceName: string | null | undefined,
+): NonNullable<GameObject["back_face"]> | null {
+  const other = obj.back_face;
+  return other != null
+    && (other.layout_kind === "Transform" || other.layout_kind === "Modal")
+    && obj.face_down !== true
+    && faceName === other.name
+    && faceName !== obj.name
+    ? other
+    : null;
 }
 
 export function computePTDisplay(obj: GameObject): PTDisplay | null {

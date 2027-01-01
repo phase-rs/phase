@@ -1168,9 +1168,9 @@ fn lore_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .unwrap_or(0)
 }
 
-/// R-MR — CR 707.2 + CR 611.2e + CR 613.1f + CR 714.3a: the Bears enters as a copy of Summon:
+/// R-MR — CR 707.2 + CR 611.2e + CR 613.1f + CR 715.3a: the Bears enters as a copy of Summon:
 /// Fenrir, and Xu-Ifit's rider removes the copied Saga's intrinsic "enters with a lore counter"
-/// ability with the entry, so it enters with no lore counter. CR 714.4 + Summon: Fenrir ruling
+/// ability with the entry, so it enters with no lore counter. CR 715.4 + Summon: Fenrir ruling
 /// (2025-06-06): a Saga that has lost all its chapter abilities is not sacrificed.
 #[test]
 fn xu_ifit_returned_bears_copying_fenrir_enters_without_lore() {
@@ -1210,7 +1210,7 @@ fn xu_ifit_returned_bears_copying_fenrir_enters_without_lore() {
 }
 
 /// R-MRc — control: with Zombify, the Bears enters as a copy of Summon: Fenrir with one lore
-/// counter (CR 714.3a); chapter I (CR 714.2b) finds no basic land, and the Saga stays.
+/// counter (CR 715.3a); chapter I (CR 715.2b) finds no basic land, and the Saga stays.
 #[test]
 fn zombify_returned_bears_copying_fenrir_enters_with_lore() {
     let (mut runner, zombify, _mystic, bears) = mystic_fenrir_board(Returner::Zombify);
@@ -1613,6 +1613,7 @@ fn change_zone_choice(
         duration: None,
         performed_by: None,
         privacy_zones: None,
+        entry_withheld: None,
     }
 }
 

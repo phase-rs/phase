@@ -1,11 +1,13 @@
 // CR 601.3 — casting/activation restriction statics.
 
 use nom::bytes::complete::take_till;
-use nom::combinator::opt;
-use nom::sequence::{pair, preceded};
+use nom::character::complete::char;
+use nom::combinator::{all_consuming, opt, verify};
+use nom::sequence::{delimited, pair, preceded, terminated};
 
 use crate::parser::oracle_condition::parse_restriction_condition;
 use crate::types::ability::TurnWindow;
+use crate::types::statics::RuleModExemptionAction;
 
 #[allow(unused_imports)]
 use super::prelude::*;
@@ -68,7 +70,9 @@ pub(crate) fn parse_cast_and_activate_only_during(
 }
 
 /// CR 704.5j: Parse a "the \"legend rule\" doesn't apply [to <scope> you control]"
-/// static-ability line into a `LegendRuleDoesntApply` definition.
+/// static-ability line into a
+/// `StaticMode::RuleModExemption { action: RuleModExemptionAction::LegendRule }`
+/// definition.
 ///
 /// - Global form ("the legend rule doesn't apply.") → `affected: None`
 ///   (Mirror Gallery).
@@ -90,7 +94,10 @@ pub(crate) fn parse_legend_rule_exemption(
     // Global form: nothing (or just the sentence terminator) follows.
     if rest.lower.trim().trim_end_matches('.').trim().is_empty() {
         return Some(
-            StaticDefinition::new(StaticMode::LegendRuleDoesntApply).description(text.to_string()),
+            StaticDefinition::new(StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::LegendRule,
+            })
+            .description(text.to_string()),
         );
     }
 
@@ -98,10 +105,111 @@ pub(crate) fn parse_legend_rule_exemption(
     let scope = nom_tag_tp(&rest, " to ")?;
     let affected = parse_legend_rule_scope(&scope)?;
     Some(
-        StaticDefinition::new(StaticMode::LegendRuleDoesntApply)
-            .affected(affected)
-            .description(text.to_string()),
+        StaticDefinition::new(StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule,
+        })
+        .affected(affected)
+        .description(text.to_string()),
     )
+}
+
+/// CR 704.5i: Parse "Planeswalkers you control aren't put into their owners'
+/// graveyards for having 0 loyalty." (Sanctum Lurker) into a
+/// `StaticMode::RuleModExemption { action: RuleModExemptionAction::ZeroLoyalty }`
+/// static whose controller-scoped affected filter names the planeswalkers the
+/// source's controller controls.
+///
+/// Anchored on the full subject + predicate: conditional or compound variants
+/// fall through rather than being broadened past what the card says.
+pub(crate) fn parse_zero_loyalty_exemption(
+    tp: &TextPair<'_>,
+    text: &str,
+) -> Option<StaticDefinition> {
+    let rest = nom_tag_tp(tp, "planeswalkers you control")?;
+    fn parse_predicate(input: &str) -> OracleResult<'_, ()> {
+        all_consuming(value(
+            (),
+            terminated(
+                (
+                    tag(" aren"),
+                    nom_condition::parse_apostrophe,
+                    tag("t put into their owners"),
+                    nom_condition::parse_apostrophe,
+                    tag(" graveyards for having 0 loyalty"),
+                ),
+                opt(tag(".")),
+            ),
+        ))
+        .parse(input)
+    }
+    parse_predicate(rest.lower.trim_end()).ok()?;
+    Some(
+        StaticDefinition::new(StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLoyalty,
+        })
+        .affected(TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Planeswalker).controller(ControllerRef::You),
+        ))
+        .description(text.to_string()),
+    )
+}
+
+/// CR 704.5a + CR 704.5b + CR 402.2: Parse "you|players [have no maximum hand
+/// size and] don't lose the game for <reason>" into an optional
+/// `NoMaximumHandSize` static followed by the one loss exemption the reason
+/// names: "having 0 or less life" (Phyrexian Unlife class) or "drawing from an
+/// empty library" (Mine, Mine, Mine!).
+///
+/// The clause switches off one state-based action, so it never lowers to
+/// `CantLoseTheGame`. Anchored on the whole line: an unknown subject or reason
+/// returns `None` instead of a broader protection.
+pub(crate) fn parse_loss_exemption_statics(
+    text: &str,
+    lower: &str,
+) -> Option<Vec<StaticDefinition>> {
+    fn parse_line(
+        input: &str,
+    ) -> OracleResult<'_, (TargetFilter, Option<()>, RuleModExemptionAction)> {
+        all_consuming(terminated(
+            (
+                alt((
+                    value(
+                        TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
+                        tag("you "),
+                    ),
+                    value(TargetFilter::Player, tag("players ")),
+                )),
+                opt(value((), tag("have no maximum hand size and "))),
+                preceded(
+                    (
+                        tag("don"),
+                        nom_condition::parse_apostrophe,
+                        tag("t lose the game for "),
+                    ),
+                    alt((
+                        value(
+                            RuleModExemptionAction::ZeroLife,
+                            tag("having 0 or less life"),
+                        ),
+                        value(
+                            RuleModExemptionAction::EmptyLibraryDraw,
+                            tag("drawing from an empty library"),
+                        ),
+                    )),
+                ),
+            ),
+            opt(tag(".")),
+        ))
+        .parse(input)
+    }
+
+    let (_, (affected, hand_size, action)) = parse_line(lower.trim_end()).ok()?;
+    let exemption = StaticDefinition::new(StaticMode::RuleModExemption { action })
+        .affected(affected.clone())
+        .description(text.to_string());
+    let hand_size = hand_size
+        .map(|()| lower_rule_static(RuleStaticPredicate::NoMaximumHandSize, None, affected, text));
+    Some(hand_size.into_iter().chain([exemption]).collect())
 }
 
 /// CR 704.5j: Resolve the `<scope>` noun phrase of a legend-rule exemption
@@ -244,6 +352,85 @@ pub(crate) fn is_bare_cant_be_countered_clause(lower: &str) -> bool {
     ))
     .parse(lower)
     .is_ok()
+}
+
+/// CR 604.1: the gate of a spell's own static line. X there is the X announced for
+/// the spell (CR 107.3a + CR 107.3i), read from the spell object as `CostXPaid`;
+/// every other gate goes to the shared static condition grammar.
+fn parse_self_spell_gate(gate_text: &str) -> Option<StaticCondition> {
+    let lower = gate_text.to_lowercase();
+    let threshold = nom_parse_lower(&lower, |input| {
+        all_consuming(nom_condition::parse_announced_x_threshold).parse(input)
+    });
+    match threshold {
+        Some((comparator, amount)) => Some(StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::CostXPaid,
+            },
+            comparator,
+            rhs: QuantityExpr::Fixed {
+                value: i32::try_from(amount).ok()?,
+            },
+        }),
+        None => parse_static_condition(gate_text),
+    }
+}
+
+/// nom: "<this spell> can't be countered and the damage can't be prevented[.]", with
+/// nothing after it. The first clause must name the spell itself.
+fn parse_uncounterable_unpreventable_clause(input: &str) -> OracleResult<'_, TargetFilter> {
+    all_consuming(terminated(
+        verify(nom_target::parse_self_reference, |subject| {
+            matches!(subject, TargetFilter::SelfRef)
+        }),
+        (
+            tag(" can't be countered and the damage "),
+            alt((tag("can't"), tag("cannot"))),
+            tag(" be prevented"),
+            opt(tag(".")),
+        ),
+    ))
+    .parse(input)
+}
+
+/// CR 101.2 + CR 113.6 + CR 604.2 + CR 615.12: "[If <gate>, ]this spell can't be
+/// countered and the damage can't be prevented." (Banefire; Demonfire behind
+/// "Hellbent — "). One static line of the spell states two prohibitions under one
+/// gate, so it yields two definitions that share the condition. Both function on the
+/// stack: `CantBeCountered` by the CR 113.6g default its self-reference already
+/// has, the damage half by naming the zone, because a self-referential
+/// `DamagePreventionDisabled` without zones belongs to a permanent.
+///
+/// Atomic: a gate that doesn't type yields `None`, which leaves the line to the
+/// single-return "can't be countered" arm and its coverage-visible marker.
+pub(crate) fn parse_self_spell_uncounterable_unpreventable_statics(
+    text: &str,
+) -> Option<Vec<StaticDefinition>> {
+    let lower = text.to_lowercase();
+    let tp = TextPair::new(text, &lower);
+    let (gate_text, body) = split_leading_if_gate(&tp);
+    let subject = nom_parse_lower(body.lower, parse_uncounterable_unpreventable_clause)?;
+    let gate = match gate_text {
+        Some(gate_text) => Some((parse_self_spell_gate(gate_text)?, gate_text)),
+        None => None,
+    };
+
+    let uncounterable = StaticDefinition::new(StaticMode::CantBeCountered);
+    let unpreventable =
+        StaticDefinition::new(StaticMode::DamagePreventionDisabled { combat_scope: None })
+            .active_zones(vec![Zone::Stack]);
+    Some(
+        [uncounterable, unpreventable]
+            .into_iter()
+            .map(|def| {
+                let mut def = def.affected(subject.clone()).description(text.to_string());
+                if let Some((condition, gate_text)) = &gate {
+                    attach_gated_condition(&mut def, condition.clone(), gate_text);
+                }
+                def
+            })
+            .collect(),
+    )
 }
 
 /// Parse the subject of "X can't be countered" lines.
@@ -483,9 +670,9 @@ pub(crate) fn parse_filter_scoped_cant_be_activated(
 /// possessive type phrase ("planeswalkers'") is parsed generically via the shared
 /// `nom_target::parse_type_phrase`, so `source_filter = Typed(Planeswalker)` for
 /// this card and the same combinator would emit any other possessive type. That
-/// permanent axis is belt-and-suspenders: paired with `kind = Some(Loyalty)` it
-/// also declines to block a theoretical non-planeswalker granted a loyalty
-/// ability. `kind = Some(Loyalty)` narrows to loyalty abilities only (CR 606.2:
+/// permanent axis is required: paired with `kind = Some(Loyalty)` it leaves
+/// alone a loyalty ability of a permanent that isn't a planeswalker (CR 606.3;
+/// Grand Master of Flowers at seven loyalty). `kind = Some(Loyalty)` narrows to loyalty abilities only (CR 606.2:
 /// an activated ability with a loyalty symbol in its cost); runtime
 /// classification routes through the single-authority `is_loyalty_ability_cost`
 /// in `casting.rs::is_blocked_by_cant_be_activated`.
@@ -688,7 +875,7 @@ pub(crate) fn is_control_players_during_own_library_search(lower: &str) -> bool 
     .is_some()
 }
 
-/// CR 723.1a + CR 723.5: Parse the class that controls scoped players only
+/// CR 724.1a + CR 724.5: Parse the class that controls scoped players only
 /// while they search their own libraries. The scope remains parameterized so
 /// this is an engine building block rather than an Opposition Agent special
 /// case.
@@ -1456,7 +1643,7 @@ fn parse_relative_count_prohibition_frame(
 /// spell-type move together and are the SAME `TypeFilter` in each emitted static
 /// (the caller enforces `count_type == spell_type`). Mirrors the
 /// one-static-per-listed-item pattern of `parse_keyword_grant_from_exiled_object_static`
-/// (Rayami) and `parse_color_conditional_keyword_grants` (Scion of Draco).
+/// (Rayami) and `parse_recipient_qualified_grant_static` (Scion of Draco).
 pub(crate) fn parse_relative_count_typed_cast_prohibitions(
     text: &str,
 ) -> Option<Vec<StaticDefinition>> {
@@ -1598,13 +1785,25 @@ pub(crate) fn parse_cant_cast_type_spells(
         return attach_parsed_static_gate(def, gate_condition_text);
     }
 
-    // --- "spells with the same name as ..." ---
-    // CR 101.2: "can't cast spells with the same name as [reference]" — approximate as
-    // blanket prohibition; the name-matching filter is too dynamic for static representation.
-    if nom_tag_lower(trimmed, trimmed, "spells with the same name as ").is_some() {
-        let def =
-            StaticDefinition::new(StaticMode::CantBeCast { who }).description(text.to_string());
-        return attach_parsed_static_gate(def, gate_condition_text);
+    // --- "spells with the same name as the exiled card / a card exiled with ~" ---
+    // CR 101.2 + CR 601.3 + CR 607.2a: only spells sharing a name with a card
+    // linked as exiled with the source are prohibited. The referent grammar is
+    // the shared `parse_same_name_suffix`; any other referent is declined here,
+    // never widened to a prohibition on every spell.
+    if let Some(rest) = nom_tag_lower(trimmed, trimmed, "spells") {
+        if let Ok((tail, prop @ FilterProp::SameNameAsExiledBySource)) =
+            crate::parser::oracle_target::parse_same_name_suffix(rest)
+        {
+            if tail.trim().is_empty() {
+                let def = StaticDefinition::new(StaticMode::CantBeCast { who })
+                    .affected(TargetFilter::Typed(TypedFilter {
+                        properties: vec![prop],
+                        ..TypedFilter::default()
+                    }))
+                    .description(text.to_string());
+                return attach_parsed_static_gate(def, gate_condition_text);
+            }
+        }
     }
 
     // --- "spells with even mana values" / "spells with odd mana values" ---
@@ -3020,7 +3219,7 @@ const EXCLUSIVE_CAST_PERMISSION_RIDER: &str = ", but not from anywhere else";
 /// source is.
 ///
 /// Fails closed: the head must lower to the card's OWN, unlimited, rider-free,
-/// duration-free cast permission ([`own_unlimited_cast_permission_zones`]).
+/// duration-free cast permission ([`StaticDefinition::own_unlimited_cast_permission_zones`]).
 /// Any other head returns `None`, and the line keeps the permission parser's
 /// refusal of the residual rider.
 pub(crate) fn try_parse_exclusive_own_cast_permission(
@@ -3052,58 +3251,86 @@ pub(crate) fn try_parse_exclusive_own_cast_permission(
         return None;
     }
     let def = try_parse_graveyard_cast_permission(&head, &head_lower)?;
-    let (zones, pool) = own_unlimited_cast_permission_zones(&def)?;
+    let (zones, pool) = def.own_unlimited_cast_permission_zones()?;
     Some((
         def.description(text.to_string()),
         crate::types::ability::CastingRestriction::OnlyFromZones { zones, pool },
     ))
 }
 
-/// CR 601.3 + CR 113.6f: the zones of a card's OWN unlimited, rider-free cast
-/// permission ("You may cast this card from your graveyard [or from exile]"),
-/// with the permission's graveyard pool (CR 109.5: "your graveyard" is the
-/// caster's), or `None` for any other permission. The pool travels with the
-/// zones so the restriction keeps "your", not only "graveyard". The mode is
-/// destructured without `..`
-/// so a new permission rider must be classified here before it compiles: a
-/// rider the exclusivity clause does not account for must refuse, not ride
-/// along unexamined.
-fn own_unlimited_cast_permission_zones(
-    def: &StaticDefinition,
-) -> Option<(Vec<Zone>, GraveyardPermissionPool)> {
-    let StaticMode::GraveyardCastPermission {
-        frequency,
-        play_mode,
-        graveyard_destination_replacement,
-        extra_cost,
-        enters_with_counter,
-        enter_tapped,
-        required_cast_keyword,
-        pool,
-        cast_limit,
-        mana_spend_permission,
-        enters_modifications,
-    } = &def.mode
-    else {
+/// CR 601.3 + CR 113.6f: "(Cast only from <zones>. Then exile it.)" — a
+/// whole-line parenthetical that is a face's only statement of its own cast-zone
+/// rule (Dark Tutor, the Adventure face of Hela, Mistress of Darkness). Its
+/// Vengeance spell type has no Comprehensive Rules entry, so unlike a keyword's
+/// reminder text the parenthesis restates no rule defined elsewhere: it is the
+/// rule.
+///
+/// The same two rules as Haakon's "You may cast this card from <zones>, but not
+/// from anywhere else" ([`try_parse_exclusive_own_cast_permission`]), with the
+/// same lowering: the face's own unlimited cast permission for those zones
+/// ([`own_unlimited_cast_permission`]) plus a [`CastingRestriction::OnlyFromZones`]
+/// that confines every cast of the face to them (CR 113.6f: it functions in every
+/// zone). Dark Tutor's printed "Then exile it." supplies the exile instruction.
+/// The stack reuses the Adventure exile destination for this Vengeance spell.
+/// Every printed member is an Adventure face, whose
+/// own permission the engine reads when the card is cast as an Adventure
+/// (CR 716.3a).
+///
+/// Fails closed on the zone: the engine reads an Adventure face's own permission
+/// only from its owner's graveyard (`casting::adventure_face_own_graveyard_permission`),
+/// so a rule naming exile declines and stays reminder text rather than parsing
+/// to a permission no cast route reads.
+///
+/// [`CastingRestriction::OnlyFromZones`]: crate::types::ability::CastingRestriction::OnlyFromZones
+pub(crate) fn try_parse_parenthesized_own_cast_zone_rule(
+    line: &str,
+) -> Option<(StaticDefinition, crate::types::ability::CastingRestriction)> {
+    let text = line.trim();
+    let lower = text.to_lowercase();
+    let (_, zones) = all_consuming(delimited(
+        char::<_, OracleError<'_>>('('),
+        terminated(
+            preceded(tag("cast only "), parse_cast_permission_zone_tail),
+            tag(". then exile it."),
+        ),
+        char(')'),
+    ))
+    .parse(lower.as_str())
+    .ok()?;
+    if zones != [Zone::Graveyard] {
         return None;
-    };
-    let own_unlimited = *frequency == CastFrequency::Unlimited
-        && *play_mode == CardPlayMode::Cast
-        && graveyard_destination_replacement.is_none()
-        && extra_cost.is_none()
-        && enters_with_counter.is_none()
-        && enter_tapped.is_unspecified()
-        && required_cast_keyword.is_none()
-        && *pool == GraveyardPermissionPool::OwnGraveyard
-        && *cast_limit == PermissionCastLimit::Unlimited
-        && mana_spend_permission.is_none()
-        && enters_modifications.is_empty()
-        && def.affected == Some(TargetFilter::SelfRef)
-        && def.condition.is_none()
-        && def.per_player_condition.is_none()
-        && def.modifications.is_empty()
-        && !def.active_zones.is_empty();
-    own_unlimited.then(|| (def.active_zones.clone(), *pool))
+    }
+    let pool = GraveyardPermissionPool::OwnGraveyard;
+    Some((
+        own_unlimited_cast_permission(zones.clone(), pool).description(text.to_string()),
+        crate::types::ability::CastingRestriction::OnlyFromZones { zones, pool },
+    ))
+}
+
+/// CR 601.3 + CR 113.6b: a card's own unlimited, rider-free permission to cast
+/// it from `zones` — the shape [`try_parse_graveyard_cast_permission`] builds
+/// for "You may cast this card from <zones>." and
+/// [`StaticDefinition::own_unlimited_cast_permission_zones`] accepts. The ability states the zones
+/// it functions from (CR 113.6b), so they are its active zones.
+fn own_unlimited_cast_permission(
+    zones: Vec<Zone>,
+    pool: GraveyardPermissionPool,
+) -> StaticDefinition {
+    StaticDefinition::new(StaticMode::GraveyardCastPermission {
+        frequency: CastFrequency::Unlimited,
+        play_mode: CardPlayMode::Cast,
+        graveyard_destination_replacement: None,
+        extra_cost: None,
+        enters_with_counter: None,
+        enter_tapped: Default::default(),
+        required_cast_keyword: None,
+        pool,
+        cast_limit: PermissionCastLimit::Unlimited,
+        mana_spend_permission: None,
+        enters_modifications: Default::default(),
+    })
+    .affected(TargetFilter::SelfRef)
+    .active_zones(zones)
 }
 
 /// CR 601.2f: Outcome of matching the "by <cost> in addition to … other costs"
@@ -4215,6 +4442,7 @@ pub(crate) fn try_parse_counter_linked_exile_play_permission(
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::Owned { .. }
         | FilterProp::Another
@@ -4259,6 +4487,7 @@ pub(crate) fn try_parse_counter_linked_exile_play_permission(
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::WasKicked
         // Counter-adjacent near-misses: neither keys the pool. `Modified`
@@ -4278,6 +4507,7 @@ pub(crate) fn try_parse_counter_linked_exile_play_permission(
         | FilterProp::PrepareSpell
         | FilterProp::TargetsOnly { .. }
         | FilterProp::Targets { .. }
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
         | FilterProp::Other { .. } => None,
     });
@@ -5741,9 +5971,13 @@ mod cast_permission_enter_tapped_tests {
             .active_zones(vec![Zone::Graveyard])
         };
         assert!(
-            own_unlimited_cast_permission_zones(&own(EtbTapState::Unspecified)).is_some(),
+            own(EtbTapState::Unspecified)
+                .own_unlimited_cast_permission_zones()
+                .is_some(),
             "reach guard: the rider-free own permission is accepted"
         );
-        assert!(own_unlimited_cast_permission_zones(&own(EtbTapState::Tapped)).is_none());
+        assert!(own(EtbTapState::Tapped)
+            .own_unlimited_cast_permission_zones()
+            .is_none());
     }
 }

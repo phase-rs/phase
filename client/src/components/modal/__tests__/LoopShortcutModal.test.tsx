@@ -33,19 +33,44 @@ import {
   buildRespondToShortcutWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
-import { DeclareShortcutModal, RespondToShortcutModal } from "../LoopShortcutModal.tsx";
+import { GAME_Z_LAYER } from "../../../constants/ui.ts";
+import { DialogHost } from "../DialogHost.tsx";
+import {
+  DeclareShortcutModal,
+  RespondToShortcutModal,
+  RespondToShortcutWatchOverlay,
+} from "../LoopShortcutModal.tsx";
 
-// The pin route leaves through `dispatchInteraction`; the count-only route leaves through the
-// store's own `dispatch`. Both are observed by every routing row, so a regression in either
+// The pin route leaves through `dispatchInteraction`; the count-only route leaves through
+// `dispatchAction`. Both are observed by every routing row, so a regression in either
 // direction fires. The rest of the module is left ORIGINAL, so the preview seam the rows below
 // drive is the real implementation.
+const dispatchMock = vi.hoisted(() => vi.fn());
+// The dispatch pipeline's idle state, driven by the rows.
+const dispatchIdle = vi.hoisted(() => {
+  let idle = true;
+  const listeners = new Set<() => void>();
+  return {
+    read: () => idle,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    set: (value: boolean) => {
+      idle = value;
+      for (const listener of listeners) listener();
+    },
+  };
+});
 vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../game/dispatch.ts")>()),
-  dispatchAction: vi.fn(),
+  dispatchAction: dispatchMock,
   dispatchInteraction: vi.fn(),
+  isDispatchIdle: dispatchIdle.read,
+  subscribeDispatchIdle: dispatchIdle.subscribe,
 }));
-
-const dispatchMock = vi.fn();
 
 const useManaSymbolImage = vi.hoisted(() => vi.fn());
 
@@ -366,7 +391,7 @@ function seed(
     waiting_for: waitingFor,
     ...overrides,
   });
-  setGameStoreForTest({ gameState, waitingFor, dispatch: dispatchMock, viewerInteraction });
+  setGameStoreForTest({ gameState, waitingFor, viewerInteraction });
 }
 
 describe("LoopShortcutModal", () => {
@@ -426,12 +451,12 @@ describe("LoopShortcutModal", () => {
       type: "DeclareShortcut",
       data: { count: { Fixed: 1 }, template: null },
     });
-    // §1b (`fixedCount_one`): CR 732.2b makes a proposal an upper bound, so the modal says
+    // §1b (`fixedCount_one`): CR 733.2b makes a proposal an upper bound, so the modal says
     // "at most" — the ruled wording. Fails against the pre-§1b catalog ("Repeat once.").
     expect(screen.getByText("Repeat at most once.")).toBeInTheDocument();
   });
 
-  // §1b (`fixedCount_other`, CR 732.2c): post-fix the object-growth offer seeds
+  // §1b (`fixedCount_other`, CR 733.2c): post-fix the object-growth offer seeds
   // Fixed(MAX_SHORTCUT_CYCLES), and the modal echoes it verbatim — so the ceiling must render with
   // the "at most" wording. Covers the other plural leaf and the {{count}} interpolation; the
   // pre-§1b catalog renders "Repeat 1000 times." and fails.
@@ -467,7 +492,7 @@ describe("LoopShortcutModal", () => {
     });
   });
 
-  // T3b (CR 732.2a): the declare modal offers a Decline control that dispatches the
+  // T3b (CR 733.2a): the declare modal offers a Decline control that dispatches the
   // payloadless DeclineShortcut — suggesting a shortcut is optional. Distinct from the
   // opponent-side Shorten; this is the controller declining their own auto-offer.
   it("dispatches DeclineShortcut on decline (T3b)", () => {
@@ -635,7 +660,7 @@ describe("LoopShortcutModal", () => {
     expect(screen.getByRole("spinbutton")).toHaveValue("5");
   });
 
-  // BL-1 (CR 732.2a), BOTH arms: Decline is offered iff the engine's `allowDecline` says so. The
+  // BL-1 (CR 733.2a), BOTH arms: Decline is offered iff the engine's `allowDecline` says so. The
   // false arm asserts Confirm is still present, so "no Decline button" cannot pass by the modal
   // having failed to render.
   it("renders Decline only when the engine allows it (BL-1)", () => {
@@ -741,7 +766,7 @@ describe("LoopShortcutModal", () => {
     expect(screen.getByText("-40 life — P2")).toBeInTheDocument();
   });
 
-  // CR 732.2a: the outcome line renders the ENGINE's projection for the selected ending and never
+  // CR 733.2a: the outcome line renders the ENGINE's projection for the selected ending and never
   // the raw classification. The raw certificate below classifies lethal damage every time; only
   // the published `outcome` decides what the dialog states.
   it("states only the outcome the engine projects for the selected ending", () => {
@@ -834,7 +859,7 @@ describe("LoopShortcutModal", () => {
   const placeBox = () => screen.getByRole("spinbutton", { name: "Number of iterations" });
   const shortenButton = () => screen.getByRole("button", { name: "Shorten it" });
 
-  // T5: CR 732.2b — the responder names a place and the dispatch carries THAT place. 2 is neither
+  // T5: CR 733.2b — the responder names a place and the dispatch carries THAT place. 2 is neither
   // end of the published window nor anything derivable from the count, so a modal dispatching a
   // constant place — which is what this row asserted before the control existed — fails here.
   it("dispatches Shorten at the place the responder named (T5)", () => {
@@ -959,7 +984,7 @@ describe("LoopShortcutModal", () => {
     expect(placeBox()).toHaveValue("2");
   });
 
-  // R3: CR 732.2b — an empty published range holds no place to name, which is the shape a
+  // R3: CR 733.2b — an empty published range holds no place to name, which is the shape a
   // zero-count proposal projects: a floor above the ceiling. No control is offered at all and
   // Accept is the only response. The bounded seed is the reach guard — the same component
   // renders both controls on it, so the absences are the range's doing.
@@ -1000,7 +1025,7 @@ describe("LoopShortcutModal", () => {
     });
   });
 
-  // ── CR 732.2b: what the responding opponent SEES ─────────────────────────────────────────
+  // ── CR 733.2b: what the responding opponent SEES ─────────────────────────────────────────
   //
   // T4 above seeds `viewerInteraction: null`, which is the degrade path, and is the standing
   // instrument that the base three lines are the shipped ones.
@@ -1016,7 +1041,7 @@ describe("LoopShortcutModal", () => {
   // renders and fails the second half. -13 and -29 are reachable by no arithmetic over the
   // other published fields (count 7, segments 2 and 5).
   //
-  // CR 732.2a + CR 732.2b: the allocation rows are asserted IN ORDER — that order IS the
+  // CR 733.2a + CR 733.2b: the allocation rows are asserted IN ORDER — that order IS the
   // announced sequence for the decision they partition, which is why the modal states no order
   // lines beside them, and it is the object the responder names a place in. Distinct seats and
   // distinct magnitudes, so a reversal is a different list.
@@ -1092,7 +1117,7 @@ describe("LoopShortcutModal", () => {
   // Hostile: TWO announced-target decisions. The allocation is stated over the one the engine
   // NAMES — so that decision's order is already the allocation lines' own order — and every other
   // one carries no allocation and must state its order. A renderer reading only the first
-  // `targets` point shows the responder half the proposal, which is the object CR 732.2b gives
+  // `targets` point shows the responder half the proposal, which is the object CR 733.2b gives
   // them a right to shorten.
   it("states every announced-target decision, not just the first", () => {
     const points = [statementTargetsPoint(0, ["r0", "r1"]), statementTargetsPoint(1, ["r2", "r3"])];
@@ -1194,7 +1219,7 @@ describe("LoopShortcutModal", () => {
     expect(screen.queryByText(/^Repeating /)).not.toBeInTheDocument();
   });
 
-  // CR 732.2b: the replacement order a declaration names is stated in the engine's own candidate
+  // CR 733.2b: the replacement order a declaration names is stated in the engine's own candidate
   // order, beside the announced-target order rows.
   it("states a declared replacement order in the order the engine publishes it", () => {
     for (const [ids, first, second] of [
@@ -2360,7 +2385,6 @@ function seedPreviewOffer(store: StoreOverrides = {}) {
   setGameStoreForTest({
     gameState: buildGameState({ objects: {}, priority_player: 0, waiting_for: waitingFor }),
     waitingFor,
-    dispatch: dispatchMock,
     viewerInteraction: shortcutInteraction(
       {
         count: fixedCount(1, 5, 5),
@@ -3073,5 +3097,181 @@ describe("LoopShortcutModal period statement", () => {
         expect(screen.getByText(/custom distribution/i)).toBeInTheDocument();
       }
     }
+  });
+});
+
+const IN_FLIGHT = "Updating the game…";
+const SHORTEN_EXPLAIN =
+  "If you shorten it, the place you name becomes the new ending point. If the shortcut ends there, you must make a different game choice than the one proposed; you don't have to choose it now.";
+
+describe("LoopShortcutModal — in-flight status, Shorten line and read-only view", () => {
+  beforeEach(() => {
+    dispatchMock.mockReset();
+    vi.mocked(dispatchInteraction).mockReset();
+  });
+  afterEach(() => {
+    act(() => dispatchIdle.set(true));
+    cleanup();
+    useMultiplayerStore.setState({ activePlayerId: null });
+    useGameStore.setState({ gameMode: null });
+  });
+
+  const respondWindow = () =>
+    seed(
+      buildRespondToShortcutWaitingFor({ proposal: { count: { Fixed: 9 } } }),
+      {},
+      respondInteraction({ minIteration: 0, maxIteration: 3 }),
+    );
+
+  it("states the in-flight status and holds both answers until the dispatch is idle", () => {
+    respondWindow();
+    render(<RespondToShortcutModal />);
+    const accept = screen.getByRole("button", { name: "Accept" });
+    const shorten = screen.getByRole("button", { name: "Shorten it" });
+    expect(screen.queryByText(IN_FLIGHT)).toBeNull();
+
+    act(() => dispatchIdle.set(false));
+    expect(screen.getByText(IN_FLIGHT)).toHaveAttribute("role", "status");
+    expect(accept).toBeDisabled();
+    expect(shorten).toBeDisabled();
+    fireEvent.click(accept);
+    fireEvent.keyDown(screen.getByRole("spinbutton", { name: "Number of iterations" }), { key: "Enter" });
+    expect(dispatchMock).not.toHaveBeenCalled();
+
+    act(() => dispatchIdle.set(true));
+    expect(screen.queryByText(IN_FLIGHT)).toBeNull();
+    expect(accept).toBeEnabled();
+    fireEvent.click(accept);
+    expect(dispatchMock).toHaveBeenCalledWith({ type: "RespondToShortcut", data: { response: "Accept" } });
+  });
+
+  it("explains Shorten only where Shorten is offered", () => {
+    respondWindow();
+    render(<RespondToShortcutModal />);
+    expect(screen.getByRole("button", { name: "Shorten it" })).toBeInTheDocument();
+    expect(screen.getByText(SHORTEN_EXPLAIN)).toBeInTheDocument();
+    cleanup();
+
+    for (const view of [null, respondInteraction({ minIteration: 4, maxIteration: 3 })]) {
+      seed(buildRespondToShortcutWaitingFor(), {}, view);
+      render(<RespondToShortcutModal />);
+      expect(screen.getByRole("button", { name: "Accept" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Shorten it" })).toBeNull();
+      expect(screen.queryByText(SHORTEN_EXPLAIN)).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("shows a seat that cannot answer the proposal read-only, with the in-flight status", () => {
+    seed(
+      buildRespondToShortcutWaitingFor({
+        player: 2,
+        proposal: { proposer: 0, count: { Fixed: 7 }, shortened_by: 1 },
+      }),
+      { turn_decision_controller: null, active_player: 0 },
+      // A published reply spec the view must not read: a non-submitter never receives one.
+      respondInteraction({ minIteration: 0, maxIteration: 3 }),
+    );
+    const modal = render(<RespondToShortcutModal />);
+    expect(modal.container).toBeEmptyDOMElement();
+    modal.unmount();
+    render(<RespondToShortcutWatchOverlay />);
+
+    expect(screen.getByText("Loop Shortcut Proposed")).toBeInTheDocument();
+    expect(screen.getByText("P1 proposed a loop shortcut. Waiting for P3 to accept it or shorten it.")).toBeInTheDocument();
+    expect(screen.getByText("Repeat at most 7 times.")).toBeInTheDocument();
+    expect(screen.getByText("Shortened by P2.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Shorten it" })).toBeNull();
+    expect(screen.queryByRole("spinbutton")).toBeNull();
+    expect(screen.queryByText(SHORTEN_EXPLAIN)).toBeNull();
+    expect(document.querySelector(".dialog-actions")).toBeNull();
+
+    expect(screen.queryByText(IN_FLIGHT)).toBeNull();
+    act(() => dispatchIdle.set(false));
+    expect(screen.getByText(IN_FLIGHT)).toHaveAttribute("role", "status");
+    act(() => dispatchIdle.set(true));
+    expect(screen.queryByText(IN_FLIGHT)).toBeNull();
+
+    for (const button of screen.queryAllByRole("button")) fireEvent.click(button);
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(dispatchInteraction).not.toHaveBeenCalled();
+  });
+
+  it("states no shortening on an unshortened proposal, and shows a spectator the same view", () => {
+    seed(buildRespondToShortcutWaitingFor({ player: 1, proposal: { proposer: 0 } }), {
+      turn_decision_controller: null,
+      active_player: 0,
+    });
+    useGameStore.setState({ gameMode: "spectate" });
+    render(<RespondToShortcutWatchOverlay />);
+
+    expect(screen.getByText("P1 proposed a loop shortcut. Waiting for P2 to accept it or shorten it.")).toBeInTheDocument();
+    expect(screen.queryByText(/^Shortened by/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Accept" })).toBeNull();
+  });
+
+  // A viewport-wide fixed layer that still captures pointer events.
+  const blockingLayers = () =>
+    [...document.querySelectorAll<HTMLElement>(".fixed")].filter(
+      (el) =>
+        (el.classList.contains("inset-0") || el.classList.contains("inset-y-0")) &&
+        !el.classList.contains("pointer-events-none") &&
+        el.style.pointerEvents !== "none",
+    );
+  // GamePage's order: the read-only view beside the dialog host, never inside it.
+  const renderGameOverlays = () =>
+    render(
+      <>
+        <RespondToShortcutWatchOverlay />
+        <DialogHost>
+          <RespondToShortcutModal />
+        </DialogHost>
+      </>,
+    );
+
+  it("leaves the board reachable under the dialog host for a seat that cannot answer", () => {
+    seed(buildRespondToShortcutWaitingFor({ player: 2, proposal: { proposer: 0 } }), {
+      turn_decision_controller: null,
+      active_player: 0,
+    });
+    renderGameOverlays();
+    expect(screen.getByText("P1 proposed a loop shortcut. Waiting for P3 to accept it or shorten it.")).toBeInTheDocument();
+    expect(blockingLayers()).toEqual([]);
+    cleanup();
+
+    respondWindow();
+    renderGameOverlays();
+    expect(screen.getByRole("button", { name: "Accept" })).toBeInTheDocument();
+    expect(screen.getAllByText("Loop Shortcut Proposed")).toHaveLength(1);
+    expect(blockingLayers()).not.toEqual([]);
+  });
+
+  it("keeps the read-only view clear of the dialog host's transform after an earlier peek", async () => {
+    // A transformed ancestor makes the fixed view paint in its stacking context, below the board.
+    const transformedAncestor = (el: HTMLElement) => {
+      for (let node = el.parentElement; node; node = node.parentElement) {
+        if (node.style.transform && node.style.transform !== "none") return node.style.transform;
+      }
+      return null;
+    };
+    respondWindow();
+    renderGameOverlays();
+    const peekTab = screen.getByLabelText("Move dialog out of the way");
+    const host = peekTab.closest<HTMLElement>(`.fixed.inset-0.${GAME_Z_LAYER.dialogHost}`);
+    fireEvent.click(peekTab);
+    await waitFor(() => expect(host?.style.transform).toMatch(/translate/));
+
+    act(() =>
+      seed(buildRespondToShortcutWaitingFor({ player: 2, proposal: { proposer: 0 } }), {
+        turn_decision_controller: null,
+        active_player: 0,
+      }),
+    );
+    expect(host?.style.transform).toMatch(/translate/);
+    const titles = screen.getAllByText("Loop Shortcut Proposed");
+    for (const title of titles) expect(transformedAncestor(title)).toBeNull();
+    expect(screen.getByText("P1 proposed a loop shortcut. Waiting for P3 to accept it or shorten it.")).toBeInTheDocument();
+    expect(blockingLayers()).toEqual([]);
   });
 });

@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use super::casting_costs::CostMoveLedger;
 use super::engine::{EngineError, PriorityAnnouncementFacadeAccess, PriorityPrincipal};
-use super::printed_cards::apply_back_face_to_object;
+use super::printed_cards::restore_face_down_stash;
 
 /// CR 702.37a + CR 702.37e: The cost paid to turn a face-down permanent face up.
 /// Can be either a mana cost or a non-mana cost (e.g. Fathom Seer bounce).
@@ -337,8 +337,7 @@ pub fn apply_face_down_creature_characteristics(
     obj.base_keywords = face_down_keywords;
     obj.abilities = Arc::new(Vec::new());
     obj.base_abilities = Arc::new(Vec::new());
-    obj.trigger_definitions = crate::types::definitions::Definitions::default();
-    obj.base_trigger_definitions = Arc::new(Vec::new());
+    obj.clear_trigger_base_definitions();
     obj.base_replacement_definitions = Arc::new(Vec::new());
     obj.replacement_definitions =
         crate::game::game_object::reseed_replacements_carrying_resolution_effects(
@@ -852,7 +851,7 @@ fn pay_turn_face_up_cost_object(
 ) -> Result<Option<PlayerId>, EngineError> {
     match move_kind {
         TurnFaceUpMoveKind::ReturnToHand => {
-            match crate::game::zone_pipeline::move_object(
+            match crate::game::zone_pipeline::move_object_with_prepared_exit_layers(
                 state,
                 crate::game::zone_pipeline::ZoneMoveRequest::cost(id, Zone::Hand, source.object_id),
                 events,
@@ -881,21 +880,13 @@ fn pay_turn_face_up_cost_object(
             }
         }
         // CR 701.21a: Sacrifice is attributed to the sacrificing player, not a source
-        // object; `sacrifice_permanent` takes no source, matching every other
+        // object; `sacrifice_payment_member` takes no source, matching every other
         // sacrifice-as-cost payment path (`costs.rs`, `casting_costs.rs`).
         TurnFaceUpMoveKind::Sacrifice => {
-            match super::sacrifice::sacrifice_permanent(state, id, player, events)? {
-                super::sacrifice::SacrificeOutcome::Complete => Ok(None),
-                super::sacrifice::SacrificeOutcome::NeedsReplacementChoice(choice_player) => {
+            match super::sacrifice::sacrifice_payment_member(state, id, player, events)? {
+                super::sacrifice::SacrificeApply::Complete => Ok(None),
+                super::sacrifice::SacrificeApply::NeedsChoice(choice_player) => {
                     Ok(Some(choice_player))
-                }
-                // CR 118.3: a mid-payment bar on the chosen victim fails the
-                // turn-face-up cost instead of recording an unsacrificed
-                // permanent as paid.
-                super::sacrifice::SacrificeOutcome::Prohibited => {
-                    Err(EngineError::ActionNotAllowed(
-                        "Cannot sacrifice this permanent as a cost".to_string(),
-                    ))
                 }
             }
         }
@@ -970,6 +961,8 @@ pub(crate) fn handle_turn_face_up_cost_selection(
             );
         }
         crate::types::game_state::PayCostKind::ExileFromZone { .. }
+        | crate::types::game_state::PayCostKind::PutIntoLibrary { .. }
+        | crate::types::game_state::PayCostKind::PutCounters { .. }
         | crate::types::game_state::PayCostKind::ExilePermanent { .. }
         | crate::types::game_state::PayCostKind::UnattachFrom { .. }
         | crate::types::game_state::PayCostKind::ExileMaterials { .. }
@@ -1020,6 +1013,7 @@ pub(crate) fn resume_turn_face_up_cost_move(
         remaining_cost,
         deferred_cost_events,
         departure_record_indices,
+        departure_snapshots,
     }) = state.pending_cost_move_resume.take()
     else {
         return Ok(state.waiting_for.clone());
@@ -1037,7 +1031,11 @@ pub(crate) fn resume_turn_face_up_cost_move(
             start_at_index: paused_at_index + 1,
             remaining_cost,
         },
-        CostMoveLedger::resumed(deferred_cost_events, departure_record_indices),
+        CostMoveLedger::resumed(
+            deferred_cost_events,
+            departure_record_indices,
+            departure_snapshots,
+        ),
         cost_event_start,
         events,
     )
@@ -1081,14 +1079,40 @@ pub(crate) fn move_turn_face_up_cost_objects(
         start_at_index,
         remaining_cost,
     } = request;
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        chosen.iter().skip(start_at_index).copied(),
+    );
+    if start_at_index == 0 {
+        // CR 118.3 + CR 601.2h: a selection with a permanent that can't be
+        // sacrificed doesn't pay this cost. Ask for all of them before the first
+        // one leaves.
+        if move_kind == TurnFaceUpMoveKind::Sacrifice
+            && chosen
+                .iter()
+                .any(|&id| super::static_abilities::object_cant_be_sacrificed_by(state, player, id))
+        {
+            return Err(EngineError::ActionNotAllowed(
+                "Cannot sacrifice this permanent as a cost".to_string(),
+            ));
+        }
+        ledger.capture_departures(state, &chosen);
+    }
     for (index, &object_id) in chosen.iter().enumerate().skip(start_at_index) {
-        let Some(choice_player) =
-            pay_turn_face_up_cost_object(state, player, source, move_kind, object_id, events)?
+        let Some(choice_player) = crate::game::zones::with_departure_snapshot(
+            state,
+            ledger.departure_snapshots(),
+            object_id,
+            |state| {
+                pay_turn_face_up_cost_object(state, player, source, move_kind, object_id, events)
+            },
+        )?
         else {
             continue;
         };
         let withhold = ledger.retain_paused_fragment(state, &events[cost_event_start..], &chosen);
-        let (deferred_cost_events, departure_record_indices) = ledger.into_parts();
+        let (deferred_cost_events, departure_record_indices, departure_snapshots) =
+            ledger.into_parts();
         state.pending_cost_move_resume = Some(PendingCostMoveResume::TurnFaceUpCostMove {
             player,
             source,
@@ -1099,6 +1123,7 @@ pub(crate) fn move_turn_face_up_cost_objects(
             remaining_cost,
             deferred_cost_events,
             departure_record_indices,
+            departure_snapshots,
         });
         if state.pending_replacement.is_some() {
             super::costs::pause_cost_payment_for_replacement_choice(state, choice_player);
@@ -1314,10 +1339,11 @@ pub fn turn_face_up(
 
     // Restore original characteristics
     let obj = state.objects.get_mut(&object_id).unwrap();
+    obj.clear_face_down_marks_record();
     obj.face_down = false;
-    apply_back_face_to_object(obj, back_face);
+    restore_face_down_stash(obj, back_face);
     obj.back_face = None;
-    // Written after `apply_back_face_to_object` so the back-face application
+    // Written after `restore_face_down_stash` so the back-face application
     // (which does not touch `timestamp`) cannot clobber the new stamp.
     obj.timestamp = ts;
 

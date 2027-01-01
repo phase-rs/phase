@@ -1,0 +1,275 @@
+---
+source: crates/phase-parser/src/parser/oracle_ir/snapshot_tests.rs
+expression: "&ir"
+---
+{
+  "items": [
+    {
+      "id": 0,
+      "source": {
+        "id": {
+          "item": 0,
+          "ordinal": 0
+        },
+        "span": {
+          "first_line": 1,
+          "last_line": 1,
+          "start_byte": 47,
+          "end_byte": 257,
+          "precision": "Exact",
+          "ordinal_within_span": 0
+        },
+        "fragment": "Choose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles."
+      },
+      "node": {
+        "Spell": {
+          "source_text": "Choose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.",
+          "body": {
+            "clauses": [
+              {
+                "id": 0,
+                "declares_chosen_clause": 0,
+                "source": {
+                  "id": {
+                    "item": 0,
+                    "ordinal": 1
+                  },
+                  "span": {
+                    "first_line": 0,
+                    "last_line": 0,
+                    "start_byte": 0,
+                    "end_byte": 62,
+                    "precision": "ChainRelative",
+                    "ordinal_within_span": 0
+                  },
+                  "fragment": "Choose target card in a graveyard other than a basic land card"
+                },
+                "disposition": {
+                  "Emit": {
+                    "followup": null,
+                    "intrinsic": null
+                  }
+                },
+                "parsed": {
+                  "effect": {
+                    "type": "TargetOnly",
+                    "target": {
+                      "type": "And",
+                      "filters": [
+                        {
+                          "type": "Typed",
+                          "type_filters": [
+                            "Card"
+                          ],
+                          "controller": null,
+                          "properties": [
+                            {
+                              "type": "InZone",
+                              "zone": "Graveyard"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "Not",
+                          "filter": {
+                            "type": "Typed",
+                            "type_filters": [
+                              "Land"
+                            ],
+                            "controller": null,
+                            "properties": [
+                              {
+                                "type": "HasSupertype",
+                                "value": "Basic"
+                              }
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "duration": null,
+                  "sub_ability": null,
+                  "distribute": null,
+                  "multi_target": null,
+                  "condition": null,
+                  "optional": false,
+                  "unless_pay": null
+                },
+                "boundary": "Sentence",
+                "condition": null,
+                "is_optional": false,
+                "opponent_may_scope": null,
+                "repeat_for": null,
+                "player_scope": null,
+                "starting_with": null,
+                "delayed_condition": null,
+                "prefix_delayed_condition": null,
+                "multi_target": null,
+                "where_x_expression": null,
+                "unless_pay": null
+              },
+              {
+                "id": 1,
+                "source": {
+                  "id": {
+                    "item": 0,
+                    "ordinal": 2
+                  },
+                  "span": {
+                    "first_line": 0,
+                    "last_line": 0,
+                    "start_byte": 64,
+                    "end_byte": 182,
+                    "precision": "ChainRelative",
+                    "ordinal_within_span": 1
+                  },
+                  "fragment": "Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them"
+                },
+                "disposition": {
+                  "Emit": {
+                    "followup": null,
+                    "intrinsic": {
+                      "SearchDestination": {
+                        "destination": "Exile",
+                        "enter_tapped": false,
+                        "enters_under": "Default",
+                        "reveal": false,
+                        "attach_host": null
+                      }
+                    }
+                  }
+                },
+                "parsed": {
+                  "effect": {
+                    "type": "SearchLibrary",
+                    "source_zones": [
+                      "Graveyard",
+                      "Hand",
+                      "Library"
+                    ],
+                    "filter": {
+                      "type": "Typed",
+                      "type_filters": [],
+                      "controller": null,
+                      "properties": [
+                        {
+                          "type": "SameNameAsParentTarget"
+                        }
+                      ]
+                    },
+                    "count": {
+                      "type": "UpTo",
+                      "max": {
+                        "type": "Fixed",
+                        "value": 2147483647
+                      }
+                    },
+                    "reveal": false,
+                    "target_player": {
+                      "type": "Typed",
+                      "type_filters": [],
+                      "controller": "ParentTargetOwner",
+                      "properties": []
+                    }
+                  },
+                  "duration": null,
+                  "sub_ability": null,
+                  "distribute": null,
+                  "multi_target": null,
+                  "condition": null,
+                  "optional": false,
+                  "unless_pay": null
+                },
+                "boundary": "Sentence",
+                "condition": null,
+                "is_optional": false,
+                "opponent_may_scope": null,
+                "repeat_for": null,
+                "player_scope": null,
+                "starting_with": null,
+                "delayed_condition": null,
+                "prefix_delayed_condition": null,
+                "multi_target": null,
+                "where_x_expression": null,
+                "unless_pay": null
+              },
+              {
+                "id": 2,
+                "source": {
+                  "id": {
+                    "item": 0,
+                    "ordinal": 3
+                  },
+                  "span": {
+                    "first_line": 0,
+                    "last_line": 0,
+                    "start_byte": 189,
+                    "end_byte": 209,
+                    "precision": "ChainRelative",
+                    "ordinal_within_span": 2
+                  },
+                  "fragment": "that player shuffles"
+                },
+                "disposition": {
+                  "Emit": {
+                    "followup": null,
+                    "intrinsic": null
+                  }
+                },
+                "parsed": {
+                  "effect": {
+                    "type": "Shuffle",
+                    "target": {
+                      "type": "ParentTargetOwner"
+                    }
+                  },
+                  "duration": null,
+                  "sub_ability": null,
+                  "distribute": null,
+                  "multi_target": null,
+                  "condition": null,
+                  "optional": false,
+                  "unless_pay": null
+                },
+                "boundary": "Sentence",
+                "condition": null,
+                "is_optional": false,
+                "opponent_may_scope": null,
+                "repeat_for": null,
+                "player_scope": null,
+                "starting_with": null,
+                "delayed_condition": null,
+                "prefix_delayed_condition": null,
+                "multi_target": null,
+                "where_x_expression": null,
+                "unless_pay": null
+              }
+            ],
+            "kind": "Spell",
+            "continuation_kind": null,
+            "player_scope_rewrite": "Apply",
+            "chain_rounding": null,
+            "actor": null,
+            "in_trigger": false,
+            "repeat_until": null
+          },
+          "shell": {
+            "sub_link": null
+          },
+          "die_results": [],
+          "root_transforms": [
+            {
+              "SetMinXValue": 0
+            },
+            {
+              "SetDescription": "Choose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles."
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "source_text": "({B/P} can be paid with either {B} or 2 life.)\nChoose target card in a graveyard other than a basic land card. Search its owner's graveyard, hand, and library for any number of cards with the same name as that card and exile them. Then that player shuffles.",
+  "card_name": "Surgical Extraction"
+}

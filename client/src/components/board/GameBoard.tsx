@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
@@ -7,10 +7,13 @@ import type { MeasuredBox } from "../../hooks/useMeasuredChild.ts";
 import { type MultiplayerBoardLayout, usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import {
+  resolveDeclareAttackersOwner,
+  usePerspectivePlayerId,
+  usePlayerId,
+} from "../../hooks/usePlayerId.ts";
+import { blockingCreatures } from "../../viewmodel/combatView.ts";
 import { blockEditTargets, useBlockDraft } from "../../game/choiceDraft.ts";
-import { useIsMobile } from "../../hooks/useIsMobile.ts";
-import { useIsPhoneScreen } from "../../hooks/useIsPhoneScreen.ts";
 import { sortCreaturesForBlockers } from "../../viewmodel/blockerSorting.ts";
 import { deriveActivationAffordances } from "../../viewmodel/cardActionChoice.ts";
 import {
@@ -33,12 +36,10 @@ import { OpponentSeatPane } from "./OpponentSeatPane.tsx";
 import { PlayerArea } from "./PlayerArea.tsx";
 import { PlanechasePanel } from "./PlanechasePanel.tsx";
 import { DraggableWidget } from "../flexlayout/DraggableWidget.tsx";
-import type { LayoutRect } from "../flexlayout/gameLayout.ts";
 
 const NO_RESERVE: MeasuredBox = { w: 0, h: 0 };
 
 interface GameBoardProps {
-  bounds?: LayoutRect;
   effectiveMultiplayerBoardLayout: MultiplayerBoardLayout;
   oppHud?: React.ReactNode;
   playerHud?: React.ReactNode;
@@ -46,6 +47,8 @@ interface GameBoardProps {
   commandUnderPilesFor?: PlayerId | null;
   /** That dock's measured size: what the seat strip and the seat's own area keep clear for it. */
   commandReserve?: MeasuredBox & { reachesCreatures?: boolean };
+  /** The page draws this viewer's command dock in the action rail: the own command cell stays empty. */
+  commandInRail?: boolean;
   onKickPlayer?: (playerId: PlayerId) => void;
   onViewZone?: (
     zone: "graveyard" | "exile" | "library",
@@ -60,12 +63,12 @@ interface GameBoardProps {
 }
 
 export const GameBoard = memo(function GameBoard({
-  bounds,
   effectiveMultiplayerBoardLayout,
   oppHud,
   playerHud,
   commandUnderPilesFor = null,
   commandReserve = NO_RESERVE,
+  commandInRail = false,
   onKickPlayer,
   onViewZone = () => {},
   tableWashHost = null,
@@ -77,6 +80,7 @@ export const GameBoard = memo(function GameBoard({
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
   const showOwnerPrintings = usePreferencesStore((s) => s.showOwnerPrintings);
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
+  const localPlayerId = usePlayerId();
   const myId = usePerspectivePlayerId();
   const { offer: blockOffer, assignments: draftAssignments, canAct: canActForWaitingState } = useBlockDraft();
   const pendingBlocker = useUiStore((s) => (blockOffer ? s.pendingBlocker : null));
@@ -105,34 +109,7 @@ export const GameBoard = memo(function GameBoard({
       ]),
     );
   }, [gameState, opponents, showOwnerPrintings]);
-  const isMobile = useIsMobile();
-  const isPhone = useIsPhoneScreen();
-  const seatsRef = useRef<HTMLDivElement>(null);
-  const [scrollEdges, setScrollEdges] = useState({ left: false, right: false });
-  const [hasCommandDock, setHasCommandDock] = useState(false);
-  const laneFloor = isMobile ? 140 : opponents.length > 3 && hasCommandDock ? 200 : 132;
   const splitBoardActive = isSplitBoardActive(effectiveMultiplayerBoardLayout, getSeatCount(gameState));
-  useLayoutEffect(() => {
-    const seats = seatsRef.current;
-    if (!seats) return;
-    const measure = () => {
-      // Use the rendered dock so damage-only, emblem and compact docks
-      // count exactly when CommandDock contributes a surface to the row.
-      setHasCommandDock(!!seats.querySelector("[data-command-dock]"));
-      const left = seats.scrollLeft > 1;
-      const right = seats.scrollLeft + seats.clientWidth < seats.scrollWidth - 1;
-      setScrollEdges((prev) => prev.left === left && prev.right === right ? prev : { left, right });
-    };
-    measure();
-    seats.addEventListener("scroll", measure, { passive: true });
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    observer?.observe(seats);
-    for (const cell of seats.querySelectorAll("[data-command-cell]")) observer?.observe(cell);
-    return () => {
-      observer?.disconnect();
-      seats.removeEventListener("scroll", measure);
-    };
-  }, [splitBoardActive, laneFloor, opponents]);
 
   const sortedPlayerCreatures = useMemo(() => {
     if (splitBoardActive || !focusedBattlefieldView) return undefined;
@@ -162,6 +139,7 @@ export const GameBoard = memo(function GameBoard({
     const selectableManaCostCreatureIds = new Set<number>();
     const undoableTapObjectIds = new Set<number>();
     const committedAttackerIds = new Set<number>();
+    const committedBlockerIds = blockingCreatures(gameState?.combat);
     const incomingAttackerCounts = new Map<number, number>();
 
     if (gameState?.combat?.attackers) {
@@ -185,7 +163,22 @@ export const GameBoard = memo(function GameBoard({
     }
 
     if (waitingFor?.type === "DeclareAttackers") {
-      for (const objectId of waitingFor.data.valid_attacker_ids ?? []) {
+      // Same owner-scoped list as Attack with All (see ActionButton):
+      // the engine publishes one list per living team member, and this
+      // viewer clicks the list for the decision owner they answer for.
+      // Lookup is keyed by the authenticated local seat (`localPlayerId`),
+      // not the perspective seat (`myId`), because Mindslaver switches
+      // perspective to the controlled seat while bindings name the actor.
+      const declaringOwnerId = resolveDeclareAttackersOwner(gameState, localPlayerId);
+      const byOwner = waitingFor.data.valid_attacker_ids_by_owner;
+      const scoped =
+        declaringOwnerId != null && byOwner != null
+          ? byOwner[String(declaringOwnerId)]
+          : undefined;
+      for (const objectId of scoped ??
+        waitingFor.data.declarer_valid_attacker_ids ??
+        waitingFor.data.valid_attacker_ids ??
+        []) {
         validAttackerIds.add(objectId);
       }
     }
@@ -205,8 +198,10 @@ export const GameBoard = memo(function GameBoard({
       }
     }
 
-    for (const objectId of getWaitingForObjectChoiceIds(waitingFor)) {
-      validTargetObjectIds.add(objectId);
+    if (canActForWaitingState) {
+      for (const objectId of getWaitingForObjectChoiceIds(waitingFor)) {
+        validTargetObjectIds.add(objectId);
+      }
     }
 
     const sacrificeChoice = getBattlefieldSacrificeChoice(waitingFor);
@@ -223,13 +218,13 @@ export const GameBoard = memo(function GameBoard({
       }
     }
 
-    if (waitingFor?.type === "EquipTarget") {
+    if (canActForWaitingState && waitingFor?.type === "EquipTarget") {
       for (const objectId of waitingFor.data.valid_targets) {
         validTargetObjectIds.add(objectId);
       }
     }
 
-    if (waitingFor?.type === "PayCost" && waitingFor.data.kind.type === "TapCreatures") {
+    if (canActForWaitingState && waitingFor?.type === "PayCost" && waitingFor.data.kind.type === "TapCreatures") {
       for (const objectId of waitingFor.data.choices) {
         selectableManaCostCreatureIds.add(objectId);
       }
@@ -241,6 +236,7 @@ export const GameBoard = memo(function GameBoard({
         blockableAttackerIds,
         boardChoiceObjectIds,
         committedAttackerIds,
+        committedBlockerIds,
         incomingAttackerCounts,
         selectableSacrificeObjectIds,
         selectableManaCostCreatureIds,
@@ -256,6 +252,7 @@ export const GameBoard = memo(function GameBoard({
       blockableAttackerIds,
       boardChoiceObjectIds,
       committedAttackerIds,
+      committedBlockerIds,
       incomingAttackerCounts,
       selectableSacrificeObjectIds,
       selectableManaCostCreatureIds,
@@ -270,6 +267,7 @@ export const GameBoard = memo(function GameBoard({
     draftAssignments,
     gameState,
     legalActionsByObject,
+    localPlayerId,
     pendingBlocker,
     stateDisplay.priorityPauseLit,
     waitingFor,
@@ -288,11 +286,6 @@ export const GameBoard = memo(function GameBoard({
   // 3+ player game into the 1v1 inline-pill layout and cram the multi-tab
   // OpponentHud rail into PlayerArea's small `hud` slot.
   const is1v1 = isOneOnOne(gameState);
-  // A split seat needs its three piles and header even with no permanents.
-  // Keep those lanes reachable rather than painting one over the next.
-  // Dense tablet lanes need room for two readable faces, a commander
-  // and their gaps. Let the split band scroll before shrinking them again.
-  const crowdedSplit = bounds && (bounds.width < (laneFloor + 4) * opponents.length + 4 || bounds.height < 400);
   // The table wash shows who the game is waiting on. It is decoration only, and
   // an ordinary priority window waits for the shared pause. When the page hands
   // over its backdrop it is painted there, behind the hand row and the docked
@@ -312,13 +305,7 @@ export const GameBoard = memo(function GameBoard({
 
   return (
     <BoardInteractionContext.Provider value={boardInteractionState}>
-      <div data-tap-through data-battlefield-clip={bounds ? "" : undefined}
-        className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${bounds ? "overflow-clip" : ""}`}
-        // Extend the clip into the existing header without changing the
-        // content box. A clip-path here would also cut a fixed carried card.
-        style={bounds && !splitBoardActive && !isMobile ? {
-          marginTop: -bounds.y, paddingTop: bounds.y, "--hud-headroom": `${bounds.y}px`,
-        } as React.CSSProperties : undefined}>
+      <div data-tap-through className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         {tableWashHost === null ? tableWash : createPortal(tableWash, tableWashHost)}
         <PlanechasePanel />
         <ArchenemyPanel />
@@ -341,7 +328,7 @@ export const GameBoard = memo(function GameBoard({
           )
         ) : splitBoardActive ? (
           <div
-            className="split-seat-band relative flex min-h-0 flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]"
+            className="split-seat-band flex min-h-0 flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]"
             // The header and band follow the screen scale as on main. Only the pile
             // and hand faces stay at main's size in dense lanes, whose tracks are too
             // narrow for scaled fans.
@@ -349,17 +336,15 @@ export const GameBoard = memo(function GameBoard({
           >
             {opponents.length > 0 ? (
               <div
-                className={`grid min-h-0 min-w-0 flex-1 items-stretch gap-1 px-1 ${crowdedSplit ? "overflow-auto overscroll-contain thin-scrollbar" : "overflow-visible"}`}
-                ref={seatsRef}
+                className="grid min-h-0 min-w-0 flex-1 items-stretch gap-1 overflow-visible px-1"
                 data-split-seats
-                data-battlefield-clip={crowdedSplit ? "" : undefined}
                 data-dense-split={opponents.length > 3 ? "" : undefined}
                 style={{
-                  gridTemplateColumns: `repeat(${opponents.length}, minmax(${crowdedSplit ? laneFloor : 0}px, 1fr))`,
+                  gridTemplateColumns: `repeat(${opponents.length}, minmax(0, 1fr))`,
                   // One explicit full-height row: an implicit auto row relies on
                   // `align-content` stretching to fill the band, which leaves empty
                   // bands above and below the panes at large viewports.
-                  gridTemplateRows: crowdedSplit ? "minmax(176px, 1fr)" : "minmax(0, 1fr)",
+                  gridTemplateRows: "minmax(0, 1fr)",
                 }}
               >
                 {opponents.map((opponentId) => (
@@ -380,25 +365,15 @@ export const GameBoard = memo(function GameBoard({
                 <span className="text-xs text-gray-600">{t("board.clickOpponent")}</span>
               </div>
             )}
-            {crowdedSplit && !isPhone && (["left", "right"] as const).map((edge) => scrollEdges[edge] && (
-              <button
-                key={edge}
-                type="button"
-                className={`absolute top-1/2 z-30 flex size-11 -translate-y-1/2 items-center justify-center rounded-full border border-slate-400/60 bg-slate-950/90 text-2xl text-white shadow-lg hover:bg-slate-700 ${edge === "left" ? "left-1" : "right-1"}`}
-                aria-label={t(edge === "left" ? "choiceOverlay.scrollLeft" : "choiceOverlay.scrollRight")}
-                onClick={() => seatsRef.current?.scrollBy({ left: (edge === "left" ? -1 : 1) * (laneFloor + 4) })}
-              >
-                <span aria-hidden>{edge === "left" ? "‹" : "›"}</span>
-              </button>
-            ))}
           </div>
         ) : (
           <div
             data-focused-opponent=""
             className="relative flex min-h-0 flex-1 flex-col"
             // A basis of twice the tabs' extra height buys the opponent exactly the
-            // height after the split that a larger nameplate would have taken.
-            style={{ flexBasis: "calc(2 * var(--opponent-tabs-height, 0px) * (var(--screen-scale) - 1))" }}
+            // height after the split that a larger nameplate would have taken. The same goes for
+            // most of what the resting hand's minimum adds to the bottom band: the viewer's area gives it.
+            style={{ flexBasis: `calc(2 * var(--opponent-tabs-height, 0px) * (var(--screen-scale) - 1) + var(--hand-band-excess, 0px))` }}
           >
             {/* Keep opponent controls above overflowing command-zone cards.
                 The multiplayer opponent HUD is the table-size-keyed widget —
@@ -438,6 +413,7 @@ export const GameBoard = memo(function GameBoard({
           fitSeat={splitBoardActive}
           creatureOverride={sortedPlayerCreatures}
           hud={playerHud}
+          commandInRail={commandInRail}
         />
       </div>
     </BoardInteractionContext.Provider>

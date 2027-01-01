@@ -2,13 +2,16 @@ import { useTranslation } from "react-i18next";
 import type { CSSProperties, KeyboardEvent, RefCallback } from "react";
 
 import type { DraftCardInstance, DraftPoolGroups } from "../../../adapter/draft-adapter";
+import type { BoardMoveProps } from "./CardPoolBoard";
 import type { CardHoverInfo } from "../../card/CardPreview";
 import {
   activateWorkspaceInstance,
   buildCardPoolBoardModel,
+  crossZoneDestination,
   moveWorkspaceInstance,
   normalizeWorkspaceMoveTarget,
   resolveWorkspacePickPlacement,
+  type PoolSide,
   type WorkspaceCardEntryModel,
 } from "./workspacePlacement";
 import {
@@ -25,11 +28,13 @@ import type {
   WorkspaceDragPreviewImage,
 } from "./useDraftWorkspaceDrag";
 
-interface CompactSideboardProps {
+interface CompactSideboardProps extends BoardMoveProps {
   pool: readonly DraftCardInstance[];
   /** The engine's Deck-only virtual copies; a move never sends one to the Pool. */
   deckOnlyIds: ReadonlySet<string>;
   poolGroups: DraftPoolGroups;
+  /** The physical copies a pool filter shows; virtual basics always show. Absent = no filter. */
+  visiblePoolIds?: ReadonlySet<string>;
   workspace: DraftWorkspaceState;
   preferences: Readonly<Record<DraftZone, DraftBoardPreferences>>;
   interactionLocked?: boolean;
@@ -41,9 +46,8 @@ interface CompactSideboardProps {
   dropPlaceholder?: WorkspaceDropPlaceholderTarget;
   collapsed?: boolean;
   onToggle(): void;
-  focusInstanceId?: string;
-  onCrossZoneFocus?(zone: DraftZone, instanceId: string): void;
-  onFocusRestored?(): void;
+  /** Where this Pool sits from the Deck, for Ctrl+Shift+Arrow moves. */
+  poolSide?: PoolSide;
   onWorkspaceChange(next: DraftWorkspaceState): boolean | void;
   onCardHover?(info: CardHoverInfo | null): void;
   responsiveLayout?: ResponsiveDraftLayout;
@@ -71,6 +75,7 @@ export function CompactSideboard({
   pool,
   deckOnlyIds,
   poolGroups,
+  visiblePoolIds,
   workspace,
   preferences,
   interactionLocked = false,
@@ -81,10 +86,11 @@ export function CompactSideboard({
   liftedSource,
   dropPlaceholder,
   collapsed = true,
-  focusInstanceId,
-  onCrossZoneFocus,
-  onFocusRestored,
+  pendingMove,
+  onCrossZoneMove,
+  onMoveHandled,
   onToggle,
+  poolSide = "below",
   onWorkspaceChange,
   onCardHover,
   responsiveLayout = "desktop",
@@ -100,8 +106,11 @@ export function CompactSideboard({
     workspace,
     preferences.sideboard,
   );
+  const matchesFilter = (card: WorkspaceCardEntryModel) => (
+    card.isVirtualBasic || visiblePoolIds === undefined || visiblePoolIds.has(card.instanceId)
+  );
   const cards = sideboard.columns.flatMap((column) => (
-    column.rows.flatMap((row) => row.cards)
+    column.rows.flatMap((row) => row.cards.filter(matchesFilter))
   ));
   const builderPhoneLayout = responsiveContext === "builder"
     && (responsiveLayout === "phone-portrait" || responsiveLayout === "phone-landscape");
@@ -138,7 +147,7 @@ export function CompactSideboard({
     let index = 0;
     for (const column of sideboard.columns) {
       for (const row of column.rows) {
-        index += row.cards.length;
+        index += row.cards.filter(matchesFilter).length;
         if (column.column === dropPlaceholder.column && row.row === dropPlaceholder.row) return index;
       }
     }
@@ -234,14 +243,17 @@ export function CompactSideboard({
   };
 
   const handleCardKeyDown = (event: KeyboardEvent<HTMLButtonElement>, card: WorkspaceCardEntryModel) => {
-    if (interactionLocked || !event.ctrlKey || !event.shiftKey || event.key !== "ArrowUp") return;
+    if (interactionLocked || !event.ctrlKey || !event.shiftKey
+      || crossZoneDestination(poolSide, "sideboard", event.key) !== "deck") return;
     event.preventDefault();
     const next = moveWorkspaceInstance(workspace, pool, poolGroups, preferences, card.instanceId, {
       zone: "deck",
       column: Math.min(card.placement.column, preferences.deck.columnCount - 1),
       beforeInstanceId: null,
     }, deckOnlyIds);
-    if (next !== workspace && onWorkspaceChange(next) !== false) onCrossZoneFocus?.("deck", card.instanceId);
+    if (next !== workspace && onWorkspaceChange(next) !== false) {
+      onCrossZoneMove?.({ zone: "deck", instanceId: card.instanceId, source: "keyboard" });
+    }
   };
 
   const makeDragSource = (
@@ -437,10 +449,10 @@ export function CompactSideboard({
                   ? liftedSource.presentation
                   : undefined}
                 interactionLocked={interactionLocked}
-                registerCard={card.instanceId === focusInstanceId ? (element) => {
+                registerCard={card.instanceId === pendingMove?.instanceId ? (element) => {
                   if (element === null) return;
                   element.focus();
-                  onFocusRestored?.();
+                  onMoveHandled?.();
                 } : undefined}
                 onKeyDown={collapsed ? undefined : handleCardKeyDown}
                 onHover={(hoveredCard) => onCardHover?.(hoveredCard?.preview ?? null)}

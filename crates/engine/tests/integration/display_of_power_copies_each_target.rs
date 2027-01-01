@@ -1,4 +1,5 @@
 use engine::analysis::repetition_delta::slice_between;
+use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -572,6 +573,119 @@ fn try_restore(value: serde_json::Value) -> Result<GameState, PersistedRestoreEr
         .finalize_after_rehydration(|_| Ok(()))
 }
 
+// CR 707.10c + CR 603.3: Both walks finish before either Bear trigger is placed.
+fn display_bear_batch(restore: bool) {
+    let mut s = GameScenario::new();
+    let [a, b] = [(); 2].map(|_| {
+        s.add_real_card(
+            P0,
+            "Phantasmal Bear",
+            Zone::Battlefield,
+            crate::support::shared_card_db().unwrap(),
+        )
+    });
+    let Board {
+        mut runner,
+        bolt,
+        shock,
+        display,
+        ..
+    } = build_board(s, false);
+    let spells = [bolt, shock];
+    for spell in spells {
+        runner.cast(spell).target_player(P1).commit();
+    }
+    cast_display(&mut runner, display, &spells, &spells);
+    let mut events = resolve_display(&mut runner, display);
+    events.extend(choose_copy(&mut runner, &spells, bolt));
+    let WaitingFor::CopyRetarget { copy_id: first, .. } = runner.state().waiting_for else {
+        panic!("expected Bolt copy")
+    };
+    let choose = |id| GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(id)),
+    };
+    events.extend(retarget(&mut runner, choose(a)));
+    let WaitingFor::CopyRetarget {
+        copy_id: second, ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected Shock copy")
+    };
+    assert_ne!(first, second);
+    assert!(copies(&runner).is_empty());
+    assert!(!events.iter().any(
+        |e| matches!(e, GameEvent::BecomesTarget { source_id, .. } if [first, second].contains(source_id))
+    ));
+    if restore {
+        runner = GameRunner::from_state(try_restore(save(runner.state())).unwrap());
+    }
+    events.extend(retarget(&mut runner, choose(b)));
+    if let WaitingFor::OrderTriggers {
+        player: P0,
+        triggers,
+    } = &runner.state().waiting_for
+    {
+        assert_eq!(triggers.len(), 2);
+        events.extend(
+            runner
+                .act(GameAction::OrderTriggers { order: vec![0, 1] })
+                .unwrap()
+                .events,
+        );
+    }
+    assert_priority(&runner);
+    let stack = &runner.state().stack;
+    // CR 707.10c: Publish the entire batch before announcing either copy's targets.
+    let first_target = events.iter().position(
+        |e| matches!(e, GameEvent::BecomesTarget { source_id, .. } if [first, second].contains(source_id))
+    ).expect("a copy must announce its target");
+    for (copy, bear) in [(first, a), (second, b)] {
+        assert!(
+            events[..first_target]
+                .iter()
+                .any(|e| matches!(e, GameEvent::StackPushed { object_id } if *object_id == copy)),
+            "both copies must be pushed before the first targeting event, missing {copy:?}"
+        );
+        let targets: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                GameEvent::BecomesTarget {
+                    source_id, target, ..
+                } if *source_id == copy => Some(target.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(targets, [TargetRef::Object(bear)]);
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, GameEvent::SpellCast { object_id, .. } if *object_id == copy)));
+        assert_eq!(stack.len(), 6);
+        let entry = stack.iter().skip(2).take(2).find(|e| e.id == copy).unwrap();
+        assert_eq!(
+            declared_targets_in_chain(entry.ability().unwrap()),
+            [TargetRef::Object(bear)]
+        );
+        let trigger = stack.iter().skip(4).find(|e| e.source_id == bear).unwrap();
+        assert!(matches!(
+            &trigger.kind,
+            StackEntryKind::TriggeredAbility {
+                trigger_event: Some(GameEvent::BecomesTarget { source_id, .. }),
+                ..
+            } if *source_id == copy
+        ));
+    }
+}
+
+#[test]
+fn display_copy_targets_bears_at_publication() {
+    display_bear_batch(false);
+}
+
+#[test]
+fn display_copy_targets_bears_after_restore() {
+    display_bear_batch(true);
+}
+
 fn check_staged_copy_retarget(restore: bool) {
     let (mut b, bolt_copy) = staged_counterspell_copy();
     let counter = b.counters[0];
@@ -701,12 +815,25 @@ fn magecraft_observes_the_completed_copy_batch() {
     assert_eq!(library_count(&b.runner), before_display - 1);
 
     let mut staged_events = resolve_display(&mut b.runner, b.display);
-    staged_events.extend(choose_copy(&mut b.runner, &[b.bolt, b.shock], b.bolt));
+    staged_events.extend(choose_copy(&mut b.runner, &[b.bolt, b.shock], b.shock));
+    let pending = |runner: &GameRunner, target| {
+        let WaitingFor::CopyRetarget {
+            player: P0,
+            copy_id,
+            target_slots,
+            can_keep_rest: true,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("{:?}", runner.state().waiting_for)
+        };
+        assert_eq!(target_slots.len(), 1);
+        assert_eq!(target_slots[0].current, Some(target));
+        *copy_id
+    };
+    let shock = pending(&b.runner, TargetRef::Player(P1));
     staged_events.extend(retarget(&mut b.runner, GameAction::KeepAllCopyTargets));
-    assert!(matches!(
-        b.runner.state().waiting_for,
-        WaitingFor::CopyRetarget { player: P0, .. }
-    ));
+    let bolt = pending(&b.runner, TargetRef::Object(b.creature));
     // CR 707.10c + CR 603.2c: staged copies have yet to produce a copy occurrence.
     assert!(!staged_events
         .iter()
@@ -732,10 +859,22 @@ fn magecraft_observes_the_completed_copy_batch() {
             Some((*object_id, *original_id))
         })
         .collect();
-    let [(bolt_copy, original_bolt), (shock_copy, original_shock)] = copied.as_slice() else {
+    let [(shock_copy, original_shock), (bolt_copy, original_bolt)] = copied.as_slice() else {
         panic!("expected two SpellCopied events, got {copied:?}");
     };
     assert_eq!((*original_bolt, *original_shock), (b.bolt, b.shock));
+    assert_eq!((*shock_copy, *bolt_copy), (shock, bolt));
+    for (id, target) in [
+        (shock, TargetRef::Player(P1)),
+        (bolt, TargetRef::Object(b.creature)),
+    ] {
+        let entry = b.runner.state().stack.iter().find(|e| e.id == id).unwrap();
+        assert_eq!(entry.controller, P0);
+        assert_eq!(
+            declared_targets_in_chain(entry.ability().unwrap()),
+            [target]
+        );
+    }
     let first_copied = publication
         .iter()
         .position(|event| matches!(event, GameEvent::SpellCopied { .. }))
@@ -766,7 +905,7 @@ fn magecraft_observes_the_completed_copy_batch() {
             .take(4)
             .map(|entry| entry.id)
             .collect::<Vec<_>>(),
-        [b.bolt, b.shock, *bolt_copy, *shock_copy]
+        [b.bolt, b.shock, *shock_copy, *bolt_copy]
     );
     assert!(stack.iter().skip(4).all(is_magecraft));
 

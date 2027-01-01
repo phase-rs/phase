@@ -114,7 +114,33 @@ const mockHostAdapter = {
       if (at >= 0) hostListeners.splice(at, 1);
     };
   }),
-  initialize: vi.fn(async () => {}),
+  initialize: vi.fn(async (
+    config: { preferredRoomCode?: string },
+    installation: {
+      enter(): Promise<() => void>;
+      isPreparingCurrent(): boolean;
+      prepare(pub: { roomCode: string; status: string; view: null; workspaceState: null }): {
+        locator: null;
+        commit(): () => void;
+      };
+      isPublishedCurrent(locator: null): boolean;
+    },
+  ) => {
+    const release = await installation.enter();
+    try {
+      if (!installation.isPreparingCurrent()) throw new Error("superseded");
+      const prepared = installation.prepare({
+        roomCode: config.preferredRoomCode ?? "ABCDE",
+        status: "lobby",
+        view: null,
+        workspaceState: null,
+      });
+      if (!installation.isPublishedCurrent(prepared.locator)) throw new Error("superseded");
+      prepared.commit()();
+    } finally {
+      release();
+    }
+  }),
   dispose: vi.fn(async () => {}),
   commanderSeatDecks,
   boosterPackPoolForGame,
@@ -124,6 +150,7 @@ const mockHostAdapter = {
 };
 
 vi.mock("../../adapter/draftPodHostAdapter", () => ({
+  UnreadableSavedDraftError: class UnreadableSavedDraftError extends Error {},
   // `function`, not an arrow: `hostDraft` calls `new DraftPodHostAdapter()`,
   // and an arrow function is not a constructor.
   DraftPodHostAdapter: vi.fn().mockImplementation(function () {
@@ -853,6 +880,33 @@ describe("DraftPodPage Commander launch", () => {
     // `signal.aborted` before it can raise a banner.
     expect(screen.queryByTestId("pod-error-banner")).not.toBeInTheDocument();
     expect(navigateSpy).not.toHaveBeenCalled();
+  });
+
+  it("says the draft is still being closed when a launch is pressed while Return to Menu waits for the last one to end", async () => {
+    await installPodAwaitingGuest(4);
+    // The first launch has its room, but has invited nobody yet: the button still offers a launch.
+    sendCommanderLaunches.mockImplementationOnce((...args) => new Promise<void>((_resolve, reject) => {
+      const signal = args[5];
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    let end!: () => void;
+    transport.terminateGame.mockImplementationOnce(() => new Promise<void>((resolve) => { end = resolve; }));
+    renderPage();
+    await clickLaunch();
+    await waitFor(() => expect(sendCommanderLaunches).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole("button", { name: "Return to Menu" }));
+    expect(transport.terminateGame).toHaveBeenCalledTimes(1);
+
+    await clickLaunch();
+
+    try {
+      expect(await screen.findByText("This draft is still being closed. Try again shortly.")).toBeInTheDocument();
+      expect(P2PHostAdapter).toHaveBeenCalledTimes(1);
+      expect(navigateSpy).not.toHaveBeenCalled();
+    } finally {
+      end();
+    }
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalledExactlyOnceWith("/"));
   });
 
   /**

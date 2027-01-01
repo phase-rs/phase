@@ -1,3 +1,4 @@
+use engine::ai_support::current_target_selection_targets;
 use engine::game::filter::{
     matches_target_filter, player_matches_target_filter_in_state, FilterContext,
 };
@@ -12,6 +13,7 @@ use engine::types::player::PlayerId;
 
 use crate::cast_facts::CastFacts;
 use crate::features::DeckFeatures;
+use crate::tactical_gate::cast_may_pay_off_elsewhere;
 
 use super::activation::turn_only;
 use super::context::PolicyContext;
@@ -82,11 +84,62 @@ impl TacticalPolicy for HandDisruptionPolicy {
     }
 
     fn verdict(&self, ctx: &PolicyContext<'_>) -> PolicyVerdict {
+        if attacks_an_empty_hand(ctx) {
+            return PolicyVerdict::reject(PolicyReason::new("hand_disruption_empty"));
+        }
         PolicyVerdict::Score {
             delta: self.score(ctx),
             reason: PolicyReason::new("hand_disruption_score"),
         }
     }
+}
+
+/// CR 701.20a + CR 701.9a: a spell that only reveals a hand and discards from it
+/// (Thoughtseize, Duress) does nothing to an empty hand. The cast is refused when every
+/// opponent's hand is empty, unless the cast may pay off elsewhere. An empty hand is
+/// refused as a target only while the prompt offers an opponent with cards, so an answer
+/// always remains.
+fn attacks_an_empty_hand(ctx: &PolicyContext<'_>) -> bool {
+    let has_cards = |player: &PlayerId| !ctx.state.players[player.0 as usize].hand.is_empty();
+    match &ctx.candidate.action {
+        GameAction::CastSpell { object_id, .. } => {
+            only_attacks_a_hand(&ctx.effects())
+                && !players::opponents(ctx.state, ctx.ai_player)
+                    .iter()
+                    .any(has_cards)
+                && !cast_may_pay_off_elsewhere(ctx.state, *object_id)
+        }
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(player)),
+        } if !has_cards(player) && only_attacks_a_hand(&ctx.effects()) => {
+            let opponents = players::opponents(ctx.state, ctx.ai_player);
+            opponents.contains(player)
+                && current_target_selection_targets(ctx.state).is_some_and(|targets| {
+                    targets.iter().any(|target| {
+                        matches!(target, TargetRef::Player(other)
+                            if opponents.contains(other) && has_cards(other))
+                    })
+                })
+        }
+        _ => false,
+    }
+}
+
+fn only_attacks_a_hand(effects: &[&Effect]) -> bool {
+    effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::RevealHand { .. }))
+        && effects.iter().all(|effect| {
+            matches!(
+                effect,
+                Effect::RevealHand { .. }
+                    | Effect::DiscardCard { .. }
+                    | Effect::LoseLife {
+                        target: None | Some(TargetFilter::Controller),
+                        ..
+                    }
+            )
+        })
 }
 
 fn score_reveal_hand_player_target(ctx: &PolicyContext<'_>, target_player: PlayerId) -> f64 {
@@ -306,6 +359,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::RevealHand {
+                    choice_count: None,
                     target: TargetFilter::Any,
                     card_filter: TargetFilter::Any,
                     count: None,
@@ -365,6 +419,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::RevealHand {
+                    choice_count: None,
                     target: TargetFilter::Any,
                     card_filter: TargetFilter::Typed(TypedFilter {
                         type_filters: vec![
@@ -443,6 +498,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::Any,
                 count: None,
@@ -558,6 +614,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::Any,
                 count: None,
@@ -651,6 +708,7 @@ mod tests {
 
         let ability = ResolvedAbility::new(
             Effect::RevealHand {
+                choice_count: None,
                 target: TargetFilter::Player,
                 card_filter: TargetFilter::Any,
                 count: None,
@@ -716,6 +774,7 @@ mod tests {
     fn reveal_hand_target_matching_uses_player_filter_semantics() {
         let state = GameState::new_two_player(42);
         let opponent_reveal = Effect::RevealHand {
+            choice_count: None,
             target: TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
             card_filter: TargetFilter::Any,
             count: None,
@@ -740,6 +799,7 @@ mod tests {
         ));
 
         let creature_reveal = Effect::RevealHand {
+            choice_count: None,
             target: TargetFilter::Typed(TypedFilter::creature()),
             card_filter: TargetFilter::Any,
             count: None,

@@ -50,7 +50,7 @@ fn live_spell_announcement(state: &GameState) -> Option<ObjectId> {
 /// covered: its paid-cost events stay parked publicly and survive a cancel;
 /// routing them into a spell carrier would drop them on cancel, which needs the
 /// announcement-reversal machinery and is out of scope here. (Engine policy,
-/// compare CR 733.1: an activation is not offered a cancel once a cost is paid,
+/// compare CR 734.1: an activation is not offered a cancel once a cost is paid,
 /// so its carrier is not dropped with paid-cost events in it.)
 ///
 /// `next_wait` is the prompt the paying step is about to return; the live
@@ -381,7 +381,7 @@ pub(crate) fn begin_action(state: &mut GameState) {
 /// Action exit (with `state.waiting_for` already holding the action's
 /// result): stage what this action emitted if the announcement is still
 /// pending, and return a spell's carrier to the owner now holding the
-/// announcement. A carrier whose spell was cancelled is dropped (CR 733.1: no
+/// announcement. A carrier whose spell was cancelled is dropped (CR 734.1: no
 /// abilities trigger as a result of an undone action).
 pub(crate) fn end_action(state: &mut GameState, events: &[GameEvent]) {
     if !matches!(
@@ -408,7 +408,7 @@ pub(crate) fn end_action(state: &mut GameState, events: &[GameEvent]) {
     // abandoned one at its controller's departure; neither leaves a carrier.
     // What remains is an announcement the game reversed as illegal (a cast
     // during resolution, CR 608.2g, whose proposed spell is rejected, CR
-    // 601.2e): no abilities trigger as a result of it (CR 733.1).
+    // 601.2e): no abilities trigger as a result of it (CR 734.1).
     if !state.stack_paid_facts.contains_key(&carrier.object_id) {
         return;
     }
@@ -442,6 +442,39 @@ pub(crate) fn commit_spell_announcement(
         AnnouncementEventScope::Unowned => events.len(),
     };
     commit_announcement_span(state, *collection, events, start);
+}
+
+/// CR 602.2a + CR 602.2b + CR 113.7a: the activation of `source_id` reached the
+/// stack as `entry_id`. Its targets were declared before that entry existed, so
+/// record it on each of this activation's `BecomesTarget` events: on the triggers
+/// its carrier already collected, and on the action's own events for a collector
+/// that has not read them yet. The recorded claims are compared with those
+/// events (CR 603.2c), so they follow them.
+pub(crate) fn bind_activation_targeting(
+    state: &mut GameState,
+    collection: Option<&mut PendingActivationTriggerCollection>,
+    source_id: ObjectId,
+    entry_id: ObjectId,
+    events: &mut [GameEvent],
+) {
+    let placed = crate::types::events::AbilityTargeter {
+        kind: crate::types::ability::StackAbilityKind::Activated,
+        stack_entry: Some(entry_id),
+    };
+    let mut bind =
+        |event: &mut GameEvent| super::casting::bind_ability_targeter(event, source_id, placed);
+    if let Some(collection) = collection {
+        collection.for_each_context_event_mut(&mut bind);
+    }
+    events
+        .iter_mut()
+        .chain(
+            state
+                .consumed_before_priority_trigger_events
+                .iter_mut()
+                .map(|claim| &mut claim.event),
+        )
+        .for_each(bind);
 }
 
 /// CR 602.2b + CR 603.3b: the activation reached the stack. A carrier-less
@@ -726,10 +759,13 @@ mod tests {
                     chosen: vec![ObjectId(1)],
                     paused_at_index: 0,
                     destination: Zone::Exile,
+                    library_position: None,
                     completion: PendingCostMoveCompletion::FinishPending,
                     requested_cost_count: None,
                     deferred_cost_events: vec![cast_event.clone()],
                     departure_record_indices: Vec::new(),
+                    completed_action: None,
+                    departure_snapshots: Vec::new(),
                 },
                 vec![cast_event],
             ),
@@ -743,6 +779,8 @@ mod tests {
                     completion: PendingSacrificeCostCompletion::SelectedNonSelf,
                     deferred_cost_events: vec![sac_event.clone()],
                     departure_record_indices: Vec::new(),
+                    completed_action: None,
+                    departure_snapshots: Vec::new(),
                 },
                 vec![sac_event],
             ),
@@ -758,6 +796,7 @@ mod tests {
                     remaining_cost: None,
                     deferred_cost_events: vec![turn_up_event.clone()],
                     departure_record_indices: Vec::new(),
+                    departure_snapshots: Vec::new(),
                 },
                 vec![turn_up_event],
             ),

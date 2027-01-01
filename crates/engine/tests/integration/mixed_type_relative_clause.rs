@@ -17,7 +17,13 @@
 //! Danse: artifact creatures only) or dropped the clause (Enduring Friendship:
 //! a single-target pump), so a creature matching only the subtype or only the
 //! later leg went unaffected.
+//!
+//! On Wings of Gold (#7350): "Creatures you control that are Zombies and/or
+//! tokens get +1/+1 and have flying." (CR 111.1 + CR 205.3m + CR 611.3a) The
+//! static dropped the whole clause and pumped every creature you control.
 
+use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
@@ -31,6 +37,8 @@ const PALADIN_DANSE: &str = "Vigilance, lifelink\nExile Paladin Danse: Each crea
 const ENDURING_FRIENDSHIP: &str = "Double team\nWhenever you cast an instant or sorcery spell, creatures you control that are Otters and/or enchantments get +1/+1 until end of turn.\nWhen Enduring Friendship dies, if it was a creature, return it to the battlefield under its owner's control. It's an enchantment. (It's not a creature.)";
 
 const OPT: &str = "Scry 1. (Look at the top card of your library. You may put that card on the bottom.)\nDraw a card.";
+
+const ON_WINGS_OF_GOLD: &str = "Creatures you control that are Zombies and/or tokens get +1/+1 and have flying.\nWhenever one or more cards leave your graveyard, create a 1/1 white Zombie creature token.";
 
 fn indestructible(runner: &GameRunner, id: ObjectId) -> bool {
     runner.state().objects[&id].has_keyword(&Keyword::Indestructible)
@@ -194,4 +202,81 @@ fn enduring_friendship_pumps_otter_or_enchantment_creatures() {
     outcome.assert_power_toughness(friendship, 3, 3);
     outcome.assert_power_toughness(bear, 2, 2);
     outcome.assert_power_toughness(opponent_otter, 1, 1);
+}
+
+/// CR 111.1 + CR 205.3m + CR 613.1f + CR 613.4c: On Wings of Gold gives +1/+1
+/// and flying only to creatures its controller controls that are Zombies,
+/// tokens, or both.
+#[test]
+fn on_wings_of_gold_pumps_only_zombies_and_tokens_you_control() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "On Wings of Gold", ON_WINGS_OF_GOLD);
+    let zombie = scenario
+        .add_creature(P0, "Zombie", 2, 2)
+        .with_subtypes(vec!["Zombie"])
+        .id();
+    let soldier_token = scenario
+        .add_creature(P0, "Soldier Token", 1, 1)
+        .with_subtypes(vec!["Soldier"])
+        .id();
+    let zombie_token = scenario
+        .add_creature(P0, "Zombie Token", 1, 1)
+        .with_subtypes(vec!["Zombie"])
+        .id();
+    let bear = scenario
+        .add_creature(P0, "Bear", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .id();
+    let opponent_zombie = scenario
+        .add_creature(P1, "Opposing Zombie", 2, 2)
+        .with_subtypes(vec!["Zombie"])
+        .id();
+    let opponent_token = scenario
+        .add_creature(P1, "Opposing Soldier Token", 1, 1)
+        .with_subtypes(vec!["Soldier"])
+        .id();
+    let mut runner = scenario.build();
+    // CR 111.1: flag the token creatures.
+    for id in [soldier_token, zombie_token, opponent_token] {
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&id)
+            .expect("object exists")
+            .is_token = true;
+    }
+    runner.state_mut().layers_dirty.mark_full();
+    evaluate_layers(runner.state_mut());
+
+    let stats = |id: ObjectId| {
+        let obj = &runner.state().objects[&id];
+        (
+            obj.power(Reader::Outside),
+            obj.toughness(Reader::Outside),
+            obj.has_keyword(&Keyword::Flying),
+        )
+    };
+    assert_eq!(stats(zombie), (Some(3), Some(3), true), "nontoken Zombie");
+    assert_eq!(stats(soldier_token), (Some(2), Some(2), true), "token");
+    assert_eq!(
+        stats(zombie_token),
+        (Some(2), Some(2), true),
+        "a Zombie token gets one bonus, not two"
+    );
+    assert_eq!(
+        stats(bear),
+        (Some(2), Some(2), false),
+        "a nontoken non-Zombie matches neither leg"
+    );
+    assert_eq!(
+        stats(opponent_zombie),
+        (Some(2), Some(2), false),
+        "an opponent's Zombie is not a creature you control"
+    );
+    assert_eq!(
+        stats(opponent_token),
+        (Some(1), Some(1), false),
+        "an opponent's token is not a creature you control"
+    );
 }

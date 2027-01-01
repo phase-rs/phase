@@ -2,9 +2,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use draft_core::pack_source::PackSource;
 use draft_core::types::{
-    DraftAction, DraftClockPolicy, DraftClockState, DraftConfig, DraftDeckSubmission, DraftFlow,
-    DraftKind, DraftPairing, DraftSeat, DraftSelectionPolicy, DraftStatus, PackDistribution,
-    PairingStatus, PodPolicy,
+    DraftAction, DraftClockPolicy, DraftConfig, DraftDeckSubmission, DraftFlow, DraftKind,
+    DraftPairing, DraftSeat, DraftSelectionPolicy, DraftStatus, PackDistribution, PairingStatus,
+    PickClockClassification, PickClockPolicy, PodPolicy, NATIVE_DEFAULT_PICK_TIMER_SECONDS,
 };
 use draft_core::view::DraftPlayerView;
 use engine::database::ComboTable;
@@ -1053,23 +1053,13 @@ impl DraftSession {
             .filter_map(|(seat, _)| u8::try_from(seat).ok());
         match &self.schedule {
             DraftSchedule::Fifo(_) => {
-                let fifo = self.session.fifo.as_ref()?;
                 // The time core's next operation would observe: core's own
                 // clamp, never a server copy of it.
                 let now_ms = self.session.clock_reading(now_ms).ok().flatten()?;
+                // A head at or past its deadline is core's expiry's to take,
+                // and a frozen one waits: core's one admission rule.
                 bot_seats.find_map(|seat| {
-                    let prompt = fifo.seats.get(usize::from(seat))?.prompt.as_ref()?;
-                    // A head at or past its deadline is core's expiry's to
-                    // take, and a frozen one waits.
-                    let open = match prompt.clock.as_ref().map(|clock| clock.state) {
-                        None => true,
-                        Some(DraftClockState::Running { deadline_ms }) => deadline_ms > now_ms,
-                        Some(DraftClockState::Frozen { .. }) => false,
-                    };
-                    if !open {
-                        return None;
-                    }
-                    draft_core::pick_pass::legal_auto_selection(&self.session, seat)
+                    draft_core::pick_pass::legal_auto_selection_at(&self.session, seat, now_ms)
                         .map(|action| BotSelection::Fifo { seat, action })
                 })
             }
@@ -1360,6 +1350,14 @@ impl DraftSession {
         let mut view = draft_core::view::filter_for_player(core, seat as u8);
         if let Some(legacy) = self.legacy_schedule() {
             view.timer_remaining_ms = legacy.timer_remaining_ms;
+            if view.pick_clock.is_none() {
+                view.pick_clock = Some(PickClockClassification::from_distribution_and_policy(
+                    view.distribution,
+                    PickClockPolicy::Fixed {
+                        duration_ms: NATIVE_DEFAULT_PICK_TIMER_SECONDS * 1000,
+                    },
+                ));
+            }
         }
         view
     }
@@ -4436,6 +4434,7 @@ mod tests {
             colors: vec![],
             cmc: 0,
             type_line: String::new(),
+            land_kind: None,
             draft_effect: None,
         }
     }
@@ -10084,6 +10083,72 @@ mod tests {
         assert_eq!(
             mgr.sessions[&code].next_bot_selection(0),
             Some(BotSelection::Legacy { seat: active })
+        );
+    }
+
+    #[test]
+    fn native_session_views_publish_effective_pick_clock_classification() {
+        let mut mgr = DraftSessionManager::new();
+
+        // Native FIFO Casual pod with default 75s timer -> Timed.
+        let fifo_timed_policy = native_create_policy(DraftKind::Traditional, None, None).unwrap();
+        let (timed_code, _, _) = mgr.create_draft(
+            DraftConfig {
+                flow: fifo_timed_policy.flow,
+                selection_policy: fifo_timed_policy.selection_policy,
+                clock_policy: fifo_timed_policy.clock_policy,
+                kind: DraftKind::Traditional,
+                pod_policy: PodPolicy::Casual,
+                ..test_config()
+            },
+            "Host".into(),
+        );
+        assert_eq!(
+            mgr.sessions[&timed_code].view_for_seat(0).pick_clock,
+            Some(PickClockClassification::Timed)
+        );
+
+        // Native FIFO Competitive pod with timer_seconds = 0 -> Untimed.
+        let fifo_untimed_policy = native_create_policy(DraftKind::Premier, Some(0), None).unwrap();
+        let (untimed_code, _, _) = mgr.create_draft(
+            DraftConfig {
+                flow: fifo_untimed_policy.flow,
+                selection_policy: fifo_untimed_policy.selection_policy,
+                clock_policy: fifo_untimed_policy.clock_policy,
+                kind: DraftKind::Premier,
+                pod_policy: PodPolicy::Competitive,
+                ..test_config()
+            },
+            "Host".into(),
+        );
+        assert_eq!(
+            mgr.sessions[&untimed_code].view_for_seat(0).pick_clock,
+            Some(PickClockClassification::Untimed)
+        );
+
+        // Native Sealed -> Inapplicable.
+        let sealed_policy = native_create_policy(DraftKind::Sealed, None, None).unwrap();
+        let (sealed_code, _, _) = mgr.create_draft(
+            DraftConfig {
+                flow: sealed_policy.flow,
+                selection_policy: sealed_policy.selection_policy,
+                clock_policy: sealed_policy.clock_policy,
+                kind: DraftKind::Sealed,
+                pack_count: 6,
+                ..test_config()
+            },
+            "Host".into(),
+        );
+        assert_eq!(
+            mgr.sessions[&sealed_code].view_for_seat(0).pick_clock,
+            Some(PickClockClassification::Inapplicable)
+        );
+
+        // Native legacy Winston -> Timed (server arms DRAFT_PICK_TIMER_SECONDS).
+        let (winston_code, _, _) = mgr.create_draft(winston_test_config(), "Host".into());
+        assert_eq!(
+            mgr.sessions[&winston_code].view_for_seat(0).pick_clock,
+            Some(PickClockClassification::Timed)
         );
     }
 }

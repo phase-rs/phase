@@ -105,6 +105,7 @@ fn resolve_double_counters(
                 count: current_count,
                 // CR 614.16: the double instruction is a resolving effect.
                 cause: CounterCause::ResolvingEffect,
+                ability_tag: None,
             });
         }
     }
@@ -117,6 +118,7 @@ fn resolve_double_counters(
             counter_type,
             count,
             cause,
+            ability_tag: _,
         } = addition
         else {
             continue;
@@ -364,6 +366,7 @@ mod tests {
             controller,
             original_controller: None,
             scoped_player: None,
+            scoped_player_target_slot: None,
             target_chooser: None,
             source_id: ObjectId(100),
             cast_occurrence: None,
@@ -397,10 +400,12 @@ mod tests {
             cost_paid_objects: Vec::new(),
             effect_context_object: None,
             amassed_army_object: None,
+            sacrificed_object: None,
             ability_index: None,
             may_trigger_origin: None,
             optional_targeting: false,
             optional: false,
+            printed_clause: Default::default(),
             accepted_counter_placement: None,
             optional_player: None,
             optional_for: None,
@@ -420,6 +425,7 @@ mod tests {
             forward_result: false,
             unless_pay: None,
             distribution: None,
+            distribution_order: Default::default(),
             distribute: None,
             target_selection_mode: crate::types::ability::TargetSelectionMode::Chosen,
             chosen_players: Vec::new(),

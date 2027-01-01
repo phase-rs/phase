@@ -3,7 +3,7 @@
 //! This is the single authority for deck-builder card search. The engine owns
 //! the rules data the search filters on — format legality (banned-list data),
 //! set membership, card types (CR 205), mana value (CR 202.3), and a card's
-//! colors (CR 105.2, derived from its mana symbols and color indicator) — so
+//! colors (CR 105.2, from explicit face colors or mana symbols) — so
 //! search lives here rather than as a third-party HTTP call from the display
 //! layer.
 //!
@@ -36,6 +36,7 @@ pub struct CardSearchQuery {
     pub text: String,
     /// WUBRG color letters the card's colors must include (superset match,
     /// mirroring Scryfall's `c:` operator — CR 105.2).
+    /// Use C to require an empty color set.
     #[serde(default)]
     pub colors: Vec<String>,
     /// A type word (core type, supertype, or subtype), matched case-insensitively.
@@ -100,6 +101,10 @@ impl CardDatabase {
         // ["commit", "//", "memory"]; the "//" would otherwise fail every
         // face's haystack (split/DFC/Adventure faces are indexed individually).
         let words: Vec<&str> = needle.split_whitespace().filter(|w| *w != "//").collect();
+        let colorless = query
+            .colors
+            .iter()
+            .any(|c| c.trim().eq_ignore_ascii_case("C"));
         let requested_colors: Vec<ManaColor> = query
             .colors
             .iter()
@@ -119,16 +124,18 @@ impl CardDatabase {
             if !words.is_empty() && !self.text_matches(&name_lower, header, &words) {
                 continue;
             }
-            if !requested_colors.is_empty() {
-                // CR 105.2 + CR 202.3d + CR 709.4b + CR 712.8a: off-stack a split
+            if colorless || !requested_colors.is_empty() {
+                // CR 105.2 + CR 202.3d + CR 709.4b + CR 712.6a: off-stack a split
                 // card's colors are the combined colors of both halves, a
                 // double-faced card's its front face's.
                 let colors = self.off_stack_colors(header);
-                if !requested_colors.iter().all(|c| colors.contains(c)) {
+                if (colorless && !colors.is_empty())
+                    || !requested_colors.iter().all(|c| colors.contains(c))
+                {
                     continue;
                 }
             }
-            // CR 712.8a + CR 709.4c: the type filter reads the whole card's
+            // CR 712.6a + CR 709.4c: the type filter reads the whole card's
             // off-stack type line, as the color and mana-value filters read its
             // off-stack colors and mana value, so every filter sees one card.
             if !type_needle.is_empty()
@@ -137,7 +144,7 @@ impl CardDatabase {
                 continue;
             }
             if let Some(max) = query.cmc_max {
-                // CR 202.3d + CR 709.4b + CR 712.8a: off-stack a split card's mana
+                // CR 202.3d + CR 709.4b + CR 712.6a: off-stack a split card's mana
                 // value is the combined value of both halves, a double-faced
                 // card's its front face's.
                 if self.off_stack_mana_value(header) > max {
@@ -164,7 +171,7 @@ impl CardDatabase {
                 }
             }
 
-            // CR 712.8a: Outside the game or in a zone other than the
+            // CR 712.6a: Outside the game or in a zone other than the
             // battlefield or stack, a double-faced card has only its front-face
             // characteristics. Deduplicate multi-face cards by oracle id while
             // scanning the precomputed front-face order.
@@ -273,7 +280,7 @@ impl CardDatabase {
 }
 
 impl CardDatabase {
-    /// CR 712.8a + CR 710.2 + CR 715.4: the storage key of the front face the
+    /// CR 712.6a + CR 710.2 + CR 716.4: the storage key of the front face the
     /// database records (face order 0) among the faces sharing `oracle_id`.
     /// `None` for a card with no recorded face order (a single-faced card).
     fn front_face_key(&self, oracle_id: Option<&str>) -> Option<&str> {
@@ -284,7 +291,7 @@ impl CardDatabase {
             .map(String::as_str)
     }
 
-    /// CR 712.8a + CR 710.2 + CR 715.4: the recorded front face of the card
+    /// CR 712.6a + CR 710.2 + CR 716.4: the recorded front face of the card
     /// `face` belongs to when `face` is ANOTHER face of a double-faced, flip or
     /// adventurer card: the face whose characteristics the whole card has off
     /// the battlefield and stack. `None` when `face` is that front face
@@ -299,11 +306,32 @@ impl CardDatabase {
         (front.name != face.name).then_some(front)
     }
 
-    /// CR 712.8a + CR 202.3d + CR 709.4b: The faces to combine for an
+    /// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.6a + CR 713.5a: The database-ordered
+    /// front face (face index 0: left half of a split card, front face of a
+    /// DFC/MDFC/Adventure/Flip/Omen/Meld/Prepare) for `face`, regardless of
+    /// which face `face` represents. Returns `None` when no recorded multi-face
+    /// front exists in this database.
+    pub(crate) fn canonical_front_face_of(&self, face: &CardFace) -> Option<&CardFace> {
+        if let Some(front) = face
+            .scryfall_oracle_id
+            .as_deref()
+            .and_then(|oid| self.front_face_key(Some(oid)))
+            .and_then(|key| self.face_index.get(key))
+        {
+            return Some(front);
+        }
+        self.get_by_name(&face.name).and_then(|rules| {
+            crate::database::synthesis::layout_faces(&rules.layout)
+                .into_iter()
+                .next()
+        })
+    }
+
+    /// CR 712.6a + CR 202.3d + CR 709.4b: The faces to combine for an
     /// OFF-STACK characteristic of the whole card `header` belongs to,
     /// whichever face `header` is. Off the battlefield and stack a
     /// double-faced, flip or adventurer card has only its front face's
-    /// characteristics (CR 712.8a, CR 710.2, CR 715.4), so every layout starts
+    /// characteristics (CR 712.6a, CR 710.2, CR 716.4), so every layout starts
     /// from the front face the database records (`front_face_key`); a SPLIT
     /// card's mana value and colors are the COMBINED value of both halves, so
     /// this returns BOTH halves for a split card, and just the front face for
@@ -344,7 +372,7 @@ impl CardDatabase {
         }
     }
 
-    /// CR 202.3d + CR 709.4b + CR 712.8a: off-stack mana value of the whole card —
+    /// CR 202.3d + CR 709.4b + CR 712.6a: off-stack mana value of the whole card —
     /// the combined mana value of both halves for a split card, else its front
     /// face's mana value.
     fn off_stack_mana_value(&self, header: FaceHeaderView<'_>) -> u32 {
@@ -354,7 +382,7 @@ impl CardDatabase {
             .sum()
     }
 
-    /// CR 709.4b + CR 712.8a: each half's own mana cost for a split card (face
+    /// CR 709.4b + CR 712.6a: each half's own mana cost for a split card (face
     /// order), else just the front face's. An effect that refers to the symbols
     /// in a split card's mana cost sees the separate symbols rather than the
     /// whole mana cost.
@@ -365,10 +393,9 @@ impl CardDatabase {
             .collect()
     }
 
-    /// CR 105.2 + CR 202.3d + CR 709.4b + CR 712.8a: off-stack colors
-    /// (mana-symbol + color indicator colors) — the union across both halves for
-    /// a split card, else the front face's colors. Returned in canonical WUBRG
-    /// order.
+    /// CR 105.2 + CR 709.4b + CR 712.6a: combine the resolved colors of both
+    /// split halves off the stack. For double-faced cards use the front face.
+    /// Return colors in canonical WUBRG order.
     fn off_stack_colors(&self, header: FaceHeaderView<'_>) -> Vec<ManaColor> {
         let faces = self.off_stack_headers(header);
         ManaColor::ALL
@@ -390,14 +417,20 @@ impl CardDatabase {
             .collect()
     }
 
-    /// CR 202.3d + CR 709.4b + CR 712.8a: off-stack mana value of the whole card
+    /// CR 105.2 + CR 709.4b + CR 712.6a: the card's colors off the stack,
+    /// combining split halves and reading only the front of double-faced cards.
+    pub fn off_stack_colors_for_face(&self, face: &CardFace) -> Vec<ManaColor> {
+        self.off_stack_colors(FaceHeaderView::of_face(face))
+    }
+
+    /// CR 202.3d + CR 709.4b + CR 712.6a: off-stack mana value of the whole card
     /// `face` belongs to — the combined mana value of both halves for a split
     /// card, else its front face's mana value.
     pub(crate) fn off_stack_mana_value_for_face(&self, face: &CardFace) -> u32 {
         self.off_stack_mana_value(FaceHeaderView::of_face(face))
     }
 
-    /// CR 709.4b + CR 712.8a: each half's own mana cost for a split card (face
+    /// CR 709.4b + CR 712.6a: each half's own mana cost for a split card (face
     /// order), else just the front face's. An effect that refers to the symbols
     /// in a split card's mana cost sees the separate symbols rather than the
     /// whole mana cost.
@@ -405,7 +438,7 @@ impl CardDatabase {
         self.off_stack_mana_costs(FaceHeaderView::of_face(face))
     }
 
-    /// CR 712.8a + CR 709.4c + CR 205.2b: the off-stack type line of the whole
+    /// CR 712.6a + CR 709.4c + CR 205.2b: the off-stack type line of the whole
     /// card `face` belongs to, whichever face names it: its front face's type
     /// line, since a double-faced card's back face never supplies it. A split
     /// card "has each card type specified on either of its halves", so this is
@@ -439,20 +472,16 @@ fn push_missing<T: Clone + PartialEq>(into: &mut Vec<T>, items: &[T]) {
     }
 }
 
-/// A card's colors per CR 105.2: the colors of its mana-cost symbols, plus any
-/// color indicator (`color_override`). Hybrid symbols count for each color.
+/// CR 105.2 + CR 702.114a: an explicit face color replaces mana-symbol
+/// colors, including the empty color set for Devoid.
 fn face_colors(header: FaceHeaderView<'_>) -> Vec<ManaColor> {
+    if let Some(colors) = header.color_override {
+        return colors.to_vec();
+    }
     let mut colors: Vec<ManaColor> = Vec::new();
     if let ManaCost::Cost { shards, .. } = header.mana_cost {
         for &color in &ManaColor::ALL {
             if shards.iter().any(|s| s.contributes_to(color)) {
-                colors.push(color);
-            }
-        }
-    }
-    if let Some(indicator) = header.color_override {
-        for &color in indicator {
-            if !colors.contains(&color) {
                 colors.push(color);
             }
         }
@@ -613,6 +642,25 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(result_names(&res), vec!["Lightning Bolt", "Shock"]);
+    }
+
+    #[test]
+    fn devoid_is_colorless_in_search_despite_red_mana_cost() {
+        let db = crate::test_support::shared_card_db();
+        let search = |color: &str, text: &str| {
+            db.search(&CardSearchQuery {
+                text: text.to_owned(),
+                colors: vec![color.to_owned()],
+                ..Default::default()
+            })
+            .results
+            .into_iter()
+            .any(|card| card.name == text)
+        };
+        assert!(search("C", "Kozilek's Return"));
+        assert!(!search("R", "Kozilek's Return"));
+        assert!(!search("C", "Lightning Bolt"));
+        assert!(search("R", "Lightning Bolt"));
     }
 
     #[test]
@@ -870,7 +918,7 @@ mod tests {
         assert_eq!(
             result_names(&res),
             vec!["The Legend of Kyoshi"],
-            "CR 712.8a: transform DFCs are represented by their front face outside the battlefield"
+            "CR 712.6a: transform DFCs are represented by their front face outside the battlefield"
         );
         assert_eq!(
             db.get_face_by_oracle_id("o-kyoshi")
@@ -1130,7 +1178,7 @@ mod tests {
         ])
     }
 
-    /// CR 712.8a + CR 105.2: every search filter reads the whole card's
+    /// CR 712.6a + CR 105.2: every search filter reads the whole card's
     /// off-stack characteristics, so Bala Ged is a green sorcery to the color,
     /// type and mana-value filters together -- never a green land -- and either
     /// face's name still finds it.
@@ -1163,7 +1211,7 @@ mod tests {
         }
     }
 
-    /// CR 712.8a: Bala Ged Recovery // Bala Ged Sanctuary (MTGJSON layout
+    /// CR 712.6a: Bala Ged Recovery // Bala Ged Sanctuary (MTGJSON layout
     /// "modal_dfc"; front Bala Ged Recovery, a {2}{G} Sorcery; back Bala Ged
     /// Sanctuary, a Land) has only its front face's characteristics off the
     /// battlefield and stack, whichever face's name selected it: one

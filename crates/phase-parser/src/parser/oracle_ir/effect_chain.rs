@@ -6,6 +6,10 @@
 //! list and performs all assembly operations (continuation patching, condition lifting,
 //! delayed-trigger wrapping, sub_ability chain wiring).
 
+use nom::branch::alt;
+use nom::bytes::complete::tag;
+use nom::combinator::{all_consuming, opt, value};
+use nom::Parser;
 use serde::Serialize;
 
 use super::ast::{with_clause_chain_duration, ClauseBoundary, ContinuationAst, ParsedEffectClause};
@@ -13,16 +17,17 @@ use super::context::PlayerAntecedents;
 use super::doc::{OracleDocBuilder, OracleSourceSpan, OracleUnitSource};
 use crate::parser::oracle_effect::lower::strip_trailing_duration;
 use crate::parser::oracle_nom::condition::AffirmativeReflexiveConnector;
+use crate::parser::oracle_nom::error::OracleResult;
 use crate::parser::oracle_nom::filter::ChosenColorGrantReference;
 use crate::parser::oracle_nom::primitives::scan_at_word_boundaries;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag,
     ActivationManaPaymentRestriction, ActivationRestriction, ChoiceType, ChosenGroupId,
-    ControllerRef, CostReduction, DelayedTriggerCondition, Duration, Effect, InstructionJoin,
-    InstructionResultRead, ManaSpendPermission, MultiTargetSpec, OpponentMayScope, PlayerFilter,
-    QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SiblingCondition, SubAbilityLink,
-    TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetSelectionMode, TurnOrderAnchor,
-    UnlessPayModifier,
+    ControllerRef, CostReduction, DelayedTriggerCondition, Duration, Effect, ExileConcealment,
+    InstructionJoin, InstructionResultRead, ManaSpendPermission, MultiTargetSpec, OpponentMayScope,
+    PlayerFilter, QuantityExpr, QuantityRef, RepeatForTiming, RoundingMode, SiblingCondition,
+    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetSelectionMode,
+    TurnOrderAnchor, UnlessPayModifier,
 };
 use crate::types::keywords::Keyword;
 use crate::types::mana::ManaExpiry;
@@ -391,17 +396,19 @@ pub(crate) struct AbilityShellIr {
     /// result. The alternative — expressing the flag on the first clause and
     /// letting assembly carry it to the root — is **not** equivalent:
     /// `assemble_effect_chain` maps a clause's optionality to the root
-    /// conditionally, through four suppressions plus a `SearchOutsideGame` arm
-    /// that forces `optional = false`. A recognizer whose printed text says
-    /// "you may" would silently lose the flag on any input that took one of
-    /// those arms. Named, so the claim is checkable: the `clause_ir.parsed
-    /// .optional` propagation in `assemble_effect_chain` is suppressed for
-    /// `Effect::GrantCastingPermission`, for `is_lingering_cast_from_zone`, for
+    /// conditionally, through four suppressions plus the `SearchOutsideGame`
+    /// fold, which moves the flag into an up-to count. A recognizer whose
+    /// printed text says "you may" would silently lose the flag on any input
+    /// that took one of those arms. Named, so the claim is checkable: the
+    /// `clause_ir.parsed.optional` propagation in `assemble_effect_chain` is
+    /// suppressed for `Effect::GrantCastingPermission`, for
+    /// `is_lingering_cast_from_zone`, for
     /// `is_join_forces_pay_any_amount_mana_cost` and for
-    /// `is_pay_to_end_effect_termination`, and a following arm sets
-    /// `def.optional = false` outright for `Effect::SearchOutsideGame`. It also
-    /// assumes clause 0 becomes the emitted root, which `ClauseDisposition` does
-    /// not guarantee. The shell is the only place the stamp can be unconditional
+    /// `is_pay_to_end_effect_termination`, and
+    /// `fold_may_into_outside_game_choice` clears `def.optional` for an
+    /// `Effect::SearchOutsideGame` of one card or up to N. It also assumes
+    /// clause 0 becomes the emitted root, which `ClauseDisposition` does not
+    /// guarantee. The shell is the only place the stamp can be unconditional
     /// *and* survive the IR conversion, so the field lives here and the
     /// categorical impurity is paid knowingly.
     ///
@@ -1050,6 +1057,12 @@ pub(crate) struct ClauseIr {
     /// targeted "of their choice" controlled by the phase-trigger active player.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) target_chooser: Option<TargetFilter>,
+    /// CR 608.2d: The named player an optional subject ("its owner may",
+    /// "its controller may") selects as the announcer even when the clause's
+    /// effect has no player slot to carry the anaphor (e.g. an optional
+    /// `PutAtLibraryPosition`). Lowering-only; never serialized into the trace.
+    #[serde(skip)]
+    pub(crate) optional_player_actor: Option<TargetFilter>,
     /// CR 115.10a + CR 701.41a: producer-declared target-choice timing captured
     /// from `ParseContext` after this chunk was parsed. When `Some`, it outranks
     /// the text-scan ladder in `lower::target_choice_timing_for_clause`, which
@@ -1133,6 +1146,14 @@ pub(crate) struct ClauseIr {
     /// `true` stamp. A missed clause therefore cannot mis-toggle a pair.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) simultaneous_adverb: bool,
+    /// CR 406.3 + CR 701.24a: whether this clause's head exile moves its cards into
+    /// a face-down pile ("exile all creature cards from target player's graveyard in
+    /// a face-down pile"). Derived once at [`ClauseDraft::push`] from the clause's
+    /// printed text (`conceal_face_down_exile_pile`), which also conceals the
+    /// instruction's further list slots on `parsed.sub_ability`; assembly stamps it
+    /// onto the head definition's `face_down_in_exile`.
+    #[serde(default, skip_serializing_if = "ExileConcealment::is_public")]
+    pub(crate) exile_concealment: ExileConcealment,
     /// Construction seal: a private field forces all construction through
     /// [`ClauseIrBuilder`], so no call site can mint a clause without identity,
     /// source, disposition, and provenance (Plan 01 §5 construction gate).
@@ -1240,6 +1261,7 @@ impl ClauseIr {
             unless_pay,
             target_selection_mode,
             target_chooser,
+            optional_player_actor,
             declared_target_choice_timing,
             printed_color_choice,
             declared_player_group,
@@ -1247,6 +1269,7 @@ impl ClauseIr {
             placement,
             head_window,
             simultaneous_adverb,
+            exile_concealment,
             _sealed: _,
         } = self;
         *declares_chosen_clause = None;
@@ -1282,6 +1305,7 @@ impl ClauseIr {
         *unless_pay = None;
         *target_selection_mode = TargetSelectionMode::Chosen;
         *target_chooser = None;
+        *optional_player_actor = None;
         *declared_target_choice_timing = None;
         *printed_color_choice = None;
         *declared_player_group = None;
@@ -1292,11 +1316,12 @@ impl ClauseIr {
         // requires two parsed mass tap/untap instructions), so the stamp resets
         // with the executable metadata rather than surviving as text trivia.
         *simultaneous_adverb = false;
+        *exile_concealment = ExileConcealment::Public;
     }
 }
 
 impl ClauseDisposition {
-    fn is_plain_emit(&self) -> bool {
+    pub(crate) fn is_plain_emit(&self) -> bool {
         matches!(
             self,
             Self::Emit {
@@ -1453,7 +1478,7 @@ impl ClauseIrBuilder {
         boundary: Option<ClauseBoundary>,
         disposition: ClauseDisposition,
     ) -> ClauseDraft<'_> {
-        ClauseDraft {
+        ClauseDraft(Box::new(ClauseDraftFields {
             builder: self,
             source_text: source_text.to_string(),
             parsed,
@@ -1476,12 +1501,13 @@ impl ClauseIrBuilder {
             unless_pay: None,
             target_selection_mode: TargetSelectionMode::Chosen,
             target_chooser: None,
+            optional_player_actor: None,
             declared_target_choice_timing: None,
             printed_color_choice: None,
             declared_player_group: None,
             placement: ClausePlacement::Sibling,
             head_window: None,
-        }
+        }))
     }
 
     /// Whether any clause has been pushed yet.
@@ -1571,6 +1597,7 @@ impl ClauseIrBuilder {
         .unless_pay(c.unless_pay)
         .target_selection_mode(c.target_selection_mode)
         .target_chooser(c.target_chooser)
+        .optional_player_actor(c.optional_player_actor)
         .declared_target_choice_timing(c.declared_target_choice_timing)
         .printed_color_choice(c.printed_color_choice)
         .declared_player_group(c.declared_player_group)
@@ -1647,8 +1674,13 @@ impl RepeatCount {
 /// A clause under construction: mandatory provenance was supplied to
 /// [`ClauseIrBuilder::clause`]; optional local attributes are set by chaining,
 /// then [`ClauseDraft::push`] mints identity + source and commits it.
+///
+/// Boxed so that each chained setter moves a pointer. By value, every link kept
+/// its own copy of the clause on the recursive parser's debug stack frame.
 #[must_use = "a ClauseDraft does nothing until `.push()` commits it"]
-pub(crate) struct ClauseDraft<'a> {
+pub(crate) struct ClauseDraft<'a>(Box<ClauseDraftFields<'a>>);
+
+struct ClauseDraftFields<'a> {
     builder: &'a mut ClauseIrBuilder,
     source_text: String,
     parsed: ParsedEffectClause,
@@ -1671,6 +1703,7 @@ pub(crate) struct ClauseDraft<'a> {
     unless_pay: Option<UnlessPayModifier>,
     target_selection_mode: TargetSelectionMode,
     target_chooser: Option<TargetFilter>,
+    optional_player_actor: Option<TargetFilter>,
     declared_target_choice_timing: Option<TargetChoiceTiming>,
     printed_color_choice: Option<ChoiceType>,
     declared_player_group: Option<ChosenGroupId>,
@@ -1680,14 +1713,14 @@ pub(crate) struct ClauseDraft<'a> {
 
 impl ClauseDraft<'_> {
     pub(crate) fn condition(mut self, v: Option<AbilityCondition>) -> Self {
-        self.condition = v;
+        self.0.condition = v;
         self
     }
     pub(crate) fn token_creation_result_guard(
         mut self,
         guard: Option<TokenCreationResultGuard>,
     ) -> Self {
-        self.token_creation_result_guard = guard;
+        self.0.token_creation_result_guard = guard;
         self
     }
 
@@ -1695,10 +1728,12 @@ impl ClauseDraft<'_> {
         mut self,
         connector: Option<AffirmativeReflexiveConnector>,
     ) -> Self {
-        self.affirmative_connector = connector;
+        self.0.affirmative_connector = connector;
         self
     }
+}
 
+impl ClauseDraftFields<'_> {
     fn declare_token_creation_result(&self) -> Option<TokenCreationResultRead> {
         let guard = self.token_creation_result_guard?;
         let bind = || {
@@ -1782,66 +1817,72 @@ impl ClauseDraft<'_> {
         };
         Some(bind().unwrap_or(TokenCreationResultRead::Unproved))
     }
+}
 
+impl ClauseDraft<'_> {
     // Consuming builder setter mirroring the `is_optional` field name; the
     // `is_*`-takes-`&self` convention does not apply to a chainable builder.
     #[allow(clippy::wrong_self_convention)]
     pub(crate) fn is_optional(mut self, v: bool) -> Self {
-        self.is_optional = v;
+        self.0.is_optional = v;
         self
     }
     pub(crate) fn opponent_may_scope(mut self, v: Option<OpponentMayScope>) -> Self {
-        self.opponent_may_scope = v;
+        self.0.opponent_may_scope = v;
         self
     }
     pub(crate) fn accepting_player_bindings(mut self, v: Vec<AcceptingPlayerBinding>) -> Self {
-        self.accepting_player_bindings = v;
+        self.0.accepting_player_bindings = v;
         self
     }
     pub(crate) fn repeat_for(mut self, v: Option<RepeatCount>) -> Self {
-        self.repeat_for = v;
+        self.0.repeat_for = v;
         self
     }
     pub(crate) fn player_scope(mut self, v: Option<PlayerFilter>) -> Self {
-        self.player_scope = v;
+        self.0.player_scope = v;
         self
     }
     pub(crate) fn starting_with(mut self, v: Option<TurnOrderAnchor>) -> Self {
-        self.starting_with = v;
+        self.0.starting_with = v;
         self
     }
     pub(crate) fn delayed_condition(mut self, v: Option<DelayedTriggerCondition>) -> Self {
-        self.delayed_condition = v;
+        self.0.delayed_condition = v;
         self
     }
     pub(crate) fn prefix_delayed_condition(mut self, v: Option<DelayedTriggerCondition>) -> Self {
-        self.prefix_delayed_condition = v;
+        self.0.prefix_delayed_condition = v;
         self
     }
     pub(crate) fn multi_target(mut self, v: Option<MultiTargetSpec>) -> Self {
-        self.multi_target = v;
+        self.0.multi_target = v;
         self
     }
     pub(crate) fn where_x_expression(mut self, v: Option<String>) -> Self {
-        self.where_x_expression = v;
+        self.0.where_x_expression = v;
         self
     }
     /// The antecedents a controller anaphor in the where-X count binds to. Set
     /// alongside [`Self::where_x_expression`] from `ctx.player_antecedents()`.
     pub(crate) fn where_x_player_antecedents(mut self, v: PlayerAntecedents) -> Self {
-        self.where_x_player_antecedents = v;
+        self.0.where_x_player_antecedents = v;
         self
     }
     pub(crate) fn unless_pay(mut self, v: Option<UnlessPayModifier>) -> Self {
-        self.unless_pay = v;
+        self.0.unless_pay = v;
         self
     }
     pub(crate) fn target_selection_mode(mut self, v: TargetSelectionMode) -> Self {
-        self.target_selection_mode = v;
+        self.0.target_selection_mode = v;
         self
     }
     pub(crate) fn target_chooser(mut self, v: Option<TargetFilter>) -> Self {
-        self.target_chooser = v;
+        self.0.target_chooser = v;
+        self
+    }
+    pub(crate) fn optional_player_actor(mut self, v: Option<TargetFilter>) -> Self {
+        self.0.optional_player_actor = v;
         self
     }
     /// CR 115.10a + CR 701.41a: declare THIS clause's target-choice timing
@@ -1853,7 +1894,7 @@ impl ClauseDraft<'_> {
     /// "target", and classify a targeted announcement as a described
     /// resolution-time pick — suppressing its target slots entirely.
     pub(crate) fn declared_target_choice_timing(mut self, v: Option<TargetChoiceTiming>) -> Self {
-        self.declared_target_choice_timing = v;
+        self.0.declared_target_choice_timing = v;
         self
     }
     /// CR 105.4 + CR 608.2c: declare that THIS clause's text printed its own
@@ -1869,24 +1910,31 @@ impl ClauseDraft<'_> {
     /// clause that did stamp the filter yields a fail-closed, match-NOTHING
     /// filter with no `Effect::Unimplemented` and no parse warning.
     pub(crate) fn printed_color_choice(mut self, v: Option<ChoiceType>) -> Self {
-        self.printed_color_choice = v;
+        self.0.printed_color_choice = v;
         self
     }
     pub(crate) fn declared_player_group(mut self, v: Option<ChosenGroupId>) -> Self {
-        self.declared_player_group = v;
+        self.0.declared_player_group = v;
         self
     }
     /// CR 611.2a: declare the window this clause's text printed at its head (see
     /// `ClauseIr::head_window`). The only writer is the chain chunk loop, lifting
     /// `ParseContext::head_window` after the clause's main parse.
     pub(crate) fn head_window(mut self, v: Option<Duration>) -> Self {
-        self.head_window = v;
+        self.0.head_window = v;
         self
     }
 
+    /// Mint identity and source, and commit the clause.
+    pub(crate) fn push(self) {
+        self.0.commit()
+    }
+}
+
+impl ClauseDraftFields<'_> {
     /// Mint the `ClauseId` + `ChainRelative` `OracleUnitSource` and commit the
     /// clause into the builder's source-ordered list.
-    pub(crate) fn push(mut self) {
+    fn commit(mut self) {
         // CR 611.2a + CR 608.2c: a chunk severed from a leading-duration sentence
         // carries the printed duration as a TYPED value rather than in its own text,
         // so the duration must be applied here — the single funnel every emitted
@@ -2209,6 +2257,7 @@ impl ClauseDraft<'_> {
         }
         self.builder.next_clause_id += 1;
         let token_creation_result = self.declare_token_creation_result();
+        let exile_concealment = conceal_face_down_exile_pile(&self.source_text, &mut self.parsed);
         let (repeat_for, repeat_timing) = RepeatCount::into_parts(self.repeat_for);
         self.builder.clauses.push(ClauseIr {
             id,
@@ -2241,6 +2290,7 @@ impl ClauseDraft<'_> {
             unless_pay: self.unless_pay,
             target_selection_mode: self.target_selection_mode,
             target_chooser: self.target_chooser,
+            optional_player_actor: self.optional_player_actor,
             declared_target_choice_timing: self.declared_target_choice_timing,
             printed_color_choice: self.printed_color_choice,
             chosen_color_grant: crate::parser::oracle_nom::filter::classify_chosen_color_grant(
@@ -2253,8 +2303,77 @@ impl ClauseDraft<'_> {
             declared_player_group: self.declared_player_group,
             placement: self.placement,
             head_window: self.head_window,
+            exile_concealment,
             _sealed: (),
         });
+    }
+}
+
+/// CR 406.3: the trailing "in a face-down pile" / "in another face-down pile"
+/// modifier of an exile instruction, anchored at the end of the clause.
+fn parse_face_down_pile_tail(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        all_consuming((
+            tag("in "),
+            alt((tag("a "), tag("another "))),
+            tag("face-down pile"),
+            opt(tag(".")),
+        )),
+    )
+    .parse(input)
+}
+
+/// CR 406.3 + CR 608.2c: a clause printing "exile … in a face-down pile" exiles
+/// every card its instruction names face down — the head and each further list
+/// slot of the same instruction ("exile it and the top card of your library in a
+/// face-down pile", Jeskai Infiltrator). Conceals the list slots on
+/// `parsed.sub_ability` in place and returns the head exile's concealment, which
+/// assembly stamps onto the head definition. A clause whose head is not an exile
+/// is left untouched, so a pile phrase on another verb never conceals a move.
+fn conceal_face_down_exile_pile(
+    source_text: &str,
+    parsed: &mut ParsedEffectClause,
+) -> ExileConcealment {
+    let lower = source_text.trim().to_ascii_lowercase();
+    if scan_at_word_boundaries(&lower, parse_face_down_pile_tail).is_none() {
+        return ExileConcealment::Public;
+    }
+    let Some(head) = conceal_exile_slot(&mut parsed.effect) else {
+        return ExileConcealment::Public;
+    };
+    let mut slot = parsed.sub_ability.as_deref_mut();
+    while let Some(def) = slot {
+        if def.instruction_join != InstructionJoin::ListSlot {
+            break;
+        }
+        if let Some(concealment) = conceal_exile_slot(&mut def.effect) {
+            def.face_down_in_exile = concealment;
+        }
+        slot = def.sub_ability.as_deref_mut();
+    }
+    head
+}
+
+/// CR 406.3: conceal one exile slot. A top-of-library exile carries the face-down
+/// mark on its own effect; a `ChangeZone`/`ChangeZoneAll` into exile carries it on
+/// its definition, so the returned concealment is what that definition takes.
+/// `None` when the effect is not an exile.
+fn conceal_exile_slot(effect: &mut Effect) -> Option<ExileConcealment> {
+    match effect {
+        Effect::ExileTop { face_down, .. } => {
+            *face_down = true;
+            Some(ExileConcealment::Public)
+        }
+        Effect::ChangeZone {
+            destination: Zone::Exile,
+            ..
+        }
+        | Effect::ChangeZoneAll {
+            destination: Zone::Exile,
+            ..
+        } => Some(ExileConcealment::FaceDown),
+        _ => None,
     }
 }
 

@@ -1,28 +1,36 @@
 import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ownPermanentSurface } from "../animation/cardVfx/cardAnchors.ts";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AnimatePresence,
+  cancelFrame,
+  frame,
   motion,
   useAnimationControls,
   useIsPresent,
+  useMotionValue,
   useReducedMotion,
 } from "framer-motion";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
-import { carryFaceRect } from "../../animation/cardCarry.ts";
+import { carryFaceRect, springAtSpeed } from "../../animation/cardCarry.ts";
+import { SLIM_HAND_SPRING } from "../hand/handFanPresentation.ts";
 
-import type { AttackTarget, ChosenAttribute, GameObject, Keyword, ManaCost, PlayerId, Zone } from "../../adapter/types.ts";
+import type { AttackTarget, CardPrinting, ChosenAttribute, GameObject, Keyword, ManaCost, PlayerId, Zone } from "../../adapter/types.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../../viewmodel/abilityBlockReason.ts";
 import { collectObjectActions } from "../../viewmodel/cardActionChoice.ts";
 import { abilityLabel, loyaltyBadge, spellCostDisplay, stripLoyaltyCostPrefix } from "../../viewmodel/costLabel.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import type { OwnerImageFace, SourcePrinting } from "../../hooks/useCardImage.ts";
+import { useOpenedPrinting } from "../../hooks/useOpenedPrinting.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useEngineCardData, useCardParseDetails, useCardRulings, type ParsedItem } from "../../hooks/useEngineCardData.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { cardImageLookup, ownerPrintedRefOf, tokenFiltersForObject } from "../../services/cardImageLookup.ts";
 import { faceDownMarkerRef } from "./faceDownMarker.ts";
-import { shouldRenderCardBack } from "../../viewmodel/cardProps.ts";
+import { isOpenlyNamed, shouldRenderCardBack } from "../../viewmodel/cardProps.ts";
 import type { CardRuling } from "../../services/engineRuntime.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
@@ -35,6 +43,7 @@ import { useUiStore, type MobileHandGesture } from "../../stores/uiStore.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 import { RichLabel } from "../mana/RichLabel.tsx";
+import { KeywordMarker } from "../board/KeywordMarker.tsx";
 import { CardArtFallback } from "./CardArtFallback.tsx";
 import type { BackPresentation } from "../../services/sleeves.ts";
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
@@ -47,14 +56,13 @@ import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import { computePTDisplay, formatCounterType, formatTypeLine, toRoman } from "../../viewmodel/cardProps.ts";
 import {
+  compareKeywords,
   getKeywordDisplayText,
-  getKeywordName,
+  getKeywordOriginText,
   getKeywordReminderText,
-  isGrantedKeyword,
-  sortKeywords,
 } from "../../viewmodel/keywordProps.ts";
+import { getKeywordRows } from "../../viewmodel/keywordRows.ts";
 import {
-  buildGrantedKeywordSources,
   buildPTSources,
   formatPTDelta,
 } from "../../viewmodel/attribution.ts";
@@ -90,6 +98,14 @@ export interface CardHoverInfo {
   name: string;
   scryfallId?: string;
   sourcePrinting?: SourcePrinting;
+  /** The printing of an opened copy, for a surface that shows the card in it. */
+  printing?: CardPrinting;
+  backFaceName?: string;
+  /** Opens on the `backFaceName` face, for a surface showing that side. */
+  showsOtherFace?: boolean;
+  /** Turns the card over on a surface that owns the side shown. The surface
+   *  answers with that side's identity, so its card and preview stay in step. */
+  onSwitchFace?: () => void;
 }
 
 export type CardPreviewDockPosition = "top-right" | "middle-right";
@@ -104,16 +120,30 @@ interface CardPreviewProps {
    *  still closing after the game was replaced keeps this, so it stops reading the
    *  replacement game's object for that id. Leave unset outside a live game. */
   objectGeneration?: number;
+  /** The card this preview was opened for by name (the game log). It shows `objectId` only while that is openly this card, and
+   *  otherwise the card of this name, so that it never follows a named card into hiding. */
+  openedAs?: string | null;
   backFaceName?: string | null;
+  /** Opens on the `backFaceName` face; switching faces then shows `cardName`'s. */
+  showsOtherFace?: boolean;
+  /** Turns the card over where it is shown, which then passes the new side. The
+   *  mobile layouts, "compact" included, offer it as a button beside the card. */
+  onSwitchFace?: () => void;
+  backCatalogName?: string;
   faceIndex?: number;
   position?: { x: number; y: number };
   scryfallId?: string;
   sourcePrinting?: SourcePrinting;
+  /** The opened copy's printing; its art goes ahead of the art preferences. */
+  openedPrinting?: CardPrinting;
   /** When true, the desktop preview docks to the screen edge (the default
    *  top-right rail position) instead of following the cursor — keeps it from
    *  covering the board. Drives the "side" card-preview preference. Ignored
    *  when an explicit `position` is given or on mobile. */
   dockSide?: boolean;
+  /** The inspected card is in a dialog. The dialog already covers the docked
+   *  log, and it keeps the pointer where the preview lies over its choices. */
+  fromDialog?: boolean;
   /** Vertical placement for a side-docked desktop preview. */
   dockPosition?: CardPreviewDockPosition;
   /** Overrides the mobile-overlay dismiss handler. Contexts that drive the
@@ -128,6 +158,8 @@ interface CardPreviewProps {
    *  takeover requiring a separate dismiss tap is too heavy. "hover" keeps
    *  the passive pointer-follow layout even on a narrow screen. */
   mobileLayout?: "modal" | "compact" | "hover";
+  /** Inspection opened by a touch gesture, at any viewport width. */
+  touchInspection?: boolean;
   /** Object id of the originating player-hand card. When its DOM marker is
    *  present, desktop follow-mode previews grow out of that card and stay
    *  bottom-anchored like Arena instead of following the pointer. */
@@ -140,6 +172,8 @@ interface HandPreviewOrigin {
   centerX: number;
   rotation: number;
   width: number;
+  /** The board's right edge: the window less the docked game log. */
+  boardRight: number;
   /** The game session the inspection of this card began in. */
   sessionGeneration: number;
 }
@@ -150,24 +184,39 @@ function nextHandZoomToken(): number {
   return handZoomTokenCounter;
 }
 
-/** Where an open zoom rests: fully opaque, unrotated, at its own place. */
-function previewRestingPose(left: number | undefined, duration: number) {
+/** Where an open zoom rests: fully opaque, unrotated, at its own place. The mouse's zoom gets its place
+ *  directly: Motion writes an animated `left` a frame later, over a newer one. */
+function previewRestingPose(left: number | string | undefined, duration: number, mouseSpeed?: number) {
   return {
-    left,
+    ...(mouseSpeed == null && { left }),
     opacity: 1,
     rotate: 0,
     scale: 1,
     x: 0,
     y: 0,
-    transition: {
-      duration,
-      ease: [0.22, 1, 0.36, 1] as [number, number, number, number],
-    },
+    transition: mouseSpeed == null
+      ? { duration, ease: [0.22, 1, 0.36, 1] as [number, number, number, number] }
+      : { ...springAtSpeed(SLIM_HAND_SPRING, mouseSpeed), opacity: { duration: 0 } },
   };
 }
 
 function findHandSource(objectId: number) {
   return document.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${objectId}"]`);
+}
+
+/** The width the docked game log takes from the board's right side. */
+function dockedLogWidth(source: HTMLElement): number {
+  const value = getComputedStyle(source).getPropertyValue("--game-log-width").trim();
+  const length = Number.parseFloat(value) || 0;
+  return value.endsWith("rem")
+    ? length * (Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16)
+    : length;
+}
+
+/** A side safe-area inset in pixels, read as a number so one coordinate can
+ *  place the held card and animate it. */
+function sideInset(side: "left" | "right" | "bottom"): number {
+  return Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(`--safe-${side}`)) || 0;
 }
 
 function measureHandOrigin(
@@ -183,6 +232,7 @@ function measureHandOrigin(
     centerX: rect.left + rect.width / 2,
     rotation: Number.isFinite(rotation) ? rotation : 0,
     width: source.offsetWidth || rect.width,
+    boardRight: window.innerWidth - dockedLogWidth(source),
     sessionGeneration,
   };
 }
@@ -191,18 +241,26 @@ export function CardPreview({
   cardName,
   objectId,
   objectGeneration,
+  openedAs,
   backFaceName,
+  showsOtherFace = false,
+  onSwitchFace,
+  backCatalogName,
   faceIndex,
   position,
   scryfallId,
   sourcePrinting,
+  openedPrinting,
   dockSide,
+  fromDialog,
   dockPosition,
   onDismiss,
   mobileLayout = "modal",
+  touchInspection,
   handSourceObjectId,
 }: CardPreviewProps) {
   const mobileHandGesture = useUiStore((s) => s.mobileHandGesture);
+  const logPanelOpen = useUiStore((s) => s.logPanelOpen);
   const shouldReduceMotion = useReducedMotion();
   const animationSpeedMultiplier = usePreferencesStore((s) => s.animationSpeedMultiplier);
   const isHeldCardDrag =
@@ -216,6 +274,9 @@ export function CardPreview({
   const [measuredHandOrigin, setMeasuredHandOrigin] = useState<{
     objectId: number;
     origin: HandPreviewOrigin | null;
+    /** The hand card's loaded art. A zoom with no origin to grow from (a tablet
+     *  long press, which fades in) draws it too. */
+    artSrc?: string;
   } | null>(null);
   // An in-place import keeps the inspection open on a reused id, so the session is
   // taken when the inspected card changes, not each time it is measured again.
@@ -232,6 +293,11 @@ export function CardPreview({
       return;
     }
 
+    const source = findHandSource(handSourceObjectId);
+    const art = source?.querySelector<HTMLImageElement>("[data-hand-card-face] img");
+    // Only art that actually drew: a request that is pending or failed would underlay nothing or a broken image.
+    const artSrc = art?.complete && art.naturalWidth > 0 ? art.currentSrc || art.getAttribute("src") || undefined : undefined;
+
     // The source card leaves the fan as soon as the hold becomes active. Keep
     // using the geometry captured immediately before that collapse so the
     // preview still grows from the card the player's finger actually lifted.
@@ -242,21 +308,28 @@ export function CardPreview({
           objectId: handSourceObjectId,
           sessionGeneration: inspectionRef.current.generation,
           ...heldSourceOrigin,
+          boardRight: window.innerWidth - (source ? dockedLogWidth(source) : 0),
         },
+        artSrc,
       });
       return;
     }
 
-    const source = findHandSource(handSourceObjectId);
     // The same hand object can also render inside an overlay (most notably the
     // mulligan screen) while the board's resting PlayerHand remains mounted
     // underneath. Require either desktop hover or the explicit mobile scrub
     // marker so overlays retain their normal preview instead of inheriting the
     // hand-origin animation.
+    // The slim hand's hover surface is the card's layer: a lifted card leaves a
+    // hold patch under the pointer that is in the layer, not in the card.
     const isActiveHandSource =
-      source?.matches(":hover") || source?.dataset.handTouchActive === "true";
+      source?.dataset.handTouchActive === "true"
+      // A long press leaves no hover behind, and the hold is placed over its card.
+      || useUiStore.getState().touchHoldObjectId === handSourceObjectId
+      || (!touchInspection
+        && (source?.matches(":hover") || source?.closest("[data-hand-peek]")?.matches(":hover")));
     if (!source || !isActiveHandSource) {
-      setMeasuredHandOrigin({ objectId: handSourceObjectId, origin: null });
+      setMeasuredHandOrigin({ objectId: handSourceObjectId, origin: null, artSrc });
       return;
     }
 
@@ -266,18 +339,22 @@ export function CardPreview({
         const origin = previous?.origin;
         return origin?.objectId === next.objectId && origin.bottom === next.bottom
           && origin.centerX === next.centerX && origin.rotation === next.rotation
-          && origin.width === next.width && origin.sessionGeneration === next.sessionGeneration
-          ? previous : { objectId: next.objectId, origin: next };
+          && origin.width === next.width && origin.boardRight === next.boardRight
+          && origin.sessionGeneration === next.sessionGeneration
+          && previous?.artSrc === artSrc
+          ? previous : { objectId: next.objectId, origin: next, artSrc };
       });
     };
     const stop = observeViewportSize(measure);
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     observer?.observe(source);
+    const board = source.closest("[data-game-board-column]");
+    if (board) observer?.observe(board);
     return () => {
       stop();
       observer?.disconnect();
     };
-  }, [cardName, handSourceObjectId, heldSourceOrigin]);
+  }, [cardName, handSourceObjectId, heldSourceOrigin, logPanelOpen, touchInspection]);
 
   useEffect(() => {
     if (!isHeldCardDrag) {
@@ -302,9 +379,7 @@ export function CardPreview({
   // the lifted card. The hand-sized drag visual already tracks the live finger
   // position, so translating this second copy during the handoff would make
   // the same card appear in two moving places at once.
-  if (isHeldCardDrag && (dragHandoffComplete || animationSpeedMultiplier <= 0)) {
-    return null;
-  }
+  const hideForDrag = isHeldCardDrag && (dragHandoffComplete || animationSpeedMultiplier <= 0);
 
   const handMeasurementReady =
     handSourceObjectId == null || measuredHandOrigin?.objectId === handSourceObjectId;
@@ -320,35 +395,60 @@ export function CardPreview({
     ? "hand-preview"
     : `${objectId ?? cardName}:${faceIndex ?? 0}:${scryfallId ?? ""}`;
 
-  return (
-    <AnimatePresence>
-      {/* CR 709.5: a permanent with a shared type line doesn't have the name
-          of a half it hasn't unlocked, and CR 709.5d gives a copy of a Room
-          neither unlocked designation — so it has NO name at all. Its art
-          still resolves from the object's `printed_ref`, so an empty name is
-          a preview subject like any other. Only `null` is the caller's
-          "show nothing". */}
-      {cardName != null && handMeasurementReady ? (
-        <CardPreviewInner
-          key={previewKey}
-          cardName={cardName}
-          objectId={objectId}
-          objectGeneration={objectGeneration}
-          backFaceName={backFaceName ?? null}
-          faceIndex={faceIndex}
-          position={position}
-          scryfallId={scryfallId}
-          sourcePrinting={sourcePrinting}
-          dockSide={dockSide}
-          dockPosition={dockPosition}
-          onDismiss={onDismiss}
-          mobileLayout={mobileLayout}
-          handOrigin={handOrigin}
-          mobileHandGesture={mobileHandGesture}
-        />
-      ) : null}
-    </AnimatePresence>
-  );
+  const mouseHandHover = handSourceObjectId != null && !position && !dockSide && !touchInspection
+    && mobileHandGesture == null;
+  const measuringNextHover = cardName != null && mouseHandHover && !handMeasurementReady;
+  const handArtSrc = measuredHandOrigin?.objectId === handSourceObjectId ? measuredHandOrigin?.artSrc : undefined;
+
+  // CR 709.5: a permanent with a shared type line doesn't have the name
+  // of a half it hasn't unlocked, and CR 709.5d gives a copy of a Room
+  // neither unlocked designation — so it has NO name at all. Its art
+  // still resolves from the object's `printed_ref`, so an empty name is
+  // a preview subject like any other. Only `null` is the caller's
+  // "show nothing".
+  const preview = useMemo(() => cardName != null && handMeasurementReady && !hideForDrag ? (
+    <CardPreviewInner
+      key={previewKey}
+      cardName={cardName}
+      objectId={objectId}
+      objectGeneration={objectGeneration}
+      openedAs={openedAs}
+      backCatalogName={backCatalogName}
+      backFaceName={backFaceName ?? null}
+      showsOtherFace={showsOtherFace}
+      onSwitchFace={onSwitchFace}
+      faceIndex={faceIndex}
+      position={position}
+      scryfallId={scryfallId}
+      sourcePrinting={sourcePrinting}
+      openedPrinting={openedPrinting}
+      dockSide={dockSide}
+      fromDialog={fromDialog}
+      dockPosition={dockPosition}
+      onDismiss={onDismiss}
+      mobileLayout={mobileLayout}
+      touchInspection={touchInspection}
+      handOrigin={handOrigin}
+      handArtSrc={handArtSrc}
+      mobileHandGesture={mobileHandGesture}
+    />
+  ) : null, [
+    backCatalogName, backFaceName, cardName, dockPosition, dockSide, faceIndex, fromDialog,
+    handArtSrc, handMeasurementReady, handOrigin, hideForDrag, mobileHandGesture, mobileLayout,
+    objectGeneration, objectId, onDismiss, onSwitchFace, openedAs, openedPrinting, position, previewKey, scryfallId,
+    showsOtherFace, sourcePrinting, touchInspection,
+  ]);
+  const measuredMousePreview = mouseHandHover && handOrigin != null ? preview : null;
+  const [lastMeasuredMousePreview, setLastMeasuredMousePreview] = useState(measuredMousePreview);
+  if (!measuringNextHover && lastMeasuredMousePreview !== measuredMousePreview) {
+    setLastMeasuredMousePreview(measuredMousePreview);
+  }
+
+  if (hideForDrag) return null;
+
+  // Keep the measured card present until its replacement is ready. An empty
+  // presence boundary in the measurement commit starts a shrink to the hand.
+  return <AnimatePresence>{measuringNextHover ? lastMeasuredMousePreview : preview}</AnimatePresence>;
 }
 
 /** The latest value seen while `current` held; once it stops holding, that value stays. */
@@ -376,12 +476,19 @@ function useLivePreviewGameReads(obj: GameObject | null, printedBackFaceCost: Ma
     attribution: useGameStore((s) => (key == null ? undefined : s.gameState?.attribution?.[key])),
     objects: useGameStore((s) => s.gameState?.objects),
     transientContinuousEffects: useGameStore((s) => s.gameState?.transient_continuous_effects),
+    keywordMarkers: useGameStore((s) => getKeywordRows(s.gameState?.derived, objectId)),
+    previewOnlyKeywords: useGameStore((s) => getKeywordRows(s.gameState?.derived, objectId, "preview_only_keywords")),
+    battlefieldClassLevel: useGameStore((s) => objectId == null ? undefined
+      : s.gameState?.derived?.battlefield_statuses?.[objectId]?.find((row) => row.kind === "class_level")?.level),
     counterDisplay: useCounterDisplay(objectId ?? -1),
     attacker: useGameStore((s) =>
       objectId == null ? undefined : s.gameState?.combat?.attackers.find((a) => a.object_id === objectId),
     ),
     attackTarget: useGameStore((s) =>
       key == null ? undefined : s.gameState?.derived?.attack_targets?.[key],
+    ),
+    activationPreviewText: useGameStore((s) =>
+      key == null ? undefined : s.gameState?.derived?.activation_preview_text?.[key],
     ),
     gameId: useGameStore((s) => s.gameId),
     gameMode: useGameStore((s) => s.gameMode),
@@ -390,41 +497,93 @@ function useLivePreviewGameReads(obj: GameObject | null, printedBackFaceCost: Ma
 
 type PreviewGameReads = ReturnType<typeof useLivePreviewGameReads>;
 
+/** The preview container's 1px border on each side; the card frame is inset by it. */
+const PREVIEW_BORDER_PX = 2;
+
+/**
+ * The centred touch hold's card size. The percentage is the card's LONG edge,
+ * taken from the viewport height: 86% on a landscape phone, 70% on a landscape
+ * tablet, 56% on a portrait phone and 42% on a portrait tablet (a tablet's
+ * shorter side is >= 600). A rotated (landscape-art)
+ * face swaps which edge that long side is, so its width carries the percentage.
+ * The short edge follows the card's 5:7 ratio, the width never exceeds 90vw, and
+ * the whole card is then drawn at TOUCH_HOLD_SCALE of that.
+ */
+const TOUCH_HOLD_SCALE = 0.85;
+
+function touchHoldCardSize(viewportWidth: number, viewportHeight: number, rotated: boolean) {
+  const shortSide = Math.min(viewportWidth, viewportHeight);
+  const tablet = shortSide >= 600;
+  const fraction = viewportWidth > viewportHeight ? (tablet ? 0.7 : 0.86) : tablet ? 0.42 : 0.56;
+  // The hold never shrinks below what the old bottom-anchored Zoom showed on a
+  // narrow viewport: a 190px-wide fan card (266px tall, 5:7), or 80vh when that
+  // is shorter still.
+  const longSide = Math.max(viewportHeight * fraction, Math.min(viewportHeight * 0.8, 266));
+  const width = TOUCH_HOLD_SCALE * Math.min(rotated ? longSide : (longSide * 5) / 7, viewportWidth * 0.9);
+  return { width, height: rotated ? (width * 5) / 7 : (width * 7) / 5 };
+}
+
 function CardPreviewInner({
   cardName,
   objectId,
   objectGeneration,
+  openedAs,
   backFaceName: backFaceNameProp,
+  showsOtherFace,
+  onSwitchFace,
+  backCatalogName,
   faceIndex,
   position,
   scryfallId,
   sourcePrinting,
+  openedPrinting,
   dockSide,
+  fromDialog,
   dockPosition,
   onDismiss,
   mobileLayout,
+  touchInspection,
   handOrigin,
+  handArtSrc,
   mobileHandGesture,
 }: {
   cardName: string;
   objectId?: number | null;
   objectGeneration?: number;
+  openedAs?: string | null;
   backFaceName: string | null;
+  showsOtherFace: boolean;
+  onSwitchFace?: () => void;
+  backCatalogName?: string;
   faceIndex?: number;
   position?: { x: number; y: number };
   scryfallId?: string;
   sourcePrinting?: SourcePrinting;
+  openedPrinting?: CardPrinting;
   dockSide?: boolean;
+  fromDialog?: boolean;
   dockPosition?: CardPreviewDockPosition;
   onDismiss?: () => void;
   mobileLayout?: CardPreviewProps["mobileLayout"];
+  touchInspection?: boolean;
   handOrigin: HandPreviewOrigin | null;
+  handArtSrc?: string;
   mobileHandGesture: MobileHandGesture | null;
 }) {
   const isPresent = useIsPresent();
   const { t } = useTranslation("game");
   const inspectedObjectId = useUiStore((s) => s.inspectedObjectId);
   const previewObjectId = objectId === undefined ? inspectedObjectId : objectId;
+  // A finger/pen held on this card owns a centred, viewport-sized view. The
+  // store only names the hold while the finger is down, so mouse hover and the
+  // board/drawer previews never take this path.
+  const touchHoldObjectId = useUiStore((s) => s.touchHoldObjectId);
+  // Lifting the finger clears the hold in the same update that closes the zoom. The leaving
+  // zoom keeps the centred view it had, or it would redraw as the hand hover on its way out.
+  const touchHoldPreview = useRetainedWhileStale(
+    touchHoldObjectId != null && previewObjectId != null && touchHoldObjectId === previewObjectId,
+    isPresent,
+  );
   // Past a replaced game the id names whatever the new game put there.
   const inObjectsGame = useGameStore(
     (s) => objectGeneration === undefined || s.gameSessionGeneration === objectGeneration,
@@ -433,9 +592,10 @@ function CardPreviewInner({
   const sleeve = useRetainedWhileStale(useObjectBack(inObjectsGame ? previewObjectId : null), inObjectsGame);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   const showDebugId = useUiStore((s) => s.debugPanelOpen || s.debugInteractionMode);
-  const liveObj = useGameStore((s) =>
-    previewObjectId != null && inObjectsGame ? s.gameState?.objects[previewObjectId] ?? null : null,
-  );
+  const liveObj = useGameStore((s) => {
+    const object = previewObjectId != null && inObjectsGame ? s.gameState?.objects[previewObjectId] : undefined;
+    return object && (openedAs == null || isOpenlyNamed(object, openedAs)) ? object : null;
+  });
   // A zoom that is still closing after the game was replaced keeps the last object
   // it showed, so its art and cost do not change while it fades out.
   const lastObjRef = useRef(liveObj);
@@ -506,8 +666,9 @@ function CardPreviewInner({
   const lookupName = suppressArtLookup ? null : obj?.name ?? frontFaceName;
   const frontParseDetails = useCardParseDetails(lookupName);
   const backParseDetails = useCardParseDetails(suppressArtLookup ? null : backFaceName);
+  const opened = useOpenedPrinting(suppressArtLookup ? null : cardName, openedPrinting);
   const primaryImage = useCardImage(
-    suppressArtLookup ? "" : cardName,
+    suppressArtLookup ? "" : !obj && backCatalogName ? frontFaceName : cardName,
     {
       size: "normal",
       faceIndex: defaultFaceIndex,
@@ -526,9 +687,11 @@ function CardPreviewInner({
       sourcePrinting: suppressArtLookup ? undefined : sourcePrinting,
       ownerPrinting: suppressArtLookup ? undefined : ownerPrinting,
       ownerPrintedRef: suppressArtLookup ? undefined : ownerPrintedRef,
+      ...(opened && { ...opened, faceName: undefined }),
     },
   );
-  const classLevel = obj?.class_level;
+  const classLevel = obj?.zone === "Battlefield" ? gameReads.battlefieldClassLevel
+    : shouldRenderCardBack(obj ?? undefined) ? undefined : obj?.class_level;
   const previewRef = useRef<HTMLDivElement | null>(null);
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
   const frameRef = useRef<number | null>(null);
@@ -537,6 +700,13 @@ function CardPreviewInner({
   const [ctrlHeld, setCtrlHeld] = useState(false);
   const narrowViewport = useIsMobile();
   const isMobile = narrowViewport && mobileLayout !== "hover";
+  const isCompactHeight = useIsCompactHeight();
+  const [mobileOtherFace, setMobileOtherFace] = useState(false);
+  const canSwitchFaces = !suppressArtLookup && backFaceName != null && !primaryImage.isFlip;
+  // A held hand card closes when the finger lifts, so it has no tap to switch faces with.
+  const canTapToSwitchFaces = canSwitchFaces && !touchHoldPreview
+    && (touchInspection || (isMobile && mobileLayout === "modal"));
+  const usesOverlay = isMobile || canTapToSwitchFaces;
   const [viewport, setViewport] = useState(() => ({
     width: typeof window === "undefined" ? 1440 : window.innerWidth,
     height: typeof window === "undefined" ? 900 : window.innerHeight,
@@ -573,18 +743,13 @@ function CardPreviewInner({
   // rotated 180°. There's no second face to fetch, so Ctrl spins the same image
   // 180° (flip180) instead of swapping faces the way DFC/MDFC do (showOtherFace).
   const flip180 = !isMobile && ctrlHeld && primaryImage.isFlip;
-  // On desktop, Ctrl swaps to the other face (back face normally, front face if transformed)
-  const showOtherFace =
-    !suppressArtLookup
-    && !isMobile
-    && ctrlHeld
-    && backFaceName != null
-    && !primaryImage.isFlip;
-  // Fetch other face image when Ctrl is held (hook must always be called, but with empty
+  const facesSwitched = (!isMobile && ctrlHeld) || (canTapToSwitchFaces && mobileOtherFace);
+  const showOtherFace = canSwitchFaces && facesSwitched !== showsOtherFace;
+  // Fetch the other face when selected (hook must always be called, but with empty
   // string when not needed so useCardImage short-circuits without a network request).
   // Battlefield path: the back_face's printed_ref carries the other face's
-  // oracle_id (same as front for DFC/MDFC) and the other face's name. Deck-
-  // builder path falls back to name + flipped faceIndex.
+  // oracle_id (same as front for DFC/MDFC) and the other face's name.
+  // Name-based lookups keep the catalog key, unless the back has its own entry.
   const otherFaceIndex = isTransformed ? 0 : 1;
   const otherFaceOracleId = showOtherFace
     ? obj?.back_face?.printed_ref?.oracle_id
@@ -592,12 +757,15 @@ function CardPreviewInner({
   const otherFaceName = showOtherFace
     ? obj?.back_face?.printed_ref?.face_name
     : undefined;
-  const otherFaceImgResult = useCardImage(showOtherFace ? backFaceName! : "", {
+  const otherFaceCatalogName = obj ? backFaceName! : backCatalogName ?? cardName;
+  const otherFaceImgResult = useCardImage(showOtherFace ? otherFaceCatalogName : "", {
     size: "normal",
-    faceIndex: otherFaceIndex,
+    faceIndex: !obj && backCatalogName ? 0 : otherFaceIndex,
     oracleId: otherFaceOracleId,
     faceName: otherFaceName,
+    sourcePrinting: showOtherFace && !obj ? sourcePrinting : undefined,
     ownerPrinting: showOtherFace ? ownerPrinting : undefined,
+    ...(showOtherFace && opened && { ...opened, faceName: backFaceName ?? undefined }),
   });
 
   const activeImage = showOtherFace ? otherFaceImgResult : primaryImage;
@@ -622,6 +790,12 @@ function CardPreviewInner({
   const displayName = showOtherFace ? backFaceName! : cardName;
   const showInfoPanel = obj?.zone === "Battlefield";
   const handPreview = handOrigin != null && !position && !dockSide;
+  // Kept by value: the positioning effect reads it, and a new object on every
+  // render would restart the entrance.
+  const touchHoldCard = useMemo(
+    () => (touchHoldPreview ? touchHoldCardSize(viewport.width, viewport.height, activeRotated) : null),
+    [touchHoldPreview, viewport.width, viewport.height, activeRotated],
+  );
   // The face's art lookup settled with no art: the one answer every surface
   // below reads. `isLoading` is load-bearing, not decoration: `useCardImage`
   // assigns `src` in a post-render effect, so `src` is null on EVERY first
@@ -638,13 +812,13 @@ function CardPreviewInner({
   // own rules text. The preview that follows a finger held on the hand takes no
   // taps and closes when the finger lifts, so it keeps its name-only
   // placeholder; the hand drawer's modal preview carries the text and reload.
-  const showsMobileArtFallback = missingArt != null && isMobile && !handPreview && !suppressArtLookup;
+  const showsMobileArtFallback = missingArt != null && usesOverlay && !handPreview && !suppressArtLookup;
   const objectFallbackFace = useEngineCardData(
-    showsMobileArtFallback && obj && !isToken ? cardName : null,
+    showsMobileArtFallback && obj && !isToken ? displayName : null,
   );
-  const fallbackFace = obj ? objectFallbackFace : engineFrontFace;
+  const fallbackFace = obj ? objectFallbackFace : showOtherFace ? engineBackFace : engineFrontFace;
   const artFallback = missingArt && {
-    name: fallbackFace?.name ?? cardName,
+    name: fallbackFace?.name ?? displayName,
     rulesText: isToken ? obj?.token_rules_text : fallbackFace?.oracle_text ?? undefined,
     reload: missingArt.reload,
   };
@@ -663,12 +837,19 @@ function CardPreviewInner({
   const [handChrome, setHandChrome] = useState(0);
   const fittedHand = handPreview && !narrowViewport;
   const aspect = activeRotated ? 680 / 488 : 488 / 680;
-  const handWidth = fittedHand ? Math.max(1, Math.min(
-    viewport.width - 32, (viewport.height - 16 - handChrome) * aspect,
-    Math.max(handOrigin.width, Math.min(
+  // Taller than a short window allows, the zoom keeps main's fit; otherwise the
+  // card stands 58% of the viewport tall. A landscape face scales its long side.
+  const zoomWidth = isCompactHeight
+    ? Math.min(
       Math.min(Math.max(190, viewport.width * 0.18), 300 * screenScale()) * (activeRotated ? aspect : 1),
       0.36 * viewport.width, 0.66 * viewport.height * aspect,
-    )),
+    )
+    : Math.min(viewport.width * 0.9,
+      Math.max(Math.min(Math.max(viewport.width * 0.18, 190), 300), viewport.height * 0.58 * (5 / 7))
+        * (activeRotated ? 7 / 5 : 1));
+  const handWidth = fittedHand ? Math.max(1, Math.min(
+    viewport.width - 32, (viewport.height - 16 - handChrome) * aspect,
+    Math.max(handOrigin.width, zoomWidth),
   )) : null;
   const needsDetailView = handWidth != null && handOrigin != null && handWidth < handOrigin.width;
   useLayoutEffect(() => {
@@ -685,39 +866,110 @@ function CardPreviewInner({
   const portraitPreviewWidth = handPreview
     ? Math.min(Math.max(viewport.width * 0.18, 190), 300)
     : Math.min(Math.max(viewport.width * 0.26, 220), 472 * screenScale());
-  const previewWidth = handWidth ?? (activeRotated ? portraitPreviewWidth * 1.4 : portraitPreviewWidth);
-  const previewHeight = handWidth != null ? handWidth / aspect + handChrome :
-    (activeRotated
+  const margin = 16;
+  // A wing has no hand origin. Read its inherited log width after the
+  // layout commits, even when the viewport and card dimensions stay put.
+  const wingHold = touchHoldPreview && !handOrigin;
+  const wingLogOpen = useUiStore((s) => wingHold && s.logPanelOpen);
+  const [wingLogWidth, setWingLogWidth] = useState(0);
+  useLayoutEffect(() => {
+    if (!wingHold) return;
+    const row = document.querySelector<HTMLElement>("[data-player-hand]");
+    const measure = () => setWingLogWidth(row ? dockedLogWidth(row) : 0);
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    if (row) observer?.observe(row);
+    return () => observer?.disconnect();
+  }, [wingHold, wingLogOpen, viewport.width]);
+  const holdBoardRight = handOrigin?.boardRight ?? viewport.width - wingLogWidth;
+  const holdLeft = touchHoldCard ? Math.max(margin, sideInset("left")) : margin;
+  const holdRight = touchHoldCard
+    ? Math.min(holdBoardRight - margin, viewport.width - Math.max(margin, sideInset("right")))
+    : viewport.width;
+  // Clamp the box itself before positioning it. A rotated Room can be
+  // wider than the space left of a docked log on a tall portrait display.
+  const previewWidth = touchHoldCard
+    ? Math.min(touchHoldCard.width + PREVIEW_BORDER_PX, Math.max(PREVIEW_BORDER_PX + 1, holdRight - holdLeft))
+    : handWidth ?? (activeRotated ? portraitPreviewWidth * 1.4 : portraitPreviewWidth);
+  const previewHeight = (touchHoldCard
+    ? (previewWidth - PREVIEW_BORDER_PX) * touchHoldCard.height / touchHoldCard.width + PREVIEW_BORDER_PX
+    : handWidth != null ? handWidth / aspect + handChrome : activeRotated
       ? portraitPreviewWidth
       : Math.min(viewport.height * 0.8, portraitPreviewWidth * (7 / 5)))
     + infoPanelHeight;
   const viewportWidth = viewport.width;
   const viewportHeight = viewport.height;
   const gap = 20;
-  const margin = 16;
+  const dockRight = `calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px) + max(${fromDialog ? "0px" : "var(--game-log-width, 0px)"}, var(--right-drawer-width, 0px)))`;
+  const dockTop = "calc(env(safe-area-inset-top) + var(--game-top-overlay-offset, 0px) + 1rem)";
+  const topInset = dockSide && dockPosition !== "middle-right" && !position ? dockTop : `${margin}px`;
   const defaultDesktopStyle: React.CSSProperties =
     dockSide && dockPosition === "middle-right"
       ? {
-          right: "calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px))",
-          top: `calc(50% - ${previewHeight / 2}px)`,
+          right: dockRight,
+          ...(infoPanelHeight
+            ? { top: "50%", translate: "0 -50%" }
+            : { top: `calc(50% - ${previewHeight / 2}px)` }),
         }
       : {
-          right: "calc(env(safe-area-inset-right) + 1rem + var(--game-right-rail-offset, 0px))",
-          top: "calc(env(safe-area-inset-top) + var(--game-top-overlay-offset, 0px) + 1rem)",
+          right: dockRight,
+          top: dockTop,
         };
+
+  // The dialog keeps the pointer, so a finger can't scroll this preview. Give it
+  // no scroll area and no Alt hint. Either could take the room of a detail row.
+  const touchFromDialog = fromDialog && touchInspection;
+  const docksAtTop = dockSide && dockPosition !== "middle-right" && !position
+    && !usesOverlay && !handOrigin && !touchHoldCard;
+  useLayoutEffect(() => {
+    const preview = previewRef.current;
+    if (!docksAtTop || !preview) return;
+    // A preview that followed the pointer onto a dialog kept the position
+    // written below, over the dialog's choices.
+    preview.style.left = "";
+    preview.style.right = dockRight;
+    preview.style.top = dockTop;
+  }, [docksAtTop, dockRight, dockTop]);
+
+  // A docked preview can lie over the card it shows, and its counter, keyword and
+  // scrolling rows would then take a click meant for that card. While they overlap,
+  // a hover's preview leaves the pointer to the card. A pinned one keeps it.
+  const hoverDocked = dockSide && !position && !usesOverlay && !handOrigin
+    && !touchHoldCard && !previewSticky && !altHeld;
+  const [coversCard, setCoversCard] = useState(false);
+  useLayoutEffect(() => {
+    const preview = previewRef.current;
+    const card = hoverDocked && previewObjectId != null ? ownPermanentSurface(previewObjectId) : null;
+    if (!preview || !card) {
+      setCoversCard(false);
+      return;
+    }
+    const measure = () => {
+      const shown = preview.getBoundingClientRect();
+      const source = card.getBoundingClientRect();
+      setCoversCard(shown.left < source.right && source.left < shown.right
+        && shown.top < source.bottom && source.top < shown.bottom);
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(preview);
+    observer?.observe(card);
+    return () => observer?.disconnect();
+  }, [hoverDocked, previewObjectId, dockRight, dockTop]);
 
   useEffect(() => {
     // `dockSide` keeps the preview pinned to `defaultDesktopStyle` (the
     // top-right rail) by skipping the cursor-follow positioning entirely.
     if (
       typeof window === "undefined"
-      || position
-      || isMobile
-      || dockSide
+      || (position && !infoPanelHeight)
+      || usesOverlay
+      || (dockSide && !position)
       || handOrigin
+      || touchHoldCard
     ) return undefined;
 
-    pointerRef.current = lastPointerPosition;
+    pointerRef.current = position ?? lastPointerPosition;
 
     const applyPreviewPosition = () => {
       frameRef.current = null;
@@ -766,7 +1018,7 @@ function CardPreviewInner({
     // as async rulings grow it). Toggling Alt off re-runs this effect (altHeld is
     // a dep) and restores cursor-follow — matching the user's "side"/"follow"
     // preference, since the `dockSide` early-return above already owns "side".
-    if (!altHeld) {
+    if (!altHeld && !position) {
       window.addEventListener("mousemove", handlePointerMove);
     }
     schedulePositionUpdate();
@@ -777,7 +1029,7 @@ function CardPreviewInner({
     // changing an image's intrinsic content does not reliably notify
     // ResizeObserver on every browser.
     const resizeObserver =
-      previewRef.current != null
+      previewRef.current != null && typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => schedulePositionUpdate())
         : null;
     if (resizeObserver && previewRef.current) resizeObserver.observe(previewRef.current);
@@ -797,11 +1049,13 @@ function CardPreviewInner({
     dockSide,
     gap,
     handOrigin,
-    isMobile,
+    infoPanelHeight,
+    usesOverlay,
     margin,
     position,
     previewHeight,
     previewWidth,
+    touchHoldCard,
     viewportHeight,
     viewportWidth,
   ]);
@@ -831,6 +1085,23 @@ function CardPreviewInner({
         }
       : undefined;
 
+  // A held card sits at the bottom of the screen, over the card it came from
+  // and left of the docked log. A wing has no measured origin: it is centred,
+  // and kept off the log the same way.
+  const touchHoldRestLeft = touchHoldCard
+    ? Math.max(holdLeft, Math.min((handOrigin?.centerX ?? viewportWidth / 2) - previewWidth / 2, holdRight - previewWidth))
+    : 0;
+  const touchHoldX = touchHoldCard && handOrigin
+    ? handOrigin.centerX - (touchHoldRestLeft + previewWidth / 2)
+    : 0;
+  const holdInset = touchHoldCard ? sideInset("bottom") : 0;
+  const previewBottom = viewportHeight - holdInset;
+  const touchHoldY = touchHoldCard && handOrigin
+    ? handOrigin.bottom - previewBottom
+    : 0;
+  const touchHoldScale = touchHoldCard && handOrigin
+    ? Math.min(1, Math.max(0.1, handOrigin.width / previewWidth))
+    : 1;
   const handPreviewLeft = handPreview
     ? Math.min(
         Math.max(margin, handOrigin.centerX - previewWidth / 2),
@@ -845,7 +1116,12 @@ function CardPreviewInner({
     : 0;
   const handPreviewY = handPreview ? handOrigin.bottom - viewportHeight : 0;
 
-  const style: React.CSSProperties = handPreview
+  const style: React.CSSProperties = touchHoldCard
+    ? {
+        left: touchHoldRestLeft,
+        bottom: holdInset,
+      }
+    : handPreview
     ? {
         bottom: 0,
         left: handPreviewLeft,
@@ -875,12 +1151,34 @@ function CardPreviewInner({
 
   const showsParsedPanel =
     altHeld && !suppressArtLookup && Boolean(frontParseDetails || engineFrontFace);
-  const showsDetailOverlay = (isMobile && !handPreview) || (needsDetailView && !showsParsedPanel);
+  // A held card's centred view is not an overlay, unless its art is missing.
+  const showsDetailOverlay = (usesOverlay && !handPreview && (!touchHoldCard || showsMobileArtFallback))
+    || (needsDetailView && !showsParsedPanel && !touchHoldCard);
   const animatePreview = animationSpeedMultiplier > 0;
   const movePreview = animatePreview && !shouldReduceMotion;
   const previewControls = useAnimationControls();
   const previousHandSourceRef = useRef<number | null>(null);
-  const transformOrigin = handPreview
+  const previousHandCenterRef = useRef(0);
+  const mouseLedRef = useRef(false);
+  const previewX = useMotionValue(0);
+  const glideFromRef = useRef<{ x: number; velocity: number } | null>(null);
+  const glideAnimationRef = useRef<typeof previewX.animation>(undefined);
+  const stopGlide = useCallback(() => {
+    const glide = glideAnimationRef.current;
+    if (!glide) return;
+    glideAnimationRef.current = undefined;
+    // Motion can sample a spring when stopping it. Keep the offset at the
+    // handoff, and leave any animation now registered on x alone.
+    const attached = glide === previewX.animation;
+    previewX.jump(previewX.get(), attached);
+    if (!attached) glide.stop();
+  }, [previewX]);
+  useLayoutEffect(() => stopGlide, [stopGlide]);
+  const transformOrigin = touchHoldCard
+    ? handOrigin
+      ? "50% 100%"
+      : "50% 50%"
+    : handPreview
     ? "50% 100%"
     : position && position.x <= viewportWidth / 2
       ? "0% 50%"
@@ -914,15 +1212,25 @@ function CardPreviewInner({
     && !shouldReduceMotion;
 
   // A mouse hover grows the hand zoom a little faster than a touch hold does.
-  const handEnterDuration = activeMobileHandGesture ? 0.24 : 0.18;
+  const handEnterDuration = activeMobileHandGesture ? 0.24 : 0.167;
   const enterDuration = (
     shouldReduceMotion ? 0.12 : handPreview ? handEnterDuration : 0.2
   ) * animationSpeedMultiplier;
 
+  // The mouse's zoom moves with the hand card it stands in for, on the same spring.
+  const mouseZoomSpeed = handPreview && !touchHoldCard && mobileHandGesture == null && movePreview
+    ? animationSpeedMultiplier
+    : undefined;
+
   useLayoutEffect(() => {
+    if (!isPresent || showsDetailOverlay || mouseZoomSpeed == null) stopGlide();
+    // A leaving zoom belongs to its exit animation: an imperative one would interrupt it.
     // The short-window detail doesn't subscribe to these controls. Start the
     // arrival when Alt replaces it with a newly mounted Motion element.
-    if (!isPresent || showsDetailOverlay) return;
+    if (!isPresent || showsDetailOverlay) {
+      glideFromRef.current = null;
+      return;
+    }
     if (activeMobileHandDragObjectId != null) {
       const duration = (
         shouldReduceMotion ? 0.06 : 0.12
@@ -942,27 +1250,101 @@ function CardPreviewInner({
     }
 
     const handSourceChanged =
-      handPreview
+      handOrigin != null
+      && (handPreview || touchHoldCard)
       && handOrigin.objectId !== previousHandSourceRef.current;
 
-    if (handSourceChanged && previousHandSourceRef.current != null && movePreview) {
+    const switchesCard = handSourceChanged && previousHandSourceRef.current != null;
+    const handPreviewCenter = handPreviewLeft + previewWidth / 2;
+    if (mouseZoomSpeed != null) {
+      // A middle that shifts under a zoom on its way (a resize, or art that turns out sideways
+      // at the edge of the screen) counts as a new place too.
+      const underWay = previousHandSourceRef.current != null
+        && previousHandCenterRef.current !== handPreviewCenter
+        && (glideFromRef.current !== null || previewX.isAnimating()
+          || (glideAnimationRef.current != null && previewX.get() !== 0));
+      if (switchesCard || underWay) {
+        // From card to card the open zoom glides on from where it is painted. Its
+        // place changes at once and the transform takes up the difference, so
+        // only the transform moves. From its middle: a sideways face is wider.
+        glideFromRef.current = {
+          x: previewX.get() + previousHandCenterRef.current - handPreviewCenter,
+          velocity: glideFromRef.current?.velocity ?? previewX.getVelocity(),
+        };
+      }
+      // A finger's hold moves `left` over time, and setting it would not end that.
+      if (!mouseLedRef.current) previewControls.stop();
+      mouseLedRef.current = true;
+      previousHandSourceRef.current = handOrigin?.objectId ?? null;
+      previousHandCenterRef.current = handPreviewCenter;
+      // Motion puts a zoom at rest back on its place in the next frame's update, a
+      // finger's hold on its old `left` too: hold the start again behind it, before
+      // that frame is drawn.
+      const from = glideFromRef.current;
+      const hold = () => {
+        previewControls.set({ left: handPreviewLeft });
+        if (from) {
+          stopGlide();
+          previewX.jump(from.x);
+        }
+      };
+      hold();
+      // After the frame that draws the new face: Motion counts the time that
+      // takes towards a movement started with it, and would begin with a jump.
+      const glide = () => {
+        glideFromRef.current = null;
+        // Both can be queued across two frame batches: a `hold` left over would stop the glide started here.
+        cancelFrame(hold);
+        // A spring finishing in update can clear the new spring's MotionValue
+        // handle after postRender. Stop the retained spring before replacing it.
+        // Stopping clears the value's speed: read it first, so a glide restarted under way keeps it.
+        const velocity = from?.velocity ?? previewX.getVelocity();
+        stopGlide();
+        const pose = previewRestingPose(handPreviewLeft, enterDuration, mouseZoomSpeed);
+        void previewControls.start({
+          ...pose,
+          transition: {
+            ...pose.transition,
+            x: { ...springAtSpeed(SLIM_HAND_SPRING, mouseZoomSpeed), velocity },
+          },
+        });
+        glideAnimationRef.current = previewX.animation;
+      };
+      frame.update(hold);
+      frame.postRender(glide);
+      return () => {
+        cancelFrame(hold);
+        cancelFrame(glide);
+      };
+    }
+
+    mouseLedRef.current = false;
+    if (switchesCard && handOrigin != null && movePreview) {
       // A scrubbed card becomes the preview itself: reset the one persistent
       // layer to the new source card's exact fan geometry, then grow it into
-      // the bottom-pinned inspection size. Starting another scrub cancels this
-      // motion and restarts from the next source, so no exit clones accumulate.
+      // the resting inspection size (centred for a held card). Starting another
+      // scrub cancels this motion and restarts from the next source, so no exit
+      // clones accumulate.
       previewControls.set({
-        left: handPreviewLeft,
+        left: touchHoldCard ? touchHoldRestLeft : handPreviewLeft,
         opacity: 1,
         rotate: handOrigin.rotation,
-        scale: handPreviewScale,
-        x: handPreviewX,
-        y: handPreviewY,
+        scale: touchHoldCard ? touchHoldScale : handPreviewScale,
+        x: touchHoldCard ? touchHoldX : handPreviewX,
+        y: touchHoldCard ? touchHoldY : handPreviewY,
       });
     }
 
-    previousHandSourceRef.current = handPreview ? handOrigin.objectId : null;
+    previousHandSourceRef.current = handOrigin != null && (handPreview || touchHoldCard)
+      ? handOrigin.objectId
+      : null;
+    glideFromRef.current = null;
+    previousHandCenterRef.current = (touchHoldCard ? touchHoldRestLeft : handPreviewLeft) + previewWidth / 2;
     void previewControls.start(
-      previewRestingPose(handPreview ? handPreviewLeft : undefined, enterDuration),
+      previewRestingPose(
+        touchHoldCard ? touchHoldRestLeft : handPreview ? handPreviewLeft : undefined,
+        enterDuration,
+      ),
     );
   }, [
     activeMobileHandDragObjectId,
@@ -975,9 +1357,18 @@ function CardPreviewInner({
     handPreviewX,
     handPreviewY,
     isPresent,
+    mouseZoomSpeed,
     movePreview,
     previewControls,
+    previewWidth,
+    previewX,
     shouldReduceMotion,
+    stopGlide,
+    touchHoldCard,
+    touchHoldRestLeft,
+    touchHoldScale,
+    touchHoldX,
+    touchHoldY,
     showsDetailOverlay,
   ]);
 
@@ -1053,7 +1444,11 @@ function CardPreviewInner({
   // is a passive effect so that it lands after framer's own.
   const hasLeftRef = useRef(false);
   const returnPoseRef = useRef(previewRestingPose(undefined, 0));
-  returnPoseRef.current = previewRestingPose(handPreview ? handPreviewLeft : undefined, enterDuration);
+  returnPoseRef.current = previewRestingPose(
+    touchHoldCard ? touchHoldRestLeft : handPreview ? handPreviewLeft : undefined,
+    enterDuration,
+    mouseZoomSpeed,
+  );
   useEffect(() => {
     if (!isPresent) {
       hasLeftRef.current = true;
@@ -1061,8 +1456,12 @@ function CardPreviewInner({
     }
     if (!hasLeftRef.current) return;
     hasLeftRef.current = false;
-    if (activeMobileHandDragObjectId == null) void previewControls.start(returnPoseRef.current);
-  }, [isPresent, activeMobileHandDragObjectId, previewControls]);
+    if (activeMobileHandDragObjectId == null) {
+      stopGlide();
+      void previewControls.start(returnPoseRef.current);
+      if (mouseZoomSpeed != null) glideAnimationRef.current = previewX.animation;
+    }
+  }, [isPresent, activeMobileHandDragObjectId, mouseZoomSpeed, previewControls, previewX, stopGlide]);
   // Released when this zoom finally unmounts, which AnimatePresence defers until
   // the exit animation has shrunk the zoom back onto the card.
   useLayoutEffect(() => {
@@ -1070,16 +1469,19 @@ function CardPreviewInner({
     return () => releaseHandZoomSource(token);
   }, [releaseHandZoomSource]);
 
-  // Generic mobile inspections use the blocking modal. A held hand card is the
+  // Touch inspections can use the overlay at any viewport width. A held hand card is the
   // exception: it uses the same bottom-anchored Arena animation as desktop so
   // the player can keep their finger down and scrub the stable fan beneath it.
   // A desktop hover that can't fit a zoom still leaves the fan painted and
   // hit-testable, including while the cursor sits still over its source.
   // Alt's parsed-abilities panel is not held to the card's size, so it still opens.
+  // A centred touch hold is the other exception: touch holds use the non-blocking
+  // zoom unless the mobile art fallback needs the modal, so the finger keeps
+  // owning the gesture.
   if (showsDetailOverlay) {
     return (
       <MobilePreviewOverlay
-        cardName={cardName}
+        cardName={displayName}
         art={activeArt}
         flip180={flip180}
         fallback={artFallback}
@@ -1088,27 +1490,46 @@ function CardPreviewInner({
         layout={needsDetailView
           ? (!isMobile && !previewSticky ? "passive" : "modal")
           : mobileLayout === "compact" ? "compact" : "modal"}
+        onSwitchFace={onSwitchFace
+          ?? (canTapToSwitchFaces ? () => setMobileOtherFace((other) => !other) : undefined)}
         report={reportContext}
       />
     );
   }
 
+  // An open zoom leaves by shrinking back onto its source card. A centred touch
+  // hold without a measured origin (a wing, or a tablet long press) fades.
+  // Lifted while it was fading into the dragged card, it keeps fading instead.
+  const holdReturnsToCard = movePreview
+    && activeMobileHandDragObjectId == null
+    && (touchHoldCard ? handOrigin != null : handPreview);
+
   return (
     <motion.div
       ref={previewRef}
-      className="fixed z-[100] pointer-events-none drop-shadow-[0_22px_28px_rgba(0,0,0,0.62)]"
-      style={{ ...style, transformOrigin, visibility: hideExit ? "hidden" : undefined }}
+      className={`fixed z-[100] pointer-events-none drop-shadow-[0_22px_28px_rgba(0,0,0,0.62)] ${coversCard ? "[&_*]:pointer-events-none!" : ""}`}
+      style={{ ...style, x: previewX, transformOrigin, visibility: hideExit ? "hidden" : undefined }}
       initial={
         animatePreview
-          ? handPreview && movePreview
-            ? {
-                opacity: 1,
-                rotate: handOrigin.rotation,
-                scale: handPreviewScale,
-                x: handPreviewX,
-                y: handPreviewY,
-              }
-            : { opacity: 0, scale: movePreview ? 0.975 : 1, y: movePreview ? 6 : 0 }
+          ? touchHoldCard
+            ? handOrigin && movePreview
+              ? {
+                  opacity: 1,
+                  rotate: handOrigin.rotation,
+                  scale: touchHoldScale,
+                  x: touchHoldX,
+                  y: touchHoldY,
+                }
+              : { opacity: 0, scale: movePreview ? 0.975 : 1, y: movePreview ? 6 : 0 }
+            : handPreview && movePreview
+              ? {
+                  opacity: 1,
+                  rotate: handOrigin.rotation,
+                  scale: handPreviewScale,
+                  x: handPreviewX,
+                  y: handPreviewY,
+                }
+              : { opacity: 0, scale: movePreview ? 0.975 : 1, y: movePreview ? 6 : 0 }
           : false
       }
       animate={previewControls}
@@ -1128,7 +1549,7 @@ function CardPreviewInner({
           }
           // Motion can translate or rotate the source without resizing it.
           // Resolve the destination when exit starts, not when hover began.
-          let destination = handPreview && movePreview ? handOrigin : null;
+          let destination = holdReturnsToCard ? handOrigin : null;
           if (destination && destination.sessionGeneration === useGameStore.getState().gameSessionGeneration) {
             const source = findHandSource(destination.objectId);
             if (source && !source.hasAttribute("data-hand-held-source")) {
@@ -1136,18 +1557,20 @@ function CardPreviewInner({
               if (liveOrigin.width > 0) destination = liveOrigin;
             }
           }
+          // The hand zoom and the hold are both bottom-anchored.
+          const restLeft = touchHoldCard ? touchHoldRestLeft : handPreviewLeft;
           return {
-            left: destination ? handPreviewLeft : undefined,
+            left: destination && !touchHoldCard && mouseZoomSpeed == null ? handPreviewLeft : undefined,
             opacity: animatePreview && !destination ? 0 : 1,
             rotate: destination?.rotation ?? 0,
             scale: destination
               ? Math.min(1, Math.max(0.1, destination.width / previewWidth))
               : movePreview ? 0.985 : 1,
-            x: destination ? destination.centerX - (handPreviewLeft + previewWidth / 2) : 0,
-            y: destination ? destination.bottom - viewportHeight : movePreview ? 3 : 0,
+            x: destination ? destination.centerX - (restLeft + previewWidth / 2) : 0,
+            y: destination ? destination.bottom - previewBottom : movePreview ? 3 : 0,
             transition: {
               duration: (
-                shouldReduceMotion ? 0.08 : handPreview ? 0.18 : 0.15
+                shouldReduceMotion ? 0.08 : handPreview || touchHoldCard ? 0.18 : 0.15
               ) * animationSpeedMultiplier,
               ease: [0.4, 0, 1, 1],
             },
@@ -1188,21 +1611,26 @@ function CardPreviewInner({
             cardName={displayName}
             classLevel={classLevel}
             showInfoPanel={showInfoPanel}
+            fromDialog={fromDialog}
+            maxPreviewHeight={touchFromDialog ? undefined : `calc(100dvh - ${topInset} - ${fromDialog ? 0 : margin}px)`}
             showFooter={showCardPreviewFooter}
-            compactDesktop={handPreview}
-            fittedWidth={handWidth}
+            compactDesktop={handPreview && !touchHoldCard}
+            fittedWidth={touchHoldCard ? previewWidth : handWidth}
+            // The centred hold is a 5:7 card; the hand zoom keeps the printed ratio.
+            fittedRatio={touchHoldCard ? { upright: "5 / 7", rotated: "7 / 5" } : undefined}
             obj={obj}
             gameReads={gameReads}
             showOtherFace={showOtherFace}
             otherFaceCost={showOtherFace ? obj?.back_face?.mana_cost ?? null : null}
             art={activeArt}
+            underlaySrc={showOtherFace ? undefined : handArtSrc}
             flip180={flip180}
             backFaceHint={primaryImage.isFlip
               ? (flip180 ? null : t("preview.holdCtrlFlip"))
-              : !suppressArtLookup && backFaceName != null && !showOtherFace
-                ? (isTransformed ? t("preview.holdCtrlFront") : t("preview.holdCtrlBack"))
+              : !suppressArtLookup && backFaceName != null && !facesSwitched
+                ? (isTransformed !== showOtherFace ? t("preview.holdCtrlFront") : t("preview.holdCtrlBack"))
                 : null}
-            altAvailable={Boolean(frontParseDetails || engineFrontFace)}
+            altAvailable={!touchFromDialog && Boolean(frontParseDetails || engineFrontFace)}
             debugObjectId={showDebugId && previewObjectId != null ? previewObjectId : null}
           />
         )}
@@ -1260,6 +1688,31 @@ const MOBILE_ACTION_PILL_CLASS = [
 ].join(" ");
 
 /**
+ * The compact peek's flip button. A long press opens the peek with the finger
+ * still down, so the button can appear under it, and lifting the finger then
+ * clicks the button. Only a press that began on the button, or the keyboard
+ * (`detail === 0`), turns the card.
+ */
+function PeekFlipButton({ onFlip }: { onFlip: () => void }) {
+  const { t } = useTranslation("game");
+  const pressedHere = useRef(false);
+  return (
+    <button
+      type="button"
+      onPointerDown={() => { pressedHere.current = true; }}
+      onClick={(event) => {
+        const ownPress = pressedHere.current || event.detail === 0;
+        pressedHere.current = false;
+        if (ownPress) onFlip();
+      }}
+      className={`${MOBILE_ACTION_PILL_CLASS} text-white`}
+    >
+      ⟳ {t("preview.flip")}
+    </button>
+  );
+}
+
+/**
  * Mobile/tablet: card anchored right (landscape) or center (portrait), whole
  * card visible. Its actions (Flip, Reload art, Report) sit in a strip beside the
  * card, left of it in landscape and below it in portrait, so they never cover
@@ -1273,6 +1726,7 @@ function MobilePreviewOverlay({
   reloadOtherSurfaces,
   onDismiss,
   layout = "modal",
+  onSwitchFace,
   report,
 }: {
   cardName: string;
@@ -1292,8 +1746,10 @@ function MobilePreviewOverlay({
   reloadOtherSurfaces?: () => void;
   onDismiss: () => void;
   layout?: "modal" | "compact" | "passive";
+  /** Turns the card over. Shown as a button beside the card, never over it. */
+  onSwitchFace?: () => void;
   /** In-game report context; absent in the deck builder. Only the full modal
-   *  layout hosts the button — the compact peek dismisses on any tap. */
+   *  layout hosts the button. */
   report?: CardReportContext;
 }) {
   const { t } = useTranslation("game");
@@ -1302,27 +1758,32 @@ function MobilePreviewOverlay({
   const isFlip = art.kind === "face" && art.isFlip;
 
   // Mobile has no Ctrl key, so a Kamigawa flip card's 180° spin is a tap toggle
-  // (desktop holds Ctrl). Only the full-screen modal layout can host the button —
-  // the compact peek dismisses on any tap via document-level capture listeners.
+  // (desktop holds Ctrl). Only the full-screen modal layout hosts that button.
   const [flipped, setFlipped] = useState(false);
 
   // Compact layout: dismiss on the next tap or scroll anywhere, so no separate
-  // dismiss gesture is needed.
+  // dismiss gesture is needed. A press on a control marked
+  // `data-keeps-card-preview` belongs to the card shown, so it changes the
+  // preview instead of closing it.
   // Listeners attach on a deferred tick so the very tap that opened a compact
   // preview doesn't immediately close it. Capture phase catches nested scrolls.
   useEffect(() => {
     if (layout !== "compact") return undefined;
+    const dismissOnPress = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest("[data-keeps-card-preview]")) return;
+      onDismiss();
+    };
     const id = window.setTimeout(() => {
-      document.addEventListener("pointerdown", onDismiss, true);
+      document.addEventListener("pointerdown", dismissOnPress, true);
       document.addEventListener("scroll", onDismiss, true);
-      document.addEventListener("touchmove", onDismiss, true);
+      document.addEventListener("touchmove", dismissOnPress, true);
       document.addEventListener("wheel", onDismiss, true);
     }, 0);
     return () => {
       window.clearTimeout(id);
-      document.removeEventListener("pointerdown", onDismiss, true);
+      document.removeEventListener("pointerdown", dismissOnPress, true);
       document.removeEventListener("scroll", onDismiss, true);
-      document.removeEventListener("touchmove", onDismiss, true);
+      document.removeEventListener("touchmove", dismissOnPress, true);
       document.removeEventListener("wheel", onDismiss, true);
     };
   }, [layout, onDismiss]);
@@ -1330,48 +1791,66 @@ function MobilePreviewOverlay({
   if (layout === "compact") {
     // Non-blocking peek: a smaller card, no dimming backdrop, click-through
     // container (taps fall through to the deck so the next card can be tapped
-    // directly). The card itself dismisses on tap.
-    return (
-      <div
-        className="pointer-events-none fixed inset-0 z-[100] flex items-center justify-center p-4"
-        data-card-preview
-      >
-        {art.kind === "back" ? (
-          <CardBackFallback sleeve={art.sleeve} className="pointer-events-auto w-[min(68vw,calc(60vh*488/680))] rounded-xl border border-white/15 shadow-2xl" />
-        ) : fallback ? (
-          <CardArtFallback
-            name={fallback.name}
-            oracleText={fallback.rulesText}
-            variant="peek"
-            className="pointer-events-auto aspect-[5/7] max-h-[60vh] max-w-[68vw] w-[68vw] rounded-xl border border-white/15 shadow-2xl"
-          />
-        ) : !src ? (
-          // Still resolving. The compact peek is a non-blocking overlay, so it
-          // stays empty rather than flashing a skeleton over the board.
-          null
-        ) : (
-          <CardFoilImage
-            ownerFace={art.ownerFace}
-            foilObjectId={art.foilObjectId}
-            src={src}
-            {...SUMMONED_CARD_IMAGE_PROPS}
-            alt={cardName}
-            draggable={false}
-            onPointerDown={onDismiss}
-            onError={() => art.advanceFailedSource?.(src)}
-            className={
-              isRotated
-                ? "pointer-events-auto max-h-[58vw] max-w-[80vh] rotate-90 rounded-xl border border-white/15 object-contain shadow-2xl"
-                : "pointer-events-auto max-h-[60vh] max-w-[68vw] rounded-xl border border-white/15 object-contain shadow-2xl"
-            }
-          />
-        )}
-      </div>
+    // directly). In the touch peek, the card itself dismisses on tap.
+    const peek = art.kind === "back" ? (
+      <CardBackFallback sleeve={art.sleeve} className={`pointer-events-auto w-[min(68vw,calc(60vh*488/680))] rounded-xl border border-white/15 shadow-2xl`} />
+    ) : fallback ? (
+      <CardArtFallback
+        name={fallback.name}
+        oracleText={fallback.rulesText}
+        variant="peek"
+        className={`pointer-events-auto aspect-[5/7] max-h-[60vh] max-w-[68vw] w-[68vw] rounded-xl border border-white/15 shadow-2xl`}
+      />
+    ) : !src ? (
+      // Still resolving. The compact peek is a non-blocking overlay, so it
+      // stays empty rather than flashing a skeleton over the board.
+      null
+    ) : (
+      <CardFoilImage
+        ownerFace={art.ownerFace}
+        foilObjectId={art.foilObjectId}
+        src={src}
+        {...SUMMONED_CARD_IMAGE_PROPS}
+        alt={cardName}
+        draggable={false}
+        onPointerDown={onDismiss}
+        onError={() => art.advanceFailedSource?.(src)}
+        className={
+          isRotated
+            // A quarter turn makes the height set here the width shown. Beside a
+            // flip button it also keeps the turned card within the frame's height.
+            ? `pointer-events-auto ${onSwitchFace
+              ? "h-[min(58vw,calc(60vh*680/488))] w-auto max-w-none shrink-0"
+              : "max-h-[58vw] max-w-[80vh]"} rotate-90 rounded-xl border border-white/15 object-contain shadow-2xl`
+            : `pointer-events-auto max-h-[60vh] max-w-[68vw] rounded-xl border border-white/15 object-contain shadow-2xl`
+        }
+      />
+    );
+    const overlayClass = "pointer-events-none fixed inset-0 z-[100] flex items-center justify-center p-4";
+    if (!onSwitchFace) return <div className={overlayClass} data-card-preview>{peek}</div>;
+    // The peek can lie over the control that turns its card on the page, so it
+    // carries its own. In the body, that button is above the shell's tab bar,
+    // which is stacked over the whole page the peek belongs to. The frame holds
+    // an upright card's size while the other side loads or lies sideways, so the
+    // button stays under the finger for the next press. Frame and button strip
+    // meet, so a mouse crosses from one to the other without leaving the preview.
+    return createPortal(
+      <div className={overlayClass} data-card-preview>
+        <div className="flex flex-col items-center">
+          <div className="pointer-events-auto flex aspect-[488/680] min-h-0 w-[min(488px,68vw,calc(60vh*488/680))] items-center justify-center">
+            {peek}
+          </div>
+          <div className="pointer-events-auto relative px-2 pt-3" data-keeps-card-preview data-card-preview-actions>
+            <PeekFlipButton onFlip={onSwitchFace} />
+          </div>
+        </div>
+      </div>,
+      document.body,
     );
   }
 
   const passive = layout === "passive";
-  const hasActions = !passive && (isFlip || report != null || reloadOtherSurfaces != null);
+  const hasActions = !passive && (isFlip || onSwitchFace != null || report != null || reloadOtherSurfaces != null);
 
   // pointerdown (not click): the touch-release that opened this overlay fires
   // pointerup, not pointerdown, so a fresh tap is required to dismiss. Only the
@@ -1436,10 +1915,10 @@ function MobilePreviewOverlay({
             className="pointer-events-auto -m-2 flex items-center gap-2 p-2 landscape:flex-col landscape:items-end"
             data-card-preview-actions
           >
-            {isFlip && (
+            {(isFlip || onSwitchFace) && (
               <button
                 type="button"
-                onClick={() => setFlipped((isFlipped) => !isFlipped)}
+                onClick={onSwitchFace ?? (() => setFlipped((isFlipped) => !isFlipped))}
                 className={`${MOBILE_ACTION_PILL_CLASS} text-white`}
               >
                 ⟳ {t("preview.flip")}
@@ -1473,14 +1952,18 @@ function CardImagePreview({
   cardName,
   classLevel,
   showInfoPanel,
+  fromDialog,
+  maxPreviewHeight,
   showFooter,
   compactDesktop,
   fittedWidth,
+  fittedRatio = { upright: "488 / 680", rotated: "680 / 488" },
   obj,
   gameReads,
   showOtherFace,
   otherFaceCost,
   art,
+  underlaySrc,
   flip180,
   backFaceHint,
   altAvailable,
@@ -1490,15 +1973,20 @@ function CardImagePreview({
   cardName: string;
   classLevel?: number | null;
   showInfoPanel?: boolean;
+  fromDialog?: boolean;
+  maxPreviewHeight?: string;
   showFooter?: boolean;
   compactDesktop?: boolean;
   fittedWidth?: number | null;
+  fittedRatio?: { upright: string; rotated: string };
   obj: GameObject | null;
   /** The game reads, kept with the preview's own object once its game was replaced. */
   gameReads: PreviewGameReads;
   showOtherFace?: boolean;
   otherFaceCost?: ManaCost | null;
   art: CardPreviewArt;
+  /** Art already on screen for this card; shows until this face's own image draws. */
+  underlaySrc?: string;
   flip180?: boolean;
   backFaceHint: string | null;
   altAvailable: boolean;
@@ -1522,6 +2010,15 @@ function CardImagePreview({
         ? "h-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] w-[max(clamp(308px,36.4vw,661px),min(61.2vh,34.4vw))] max-h-[45vw] max-w-[80vh]"
         : "max-h-[80vh] max-w-[42vw] w-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] md:max-w-[45vw]";
   const renderInfoPanel = showFooter && showInfoPanel;
+  // Reserve a few lines for the footer even on very short windows. Limit
+  // both dimensions together so the image can't be cropped by object-cover.
+  const infoFrameStyle: React.CSSProperties | undefined = renderInfoPanel ? {
+    width: "100%",
+    maxWidth: `calc(${maxPreviewHeight ? `min(80vh, ${maxPreviewHeight} - 5rem)` : "80vh"} * ${isRotated ? "680 / 488" : "488 / 680"})`,
+    aspectRatio: isRotated ? "680 / 488" : "488 / 680",
+    containerType: "size",
+  } : undefined;
+  const underlay = art.kind === "face" && !isRotated && !flip180 ? underlaySrc : undefined;
   const containerClass = fitted ? "" : renderInfoPanel
     ? mobileMode
       ? isRotated
@@ -1544,9 +2041,11 @@ function CardImagePreview({
           ? "absolute left-1/2 top-1/2 h-[clamp(266px,25.2vw,420px)] w-[clamp(190px,18vw,300px)] max-h-[66vh] max-w-[36vw] -translate-x-1/2 -translate-y-1/2 rotate-90 object-cover"
           : "absolute left-1/2 top-1/2 h-[max(clamp(308px,36.4vw,661px),min(61.2vh,34.4vw))] w-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] max-h-[80vh] max-w-[42vw] -translate-x-1/2 -translate-y-1/2 rotate-90 object-cover"
     : `h-full w-full object-cover transition-transform duration-200${flip180 ? " rotate-180" : ""}`;
-  const fittedImageStyle = fitted && isRotated
-    ? { width: fittedWidth * 488 / 680, height: fittedWidth }
-    : undefined;
+  const fittedImageStyle = renderInfoPanel && isRotated
+    ? { width: "100cqh", height: "100cqw", maxHeight: "none", maxWidth: "none" }
+    : fitted && isRotated
+      ? { width: fittedWidth * 488 / 680, height: fittedWidth }
+      : undefined;
 
   // Use effective spell cost from engine if available (reflects alt costs, reductions),
   // otherwise fall back to printed mana cost. When the user holds Ctrl to view the
@@ -1554,11 +2053,11 @@ function CardImagePreview({
   // cost only applies to the active face, so for the back face we use its printed
   // mana cost (e.g. The Prismatic Bridge's {W}{U}{B}{R}{G} instead of Esika's
   // {1}{G}{G}). See cardImageLookup / back_face wiring.
-  // CR 709.3 + CR 712.11b: `backFaceCost` is the other castable spell face's live cost, when
+  // CR 709.3 + CR 712.8b: `backFaceCost` is the other castable spell face's live cost, when
   // the engine published one; only the cast-cost badge shows it, never the Ctrl "other face"
   // view, which already IS that face. All of these come from `gameReads`, which holds the
   // game the preview opened in.
-  const { spellCost: effectiveCost, backFaceCost, legalActionsByObject } = gameReads;
+  const { spellCost: effectiveCost, backFaceCost, legalActionsByObject, activationPreviewText } = gameReads;
   const activateLabels = useMemo<ActivateLabel[]>(() => {
     if (!obj || obj.zone !== "Battlefield") return [];
     const seen = new Set<string>();
@@ -1566,17 +2065,16 @@ function CardImagePreview({
     for (const action of collectObjectActions(legalActionsByObject, obj.id)) {
       if (action.type !== "ActivateAbility") continue;
       const ability = obj.abilities[action.data.ability_index];
-      if (!ability) continue;
-      // CR 201.5: the engine ships `~` as the self-reference token; substitute the host
-      // object's name BEFORE the `seen` dedup below so the dedup key stays 1:1 with what
-      // renders. Today Pentad Prism's hover preview reads
-      // "Activate — Remove a charge counter from ~".
-      const rawLabel = renderDescription(abilityLabel(ability), obj.name);
+      // The engine can offer an activation beyond the stored ability list.
+      const previewText = activationPreviewText?.[action.data.ability_index];
+      if (!ability && !previewText) continue;
+      // CR 201.5: bind self-references to the host before deduplicating the visible labels.
+      const rawLabel = renderDescription(previewText ?? abilityLabel(ability), obj.name);
       if (!rawLabel || seen.has(rawLabel)) continue;
       seen.add(rawLabel);
       // CR 606.1: a Loyalty ability cost renders as a mana-font badge; strip
       // the "[+2]"-style prefix so the cost isn't shown twice.
-      const loyalty = loyaltyBadge(ability.cost);
+      const loyalty = loyaltyBadge(ability?.cost);
       result.push({
         rawLabel,
         label: loyalty ? stripLoyaltyCostPrefix(rawLabel) : rawLabel,
@@ -1584,7 +2082,7 @@ function CardImagePreview({
       });
     }
     return result;
-  }, [legalActionsByObject, obj]);
+  }, [activationPreviewText, legalActionsByObject, obj]);
   const castManaZones: Zone[] = ["Hand", "Command", "Exile", "Graveyard", "Library"];
   const showCastManaCost =
     !showOtherFace && obj != null && castManaZones.includes(obj.zone);
@@ -1598,19 +2096,27 @@ function CardImagePreview({
 
   return (
     <div
-      className={`${containerClass} border border-gray-600 overflow-hidden shadow-2xl ${renderInfoPanel ? "rounded-t-[4%] rounded-b-lg bg-gray-900" : "rounded-[4%]"}`}
-      style={fitted ? { width: fittedWidth } : undefined}
+      className={`${containerClass} overflow-hidden shadow-2xl ${renderInfoPanel
+        ? "flex flex-col rounded-t-[4%] rounded-b-lg bg-gray-900 outline outline-1 -outline-offset-1 outline-gray-600"
+        : "rounded-[4%] border border-gray-600"}`}
+      style={fitted ? { width: fittedWidth } : renderInfoPanel ? { maxHeight: maxPreviewHeight } : undefined}
     >
       <div
+        data-preview-face
         data-hand-preview-frame={fitted || undefined}
-        className={`${frameClass} ${isRotated ? "" : "aspect-[488/680]"} relative rounded-[4%] overflow-hidden`}
-        style={fitted ? { aspectRatio: isRotated ? "680 / 488" : "488 / 680" } : undefined}
+        style={{
+          ...(underlay ? { backgroundImage: `url("${underlay}")`, backgroundSize: "100% 100%" } : undefined),
+          ...(fitted ? { aspectRatio: isRotated ? fittedRatio.rotated : fittedRatio.upright } : infoFrameStyle),
+        }}
+        className={`${renderInfoPanel ? "mx-auto shrink-0" : frameClass} ${!fitted && !isRotated ? "aspect-[488/680]" : ""} relative rounded-[4%] overflow-hidden`}
       >
         {art.kind === "back" ? (
-          <CardBackFallback sleeve={art.sleeve} className={`${fitted ? "h-full w-full" : frameClass} rounded-[4%] border border-gray-600 shadow-2xl`} />
+          <CardBackFallback sleeve={art.sleeve} className={`${fitted || renderInfoPanel ? "h-full w-full" : frameClass} rounded-[4%] border border-gray-600 shadow-2xl`} />
+        ) : isLoading && underlay ? (
+          <img src={underlay} alt={cardName} className={imageClass} draggable={false} />
         ) : isLoading ? (
           <div
-            className={`${fitted ? "h-full w-full" : frameClass} aspect-[488/680] animate-pulse rounded-[4%] bg-gray-700`}
+            className={`${fitted || renderInfoPanel ? "h-full w-full" : frameClass} aspect-[488/680] animate-pulse rounded-[4%] bg-gray-700`}
             aria-label={t("card.loading", { name: cardName })}
           />
         ) : !src ? (
@@ -1620,7 +2126,7 @@ function CardImagePreview({
             // collapses to a squat strip. The loading branch above compensates
             // the same way; this branch now carries the headline #6156 case
             // (`!src`), so it needs it too.
-            className={`${fitted ? "h-full w-full" : frameClass} ${isRotated ? "" : "aspect-[5/7]"} flex items-center justify-center rounded-[4%] border border-gray-600 bg-gray-800 p-4 text-center`}
+            className={`${fitted || renderInfoPanel ? "h-full w-full" : frameClass} ${isRotated ? "" : "aspect-[5/7]"} flex items-center justify-center rounded-[4%] border border-gray-600 bg-gray-800 p-4 text-center`}
             role="img"
             aria-label={cardName}
           >
@@ -1663,15 +2169,17 @@ function CardImagePreview({
         )}
       </div>
       {renderInfoPanel && obj && (
-        <CardInfoPanel
-          obj={obj}
-          altAvailable={altAvailable}
-          activateLabels={activateLabels}
-          gameReads={gameReads}
-        />
+        <PreviewInfoScroll key={obj.id} objectId={obj.id} passPointer={fromDialog}>
+          <CardInfoPanel
+            obj={obj}
+            altAvailable={altAvailable}
+            activateLabels={activateLabels}
+            gameReads={gameReads}
+          />
+        </PreviewInfoScroll>
       )}
       {showFooter && backFaceHint && (
-        <div className="bg-gray-900/80 text-center py-1 text-[10px] text-gray-400">{backFaceHint}</div>
+        <div className="shrink-0 bg-gray-900/80 text-center py-1 text-[10px] text-gray-400">{backFaceHint}</div>
       )}
       {showFooter && !showInfoPanel && altAvailable && (
         <div className="bg-gray-900/80 text-center py-1 text-[10px] text-gray-400">{t("preview.altParsedAbilities")}</div>
@@ -1866,13 +2374,134 @@ function ParsedAbilitiesPanel({
   );
 }
 
-/** A battlefield-activatable ability's cost summary for the preview panel.
+/** The display label for an available battlefield activation.
  * `loyalty` is set only for planeswalker Loyalty costs (rendered as a badge). */
 type ActivateLabel = {
   rawLabel: string;
   label: string;
   loyalty: { amount: number; iconClasses: string | null; text: string } | null;
 };
+
+const DIALOG_SELECTOR = "dialog, [role=dialog], [role=alertdialog]";
+
+// A permanent can also be inspected inside a drawer. Leave scrolling with
+// that surface even when it has reached the beginning or end of its content.
+// `inspectedFrom` is a dialog that keeps only what its own scroll areas use.
+function ownsVerticalScroll(target: Element, inspectedFrom: Element | null = null) {
+  const dialog = target.closest(DIALOG_SELECTOR);
+  if (dialog && dialog !== inspectedFrom) return true;
+  for (let el: Element | null = target; el && el !== document.body; el = el.parentElement) {
+    const { overflowY } = getComputedStyle(el);
+    if ((overflowY === "auto" || overflowY === "scroll") && el.scrollHeight > el.clientHeight) return true;
+  }
+  return false;
+}
+
+function canPagePreview(panel: HTMLElement, target: EventTarget | null, inspectedFrom: Element | null) {
+  if (!(target instanceof Element)) return true;
+  if (target instanceof HTMLElement && target.isContentEditable) return false;
+  if (target.closest("input, textarea, select, [role=region][tabindex]")) return false;
+  return panel.contains(target) || !ownsVerticalScroll(target, inspectedFrom);
+}
+
+/** The pointer often has to stay on the permanent to keep its preview open. */
+function PreviewInfoScroll({ objectId, passPointer, children }: {
+  objectId: number;
+  /** Leave clicks and the wheel to what lies under the preview. */
+  passPointer?: boolean;
+  children: React.ReactNode;
+}) {
+  const { t } = useTranslation("game");
+  const isPresent = useIsPresent();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const inspectedFromRef = useRef<Element | null>(null);
+  // The dialog or drawer around the inspected card, if any. Its focus must not
+  // block paging: it keeps the wheel over that card, and a preview that follows
+  // the pointer can't be reached. Kept while the pointer is on the info itself.
+  const inspectedFrom = useCallback((panel: HTMLElement) => {
+    const card = document.querySelector("[data-card-hover]:hover");
+    if (card && !panel.contains(card)) inspectedFromRef.current = card.closest(DIALOG_SELECTOR);
+    return inspectedFromRef.current;
+  }, []);
+  const [showKeys, setShowKeys] = useState(false);
+  const [overflow, setOverflow] = useState(false);
+
+  useLayoutEffect(() => {
+    const panel = scrollRef.current!;
+    const content = panel.firstElementChild!;
+    const available = panel.parentElement!;
+    // Include the space taken by the paging hint when deciding whether it
+    // is still needed. Otherwise the hint can keep itself on screen.
+    const updateKeys = () => setShowKeys(canPagePreview(panel, document.activeElement, inspectedFrom(panel)));
+    const measure = () => {
+      setOverflow(panel.scrollHeight > available.clientHeight);
+      updateKeys();
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(available);
+    observer?.observe(content);
+    document.addEventListener("focusin", updateKeys);
+    document.addEventListener("focusout", updateKeys);
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener("focusin", updateKeys);
+      document.removeEventListener("focusout", updateKeys);
+    };
+  }, [inspectedFrom]);
+
+  useEffect(() => {
+    if (!isPresent || !overflow) return;
+    const panel = scrollRef.current!;
+    const pageSize = () => Math.max(1, panel.clientHeight - 16); // keep one line for context
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "PageDown" && event.key !== "PageUp") return;
+      if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (!canPagePreview(panel, event.target, inspectedFrom(panel))) return;
+      event.preventDefault();
+      panel.scrollTop += event.key === "PageDown" ? pageSize() : -pageSize();
+    }
+    function onWheel(event: WheelEvent) {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      if (!panel.contains(target)) {
+        if (!target.closest(`[data-permanent-card="${objectId}"]`) || ownsVerticalScroll(target)) return;
+      }
+      // Keep the same wheel event from reaching the battlefield.
+      event.preventDefault();
+      event.stopPropagation();
+      const unit = event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? pageSize()
+        : event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
+      panel.scrollTop += event.deltaY * unit;
+    }
+    // Capture: a dialog that contains focus stops key events at its own edge.
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("wheel", onWheel, { capture: true, passive: false });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("wheel", onWheel, true);
+    };
+  }, [inspectedFrom, isPresent, objectId, overflow]);
+
+  return (
+    <div className="flex min-h-0 flex-col">
+      <div
+        ref={scrollRef}
+        data-preview-info
+        data-card-hover
+        className={`thin-scrollbar min-h-0 overflow-y-auto overscroll-contain ${overflow && isPresent && !passPointer ? "pointer-events-auto" : ""}`}
+      >
+        {children}
+      </div>
+      {overflow && showKeys && (
+        <kbd className="shrink-0 border-t border-gray-700 bg-gray-800 py-0.5 text-center text-[10px] text-gray-300">
+          {t("preview.pageKeys")}
+        </kbd>
+      )}
+    </div>
+  );
+}
 
 function CardInfoPanel({
   obj,
@@ -1887,16 +2516,14 @@ function CardInfoPanel({
 }) {
   const { t } = useTranslation("game");
   const ptDisplay = computePTDisplay(obj);
-  const keywords = sortKeywords(obj.keywords);
+  const keywords = [...(gameReads.keywordMarkers ?? []), ...(gameReads.previewOnlyKeywords ?? [])]
+    .sort((a, b) => compareKeywords(a.keyword, b.keyword));
   const colorsChanged =
     obj.color.length !== obj.base_color.length ||
     obj.color.some((c, i) => c !== obj.base_color[i]);
   const rulings = useCardRulings(obj.name);
 
-  // Attribution: which permanent or transient effect granted each layered
-  // characteristic. The engine writes these refs into `state.attribution`
-  // during layer application; the FE only dereferences. See
-  // `viewmodel/attribution.ts` for the resolution logic.
+  // P/T source names still use the engine's attribution refs.
   const { attribution, objects, transientContinuousEffects, counterDisplay, attacker, attackTarget } = gameReads;
   // CR 122.1 + CR 306.5c: the engine's complete counter projection for this object. Same channel
   // PermanentCard's pill and ArtCropCard's badge read — every counter display mode must agree, or
@@ -1904,7 +2531,6 @@ function CardInfoPanel({
   // engine; this site renders no loyalty badge, so it takes the pills alone.
   const counters = pillsOf(counterDisplay);
   const deref = { objects, transientContinuousEffects };
-  const keywordSources = buildGrantedKeywordSources(attribution, obj.id, deref);
   const ptSources = buildPTSources(attribution, obj.id, deref);
   const chosenAttributes = obj.chosen_attributes ?? [];
   // CR 506.3 + CR 508.1b: this creature's attack declaration, if it is attacking.
@@ -1985,9 +2611,9 @@ function CardInfoPanel({
   };
 
   return (
-    <div className="relative w-full border-t border-gray-600 bg-gray-900/95 px-3 py-2 text-xs text-gray-200">
+    <div className="relative flow-root w-full border-t border-gray-600 bg-gray-900/95 px-3 py-2 text-xs text-gray-200">
       {altAvailable && (
-        <div className="pointer-events-none absolute bottom-2 right-3 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-gray-300">
+        <div className="pointer-events-none float-right ml-2 flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-gray-300">
           <kbd className="rounded border border-gray-600 bg-gray-800 px-1.5 py-0.5 font-mono text-[10px] leading-none text-gray-200 shadow-sm">
             {t("preview.altKey")}
           </kbd>
@@ -2074,9 +2700,10 @@ function CardInfoPanel({
       {/* Keywords */}
       {keywords.length > 0 && (
         <div className="pointer-events-auto mt-1 flex flex-wrap gap-x-2 gap-y-0.5">
-          {keywords.map((kw, i) => {
-            const granted = isGrantedKeyword(kw, obj.base_keywords);
-            const source = keywordSources.get(getKeywordName(kw));
+          {keywords.map(({ keyword: kw, origin }, i) => {
+            const originText = origin.kind === "printed" || (origin.kind === "granted" && !origin.source_name)
+              ? undefined
+              : getKeywordOriginText(origin);
             const reminder = getKeywordReminderText(kw);
             const tooltipId = reminder ? `card-preview-keyword-${obj.id}-${i}` : undefined;
             return (
@@ -2084,12 +2711,17 @@ function CardInfoPanel({
                 key={i}
                 tabIndex={reminder ? 0 : undefined}
                 aria-describedby={tooltipId}
-                className={`group relative cursor-default rounded-sm focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/60 ${granted ? "text-indigo-300" : "text-white"}`}
+                className={`group relative cursor-default rounded-sm focus-visible:outline focus-visible:outline-1 focus-visible:outline-white/60 ${origin.kind === "printed" || origin.kind === "unknown" ? "text-white" : "text-indigo-300"}`}
               >
-                <RichLabel text={getKeywordDisplayText(kw)} size="xs" />
-                {source && (
+                <span className="inline-flex items-baseline gap-1">
+                  <span aria-hidden="true" className="inline-block h-[1.35em] w-[1.35em] shrink-0 self-center">
+                    <KeywordMarker keyword={kw} diamond={origin.kind !== "printed"} />
+                  </span>
+                  <RichLabel text={getKeywordDisplayText(kw)} size="xs" />
+                </span>
+                {originText && (
                   <span className="ml-1 text-[10px] text-indigo-400/80">
-                    {t("preview.fromSource", { source })}
+                    {originText}
                   </span>
                 )}
                 {reminder && (
@@ -2114,7 +2746,7 @@ function CardInfoPanel({
         <div className="pointer-events-auto mt-1 flex flex-wrap gap-x-3 text-gray-400">
           {counters.map((row) => {
             const type = row.counter;
-            // CR 732.2a / CR 701.34a: an accepted counter-growth loop pumps this counter
+            // CR 733.2a / CR 701.34a: an accepted counter-growth loop pumps this counter
             // unboundedly — render ∞ instead of the (still-finite) real count, and tell the
             // tooltip so its summary can't contradict the row.
             const unbounded = isUnbounded(row);

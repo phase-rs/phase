@@ -2,7 +2,7 @@ import { cleanup, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction, GameEvent } from "../../../adapter/types.ts";
+import type { GameAction } from "../../../adapter/types.ts";
 import {
   buildTargetSelectionProgress,
   buildTargetSelectionSlot,
@@ -30,13 +30,11 @@ function mockDescriptionOverflow(overflowing: boolean): void {
 // Store fixture and mocked dispatch: the real global shortcut hook beside the
 // real click-through targeting overlay for a trigger's player target.
 describe("TargetingOverlay global activation boundary", () => {
-  const storeDispatch = vi.fn<(action: GameAction) => Promise<GameEvent[]>>();
   let restoreEnvironment: () => void;
 
   beforeEach(() => {
     restoreEnvironment = snapshotShortcutEnvironment();
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
-    storeDispatch.mockReset().mockResolvedValue([]);
     mockDescriptionOverflow(true);
   });
 
@@ -58,7 +56,7 @@ describe("TargetingOverlay global activation boundary", () => {
       })
       // The overlay names the offer from the engine's classification.
       .build({ derived: { current_target_kind: { type: "Players" } } });
-    setShortcutGameState(gameState, storeDispatch);
+    setShortcutGameState(gameState);
     renderWithShortcuts(
       <TargetingOverlay />
     );
@@ -85,7 +83,6 @@ describe("TargetingOverlay global activation boundary", () => {
 
     expect(disclosure).toHaveAttribute("aria-expanded", "true");
     expect(dispatchActionMock).not.toHaveBeenCalled();
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 
   it.each(["{Enter}", " "])("commits the focused player target on %s", async (key) => {
@@ -98,10 +95,9 @@ describe("TargetingOverlay global activation boundary", () => {
 
     await user.keyboard(key);
 
-    expect(storeDispatch.mock.calls).toEqual([
+    expect(dispatchActionMock.mock.calls).toEqual([
       [{ type: "ChooseTarget", data: { target: { Player: 1 } } }],
     ]);
-    expect(dispatchActionMock).not.toHaveBeenCalled();
   });
 
   // The overlay never takes focus and leaves the board live, so a key pressed
@@ -114,6 +110,5 @@ describe("TargetingOverlay global activation boundary", () => {
     fireEvent.keyDown(outside, { key: "Enter" });
 
     expect(dispatchActionMock.mock.calls).toEqual([[SET_AUTO_PASS]]);
-    expect(storeDispatch).not.toHaveBeenCalled();
   });
 });

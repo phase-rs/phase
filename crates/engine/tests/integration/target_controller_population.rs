@@ -537,6 +537,16 @@ fn alpha_brawl_preserves_source_relative_other_without_self_damage() {
         runner.state().objects[&peer].damage_marked(Reader::Outside),
         3
     );
+    // CR 120.1: the retaliating peer, not the sorcery, deals the second damage.
+    assert!(outcome.events().iter().any(|event| matches!(
+        event,
+        GameEvent::DamageDealt {
+            source_id,
+            target: TargetRef::Object(id),
+            amount: 2,
+            ..
+        } if *source_id == peer && *id == source
+    )));
     assert_eq!(
         runner.state().objects[&source].damage_marked(Reader::Outside),
         2
@@ -961,7 +971,8 @@ fn split_reflexive_population(change_controller: bool) {
     assert_eq!(
         *kind,
         PayCostKind::TapCreatures {
-            mode: TapCreaturesSelectionMode::Fixed
+            mode: TapCreaturesSelectionMode::Fixed,
+            direction: engine::types::ability::TapStateChange::Tap,
         }
     );
     assert!(matches!(resume, CostResume::Resolution));

@@ -1,10 +1,11 @@
 import { useTranslation } from "react-i18next";
 
-import type { GameAction, ManaCost, SerializedAbilityCost } from "../../adapter/types.ts";
+import type { GameAction, ManaCost, ResolutionCastCost, SerializedAbilityCost } from "../../adapter/types.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { manaCostToShards } from "../../viewmodel/costLabel.ts";
-import { describeAlternativeCastCost } from "./describeAdditionalCost.ts";
+import { describeAlternativeCastCost, describeResolutionCastCost } from "./describeAdditionalCost.ts";
 import { DialogShell } from "./DialogShell.tsx";
 
 /**
@@ -16,7 +17,7 @@ import { DialogShell } from "./DialogShell.tsx";
 export function CascadeChoiceModal() {
   const canActForWaitingState = useCanActForWaitingState();
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
 
   if (waitingFor?.type !== "CastOffer") return null;
   const kind = waitingFor.data.kind;
@@ -139,12 +140,16 @@ function CascadeChoiceContent({
       : manaSpendPermission === "AnyColor"
         ? t("cascadeChoice.paidAnyColorSubtitleFragment")
         : "";
-  const paidSuffixConcession =
-    manaSpendPermission === "AnyTypeOrColor"
-      ? t("cascadeChoice.paidAnyTypeSuffixFragment")
-      : manaSpendPermission === "AnyColor"
-        ? t("cascadeChoice.paidAnyColorSuffixFragment")
-        : "";
+  const castCost: ResolutionCastCost =
+    promptKind !== "GraveyardPaidCast"
+      ? { type: "Free" }
+      : alternativeCost
+        ? { type: "Alternative", cost: alternativeCost }
+        : {
+            type: "FullCost",
+            mana_spend_permission: manaSpendPermission,
+            additional_cost: additionalCost,
+          };
 
   const subtitle =
     promptKind === "Cascade"
@@ -205,16 +210,7 @@ function CascadeChoiceContent({
             {t("cascadeChoice.castNamed", { name: obj.name })}
           </span>
           <span className="ml-2 text-xs text-slate-400">
-            {promptKind === "GraveyardPaidCast" && altCostText
-              ? t("cascadeChoice.castAlternativeSuffix", {
-                  cost: altCostText,
-                })
-              : promptKind === "GraveyardPaidCast"
-              ? t("cascadeChoice.castPaidSuffix", {
-                  extra: paidExtra,
-                  concession: paidSuffixConcession,
-                })
-              : t("cascadeChoice.castSuffix")}
+            {describeResolutionCastCost(castCost, t)}
           </span>
         </button>
         <button

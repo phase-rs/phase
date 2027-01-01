@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { HIDDEN_ROUNDING_PX, isClearColor, nudgeFootprint, nudgeWouldCoverOpponentRows, type Box, type RailScale } from "../useNudgeYieldsToOpponentRows.ts";
+import { HIDDEN_ROUNDING_PX, isClearColor, nudgeFootprint, nudgeWouldCoverCards, type Box, type RailScale } from "../useNudgeYieldsToOpponentRows.ts";
 
 describe("isClearColor", () => {
   // The strings a browser computes for `background-color`.
@@ -24,25 +24,25 @@ const railWithNudge: Box = { left: 454, right: 838, top: 78, bottom: 326 };
 const NUDGE = { height: 86, width: 384 };
 const AT = (factor: number): RailScale => ({ x: factor, y: factor });
 
-describe("nudgeWouldCoverOpponentRows", () => {
+describe("nudgeWouldCoverCards", () => {
   it("yields while the hint puts the rail over an opponent's rows", () => {
-    expect(nudgeWouldCoverOpponentRows(railWithNudge, true, NUDGE, AT(1), rows)).toBe(true);
+    expect(nudgeWouldCoverCards(railWithNudge, true, NUDGE, AT(1), rows)).toBe(true);
   });
 
   it("stays yielded once hidden, so the hint does not flicker back", () => {
     const railWithout = { ...railWithNudge, top: railWithNudge.top + NUDGE.height };
-    expect(nudgeWouldCoverOpponentRows(railWithout, false, NUDGE, AT(1), rows)).toBe(true);
+    expect(nudgeWouldCoverCards(railWithout, false, NUDGE, AT(1), rows)).toBe(true);
   });
 
   it("keeps the hint wherever the rail has room above it", () => {
     const tall: Box = { ...railWithNudge, top: 400, bottom: 700 };
-    expect(nudgeWouldCoverOpponentRows(tall, true, NUDGE, AT(1), rows)).toBe(false);
+    expect(nudgeWouldCoverCards(tall, true, NUDGE, AT(1), rows)).toBe(false);
     // Rows beside the rail, not above it, are not covered either.
-    expect(nudgeWouldCoverOpponentRows(railWithNudge, true, NUDGE, AT(1), [{ left: 0, right: 400, top: 30, bottom: 200 }])).toBe(false);
+    expect(nudgeWouldCoverCards(railWithNudge, true, NUDGE, AT(1), [{ left: 0, right: 400, top: 30, bottom: 200 }])).toBe(false);
   });
 
   it("does not yield before the hint has ever been measured", () => {
-    expect(nudgeWouldCoverOpponentRows(railWithNudge, false, null, AT(1), rows)).toBe(false);
+    expect(nudgeWouldCoverCards(railWithNudge, false, null, AT(1), rows)).toBe(false);
   });
 
   it("gives the same answer shown and hidden at a 2x rail scale, a 1 px overlap and room, and holds a yield inside the rounding sliver", () => {
@@ -58,15 +58,15 @@ describe("nudgeWouldCoverOpponentRows", () => {
     // rail laid out without it can sit a fraction of a pixel off the prediction.
     for (const [overlap, shown, hidden] of [[1, true, true], [0, false, true], [-0.5, false, true], [-1, false, false], [-4, false, false]] as const) {
       const row: Box[] = [{ left: 0, right: 900, top: 0, bottom: shownRail.top + overlap }];
-      expect(nudgeWouldCoverOpponentRows(shownRail, true, footprint, AT(2), row)).toBe(shown);
-      expect(nudgeWouldCoverOpponentRows(hiddenRail, false, footprint, AT(2), row)).toBe(hidden);
+      expect(nudgeWouldCoverCards(shownRail, true, footprint, AT(2), row)).toBe(shown);
+      expect(nudgeWouldCoverCards(hiddenRail, false, footprint, AT(2), row)).toBe(hidden);
     }
     // Adding the layout-pixel gap to the viewport height (the old reading,
     // 172 + 6 = 178 viewport px) predicts room while hidden at a 1 px overlap,
     // so the hint would come back and yield again.
     const oldReading = { height: 178 / 2, width: 169 };
     const oneRow: Box[] = [{ left: 0, right: 900, top: 0, bottom: shownRail.top + 1 }];
-    expect(nudgeWouldCoverOpponentRows(hiddenRail, false, oldReading, AT(2), oneRow)).toBe(false);
+    expect(nudgeWouldCoverCards(hiddenRail, false, oldReading, AT(2), oneRow)).toBe(false);
   });
 
   it("applies the live rail scale to a footprint measured at another scale while hidden", () => {
@@ -77,25 +77,25 @@ describe("nudgeWouldCoverOpponentRows", () => {
     const row: Box[] = [{ left: 0, right: 900, top: 0, bottom: 300 }];
     // The band is 184 px at 2x (top 216: covers), 92 at 1x (top 308: clear),
     // 46 at the 0.5x bound (top 354: clear).
-    expect(nudgeWouldCoverOpponentRows(hiddenRail, false, footprint, AT(2), row)).toBe(true);
-    expect(nudgeWouldCoverOpponentRows(hiddenRail, false, footprint, AT(1), row)).toBe(false);
-    expect(nudgeWouldCoverOpponentRows(hiddenRail, false, footprint, AT(0.5), row)).toBe(false);
+    expect(nudgeWouldCoverCards(hiddenRail, false, footprint, AT(2), row)).toBe(true);
+    expect(nudgeWouldCoverCards(hiddenRail, false, footprint, AT(1), row)).toBe(false);
+    expect(nudgeWouldCoverCards(hiddenRail, false, footprint, AT(0.5), row)).toBe(false);
     // Scaled back up to 2x it yields again, from the same remembered footprint.
-    expect(nudgeWouldCoverOpponentRows(hiddenRail, false, footprint, AT(2), row)).toBe(true);
+    expect(nudgeWouldCoverCards(hiddenRail, false, footprint, AT(2), row)).toBe(true);
   });
 
   it("counts only the hint's own band, not rows beside the rail's other controls", () => {
     // A 200 px wide hint against the right edge (x 638..838); the row reaches x 600.
     const narrow = { height: 86, width: 200 };
     const row: Box[] = [{ left: 0, right: 600, top: 0, bottom: 300 }];
-    expect(nudgeWouldCoverOpponentRows(railWithNudge, true, narrow, AT(1), row)).toBe(false);
-    expect(nudgeWouldCoverOpponentRows({ ...railWithNudge, top: 164 }, false, narrow, AT(1), row)).toBe(false);
+    expect(nudgeWouldCoverCards(railWithNudge, true, narrow, AT(1), row)).toBe(false);
+    expect(nudgeWouldCoverCards({ ...railWithNudge, top: 164 }, false, narrow, AT(1), row)).toBe(false);
   });
 
   it("keeps a hint wider than the rest of the rail yielded while hidden", () => {
     // Hidden, the rail narrows to its controls (x 700..838); the hint reached x 454.
     const hiddenRail: Box = { left: 700, right: 838, top: 164, bottom: 326 };
     const leftRow: Box[] = [{ left: 0, right: 600, top: 0, bottom: 120 }];
-    expect(nudgeWouldCoverOpponentRows(hiddenRail, false, NUDGE, AT(1), leftRow)).toBe(true);
+    expect(nudgeWouldCoverCards(hiddenRail, false, NUDGE, AT(1), leftRow)).toBe(true);
   });
 });

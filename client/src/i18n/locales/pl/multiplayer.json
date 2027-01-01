@@ -368,6 +368,7 @@
   "p2pHordeNoAiRun_few": "Nie można rozpocząć gry Hordy: nie ma {{count}} sąsiadujących miejsc SI dla Hordy — Horda nie może zająć ludzkiego miejsca. Przełącz {{count}} miejsca na SI albo hostuj ponownie z dodatkowymi miejscami dla SI.",
   "p2pHordeNoAiRun_many": "Nie można rozpocząć gry Hordy: nie ma {{count}} sąsiadujących miejsc SI dla Hordy — Horda nie może zająć ludzkiego miejsca. Przełącz {{count}} miejsc na SI albo hostuj ponownie z dodatkowymi miejscami dla SI.",
   "p2pHordeNoAiRun_other": "Nie można rozpocząć gry Hordy: nie ma {{count}} sąsiadujących miejsc SI dla Hordy — Horda nie może zająć ludzkiego miejsca. Przełącz {{count}} miejsc na SI albo hostuj ponownie z dodatkowymi miejscami dla SI.",
+  "p2pPlayerLeftDuringStart": "Gracz wyszedł podczas uruchamiania gry",
   "terminalRecovery": {
     "finalViewsUnpublished": "Poddanie osiągnęło stan końcowy Full, ale nie udało się opublikować natywnych widoków końcowych.",
     "concedeUnreconciled": "Nie udało się uzgodnić wyniku poddania; miejsce pozostaje zablokowane.",

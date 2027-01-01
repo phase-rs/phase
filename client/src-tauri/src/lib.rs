@@ -128,6 +128,15 @@ fn reportable_download_path(path: &Path, home: Option<&Path>) -> Option<String> 
     }
 }
 
+/// Ends the leaving page's bridges and LAN approvals. Approvals go first: the
+/// engine bridges sit behind the engine-state lock, which a LAN start may hold
+/// while it checks that its approval is still current.
+#[cfg(desktop)]
+fn abort_bridges_on_navigation() {
+    native_bridge::abort_lan_bridges();
+    native_engine::abort_native_engine_bridges_on_navigation();
+}
+
 /// Whether a page load means the webview really left the page. The navigation
 /// guard has to spare `blob:`, since a file download arrives as a navigation to
 /// one; a committed load — wry's `Started` on every backend — is the proof a
@@ -297,15 +306,13 @@ pub fn run() {
                         // a real `blob:` page, so the live game's bridges have to
                         // survive it and `on_page_load` settles the other case.
                         if url.scheme() != "blob" {
-                            native_engine::abort_native_engine_bridges_on_navigation();
-                            native_bridge::abort_lan_bridges();
+                            abort_bridges_on_navigation();
                         }
                         true
                     })
                     .on_page_load(|_window, payload| {
                         if page_load_leaves_the_page(payload.url(), payload.event()) {
-                            native_engine::abort_native_engine_bridges_on_navigation();
-                            native_bridge::abort_lan_bridges();
+                            abort_bridges_on_navigation();
                         }
                     })
                     // wry already accepts downloads on its own; what it does not do is

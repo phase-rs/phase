@@ -204,6 +204,7 @@ fn create_army_token(
 ) -> Option<ObjectId> {
     let name = format!("{subtype} Army");
     let spec = TokenSpec {
+        required_attack: None,
         characteristics: TokenCharacteristics {
             display_name: name.clone(),
             power: Some(0),
@@ -227,6 +228,8 @@ fn create_army_token(
         controller: ability.controller,
         blocking_attacker: None,
         blocking_attacker_incarnation: None,
+        copied_face: None,
+        blocking_choice: Default::default(),
     };
 
     let proposed = ProposedEvent::CreateToken {
@@ -409,8 +412,10 @@ mod tests {
             .token_owner_scope(ControllerRef::You)
             .additional_token_spec(
                 TokenSpec {
+                    required_attack: None,
                     blocking_attacker: None,
                     blocking_attacker_incarnation: None,
+                    blocking_choice: Default::default(),
                     characteristics: TokenCharacteristics {
                         display_name: "Squirrel".to_string(),
                         power: Some(1),
@@ -432,6 +437,7 @@ mod tests {
                     sacrifice_at: None,
                     source_id: ObjectId(0),
                     controller: P0,
+                    copied_face: None,
                 },
                 crate::types::ability::AdditionalTokenSpec::proportional_count(),
             );

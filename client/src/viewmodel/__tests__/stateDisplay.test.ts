@@ -21,6 +21,7 @@ import {
   OWN_PRIORITY_PAUSE_MS,
   PRIORITY_PAUSE_MS,
   autoPassKind,
+  decisionFor,
   priorityPauseThreshold,
   priorityWaitSeat,
   publishedPriorityActors,
@@ -80,6 +81,13 @@ describe("stateDisplay", () => {
     );
     expect(Object.keys(DECISION_BY_VARIANT).sort())
       .toEqual(rustEnumVariants(source, "WaitingFor").sort());
+  });
+
+  it("classifies the entry-blocking attacker choice as a target pick", () => {
+    expect(decisionFor({
+      type: "EntryBlockingAttackerChoice",
+      data: { player: 0, object_id: 42, valid_attackers: [10, 11] },
+    })).toBe("targets");
   });
 
   it("derives the actor for every documented exception", () => {
@@ -145,7 +153,7 @@ describe("stateDisplay", () => {
   });
 
   it("lights a named seat the engine gave no submission to as waited on, not as the local actor", () => {
-    // CR 723.5: under Mindslaver the controlled seat is named by the prompt and
+    // CR 724.5: under Mindslaver the controlled seat is named by the prompt and
     // the controller submits. The named seat sees its table waiting on someone
     // else (rose, top); only the client that may submit reads emerald.
     const controlled = display(PRIORITY_MINE, { canActLocal: false });
@@ -681,7 +689,7 @@ describe("stateDisplay turn model (CR 805.4a, CR 800.4j, CR 103.8)", () => {
   });
 
   it("resolves a controlled seat's turn against the rendered perspective", () => {
-    // CR 723: the viewer controls seat 1's turn and renders seat 1 at the bottom.
+    // CR 724: the viewer controls seat 1's turn and renders seat 1 at the bottom.
     const view = turnDisplay(
       { players: players4, active_player: 1, derived: { turn: { owner: { type: "Individual", data: 1 } } } } as never,
       { perspective: 1 },
@@ -710,7 +718,7 @@ describe("a Pass turn the engine holds for a response", () => {
     expect(held).toEqual(plain);
   });
 
-  // CR 723.5 + CR 805.5b: a controller of a team decides for owners other than
+  // CR 724.5 + CR 805.5b: a controller of a team decides for owners other than
   // the seat the board renders (the perspective is the controlled active seat).
   describe("a controller of a controlled team", () => {
     const team = (owners: Array<[number, number]>) => buildGameState({

@@ -2,13 +2,14 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { onTestFinished, describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import digChoiceFixture from "../../../../fixtures/adapter-contract/waiting_for_dig_choice.json";
 import {
   WasmAdapter,
   createHostSessionOwner,
   getHostAdapter,
   getSharedAdapter,
+  subscribeSharedCardDbReady,
 } from "../wasm-adapter";
 import { EngineWorkerClient } from "../engine-worker-client";
 import type {
@@ -22,6 +23,7 @@ import type {
   AiDecisionDiagnosticReceipt,
   EngineAdapter,
   GameEvent,
+  GameState,
   InteractionSubmission,
   LocalResumeExecution,
   LocalResumePreferences,
@@ -38,6 +40,7 @@ import type { EngineModule } from "../engine-queries";
 import { PLAYER_ID } from "../../constants/game";
 import { mockLocalPosition } from "../../test/factories/engineAdapterFactory";
 import { buildGameState, buildLegalActionsResult, gameStateFactory } from "../../test/factories/gameStateFactory";
+import { expectDerivedResult, resultDerivedSequences } from "./resultRecordFixtures";
 
 const ensureWasmInit = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const resumeRestoredGameState = vi.hoisted(() => vi.fn());
@@ -63,6 +66,8 @@ const driveContestJs = vi.hoisted(() => vi.fn());
 const getLegalActionsJs = vi.hoisted(() => vi.fn());
 const getLegalActionsForViewerJs = vi.hoisted(() => vi.fn());
 const getViewerTransitionSnapshotJs = vi.hoisted(() => vi.fn());
+const getFilteredGameStateJs = vi.hoisted(() => vi.fn());
+const getViewerSnapshotJs = vi.hoisted(() => vi.fn());
 const setMultiplayerModeJs = vi.hoisted(() => vi.fn());
 const clearGameStateJs = vi.hoisted(() => vi.fn());
 const canonicalCardNamesJs = vi.hoisted(() => vi.fn());
@@ -99,6 +104,8 @@ vi.mock("@wasm/engine", () => ({
   get_legal_actions_js: getLegalActionsJs,
   get_legal_actions_for_viewer_js: getLegalActionsForViewerJs,
   get_viewer_transition_snapshot_js: getViewerTransitionSnapshotJs,
+  get_filtered_game_state: getFilteredGameStateJs,
+  get_viewer_snapshot_js: getViewerSnapshotJs,
   set_multiplayer_mode: setMultiplayerModeJs,
   clear_game_state: clearGameStateJs,
   canonicalCardNames: canonicalCardNamesJs,
@@ -110,6 +117,7 @@ vi.mock("@wasm/engine", () => ({
 // Mock EngineWorkerClient to avoid actual Worker creation in tests
 const mockWorkerClient = {
   initialize: vi.fn().mockResolvedValue(undefined),
+  initializeMultiplayerHostGame: vi.fn().mockResolvedValue({ events: [] }),
   loadCardDb: vi.fn().mockResolvedValue(100),
   loadCardDbFromUrl: vi.fn().mockResolvedValue(100),
   buildAiCardSubset: vi.fn(),
@@ -159,6 +167,8 @@ const mockWorkerClient = {
   })),
   getLegalActions: vi.fn().mockResolvedValue({ actions: [], autoPassRecommended: false }),
   getSnapshot: vi.fn(),
+  getFilteredState: vi.fn(),
+  getViewerSnapshot: vi.fn(),
   getViewerTransitionSnapshot: vi.fn(),
   exportState: vi.fn().mockResolvedValue("{}"),
   restoreState: vi.fn().mockResolvedValue(undefined),
@@ -606,6 +616,106 @@ describe("WasmAdapter", () => {
     });
   });
 
+  describe("cardDbReady notifications", () => {
+    it("notifies shared listeners once when the shared adapter transitions to loaded, after a failed load too", async () => {
+      const ready = vi.fn();
+      const unsub = subscribeSharedCardDbReady(ready);
+      onTestFinished(() => {
+        unsub();
+        getSharedAdapter().dispose();
+      });
+
+      const shared = getSharedAdapter();
+      mockWorkerClient.loadCardDbFromUrl
+        .mockRejectedValueOnce(new Error("transient outage"))
+        .mockResolvedValueOnce(100);
+
+      await expect(shared.checkDeckCompatibility({ main_deck: ["Shock"] })).rejects.toThrow(
+        "transient outage",
+      );
+      expect(ready).not.toHaveBeenCalled();
+
+      await shared.getCardFaceData("Agent of Acquisitions");
+      expect(ready).toHaveBeenCalledTimes(1);
+
+      // Subsequent calls short-circuit on the latch without re-notifying.
+      await shared.getCardFaceData("Shock");
+      expect(ready).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not notify shared listeners if the shared adapter is disposed while the card-DB load is in flight", async () => {
+      const ready = vi.fn();
+      const unsub = subscribeSharedCardDbReady(ready);
+      onTestFinished(() => {
+        unsub();
+        getSharedAdapter().dispose();
+      });
+
+      let resolveLoad!: (count: number) => void;
+      let markLoadStarted!: () => void;
+      const loadStarted = new Promise<void>((resolve) => { markLoadStarted = resolve; });
+      mockWorkerClient.loadCardDbFromUrl.mockImplementationOnce(
+        () => new Promise<number>((resolve) => {
+          resolveLoad = resolve;
+          markLoadStarted();
+        }),
+      );
+
+      const shared = getSharedAdapter();
+      const loading = shared.warmCardDatabase();
+      await loadStarted;
+      shared.dispose();
+      resolveLoad(100);
+
+      await expect(loading).rejects.toThrow("Card database failed to load");
+      expect(shared.cardDbLoaded).toBe(false);
+      expect(ready).not.toHaveBeenCalled();
+    });
+
+    it("notifies shared listeners only for the current shared adapter after disposal and recreation", async () => {
+      const sharedReady = vi.fn();
+      const unsub = subscribeSharedCardDbReady(sharedReady);
+      onTestFinished(() => {
+        unsub();
+        getSharedAdapter().dispose();
+      });
+
+      // A private adapter does not trigger the shared card-DB ready signal.
+      await adapter.warmCardDatabase();
+      expect(sharedReady).not.toHaveBeenCalled();
+
+      // The shared adapter fails first, then succeeds via getCardFaceData.
+      const shared = getSharedAdapter();
+      mockWorkerClient.loadCardDbFromUrl
+        .mockRejectedValueOnce(new Error("db down"))
+        .mockResolvedValueOnce(100);
+      await expect(shared.warmCardDatabase()).rejects.toThrow("db down");
+      expect(sharedReady).not.toHaveBeenCalled();
+
+      await shared.getCardFaceData("Agent of Acquisitions");
+      expect(sharedReady).toHaveBeenCalledTimes(1);
+
+      // After disposing and recreating the shared adapter, loading on the stale prior
+      // instance does not notify; only the current shared adapter reports ready.
+      shared.dispose();
+      const recreated = getSharedAdapter();
+      expect(recreated).not.toBe(shared);
+
+      await shared.warmCardDatabase();
+      expect(shared.cardDbLoaded).toBe(true);
+      expect(sharedReady).toHaveBeenCalledTimes(1);
+      shared.dispose();
+
+      await recreated.getCardFaceData("Agent of Acquisitions");
+      expect(sharedReady).toHaveBeenCalledTimes(2);
+
+      unsub();
+      recreated.dispose();
+      await getSharedAdapter().warmCardDatabase();
+      expect(sharedReady).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe("checkDeckCompatibility", () => {
     it("ensures the DB is loaded then delegates to the worker", async () => {
       const request = { main_deck: ["Forest"], sideboard: [], commander: [] };
@@ -1039,7 +1149,173 @@ describe("WasmAdapter", () => {
     });
   });
 
+  it.each(["worker", "main thread"])("forwards viewer payment projections and submits the chooser’s action on %s", async path => {
+    const { paymentFrame, resolutionCases } = await import("./resolutionPaymentFixture");
+    if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+    await adapter.initialize();
+    const submit = path === "worker" ? mockWorkerClient.submitAction : submitActionJs;
+    if (path !== "worker") {
+      submitActionJs.mockReturnValue({ status: "applied", result: { events: [], log_entries: [] } });
+      onTestFinished(() => { submitActionJs.mockReset(); });
+    }
+    for (const [name, action] of resolutionCases) {
+      const { wait, chooser, viewers } = paymentFrame(name);
+      const envelope = (seat: number) => ({ state: { ...buildGameState(), waiting_for: wait }, derived: viewers[seat] });
+      const transition = { state: envelope(1), events: [], actions: [], autoPassRecommended: false };
+      if (path === "worker") {
+        mockWorkerClient.getState.mockResolvedValueOnce(envelope(0));
+        mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce(transition);
+      } else {
+        getGameStateJs.mockReturnValueOnce(envelope(0));
+        getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
+      }
+      const seats = [await adapter.getState(), (await adapter.getViewerTransitionSnapshot(1, [])).state];
+      for (const [id, state] of seats.entries()) {
+        expect(state.derived?.choice_presentation).toEqual(viewers[id].choice_presentation);
+      }
+      expect(seats[chooser].waiting_for).toEqual(wait);
+      const count = submit.mock.calls.length;
+      await adapter.submitAction(action, chooser);
+      expect(submit.mock.calls.slice(count)).toEqual([[chooser, action]]);
+    }
+  });
+
+  it.each(["worker", "main thread"].flatMap(path => [0, 1, 2].map(index => [path, index] as const)))(
+    "retains optional cost answers and viewer filtering on %s %i", async (path, index) => {
+    const { kickerActions } = await import("./kickerFixture");
+    const { declarationCases, declarationProjection, capturedDeclaration, actionFrames } = await import("./buybackFixture");
+    if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+    await adapter.initialize();
+    const submit = path === "worker" ? mockWorkerClient.submitAction : submitActionJs;
+    if (path !== "worker") {
+      submitActionJs.mockReturnValue({ status: "applied", result: { events: [], log_entries: [] } });
+      onTestFinished(() => { submitActionJs.mockReset(); });
+    }
+    for (const name of declarationCases) {
+      const { deriveChoice, expectChoice, chooser } = declarationProjection(name);
+      const key = actionFrames.find(frame => frame === name);
+      const capture = key && capturedDeclaration(key);
+      const game = () => capture ? { ...buildGameState(), waiting_for: capture.wait } : buildGameState();
+      {
+        const action = kickerActions[index];
+        const envelope = { state: game(), derived: deriveChoice(0) };
+        const transition = { state: { state: game(), derived: deriveChoice(1) },
+          actions: [], autoPassRecommended: false, events: [], viewerInteraction: chooser === 1 ? capture?.interaction : undefined };
+        if (path === "worker") {
+          mockWorkerClient.getState.mockResolvedValueOnce(envelope);
+          mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce(transition);
+        } else {
+          getGameStateJs.mockReturnValueOnce(envelope);
+          getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
+        }
+        const current = await adapter.getState();
+        const snapshot = await adapter.getViewerTransitionSnapshot(1, []);
+        const next = snapshot.state;
+        if (capture?.interaction) {
+          if (chooser === 0) {
+            const legal = { actions: [], autoPassRecommended: false, viewerInteraction: capture.interaction };
+            if (path === "worker") mockWorkerClient.getLegalActions.mockResolvedValueOnce(legal);
+            else getLegalActionsForViewerJs.mockReturnValueOnce(legal);
+            expect((await adapter.getLegalActions()).viewerInteraction).toEqual(capture.interaction);
+          } else expect(snapshot.viewerInteraction).toEqual(capture.interaction);
+        }
+        expectChoice(current, chooser === 0);
+        expectChoice(next, chooser === 1);
+        if (capture) {
+          expect(current.waiting_for).toEqual(capture.wait);
+          expect(next.waiting_for).toEqual(capture.wait);
+          expect((chooser === 0 ? current : next).derived?.choice_presentation).toEqual(capture.view);
+        }
+        const parallel = path === "worker" ? mockWorkerClient.submitInteraction : fallbackSubmitInteraction;
+        const interactions = parallel.mock.calls.length;
+        const before = submit.mock.calls.length;
+        await adapter.submitAction(action, chooser);
+        expect(parallel.mock.calls).toHaveLength(interactions);
+        expect(submit.mock.calls.slice(before), name).toEqual([[chooser, action]]);
+      }
+    }
+  });
+
   describe("getState", () => {
+    it.each(["worker", "main thread"])("retains activation preview text through %s envelopes", async (path) => {
+      const text = {
+        42: { 1: "Equip {2}: Attach ~ to target creature you control. Activate only as a sorcery." },
+        73: { 0: "{T}, Sacrifice ~: Add one mana of any color" },
+      };
+      const envelope = { state: buildGameState(), derived: { activation_preview_text: structuredClone(text) } };
+      const transition = { state: envelope, actions: [], autoPassRecommended: false, events: [] };
+      if (path === "worker") {
+        mockWorkerClient.getState.mockResolvedValueOnce(envelope);
+        mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce(transition);
+      } else {
+        mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+        getGameStateJs.mockReturnValueOnce(envelope);
+        getViewerTransitionSnapshotJs.mockReturnValueOnce(transition);
+      }
+      await adapter.initialize();
+      expect((await adapter.getState()).derived?.activation_preview_text).toEqual(text);
+      const snapshot = await adapter.getViewerTransitionSnapshot(1, []);
+      expect(snapshot.state.derived?.activation_preview_text).toEqual(text);
+    });
+
+    // Tauri desktop uses this adapter too (see the `EngineAdapter` doc).
+    const resultReads: {
+      name: string;
+      worker: (envelope: unknown) => void;
+      mainThread: (envelope: unknown) => void;
+      read: () => Promise<GameState>;
+    }[] = [
+      {
+        name: "getState",
+        worker: (envelope) => mockWorkerClient.getState.mockResolvedValueOnce(envelope),
+        mainThread: (envelope) => getGameStateJs.mockReturnValueOnce(envelope),
+        read: () => adapter.getState(),
+      },
+      {
+        name: "getSnapshot",
+        worker: (envelope) => mockWorkerClient.getSnapshot.mockResolvedValueOnce({
+          state: envelope,
+          legalResult: { actions: [], autoPassRecommended: false },
+        }),
+        mainThread: (envelope) => getGameStateJs.mockReturnValueOnce(envelope),
+        read: async () => (await adapter.getSnapshot()).state,
+      },
+      {
+        name: "getFilteredState",
+        worker: (envelope) => mockWorkerClient.getFilteredState.mockResolvedValueOnce(envelope),
+        mainThread: (envelope) => getFilteredGameStateJs.mockReturnValueOnce(envelope),
+        read: () => adapter.getFilteredState(1),
+      },
+      {
+        name: "getViewerSnapshot",
+        worker: (envelope) => mockWorkerClient.getViewerSnapshot.mockResolvedValueOnce({ state: envelope }),
+        mainThread: (envelope) => getViewerSnapshotJs.mockReturnValueOnce({ state: envelope }),
+        read: async () => (await adapter.getViewerSnapshot(1)).state,
+      },
+      {
+        name: "getViewerTransitionSnapshot",
+        worker: (envelope) =>
+          mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValueOnce({ state: envelope }),
+        mainThread: (envelope) => getViewerTransitionSnapshotJs.mockReturnValueOnce({ state: envelope }),
+        read: async () => (await adapter.getViewerTransitionSnapshot(1, [])).state,
+      },
+    ];
+    it.each(resultDerivedSequences().flatMap(({ label, frames }) =>
+      resultReads.flatMap(({ name, worker, mainThread, read }) => [
+        { name, label, frames, read, path: "worker", arrange: worker },
+        { name, label, frames, read, path: "main thread", arrange: mainThread },
+      ])))(
+      "$name returns each result in turn from the $path, $label",
+      async ({ frames, read, path, arrange }) => {
+        if (path !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+        await adapter.initialize();
+        for (const [index, frame] of frames.entries()) {
+          arrange({ state: buildGameState(), derived: structuredClone(frame) });
+          expectDerivedResult(await read(), frame, `frame ${index}`);
+        }
+      },
+    );
+
     it("throws if not initialized", async () => {
       await expect(adapter.getState()).rejects.toThrow(AdapterError);
     });
@@ -1253,6 +1529,22 @@ describe("WasmAdapter", () => {
       expect(trace).toEqual(["preferences", "admitted", "restore"]);
       expect(observer.settled).toHaveBeenCalledExactlyOnceWith({ kind: "occupied" });
       expect(clearGameStateJs).not.toHaveBeenCalled();
+    });
+
+    it("types a fallback refusal of an incompatible save by the engine's code", async () => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      const message = "Failed to restore GameState: RESTORE_INCOMPATIBLE_TAP_HISTORY: made by an earlier version";
+      const coded = () => { throw Object.assign(new Error(message), { code: "RESTORE_INCOMPATIBLE" }); };
+      const refusal = { name: "AdapterError", code: AdapterErrorCode.RESTORE_INCOMPATIBLE, message };
+
+      restoreGameStateJs.mockImplementationOnce(coded);
+      await expect(adapter.resumeLocalGame(state, [], () => true)).rejects.toMatchObject(refusal);
+      restoreGameStateJs.mockImplementationOnce(coded);
+      await expect(adapter.restoreState(state)).rejects.toMatchObject(refusal);
+
+      restoreGameStateJs.mockImplementationOnce(() => { throw message; });
+      await expect(adapter.resumeLocalGame(state, [], () => true)).rejects.not.toHaveProperty("code");
     });
 
     it("checks the proven fallback installation in the reset queue before clearing", async () => {
@@ -1884,6 +2176,27 @@ describe("releaseHostSession", () => {
     await expect(host.getState()).rejects.toThrow(AdapterError);
   });
 
+  it.each(["worker", "main-thread fallback"])("clears a called-off private host's game and can host again, %s", async (runtime) => {
+    const host = new WasmAdapter();
+    if (runtime !== "worker") mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+    await host.initialize();
+    const install = (owner: ReturnType<typeof createHostSessionOwner>) =>
+      host.initializeMultiplayerHostGame(undefined, undefined, undefined, undefined, undefined, owner);
+    const owner = createHostSessionOwner();
+    await install(owner);
+
+    await host.clearHostedGame(owner);
+
+    const [flag, state] = runtime === "worker"
+      ? [mockWorkerClient.setMultiplayerMode, mockWorkerClient.resetGame]
+      : [setMultiplayerModeJs, clearGameStateJs];
+    expect(flag).toHaveBeenCalledWith(false);
+    expect(state).toHaveBeenCalledOnce();
+    // A disposed adapter would refuse this as not initialized.
+    await install(createHostSessionOwner());
+    host.dispose();
+  });
+
   it("does not let a stale fallback release clear a newer host generation", async () => {
     const shared = getSharedAdapter();
     const firstOwner = createHostSessionOwner();
@@ -1979,6 +2292,30 @@ describe("WasmAdapter.getViewerTransitionSnapshot", () => {
     // Characterization: the merge passes whole-object derived payloads, so a
     // populated map survives; the projection itself is proven engine-side.
     expect(result.state.derived?.teammates).toEqual(teammates);
+  });
+
+  it("carries own_touch unchanged through the worker and main-thread boundaries", async () => {
+    const rawState = buildGameState({ turn_number: 6, phase: "PreCombatMain" });
+    const ownTouch = { target: { object_id: 7, incarnation: 0 }, from_revision: 10 };
+    const snapshot = {
+      state: { state: rawState, derived: { state_revision: 11, own_touch: ownTouch } },
+      actions: [],
+      autoPassRecommended: false,
+      events: viewerTransitionEvents,
+    };
+    mockWorkerClient.getViewerTransitionSnapshot.mockResolvedValue(snapshot);
+    const adapter = new WasmAdapter();
+    await adapter.initialize();
+
+    const worker = await adapter.getViewerTransitionSnapshot(0, viewerTransitionEvents);
+    expect(worker.state.derived?.own_touch).toEqual(ownTouch);
+
+    getViewerTransitionSnapshotJs.mockReturnValue(snapshot);
+    mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+    const fallback = new WasmAdapter();
+    await fallback.initialize();
+    const mainThread = await fallback.getViewerTransitionSnapshot(0, viewerTransitionEvents);
+    expect(mainThread.state.derived?.own_touch).toEqual(ownTouch);
   });
 
   it("uses the same typed boundary on the main-thread fallback", async () => {

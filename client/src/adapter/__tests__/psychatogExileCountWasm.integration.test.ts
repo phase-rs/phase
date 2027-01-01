@@ -434,6 +434,30 @@ it("routes a production Psychatog exile-2 activation through the real WASM trans
         "INVALID_TRANSITION_EVENTS",
       );
     }
+
+    // (d) The permanent a counter event names crosses the boundary both ways, for a seat and for a
+    // viewer without one. Zero is a number, and an event without the key comes back without it.
+    const counterEvents = (["CounterAdded", "CounterRemoved"] as const).flatMap((type) =>
+      [7, 0, undefined].map((incarnation): GameEvent => ({
+        type,
+        data: {
+          object_id: togId,
+          counter_type: "P1P1",
+          count: 2,
+          ...(incarnation === undefined ? {} : { battlefield_incarnation: incarnation }),
+        },
+      })),
+    );
+    const namesPermanent = (event: GameEvent) => "data" in event && "battlefield_incarnation" in event.data;
+    for (const viewer of [1, 255]) {
+      const { events } = await wasm.getViewerTransitionSnapshot(viewer, counterEvents);
+      expect(events).toHaveLength(counterEvents.length);
+      for (const [index, sent] of counterEvents.entries()) {
+        const received = events[index];
+        expect(received).toMatchObject(sent);
+        expect(namesPermanent(received)).toBe(namesPermanent(sent));
+      }
+    }
   } finally {
     guest?.dispose();
     host.dispose();

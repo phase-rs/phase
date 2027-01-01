@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
-use serde::{Deserialize, Serialize};
+use serde::{de, Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 use draft_core::cube::{
@@ -14,7 +14,10 @@ use draft_core::pack_source::PackSource;
 use draft_core::session;
 use draft_core::set_pool::LimitedSetPool;
 use draft_core::types::*;
-use draft_core::view::{filter_for_player, DraftPlayerView};
+use draft_core::view::{
+    filter_for_player, lobby_source_view, visible_pack_set_codes_for_source, DraftPlayerView,
+    DraftSourceView,
+};
 use engine::database::CardDatabase;
 use phase_ai::config::AiDifficulty;
 use session_cell::LocalOwner;
@@ -234,6 +237,106 @@ struct SetPackSequence {
     sequence: Vec<String>,
 }
 
+/// Minimal set-pool descriptor carrying only the canonical set code.
+///
+/// Shared between full draft start (`LimitedSetPool`) and pre-start lobby
+/// metadata projection (`PoolCodeEntry`) so both run the exact same sequence
+/// validation and case-canonicalization rules.
+trait PoolCode {
+    fn pool_code(&self) -> &str;
+}
+
+impl PoolCode for LimitedSetPool {
+    fn pool_code(&self) -> &str {
+        &self.code
+    }
+}
+
+#[derive(Deserialize)]
+struct PoolCodeEntry {
+    code: String,
+}
+
+impl PoolCode for PoolCodeEntry {
+    fn pool_code(&self) -> &str {
+        &self.code
+    }
+}
+
+/// Validate a uniform set sequence and canonicalize its codes against `pools`.
+/// Single authority shared by `ResolvedSetSelection::resolve` and
+/// `draft_lobby_metadata_inner`.
+fn resolve_uniform_set_codes<P: PoolCode>(
+    pools: &[P],
+    sequence: &[String],
+    expected_packs: Option<u8>,
+) -> Result<(Vec<String>, u8, Vec<usize>), String> {
+    let named = u8::try_from(sequence.len())
+        .ok()
+        .filter(|count| (1..=MAX_PACK_COUNT).contains(count))
+        .ok_or_else(|| format!("A draft must name between 1 and {MAX_PACK_COUNT} sets"))?;
+
+    // A sequence SHORTER than the event's pack count repeats its last entry
+    // (`entry_for_pack`) — that is the rule `DraftSource::Set` is defined
+    // by, and it is how a single-set draft stays a one-element sequence
+    // instead of the same code copied once per booster. A LONGER sequence
+    // names boosters the event never opens, so it is the caller's error
+    // rather than a silent truncation.
+    let pack_count = expected_packs.unwrap_or(named);
+    if named > pack_count {
+        return Err(format!(
+            "This event opens {pack_count} packs, but {named} sets were named"
+        ));
+    }
+
+    // Resolve every named set against the supplied pools up front, so a set
+    // with no pool data names itself here instead of surfacing as a short
+    // pack mid-draft.
+    let indices = sequence
+        .iter()
+        .map(|code| {
+            pools
+                .iter()
+                .position(|pool| pool.pool_code().eq_ignore_ascii_case(code))
+                .ok_or_else(|| format!("No pool data was supplied for set '{code}'"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    // Carry the pools' own casing into the source, so the per-pack set
+    // codes the view publishes match the codes on the cards it deals.
+    let codes: Vec<String> = indices
+        .iter()
+        .map(|&index| pools[index].pool_code().to_string())
+        .collect();
+    Ok((codes, pack_count, indices))
+}
+
+/// Validate and canonicalize Chaos candidate set codes against `pools`.
+/// Single authority shared by `preflight_chaos_pools` and
+/// `draft_lobby_metadata_inner`.
+fn resolve_chaos_candidate_codes<P: PoolCode>(
+    pools: &[P],
+    candidate_codes: &[String],
+) -> Result<(Vec<String>, Vec<usize>), String> {
+    if candidate_codes.is_empty() {
+        return Err("A Chaos draft must name at least one candidate set".to_string());
+    }
+    let indices = candidate_codes
+        .iter()
+        .map(|candidate| {
+            pools
+                .iter()
+                .position(|pool| pool.pool_code().eq_ignore_ascii_case(candidate))
+                .ok_or_else(|| format!("No pool data was supplied for set '{candidate}'"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let canonical_codes = indices
+        .iter()
+        .map(|&index| pools[index].pool_code().to_string())
+        .collect();
+    Ok((canonical_codes, indices))
+}
+
 /// A set-backed draft's source, pack shape, and generator, resolved from the
 /// selection the client sent. Single authority for turning a `SetPackSequence`
 /// into the three things every set-backed entry point needs.
@@ -260,40 +363,10 @@ impl ResolvedSetSelection {
     /// this directly, since its sequence arrives inside a `PoolInput` frame
     /// rather than as a JSON string of its own.
     fn resolve(mut selection: SetPackSequence, expected_packs: Option<u8>) -> Result<Self, String> {
-        let named = u8::try_from(selection.sequence.len())
-            .ok()
-            .filter(|count| (1..=MAX_PACK_COUNT).contains(count))
-            .ok_or_else(|| format!("A draft must name between 1 and {MAX_PACK_COUNT} sets"))?;
-
-        // A sequence SHORTER than the event's pack count repeats its last entry
-        // (`entry_for_pack`) — that is the rule `DraftSource::Set` is defined
-        // by, and it is how a single-set draft stays a one-element sequence
-        // instead of the same code copied once per booster. A LONGER sequence
-        // names boosters the event never opens, so it is the caller's error
-        // rather than a silent truncation.
-        let pack_count = expected_packs.unwrap_or(named);
-        if named > pack_count {
-            return Err(format!(
-                "This event opens {pack_count} packs, but {named} sets were named"
-            ));
-        }
+        let (codes, pack_count, indices) =
+            resolve_uniform_set_codes(&selection.pools, &selection.sequence, expected_packs)?;
 
         exclude_removed_cards_from_pools(&mut selection.pools)?;
-
-        // Resolve every named set against the supplied pools up front, so a set
-        // with no pool data names itself here instead of surfacing as a short
-        // pack mid-draft.
-        let indices = selection
-            .sequence
-            .iter()
-            .map(|code| {
-                selection
-                    .pools
-                    .iter()
-                    .position(|pool| pool.code.eq_ignore_ascii_case(code))
-                    .ok_or_else(|| format!("No pool data was supplied for set '{code}'"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
 
         // Every booster must have a size MTGJSON agrees on; pack 1's is the
         // session's nominal one.
@@ -302,12 +375,6 @@ impl ResolvedSetSelection {
         }
         let cards_per_pack = set_cards_per_pack(&selection.pools[indices[0]])?;
 
-        // Carry the pools' own casing into the source, so the per-pack set
-        // codes the view publishes match the codes on the cards it deals.
-        let codes: Vec<String> = indices
-            .iter()
-            .map(|&index| selection.pools[index].code.clone())
-            .collect();
         let generator =
             PackGenerator::for_sequence(selection.pools, &codes).map_err(|e| e.to_string())?;
 
@@ -329,13 +396,10 @@ fn preflight_chaos_pools(
     pools: &[LimitedSetPool],
     candidate_codes: &[String],
 ) -> Result<(Vec<String>, u8), String> {
-    let mut canonical_codes = Vec::with_capacity(candidate_codes.len());
+    let (canonical_codes, indices) = resolve_chaos_candidate_codes(pools, candidate_codes)?;
     let mut cards_per_pack = None;
-    for candidate in candidate_codes {
-        let pool = pools
-            .iter()
-            .find(|pool| pool.code.eq_ignore_ascii_case(candidate))
-            .ok_or_else(|| format!("No pool data was supplied for set '{candidate}'"))?;
+    for index in indices {
+        let pool = &pools[index];
         let size = set_cards_per_pack(pool)?;
         if let Some(expected) = cards_per_pack {
             if expected != size {
@@ -347,7 +411,6 @@ fn preflight_chaos_pools(
         } else {
             cards_per_pack = Some(size);
         }
-        canonical_codes.push(pool.code.clone());
     }
     let cards_per_pack = cards_per_pack
         .ok_or_else(|| "A Chaos draft must name at least one candidate set".to_string())?;
@@ -1229,19 +1292,22 @@ pub fn get_view() -> Result<JsValue, JsValue> {
     with_draft(|session| to_js(&filter_for_player(session, 0)))
 }
 
-/// Narrow a limited-pool listing through the ENGINE's filtering authority
-/// (#7546 review): the display sends the listing and a typed `PoolFilter`;
-/// it renders exactly the returned instance ids. Each instance is classified
-/// inside draft-core, so wire-delivered groups (of any protocol vintage) are
-/// not an input. Stateless — usable by P2P guests.
+/// Project a limited-pool listing for one display request through the
+/// ENGINE's ordering and filtering authority
+/// (`draft_core::view::project_pool_listing`): the display sends the physical
+/// copies it lists and what it asks for (primary grouping, secondary order,
+/// typed filter); it renders exactly the returned groups, order and counts.
+/// Each instance is classified inside draft-core, so wire-delivered groups (of
+/// any protocol vintage) are not an input. Stateless — usable by P2P guests
+/// without a draft session.
 #[wasm_bindgen]
-pub fn filter_pool_listing(listing_json: &str, filter_json: &str) -> Result<JsValue, JsValue> {
+pub fn project_pool_listing(listing_json: &str, request_json: &str) -> Result<JsValue, JsValue> {
     let listing: Vec<draft_core::types::DraftCardInstance> = serde_json::from_str(listing_json)
         .map_err(|e| JsValue::from_str(&format!("Failed to parse pool listing: {}", e)))?;
-    let filter: draft_core::view::PoolFilter = serde_json::from_str(filter_json)
-        .map_err(|e| JsValue::from_str(&format!("Failed to parse pool filter: {}", e)))?;
-    Ok(to_js(&draft_core::view::filter_pool_listing(
-        &listing, &filter,
+    let request: draft_core::view::PoolListingRequest = serde_json::from_str(request_json)
+        .map_err(|e| JsValue::from_str(&format!("Failed to parse pool listing request: {}", e)))?;
+    Ok(to_js(&draft_core::view::project_pool_listing(
+        &listing, &request,
     )))
 }
 
@@ -1277,10 +1343,10 @@ fn companion_backed_inner(
     )
 }
 
-/// The deck workspace's addition capabilities and the repair a saved workspace
-/// needs (`draft_core::workspace::resolve_workspace_policy`). Stateless and
-/// database-free, so every route -- local, P2P host and guest, native server --
-/// asks it synchronously on its own view and workspace.
+/// Resolve workspace addition capacity, repairs, and Deck counts synchronously
+/// (`draft_core::workspace::resolve_workspace_policy`). The installed card
+/// database, when available, supplies basic-land classifications beyond the
+/// built-in name list.
 #[wasm_bindgen]
 pub fn resolve_workspace_policy(request_json: &str) -> Result<JsValue, JsValue> {
     workspace_policy_inner(request_json)
@@ -1295,7 +1361,9 @@ fn workspace_policy_inner(
     let request: draft_core::workspace::DraftWorkspacePolicyRequest =
         serde_json::from_str(request_json)
             .map_err(|error| format!("Failed to parse workspace policy request: {error}"))?;
-    Ok(draft_core::workspace::resolve_workspace_policy(&request))
+    Ok(CARD_DB.with(|cell| {
+        draft_core::workspace::resolve_workspace_policy_with_db(&request, cell.borrow().as_ref())
+    }))
 }
 
 /// The exact virtual-addition edit that applies a suggestion through the
@@ -1368,6 +1436,32 @@ fn workspace_analysis_inner(
         cell.borrow()
             .as_ref()
             .map(|db| draft_core::workspace::analyze_workspace_deck(db, &request))
+            .ok_or_else(|| "Card database is not loaded".to_string())
+    })
+}
+
+/// The engine's projection and signed impact of committing candidate pack
+/// card(s) and any activated draft-effect card(s) onto a pool
+/// (`draft_core::workspace::analyze_pick_preview`), read against the installed
+/// card database. Stateless with respect to any draft session.
+#[wasm_bindgen]
+pub fn analyze_pick_preview(request_json: &str) -> Result<JsValue, JsValue> {
+    pick_preview_analysis_inner(request_json)
+        .map(|analysis| to_js(&analysis))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Native-testable core for `analyze_pick_preview`.
+fn pick_preview_analysis_inner(
+    request_json: &str,
+) -> Result<draft_core::workspace::DraftPickPreviewAnalysis, String> {
+    let request: draft_core::workspace::DraftPickPreviewRequest =
+        serde_json::from_str(request_json)
+            .map_err(|error| format!("Failed to parse pick preview request: {error}"))?;
+    CARD_DB.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|db| draft_core::workspace::analyze_pick_preview(db, &request))
             .ok_or_else(|| "Card database is not loaded".to_string())
     })
 }
@@ -1843,12 +1937,14 @@ pub fn get_view_for_seat(seat: u8) -> Result<JsValue, JsValue> {
     with_draft(|session| to_js(&filter_for_player(session, seat)))
 }
 
-/// Serialize the full DraftSession to JSON for host persistence.
+/// Serialize the full DraftSession to JSON for persistence of a session
+/// installed without an owner (a Quick sealed draft, or a restored legacy
+/// Quick draft).
 ///
-/// The host persists this after every authoritative mutation so a
-/// crashed/reloaded host can restore the draft state. This is the trusted
-/// authority export: unlike `DraftSourceView`, it intentionally retains a
-/// Chaos layout's complete assignment matrix and must not be sent to guests.
+/// A multiplayer host persists its owned session through
+/// `export_multiplayer_session` instead. This is the trusted authority export:
+/// unlike `DraftSourceView`, it intentionally retains a Chaos layout's complete
+/// assignment matrix and must not be sent to guests.
 #[wasm_bindgen]
 pub fn export_draft_session() -> Result<String, JsValue> {
     with_draft(|session| {
@@ -1857,21 +1953,123 @@ pub fn export_draft_session() -> Result<String, JsValue> {
     })?
 }
 
-/// Why a saved session cannot be restored under the legacy admission.
+// ── Multiplayer runtime ──────────────────────────────────────────────────────
+//
+// A multiplayer session the runtime owns: created with a context or restored
+// by `import_multiplayer_session`, and owned locally by this tab's runtime
+// through the session cell's one local owner. Its owned gate checks the live
+// owner, then the multiplayer admission, before any closure sees the session.
+
+/// The owned multiplayer gate's refusal for an owner that is not the
+/// installed session's live owner.
+const STALE_MULTIPLAYER_OWNER: &str = "This multiplayer draft is no longer the active draft";
+
+/// The multiplayer identity step's refusal for a FIFO session whose id the
+/// multiplayer runtime did not issue.
+const NOT_A_MULTIPLAYER_SESSION: &str = "This saved draft is not a multiplayer draft session";
+
+/// The multiplayer identity step: a session without FIFO state carries no
+/// session id and passes; a FIFO session passes only under an id in the one
+/// shape the multiplayer runtime issues. Every refusal is
+/// [`NOT_A_MULTIPLAYER_SESSION`].
+fn admit_multiplayer_identity(session: &DraftSession) -> Result<(), String> {
+    match &session.fifo {
+        None => Ok(()),
+        Some(fifo) if is_canonical_session_id(&fifo.session_id, MULTIPLAYER_SESSION_ID_PREFIX) => {
+            Ok(())
+        }
+        Some(_) => Err(NOT_A_MULTIPLAYER_SESSION.to_string()),
+    }
+}
+
+/// The multiplayer admission: the core classification first, through
+/// [`admit_legacy_runtime`], so every FIFO session meets the one shared
+/// refusal [`FIFO_UNSUPPORTED_BY_RUNTIME`]; then the identity step.
+fn admit_multiplayer_runtime(session: &DraftSession) -> Result<(), String> {
+    admit_legacy_runtime(session).and_then(|()| admit_multiplayer_identity(session))
+}
+
+/// The owned multiplayer read gate: the live owner, then
+/// [`admit_multiplayer_runtime`], both before `f` sees the session. A parallel
+/// of [`with_local_fifo_inner`], not a widening of [`with_draft_inner`].
+///
+/// The session cell refuses an owner that is not the live one before the
+/// session is touched; a matching owner implies an installed session, so that
+/// refusal is the stale-owner refusal, [`STALE_MULTIPLAYER_OWNER`].
+fn with_multiplayer_inner<R>(
+    owner: LocalOwner,
+    f: impl FnOnce(&DraftSession) -> Result<R, String>,
+) -> Result<R, String> {
+    session_cell::with_local_draft_inner(owner, |session| {
+        Ok(admit_multiplayer_runtime(session).and_then(|()| f(session)))
+    })
+    .map_err(|_| STALE_MULTIPLAYER_OWNER.to_string())?
+}
+
+/// Serialize the owned multiplayer session to JSON for host persistence.
+///
+/// The trusted multiplayer export, like [`export_draft_session`]: it is the
+/// whole session, every seat's pool and every unopened pack included, so it is
+/// for persistence and never for display. It carries no owner;
+/// [`import_multiplayer_session`] issues a new one.
+///
+/// `owner`: the owner the create or import returned. Any other owner is
+/// refused before the session is read.
+#[wasm_bindgen]
+pub fn export_multiplayer_session(owner: u32) -> Result<String, JsValue> {
+    export_multiplayer_session_inner(LocalOwner::from_raw(owner))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Pure-Rust core for [`export_multiplayer_session`].
+fn export_multiplayer_session_inner(owner: LocalOwner) -> Result<String, String> {
+    with_multiplayer_inner(owner, |session| {
+        serde_json::to_string(session)
+            .map_err(|e| format!("Failed to serialize draft session: {e}"))
+    })
+}
+
+/// The admission a saved session's restore and check apply once it
+/// deserializes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RuntimeAdmission {
+    /// The general runtime's legacy admission, [`admit_legacy_runtime`]: the
+    /// Quick route's restore and the public form.
+    Legacy,
+    /// The multiplayer admission, [`admit_multiplayer_runtime`]: the host's
+    /// restore and the engine check it asks first.
+    Multiplayer,
+}
+
+impl RuntimeAdmission {
+    fn admit(self, session: &DraftSession) -> Result<(), String> {
+        match self {
+            Self::Legacy => admit_legacy_runtime(session),
+            Self::Multiplayer => admit_multiplayer_runtime(session),
+        }
+    }
+}
+
+/// Why a saved session cannot be restored under the runtime's admission.
 enum RestoreRefusal {
     /// The text does not deserialize as a draft session.
     Unreadable(serde_json::Error),
-    /// The session deserializes and the legacy admission refuses it, with the
-    /// admission's own message.
+    /// The session deserializes and the runtime's admission refuses it, with
+    /// the admission's own message.
     Incompatible(String),
 }
 
 /// The first two steps of restoring a saved session, shared by the restore and
-/// the check: deserialize the text as a draft session, then apply the legacy
-/// admission.
-fn admitted_session_from_json(json: &str) -> Result<DraftSession, RestoreRefusal> {
+/// the check: deserialize the text as a draft session, then apply the
+/// runtime's admission, `admission`.
+fn admitted_session_from_json(
+    json: &str,
+    admission: RuntimeAdmission,
+) -> Result<DraftSession, RestoreRefusal> {
     let session: DraftSession = serde_json::from_str(json).map_err(RestoreRefusal::Unreadable)?;
-    admit_legacy_runtime(&session).map_err(RestoreRefusal::Incompatible)?;
+    admission
+        .admit(&session)
+        .map_err(RestoreRefusal::Incompatible)?;
     // A session saved before cube import bounded its custom addables could
     // offer more than any guest admits. It is refused as incompatible -- by the
     // check a recovery asks before it allocates or hands over anything, and by
@@ -1890,28 +2088,34 @@ fn admitted_session_from_json(json: &str) -> Result<DraftSession, RestoreRefusal
 /// Player and spectator projections own the privacy boundary for a Chaos
 /// layout: the persisted snapshot remains host-local, while all ordinary views
 /// expose only `DraftSourceView`'s redacted metadata.
-fn restorable_draft_session_from_json(json: &str) -> Result<DraftSession, String> {
-    let mut session = admitted_session_from_json(json).map_err(|refusal| match refusal {
-        RestoreRefusal::Unreadable(error) => {
-            format!("Failed to deserialize draft session: {error}")
-        }
-        RestoreRefusal::Incompatible(error) => error,
-    })?;
+fn restorable_draft_session_from_json(
+    json: &str,
+    admission: RuntimeAdmission,
+) -> Result<DraftSession, String> {
+    let mut session =
+        admitted_session_from_json(json, admission).map_err(|refusal| match refusal {
+            RestoreRefusal::Unreadable(error) => {
+                format!("Failed to deserialize draft session: {error}")
+            }
+            RestoreRefusal::Incompatible(error) => error,
+        })?;
     session.config = enforce_procedure_minimum_deck_size(session.config);
     session
         .validate_persisted_snapshot()
         .map_err(|error| format!("Invalid draft snapshot: {error}"))?;
+    CARD_DB
+        .with(|cell| draft_core::cube::refresh_cube_copies(&mut session, cell.borrow().as_ref()))?;
     Ok(session)
 }
 
 /// The draft engine's answer to whether a saved session could be restored
-/// under its legacy admission.
+/// under its multiplayer admission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "type")]
 enum RestorableDraftSessionVerdict {
-    /// The session deserializes and the legacy admission accepts it.
+    /// The session deserializes and the multiplayer admission accepts it.
     Admitted,
-    /// The session deserializes and the legacy admission refuses it.
+    /// The session deserializes and the multiplayer admission refuses it.
     Incompatible,
     /// The text does not deserialize as a draft session.
     Unreadable,
@@ -1919,18 +2123,19 @@ enum RestorableDraftSessionVerdict {
 
 /// Pure-Rust core for `check_restorable_draft_session`, so the verdict is
 /// reachable from `cargo test` without `js_sys::JSON::parse`. It takes the
-/// restore's first two steps from `admitted_session_from_json` and nothing
-/// else: the procedure minimum and the snapshot validation stay the import's.
+/// restore's first two steps from `admitted_session_from_json`, under the
+/// multiplayer admission the host's restore applies, and nothing else: the
+/// procedure minimum and the snapshot validation stay the import's.
 fn restorable_draft_session_verdict(json: &str) -> RestorableDraftSessionVerdict {
-    match admitted_session_from_json(json) {
+    match admitted_session_from_json(json, RuntimeAdmission::Multiplayer) {
         Ok(_) => RestorableDraftSessionVerdict::Admitted,
         Err(RestoreRefusal::Incompatible(_)) => RestorableDraftSessionVerdict::Incompatible,
         Err(RestoreRefusal::Unreadable(_)) => RestorableDraftSessionVerdict::Unreadable,
     }
 }
 
-/// Check a saved draft session against the draft engine's legacy admission
-/// without restoring it.
+/// Check a saved draft session against the draft engine's multiplayer
+/// admission without restoring it.
 ///
 /// Returns `{ type: "Admitted" }` when the session deserializes and the
 /// admission accepts it, `{ type: "Incompatible" }` when it deserializes and
@@ -1943,40 +2148,30 @@ pub fn check_restorable_draft_session(json: &str) -> JsValue {
     to_js(&restorable_draft_session_verdict(json))
 }
 
-/// Restore a DraftSession from a persisted JSON snapshot.
-///
-/// Also re-initializes RNG and difficulty from the session config so that
-/// `submit_pick` (which runs bot picks) works after resume.  The RNG is
-/// re-seeded from the config seed offset by the current pick progress —
-/// bot pick quality remains reasonable but won't be identical to the
-/// original session's RNG stream, which is fine.
-#[wasm_bindgen]
-pub fn import_draft_session(json: &str, difficulty: u8) -> Result<JsValue, JsValue> {
-    #[derive(Serialize)]
-    struct RestoredView {
-        #[serde(flatten)]
-        view: DraftPlayerView,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        p2p_deck_submission: Option<&'static str>,
-    }
-
-    let view =
-        import_draft_session_inner(json, difficulty).map_err(|error| JsValue::from_str(&error))?;
-    with_draft(|session| {
-        to_js(&RestoredView {
-            view,
-            p2p_deck_submission: check_exact_cube_session(session)
-                .is_err()
-                .then_some("NamesOnly"),
-        })
-    })
+/// What a restore returns: seat 0's view, and whether a P2P seat's deck
+/// submission carries names only.
+#[derive(Debug, Serialize)]
+struct RestoredView {
+    #[serde(flatten)]
+    view: DraftPlayerView,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    p2p_deck_submission: Option<&'static str>,
 }
 
-fn import_draft_session_inner(
-    json: &str,
-    difficulty: u8,
-) -> Result<draft_core::view::DraftPlayerView, String> {
-    let session = restorable_draft_session_from_json(json)?;
+/// A restored session and everything its install writes, computed before
+/// anything is installed.
+struct PreparedRestore {
+    session: DraftSession,
+    view: DraftPlayerView,
+    rng: ChaCha20Rng,
+    deck_submission: Option<&'static str>,
+}
+
+/// Everything fallible in a restore, before anything is installed: the shared
+/// deserialization and `admission`, the snapshot checks, then seat 0's view,
+/// the deck-submission form and the bots' resumed random state.
+fn prepare_restore(json: &str, admission: RuntimeAdmission) -> Result<PreparedRestore, String> {
+    let session = restorable_draft_session_from_json(json, admission)?;
 
     // The resume-seed offset is derived from `cards_in_pack` /
     // `current_pack_number` / `pick_number`, all of which stay `0` for a
@@ -1990,13 +2185,92 @@ fn import_draft_session_inner(
         + u64::from(session.pick_number);
     let resume_seed = session.config.rng_seed.wrapping_add(offset);
 
-    DIFFICULTY.with(|cell| cell.set(map_difficulty(difficulty)));
-    RNG.with(|cell| cell.set(Some(ChaCha20Rng::seed_from_u64(resume_seed))));
-
     let view = filter_for_player(&session, 0);
-    session_cell::install(session);
+    let deck_submission = check_exact_cube_session(&session)
+        .is_err()
+        .then_some("NamesOnly");
+    Ok(PreparedRestore {
+        session,
+        view,
+        rng: ChaCha20Rng::seed_from_u64(resume_seed),
+        deck_submission,
+    })
+}
 
-    Ok(view)
+impl PreparedRestore {
+    /// Write the restore's difficulty and random state, then install the
+    /// session through `install`. Returns what `install` returned and the
+    /// restored view.
+    fn install<O>(
+        self,
+        difficulty: u8,
+        install: impl FnOnce(DraftSession) -> O,
+    ) -> (O, RestoredView) {
+        DIFFICULTY.with(|cell| cell.set(map_difficulty(difficulty)));
+        RNG.with(|cell| cell.set(Some(self.rng)));
+        let installed = install(self.session);
+        let restored = RestoredView {
+            view: self.view,
+            p2p_deck_submission: self.deck_submission,
+        };
+        (installed, restored)
+    }
+}
+
+/// Restore a DraftSession from a persisted JSON snapshot.
+///
+/// Also re-initializes RNG and difficulty from the session config so that
+/// `submit_pick` (which runs bot picks) works after resume.  The RNG is
+/// re-seeded from the config seed offset by the current pick progress —
+/// bot pick quality remains reasonable but won't be identical to the
+/// original session's RNG stream, which is fine.
+#[wasm_bindgen]
+pub fn import_draft_session(json: &str, difficulty: u8) -> Result<JsValue, JsValue> {
+    import_draft_session_inner(json, difficulty)
+        .map(|restored| to_js(&restored))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Pure-Rust core for [`import_draft_session`]: the restore under the legacy
+/// admission, installed without an owner.
+fn import_draft_session_inner(json: &str, difficulty: u8) -> Result<RestoredView, String> {
+    let ((), restored) =
+        prepare_restore(json, RuntimeAdmission::Legacy)?.install(difficulty, session_cell::install);
+    Ok(restored)
+}
+
+/// What a multiplayer restore returns: the owner the runtime issued, and the
+/// restored view.
+#[derive(Serialize)]
+struct OwnedRestore {
+    owner: LocalOwner,
+    view: RestoredView,
+}
+
+/// Restore a multiplayer draft from a persisted JSON snapshot, and issue it a
+/// new owner.
+///
+/// The text is deserialized, admitted by the multiplayer admission (the one
+/// `check_restorable_draft_session` applies) and validated as a snapshot, all
+/// before anything is written; on any failure nothing is installed and the
+/// current draft keeps its owner. The owner is re-issued on every import, so
+/// every earlier owner is refused afterwards. Difficulty and the bots' random
+/// state are re-initialized as `import_draft_session` does.
+///
+/// `difficulty`: 0=VeryEasy, 1=Easy, 2=Medium, 3=Hard, 4=VeryHard.
+/// Returns `{ owner, view }`.
+#[wasm_bindgen]
+pub fn import_multiplayer_session(json: &str, difficulty: u8) -> Result<JsValue, JsValue> {
+    import_multiplayer_session_inner(json, difficulty)
+        .map(|owned| to_js(&owned))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Pure-Rust core for [`import_multiplayer_session`].
+fn import_multiplayer_session_inner(json: &str, difficulty: u8) -> Result<OwnedRestore, String> {
+    let (owner, view) = prepare_restore(json, RuntimeAdmission::Multiplayer)?
+        .install(difficulty, session_cell::install_local);
+    Ok(OwnedRestore { owner, view })
 }
 
 /// Check whether all seats with pending packs have submitted their picks.
@@ -2087,18 +2361,13 @@ fn check_exact_cube_additions(
     addable: &DeckAddableCards,
     db: Option<&CardDatabase>,
 ) -> Result<(), String> {
-    use engine::types::card_type::{CoreType, Supertype};
-    // CR 100.2b: exact Limited decks may add only basic lands to the opened pool.
+    // CR 100.2b + CR 205.4c: exact Limited decks may add only basic lands to the opened pool.
     for name in addable
         .custom
         .iter()
         .filter(|name| addable.is_addable(name))
     {
-        let face = db.and_then(|db| db.get_face_by_name(name));
-        if !face.is_some_and(|face| {
-            face.card_type.supertypes.contains(&Supertype::Basic)
-                && face.card_type.core_types.contains(&CoreType::Land)
-        }) {
+        if !db.is_some_and(|db| draft_core::workspace::is_basic_land_name(db, name)) {
             return Err("Premier Cube may only add basic lands".into());
         }
     }
@@ -2311,6 +2580,160 @@ fn parse_tournament_format(tournament_format: &str) -> Result<TournamentFormat, 
     }
 }
 
+fn parse_pod_policy(pod_policy: &str) -> Result<PodPolicy, String> {
+    match pod_policy {
+        "Competitive" => Ok(PodPolicy::Competitive),
+        "Casual" => Ok(PodPolicy::Casual),
+        _ => Err("pod_policy must be Competitive or Casual".to_string()),
+    }
+}
+
+fn admit_cube_distribution(distribution: PackDistribution) -> Result<(), String> {
+    match distribution {
+        PackDistribution::AllAtOnce => Err("Sealed events require a Set pool".to_string()),
+        PackDistribution::PickAndPass | PackDistribution::SharedStackPiles { .. } => Ok(()),
+    }
+}
+
+fn validate_cube_pack_count(pack_count: u8) -> Result<u8, String> {
+    if (1..=MAX_PACK_COUNT).contains(&pack_count) {
+        Ok(pack_count)
+    } else {
+        Err(format!(
+            "Cube pack_count must be an integer between 1 and {MAX_PACK_COUNT}"
+        ))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LobbySetPoolInput {
+    Sequence {
+        pools: Vec<PoolCodeEntry>,
+        sequence: Vec<String>,
+    },
+    Legacy {
+        set_pool_json: String,
+    },
+}
+
+impl LobbySetPoolInput {
+    fn into_pools_and_sequence(self) -> Result<(Vec<PoolCodeEntry>, Vec<String>), String> {
+        match self {
+            Self::Sequence { pools, sequence } => Ok((pools, sequence)),
+            Self::Legacy { set_pool_json } => {
+                let pool: PoolCodeEntry = serde_json::from_str(&set_pool_json)
+                    .map_err(|e| format!("Failed to parse set pool: {e}"))?;
+                let code = pool.code.clone();
+                Ok((vec![pool], vec![code]))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", content = "data")]
+enum LobbyPoolInput {
+    Set(LobbySetPoolInput),
+    Chaos {
+        pools: Vec<PoolCodeEntry>,
+        candidate_codes: Vec<String>,
+    },
+    Cube {
+        #[serde(default)]
+        cube_name: String,
+        cube_draft_settings: CubeDraftSettings,
+    },
+}
+
+/// Engine-owned pre-start lobby projection for a P2P pod.
+///
+/// Resolves source metadata (with Chaos redaction), pack count, visible pack
+/// set codes, and pick clock classification through the same engine authorities
+/// used at draft start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct DraftLobbyMetadataDto {
+    source: DraftSourceView,
+    pack_count: u8,
+    pack_set_codes: Vec<String>,
+    pick_clock: PickClockClassification,
+}
+
+#[wasm_bindgen]
+pub fn draft_lobby_metadata(
+    pool_input_json: &str,
+    kind: u8,
+    pod_policy: &str,
+) -> Result<JsValue, JsValue> {
+    let dto = draft_lobby_metadata_inner(pool_input_json, kind, pod_policy)
+        .map_err(|e| JsValue::from_str(&e))?;
+    Ok(to_js(&dto))
+}
+
+fn draft_lobby_metadata_inner(
+    pool_input_json: &str,
+    kind: u8,
+    pod_policy: &str,
+) -> Result<DraftLobbyMetadataDto, String> {
+    let draft_kind = draft_kind_from_wire(kind)?;
+    let pod_policy = parse_pod_policy(pod_policy)?;
+    let procedure = draft_kind.procedure();
+    let pool_input: LobbyPoolInput = serde_json::from_str(pool_input_json)
+        .map_err(|e| format!("Failed to parse pool input: {e}"))?;
+
+    let (source, pack_count) = match pool_input {
+        LobbyPoolInput::Set(set_input) => {
+            let (pools, sequence) = set_input.into_pools_and_sequence()?;
+            let (codes, pack_count, _) =
+                resolve_uniform_set_codes(&pools, &sequence, Some(procedure.packs_per_player))?;
+            (
+                DraftSource::Set {
+                    layout: SetLayout::UniformByRound { codes },
+                },
+                pack_count,
+            )
+        }
+        LobbyPoolInput::Chaos {
+            pools,
+            candidate_codes,
+        } => {
+            let (canonical_codes, _) = resolve_chaos_candidate_codes(&pools, &candidate_codes)?;
+            let source = DraftSource::Set {
+                layout: SetLayout::Chaos {
+                    candidate_codes: canonical_codes,
+                    assignments: Vec::new(),
+                },
+            };
+            (source, procedure.packs_per_player)
+        }
+        LobbyPoolInput::Cube {
+            cube_name,
+            cube_draft_settings,
+        } => {
+            admit_cube_distribution(procedure.distribution)?;
+            let pack_count = validate_cube_pack_count(cube_draft_settings.pack_count)?;
+            (
+                DraftSource::Cube {
+                    id: "custom-cube".to_string(),
+                    name: cube_name,
+                },
+                pack_count,
+            )
+        }
+    };
+
+    procedure
+        .validate_source(&source)
+        .map_err(|e| e.to_string())?;
+
+    Ok(DraftLobbyMetadataDto {
+        source: lobby_source_view(&source),
+        pack_count,
+        pack_set_codes: visible_pack_set_codes_for_source(&source, pack_count),
+        pick_clock: PickClockClassification::for_p2p(draft_kind, pod_policy),
+    })
+}
+
 /// The numeric `kind` the JS bridge sends, and the single authority for it.
 ///
 /// Wildcard-free on the ENUM side: a sixth `DraftKind` is an `E0004` HERE, so a
@@ -2348,6 +2771,287 @@ fn draft_kind_from_wire(kind: u8) -> Result<DraftKind, String> {
         })
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct DraftSettingsInput {
+    selection_policy: DraftSelectionPolicy,
+    review_seconds: u32,
+}
+
+struct SelectionPolicyObject(DraftSelectionPolicy);
+
+impl<'de> Deserialize<'de> for SelectionPolicyObject {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct SelectionPolicyVisitor;
+
+        impl<'de> de::Visitor<'de> for SelectionPolicyVisitor {
+            type Value = SelectionPolicyObject;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a draft selection policy object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: de::MapAccess<'de>,
+            {
+                let mut burns_per_pick: Option<u8> = None;
+                let mut discard_threshold: Option<u8> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "burns_per_pick" => {
+                            if burns_per_pick.is_some() {
+                                return Err(de::Error::duplicate_field("burns_per_pick"));
+                            }
+                            burns_per_pick = Some(map.next_value::<u8>()?);
+                        }
+                        "discard_threshold" => {
+                            if discard_threshold.is_some() {
+                                return Err(de::Error::duplicate_field("discard_threshold"));
+                            }
+                            discard_threshold = Some(map.next_value::<u8>()?);
+                        }
+                        other => {
+                            return Err(de::Error::unknown_field(
+                                other,
+                                &["burns_per_pick", "discard_threshold"],
+                            ));
+                        }
+                    }
+                }
+                let burns_per_pick =
+                    burns_per_pick.ok_or_else(|| de::Error::missing_field("burns_per_pick"))?;
+                let discard_threshold = discard_threshold
+                    .ok_or_else(|| de::Error::missing_field("discard_threshold"))?;
+                Ok(SelectionPolicyObject(DraftSelectionPolicy {
+                    burns_per_pick,
+                    discard_threshold,
+                }))
+            }
+        }
+
+        deserializer.deserialize_map(SelectionPolicyVisitor)
+    }
+}
+
+impl<'de> Deserialize<'de> for DraftSettingsInput {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct DraftSettingsVisitor;
+
+        impl<'de> de::Visitor<'de> for DraftSettingsVisitor {
+            type Value = DraftSettingsInput;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a draft settings object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: de::MapAccess<'de>,
+            {
+                let mut selection_policy: Option<DraftSelectionPolicy> = None;
+                let mut review_seconds: Option<u32> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "selection_policy" => {
+                            if selection_policy.is_some() {
+                                return Err(de::Error::duplicate_field("selection_policy"));
+                            }
+                            selection_policy = Some(map.next_value::<SelectionPolicyObject>()?.0);
+                        }
+                        "review_seconds" => {
+                            if review_seconds.is_some() {
+                                return Err(de::Error::duplicate_field("review_seconds"));
+                            }
+                            review_seconds = Some(map.next_value::<u32>()?);
+                        }
+                        other => {
+                            return Err(de::Error::unknown_field(
+                                other,
+                                &["selection_policy", "review_seconds"],
+                            ));
+                        }
+                    }
+                }
+                Ok(DraftSettingsInput {
+                    selection_policy: selection_policy.unwrap_or_default(),
+                    review_seconds: review_seconds.unwrap_or(0),
+                })
+            }
+        }
+
+        deserializer.deserialize_map(DraftSettingsVisitor)
+    }
+}
+
+impl DraftSettingsInput {
+    fn decode(json: Option<&str>) -> Result<Self, String> {
+        let Some(raw) = json else {
+            return Ok(Self::default());
+        };
+        serde_json::from_str(raw).map_err(|error| format!("Invalid draft settings: {error}"))
+    }
+
+    fn admit_legacy(&self, pod_policy: PodPolicy) -> Result<(), String> {
+        DraftClockPolicy::p2p(pod_policy, self.review_seconds)
+            .map_err(|error| error.to_string())?;
+        if !self.selection_policy.is_default() || self.review_seconds != 0 {
+            return Err(FIFO_UNSUPPORTED_BY_RUNTIME.to_string());
+        }
+        Ok(())
+    }
+}
+
+/// The prefix of every session id the multiplayer runtime issues.
+const MULTIPLAYER_SESSION_ID_PREFIX: &str = "pod-";
+
+/// The host's context for a multiplayer create the runtime owns: the time the
+/// start is applied at. Decoded strictly from a named object only, before the
+/// settings and before anything is installed, so a refused context changes
+/// nothing.
+#[derive(Debug)]
+struct MultiplayerDraftContext {
+    now_ms: u64,
+}
+
+impl<'de> Deserialize<'de> for MultiplayerDraftContext {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct DraftContextVisitor;
+
+        impl<'de> de::Visitor<'de> for DraftContextVisitor {
+            type Value = MultiplayerDraftContext;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a draft context object")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: de::MapAccess<'de>,
+            {
+                let mut now_ms: Option<u64> = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "now_ms" => {
+                            if now_ms.is_some() {
+                                return Err(de::Error::duplicate_field("now_ms"));
+                            }
+                            now_ms = Some(map.next_value::<u64>()?);
+                        }
+                        other => return Err(de::Error::unknown_field(other, &["now_ms"])),
+                    }
+                }
+                let now_ms = now_ms.ok_or_else(|| de::Error::missing_field("now_ms"))?;
+                Ok(MultiplayerDraftContext { now_ms })
+            }
+        }
+
+        deserializer.deserialize_map(DraftContextVisitor)
+    }
+}
+
+impl MultiplayerDraftContext {
+    fn decode(json: &str) -> Result<Self, String> {
+        serde_json::from_str(json).map_err(|error| format!("Invalid draft context: {error}"))
+    }
+}
+
+/// What a multiplayer create the runtime owns returns: the owner the runtime
+/// issued, and seat 0's public view. The envelope wraps the public view and
+/// does not replace it: the view is exactly the one a create without a context
+/// returns, and it carries no owner.
+///
+/// The owner comes from the session cell's one local owner, so a multiplayer
+/// install is owned locally by this tab's runtime, and any later install
+/// retires it.
+#[derive(Serialize)]
+struct MultiplayerDraftSession {
+    owner: LocalOwner,
+    view: DraftPlayerView,
+}
+
+/// A started multiplayer session and the runtime state its pool arm prepared,
+/// before anything is installed.
+struct PreparedMultiplayerDraft {
+    session: DraftSession,
+    pack_gen: Option<PackGenerator>,
+    seed: u32,
+}
+
+impl PreparedMultiplayerDraft {
+    /// Install the session through `install`, then the pod's pack generator,
+    /// its bots' difficulty and their random state: the one tail every
+    /// multiplayer create shares. Returns what `install` returned and seat 0's
+    /// view.
+    fn install<O>(
+        self,
+        difficulty: u8,
+        install: impl FnOnce(DraftSession) -> O,
+    ) -> (O, DraftPlayerView) {
+        let view = filter_for_player(&self.session, 0);
+        let installed = install(self.session);
+        PACK_GEN.with(|cell| cell.set(self.pack_gen));
+        DIFFICULTY.with(|cell| cell.set(map_difficulty(difficulty)));
+        RNG.with(|cell| cell.set(Some(ChaCha20Rng::seed_from_u64(u64::from(self.seed)))));
+        (installed, view)
+    }
+}
+
+/// Install a prepared multiplayer session without an owner: the public form.
+fn install_public(prepared: PreparedMultiplayerDraft, difficulty: u8) -> DraftPlayerView {
+    prepared.install(difficulty, session_cell::install).1
+}
+
+/// Install a prepared multiplayer session the runtime owns, and issue its
+/// owner.
+fn install_owned(prepared: PreparedMultiplayerDraft, difficulty: u8) -> MultiplayerDraftSession {
+    let (owner, view) = prepared.install(difficulty, session_cell::install_local);
+    MultiplayerDraftSession { owner, view }
+}
+
+fn build_multiplayer_candidate(
+    config: DraftConfig,
+    seats: Vec<DraftSeat>,
+    draft_code: String,
+    source: &dyn PackSource,
+    now_ms: u64,
+) -> Result<DraftSession, String> {
+    // A FIFO candidate's session id is issued here, by the runtime; no caller
+    // supplies one, so identity is never taken from a reservation.
+    let mut candidate = match config.flow {
+        DraftFlow::LegacyBarrier => DraftSession::new(config, seats, draft_code),
+        DraftFlow::FifoAsync => DraftSession::new_fifo(
+            config,
+            seats,
+            draft_code,
+            issue_session_id(MULTIPLAYER_SESSION_ID_PREFIX),
+        )
+        .map_err(|error| error.to_string())?,
+    };
+    candidate
+        .validate_persisted_snapshot()
+        .map_err(|error| error.to_string())?;
+    session::apply_at(
+        &mut candidate,
+        DraftAction::StartDraft,
+        Some(source),
+        now_ms,
+    )
+    .map_err(|error| format!("Failed to start draft: {error}"))?;
+    candidate
+        .validate_persisted_snapshot()
+        .map_err(|error| error.to_string())?;
+    Ok(candidate)
+}
+
 /// Create a multiplayer draft session. Used by the P2P host to initialize a
 /// multiplayer draft of any `DraftKind` with a wire number, with human + bot
 /// seats from a Set pool, host-local Chaos candidate pools, or a custom Cube
@@ -2366,27 +3070,23 @@ fn draft_kind_from_wire(kind: u8) -> Result<DraftKind, String> {
 /// - `seed`: RNG seed for deterministic pack generation
 /// - `draft_code`: unique room identifier
 /// - `difficulty`: the bot strength this pod's bot seats play at, through
-///   `map_difficulty` (0..=4, anything else is `Medium`). APPENDED LAST, and it
-///   must stay last: the client's call sites and their test mocks read this
-///   boundary positionally.
-///
-///   It is not cosmetic. `DIFFICULTY` is a per-thread `Cell` with no reset that
-///   outlives the draft that set it, and until now this entry point never wrote
-///   it — so a player who finished a Quick draft at `VeryHard` and then hosted
-///   a pod in the same tab got a `VeryHard` pod bot, silently, with no UI
-///   saying so. Every other entry point that creates a session writes this cell
-///   (`start_quick_draft`, `start_sealed_draft`, `start_quick_cube_draft`,
-///   `import_draft_session`); this one now does too, so the strength a pod
-///   plays at is the strength its host asked for.
+///   `map_difficulty` (0..=4, anything else is `Medium`). Last required base
+///   parameter; client call sites and test mocks read this boundary positionally.
+/// - `settings_json`: optional strict JSON object carrying multiplayer draft
+///   settings (`selection_policy`, `review_seconds`).
+/// - `context_json`: optional strict JSON object carrying the host's context
+///   for the create (`now_ms`, the time the start is applied at). With it, the
+///   runtime owns the session it installs and issues its owner.
 ///
 /// Stores the session in the same thread-local as Quick Draft (one active
-/// draft at a time per WASM instance). Returns the initial DraftPlayerView
-/// for seat 0.
+/// draft at a time per WASM instance). Without a context, returns the initial
+/// DraftPlayerView for seat 0. With one, returns `{ owner, view }`: the owner
+/// the runtime issued, and that same view.
 // The wasm boundary is positional by construction: `#[wasm_bindgen]` maps each
 // parameter to one JS argument, and the host's `.d.ts` and its tests read this
-// call by position. Bundling these eight into a struct would mean serializing a
-// payload across the boundary just to satisfy an arity lint, and would move
-// every existing argument — exactly what appending `difficulty` LAST avoids.
+// call by position. The eight required base parameters end with `difficulty`,
+// followed by optional `settings_json`, then optional `context_json`, so every
+// existing call without a context stays unchanged.
 #[allow(clippy::too_many_arguments)]
 #[wasm_bindgen]
 pub fn create_multiplayer_draft(
@@ -2398,19 +3098,37 @@ pub fn create_multiplayer_draft(
     tournament_format: &str,
     pod_policy: &str,
     difficulty: u8,
+    settings_json: Option<String>,
+    context_json: Option<String>,
 ) -> Result<JsValue, JsValue> {
-    let view = create_multiplayer_draft_inner(
-        pool_input_json,
-        seats_json,
-        kind,
-        seed,
-        draft_code,
-        tournament_format,
-        pod_policy,
-        difficulty,
-    )
-    .map_err(|e| JsValue::from_str(&e))?;
-    Ok(to_js(&view))
+    let created = match context_json {
+        None => create_multiplayer_draft_inner(
+            pool_input_json,
+            seats_json,
+            kind,
+            seed,
+            draft_code,
+            tournament_format,
+            pod_policy,
+            difficulty,
+            settings_json.as_deref(),
+        )
+        .map(|view| to_js(&view)),
+        Some(context_json) => create_owned_multiplayer_draft_inner(
+            pool_input_json,
+            seats_json,
+            kind,
+            seed,
+            draft_code,
+            tournament_format,
+            pod_policy,
+            difficulty,
+            settings_json.as_deref(),
+            &context_json,
+        )
+        .map(|owned| to_js(&owned)),
+    };
+    created.map_err(|e| JsValue::from_str(&e))
 }
 
 /// Return the host-only original cube multiset for the game launched after a
@@ -2426,21 +3144,23 @@ fn booster_pack_pool_for_game_inner() -> Result<Option<Vec<String>>, String> {
     with_draft_inner(|session| Ok(session.booster_pack_pool_for_game().map(<[String]>::to_vec)))
 }
 
-/// Pure-Rust core for `create_multiplayer_draft`. Returns a typed
-/// `DraftPlayerView` so this branch is reachable from `cargo test` without
-/// going through `js_sys::JSON::parse`. The WASM export wraps this with
-/// `to_js` and `JsValue::from_str` error mapping.
+/// Pure-Rust core for `create_multiplayer_draft` without a context. Returns a
+/// typed `DraftPlayerView` so this branch is reachable from `cargo test`
+/// without going through `js_sys::JSON::parse`. The WASM export wraps this
+/// with `to_js` and `JsValue::from_str` error mapping.
 ///
-/// `difficulty` is written to the `DIFFICULTY` thread-local beside
-/// `session_cell::install` in each pool arm, exactly where `start_sealed_draft`
+/// `difficulty` is written to the `DIFFICULTY` thread-local by the shared
+/// install tail, [`install_public`] here and [`install_owned`] for an owned
+/// create, beside the session's install, exactly where `start_sealed_draft`
 /// and the other session-creating entry points write it — ON THE SUCCESS PATH
 /// ONLY. A failed creation leaves any previously installed session in place, so
 /// writing the cell earlier would hand THAT session's bots a strength nobody
 /// chose for it, which is the same cross-draft contamination this parameter
 /// exists to end.
 ///
-/// The parameter list mirrors the export's one-for-one; see the note there for
-/// why the arity lint is allowed rather than designed around.
+/// The parameter list mirrors the export's one-for-one: the eight required
+/// base parameters ending with `difficulty`, followed by optional
+/// `settings_json`. See the export note for why the arity lint is allowed.
 #[allow(clippy::too_many_arguments)]
 fn create_multiplayer_draft_inner(
     pool_input_json: &str,
@@ -2451,7 +3171,71 @@ fn create_multiplayer_draft_inner(
     tournament_format: &str,
     pod_policy: &str,
     difficulty: u8,
+    settings_json: Option<&str>,
 ) -> Result<draft_core::view::DraftPlayerView, String> {
+    prepare_multiplayer_draft(
+        pool_input_json,
+        seats_json,
+        kind,
+        seed,
+        draft_code,
+        tournament_format,
+        pod_policy,
+        settings_json,
+        0,
+    )
+    .map(|prepared| install_public(prepared, difficulty))
+}
+
+/// Pure-Rust core for `create_multiplayer_draft` with a context: the context
+/// is decoded first, the session starts at its `now_ms`, and the runtime owns
+/// the session it installs. Every refusal leaves the installed session, its
+/// owner and every runtime cell unchanged.
+#[allow(clippy::too_many_arguments)]
+fn create_owned_multiplayer_draft_inner(
+    pool_input_json: &str,
+    seats_json: &str,
+    kind: u8,
+    seed: u32,
+    draft_code: &str,
+    tournament_format: &str,
+    pod_policy: &str,
+    difficulty: u8,
+    settings_json: Option<&str>,
+    context_json: &str,
+) -> Result<MultiplayerDraftSession, String> {
+    let context = MultiplayerDraftContext::decode(context_json)?;
+    prepare_multiplayer_draft(
+        pool_input_json,
+        seats_json,
+        kind,
+        seed,
+        draft_code,
+        tournament_format,
+        pod_policy,
+        settings_json,
+        context.now_ms,
+    )
+    .map(|prepared| install_owned(prepared, difficulty))
+}
+
+/// Everything fallible in a multiplayer create, before anything is installed:
+/// decode and admit the settings, resolve the pool, and build and start the
+/// candidate at `now_ms`.
+#[allow(clippy::too_many_arguments)]
+fn prepare_multiplayer_draft(
+    pool_input_json: &str,
+    seats_json: &str,
+    kind: u8,
+    seed: u32,
+    draft_code: &str,
+    tournament_format: &str,
+    pod_policy: &str,
+    settings_json: Option<&str>,
+    now_ms: u64,
+) -> Result<PreparedMultiplayerDraft, String> {
+    let settings = DraftSettingsInput::decode(settings_json)?;
+
     let pool_input: PoolInput = serde_json::from_str(pool_input_json)
         .map_err(|e| format!("Failed to parse pool input: {}", e))?;
 
@@ -2462,13 +3246,9 @@ fn create_multiplayer_draft_inner(
 
     let tournament_format = parse_tournament_format(tournament_format)?;
 
-    let pod_policy = match pod_policy {
-        "Competitive" => PodPolicy::Competitive,
-        "Casual" => PodPolicy::Casual,
-        _ => {
-            return Err("pod_policy must be Competitive or Casual".to_string());
-        }
-    };
+    let pod_policy = parse_pod_policy(pod_policy)?;
+
+    settings.admit_legacy(pod_policy)?;
 
     // This entry point hosts a draft for remote peers. It deliberately uses
     // the public procedure range, not Quick Draft's local-cube allowance, so
@@ -2532,20 +3312,20 @@ fn create_multiplayer_draft_inner(
                 spectator_visibility: SpectatorVisibility::default(),
             };
 
-            let mut draft_session = DraftSession::new(config, seats, draft_code.to_string());
             let pack_gen = selection.generator;
+            let session = build_multiplayer_candidate(
+                config,
+                seats,
+                draft_code.to_string(),
+                &pack_gen,
+                now_ms,
+            )?;
 
-            session::apply(&mut draft_session, DraftAction::StartDraft, Some(&pack_gen))
-                .map_err(|e| format!("Failed to start draft: {}", e))?;
-
-            let view = filter_for_player(&draft_session, 0);
-
-            session_cell::install(draft_session);
-            PACK_GEN.with(|cell| cell.set(Some(pack_gen)));
-            DIFFICULTY.with(|cell| cell.set(map_difficulty(difficulty)));
-            RNG.with(|cell| cell.set(Some(ChaCha20Rng::seed_from_u64(seed as u64))));
-
-            Ok(view)
+            Ok(PreparedMultiplayerDraft {
+                session,
+                pack_gen: Some(pack_gen),
+                seed,
+            })
         }
         PoolInput::Chaos(chaos_selection) => {
             let selection = ResolvedChaosSelection::resolve(
@@ -2573,20 +3353,20 @@ fn create_multiplayer_draft_inner(
                 spectator_visibility: SpectatorVisibility::default(),
             };
 
-            let mut draft_session = DraftSession::new(config, seats, draft_code.to_string());
             let pack_gen = selection.generator;
+            let session = build_multiplayer_candidate(
+                config,
+                seats,
+                draft_code.to_string(),
+                &pack_gen,
+                now_ms,
+            )?;
 
-            session::apply(&mut draft_session, DraftAction::StartDraft, Some(&pack_gen))
-                .map_err(|e| format!("Failed to start draft: {}", e))?;
-
-            let view = filter_for_player(&draft_session, 0);
-
-            session_cell::install(draft_session);
-            PACK_GEN.with(|cell| cell.set(Some(pack_gen)));
-            DIFFICULTY.with(|cell| cell.set(map_difficulty(difficulty)));
-            RNG.with(|cell| cell.set(Some(ChaCha20Rng::seed_from_u64(seed as u64))));
-
-            Ok(view)
+            Ok(PreparedMultiplayerDraft {
+                session,
+                pack_gen: Some(pack_gen),
+                seed,
+            })
         }
         PoolInput::Cube {
             cube_list_text,
@@ -2595,16 +3375,8 @@ fn create_multiplayer_draft_inner(
         } => {
             // A cube pool has no unopened-pack distribution, so an all-at-once
             // kind cannot be run from one.
-            match draft_kind.procedure().distribution {
-                PackDistribution::AllAtOnce => {
-                    return Err("Sealed events require a Set pool".to_string());
-                }
-                // A shared stack is built by shuffling every opened pack
-                // together, and a cube source generates packs just as a set
-                // source does — so Winston-from-cube is permitted and this arm
-                // falls through with the pick-and-pass one.
-                PackDistribution::PickAndPass | PackDistribution::SharedStackPiles { .. } => {}
-            }
+            admit_cube_distribution(draft_kind.procedure().distribution)?;
+            validate_cube_pack_count(settings.pack_count)?;
             let entries = parse_cube_list(&cube_list_text).map_err(|errors| {
                 format!(
                     "Failed to parse cube list: {}",
@@ -2657,24 +3429,20 @@ fn create_multiplayer_draft_inner(
                 spectator_visibility: SpectatorVisibility::default(),
             });
 
-            let mut draft_session = DraftSession::new(config, seats, draft_code.to_string());
             let pack_source = CubePackSource::new(cards);
+            let session = build_multiplayer_candidate(
+                config,
+                seats,
+                draft_code.to_string(),
+                &pack_source,
+                now_ms,
+            )?;
 
-            session::apply(
-                &mut draft_session,
-                DraftAction::StartDraft,
-                Some(&pack_source),
-            )
-            .map_err(|e| format!("Failed to start cube draft: {}", e))?;
-
-            let view = filter_for_player(&draft_session, 0);
-
-            session_cell::install(draft_session);
-            PACK_GEN.with(|cell| cell.set(None));
-            DIFFICULTY.with(|cell| cell.set(map_difficulty(difficulty)));
-            RNG.with(|cell| cell.set(Some(ChaCha20Rng::seed_from_u64(seed as u64))));
-
-            Ok(view)
+            Ok(PreparedMultiplayerDraft {
+                session,
+                pack_gen: None,
+                seed,
+            })
         }
     }
 }
@@ -2912,16 +3680,22 @@ const LOCAL_SESSION_ID_PREFIX: &str = "local-";
 /// The local gates' refusal for a session they do not admit.
 const NOT_A_LOCAL_FIFO_SESSION: &str = "This draft is not a local FIFO Quick draft";
 
-/// Whether `id` has the one shape the local runtime issues:
-/// [`LOCAL_SESSION_ID_PREFIX`] followed by exactly 16 lowercase hex digits.
-fn is_canonical_local_session_id(id: &DraftSessionId) -> bool {
-    id.0.strip_prefix(LOCAL_SESSION_ID_PREFIX)
-        .is_some_and(|hex| {
-            hex.len() == 16
-                && hex
-                    .bytes()
-                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        })
+/// Whether `id` has the one shape the runtime issues under `prefix`: the
+/// prefix followed by exactly 16 lowercase hex digits.
+fn is_canonical_session_id(id: &DraftSessionId, prefix: &str) -> bool {
+    id.0.strip_prefix(prefix).is_some_and(|hex| {
+        hex.len() == 16
+            && hex
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// Issue a new session id under `prefix`, in the one shape
+/// [`is_canonical_session_id`] admits. The runtime is the only issuer: no
+/// caller supplies a session id.
+fn issue_session_id(prefix: &str) -> DraftSessionId {
+    DraftSessionId(format!("{prefix}{:016x}", rand::rng().random::<u64>()))
 }
 
 /// Admit only a session the local runtime can own: the FIFO flow, the Quick
@@ -2959,7 +3733,7 @@ fn admit_local_fifo_runtime(session: &DraftSession) -> Result<(), String> {
     let canonical_id = session
         .fifo
         .as_ref()
-        .is_some_and(|fifo| is_canonical_local_session_id(&fifo.session_id));
+        .is_some_and(|fifo| is_canonical_session_id(&fifo.session_id, LOCAL_SESSION_ID_PREFIX));
     if human_at_local_seat && every_other_seat_is_a_bot && canonical_id {
         Ok(())
     } else {
@@ -3065,10 +3839,7 @@ fn start_local_fifo_draft(
     drafting: LocalLlmDrafting,
     now_ms: u64,
 ) -> Result<LocalFifoSession, String> {
-    let session_id = DraftSessionId(format!(
-        "{LOCAL_SESSION_ID_PREFIX}{:016x}",
-        rand::rng().random::<u64>()
-    ));
+    let session_id = issue_session_id(LOCAL_SESSION_ID_PREFIX);
     let mut session = DraftSession::new_fifo(config, seats, draft_code, session_id)
         .map_err(|e| format!("Failed to create local draft: {e}"))?;
     admit_local_fifo_runtime(&session)?;
@@ -3264,14 +4035,17 @@ fn llm_holds_head(
 /// tripping, a bot seat with no selection, and a refused selection are each an
 /// `Err`. The legitimate exits are the session leaving `Drafting` and no bot
 /// seat holding a head the engine drafts.
+///
+/// Returns every delta the batch commits, in commit order.
 fn drive_local_fifo_bot_batch(
     session: &mut DraftSession,
     settings: &LocalBotSettings<'_>,
     rng: &mut ChaCha20Rng,
     now_ms: u64,
     bound: usize,
-) -> Result<(), String> {
+) -> Result<Vec<DraftDelta>, String> {
     let mut applied = 0usize;
+    let mut deltas = Vec::new();
     while session.status == DraftStatus::Drafting {
         // THE ONLY INPUT the bot gets: the projection a person in that seat
         // would see. It is built once per seat holding a head, and the same
@@ -3316,18 +4090,23 @@ fn drive_local_fifo_bot_batch(
                 )
             })
             .ok_or_else(|| format!("no FIFO selection for bot seat {seat}"))?;
-        session::apply_at(session, action, None, now_ms)
-            .map_err(|e| format!("bot seat {seat} selection refused: {e}"))?;
+        deltas.extend(
+            session::apply_at(session, action, None, now_ms)
+                .map_err(|e| format!("bot seat {seat} selection refused: {e}"))?,
+        );
         *rng = trial;
     }
-    Ok(())
+    Ok(deltas)
 }
 
 /// [`drive_local_fifo_bot_batch`] over the runtime's difficulty, pick
 /// enhancement, LLM drafting, random state and card database, with the derived
 /// bound. The random state goes back on every exit, an error included: it then
 /// holds the state after the last committed application.
-fn run_local_fifo_bot_batch(session: &mut DraftSession, now_ms: u64) -> Result<(), String> {
+fn run_local_fifo_bot_batch(
+    session: &mut DraftSession,
+    now_ms: u64,
+) -> Result<Vec<DraftDelta>, String> {
     let difficulty = DIFFICULTY.with(|cell| cell.get());
     let enhancement = PICK_ENHANCEMENT.with(|cell| cell.get());
     let drafting = LOCAL_LLM_DRAFTING.with(Cell::get);
@@ -3601,6 +4380,177 @@ fn local_fifo_booster_pack_pool_for_game_inner(
     })
 }
 
+/// Dispatch an explicit-time action against the active local FIFO session
+/// through `session::apply_at`, then run the engine's bot seats to quiescence
+/// as every local selection does, returning every delta committed: the
+/// action's first, then each bot selection's group. The step follows every
+/// accepted action, `Control` included, because the batch exits at once unless
+/// the session is `Drafting`: a pause drafts nothing, and a resume drafts the
+/// heads a pause left.
+///
+/// CR 905.1a: each player drafts a card from the booster pack passed to them
+/// and passes the remaining cards on. CR 905.2a: there is no priority during a
+/// draft. The local runtime drives eligible engine bots before returning. A
+/// refused action leaves the session unchanged; a bot step failing partway is
+/// the batch's loud invariant failure, with the commits before it kept.
+fn apply_prepared_action_inner(
+    owner: LocalOwner,
+    action: DraftAction,
+    now_ms: u64,
+) -> Result<Vec<DraftDelta>, String> {
+    match &action {
+        DraftAction::Select {
+            seat: LOCAL_HUMAN_SEAT,
+            ..
+        }
+        | DraftAction::Control { .. }
+        | DraftAction::AdvanceClock => {}
+        DraftAction::Select { .. } => {
+            return Err("Local Quick selection requires seat zero".to_string());
+        }
+        DraftAction::StartDraft
+        | DraftAction::Pick { .. }
+        | DraftAction::PickWithDraftEffect { .. }
+        | DraftAction::SubmitDeck { .. }
+        | DraftAction::GeneratePairings
+        | DraftAction::ReportMatchResult { .. }
+        | DraftAction::AdvanceRound
+        | DraftAction::ReplaceSeatWithBot { .. }
+        | DraftAction::SetSeatConnected { .. }
+        | DraftAction::SharedStackDecision { .. } => {
+            return Err("Action is not supported by the explicit-time draft runtime".to_string());
+        }
+    }
+    with_local_fifo_mut_inner(owner, |session| {
+        let mut deltas =
+            session::apply_at(session, action, None, now_ms).map_err(|error| error.to_string())?;
+        deltas.extend(run_local_fifo_bot_batch(session, now_ms)?);
+        Ok(deltas)
+    })
+}
+
+/// Apply an explicit-time FIFO action (`Select`, `Control`, or `AdvanceClock`)
+/// at `now_ms`, then run the engine's bot seats to quiescence as a local
+/// selection does, returning every delta committed: core's for the action,
+/// then each bot selection's group in commit order. A head an LLM seat holds
+/// waits for its drafter.
+#[wasm_bindgen]
+pub fn apply_draft_action_at(
+    owner: u32,
+    action_json: &str,
+    now_ms: u64,
+) -> Result<JsValue, JsValue> {
+    apply_draft_action_at_inner(LocalOwner::from_raw(owner), action_json, now_ms)
+        .map(|deltas| to_js(&deltas))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Pure-Rust core for [`apply_draft_action_at`].
+fn apply_draft_action_at_inner(
+    owner: LocalOwner,
+    action_json: &str,
+    now_ms: u64,
+) -> Result<Vec<DraftDelta>, String> {
+    let action: DraftAction = serde_json::from_str(action_json)
+        .map_err(|error| format!("Invalid draft action: {error}"))?;
+    apply_prepared_action_inner(owner, action, now_ms)
+}
+
+/// Advance the active local FIFO session's core clock to `now_ms`, expiring
+/// prompts and review timers due at entry of the sweep, then run the engine's
+/// bot seats to quiescence. Returns every delta committed, the bots' included.
+#[wasm_bindgen]
+pub fn advance_draft_clock(owner: u32, now_ms: u64) -> Result<JsValue, JsValue> {
+    advance_draft_clock_inner(LocalOwner::from_raw(owner), now_ms)
+        .map(|deltas| to_js(&deltas))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Pure-Rust core for [`advance_draft_clock`].
+fn advance_draft_clock_inner(owner: LocalOwner, now_ms: u64) -> Result<Vec<DraftDelta>, String> {
+    apply_prepared_action_inner(owner, DraftAction::AdvanceClock, now_ms)
+}
+
+/// Freeze the active local FIFO session's core clock at `now_ms` with the
+/// given pause reason.
+#[wasm_bindgen]
+pub fn freeze_draft_clock(owner: u32, reason_json: &str, now_ms: u64) -> Result<JsValue, JsValue> {
+    freeze_draft_clock_inner(LocalOwner::from_raw(owner), reason_json, now_ms)
+        .map(|deltas| to_js(&deltas))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Pure-Rust core for [`freeze_draft_clock`].
+fn freeze_draft_clock_inner(
+    owner: LocalOwner,
+    reason_json: &str,
+    now_ms: u64,
+) -> Result<Vec<DraftDelta>, String> {
+    let reason: DraftPauseReason = serde_json::from_str(reason_json)
+        .map_err(|error| format!("Invalid draft pause reason: {error}"))?;
+    apply_prepared_action_inner(
+        owner,
+        DraftAction::Control {
+            control: DraftControl::Pause { reason },
+        },
+        now_ms,
+    )
+}
+
+/// Resume the active local FIFO session's core clock at `now_ms`, restoring
+/// frozen deadlines relative to `now_ms`, then run the engine's bot seats to
+/// quiescence. Returns every delta committed, the bots' included.
+#[wasm_bindgen]
+pub fn resume_draft_clock(owner: u32, now_ms: u64) -> Result<JsValue, JsValue> {
+    resume_draft_clock_inner(LocalOwner::from_raw(owner), now_ms)
+        .map(|deltas| to_js(&deltas))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Pure-Rust core for [`resume_draft_clock`].
+fn resume_draft_clock_inner(owner: LocalOwner, now_ms: u64) -> Result<Vec<DraftDelta>, String> {
+    apply_prepared_action_inner(
+        owner,
+        DraftAction::Control {
+            control: DraftControl::Resume,
+        },
+        now_ms,
+    )
+}
+
+/// Compute the deterministic, ordinary (zero-effect-card) legal auto-selection
+/// for `seat` at `now_ms`, gated by core's clamped clock reading and the
+/// prompt's clock state.
+#[wasm_bindgen]
+pub fn legal_draft_auto_selection(owner: u32, seat: u32, now_ms: u64) -> Result<JsValue, JsValue> {
+    legal_draft_auto_selection_inner(LocalOwner::from_raw(owner), seat, now_ms)
+        .map(|selection| to_js(&selection))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Pure-Rust core for [`legal_draft_auto_selection`].
+fn legal_draft_auto_selection_inner(
+    owner: LocalOwner,
+    seat: u32,
+    now_ms: u64,
+) -> Result<Option<DraftAction>, String> {
+    let seat = u8::try_from(seat).map_err(|_| "Invalid draft seat".to_string())?;
+    if seat != LOCAL_HUMAN_SEAT {
+        return Err("Local Quick selection requires seat zero".to_string());
+    }
+    with_local_fifo_inner(owner, |session| {
+        let observed_now = session
+            .clock_reading(now_ms)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| NOT_A_LOCAL_FIFO_SESSION.to_string())?;
+        Ok(draft_core::pick_pass::legal_auto_selection_at(
+            session,
+            seat,
+            observed_now,
+        ))
+    })
+}
+
 /// Serialize the local draft's full session to JSON for local persistence.
 ///
 /// The trusted local export, like [`export_draft_session`]: it is the whole
@@ -3643,12 +4593,14 @@ pub fn import_local_fifo_session(json: &str, difficulty: u8) -> Result<JsValue, 
 
 /// Pure-Rust core for [`import_local_fifo_session`].
 fn import_local_fifo_session_inner(json: &str, difficulty: u8) -> Result<LocalFifoSession, String> {
-    let session: DraftSession = serde_json::from_str(json)
+    let mut session: DraftSession = serde_json::from_str(json)
         .map_err(|e| format!("Failed to deserialize draft session: {e}"))?;
     admit_local_fifo_runtime(&session)?;
     session
         .validate_persisted_snapshot()
         .map_err(|e| format!("Invalid draft snapshot: {e}"))?;
+    CARD_DB
+        .with(|cell| draft_core::cube::refresh_cube_copies(&mut session, cell.borrow().as_ref()))?;
     // The revision moves on every committed application, so the seed offset
     // differs between save points of one draft.
     let revision = session
@@ -4610,6 +5562,7 @@ mod llm_draft_resolution_tests {
                     colors: Vec::new(),
                     cmc: 1,
                     type_line: String::new(),
+                    land_kind: None,
                     draft_effect: None,
                 })
                 .collect();
@@ -5199,6 +6152,7 @@ mod create_multiplayer_draft_tests {
             colors: vec![color.to_string()],
             cmc: 1,
             type_line: "Creature".to_string(),
+            land_kind: None,
             draft_effect: None,
         }
     }
@@ -5280,8 +6234,8 @@ mod create_multiplayer_draft_tests {
             restorable_draft_session_verdict(&at_limit),
             RestorableDraftSessionVerdict::Admitted
         );
-        let view = import_draft_session_inner(&at_limit, 2).expect("an at-limit save restores");
-        assert_eq!(view.addable_cards.len(), MAX_VIEW_ADDABLE_CARDS);
+        let restored = import_draft_session_inner(&at_limit, 2).expect("an at-limit save restores");
+        assert_eq!(restored.view.addable_cards.len(), MAX_VIEW_ADDABLE_CARDS);
         assert!(session_cell::is_installed());
         clear_state();
 
@@ -5312,7 +6266,7 @@ mod create_multiplayer_draft_tests {
         });
         let uniform_json = serde_json::to_string(&uniform).expect("serialize uniform snapshot");
         assert!(
-            restorable_draft_session_from_json(&uniform_json).is_ok(),
+            restorable_draft_session_from_json(&uniform_json, RuntimeAdmission::Legacy).is_ok(),
             "existing Uniform snapshots must continue to restore"
         );
 
@@ -5321,7 +6275,7 @@ mod create_multiplayer_draft_tests {
             assignments: vec![vec!["TST".to_string(); 3]; 8],
         });
         let chaos_json = serde_json::to_string(&chaos).expect("serialize Chaos snapshot");
-        let restored = restorable_draft_session_from_json(&chaos_json)
+        let restored = restorable_draft_session_from_json(&chaos_json, RuntimeAdmission::Legacy)
             .expect("redacted player views make persisted Chaos snapshots restorable");
         let view = filter_for_player(&restored, 0);
 
@@ -5392,6 +6346,7 @@ mod create_multiplayer_draft_tests {
                             (Some(_), true) => "Creature — Fixture".to_string(),
                             (Some(_), false) => "Instant".to_string(),
                         },
+                        land_kind: None,
                         draft_effect: None,
                     }
                 })
@@ -5465,13 +6420,12 @@ mod create_multiplayer_draft_tests {
     /// is playable here it is playable with the database too.
     ///
     /// DELIBERATELY NOT ASSERTED HERE: that the deck is focused on two colours.
-    /// `rarity_prior` scores a common at 0.0, so without a card database every
-    /// colour holding no rare or uncommon ties at exactly 0.0 in
-    /// `find_best_colors`. Those ties resolve by colour key, so the same pool
-    /// builds the same deck every time (see `suggest.rs`'s
-    /// `repeated_suggestions_break_equal_color_scores_by_color_key`), but the
-    /// chosen pair need not be the colours this bot drafted most. The three
-    /// claims below are the ones this test asserts, measured green over 13 runs.
+    /// Without a card database every card scores the uniform fallback quality
+    /// (1.0) plus `rarity_prior` (0.0 for a common), so `find_best_colors` ranks
+    /// colours by card count, weighted toward rarer cards. Equal totals resolve by
+    /// colour key, so the same pool builds the same deck every time (see
+    /// `suggest.rs`'s `repeated_suggestions_break_equal_color_scores_by_color_key`).
+    /// The three claims below are the ones this test asserts.
     #[test]
     fn a_bot_that_drafted_a_whole_winston_pod_can_build_a_playable_deck() {
         let session = winston_drafted_by_bots(None);
@@ -6117,15 +7071,16 @@ mod create_multiplayer_draft_tests {
 
         // Paired positive FIRST, so the refusal below is demonstrably about the
         // redaction and not about Winston.
-        restorable_draft_session_from_json(&snapshot.to_string())
+        restorable_draft_session_from_json(&snapshot.to_string(), RuntimeAdmission::Legacy)
             .expect("an unredacted Winston snapshot restores");
 
         snapshot
             .as_object_mut()
             .expect("a session serializes to an object")
             .remove("shared_stack");
-        let error = restorable_draft_session_from_json(&snapshot.to_string())
-            .expect_err("a public redaction is not a restorable Winston snapshot");
+        let error =
+            restorable_draft_session_from_json(&snapshot.to_string(), RuntimeAdmission::Legacy)
+                .expect_err("a public redaction is not a restorable Winston snapshot");
         assert!(
             error.contains("must carry its stack"),
             "unexpected error: {error}"
@@ -6168,8 +7123,9 @@ mod create_multiplayer_draft_tests {
             "codes": ["TST"],
         });
 
-        let error = restorable_draft_session_from_json(&snapshot.to_string())
-            .expect_err("a public redaction is not a restorable Chaos snapshot");
+        let error =
+            restorable_draft_session_from_json(&snapshot.to_string(), RuntimeAdmission::Legacy)
+                .expect_err("a public redaction is not a restorable Chaos snapshot");
         assert!(error.contains("Failed to deserialize draft session"));
         assert!(!session_cell::is_installed());
     }
@@ -6185,8 +7141,9 @@ mod create_multiplayer_draft_tests {
             serde_json::to_value(session).expect("serialize Commander snapshot")
         });
         snapshot["config"]["min_deck_size"] = serde_json::json!(59);
-        let restored = restorable_draft_session_from_json(&snapshot.to_string())
-            .expect("a legacy Commander snapshot restores");
+        let restored =
+            restorable_draft_session_from_json(&snapshot.to_string(), RuntimeAdmission::Legacy)
+                .expect("a legacy Commander snapshot restores");
         assert_eq!(restored.config.min_deck_size, 60);
         session_cell::install(restored);
 
@@ -6287,6 +7244,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2,
+            None,
         ) else {
             panic!("the P2P cube pod is refused");
         };
@@ -6360,6 +7318,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2,
+            None,
         )
         .expect("the snow cube opens");
         assert_eq!(view.addable_cards, vec![SNOW_SWAMP.to_string()]);
@@ -6401,6 +7360,7 @@ mod create_multiplayer_draft_tests {
                 addable_cards: view.addable_cards.clone(),
                 grantable_commander_fillers: view.grantable_commander_fillers.clone(),
                 virtual_copies: swamps.clone(),
+                ..Default::default()
             },
             mode: DraftWorkspaceSuggestionMode::AutoLands,
             requested: p2p
@@ -6420,6 +7380,151 @@ mod create_multiplayer_draft_tests {
             .sum();
         assert_eq!(kept + added, u32::from(suggested), "{plan:?}");
         clear_state();
+    }
+
+    /// CR 205.4c: the workspace policy classifies a Deck basic by the installed
+    /// card database's Basic supertype, not by a printed-name list. An importable
+    /// basic whose name is not a printed basic (Barry's Land) and a snow basic
+    /// must both be listed for removal while card details are unavailable.
+    #[test]
+    fn workspace_policy_classifies_importable_basics_from_the_card_database() {
+        use draft_core::workspace::DraftWorkspaceLandKind;
+        use engine::types::card::CardFace;
+        use engine::types::card_type::{CardType, CoreType, Supertype};
+        use std::collections::HashMap;
+
+        let cards = serde_json::json!({
+            "barry's land": CardFace {
+                name: "Barry's Land".into(),
+                oracle_text: Some("{T}: Add {C}.".into()),
+                card_type: CardType {
+                    supertypes: vec![Supertype::Basic],
+                    core_types: vec![CoreType::Land],
+                    subtypes: vec!["Cloud".into()],
+                },
+                ..Default::default()
+            },
+            "snow-covered wastes": CardFace {
+                name: "Snow-Covered Wastes".into(),
+                card_type: CardType {
+                    supertypes: vec![Supertype::Basic, Supertype::Snow],
+                    core_types: vec![CoreType::Land],
+                    subtypes: vec![],
+                },
+                ..Default::default()
+            },
+            "savannah": CardFace {
+                name: "Savannah".into(),
+                card_type: CardType {
+                    supertypes: vec![],
+                    core_types: vec![CoreType::Land],
+                    subtypes: vec!["Forest".into(), "Plains".into()],
+                },
+                ..Default::default()
+            },
+        });
+        CARD_DB.with(|cell| {
+            *cell.borrow_mut() = Some(CardDatabase::from_json_str(&cards.to_string()).unwrap())
+        });
+
+        let policy = workspace_policy_inner(
+            &serde_json::json!({
+                "addable_cards": ["Island"],
+                "drafted_deck": ["Barry's Land", "Snow-Covered Wastes", "Savannah"],
+            })
+            .to_string(),
+        )
+        .expect("the workspace policy resolves");
+        let by_name: HashMap<&str, Option<DraftWorkspaceLandKind>> = policy
+            .deck_counts
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.land_kind))
+            .collect();
+        assert_eq!(
+            by_name.get("Barry's Land"),
+            Some(&Some(DraftWorkspaceLandKind::Basic)),
+            "Barry's Land is a Basic Land — Cloud",
+        );
+        assert_eq!(
+            by_name.get("Snow-Covered Wastes"),
+            Some(&Some(DraftWorkspaceLandKind::Basic)),
+        );
+        assert_eq!(
+            by_name.get("Savannah"),
+            Some(&None),
+            "Savannah is not basic"
+        );
+
+        let analysis = workspace_analysis_inner(
+            &serde_json::json!({
+                "physical_deck": [
+                    { "instance_id": "c1", "name": "Barry's Land", "set_code": "CUBE", "collector_number": "1", "rarity": "cube" },
+                    { "instance_id": "c2", "name": "Snow-Covered Wastes", "set_code": "CUBE", "collector_number": "2", "rarity": "cube" },
+                    { "instance_id": "c3", "name": "Savannah", "set_code": "CUBE", "collector_number": "3", "rarity": "cube" },
+                ],
+                "authorized_addition_names": ["Island"],
+            })
+            .to_string(),
+        )
+        .expect("workspace analysis resolves");
+        let analysis_by_name: HashMap<&str, Option<DraftWorkspaceLandKind>> = analysis
+            .sections
+            .iter()
+            .flat_map(|section| section.rows.iter())
+            .map(|row| (row.name.as_str(), row.land_kind))
+            .collect();
+        assert_eq!(
+            analysis_by_name.get("Barry's Land"),
+            Some(&Some(DraftWorkspaceLandKind::Basic))
+        );
+        assert_eq!(
+            analysis_by_name.get("Snow-Covered Wastes"),
+            Some(&Some(DraftWorkspaceLandKind::Basic))
+        );
+        assert_eq!(
+            analysis_by_name.get("Savannah"),
+            Some(&Some(DraftWorkspaceLandKind::Nonbasic))
+        );
+
+        // Now simulate a P2P guest with NO local card database: the host's
+        // imported cube copies carry `land_kind`, so forwarding them into
+        // `deck_basic_lands` classifies Barry's Land even with `CARD_DB = None`.
+        let imported = CARD_DB.with(|cell| {
+            let entries = draft_core::cube::parse_cube_list(
+                "1 Barry's Land\n1 Snow-Covered Wastes\n1 Savannah",
+            )
+            .expect("cube list parses");
+            draft_core::cube::cube_cards_from_entries(&entries, cell.borrow().as_ref().unwrap())
+                .expect("cube imports")
+        });
+        clear_state();
+        let guest_policy = workspace_policy_inner(
+            &serde_json::json!({
+                "addable_cards": ["Island"],
+                "drafted_deck": imported.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(),
+                "deck_basic_lands": imported
+                    .iter()
+                    .filter(|c| c.land_kind == Some(DraftWorkspaceLandKind::Basic))
+                    .map(|c| c.name.as_str())
+                    .collect::<Vec<_>>(),
+            })
+            .to_string(),
+        )
+        .expect("db-free guest workspace policy resolves");
+        let guest_by_name: HashMap<&str, Option<DraftWorkspaceLandKind>> = guest_policy
+            .deck_counts
+            .iter()
+            .map(|entry| (entry.name.as_str(), entry.land_kind))
+            .collect();
+        assert_eq!(
+            guest_by_name.get("Barry's Land"),
+            Some(&Some(DraftWorkspaceLandKind::Basic))
+        );
+        assert_eq!(
+            guest_by_name.get("Snow-Covered Wastes"),
+            Some(&Some(DraftWorkspaceLandKind::Basic))
+        );
+        assert_eq!(guest_by_name.get("Savannah"), Some(&None));
     }
 
     #[test]
@@ -6480,6 +7585,7 @@ mod create_multiplayer_draft_tests {
                 "Swiss",
                 "Competitive",
                 2,
+                None,
             )
         };
         assert!(open("Walking Corpse")
@@ -6537,6 +7643,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect("cube draft should start");
 
@@ -6579,7 +7686,8 @@ mod create_multiplayer_draft_tests {
         // (it has been passed; pack will not be visible again until the rotation lands).
         let post_view = session_cell::with_installed(|session| {
             let json = serde_json::to_string(session).unwrap();
-            let restored = restorable_draft_session_from_json(&json).unwrap();
+            let restored =
+                restorable_draft_session_from_json(&json, RuntimeAdmission::Legacy).unwrap();
             filter_for_player(&restored, 0)
         });
         assert_eq!(post_view.pool.len(), 1);
@@ -6631,6 +7739,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Casual",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect("cube draft should start");
 
@@ -6691,6 +7800,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect("set draft should start");
         assert_eq!(draft_view.cards_per_pack, 3);
@@ -6706,6 +7816,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect("set sealed should start");
         assert_eq!(sealed_view.cards_per_pack, 3);
@@ -6810,6 +7921,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2,
+            None,
         )
         .expect("Unglued draft should start");
         assert_eq!(draft_view.cards_per_pack, 10);
@@ -6825,6 +7937,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2,
+            None,
         )
         .expect("Unglued sealed should start");
         assert_eq!(sealed_view.cards_per_pack, 10);
@@ -6924,6 +8037,7 @@ mod create_multiplayer_draft_tests {
                 "Swiss",
                 "Competitive",
                 2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+                None,
             )
             .expect_err("remote Quick Draft must use its public 2..=8 pod range");
 
@@ -6949,6 +8063,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect("a three-booster Premier pod is a valid multi-set selection");
 
@@ -6980,6 +8095,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect("a Chaos pod should resolve host-local assignments");
 
@@ -7044,6 +8160,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect("the pruned pools still collate");
         let session = export_draft_session().expect("host session exports");
@@ -7067,6 +8184,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect_err("four sets name a booster Premier never opens");
         assert!(err.contains('4'), "unexpected error: {err}");
@@ -7080,6 +8198,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect("six boosters is a valid Sealed pod selection");
         assert_eq!(sealed.pack_set_codes.len(), 6);
@@ -7100,6 +8219,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect_err("the sequence names a set with no pool data");
         assert!(err.contains("MISSING"), "unexpected error: {err}");
@@ -7127,6 +8247,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect("a legacy single-pool pod still starts");
 
@@ -7140,7 +8261,7 @@ mod create_multiplayer_draft_tests {
 
     /// A 4-seat Commander pod over a Set pool. Packs are deliberately large
     /// enough that a CR 903.13b two-card step is not the whole pack.
-    fn commander_pool_input_json() -> String {
+    pub(super) fn commander_pool_input_json() -> String {
         let set_pool_json = r#"{
             "code": "TST",
             "name": "Test Set",
@@ -7173,7 +8294,7 @@ mod create_multiplayer_draft_tests {
         .to_string()
     }
 
-    const COMMANDER_SEATS_JSON: &str = r#"[
+    pub(super) const COMMANDER_SEATS_JSON: &str = r#"[
         { "type": "Human", "player_id": 0, "display_name": "Host" },
         { "type": "Human", "player_id": 1, "display_name": "G1" },
         { "type": "Human", "player_id": 2, "display_name": "G2" },
@@ -7197,6 +8318,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect("commander draft should start");
 
@@ -7227,6 +8349,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect_err("kind 6 is unmapped");
         assert!(
@@ -7268,6 +8391,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium — what this pod's host asked for.
+            None,
         )
         .expect("the pod should start");
 
@@ -7287,6 +8411,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             3, // Hard
+            None,
         )
         .expect("the pod should start");
         assert_eq!(DIFFICULTY.with(|cell| cell.get()), AiDifficulty::Hard);
@@ -7337,6 +8462,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect("commander draft should start");
         let pack = view.current_pack.as_ref().expect("seat 0 has a pack");
@@ -7368,6 +8494,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect("commander draft should start");
         let pack = view.current_pack.as_ref().expect("seat 0 has a pack");
@@ -7600,6 +8727,7 @@ mod create_multiplayer_draft_tests {
                     colors: Vec::new(),
                     cmc: 0,
                     type_line: String::new(),
+                    land_kind: None,
                     draft_effect: None,
                 })
                 .collect();
@@ -7617,6 +8745,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect("commander draft should start");
         seat_into_deckbuilding(seat, pool_size);
@@ -7643,6 +8772,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect("premier draft should start");
         seat_into_deckbuilding(seat, pool_size);
@@ -8210,6 +9340,7 @@ mod create_multiplayer_draft_tests {
                 _ => "Creature — Zombie",
             }
             .into(),
+            land_kind: None,
             draft_effect: None,
         };
         let ordinary = physical("ordinary", CORPSE, "ISD", "126");
@@ -8364,6 +9495,7 @@ mod create_multiplayer_draft_tests {
                 colors: vec![],
                 cmc: 5,
                 type_line: "Legendary Creature — Shapeshifter".into(),
+                land_kind: None,
                 draft_effect: None,
             });
         });
@@ -8760,6 +9892,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect("Commander cube should start");
 
@@ -8815,6 +9948,7 @@ mod create_multiplayer_draft_tests {
                 } else {
                     "Creature — Human".to_string()
                 },
+                land_kind: None,
                 draft_effect: None,
             })
             .collect()
@@ -8830,6 +9964,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2, // Medium; see `a_pod_bot_ignores_a_previous_drafts_difficulty`
+            None,
         )
         .expect("the pod should start");
         seed_bot_pool(1, mono_white_bot_pool());
@@ -8938,6 +10073,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2,
+            None,
         )
         .expect("Cube session must be installed before testing missing faces");
         seed_bot_pool(1, mono_white_bot_pool());
@@ -8982,6 +10118,7 @@ mod create_multiplayer_draft_tests {
             "Swiss",
             "Competitive",
             2,
+            None,
         )
         .expect("Cube with typed addable faces must start");
         // Simulate a legacy Cube configuration to exercise the bot's ante
@@ -9003,6 +10140,7 @@ mod create_multiplayer_draft_tests {
                 colors: vec!["B".to_string()],
                 cmc: 1,
                 type_line: "Sorcery".to_string(),
+                land_kind: None,
                 draft_effect: None,
             },
         );
@@ -9104,6 +10242,751 @@ mod create_multiplayer_draft_tests {
         assert!(!deck.main_deck.is_empty(), "deck = {:?}", deck.main_deck);
 
         clear_state();
+    }
+
+    #[test]
+    fn multiplayer_settings_decode_strictly_and_keep_legacy_admission() {
+        clear_state();
+        let pool_json = commander_pool_input_json();
+        let two_seats = r#"[
+            { "type": "Human", "player_id": 0, "display_name": "Host" },
+            { "type": "Human", "player_id": 1, "display_name": "Guest" }
+        ]"#;
+
+        // Positive reach: omitted, empty object, and explicit zero settings install legacy sessions.
+        for (kind, seats_json, settings) in [
+            (1_u8, COMMANDER_SEATS_JSON, None),
+            (1_u8, COMMANDER_SEATS_JSON, Some("{}")),
+            (
+                1_u8,
+                COMMANDER_SEATS_JSON,
+                Some(
+                    r#"{"selection_policy":{"burns_per_pick":0,"discard_threshold":0},"review_seconds":0}"#,
+                ),
+            ),
+            (3_u8, COMMANDER_SEATS_JSON, Some("{}")),
+            (5_u8, two_seats, Some(r#"{"review_seconds":0}"#)),
+        ] {
+            let view = create_multiplayer_draft_inner(
+                &pool_json,
+                seats_json,
+                kind,
+                42,
+                "legacy-ok",
+                "Swiss",
+                "Competitive",
+                3,
+                settings,
+            )
+            .expect("zero or omitted settings must install a legacy session");
+            let expected_status = if kind == 3 {
+                DraftStatus::Deckbuilding
+            } else {
+                DraftStatus::Drafting
+            };
+            assert_eq!(view.status, expected_status);
+            assert!(session_cell::with_installed(|session| {
+                session.config.flow == DraftFlow::LegacyBarrier
+            }));
+        }
+
+        // Seed a distinct installed state so every refusal proves zero mutation.
+        let before = guard_cells_snapshot();
+
+        for duplicate in [
+            r#"{"review_seconds":0,"review_seconds":0}"#,
+            r#"{"review_seconds":0,"review\u005fseconds":0}"#,
+            r#"{"selection_policy":{"burns_per_pick":0,"burns_per_pick":0,"discard_threshold":0}}"#,
+            r#"{"selection_policy":{"burns_per_pick":0,"discard_threshold":0},"selection\u005fpolicy":{"burns_per_pick":0,"discard_threshold":0}}"#,
+        ] {
+            let err = create_multiplayer_draft_inner(
+                &pool_json,
+                COMMANDER_SEATS_JSON,
+                1,
+                99,
+                "dup-room",
+                "Swiss",
+                "Competitive",
+                0,
+                Some(duplicate),
+            )
+            .expect_err("duplicate settings field must refuse");
+            assert!(
+                err.contains("duplicate field"),
+                "expected duplicate field error for {duplicate}, got: {err}"
+            );
+            assert_eq!(guard_cells_snapshot(), before);
+        }
+
+        for unknown in [
+            r#"{"flow":"FifoAsync"}"#,
+            r#"{"selection_policy":{"burns_per_pick":0,"discard_threshold":0,"extra":1}}"#,
+        ] {
+            let err = create_multiplayer_draft_inner(
+                &pool_json,
+                COMMANDER_SEATS_JSON,
+                1,
+                99,
+                "unk-room",
+                "Swiss",
+                "Competitive",
+                0,
+                Some(unknown),
+            )
+            .expect_err("unknown settings field must refuse");
+            assert!(
+                err.contains("unknown field"),
+                "expected unknown field error for {unknown}, got: {err}"
+            );
+            assert_eq!(guard_cells_snapshot(), before);
+        }
+
+        for malformed in [
+            "",
+            " ",
+            "null",
+            "[]",
+            "1",
+            "{",
+            "{}{}",
+            "[[0,0],0]",
+            r#"{"selection_policy":[0,0]}"#,
+            r#"{"selection_policy":{"burns_per_pick":0}}"#,
+            r#"{"selection_policy":{"discard_threshold":0}}"#,
+            r#"{"review_seconds":0.5}"#,
+            r#"{"review_seconds":-1}"#,
+            r#"{"selection_policy":{"burns_per_pick":256,"discard_threshold":0}}"#,
+        ] {
+            let res = create_multiplayer_draft_inner(
+                &pool_json,
+                COMMANDER_SEATS_JSON,
+                1,
+                99,
+                "bad-room",
+                "Swiss",
+                "Competitive",
+                0,
+                Some(malformed),
+            );
+            assert!(
+                res.is_err(),
+                "malformed settings payload {malformed:?} must refuse"
+            );
+            assert_eq!(guard_cells_snapshot(), before);
+        }
+
+        // Core clock bounds check runs before legacy runtime refusal across pod policies.
+        for policy in ["Casual", "Competitive"] {
+            let err = create_multiplayer_draft_inner(
+                &pool_json,
+                COMMANDER_SEATS_JSON,
+                1,
+                99,
+                "bounds-room",
+                "Swiss",
+                policy,
+                0,
+                Some(r#"{"review_seconds":86401}"#),
+            )
+            .expect_err("review_seconds above 86400 must fail clock bounds first");
+            assert_eq!(err, DraftError::InvalidClockBounds.to_string());
+            assert_eq!(guard_cells_snapshot(), before);
+        }
+
+        // Valid nonzero FIFO settings are refused as unsupported by the legacy multiplayer runtime.
+        for (kind, seats_json) in [
+            (1_u8, COMMANDER_SEATS_JSON),
+            (3_u8, COMMANDER_SEATS_JSON),
+            (5_u8, two_seats),
+        ] {
+            for policy in ["Casual", "Competitive"] {
+                for nonzero in [
+                    r#"{"review_seconds":1}"#,
+                    r#"{"selection_policy":{"burns_per_pick":1,"discard_threshold":0}}"#,
+                    r#"{"selection_policy":{"burns_per_pick":0,"discard_threshold":1}}"#,
+                ] {
+                    let err = create_multiplayer_draft_inner(
+                        &pool_json,
+                        seats_json,
+                        kind,
+                        99,
+                        "fifo-refused",
+                        "Swiss",
+                        policy,
+                        0,
+                        Some(nonzero),
+                    )
+                    .expect_err("nonzero multiplayer settings must stay legacy-refused");
+                    assert_eq!(err, FIFO_UNSUPPORTED_BY_RUNTIME);
+                    assert_eq!(guard_cells_snapshot(), before);
+                }
+            }
+        }
+
+        clear_state();
+    }
+
+    #[test]
+    fn multiplayer_candidate_validates_before_pack_generation() {
+        use draft_core::pack_source::FixturePackSource;
+
+        struct CandidateCountingSource {
+            calls: Cell<usize>,
+            inner: FixturePackSource,
+        }
+
+        impl CandidateCountingSource {
+            fn new(cards_per_pack: u8) -> Self {
+                Self {
+                    calls: Cell::new(0),
+                    inner: FixturePackSource {
+                        set_code: "TST".to_string(),
+                        cards_per_pack,
+                    },
+                }
+            }
+        }
+
+        impl PackSource for CandidateCountingSource {
+            fn generate_pack(
+                &self,
+                rng: &mut dyn rand::RngCore,
+                seat: u8,
+                pack_number: u8,
+            ) -> DraftPack {
+                self.inner.generate_pack(rng, seat, pack_number)
+            }
+
+            fn generate_packs(
+                &self,
+                rng: &mut dyn rand::RngCore,
+                config: &DraftConfig,
+                seat_count: u8,
+            ) -> Result<Vec<Vec<DraftPack>>, DraftError> {
+                self.calls.set(self.calls.get() + 1);
+                self.inner.generate_packs(rng, config, seat_count)
+            }
+        }
+
+        let seats_for = |count: u8| -> Vec<DraftSeat> {
+            (0..count)
+                .map(|seat| DraftSeat::Human {
+                    player_id: engine::types::player::PlayerId(seat),
+                    display_name: format!("Player {seat}"),
+                })
+                .collect()
+        };
+
+        let make_config = |source: DraftSource, kind: DraftKind, pod_size: u8| DraftConfig {
+            flow: DraftFlow::FifoAsync,
+            selection_policy: DraftSelectionPolicy {
+                burns_per_pick: 1,
+                discard_threshold: 0,
+            },
+            clock_policy: DraftClockPolicy {
+                pick: PickClockPolicy::SeatStep,
+                review_duration_ms: 5_000,
+            },
+            set_code: source.set_code(),
+            source,
+            kind,
+            pod_size,
+            cards_per_pack: 4,
+            pack_count: 2,
+            min_deck_size: kind.procedure().min_deck_size,
+            addable_cards: DeckAddableCards::standard_basics(),
+            rng_seed: 42,
+            tournament_format: TournamentFormat::Swiss,
+            pod_policy: PodPolicy::Competitive,
+            spectator_visibility: SpectatorVisibility::default(),
+        };
+
+        let sources = [
+            DraftSource::single_set("TST"),
+            DraftSource::Set {
+                layout: SetLayout::Chaos {
+                    candidate_codes: vec!["TST".to_string()],
+                    assignments: vec![
+                        vec!["TST".to_string(), "TST".to_string()],
+                        vec!["TST".to_string(), "TST".to_string()],
+                        vec!["TST".to_string(), "TST".to_string()],
+                        vec!["TST".to_string(), "TST".to_string()],
+                    ],
+                },
+            },
+            DraftSource::Cube {
+                id: "custom-cube".to_string(),
+                name: "Test Cube".to_string(),
+            },
+        ];
+
+        // Positive reach across Set, Chaos, and Cube FIFO candidates.
+        for source in &sources {
+            let counted = CandidateCountingSource::new(4);
+            let candidate = build_multiplayer_candidate(
+                make_config(source.clone(), DraftKind::Premier, 4),
+                seats_for(4),
+                "cand-ok".to_string(),
+                &counted,
+                1_000,
+            )
+            .expect("valid FIFO multiplayer candidate must build");
+            assert_eq!(counted.calls.get(), 1);
+            let id = &candidate
+                .fifo
+                .as_ref()
+                .expect("a FIFO candidate")
+                .session_id;
+            assert!(
+                is_canonical_session_id(id, MULTIPLAYER_SESSION_ID_PREFIX),
+                "{id:?}"
+            );
+            assert!(candidate.validate_persisted_snapshot().is_ok());
+            assert_eq!(candidate.status, DraftStatus::Drafting);
+        }
+
+        // Invalid configs refuse before PackSource::generate_packs across Set, Chaos, and Cube.
+        for source in &sources {
+            for mutate in [
+                Box::new(|c: &mut DraftConfig| c.pack_count = 0) as Box<dyn Fn(&mut DraftConfig)>,
+                Box::new(|c: &mut DraftConfig| c.pack_count = MAX_PACK_COUNT + 1),
+                Box::new(|c: &mut DraftConfig| c.cards_per_pack = 0),
+                Box::new(|c: &mut DraftConfig| {
+                    c.clock_policy.review_duration_ms = MAX_DRAFT_DURATION_MS + 1
+                }),
+            ] {
+                let counted = CandidateCountingSource::new(4);
+                let mut config = make_config(source.clone(), DraftKind::Premier, 4);
+                mutate(&mut config);
+                assert!(
+                    build_multiplayer_candidate(
+                        config,
+                        seats_for(4),
+                        "invalid-cfg".to_string(),
+                        &counted,
+                        1_000,
+                    )
+                    .is_err(),
+                    "invalid config must refuse before pack generation"
+                );
+                assert_eq!(counted.calls.get(), 0);
+            }
+        }
+
+        // AllAtOnce (Sealed) with nonzero policy refuses before pack generation.
+        {
+            let counted = CandidateCountingSource::new(4);
+            let mut sealed = make_config(DraftSource::single_set("TST"), DraftKind::Sealed, 4);
+            sealed.flow = DraftFlow::LegacyBarrier;
+            sealed.clock_policy = DraftClockPolicy::default();
+            sealed.selection_policy = DraftSelectionPolicy {
+                burns_per_pick: 1,
+                discard_threshold: 0,
+            };
+            assert!(build_multiplayer_candidate(
+                sealed,
+                seats_for(4),
+                "sealed-nonzero".to_string(),
+                &counted,
+                0,
+            )
+            .is_err());
+            assert_eq!(counted.calls.get(), 0);
+        }
+
+        // SharedStackPiles (Winston) under FifoAsync refuses before pack generation.
+        {
+            let counted = CandidateCountingSource::new(4);
+            let winston = make_config(DraftSource::single_set("TST"), DraftKind::Winston, 2);
+            assert!(build_multiplayer_candidate(
+                winston,
+                seats_for(2),
+                "winston-fifo".to_string(),
+                &counted,
+                1_000,
+            )
+            .is_err());
+            assert_eq!(counted.calls.get(), 0);
+        }
+
+        // LegacyBarrier Cube with nonzero policy or clock also refuses before PackSource::generate_packs via pre-StartDraft validation.
+        for mutate in [
+            Box::new(|c: &mut DraftConfig| {
+                c.clock_policy.review_duration_ms = MAX_DRAFT_DURATION_MS + 1
+            }) as Box<dyn Fn(&mut DraftConfig)>,
+            Box::new(|c: &mut DraftConfig| {
+                c.selection_policy = DraftSelectionPolicy {
+                    burns_per_pick: 1,
+                    discard_threshold: 0,
+                };
+            }),
+        ] {
+            let counted = CandidateCountingSource::new(4);
+            let mut legacy_cube = make_config(
+                DraftSource::Cube {
+                    id: "custom-cube".to_string(),
+                    name: "Test Cube".to_string(),
+                },
+                DraftKind::Premier,
+                4,
+            );
+            legacy_cube.flow = DraftFlow::LegacyBarrier;
+            legacy_cube.selection_policy = DraftSelectionPolicy::default();
+            legacy_cube.clock_policy = DraftClockPolicy::default();
+            mutate(&mut legacy_cube);
+            assert!(build_multiplayer_candidate(
+                legacy_cube,
+                seats_for(4),
+                "legacy-cube-invalid".to_string(),
+                &counted,
+                0,
+            )
+            .is_err());
+            assert_eq!(counted.calls.get(), 0);
+        }
+    }
+
+    #[test]
+    fn multiplayer_candidate_preserves_commander_multi_pick_and_final_singleton() {
+        use draft_core::pack_source::FixturePackSource;
+
+        let source = DraftSource::single_set("TST");
+        let config = DraftConfig {
+            flow: DraftFlow::FifoAsync,
+            selection_policy: DraftSelectionPolicy {
+                burns_per_pick: 1,
+                discard_threshold: 0,
+            },
+            clock_policy: DraftClockPolicy {
+                pick: PickClockPolicy::Off,
+                review_duration_ms: 5_000,
+            },
+            set_code: source.set_code(),
+            source,
+            kind: DraftKind::CommanderDraft,
+            pod_size: 4,
+            cards_per_pack: 4,
+            pack_count: 2,
+            min_deck_size: DraftKind::CommanderDraft.procedure().min_deck_size,
+            addable_cards: DeckAddableCards::standard_basics(),
+            rng_seed: 77,
+            tournament_format: TournamentFormat::Swiss,
+            pod_policy: PodPolicy::Casual,
+            spectator_visibility: SpectatorVisibility::default(),
+        };
+        let seats: Vec<DraftSeat> = (0..4)
+            .map(|seat| DraftSeat::Human {
+                player_id: engine::types::player::PlayerId(seat),
+                display_name: format!("Cmdr {seat}"),
+            })
+            .collect();
+        let pack_source = FixturePackSource {
+            set_code: "TST".to_string(),
+            cards_per_pack: 4,
+        };
+        let mut session = build_multiplayer_candidate(
+            config,
+            seats,
+            "cmdr-cand".to_string(),
+            &pack_source,
+            1_000,
+        )
+        .expect("Commander FIFO candidate must start");
+
+        let mut saw_multi = false;
+        let mut saw_singleton = false;
+        let mut now_ms = 1_100;
+        for _ in 0..32 {
+            if session.status != DraftStatus::Drafting {
+                break;
+            }
+            let mut progressed = false;
+            for seat in 0..4_u8 {
+                if let Some(action) = draft_core::pick_pass::legal_auto_selection(&session, seat) {
+                    if let DraftAction::Select {
+                        ref picked_card_instance_ids,
+                        ref burned_card_instance_ids,
+                        ..
+                    } = action
+                    {
+                        if picked_card_instance_ids.len() == 2
+                            && burned_card_instance_ids.len() == 1
+                        {
+                            saw_multi = true;
+                        }
+                        if picked_card_instance_ids.len() == 1
+                            && burned_card_instance_ids.is_empty()
+                        {
+                            saw_singleton = true;
+                        }
+                    }
+                    session::apply_at(&mut session, action, None, now_ms)
+                        .expect("legal Commander auto-selection must apply");
+                    now_ms += 10;
+                    progressed = true;
+                }
+            }
+            assert!(progressed, "round 1 must progress to Review");
+        }
+
+        assert!(saw_multi && saw_singleton);
+        assert_eq!(session.status, DraftStatus::Review);
+        let removed = &session.fifo.as_ref().expect("fifo state").removed;
+        assert_eq!(removed.len(), 4);
+        let pools_total: usize = session.pools.iter().map(Vec::len).sum();
+        assert_eq!(pools_total, 12);
+        assert!(session.validate_persisted_snapshot().is_ok());
+    }
+
+    /// An owned legacy Premier pod over [`commander_pool_input_json`], started
+    /// at `now_ms`.
+    pub(super) fn owned_pod(seed: u32, now_ms: u64) -> MultiplayerDraftSession {
+        create_owned_multiplayer_draft_inner(
+            &commander_pool_input_json(),
+            COMMANDER_SEATS_JSON,
+            1, // Premier
+            seed,
+            "owned-room",
+            "Swiss",
+            "Competitive",
+            2,
+            None,
+            &format!(r#"{{"now_ms":{now_ms}}}"#),
+        )
+        .unwrap_or_else(|error| panic!("an owned legacy pod starts: {error}"))
+    }
+
+    /// The refusal an owned create returned, or a panic naming its success.
+    fn owned_refusal(created: Result<MultiplayerDraftSession, String>) -> String {
+        match created {
+            Ok(_) => panic!("the owned create was expected to refuse"),
+            Err(error) => error,
+        }
+    }
+
+    #[test]
+    fn an_owned_multiplayer_create_issues_the_tabs_owner() {
+        clear_state();
+        let created = owned_pod(42, 1_000);
+        assert_eq!(session_cell::local_owner(), Some(created.owner));
+        assert!(session_cell::with_installed(|session| {
+            session.config.flow == DraftFlow::LegacyBarrier
+        }));
+
+        // A later create without a context installs without an owner, so the
+        // earlier owner is stale.
+        create_multiplayer_draft_inner(
+            &commander_pool_input_json(),
+            COMMANDER_SEATS_JSON,
+            1,
+            42,
+            "bare-room",
+            "Swiss",
+            "Competitive",
+            2,
+            None,
+        )
+        .expect("a create without a context starts");
+        assert_eq!(session_cell::local_owner(), None);
+        assert_eq!(
+            export_multiplayer_session_inner(created.owner).unwrap_err(),
+            STALE_MULTIPLAYER_OWNER
+        );
+        clear_state();
+    }
+
+    #[test]
+    fn a_stale_multiplayer_owner_cannot_export_its_replacement() {
+        clear_state();
+        let first = owned_pod(42, 1_000);
+        let exported =
+            export_multiplayer_session_inner(first.owner).expect("the live owner exports");
+        assert_eq!(
+            exported,
+            session_cell::with_installed(|session| serde_json::to_string(session).unwrap())
+        );
+
+        let second = owned_pod(43, 2_000);
+        assert_ne!(first.owner, second.owner);
+        let before = guard_cells_snapshot();
+        assert_eq!(
+            export_multiplayer_session_inner(first.owner).unwrap_err(),
+            STALE_MULTIPLAYER_OWNER
+        );
+        assert_eq!(guard_cells_snapshot(), before);
+        assert!(export_multiplayer_session_inner(second.owner).is_ok());
+        clear_state();
+    }
+
+    #[test]
+    fn the_draft_context_decodes_strictly_before_install() {
+        clear_state();
+        let live = owned_pod(42, 1_000);
+        let before = guard_cells_snapshot();
+        for refused in [
+            r#"{"now_ms":1,"x":0}"#,
+            r#"{"now_ms":1,"now_ms":2}"#,
+            "{}",
+            "[]",
+            // The one field in position, not by name.
+            "[1]",
+            r#""x""#,
+            r#"{"now_ms":-1}"#,
+            r#"{"now_ms":1}{}"#,
+        ] {
+            let error = owned_refusal(create_owned_multiplayer_draft_inner(
+                &commander_pool_input_json(),
+                COMMANDER_SEATS_JSON,
+                1,
+                43,
+                "context-room",
+                "Swiss",
+                "Competitive",
+                2,
+                None,
+                refused,
+            ));
+            assert!(
+                error.starts_with("Invalid draft context: "),
+                "{refused}: {error}"
+            );
+            assert_eq!(guard_cells_snapshot(), before, "{refused}");
+            assert_eq!(session_cell::local_owner(), Some(live.owner), "{refused}");
+        }
+        // Reach: the same create with the named object replaces the session.
+        let replaced = owned_pod(43, 1);
+        assert_ne!(replaced.owner, live.owner);
+        assert_eq!(session_cell::local_owner(), Some(replaced.owner));
+        assert_ne!(guard_cells_snapshot(), before);
+        clear_state();
+    }
+
+    #[test]
+    fn an_owned_create_keeps_public_fifo_refused() {
+        clear_state();
+        let live = owned_pod(42, 1_000);
+        let before = guard_cells_snapshot();
+        let error = owned_refusal(create_owned_multiplayer_draft_inner(
+            &commander_pool_input_json(),
+            COMMANDER_SEATS_JSON,
+            1,
+            43,
+            "fifo-room",
+            "Swiss",
+            "Competitive",
+            2,
+            Some(r#"{"review_seconds":1}"#),
+            r#"{"now_ms":2000}"#,
+        ));
+        assert_eq!(error, FIFO_UNSUPPORTED_BY_RUNTIME);
+        assert_eq!(guard_cells_snapshot(), before);
+        assert_eq!(session_cell::local_owner(), Some(live.owner));
+        clear_state();
+    }
+
+    #[test]
+    fn the_envelope_wraps_the_public_view_it_does_not_replace() {
+        clear_state();
+        let owned = serde_json::to_value(owned_pod(42, 1_000)).unwrap();
+        let keys: Vec<&str> = owned
+            .as_object()
+            .expect("the envelope is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["owner", "view"]);
+
+        let bare = create_multiplayer_draft_inner(
+            &commander_pool_input_json(),
+            COMMANDER_SEATS_JSON,
+            1,
+            42,
+            "owned-room",
+            "Swiss",
+            "Competitive",
+            2,
+            None,
+        )
+        .expect("a create without a context starts");
+        let bare = serde_json::to_value(bare).unwrap();
+        assert!(bare.get("owner").is_none());
+        assert_eq!(owned["view"], bare);
+        clear_state();
+    }
+
+    #[test]
+    fn multiplayer_fifo_candidates_carry_issued_canonical_ids() {
+        use draft_core::pack_source::FixturePackSource;
+
+        let template = dormant_fixture(DraftFlow::FifoAsync, DraftStatus::Drafting);
+        let source = FixturePackSource {
+            set_code: "TST".into(),
+            cards_per_pack: 2,
+        };
+        let build = || {
+            build_multiplayer_candidate(
+                template.config.clone(),
+                template.seats.clone(),
+                "issued-ids".to_string(),
+                &source,
+                1_000,
+            )
+            .expect("a FIFO candidate builds")
+            .fifo
+            .expect("a FIFO candidate has FIFO state")
+            .session_id
+        };
+        let (a_id, b_id) = (build(), build());
+        for id in [&a_id, &b_id] {
+            assert!(
+                is_canonical_session_id(id, MULTIPLAYER_SESSION_ID_PREFIX),
+                "{id:?}"
+            );
+            assert!(
+                !is_canonical_session_id(id, LOCAL_SESSION_ID_PREFIX),
+                "{id:?}"
+            );
+        }
+        assert_ne!(a_id, b_id);
+    }
+
+    /// Each refused id differs from an issued one in exactly one property.
+    #[test]
+    fn the_multiplayer_session_id_shape_is_the_issued_shape() {
+        let id = |text: &str| DraftSessionId(text.to_string());
+        let issued = issue_session_id(MULTIPLAYER_SESSION_ID_PREFIX);
+        assert!(
+            is_canonical_session_id(&issued, MULTIPLAYER_SESSION_ID_PREFIX),
+            "{issued:?}"
+        );
+        assert!(
+            !is_canonical_session_id(&id("local-0123456789abcdef"), MULTIPLAYER_SESSION_ID_PREFIX),
+            "another runtime's prefix"
+        );
+        assert!(
+            !is_canonical_session_id(&id("pod-0123"), MULTIPLAYER_SESSION_ID_PREFIX),
+            "too few digits"
+        );
+        assert!(
+            !is_canonical_session_id(&id("pod-0123456789ABCDEF"), MULTIPLAYER_SESSION_ID_PREFIX),
+            "uppercase digits"
+        );
+        assert!(
+            !is_canonical_session_id(&id("pod-0123456789abcdeg"), MULTIPLAYER_SESSION_ID_PREFIX),
+            "one non-hex digit"
+        );
+
+        // The identity step, called directly: a FIFO session under an id the
+        // runtime did not issue is refused, and under an issued id it passes.
+        let mut fifo = dormant_fixture(DraftFlow::FifoAsync, DraftStatus::Drafting);
+        assert_eq!(
+            admit_multiplayer_identity(&fifo),
+            Err(NOT_A_MULTIPLAYER_SESSION.to_string())
+        );
+        fifo.fifo.as_mut().expect("FIFO state").session_id = issued;
+        assert_eq!(admit_multiplayer_identity(&fifo), Ok(()));
+        let legacy = dormant_fixture(DraftFlow::LegacyBarrier, DraftStatus::Drafting);
+        assert_eq!(admit_multiplayer_identity(&legacy), Ok(()));
     }
 }
 
@@ -9280,6 +11163,7 @@ mod local_fifo_runtime_tests {
                     colors: Vec::new(),
                     cmc: 4,
                     type_line: "Artifact Creature — Construct".to_string(),
+                    land_kind: None,
                     draft_effect: Some(DraftEffect::AdditionalPick),
                 };
             }
@@ -9390,6 +11274,43 @@ mod local_fifo_runtime_tests {
             || (session.seats.iter().enumerate().all(|(index, seat)| {
                 !matches!(seat, DraftSeat::Bot { .. }) || !seat_holds_a_head(index)
             }) && seat_holds_a_head(usize::from(LOCAL_HUMAN_SEAT)))
+    }
+
+    /// Every card in any seat's pool, by instance id.
+    fn drafted_ids(session: &DraftSession) -> std::collections::BTreeSet<String> {
+        session
+            .pools
+            .iter()
+            .flatten()
+            .map(|card| card.instance_id.clone())
+            .collect()
+    }
+
+    /// The seat of every `SelectionAccepted`, in the order the deltas commit.
+    fn accepted_seats(deltas: &[DraftDelta]) -> Vec<u8> {
+        deltas
+            .iter()
+            .filter_map(|delta| match delta {
+                DraftDelta::SelectionAccepted { seat, .. } => Some(*seat),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// An untimed two-seat Quick draft of three 3-card boosters, started at
+    /// 1000 ms under `drafting`: the human is seat 0 and a bot is seat 1.
+    fn start_untimed_two_seat(drafting: LocalLlmDrafting) -> LocalOwner {
+        start_local_fifo_draft(
+            local_quick_config(set_source(), 2, 3, 0),
+            local_quick_seats(2),
+            "quick-draft".to_string(),
+            &fixture_source(),
+            AiDifficulty::Medium,
+            drafting,
+            1_000,
+        )
+        .expect("the untimed two-seat shape starts")
+        .owner
     }
 
     /// Every bot seat's completed steps, as the view publishes them.
@@ -9571,21 +11492,24 @@ mod local_fifo_runtime_tests {
     fn canonical_local_session_ids_have_one_shape() {
         reset();
         let id = |text: &str| DraftSessionId(text.to_string());
-        assert!(is_canonical_local_session_id(&id(CANONICAL_ID)));
+        assert!(is_canonical_session_id(
+            &id(CANONICAL_ID),
+            LOCAL_SESSION_ID_PREFIX
+        ));
         assert!(
-            !is_canonical_local_session_id(&id("local-0123456789ABCDEF")),
+            !is_canonical_session_id(&id("local-0123456789ABCDEF"), LOCAL_SESSION_ID_PREFIX),
             "uppercase digits"
         );
         assert!(
-            !is_canonical_local_session_id(&id("local-0123")),
+            !is_canonical_session_id(&id("local-0123"), LOCAL_SESSION_ID_PREFIX),
             "too few digits"
         );
         assert!(
-            !is_canonical_local_session_id(&id("lokal-0123456789abcdef")),
+            !is_canonical_session_id(&id("lokal-0123456789abcdef"), LOCAL_SESSION_ID_PREFIX),
             "another prefix"
         );
         assert!(
-            !is_canonical_local_session_id(&id("local-0123456789abcdeg")),
+            !is_canonical_session_id(&id("local-0123456789abcdeg"), LOCAL_SESSION_ID_PREFIX),
             "one non-hex digit"
         );
         reset();
@@ -10215,6 +12139,7 @@ mod local_fifo_runtime_tests {
                                 colors: vec!["B".into()],
                                 cmc: 2,
                                 type_line: "Creature — Zombie".into(),
+                                land_kind: None,
                                 draft_effect: None,
                             }
                         })
@@ -10425,6 +12350,7 @@ mod local_fifo_runtime_tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();
@@ -10585,6 +12511,153 @@ mod local_fifo_runtime_tests {
         );
         assert_eq!(guard_cells_snapshot(), before);
         assert!(local_fifo_view_inner(a).is_ok());
+        reset();
+    }
+
+    /// An owned multiplayer session and a local session share the session
+    /// cell's one owner sequence, and neither gate admits the other's session.
+    #[test]
+    fn multiplayer_and_local_owners_do_not_cross() {
+        reset();
+        let a = start_fixture(AiDifficulty::Medium).owner;
+        let before = guard_cells_snapshot();
+        assert_eq!(
+            export_multiplayer_session_inner(a).unwrap_err(),
+            FIFO_UNSUPPORTED_BY_RUNTIME
+        );
+        assert_eq!(guard_cells_snapshot(), before);
+        assert!(
+            local_fifo_view_inner(a).is_ok(),
+            "the local owner still reads"
+        );
+
+        let m = super::create_multiplayer_draft_tests::owned_pod(42, 3_000).owner;
+        assert_ne!(a, m);
+        assert!(
+            export_multiplayer_session_inner(m).is_ok(),
+            "the multiplayer owner exports"
+        );
+        assert_eq!(
+            local_fifo_view_inner(m).unwrap_err(),
+            NOT_A_LOCAL_FIFO_SESSION
+        );
+        assert_eq!(local_fifo_view_inner(a).unwrap_err(), STALE_LOCAL_OWNER);
+        reset();
+    }
+
+    #[test]
+    fn the_multiplayer_admission_classifies_fifo_before_identity() {
+        reset();
+        let a = start_fixture(AiDifficulty::Medium).owner;
+        let local_json = export_local_fifo_session_inner(a).expect("the owner exports");
+        assert!(matches!(
+            admitted_session_from_json(&local_json, RuntimeAdmission::Multiplayer),
+            Err(RestoreRefusal::Incompatible(message)) if message == FIFO_UNSUPPORTED_BY_RUNTIME
+        ));
+
+        // Under an id the multiplayer runtime issues, a FIFO session meets the
+        // same shared refusal: the core classification runs first.
+        let mut pod: DraftSession = serde_json::from_str(&local_json).unwrap();
+        pod.fifo.as_mut().expect("FIFO state").session_id =
+            issue_session_id(MULTIPLAYER_SESSION_ID_PREFIX);
+        let pod_json = serde_json::to_string(&pod).unwrap();
+        assert!(matches!(
+            admitted_session_from_json(&pod_json, RuntimeAdmission::Multiplayer),
+            Err(RestoreRefusal::Incompatible(message)) if message == FIFO_UNSUPPORTED_BY_RUNTIME
+        ));
+        assert_eq!(
+            restorable_draft_session_verdict(&pod_json),
+            RestorableDraftSessionVerdict::Incompatible
+        );
+
+        let legacy_json = serde_json::to_string(&dormant_fixture(
+            DraftFlow::LegacyBarrier,
+            DraftStatus::Drafting,
+        ))
+        .unwrap();
+        assert!(admitted_session_from_json(&legacy_json, RuntimeAdmission::Multiplayer).is_ok());
+        assert_eq!(
+            restorable_draft_session_verdict(&legacy_json),
+            RestorableDraftSessionVerdict::Admitted
+        );
+        assert!(matches!(
+            admitted_session_from_json(&local_json, RuntimeAdmission::Legacy),
+            Err(RestoreRefusal::Incompatible(message)) if message == FIFO_UNSUPPORTED_BY_RUNTIME
+        ));
+        reset();
+    }
+
+    #[test]
+    fn an_owned_import_re_owns_a_legacy_pod_and_refuses_before_install() {
+        reset();
+        let a = start_fixture(AiDifficulty::Medium).owner;
+        let local_json = export_local_fifo_session_inner(a).expect("the owner exports");
+        let first = super::create_multiplayer_draft_tests::owned_pod(42, 1_000);
+        let saved = export_multiplayer_session_inner(first.owner).expect("the live owner exports");
+
+        let before = guard_cells_snapshot();
+        let refused = match import_multiplayer_session_inner(&local_json, 2) {
+            Ok(_) => panic!("a local export is refused"),
+            Err(error) => error,
+        };
+        assert_eq!(refused, FIFO_UNSUPPORTED_BY_RUNTIME);
+        assert_eq!(guard_cells_snapshot(), before);
+
+        let restored = import_multiplayer_session_inner(&saved, 2).expect("the saved pod restores");
+        assert_ne!(restored.owner, first.owner);
+        assert_eq!(
+            export_multiplayer_session_inner(first.owner).unwrap_err(),
+            STALE_MULTIPLAYER_OWNER
+        );
+        assert_eq!(
+            export_multiplayer_session_inner(restored.owner).expect("the new owner exports"),
+            saved
+        );
+        assert_eq!(restored.view.p2p_deck_submission, None);
+
+        // A Premier Cube pod offering a custom addable that is not a basic land
+        // restores with names-only deck submission.
+        install_fixture_db();
+        let cube = create_owned_multiplayer_draft_inner(
+            r#"{
+                "type": "Cube",
+                "data": {
+                    "cube_list_text": "2 Alpha\n1 Beta\n1 Gamma\n2 Delta\n",
+                    "cube_name": "Test Cube",
+                    "cube_draft_settings": {
+                        "pod_size": 2,
+                        "pack_count": 1,
+                        "cards_per_pack": 2,
+                        "min_deck_size": 4,
+                        "addable_cards": { "policy": "StandardBasics", "custom": [] }
+                    }
+                }
+            }"#,
+            r#"[
+                { "type": "Human", "player_id": 0, "display_name": "Host" },
+                { "type": "Human", "player_id": 1, "display_name": "Guest" }
+            ]"#,
+            1, // Premier
+            42,
+            "cube-room",
+            "Swiss",
+            "Competitive",
+            2,
+            None,
+            r#"{"now_ms":1000}"#,
+        )
+        .unwrap_or_else(|error| panic!("an owned Premier Cube pod starts: {error}"));
+        session_cell::with_installed_mut(|session| {
+            session.config.addable_cards = DeckAddableCards {
+                policy: DeckAddableCardPolicy::StandardBasicsPlusCustom,
+                custom: vec!["Gyruda, Doom of Depths".into()],
+            };
+        });
+        let cube_saved =
+            export_multiplayer_session_inner(cube.owner).expect("the live owner exports");
+        let cube_restored = import_multiplayer_session_inner(&cube_saved, 2)
+            .expect("the Premier Cube save restores");
+        assert_eq!(cube_restored.view.p2p_deck_submission, Some("NamesOnly"));
         reset();
     }
 
@@ -11485,7 +13558,7 @@ mod local_fifo_runtime_tests {
         assert_local_quick_seats(&session, 8);
         let fifo = session.fifo.as_ref().expect("a FIFO session");
         assert!(
-            is_canonical_local_session_id(&fifo.session_id),
+            is_canonical_session_id(&fifo.session_id, LOCAL_SESSION_ID_PREFIX),
             "{:?}",
             fifo.session_id
         );
@@ -11721,6 +13794,701 @@ mod local_fifo_runtime_tests {
         assert_eq!(local_fifo_view_inner(a).unwrap_err(), STALE_LOCAL_OWNER);
         reset();
     }
+
+    #[test]
+    fn explicit_time_clocks_freeze_resume_and_expire_through_core() {
+        reset();
+
+        let timed_config = |pod_size: u8, cards_per_pack: u8, pack_count: u8| {
+            let mut config = local_quick_config(set_source(), pod_size, cards_per_pack, 1);
+            config.pack_count = pack_count;
+            config.clock_policy = DraftClockPolicy {
+                pick: PickClockPolicy::Fixed { duration_ms: 1_000 },
+                review_duration_ms: 2_000,
+            };
+            config
+        };
+
+        // 1. Freeze, overflow rollback, resume, boundary non-expiry, single expiry, idempotency, and explicit-time Select.
+        let local = start(
+            timed_config(4, 3, 2),
+            local_quick_seats(4),
+            &fixture_source(),
+            AiDifficulty::Medium,
+        )
+        .expect("timed local FIFO session starts");
+        let owner = local.owner;
+
+        let seat0_clock = || {
+            installed().fifo.as_ref().unwrap().seats[0]
+                .prompt
+                .as_ref()
+                .and_then(|p| p.clock.as_ref())
+                .map(|c| c.state)
+        };
+        assert_eq!(
+            seat0_clock(),
+            Some(DraftClockState::Running { deadline_ms: 2_000 })
+        );
+
+        let freeze_deltas = freeze_draft_clock_inner(owner, r#""PausedByHost""#, 1_200)
+            .expect("freeze pauses the running clock");
+        assert!(freeze_deltas.contains(&DraftDelta::TransitionedTo {
+            status: DraftStatus::Paused
+        }));
+        assert_eq!(
+            seat0_clock(),
+            Some(DraftClockState::Frozen { remaining_ms: 800 })
+        );
+
+        // Hostile: double-pause and invalid pause reason refuse cleanly.
+        assert!(freeze_draft_clock_inner(owner, r#""PausedByHost""#, 1_250).is_err());
+        assert!(freeze_draft_clock_inner(owner, r#""Unknown""#, 1_250).is_err());
+
+        // Hostile: resume at MAX_DRAFT_JSON_INTEGER overflows deadline and rolls back byte-identically.
+        let before_overflow = export_local_fifo_session_inner(owner).unwrap();
+        assert!(resume_draft_clock_inner(owner, MAX_DRAFT_JSON_INTEGER).is_err());
+        assert_eq!(
+            export_local_fifo_session_inner(owner).unwrap(),
+            before_overflow
+        );
+
+        // Resume at 6_000 restores deadline = 6_800.
+        let resume_deltas =
+            resume_draft_clock_inner(owner, 6_000).expect("resume restores running clock");
+        assert!(resume_deltas.contains(&DraftDelta::TransitionedTo {
+            status: DraftStatus::Drafting
+        }));
+        assert_eq!(
+            seat0_clock(),
+            Some(DraftClockState::Running { deadline_ms: 6_800 })
+        );
+
+        // Hostile: resume while not paused refuses.
+        assert!(resume_draft_clock_inner(owner, 6_050).is_err());
+
+        // No expiry at 6_799.
+        assert!(advance_draft_clock_inner(owner, 6_799)
+            .expect("advance before deadline succeeds")
+            .is_empty());
+
+        // Seat 0's expiry at 6_800 burns 1 card into fifo.removed (absent from pool);
+        // the engine bot seat then drafts the pack that pass exposed, in the same call.
+        let expired =
+            advance_draft_clock_inner(owner, 6_800).expect("advance at deadline expires prompt");
+        let accepted: Vec<&DraftDelta> = expired
+            .iter()
+            .filter(|delta| matches!(delta, DraftDelta::SelectionAccepted { .. }))
+            .collect();
+        assert_eq!(
+            accepted.len(),
+            2,
+            "expected the expiry and the bot's selection, got {expired:?}"
+        );
+        assert_eq!(accepted_seats(&expired), vec![0, 1]);
+        if let DraftDelta::SelectionAccepted {
+            seat,
+            picked_card_instance_ids,
+            burned_card_instance_ids,
+            ..
+        } = accepted[0]
+        {
+            assert_eq!(*seat, 0);
+            assert_eq!(picked_card_instance_ids.len(), 1);
+            assert_eq!(burned_card_instance_ids.len(), 1);
+            let session = installed();
+            let pool_ids: Vec<&str> = session.pools[0]
+                .iter()
+                .map(|c| c.instance_id.as_str())
+                .collect();
+            assert!(pool_ids.contains(&picked_card_instance_ids[0].as_str()));
+            assert!(!pool_ids.contains(&burned_card_instance_ids[0].as_str()));
+            assert!(session
+                .fifo
+                .as_ref()
+                .unwrap()
+                .removed
+                .iter()
+                .any(|c| c.card_instance_id == burned_card_instance_ids[0]));
+        }
+
+        // Idempotent at repeated 6_800 and backward 1.
+        assert!(advance_draft_clock_inner(owner, 6_800).unwrap().is_empty());
+        assert!(advance_draft_clock_inner(owner, 1).unwrap().is_empty());
+
+        // Apply legal_draft_auto_selection through apply_draft_action_at with burns_per_pick: 1.
+        let legal = legal_draft_auto_selection_inner(owner, 0, 7_000)
+            .expect("legal auto-selection succeeds")
+            .expect("human holds an open prompt");
+        let legal_json = serde_json::to_string(&legal).unwrap();
+        let applied = apply_draft_action_at_inner(owner, &legal_json, 7_000)
+            .expect("explicit-time Select applies");
+        assert!(applied
+            .iter()
+            .any(|delta| matches!(delta, DraftDelta::SelectionAccepted { seat: 0, .. })));
+        if let DraftAction::Select {
+            picked_card_instance_ids,
+            burned_card_instance_ids,
+            ..
+        } = legal
+        {
+            let session = installed();
+            let pool_ids: Vec<&str> = session.pools[0]
+                .iter()
+                .map(|c| c.instance_id.as_str())
+                .collect();
+            assert!(pool_ids.contains(&picked_card_instance_ids[0].as_str()));
+            for burned in &burned_card_instance_ids {
+                assert!(!pool_ids.contains(&burned.as_str()));
+                assert!(session
+                    .fifo
+                    .as_ref()
+                    .unwrap()
+                    .removed
+                    .iter()
+                    .any(|c| c.card_instance_id == *burned));
+            }
+        }
+
+        // Hostile actions and time overflow on apply_draft_action_at_inner.
+        let before_bad = export_local_fifo_session_inner(owner).unwrap();
+        for bad_action in [
+            r#"{"type":"Unknown"}"#,
+            r#"{"type":"StartDraft"}"#,
+            r#"{"type":"Pick","data":{"seat":0,"card_instance_ids":["x"]}}"#,
+            r#"{"type":"SharedStackDecision","data":{"seat":0,"pile":0,"decision":"Take"}}"#,
+            r#"{"type":"Select","data":{"seat":1,"prompt_id":{"session_id":"local-0123456789abcdef","seat":1,"generation":1},"picked_card_instance_ids":["x"],"burned_card_instance_ids":[],"effect_card_instance_ids":[]}}"#,
+            r#"{"type":"Control","data":{"control":{"type":"Unknown"}}}"#,
+        ] {
+            assert!(
+                apply_draft_action_at_inner(owner, bad_action, 7_100).is_err(),
+                "action {bad_action} must refuse"
+            );
+        }
+        assert!(advance_draft_clock_inner(owner, MAX_DRAFT_JSON_INTEGER + 1).is_err());
+        assert_eq!(export_local_fifo_session_inner(owner).unwrap(), before_bad);
+
+        // 2. Captured-batch expiry with staggered deadlines: newly exposed heads never cascade-expire in one sweep.
+        let mut two_seat = core_session(timed_config(2, 4, 2), local_quick_seats(2), CANONICAL_ID);
+        // Seat 1 picks at 1_500 -> seat 0 gets a 2nd queued pack behind its 2_000 head; seat 1's own new prompt gets deadline 2_500 if any, or wait:
+        // With 2 seats and 4-card packs + burns_per_pick: 1, seat 1 takes 2 cards (1 pick + 1 burn) leaving 2 cards passed to seat 0.
+        let seat1_action = draft_core::pick_pass::legal_auto_selection(&two_seat, 1).unwrap();
+        session::apply_at(&mut two_seat, seat1_action, None, 1_500).unwrap();
+        // Seat 0 picks its first pack at 1_600 -> leaves 2 cards passed to seat 1 (seat 1 gets prompt deadline 2_600), and seat 0 exposes seat 1's passed pack (deadline 2_600).
+        // Even better: install two_seat right after seat 1's pick at 1_500: seat 0 has head deadline 2_000 AND a 2nd pack queued behind it!
+        // Advance in ONE sweep to 5_000 (> 2_000 + 1_000): only seat 0's captured 2_000 prompt expires, NOT the newly exposed 2nd pack!
+        let batch_owner = install_local_fifo(
+            two_seat,
+            AiDifficulty::Medium,
+            ChaCha20Rng::seed_from_u64(1),
+            LocalLlmDrafting::EngineBots,
+        );
+        let sweep_deltas =
+            advance_draft_clock_inner(batch_owner, 5_000).expect("captured sweep succeeds");
+        let sweep_accepts: Vec<&DraftDelta> = sweep_deltas
+            .iter()
+            .filter(|d| matches!(d, DraftDelta::SelectionAccepted { seat: 0, .. }))
+            .collect();
+        assert_eq!(
+            sweep_accepts.len(),
+            1,
+            "newly exposed head must not expire in the same sweep: {sweep_deltas:?}"
+        );
+        assert_eq!(accepted_seats(&sweep_deltas), vec![0, 1]);
+        let exposed_clock = installed().fifo.as_ref().unwrap().seats[0]
+            .prompt
+            .as_ref()
+            .and_then(|p| p.clock.as_ref())
+            .map(|c| c.state);
+        assert_eq!(
+            exposed_clock,
+            Some(DraftClockState::Running { deadline_ms: 6_000 })
+        );
+
+        // 3. Review clock freeze, resume, and expiry (Review -> Drafting).
+        // Advance past the remaining two 2-card packs (one at seat 0 with deadline 6_000, one at seat 1 with deadline 6_000).
+        let to_review = advance_draft_clock_inner(batch_owner, 6_000)
+            .expect("expiring final round-1 prompts enters Review");
+        assert!(to_review.contains(&DraftDelta::TransitionedTo {
+            status: DraftStatus::Review
+        }));
+        assert_eq!(installed().status, DraftStatus::Review);
+        assert_eq!(
+            installed()
+                .fifo
+                .as_ref()
+                .unwrap()
+                .review
+                .as_ref()
+                .map(|r| r.clock.state),
+            Some(DraftClockState::Running { deadline_ms: 8_000 })
+        );
+
+        freeze_draft_clock_inner(batch_owner, r#""PausedByHost""#, 6_500)
+            .expect("freeze pauses Review clock");
+        assert_eq!(
+            installed()
+                .fifo
+                .as_ref()
+                .unwrap()
+                .review
+                .as_ref()
+                .map(|r| r.clock.state),
+            Some(DraftClockState::Frozen {
+                remaining_ms: 1_500
+            })
+        );
+        resume_draft_clock_inner(batch_owner, 10_000).expect("resume restores Review clock");
+        assert_eq!(
+            installed()
+                .fifo
+                .as_ref()
+                .unwrap()
+                .review
+                .as_ref()
+                .map(|r| r.clock.state),
+            Some(DraftClockState::Running {
+                deadline_ms: 11_500
+            })
+        );
+        assert!(advance_draft_clock_inner(batch_owner, 11_499)
+            .unwrap()
+            .is_empty());
+        assert_eq!(installed().status, DraftStatus::Review);
+
+        let to_round2 = advance_draft_clock_inner(batch_owner, 11_500)
+            .expect("Review expiry transitions back to Drafting");
+        assert!(to_round2.contains(&DraftDelta::TransitionedTo {
+            status: DraftStatus::Drafting
+        }));
+        assert_eq!(installed().status, DraftStatus::Drafting);
+
+        reset();
+    }
+
+    #[test]
+    fn legal_auto_selection_respects_core_clock_and_local_owner() {
+        reset();
+        let mut config = local_quick_config(set_source(), 3, 3, 1);
+        config.pack_count = 2;
+        config.clock_policy = DraftClockPolicy {
+            pick: PickClockPolicy::Fixed { duration_ms: 1_000 },
+            review_duration_ms: 2_000,
+        };
+        let session = core_session(config, local_quick_seats(3), CANONICAL_ID);
+        // LLM seats hold their heads, so the bot seats this test drives by hand
+        // through core stay where it leaves them.
+        let owner_a = install_local_fifo(
+            session,
+            AiDifficulty::Medium,
+            ChaCha20Rng::seed_from_u64(5),
+            LocalLlmDrafting::LlmSeats,
+        );
+
+        // Positive reach: open prompt before deadline returns Some(Select) with 1 burn, accepted by apply_draft_action_at.
+        let open = legal_draft_auto_selection_inner(owner_a, 0, 1_500)
+            .expect("live owner reads open prompt")
+            .expect("prompt is open before deadline");
+        match &open {
+            DraftAction::Select {
+                seat,
+                picked_card_instance_ids,
+                burned_card_instance_ids,
+                effect_card_instance_ids,
+                ..
+            } => {
+                assert_eq!(*seat, 0);
+                assert_eq!(picked_card_instance_ids.len(), 1);
+                assert_eq!(burned_card_instance_ids.len(), 1);
+                assert!(effect_card_instance_ids.is_empty());
+            }
+            other => panic!("expected Select, got {other:?}"),
+        }
+
+        // At/past deadline before advance_draft_clock returns Ok(None).
+        assert_eq!(
+            legal_draft_auto_selection_inner(owner_a, 0, 2_000),
+            Ok(None)
+        );
+        assert_eq!(
+            legal_draft_auto_selection_inner(owner_a, 0, 2_500),
+            Ok(None)
+        );
+
+        // Out-of-bounds now_ms returns core's InvalidClockBounds.
+        assert_eq!(
+            legal_draft_auto_selection_inner(owner_a, 0, MAX_DRAFT_JSON_INTEGER + 1),
+            Err(DraftError::InvalidClockBounds.to_string())
+        );
+
+        // Seat validation: non-zero seat and out-of-range u32 refuse.
+        assert_eq!(
+            legal_draft_auto_selection_inner(owner_a, 1, 1_500),
+            Err("Local Quick selection requires seat zero".to_string())
+        );
+        assert_eq!(
+            legal_draft_auto_selection_inner(owner_a, 256, 1_500),
+            Err("Invalid draft seat".to_string())
+        );
+        assert_eq!(
+            legal_draft_auto_selection_inner(owner_a, u32::MAX, 1_500),
+            Err("Invalid draft seat".to_string())
+        );
+
+        // Paused (Frozen) returns Ok(None).
+        freeze_draft_clock_inner(owner_a, r#""PausedByHost""#, 1_600).unwrap();
+        assert_eq!(
+            legal_draft_auto_selection_inner(owner_a, 0, 1_650),
+            Ok(None)
+        );
+        resume_draft_clock_inner(owner_a, 1_700).unwrap();
+        // Resumed deadline is 1_700 + 400 = 2_100; confirm open again at 1_800.
+        assert!(legal_draft_auto_selection_inner(owner_a, 0, 1_800)
+            .unwrap()
+            .is_some());
+
+        // Backward clock clamping: advance last_now_ms to 2_200 via seat 2's later prompt (deadline 2_850)
+        // without expiring seat 0's prompt (deadline 2_100).
+        session_cell::with_local_draft_mut_inner(owner_a, |s| {
+            let seat1 = draft_core::pick_pass::legal_auto_selection(s, 1).unwrap();
+            session::apply_at(s, seat1, None, 1_800).map_err(|e| e.to_string())?;
+            let seat2_first = draft_core::pick_pass::legal_auto_selection(s, 2).unwrap();
+            session::apply_at(s, seat2_first, None, 1_850).map_err(|e| e.to_string())?;
+            let seat2_second = draft_core::pick_pass::legal_auto_selection(s, 2).unwrap();
+            session::apply_at(s, seat2_second, None, 2_200).map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+        // Even with backward now_ms = 1, core clamps observed_now = 2_200 >= deadline_ms (2_100) -> Ok(None).
+        assert_eq!(legal_draft_auto_selection_inner(owner_a, 0, 1), Ok(None));
+
+        // Re-importing the exact same exported JSON (same session_id) issues a new owner and invalidates owner_a.
+        let exported = export_local_fifo_session_inner(owner_a).unwrap();
+        let owner_b = import_local_fifo_session_inner(&exported, 2)
+            .expect("re-import issues fresh owner")
+            .owner;
+        assert_ne!(owner_a, owner_b);
+        assert_eq!(
+            legal_draft_auto_selection_inner(owner_a, 0, 1_500).unwrap_err(),
+            STALE_LOCAL_OWNER
+        );
+        assert_eq!(
+            advance_draft_clock_inner(owner_a, 2_200).unwrap_err(),
+            STALE_LOCAL_OWNER
+        );
+
+        // Fresh owner_b succeeds: expire seat 0 at 2_200, apply seat 0's remaining 1-card head at 2_300,
+        // then expire seat 1's 1-card head at 3_200 to enter Review and confirm Review -> Ok(None).
+        advance_draft_clock_inner(owner_b, 2_200).unwrap();
+        let next_open = legal_draft_auto_selection_inner(owner_b, 0, 2_300)
+            .expect("owner_b reads open prompt")
+            .expect("seat 0 holds seat 2's passed pack");
+        let next_json = serde_json::to_string(&next_open).unwrap();
+        apply_draft_action_at_inner(owner_b, &next_json, 2_300)
+            .expect("applying legal auto-selection succeeds");
+        advance_draft_clock_inner(owner_b, 3_200).unwrap();
+        assert_eq!(installed().status, DraftStatus::Review);
+        assert_eq!(
+            legal_draft_auto_selection_inner(owner_b, 0, 3_300),
+            Ok(None)
+        );
+
+        // Installing a legacy session invalidates owner_b.
+        session_cell::install(dormant_fixture(
+            DraftFlow::LegacyBarrier,
+            DraftStatus::Drafting,
+        ));
+        assert_eq!(
+            legal_draft_auto_selection_inner(owner_b, 0, 2_300).unwrap_err(),
+            STALE_LOCAL_OWNER
+        );
+
+        reset();
+    }
+
+    /// A timed local configuration: one burn per pick, a 1 s pick clock and a
+    /// 2 s review.
+    fn timed_local_config(pod_size: u8, cards_per_pack: u8, pack_count: u8) -> DraftConfig {
+        let mut config = local_quick_config(set_source(), pod_size, cards_per_pack, 1);
+        config.pack_count = pack_count;
+        config.clock_policy = DraftClockPolicy {
+            pick: PickClockPolicy::Fixed { duration_ms: 1_000 },
+            review_duration_ms: 2_000,
+        };
+        config
+    }
+
+    /// CR 905.1a: each player drafts a card from the booster pack passed to
+    /// them. With one human and one engine bot, the human's selection through
+    /// the explicit-time exports alone must leave the bot's pack drafted, or the
+    /// draft stalls once the human drains the packs already queued.
+    #[test]
+    fn explicit_time_selections_alone_complete_an_untimed_two_seat_draft() {
+        reset();
+        let owner = start_untimed_two_seat(LocalLlmDrafting::EngineBots);
+
+        let mut selections = 0;
+        while let Some(action) = legal_draft_auto_selection_inner(owner, 0, 1_000)
+            .expect("the live owner reads the query")
+        {
+            assert!(selections < 100, "the draft did not finish");
+            let before = drafted_ids(&installed());
+            let deltas =
+                apply_draft_action_at_inner(owner, &serde_json::to_string(&action).unwrap(), 1_000)
+                    .expect("the legal selection applies");
+            let after = installed();
+            assert!(
+                bots_quiescent(&after),
+                "selection {selections}: a bot still holds a head"
+            );
+
+            // Every committed selection is reported, the human's first.
+            let reported: std::collections::BTreeSet<String> = deltas
+                .iter()
+                .flat_map(|delta| match delta {
+                    DraftDelta::SelectionAccepted {
+                        picked_card_instance_ids,
+                        ..
+                    } => picked_card_instance_ids.clone(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            assert_eq!(
+                reported,
+                drafted_ids(&after).difference(&before).cloned().collect()
+            );
+            assert_eq!(accepted_seats(&deltas).first(), Some(&0));
+            assert!(
+                matches!(deltas.last(), Some(DraftDelta::SelectionAccepted { .. })),
+                "selection {selections}: a group ends with its selection: {deltas:?}"
+            );
+            if selections == 0 {
+                assert_eq!(accepted_seats(&deltas), vec![0, 1]);
+            }
+            selections += 1;
+        }
+
+        let session = installed();
+        assert_eq!(session.status, DraftStatus::Deckbuilding);
+        assert_eq!(selections, 9);
+        assert_eq!(session.pools[0].len(), 9);
+        assert_eq!(session.pools[1].len(), 9);
+        reset();
+    }
+
+    /// An LLM seat's head is answered by its provider, so an explicit-time
+    /// selection must not draft it.
+    #[test]
+    fn an_llm_seat_keeps_its_head_through_an_explicit_time_selection() {
+        reset();
+        let owner = start_untimed_two_seat(LocalLlmDrafting::LlmSeats);
+
+        let action = legal_draft_auto_selection_inner(owner, 0, 1_000)
+            .expect("the live owner reads the query")
+            .expect("the human holds an open prompt");
+        let deltas =
+            apply_draft_action_at_inner(owner, &serde_json::to_string(&action).unwrap(), 1_000)
+                .expect("the legal selection applies");
+
+        assert_eq!(accepted_seats(&deltas), vec![0]);
+        assert!(installed().head_pack(1).is_some());
+        assert_eq!(
+            local_fifo_build_llm_requests_inner(owner, ENDPOINT, "{}")
+                .expect("the owner builds the requests")
+                .len(),
+            1
+        );
+        assert_eq!(legal_draft_auto_selection_inner(owner, 0, 1_000), Ok(None));
+        reset();
+    }
+
+    /// The explicit-time route leaves the session where the local selection
+    /// does: the same status and pools after every selection.
+    #[test]
+    fn explicit_time_selection_matches_the_local_selection() {
+        reset();
+        let drive = |explicit: bool| {
+            let owner = start_untimed_two_seat(LocalLlmDrafting::EngineBots);
+            let mut trace = Vec::new();
+            while let Some(action) = legal_draft_auto_selection_inner(owner, 0, 1_000)
+                .expect("the live owner reads the query")
+            {
+                assert!(trace.len() < 100, "the draft did not finish");
+                if explicit {
+                    apply_draft_action_at_inner(
+                        owner,
+                        &serde_json::to_string(&action).unwrap(),
+                        1_000,
+                    )
+                    .expect("the legal selection applies");
+                } else {
+                    let DraftAction::Select {
+                        prompt_id,
+                        picked_card_instance_ids,
+                        burned_card_instance_ids,
+                        effect_card_instance_ids,
+                        ..
+                    } = action
+                    else {
+                        panic!("the fallback is a selection");
+                    };
+                    local_fifo_select_inner(
+                        owner,
+                        &selection_json(
+                            &prompt_id,
+                            &picked_card_instance_ids,
+                            &burned_card_instance_ids,
+                            &effect_card_instance_ids,
+                        ),
+                        1_000,
+                    )
+                    .expect("the legal selection applies");
+                }
+                let session = installed();
+                trace.push((session.status, session.pools.clone()));
+            }
+            trace
+        };
+
+        let local = drive(false);
+        assert!(local.len() > 1, "reach: the draft takes several selections");
+        assert_eq!(drive(true), local);
+        reset();
+    }
+
+    /// An engine bot seat is drafted for after every explicit-time clock
+    /// action: a pick expiry, and a review's end that opens the next round.
+    #[test]
+    fn a_timed_expiry_and_a_review_exit_leave_no_bot_holding_a_head() {
+        reset();
+        let owner = start(
+            timed_local_config(4, 3, 2),
+            local_quick_seats(4),
+            &fixture_source(),
+            AiDifficulty::Medium,
+        )
+        .expect("timed local FIFO session starts")
+        .owner;
+
+        let mut now = 2_000;
+        while installed().status == DraftStatus::Drafting {
+            assert!(now < 20_000, "the round did not end");
+            let deltas = advance_draft_clock_inner(owner, now).expect("the sweep applies");
+            assert_eq!(
+                accepted_seats(&deltas).first(),
+                Some(&0),
+                "expiry at {now} drafts the human's head first"
+            );
+            assert!(
+                bots_quiescent(&installed()),
+                "expiry at {now}: a bot still holds a head"
+            );
+            now += 1_000;
+        }
+        assert_eq!(installed().status, DraftStatus::Review);
+
+        let Some(DraftClockState::Running { deadline_ms }) = installed()
+            .fifo
+            .as_ref()
+            .unwrap()
+            .review
+            .as_ref()
+            .map(|review| review.clock.state)
+        else {
+            panic!("the review clock runs");
+        };
+        let deltas = advance_draft_clock_inner(owner, deadline_ms).expect("the review ends");
+        assert!(deltas.contains(&DraftDelta::TransitionedTo {
+            status: DraftStatus::Drafting
+        }));
+        assert_eq!(installed().status, DraftStatus::Drafting);
+        assert!(
+            bots_quiescent(&installed()),
+            "the new round's packs are drafted"
+        );
+        reset();
+    }
+
+    /// A resume drafts the heads a pause left: a mode change made while paused
+    /// cannot draft, and the resume is the next action that can.
+    #[test]
+    fn a_resume_drafts_a_bot_head_a_paused_mode_change_left() {
+        reset();
+        let owner = start_untimed_two_seat(LocalLlmDrafting::LlmSeats);
+
+        freeze_draft_clock_inner(owner, r#""PausedByHost""#, 1_100).expect("the clock freezes");
+        local_fifo_set_llm_drafting_inner(owner, r#""EngineBots""#, 1_100)
+            .expect("the mode changes while paused");
+        assert_eq!(installed().status, DraftStatus::Paused);
+        assert!(
+            installed().head_pack(1).is_some(),
+            "reach: the bot seat still holds its head"
+        );
+
+        resume_draft_clock_inner(owner, 1_200).expect("the clock resumes");
+        assert_eq!(installed().status, DraftStatus::Drafting);
+        assert!(bots_quiescent(&installed()));
+        reset();
+    }
+
+    /// The query and the selection read one admission rule: a prompt is open
+    /// while observed time is before its deadline, due at the deadline, and
+    /// closed while paused.
+    #[test]
+    fn the_query_and_the_selection_agree_on_when_a_prompt_is_open() {
+        reset();
+        let start_timed = || {
+            start(
+                timed_local_config(3, 3, 2),
+                local_quick_seats(3),
+                &fixture_source(),
+                AiDifficulty::Medium,
+            )
+            .expect("timed local FIFO session starts")
+            .owner
+        };
+        let json = |action: &DraftAction| serde_json::to_string(action).unwrap();
+
+        for (now, open) in [(1_999, true), (2_000, false), (2_001, false)] {
+            let owner = start_timed();
+            let action = legal_draft_auto_selection_inner(owner, 0, 1_500)
+                .expect("the live owner reads the query")
+                .expect("reach: the prompt is open at 1500");
+            assert_eq!(
+                legal_draft_auto_selection_inner(owner, 0, now)
+                    .unwrap()
+                    .is_some(),
+                open,
+                "query at {now}"
+            );
+            let applied = apply_draft_action_at_inner(owner, &json(&action), now);
+            if open {
+                applied.expect("an open prompt admits the selection");
+            } else {
+                assert_eq!(
+                    applied.unwrap_err(),
+                    DraftError::ExpiredPrompt.to_string(),
+                    "selection at {now}"
+                );
+            }
+        }
+
+        let owner = start_timed();
+        let action = legal_draft_auto_selection_inner(owner, 0, 1_500)
+            .unwrap()
+            .expect("reach: the prompt is open at 1500");
+        freeze_draft_clock_inner(owner, r#""PausedByHost""#, 1_600).expect("the clock freezes");
+        assert_eq!(legal_draft_auto_selection_inner(owner, 0, 1_700), Ok(None));
+        assert_eq!(
+            apply_draft_action_at_inner(owner, &json(&action), 1_700).unwrap_err(),
+            DraftError::InvalidTransition {
+                from: DraftStatus::Paused,
+                action: "Select".into(),
+            }
+            .to_string()
+        );
+        reset();
+    }
 }
 
 #[cfg(test)]
@@ -11848,6 +14616,7 @@ mod workspace_bridge_tests {
                 "collector_number": "183", "rarity": "common"
             }],
             "virtual_deck": [{ "instance_id": "ruins", "name": "Academy Ruins", "zone": "deck" }],
+            "deck_columns": { "wastes": 0, "ruins": 3 },
             "authorized_addition_names": ["Academy Ruins"]
         })
         .to_string();
@@ -11877,6 +14646,9 @@ mod workspace_bridge_tests {
             serde_json::to_value(workspace_analysis_inner(&request).expect("loaded")).unwrap();
         assert_eq!(analysis["total"], json!(2));
         assert_eq!(analysis["basic_land_ids"], json!(["wastes"]));
+        assert_eq!(analysis["basic_land_count"], json!(1));
+        assert_eq!(analysis["stack_counts"], json!([]));
+        assert_eq!(analysis["virtual_spells"], json!([]));
         assert_eq!(analysis["removable_virtual_ids"], json!(["ruins"]));
         assert_eq!(analysis["statistics"]["lands"], json!(2));
         assert_eq!(analysis["statistics"]["basic_lands"], json!(1));
@@ -11885,12 +14657,215 @@ mod workspace_bridge_tests {
             json!([0, 0, 0, 0, 0, 0, 0])
         );
         assert_eq!(
+            analysis["statistics"]["color_sources"],
+            json!([0, 0, 0, 0, 0])
+        );
+        assert_eq!(
             analysis["additions"],
             json!([{
                 "name": "Academy Ruins",
                 "card_type": { "supertypes": ["Legendary"], "core_types": ["Land"], "subtypes": [] },
-                "basic_land": false, "land": true, "snow": false
+                "basic_land": false, "land": true, "snow": false,
+                "mana_colors": [false, false, false, false, false],
+                "spell_stack": null
             }])
         );
+
+        let preview_request = json!({
+            "pool": [{
+                "instance_id": "wastes", "name": "Wastes", "set_code": "OGW",
+                "collector_number": "183", "rarity": "common"
+            }],
+            "candidate_cards": [{
+                "instance_id": "ruins", "name": "Academy Ruins", "set_code": "TSP",
+                "collector_number": "269", "rarity": "rare"
+            }],
+            "activated_effect_ids": []
+        })
+        .to_string();
+        let preview = serde_json::to_value(
+            pick_preview_analysis_inner(&preview_request).expect("preview loaded"),
+        )
+        .unwrap();
+        assert_eq!(preview["projected"]["total"], json!(2));
+        assert_eq!(
+            preview["impact"]["curve_deltas"],
+            json!([0, 0, 0, 0, 0, 0, 0])
+        );
+        assert_eq!(
+            preview["impact"]["section_deltas"],
+            json!([
+                { "kind": "creatures", "delta": 0 },
+                { "kind": "noncreature_spells", "delta": 0 },
+                { "kind": "lands", "delta": 1 }
+            ])
+        );
+    }
+
+    #[test]
+    fn draft_lobby_metadata_projects_uniform_legacy_chaos_and_cube_with_clock() {
+        use draft_core::view::SetLayoutView;
+        // Uniform multi-set with case canonicalization and short-sequence expansion.
+        let uniform = draft_lobby_metadata_inner(
+            &json!({
+                "type": "Set",
+                "data": {
+                    "pools": [{ "code": "ISD" }, { "code": "DKA" }],
+                    "sequence": ["isd", "dka"]
+                }
+            })
+            .to_string(),
+            2, // Traditional
+            "Competitive",
+        )
+        .expect("uniform lobby metadata");
+        assert_eq!(uniform.pack_count, 3);
+        assert_eq!(
+            uniform.source,
+            DraftSourceView::Set {
+                layout: SetLayoutView::UniformByRound {
+                    codes: vec!["ISD".to_string(), "DKA".to_string()],
+                },
+            }
+        );
+        assert_eq!(uniform.pack_set_codes, vec!["ISD", "DKA", "DKA"]);
+        assert_eq!(uniform.pick_clock, PickClockClassification::Timed);
+
+        // Historical single-set save shape `{ set_pool_json }` (F4).
+        let legacy_sealed = draft_lobby_metadata_inner(
+            &json!({
+                "type": "Set",
+                "data": {
+                    "set_pool_json": json!({ "code": "TDM" }).to_string()
+                }
+            })
+            .to_string(),
+            3, // Sealed
+            "Casual",
+        )
+        .expect("legacy single-set lobby metadata");
+        assert_eq!(legacy_sealed.pack_count, 6);
+        assert_eq!(
+            legacy_sealed.source,
+            DraftSourceView::Set {
+                layout: SetLayoutView::UniformByRound {
+                    codes: vec!["TDM".to_string()],
+                },
+            }
+        );
+        assert_eq!(legacy_sealed.pack_set_codes, vec!["TDM"; 6]);
+        assert_eq!(
+            legacy_sealed.pick_clock,
+            PickClockClassification::Inapplicable
+        );
+
+        // Chaos: canonical candidates, all assignments redacted, empty pack_set_codes.
+        let chaos = draft_lobby_metadata_inner(
+            &json!({
+                "type": "Chaos",
+                "data": {
+                    "pools": [{ "code": "CMR" }, { "code": "CLB" }],
+                    "candidate_codes": ["cmr", "clb"]
+                }
+            })
+            .to_string(),
+            4, // CommanderDraft
+            "Casual",
+        )
+        .expect("chaos lobby metadata");
+        assert_eq!(chaos.pack_count, 3);
+        assert_eq!(
+            chaos.source,
+            DraftSourceView::Set {
+                layout: SetLayoutView::Chaos {
+                    candidate_codes: vec!["CMR".to_string(), "CLB".to_string()],
+                    current_pack_code: None,
+                    completed_own_pack_codes: None,
+                    actual_set_codes: None,
+                },
+            }
+        );
+        assert!(chaos.pack_set_codes.is_empty());
+        assert_eq!(chaos.pick_clock, PickClockClassification::Untimed);
+
+        // Chaos is refused on Winston (shared stack) just like at draft start.
+        assert!(draft_lobby_metadata_inner(
+            &json!({
+                "type": "Chaos",
+                "data": {
+                    "pools": [{ "code": "ISD" }],
+                    "candidate_codes": ["ISD"]
+                }
+            })
+            .to_string(),
+            5, // Winston
+            "Competitive",
+        )
+        .is_err());
+
+        // Cube: custom pack count, custom-cube expansion, Winston timed clock.
+        let cube = draft_lobby_metadata_inner(
+            &json!({
+                "type": "Cube",
+                "data": {
+                    "cube_list_text": "1 Lightning Bolt",
+                    "cube_name": "Vintage Cube",
+                    "cube_draft_settings": {
+                        "pod_size": 2,
+                        "pack_count": 4,
+                        "cards_per_pack": 15,
+                        "min_deck_size": 40,
+                        "addable_cards": { "policy": "StandardBasics", "custom": [] }
+                    }
+                }
+            })
+            .to_string(),
+            5, // Winston
+            "Competitive",
+        )
+        .expect("cube lobby metadata");
+        assert_eq!(cube.pack_count, 4);
+        assert_eq!(
+            cube.source,
+            DraftSourceView::Cube {
+                id: "custom-cube".to_string(),
+                name: "Vintage Cube".to_string(),
+            }
+        );
+        assert_eq!(cube.pack_set_codes, vec!["custom-cube"; 4]);
+        assert_eq!(cube.pick_clock, PickClockClassification::Timed);
+
+        // Cube rejections: Sealed + Cube, fractional pack_count, zero, > MAX_PACK_COUNT, > 255.
+        for (kind, pack_count) in [
+            (3u8, json!(3)),   // Sealed + Cube
+            (2u8, json!(2.5)), // Fractional (F5)
+            (2u8, json!(0)),   // Zero
+            (2u8, json!(9)),   // Above MAX_PACK_COUNT (8)
+            (2u8, json!(300)), // Above u8 wire ceiling (255)
+        ] {
+            let err = draft_lobby_metadata_inner(
+                &json!({
+                    "type": "Cube",
+                    "data": {
+                        "cube_list_text": "1 Lightning Bolt",
+                        "cube_name": "Bad Cube",
+                        "cube_draft_settings": {
+                            "pod_size": 2,
+                            "pack_count": pack_count,
+                            "cards_per_pack": 15,
+                            "min_deck_size": 40,
+                            "addable_cards": { "policy": "StandardBasics", "custom": [] }
+                        }
+                    }
+                })
+                .to_string(),
+                kind,
+                "Competitive",
+            );
+            assert!(
+                err.is_err(),
+                "expected rejection for kind={kind} pack_count={pack_count}"
+            );
+        }
     }
 }

@@ -34,7 +34,9 @@ fn abandon_as_enters_choice_for_scenario_setup(
     // CR 614.12a: a pre-entry as-enters choice parks the entry itself. Finish
     // the entry with nothing chosen: mark the choice applied and resume the
     // parked delivery through the shared replacement resume.
-    if crate::game::replacement::pending_entry_named_choice_is_live(state) {
+    if crate::game::replacement::pending_entry_named_choice_is_live(state)
+        || crate::game::replacement::pending_entry_copy_choice_is_live(state)
+    {
         let pending = state
             .pending_replacement
             .as_mut()

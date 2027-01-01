@@ -54,8 +54,8 @@
 //!   via `trigger_zones`.
 //! - **Replacements**: NOT battlefield-scoped. Zone-of-function is a
 //!   per-replacement property on `ReplacementDefinition`, so
-//!   `active_replacements` scans every object and only applies the
-//!   phased-out / command-zone gate. The per-definition part of the gate is
+//!   `active_replacements` reads the replacement hosts of every zone and only
+//!   applies the phased-out / command-zone gate. The per-definition part of the gate is
 //!   `replacement_functions_in_zone`, the replacement-side twin of
 //!   `static_functions_in_zone`: a non-empty `active_zones` restricts the
 //!   definition to exactly those zones per CR 113.6b (CR 702.52a dredge —
@@ -571,6 +571,8 @@ pub fn battlefield_active_statics(
 pub fn game_active_statics(
     state: &GameState,
 ) -> impl Iterator<Item = (&GameObject, &StaticDefinition)> {
+    #[cfg(any(test, feature = "test-support"))]
+    super::replacement::count_replacement_work(|work| work.static_walks += 1);
     state
         .battlefield
         .iter()
@@ -799,7 +801,7 @@ pub fn battlefield_active_triggers(
 pub fn active_replacements(
     state: &GameState,
 ) -> impl Iterator<Item = (usize, &GameObject, &ReplacementDefinition)> {
-    state.objects.values().flat_map(move |obj| {
+    state.objects.walk_candidates().flat_map(move |(_, obj)| {
         // CR 702.26b: phased-out permanents' abilities never function. Purely
         // object-level, so it short-circuits every definition on the object.
         let phased_out = obj.is_phased_out();
@@ -1477,6 +1479,38 @@ mod tests {
             .collect();
         assert!(ids.contains(&1));
         assert!(ids.contains(&2));
+    }
+
+    /// CR 614.1: the replacement hosts are found without a production-path walk
+    /// of the whole object map, so tapping lands for mana does not repeat one.
+    #[test]
+    fn active_replacements_read_only_walk_candidates() {
+        use crate::game::replacement::produced_mana_may_be_replaced;
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::object_map::sweep_test_support::assert_only_first_call_walks;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.add_real_card(P0, "Forest", Zone::Battlefield, db);
+        scenario.add_real_card(P0, "Horned Turtle", Zone::Battlefield, db);
+        let mana_may_change = |state: &mut GameState| produced_mana_may_be_replaced(state);
+        assert!(!assert_only_first_call_walks(
+            &mut scenario.state,
+            mana_may_change
+        ));
+
+        let reflection = scenario.add_real_card(P0, "Mana Reflection", Zone::Battlefield, db);
+        assert!(assert_only_first_call_walks(
+            &mut scenario.state,
+            mana_may_change
+        ));
+        let hosts = assert_only_first_call_walks(&mut scenario.state, |state| {
+            active_replacements(state)
+                .map(|(_, host, _)| host.id)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(hosts, [reflection]);
     }
 
     /// CR 114.4 + CR 113.6b: the object-level "only emblems function from the

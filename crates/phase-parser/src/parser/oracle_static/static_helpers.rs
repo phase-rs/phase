@@ -6,6 +6,7 @@ use super::prelude::*;
 use super::support::*;
 use crate::types::ability::PlayerScope;
 use crate::types::ability::TurnWindow;
+use nom::sequence::delimited;
 
 /// CR 113.6 + CR 201.2: Recognize the "sources with the chosen name" / "cards with
 /// the chosen name" subject phrase and map it to `TargetFilter::HasChosenName`.
@@ -54,9 +55,10 @@ fn parse_bare_supertype_spell_filter(base: &str) -> Option<TargetFilter> {
     ])))
 }
 
-/// CR 105.2 + CR 700.6 + CR 205.4a + CR 601.2f: Resolve a BARE-word spell-subject
-/// filter for a cost modifier — a color or color-CATEGORY ("white", "colorless",
-/// "monocolored", "multicolored"), "historic", or a supertype ("legendary").
+/// CR 105.2 + CR 700.6 + CR 708.4 + CR 205.4a + CR 601.2f: Resolve a BARE-word
+/// spell-subject filter for a cost modifier — a color or color-CATEGORY ("white",
+/// "colorless", "monocolored", "multicolored"), "historic", "face-down", or a
+/// supertype ("legendary").
 /// `parse_type_phrase_folding` declines all of these because they carry no trailing type
 /// noun (it needs "white creature", not a lone "white"), so without this the
 /// whole restriction dropped and the cost modifier (mis)applied to EVERY spell.
@@ -77,12 +79,18 @@ fn parse_bare_spell_subject_filter(base: &str) -> Option<TargetFilter> {
         ));
     }
     // CR 700.6: "historic" = legendary supertype, artifact card type, or Saga subtype.
-    if all_consuming(tag::<_, _, OracleError<'_>>("historic"))
-        .parse(lower.as_str())
-        .is_ok()
+    // CR 708.4: "face-down" = cast face down (Goblin Maskmaker); it names no type.
+    if let Ok((_, prop)) = all_consuming(alt((
+        value(
+            FilterProp::Historic,
+            tag::<_, _, OracleError<'_>>("historic"),
+        ),
+        value(FilterProp::FaceDown, tag("face-down")),
+    )))
+    .parse(lower.as_str())
     {
         return Some(TargetFilter::Typed(
-            TypedFilter::card().properties(vec![FilterProp::Historic]),
+            TypedFilter::card().properties(vec![prop]),
         ));
     }
     // CR 205.4a: a lone supertype word ("legendary", "snow", ...).
@@ -159,6 +167,31 @@ fn compose_cost_mod_property(
         None => Some(TargetFilter::Typed(
             TypedFilter::card().properties(vec![prop]),
         )),
+    }
+}
+
+/// CR 109.5 + CR 400.3 + CR 601.2f: the filter for a cost modifier's cast origin.
+/// Each owner stays in the same property list as its zone: a shared graveyard
+/// (Dandan) is recognized only there.
+fn cast_origin_filter(origins: Vec<(Option<ControllerRef>, Zone)>) -> TargetFilter {
+    let card = |properties| TargetFilter::Typed(TypedFilter::card().properties(properties));
+    let zone_filter = |(owner, zone): (Option<ControllerRef>, Zone)| {
+        let zone = FilterProp::InZone { zone };
+        card(match owner {
+            Some(owner) => crate::parser::oracle_target::owned_zone_props(zone, owner).to_vec(),
+            None => vec![zone],
+        })
+    };
+    match origins.as_slice() {
+        [origin] => zone_filter(origin.clone()),
+        _ if origins.iter().all(|(owner, _)| owner.is_none()) => {
+            card(vec![FilterProp::InAnyZone {
+                zones: origins.into_iter().map(|(_, zone)| zone).collect(),
+            }])
+        }
+        _ => TargetFilter::Or {
+            filters: origins.into_iter().map(zone_filter).collect(),
+        },
     }
 }
 
@@ -342,7 +375,7 @@ fn remap_cost_mod_imprint_exile_reference(filter: TargetFilter) -> TargetFilter 
     match filter {
         TargetFilter::Typed(mut tf) => {
             for prop in &mut tf.properties {
-                remap_shares_quality_imprint_reference(prop);
+                bind_shares_quality_to_linked_exile(prop);
             }
             TargetFilter::Typed(tf)
         }
@@ -356,7 +389,11 @@ fn remap_cost_mod_imprint_exile_reference(filter: TargetFilter) -> TargetFilter 
     }
 }
 
-fn remap_shares_quality_imprint_reference(prop: &mut FilterProp) {
+/// CR 607.2a: rebind a shared-quality "the exiled card" reference from the
+/// same-resolution `TrackedSet` to the source's linked exile pile. Only for
+/// positions where nothing earlier in the same resolution can have exiled a
+/// card; every other reference is left unchanged.
+pub(crate) fn bind_shares_quality_to_linked_exile(prop: &mut FilterProp) {
     if let FilterProp::SharesQuality { reference, .. } = prop {
         if matches!(reference.as_deref(), Some(TargetFilter::TrackedSet { .. })) {
             *reference = Some(Box::new(TargetFilter::ExiledBySource));
@@ -499,7 +536,11 @@ pub(crate) fn try_parse_impose_additional_cost(
         None
     };
 
-    let target_cost_filter = parse_cost_modifier_target_filter(lower)?;
+    let CostModifierTargetClause::Restricts(target_cost_filter) =
+        parse_cost_modifier_target_clause(lower)
+    else {
+        return None;
+    };
     let spell_filter = Some(target_cost_filter);
 
     let is_self_scoped = nom_primitives::scan_contains(lower, "of this land")
@@ -571,6 +612,12 @@ pub(crate) fn try_parse_cost_modification(
     let text = cost_text.original;
     let lower = cost_text.lower;
 
+    // CR 601.2f: two conjoined modifiers are two statics, which
+    // `parse_static_line_multi` returns. One static would drop the second.
+    if parse_conjoined_self_spell_cost_clauses(lower).is_ok() {
+        return None;
+    }
+
     let is_raise = nom_primitives::scan_contains(lower, "more to cast")
         || nom_primitives::scan_contains(lower, "more to activate");
     let is_reduce = nom_primitives::scan_contains(lower, "less to cast")
@@ -614,88 +661,97 @@ pub(crate) fn try_parse_cost_modification(
         None
     };
 
-    let nth_qualified_spell = match parse_nth_qualified_spell_filter(lower) {
-        // CR 601.2f: A recognized "the first … spell <timing> costs …" subject
-        // whose qualifier/timing can't be lowered to a filter + once-per-turn
-        // gate (e.g. "the first kicked spell you cast each turn costs {1} less").
-        // Declining here is mandatory — falling through to the generic
-        // cost-modifier path would emit a filterless, conditionless reducer that
-        // drops both the printed "first … each turn" restriction and the
-        // qualifier, reducing every spell the controller casts.
+    // The subject ends at the cost verb; the reader refuses text it can't read.
+    let cost_subject =
+        nom_primitives::split_once_on(lower, " costs ").map_or(lower, |(_, (subject, _))| subject);
+    let nth_qualified_spell = match parse_nth_qualified_spell_filter(cost_subject) {
+        // CR 601.2f: an ordinal subject the reader refuses (Head of the Class's
+        // "that targets a creature") gives no static. The generic cost-modifier
+        // path would drop the ordinal and the qualifier and reduce every spell the
+        // controller casts.
         NthQualifiedSpell::UnsupportedQualifier => return None,
         NthQualifiedSpell::NotApplicable => None,
         NthQualifiedSpell::Supported {
             filter,
             timing,
             ordinal,
+            ..
         } => Some((filter, timing, ordinal)),
     };
     let nth_qualified_spell_filter = nth_qualified_spell.as_ref().map(|(filter, _, _)| filter);
-    let target_cost_filter = parse_cost_modifier_target_filter(lower);
+    // CR 601.2f + CR 115.9b: an unread target clause fails closed.
+    let target_cost_filter = match parse_cost_modifier_target_clause(lower) {
+        CostModifierTargetClause::Absent => None,
+        CostModifierTargetClause::Restricts(filter) => Some(filter),
+        CostModifierTargetClause::Unparsed => return None,
+    };
 
-    // Extract "from [zone(s)]" clause between player scope and "cost".
+    // Extract the "from [zone(s)]" clause between player scope and "cost".
     // E.g., "cast from graveyards or from exile" → [Graveyard, Exile]
     // This must be extracted before type parsing so it doesn't pollute type_desc.
-    let mut origin_exclusion: Option<FilterProp> = None;
-    let cast_from_zones: Vec<Zone> = {
-        let mut zones = Vec::new();
+    let cast_origin: Option<TargetFilter> = 'origin: {
         // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-        if let Some(cost_idx) = lower.find(" cost") {
-            // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-            let prefix = &lower[..cost_idx];
-            // Look for "from <zone> or from <zone>" or "from <zone>" after "cast".
-            // Use the first " from " to capture compound patterns like
-            // "from graveyards or from exile".
-            // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-            if let Some(from_idx) = prefix.find(" from ") {
-                // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-                let from_text = &prefix[from_idx..];
-                // CR 109.5 + CR 400.3: "your hand" is the static source's
-                // controller's hand, and a card in a hand is identified by its
-                // owner — not by what "Opponent" happens to mean at evaluation
-                // time. The exclusion is therefore the negation of "in hand AND
-                // owned by the controller"; with no AllOf, De Morgan gives
-                // AnyOf[Not(InZone(Hand)), Not(Owned(You))].
-                let origin = from_text.trim();
-                if crate::parser::oracle_nom::condition::parse_cast_origin_exclusion_of_your_zone(
-                    origin,
-                )
-                .is_some_and(|(zone, consumed)| zone == Zone::Hand && consumed == origin.len())
-                {
-                    origin_exclusion = Some(FilterProp::AnyOf {
-                        props: vec![
-                            FilterProp::Not {
-                                prop: Box::new(FilterProp::InZone { zone: Zone::Hand }),
-                            },
-                            FilterProp::Not {
-                                prop: Box::new(FilterProp::Owned {
-                                    controller: ControllerRef::You,
-                                }),
-                            },
-                        ],
-                    });
-                } else if nom_primitives::scan_contains(from_text, "anywhere other than") {
-                    // CR 601.2f: an exclusion the typed surface does not model (any
-                    // origin but the "your hand" form above) fails closed:
-                    // skipping it would reduce every spell the controller casts.
-                    return None;
-                } else {
-                    if nom_primitives::scan_contains(from_text, "graveyard") {
-                        zones.push(Zone::Graveyard);
-                    }
-                    if nom_primitives::scan_contains(from_text, "exile") {
-                        zones.push(Zone::Exile);
-                    }
-                    if nom_primitives::scan_contains(from_text, "hand") {
-                        zones.push(Zone::Hand);
-                    }
-                    if nom_primitives::scan_contains(from_text, "command zone") {
-                        zones.push(Zone::Command);
-                    }
-                }
-            }
+        let Some(cost_idx) = lower.find(" cost") else {
+            break 'origin None;
+        };
+        // The ordinal reader has already put its subject's origin in the filter.
+        if nth_qualified_spell.is_some() {
+            break 'origin None;
         }
-        zones
+        // Use the first " from " to capture compound patterns like
+        // "from graveyards or from exile".
+        let Ok((from_text, _)) =
+            take_until::<_, _, OracleError<'_>>(" from ").parse(&lower[..cost_idx])
+        else {
+            break 'origin None;
+        };
+        // CR 109.5 + CR 400.3: "your hand" is the static source's
+        // controller's hand, and a card in a hand is identified by its
+        // owner — not by what "Opponent" happens to mean at evaluation
+        // time. The exclusion is therefore the negation of "in hand AND
+        // owned by the controller"; with no AllOf, De Morgan gives
+        // AnyOf[Not(InZone(Hand)), Not(Owned(You))].
+        let origin = from_text.trim();
+        if crate::parser::oracle_nom::condition::parse_cast_origin_exclusion_of_your_zone(origin)
+            .is_some_and(|(zone, consumed)| zone == Zone::Hand && consumed == origin.len())
+        {
+            break 'origin Some(TargetFilter::Typed(TypedFilter::card().properties(vec![
+                FilterProp::AnyOf {
+                    props: vec![
+                        FilterProp::Not {
+                            prop: Box::new(FilterProp::InZone { zone: Zone::Hand }),
+                        },
+                        FilterProp::Not {
+                            prop: Box::new(FilterProp::Owned {
+                                controller: ControllerRef::You,
+                            }),
+                        },
+                    ],
+                },
+            ])));
+        }
+        // CR 601.2f: an exclusion the typed surface does not model (any
+        // origin but the "your hand" form above) fails closed: skipping it
+        // would reduce every spell the controller casts.
+        if nom_primitives::scan_contains(origin, "anywhere other than") {
+            return None;
+        }
+        match all_consuming(crate::parser::oracle_target::parse_cast_origin_zones).parse(origin) {
+            Ok((_, origins)) => Some(cast_origin_filter(origins)),
+            // CR 601.2f: the line names a zone this grammar could not read, so
+            // it stays visibly unsupported.
+            Err(_)
+                if nom_primitives::scan_at_word_boundaries(
+                    origin,
+                    crate::parser::oracle_nom::filter::parse_zone_word,
+                )
+                .is_some() =>
+            {
+                return None;
+            }
+            // "from among cards you drew this turn", "from the chosen plane".
+            Err(_) => None,
+        }
     };
 
     // Extract spell type filter from the text before "cost"
@@ -722,14 +778,10 @@ pub(crate) fn try_parse_cost_modification(
         during_your_turn_scope = turn_scope;
         let prefix = strip_cost_modifier_target_clause(prefix);
         // Strip "from [zones]" clause (only if zones were detected), player scope, then "spells"
-        let without_from = if !cast_from_zones.is_empty() || origin_exclusion.is_some() {
-            // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-            if let Some(from_idx) = prefix.find(" from ") {
-                // allow-noncombinator: moved legacy static parser code; refactor-only split preserves behavior.
-                &prefix[..from_idx]
-            } else {
-                prefix
-            }
+        let without_from = if cast_origin.is_some() {
+            take_until::<_, _, OracleError<'_>>(" from ")
+                .parse(prefix)
+                .map_or(prefix, |(_, before)| before)
         } else {
             prefix
         };
@@ -831,29 +883,20 @@ pub(crate) fn try_parse_cost_modification(
 
     let spell_filter = merge_cost_modifier_target_filter(spell_filter, target_cost_filter);
 
-    // Merge cast-from-zone restriction into the spell filter.
-    // If zones were extracted, add InZone/InAnyZone to ensure the cost modification
-    // only applies when the spell is being cast from the specified zone(s).
-    // `compose_cost_mod_property` covers all three shapes: a typed filter absorbs
-    // the prop directly; a non-Typed filter is And-wrapped with a card+prop leaf;
-    // with no type filter, the zone restriction alone is the constraint
-    // (e.g., "Spells ... cast from exile cost more").
-    let spell_filter = compose_cost_mod_property(
-        spell_filter,
-        origin_exclusion.or_else(|| {
-            (!cast_from_zones.is_empty()).then(|| {
-                if cast_from_zones.len() == 1 {
-                    FilterProp::InZone {
-                        zone: cast_from_zones[0],
-                    }
-                } else {
-                    FilterProp::InAnyZone {
-                        zones: cast_from_zones,
-                    }
-                }
-            })
-        }),
-    );
+    let spell_filter = match extract_cost_modifier_exception(lower) {
+        CostModifierException::Absent => spell_filter,
+        CostModifierException::Spares(filter) => merge_cost_modifier_target_filter(
+            spell_filter,
+            Some(TargetFilter::Not {
+                filter: Box::new(filter),
+            }),
+        ),
+        CostModifierException::Unparsed => return None,
+    };
+
+    // Merge the cast-origin restriction into the spell filter, so the cost
+    // modification only applies when the spell is cast from there.
+    let spell_filter = merge_cost_modifier_target_filter(spell_filter, cast_origin);
 
     // Detect dynamic "for each" count pattern
     // "for each artifact you control" → QuantityRef::ObjectCount
@@ -1011,8 +1054,9 @@ pub(crate) fn try_parse_cost_modification(
             // CR 303.4b: Enchanted-player scope is not supported for cost statics;
             // fall back to untyped filter (same as TriggeringPlayer).
             Some(ControllerRef::EnchantedPlayer) => TargetFilter::Typed(TypedFilter::card()),
-            // CR 102.1: active-player scope is not emitted for cost statics;
-            // fall back to an untyped card filter (same as TriggeringPlayer).
+            // CR 102.1: active-player scope is not emitted as a cost static's `affected`
+            // scope (a caster's-turn exception is carried by `spell_filter`); fall back to
+            // an untyped card filter (same as TriggeringPlayer).
             Some(ControllerRef::ActivePlayer) => TargetFilter::Typed(TypedFilter::card()),
             Some(ControllerRef::SpecificPlayer { .. }) => TargetFilter::Typed(TypedFilter::card()),
             None => TargetFilter::Typed(TypedFilter::card()),
@@ -1168,21 +1212,31 @@ enum TrailingGate<'a> {
     Several,
 }
 
+/// The cost verb of a cost-modifier line, after its amount.
+fn parse_cost_modifier_verb(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        alt((
+            parse_cast_cost_modifier_verb,
+            value((), alt((tag("less to activate"), tag("more to activate")))),
+        )),
+    )
+    .parse(input)
+}
+
+/// The cost verb of a spell's cost modifier.
+pub(crate) fn parse_cast_cost_modifier_verb(input: &str) -> OracleResult<'_, ()> {
+    value((), alt((tag("less to cast"), tag("more to cast")))).parse(input)
+}
+
 /// CR 601.2f: Find the gate after the FIRST cost verb ("less/more to
 /// cast/activate"). Markers ("if ", "as long as ") are counted over the whole
 /// post-verb remainder of the line, with no sentence window: a line that prints
 /// two gated reductions is two cost modifiers, and this static surface carries
 /// one — fail closed rather than ship one gate for two.
 fn extract_trailing_cost_modifier_gate(lower: &str) -> TrailingGate<'_> {
-    let Some((_, _, after_verb)) = nom_primitives::scan_preceded(lower, |i| {
-        alt((
-            tag::<_, _, OracleError<'_>>("less to cast"),
-            tag("more to cast"),
-            tag("less to activate"),
-            tag("more to activate"),
-        ))
-        .parse(i)
-    }) else {
+    let Some((_, _, after_verb)) = nom_primitives::scan_preceded(lower, parse_cost_modifier_verb)
+    else {
         return TrailingGate::Absent;
     };
     let gate_marker = |i| alt((tag::<_, _, OracleError<'_>>("as long as "), tag("if "))).parse(i);
@@ -1193,6 +1247,48 @@ fn extract_trailing_cost_modifier_gate(lower: &str) -> TrailingGate<'_> {
         Some(_) => TrailingGate::Several,
         None => TrailingGate::One(first_rest.trim().trim_end_matches('.')),
     }
+}
+
+/// CR 601.2f: the "except ..." clause after a cost verb.
+enum CostModifierException {
+    /// No exception after the cost verb.
+    Absent,
+    /// The spells the exception spares.
+    Spares(TargetFilter),
+    /// An exception the typed surface cannot carry; the caller fails closed.
+    Unparsed,
+}
+
+/// CR 601.2f: Find the exception after the FIRST cost verb, over the same
+/// post-verb remainder as `extract_trailing_cost_modifier_gate`.
+fn extract_cost_modifier_exception(lower: &str) -> CostModifierException {
+    let Some((_, _, after_verb)) = nom_primitives::scan_preceded(lower, parse_cost_modifier_verb)
+    else {
+        return CostModifierException::Absent;
+    };
+    let Some((_, _, exception)) =
+        nom_primitives::scan_preceded(after_verb, |i| tag("except ").parse(i))
+    else {
+        return CostModifierException::Absent;
+    };
+    all_consuming(terminated(parse_caster_turn_exception, opt(tag("."))))
+        .parse(exception)
+        .map_or(CostModifierException::Unparsed, |(_, filter)| {
+            CostModifierException::Spares(filter)
+        })
+}
+
+/// CR 112.2 + CR 102.1 + CR 805.4a: in "during its controller's turn" (Defense
+/// Grid) "its" is the spell, so the clause names the spells cast during their
+/// caster's turn, including a turn the caster's team shares.
+fn parse_caster_turn_exception(input: &str) -> OracleResult<'_, TargetFilter> {
+    delimited(
+        tag("during "),
+        value(ControllerRef::ActivePlayer, tag("its controller's")),
+        tag(" turn"),
+    )
+    .map(|scope| TargetFilter::Typed(TypedFilter::default().controller(scope)))
+    .parse(input)
 }
 
 /// CR 601.2f: the typed reading of a cost-modifier gate.
@@ -1804,14 +1900,15 @@ pub(crate) fn apply_raw_parenthetical_cant_cast_gate(
     }
 }
 
-/// CR 611.3a: Attach an optional parsed static gate to a prohibition static.
-/// When `gate_condition_text` is present but `parse_static_condition` declines,
-/// return `None` so the caller does not enforce the restriction unconditionally.
+/// CR 611.3a: Attach an optional parsed static gate to a static that must never
+/// be published without its printed gate (prohibitions, extra blocks, forced
+/// blocks). When `gate_condition_text` is present but `parse_static_condition` declines,
+/// return `None` so the caller does not enforce the static unconditionally.
 ///
 /// CR 118.12a: a condition this static's ENFORCEMENT POINT can never satisfy
 /// declines the same way — `parse_static_condition` accepts a bare
-/// `"you pay {N}"` as `UnlessPay`, and the prohibition modes this helper serves
-/// have no payment prompt (see [`accept_enforceable_condition`]).
+/// `"you pay {N}"` as `UnlessPay`, and the modes this helper serves have no
+/// payment prompt (see [`accept_enforceable_condition`]).
 pub(crate) fn attach_parsed_static_gate(
     def: StaticDefinition,
     gate_condition_text: Option<&str>,
@@ -1823,6 +1920,39 @@ pub(crate) fn attach_parsed_static_gate(
             let condition = accept_enforceable_condition(&def.mode, condition)?;
             Some(def.condition(condition))
         }
+    }
+}
+
+/// What a line turned out to be to [`parse_optionally_gated_static`].
+pub(crate) enum OptionallyGatedStatic {
+    /// Not the static `parse_body` reads, with or without a gate.
+    NotThisStatic,
+    /// That static behind a gate the engine can't read or enforce. CR 611.3a:
+    /// the caller must decline the line, never publish the static ungated.
+    UnreadableGate,
+    Parsed(Box<StaticDefinition>),
+}
+
+/// CR 611.3a: read a whole-line static that may carry a trailing "as long as
+/// <condition>" / "if <condition>" gate. `parse_body` reads the ungated
+/// sentence and nothing more. A printed leading gate ("As long as <condition>,
+/// …") arrives here already rewritten to the trailing form.
+pub(crate) fn parse_optionally_gated_static(
+    tp: &TextPair<'_>,
+    parse_body: impl Fn(&str) -> Option<StaticDefinition>,
+) -> OptionallyGatedStatic {
+    if let Some(def) = parse_body(tp.original) {
+        return OptionallyGatedStatic::Parsed(Box::new(def));
+    }
+    let Some((body, gate)) = split_trailing_gate_condition_with_body(tp) else {
+        return OptionallyGatedStatic::NotThisStatic;
+    };
+    match parse_body(body) {
+        None => OptionallyGatedStatic::NotThisStatic,
+        Some(def) => match attach_parsed_static_gate(def, Some(gate)) {
+            Some(def) => OptionallyGatedStatic::Parsed(Box::new(def)),
+            None => OptionallyGatedStatic::UnreadableGate,
+        },
     }
 }
 
@@ -1947,6 +2077,7 @@ fn rebind_scoped_designation_anaphor(condition: &mut StaticCondition, antecedent
         | StaticCondition::SourceIsEnchanted
         | StaticCondition::SourceIsMonstrous
         | StaticCondition::SourceIsHarnessed
+        | StaticCondition::SourceIsSolved
         | StaticCondition::SourceAttachedToCreature
         | StaticCondition::SourceMatchesFilter { .. }
         | StaticCondition::TopOfLibraryMatches { .. }
@@ -2069,7 +2200,7 @@ pub(crate) enum ConditionGatePolarity {
 ///   evaluates `false` at this enforcement point: `game::layers` hard-codes
 ///   `UnlessPay` (CR 118.12a) and `CastingAsVariant` (CR 702.34a) to `false`,
 ///   `AdditionalCostPaid` (CR 601.2f) is `false` with no in-flight cast, and
-///   `evaluate_condition` rejects a scoped-player designation anchor (CR 725.1)
+///   `evaluate_condition` rejects a scoped-player designation anchor (CR 726.1)
 ///   at its entry boundary. A marker that reads `true` therefore INVERTS the
 ///   very truth value that justified rejecting the leaf, turning a
 ///   coverage-honesty deferral into a rules-behavior change. The inert marker
@@ -2232,10 +2363,8 @@ pub(crate) fn gate_static_condition(
 /// Call sites (all fail-closed prohibition/permission gates):
 ///
 /// - [`attach_parsed_static_gate`] (this module) — the shared trailing-gate
-///   attach for prohibition statics.
+///   attach, which [`parse_optionally_gated_static`] also uses.
 /// - `oracle_static::dispatch`'s `"can't play lands … as long as X"` arm.
-/// - `oracle_static::dispatch`'s `"can block an additional creature … as long
-///   as X"` arm.
 pub(crate) fn accept_enforceable_condition(
     mode: &StaticMode,
     condition: StaticCondition,
@@ -2294,9 +2423,9 @@ pub(crate) fn accept_enforceable_condition(
 ///   and the whole-predicate `Continuous` default beneath it that carries the
 ///   trailing `"unless"` rider (Heroic Defiance).
 /// - `oracle_static::grammar::parse_enchanted_equipped_predicate`'s PATTERN 3b
-///   source-hosted restriction companion, which gates a peeled "Otherwise"
-///   restriction conjunct on the complement of the head condition (Burden of
-///   Proof).
+///   "Otherwise" companions, grants and source-hosted restrictions alike, which
+///   it gates on the complement of the head condition (Burden of Proof, Bonds of
+///   Faith).
 pub(crate) fn attach_gated_condition(
     def: &mut StaticDefinition,
     condition: StaticCondition,

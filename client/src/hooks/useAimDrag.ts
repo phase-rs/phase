@@ -44,6 +44,7 @@ export function useAimDrag(options: AimOptions) {
     };
     if (!fresh()) return;
 
+    let claimed: string | null = null;
     const release = () => {
       if (owner !== null && heldOwners.current.delete(owner)) {
         useUiStore.getState().releaseCardGestureHold(owner);
@@ -56,7 +57,7 @@ export function useAimDrag(options: AimOptions) {
       window.removeEventListener("pointercancel", pointerCancel, true);
       window.removeEventListener("pointerdown", secondPointer, true);
       window.removeEventListener("blur", cancel);
-      window.removeEventListener("keydown", key, true);
+      if (claimed === null) window.removeEventListener("keydown", key, true);
       document.removeEventListener("visibilitychange", visibility);
       unsubscribeGame();
       unsubscribeUi();
@@ -105,11 +106,28 @@ export function useAimDrag(options: AimOptions) {
     };
     const pointerCancel = (e: PointerEvent) => { if (e.pointerId === pointerId) cancel(); };
     const secondPointer = (e: PointerEvent) => { if (e.pointerId !== pointerId) cancel(); };
+    // The Escape that ends a drag belongs to it until the key comes up. Otherwise its auto-repeats
+    // go on to close whatever holds the drag, or reach the game shortcuts. The listener stays where
+    // it was installed, so it also runs before that of a menu opened by keyboard during the drag. A
+    // fresh press ends the claim too, in case the keyup was lost (the window was left).
     const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      const code = e.code || e.key;
+      if (claimed !== null) {
+        if (code !== claimed) return;
+        if (!e.repeat) { endClaim(); return; }
+      } else {
+        if (e.key !== "Escape") return;
+        claimed = code;
+        window.addEventListener("keyup", keyUp, true);
+        cancel();
+      }
       e.preventDefault();
-      e.stopPropagation();
-      cancel();
+      e.stopImmediatePropagation();
+    };
+    const keyUp = (e: KeyboardEvent) => { if ((e.code || e.key) === claimed) endClaim(); };
+    const endClaim = () => {
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("keyup", keyUp, true);
     };
     const visibility = () => { if (document.hidden) cancel(); };
     const unsubscribeGame = useGameStore.subscribe(() => { if (!fresh()) cancel(); });

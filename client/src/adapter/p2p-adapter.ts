@@ -43,6 +43,7 @@ import {
   isActionRejection,
   nextSnapshotSeq,
 } from "./types";
+import { arrivedNow, noteAdapterEvent } from "../animation/announcedEvents";
 import { boundedSleeveInput } from "./sleeve-input";
 import {
   createHostSessionOwner,
@@ -322,14 +323,23 @@ function withTimeout<T>(promise: Promise<T>, ms: number, onTimeout: () => Error)
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+function remapSeatMap<T>(source: Map<PlayerId, T>, remapping: Array<[number, number]>): Map<PlayerId, T> {
+  const remapped = new Map<PlayerId, T>();
+  for (const [pid, value] of source.entries()) {
+    const mapped = remapping.find(([oldPid]) => oldPid === pid)?.[1] ?? pid;
+    remapped.set(mapped, value);
+  }
+  return remapped;
+}
+
 /**
  * Local-only multiplexor for a native authoritative P2P host. There is one
  * loopback socket for every human P2P seat; the server authenticates each
  * action from that socket while PeerJS remains the guest-facing transport.
  */
 export class NativeP2PBridge {
-  private readonly clients = new Map<PlayerId, WebSocketAdapter>();
-  private readonly playerTokens = new Map<PlayerId, string>();
+  private clients = new Map<PlayerId, WebSocketAdapter>();
+  private playerTokens = new Map<PlayerId, string>();
   private readonly latestViews = new Map<PlayerId, NativeViewerUpdate>();
   private readonly terminalDeliveries = new Map<PlayerId, FullTerminalDelivery>();
   private readonly pendingViews = new Map<number, Map<PlayerId, NativeSeatReport>>();
@@ -512,6 +522,13 @@ export class NativeP2PBridge {
 
   async applySeatMutation(mutation: SeatMutation): Promise<void> {
     await this.clientFor(0).sendSeatMutation(mutation);
+  }
+
+  /** Follow a pregame renumbering. A moved client learns its new seat only from
+   * `GameStarted`, and `start` waits until every key here has reported. */
+  reseatGuests(remapping: Array<[number, number]>): void {
+    this.clients = remapSeatMap(this.clients, remapping);
+    this.playerTokens = remapSeatMap(this.playerTokens, remapping);
   }
 
   async submitAction(action: GameAction, playerId: PlayerId): Promise<SubmitResult> {
@@ -1356,8 +1373,10 @@ function isDeckListPlayerShape(x: unknown): x is DeckListPayload["player"] {
  *   disconnect dialog, or an explicit pause request). Released by host or by
  *   the dropped player reconnecting (see plan §6 DisconnectChoiceDialog
  *   semantics). Blocks `submitAction`.
+ * - `not-started`: the lobby, and a browser game whose Start may yet be taken back. No play
+ *   reaches the engine until `commitStart` (or resuming a started game) ends it.
  */
-type GameRunState = "running" | "paused-disconnect" | "paused-manual" | "terminal";
+type GameRunState = "not-started" | "running" | "paused-disconnect" | "paused-manual" | "terminal";
 
 interface BrowserTransition {
   result: SubmitResult;
@@ -1368,6 +1387,12 @@ interface ProjectedBrowserTransition {
   snapshot: ViewerSnapshot;
   events: GameEvent[];
   fresh: boolean;
+}
+
+/** What a browser start publishes, read before the start is committed. */
+interface PreparedStart {
+  seatView: SeatView;
+  setups: Map<PlayerId, { projected: ProjectedBrowserTransition } | { error: unknown }>;
 }
 
 /** Default grace window for guest auto-reconnect, in milliseconds. */
@@ -1450,7 +1475,7 @@ const RECONNECT_STEADY_STATE_MS = 60_000;
  * At the worker boundary it would have been, which is exactly why "notify" won
  * there.
  *
- * The code is `P2P_ERROR`, not `ENGINE_UNRESPONSIVE`: the latter is suppressed
+ * The code is `ACTION_OUTCOME_UNKNOWN`, not `ENGINE_UNRESPONSIVE`: the latter is suppressed
  * by `shouldShowActionError` in `dispatch.ts` and routes to `notifyEngineLost`,
  * the wrong surface for a peer that may simply be gone.
  *
@@ -1487,10 +1512,14 @@ function actionFailureFrame(
   if (error instanceof AdapterError && isActionRejection(error.rejection)) {
     return { type: "action_rejected", rejection: error.rejection, requestId };
   }
+  const code = error instanceof AdapterError ? error.code : undefined;
+  const delivery = code === AdapterErrorCode.ACTION_NOT_SENT ? "not-sent"
+    : code === "WS_CLOSED" ? "maybe-sent" : undefined;
   return {
     type: "action_failed",
     message: error instanceof Error ? error.message : String(error),
     requestId,
+    ...(delivery ? { delivery } : {}),
   };
 }
 
@@ -1573,7 +1602,7 @@ export function aiActorFromWaitingFor(
     );
   }
 
-  // CR 723.5: Under a turn-control effect (Emrakul, the Promised End / Worst
+  // CR 724.5: Under a turn-control effect (Emrakul, the Promised End / Worst
   // Fears / Mindslaver) the seat that must *submit* this decision is the
   // authorized submitter, NOT the semantic acting player
   // (`waiting_for.data.player`, which is the controlled seat). The engine is the
@@ -1584,7 +1613,7 @@ export function aiActorFromWaitingFor(
   // multiplayer. This mirrors the `aiController.ts` fix for #2012. With no
   // turn-control effect, `priority_player === data.player` for every
   // single-acting state, so this is a no-op.
-  // CR 805.5a + CR 723.5: on a shared-team priority window the parked
+  // CR 805.5a + CR 724.5: on a shared-team priority window the parked
   // representative is not the only seat that may act. Drive the first AI
   // AUTHORIZED ACTOR among the engine-authored pending decision bindings so
   // an AI teammate stays eligible while the window sits on its
@@ -1608,7 +1637,7 @@ export function aiActorFromWaitingFor(
         ?.authorized_actor ?? null
     );
   }
-  // CR 732.2a: LoopShortcut's data field is `proposer`, not `player`; route to
+  // CR 733.2a: LoopShortcut's data field is `proposer`, not `player`; route to
   // the engine-derived authorized submitter (priority_player) exactly like the
   // `player in` states so an AI-owned controller seat drives the declare.
   return "player" in waitingFor.data
@@ -1881,7 +1910,7 @@ export class P2PHostAdapter implements EngineAdapter {
   // A later explicit departure request must recheck Full authority before it
   // can submit another Concede after an unresolved transport outcome.
   private uncertainConcedeSeats = new Set<PlayerId>();
-  private gameRunState: GameRunState = "running";
+  private gameRunState: GameRunState = "not-started";
   /** Monotonic authority revision for WASM hosts; native hosts replace this
    * with the local phase-server's revision before fan-out. */
   private authoritativeRevision = 0;
@@ -1976,6 +2005,8 @@ export class P2PHostAdapter implements EngineAdapter {
   private rejectPregameReady!: (err: unknown) => void;
   private pregameReady!: Promise<void>;
   private allowPartialStart = false;
+  /** The seats filled when the host pressed Start; a partial start refuses if one has since emptied. */
+  private seatsFilledAtStart = new Set<PlayerId>();
 
   /**
    * Identifier used as the key when this adapter writes its resume
@@ -2242,12 +2273,12 @@ export class P2PHostAdapter implements EngineAdapter {
       this.armResumeGrace(pid);
     }
     // Mid-game resume: the game is paused until at least one guest
-    // reconnects. Pre-game resume (lobby): state stays "running" since
+    // reconnects. Pre-game resume (lobby): state stays "not-started" since
     // `initializeGame` hasn't been called yet.
     if (this.nativeAiDriverFault !== null) {
       this.gameRunState = "terminal";
-    } else if (this.gameStarted && this.disconnectedSeats.size > 0) {
-      this.gameRunState = "paused-disconnect";
+    } else if (this.gameStarted) {
+      this.gameRunState = this.disconnectedSeats.size > 0 ? "paused-disconnect" : "running";
     }
   }
 
@@ -2491,6 +2522,28 @@ export class P2PHostAdapter implements EngineAdapter {
     if (this.disposed) throw hostDisposedError();
   }
 
+  // CR 733.1 + CR 733.2a: a key edge is not a game choice (an action or a pass), so a pause that holds plays admits it.
+  private runStateRefusal(action: GameAction, message: string): AdapterError | null {
+    const paused = this.gameRunState === "paused-disconnect" || this.gameRunState === "paused-manual";
+    if (this.gameRunState === "running" || (action.type === "SetLoopRecordingKey" && paused)) return null;
+    const code = action.type === "CancelAutoPass" && paused
+      ? AdapterErrorCode.ACTION_NOT_SENT
+      : "P2P_PAUSED";
+    return new AdapterError(code, message, true);
+  }
+
+  /** Whether this host may submit `action` into the engine now: `null` when it may. */
+  private hostRefusal(action: GameAction): AdapterError | null {
+    if (this.disposed) return hostDisposedError();
+    if (!this.ownsAuthority()) return new AdapterError("P2P_ERROR", "Host session superseded", true);
+    return this.runStateRefusal(action, `Cannot submit action while game state is ${this.gameRunState}`);
+  }
+
+  private assertHostAdmits(action: GameAction): void {
+    const refusal = this.hostRefusal(action);
+    if (refusal) throw refusal;
+  }
+
   /**
    * Abandon an in-flight init/start that a `dispose()` overtook, leaving
    * nothing owning the engine.
@@ -2582,6 +2635,8 @@ export class P2PHostAdapter implements EngineAdapter {
     result: SubmitResult,
     browserMutation = this.nativeBridge === null,
   ): BrowserTransition {
+    // The host's own board is read later; a guest may drop out in between.
+    arrivedNow(result.events);
     if (browserMutation) this.browserMutationGeneration += 1;
     const transition = { result, generation: this.browserMutationGeneration };
     if (browserMutation && result.events.some((event) => event.type === "GameOver")) {
@@ -2631,8 +2686,20 @@ export class P2PHostAdapter implements EngineAdapter {
    */
   startNow(): void {
     this.allowPartialStart = true;
+    this.seatsFilledAtStart = new Set(this.pregameSeatState.seats.flatMap((seat, index) =>
+      seat.type === "WaitingHuman" ? [] : [index]));
     const resolvers = this.guestDeckResolvers.splice(0);
     for (const r of resolvers) r();
+  }
+
+  /** The seat a guest's token holds now. A queued operation looks it up when it runs, because an
+   * earlier seat removal can renumber or drop the guest it was queued for. */
+  private seatForToken(token: string | undefined): PlayerId | undefined {
+    if (token === undefined) return undefined;
+    for (const [pid, seatToken] of this.playerTokens) {
+      if (seatToken === token) return pid;
+    }
+    return undefined;
   }
 
   private enqueuePregameOp<T>(work: () => Promise<T>): Promise<T> {
@@ -2648,15 +2715,6 @@ export class P2PHostAdapter implements EngineAdapter {
       }
     }
     return null;
-  }
-
-  private remapSeatMap<T>(source: Map<PlayerId, T>, remapping: Array<[number, number]>): Map<PlayerId, T> {
-    const remapped = new Map<PlayerId, T>();
-    for (const [pid, value] of source.entries()) {
-      const mapped = remapping.find(([oldPid]) => oldPid === pid)?.[1] ?? pid;
-      remapped.set(mapped, value);
-    }
-    return remapped;
   }
 
   private remapSeatSet(source: Set<PlayerId>, remapping: Array<[number, number]>): Set<PlayerId> {
@@ -2755,14 +2813,18 @@ export class P2PHostAdapter implements EngineAdapter {
       }
 
       if (result.delta.renumbering) {
-        const { remapping } = result.delta.renumbering;
-        this.guestSessions = this.remapSeatMap(this.guestSessions, remapping);
-        this.guestDecks = this.remapSeatMap(this.guestDecks, remapping);
-        this.aiDecks = this.remapSeatMap(this.aiDecks, remapping);
-        this.playerTokens = this.remapSeatMap(this.playerTokens, remapping);
-        this.guestNames = this.remapSeatMap(this.guestNames, remapping);
-        this.disconnectedSeats = this.remapSeatMap(this.disconnectedSeats, remapping);
+        const { removedIndex, remapping } = result.delta.renumbering;
+        this.guestSessions = remapSeatMap(this.guestSessions, remapping);
+        this.guestDecks = remapSeatMap(this.guestDecks, remapping);
+        this.aiDecks = remapSeatMap(this.aiDecks, remapping);
+        this.playerTokens = remapSeatMap(this.playerTokens, remapping);
+        this.guestNames = remapSeatMap(this.guestNames, remapping);
+        this.disconnectedSeats = remapSeatMap(this.disconnectedSeats, remapping);
         this.eliminatedSeats = this.remapSeatSet(this.eliminatedSeats, remapping);
+        // Start may already have been pressed while this removal was waiting.
+        this.seatsFilledAtStart.delete(removedIndex);
+        this.seatsFilledAtStart = this.remapSeatSet(this.seatsFilledAtStart, remapping);
+        this.nativeBridge?.reseatGuests(remapping);
       }
 
       this.pregameSeatState = result.state;
@@ -2813,31 +2875,16 @@ export class P2PHostAdapter implements EngineAdapter {
       if (!state || typeof state !== "object" || !("waiting_for" in state)) {
         return advanced;
       }
-      const waitingFor = state.waiting_for;
-      if (!waitingFor || typeof waitingFor !== "object") {
-        return advanced;
-      }
-      if (!("data" in waitingFor) || !waitingFor.data) {
-        return advanced;
-      }
-      const actor = aiActorFromWaitingFor(
-        waitingFor as WaitingFor,
-        this.pregameSeatState.seats,
-        state.priority_player,
-        state.derived?.priority_decision_bindings,
-        state.derived?.declare_attackers_decision_bindings,
-      );
-      if (actor == null) {
-        return advanced;
-      }
-      const aiSeat = this.pregameSeatState.seats[actor];
-      if (!aiSeat || aiSeat.type !== "Ai") {
-        return advanced;
-      }
-      const proposal = await this.wasm.getAiActionProposal(aiSeat.data.difficulty, actor);
+      // CR 733.2a: under Tournament loop detection an AI seat reports its loop-recording key
+      // as a human client does, whether or not it owns the pending decision.
+      const proposal = (state.loop_detection?.type === "Tournament"
+        ? await this.wasm.getAiLoopKeyProposal(this.aiSeatIndices())
+        : null) ?? await this.aiDecisionProposal(state);
       if (!proposal) {
         return advanced;
       }
+      // The reads above may have outlived this host's lease or run state; a refusal ends the loop as at its top.
+      if (this.hostRefusal(proposal.action)) return advanced;
       const outcome = await this.wasm.submitAiActionProposal(proposal);
       if (outcome.status === "stale") {
         staleRetries += 1;
@@ -2866,6 +2913,30 @@ export class P2PHostAdapter implements EngineAdapter {
     }
   }
 
+  /** The engine seats of this room the host runs as AI. */
+  private aiSeatIndices(): number[] {
+    const seats = this.pregameSeatState.seats;
+    return seats.flatMap((seat, index) => (seat?.type === "Ai" ? [remapArchenemySeat(seats, index)] : []));
+  }
+
+  /** The engine's proposal for the AI seat that owns the pending decision, if any. */
+  private async aiDecisionProposal(state: GameState): Promise<AiActionProposal | null> {
+    const waitingFor = state.waiting_for;
+    if (!waitingFor || typeof waitingFor !== "object") return null;
+    if (!("data" in waitingFor) || !waitingFor.data) return null;
+    const actor = aiActorFromWaitingFor(
+      waitingFor as WaitingFor,
+      this.pregameSeatState.seats,
+      state.priority_player,
+      state.derived?.priority_decision_bindings,
+      state.derived?.declare_attackers_decision_bindings,
+    );
+    if (actor == null) return null;
+    const aiSeat = this.pregameSeatState.seats[actor];
+    if (!aiSeat || aiSeat.type !== "Ai") return null;
+    return this.wasm.getAiActionProposal(aiSeat.data.difficulty, actor);
+  }
+
   onEvent(listener: P2PAdapterEventListener): () => void {
     this.listeners.push(listener);
     return () => {
@@ -2874,6 +2945,7 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   private emit(event: P2PAdapterEvent): void {
+    noteAdapterEvent(event);
     for (const listener of this.listeners) {
       listener(event);
     }
@@ -3582,7 +3654,7 @@ export class P2PHostAdapter implements EngineAdapter {
       this.syncLobbyMetadata(!draftRoom && reservationToken ? [reservationToken] : []);
 
       if (this.formatConfig) {
-        void this.validateGuestDeck(pid, guestDeck);
+        void this.validateGuestDeck(token, guestDeck);
       }
 
       if (this.firstWaitingSeat() === null) {
@@ -3656,13 +3728,14 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   private async validateGuestDeck(
-    pid: PlayerId,
+    token: string,
     deck: DeckListPayload["player"],
   ): Promise<void> {
     await this.enqueuePregameOp(async () => {
       if (!this.ownsAuthority()) return;
       if (this.gameStarted) return;
-      if (this.pregameSeatState.seats[pid]?.type !== "JoinedHuman") return;
+      const pid = this.seatForToken(token);
+      if (pid === undefined || this.pregameSeatState.seats[pid]?.type !== "JoinedHuman") return;
 
       try {
         // This is a SECURITY GATE, not a UI hint: a guest whose deck fails is
@@ -3765,6 +3838,61 @@ export class P2PHostAdapter implements EngineAdapter {
     return this.enqueuePregameOp(() => this.startPregameGameInner());
   }
 
+  /**
+   * A dropped guest's seat is released by a queued operation, so a Start queued ahead of it
+   * still finds the seat taken. A resumed host's guests count as away, not dropped, and a
+   * draft room holds its guest's seat.
+   */
+  private assertSeatedGuestsConnected(): void {
+    if (this.draftRoom) return;
+    const dropped = this.pregameSeatState.seats.some((seat, pid) =>
+      seat.type === "JoinedHuman" && !this.guestSessions.has(pid) && !this.disconnectedSeats.has(pid));
+    if (dropped) {
+      throw new AdapterError("P2P_ERROR", i18n.t("multiplayer:p2pPlayerLeftDuringStart"), false);
+    }
+  }
+
+  /** Takes an installed browser game back, so the lobby can start again. */
+  private async takeBackStart(owner: HostSessionOwner): Promise<void> {
+    // `dispose()` saw the claim and already handed the engine back. Clearing it again could
+    // destroy a newer game.
+    if (this.disposed) throw new AdapterError("P2P_ERROR", "Host session disposed during start", true);
+    if (sharedEngineHost === this.engineClaim) sharedEngineHost = null;
+    if (this.wasmHostOwner === owner) this.wasmHostOwner = null;
+    this.pendingBrowserTerminalTransition = null;
+    await this.wasm.clearHostedGame(owner);
+  }
+
+  /** The lobby is over and plays are admitted. */
+  private commitStart(): void {
+    this.gameStarted = true;
+    this.pregameSeatState.gameStarted = true;
+    this.gameRunState = "running";
+  }
+
+  private async readStartedSeatView(): Promise<SeatView> {
+    return await this.wasm.projectSeatView(
+      JSON.stringify({ ...this.pregameSeatState, gameStarted: true }),
+    ) as SeatView;
+  }
+
+  /** Reads what the started game sends. A failed view is kept for its seat: it must not cost the other guests theirs. */
+  private async readStart(transition: BrowserTransition): Promise<PreparedStart> {
+    const seatView = await this.readStartedSeatView();
+    const setups: PreparedStart["setups"] = new Map();
+    for (const pid of [...this.guestSessions.keys()]) {
+      try {
+        const projected = await this.projectTransitionForViewer(
+          pid, transition.result.events, transition.generation,
+        );
+        setups.set(pid, { projected });
+      } catch (error) {
+        setups.set(pid, { error });
+      }
+    }
+    return { seatView, setups };
+  }
+
   private async startPregameGameInner(): Promise<SubmitResult> {
       this.assertNotDisposed();
       if (!this.ownsAuthority()) {
@@ -3775,10 +3903,17 @@ export class P2PHostAdapter implements EngineAdapter {
       }
       const allowPartialStart = this.allowPartialStart;
       this.allowPartialStart = false;
+      const seatsFilledAtStart = this.seatsFilledAtStart;
+      this.seatsFilledAtStart = new Set();
       const hasWaitingSeats = this.pregameSeatState.seats.some((seat) => seat.type === "WaitingHuman");
       if (hasWaitingSeats && !allowPartialStart) {
         throw new AdapterError("P2P_ERROR", "Fill or remove all open seats before starting", false);
       }
+      // A seat emptied after Start would renumber every later seat in the compacted engine order.
+      if (allowPartialStart && [...seatsFilledAtStart].some((seat) => this.pregameSeatState.seats[seat]?.type === "WaitingHuman")) {
+        throw new AdapterError("P2P_ERROR", i18n.t("multiplayer:p2pPlayerLeftDuringStart"), false);
+      }
+      this.assertSeatedGuestsConnected();
 
       const hostDeck = this.hostDeckData as DeckListPayload;
       const orderedOpponents: DeckListPayload["player"][] = [];
@@ -3816,10 +3951,17 @@ export class P2PHostAdapter implements EngineAdapter {
       }
 
       if (this.nativeBridge) {
-        this.gameStarted = true;
-        this.nativeInitialSetupPending = true;
         this.pregameSeatState.gameStarted = true;
         await this.refreshPregameSeatView();
+        try {
+          this.assertSeatedGuestsConnected();
+        } catch (err) {
+          this.pregameSeatState.gameStarted = false;
+          throw err;
+        }
+        // Nothing yields from here until the bridge sends Start.
+        this.commitStart();
+        this.nativeInitialSetupPending = true;
 
         const allNames = this.playerNamesForSeats();
         this.emit({ type: "playerIdentity", playerId: 0, playerNames: allNames });
@@ -3888,7 +4030,8 @@ export class P2PHostAdapter implements EngineAdapter {
       // the wrong player (or tripping the engine's past-the-edge gate with
       // a seat number from the wrong numbering).
       if (formatConfigForInit && isArchenemyFamilyFormat(formatConfigForInit.format)) {
-        const picked = formatConfigForInit.archenemy_player ?? 0;
+        // Removing a lobby seat renumbers the pick in the seat state, not in this.formatConfig.
+        const picked = this.pregameSeatState.format.archenemy_player ?? 0;
         const remapped = remapArchenemySeat(this.pregameSeatState.seats, picked);
         if (remapped < 0) {
           throw new AdapterError(
@@ -3901,6 +4044,8 @@ export class P2PHostAdapter implements EngineAdapter {
       }
 
       if (this.disposed) await this.bailDisposed(false, "start");
+      // The Horde seating query above yields.
+      this.assertSeatedGuestsConnected();
       // The occupancy test, the install, and the multiplayer claim are one
       // engine call. `initializeMultiplayerHostGame` refuses an engine that
       // already holds a game and claims the flag on the line after it installs
@@ -3953,23 +4098,39 @@ export class P2PHostAdapter implements EngineAdapter {
         throw new AdapterError("P2P_ERROR", "Host session superseded", true);
       }
       sharedEngineHost = this.engineClaim;
+      let prepared: PreparedStart;
       if (this.draftRoom) {
         const snapshot = this.buildPersistedSession();
         if (!snapshot) throw new Error("Draft room has no persistence binding");
+        // A draft room holds its guest's seat, so that guest's first view is read when it is sent.
+        prepared = { seatView: await this.readStartedSeatView(), setups: new Map() };
         const state = JSON.parse(await this.wasm.exportPersistenceState()) as PersistedGameState;
         await saveDraftRoomHostStrict({
           ...snapshot, gameStarted: true,
           seatState: { ...this.pregameSeatState, gameStarted: true },
         }, () => this.ownsAuthority() && !this.disposed, state);
+      } else {
+        try {
+          prepared = await this.readStart(transition);
+          // Nothing yields from these checks to the commit. A guest without `game_setup` has no
+          // token to come back with: one who dropped by now must be let out of the lobby, not
+          // held as away in a started game.
+          if (!this.ownsAuthority()) throw new AdapterError("P2P_ERROR", "Host session superseded", true);
+          this.assertNotDisposed();
+          this.assertSeatedGuestsConnected();
+        } catch (err) {
+          await this.takeBackStart(owner);
+          throw err;
+        }
       }
-      this.gameStarted = true;
-      this.pregameSeatState.gameStarted = true;
+      // Nothing yields from here until `game_setup` is queued.
+      this.commitStart();
       if (this.draftRoom && !this.guestSessions.has(1)) {
         this.armResumeGrace(1);
         this.gameRunState = "paused-disconnect";
         this.announceSeatAway(1);
       }
-      await this.refreshPregameSeatView();
+      this.pregameSeatView = prepared.seatView;
       this.saveSession();
 
       const allNames = this.playerNamesForSeats();
@@ -3984,10 +4145,13 @@ export class P2PHostAdapter implements EngineAdapter {
       const revision = ++this.authoritativeRevision;
       let setupFailure: unknown = null;
       await this.enqueueDelivery(async () => {
-        for (const [pid, session] of this.guestSessions) {
+        // Every frame leaves at once, so no guest waits for another's.
+        await Promise.all([...this.guestSessions].map(async ([pid, session]) => {
           const token = this.playerTokens.get(pid)!;
           try {
-            const projected = await this.projectTransitionForViewer(
+            const setup = prepared.setups.get(pid);
+            if (setup && "error" in setup) throw setup.error;
+            const projected = setup?.projected ?? await this.projectTransitionForViewer(
               pid,
               transition.result.events,
               transition.generation,
@@ -4002,7 +4166,7 @@ export class P2PHostAdapter implements EngineAdapter {
             if (this.draftRoom) session.close("Draft room setup could not be delivered");
             setupFailure ??= err;
           }
-        }
+        }));
       });
       // Isolation buys the LATER seats their frame; it must not also buy
       // silence. Before it, the throw reached the host. A seat that never got
@@ -4105,23 +4269,12 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   async submitAction(action: GameAction, actor: PlayerId): Promise<SubmitResult> {
-    // Host's own UI submissions: `actor` is the host's local PlayerId (the
-    // caller — gameStore — derived it from `getPlayerId()`). The host is
+    // Host's own UI submissions: `actor` is the host's local PlayerId. The host is
     // the trust boundary for its own actions; the engine's guard still
     // verifies the actor against `authorized_submitter(state)`.
-    this.assertNotDisposed();
-    if (!this.ownsAuthority()) {
-      throw new AdapterError("P2P_ERROR", "Host session superseded", true);
-    }
+    this.assertHostAdmits(action);
     if (this.concedingSeats.has(actor)) {
       throw new AdapterError("P2P_PAUSED", "Player departure is in progress", true);
-    }
-    if (this.gameRunState !== "running") {
-      throw new AdapterError(
-        "P2P_PAUSED",
-        `Cannot submit action while game state is ${this.gameRunState}`,
-        true,
-      );
     }
     const transition = await this.applyBrowserAction(action, actor);
     if (isZeroCountDebugCreate(action)) return transition.result;
@@ -4165,7 +4318,7 @@ export class P2PHostAdapter implements EngineAdapter {
    * view through the native revision barrier (`handleNativeRevision`), which
    * presents its events and log to the host and fans the revision out to the
    * guests. That barrier is the saying's one presenter: returning the same
-   * events here would commit them to the host's history twice, while carrying
+   * events here would hand the store the same events twice, while carrying
    * the sidecar's delivery disposition tells dispatch whether the board was
    * delivered, withheld, overtaken, or a no-op.
    */
@@ -6148,6 +6301,7 @@ export class P2PHostAdapter implements EngineAdapter {
 
   /** Run one browser takeback call for `pid` and publish what the engine replied. */
   private async answerTakeback(pid: PlayerId, call: () => Promise<TakebackReply>): Promise<void> {
+    if (this.gameRunState === "not-started") return;
     let reply: TakebackReply;
     try {
       reply = await call();
@@ -6748,10 +6902,11 @@ export class P2PHostAdapter implements EngineAdapter {
           }
           return;
         }
-        if (this.gameRunState !== "running") {
+        const refusal = this.runStateRefusal(msg.action, `Game ${this.gameRunState}`);
+        if (refusal) {
           const session = this.guestSessions.get(pid);
           if (session) {
-            this.sendSayingFailure(session, msg.action, `Game ${this.gameRunState}`, requestId);
+            this.sendSayingFailure(session, msg.action, refusal, requestId);
           }
           return;
         }
@@ -6777,8 +6932,7 @@ export class P2PHostAdapter implements EngineAdapter {
           appliedAction = action;
           transition = await this.applyBrowserAction(action, pid);
         } catch (err) {
-          // The engine refused the action: nothing applied, so this — and only
-          // this — is an action failure the guest must hear about. Reply to the
+          // The submission failed or lost its upstream reply. Reply to the
           // submitting session even if the seat has reconnected: a deferred
           // refusal must never be routed to a replacement session reusing the
           // id (a closed session drops it, which is the point).
@@ -6909,7 +7063,7 @@ export class P2PHostAdapter implements EngineAdapter {
         // machine rejects anything stale, duplicate, early or late — so a guest can
         // claim neither a win nor a timestamp. An eliminated or paused seat's click
         // is simply dropped.
-        if (this.eliminatedSeats.has(pid)) return;
+        if (this.eliminatedSeats.has(pid) || this.gameRunState === "not-started") return;
         if (this.nativeBridge) {
           // The native server owns the contest: relay on the seat's own authenticated
           // loopback socket, after the same well-formedness gate the engine relies on.
@@ -7058,19 +7212,22 @@ export class P2PHostAdapter implements EngineAdapter {
 
     if (!this.gameStarted) {
       if (this.draftRoom) return;
+      const token = this.playerTokens.get(pid);
       void this.enqueuePregameOp(async () => {
         if (!this.ownsAuthority()) return;
+        const seat = this.seatForToken(token);
+        if (seat === undefined) return;
         if (this.gameStarted) return;
-        await this.releaseNativePregameSeat(pid, "disconnect");
+        await this.releaseNativePregameSeat(seat, "disconnect");
         if (!this.ownsAuthority()) return;
         // Pre-game disconnect: free the seat back to the lobby. Drop the token
         // (no reconnect path before game start). The seat number is reused via
         // `nextSeat` rewind so the next joiner takes the same slot.
-        this.playerTokens.delete(pid);
-        this.guestDecks.delete(pid);
-        this.guestNames.delete(pid);
-        this.pregameSeatState.seats[pid] = { type: "WaitingHuman" };
-        this.pregameSeatState.tokens[pid] = "";
+        this.playerTokens.delete(seat);
+        this.guestDecks.delete(seat);
+        this.guestNames.delete(seat);
+        this.pregameSeatState.seats[seat] = { type: "WaitingHuman" };
+        this.pregameSeatState.tokens[seat] = "";
         await this.refreshPregameSeatView();
         this.saveSession();
         this.broadcastSeatSnapshot();
@@ -7108,7 +7265,30 @@ export class P2PHostAdapter implements EngineAdapter {
     // ordinary inactivity timeout instead of pausing for the reconnect grace.
     // A concession already in flight owns the seat's socket until it settles.
     if (!this.concedingSeats.has(pid)) this.nativeBridge?.suspendGuest(pid);
+    this.releaseAwaySeatLoopKey(pid);
     this.announceSeatAway(pid);
+  }
+
+  /**
+   * CR 733.2a: an away seat cannot hold its loop-recording key, so the engine's key writer
+   * releases it. A native host's server does this when the suspended seat's socket closes.
+   */
+  private releaseAwaySeatLoopKey(pid: PlayerId): void {
+    if (this.nativeBridge) return;
+    const release: GameAction = { type: "SetLoopRecordingKey", data: { key: "Released" } };
+    const traceError = (err: unknown) => {
+      traceAdapter("Host", "away-seat-loop-key-release-error", {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    };
+    // Queued so a reconnect handoff for this seat, which queues behind it, reads the engine after the release is posted.
+    void this.enqueueDelivery(async () => {
+      // The engine owns the mode; a resumed host's `matchConfig` comes from a URL that may omit it.
+      if ((await this.wasm.getState())?.loop_detection?.type !== "Tournament") return;
+      this.assertHostAdmits(release);
+      // Posted here but not awaited: `applyBrowserMutation` can enqueue a delivery, which would wait on this one.
+      void this.applyBrowserMutation(() => this.wasm.submitAction(release, pid)).catch(traceError);
+    }).catch(traceError);
   }
 
   publishPendingDisconnect(listener: P2PAdapterEventListener): void {
@@ -7152,6 +7332,7 @@ export class P2PHostAdapter implements EngineAdapter {
       this.armResumeGrace(pid);
       if (this.gameRunState === "running") this.gameRunState = "paused-disconnect";
       this.nativeBridge?.suspendGuest(pid);
+      this.releaseAwaySeatLoopKey(pid);
       this.announceSeatAway(pid);
     }
     // A resumed host loads the persisted cache as-is.
@@ -7410,6 +7591,10 @@ export class P2PHostAdapter implements EngineAdapter {
         throw hostDisposedError();
       }
     }
+    // A resumed lobby's guest can dial back while Start is still undecided.
+    if (this.gameRunState === "not-started") {
+      throw new AdapterError("P2P_ERROR", "Game has not started", true);
+    }
     while (this.ownsAuthority()) {
       const revision = this.authoritativeRevision;
       const generation = this.browserMutationGeneration;
@@ -7504,7 +7689,7 @@ export class P2PHostAdapter implements EngineAdapter {
     origin: "kick" | "conceded",
   ): Promise<"committed" | "definite_non_commit" | "unknown" | "in_progress" | "inactive"> {
     if (this.disposed || !this.ownsAuthority()) return "inactive";
-    if (this.eliminatedSeats.has(pid)) return "inactive";
+    if (this.gameRunState === "not-started" || this.eliminatedSeats.has(pid)) return "inactive";
     const retryingUncertain = this.uncertainConcedeSeats.has(pid);
     if (this.concedingSeats.has(pid) && !retryingUncertain) return "in_progress";
     // Consume the single retry permit before the first await, so an overlapping
@@ -7732,6 +7917,8 @@ export class P2PHostAdapter implements EngineAdapter {
    */
   async kickPlayer(pid: PlayerId, reason: string = "Kicked by host"): Promise<void> {
     if (!this.ownsAuthority()) return;
+    // A lobby seat is emptied by a seat mutation; only a draft room closes on a kick before Start.
+    if (this.gameRunState === "not-started" && !this.draftRoom) return;
     if (this.concedingSeats.has(pid) && !this.uncertainConcedeSeats.has(pid)) return;
     if (this.draftRoom) await this.closeDraftRoomReservation();
     const token = this.playerTokens.get(pid);
@@ -7782,7 +7969,7 @@ export class P2PHostAdapter implements EngineAdapter {
    * fires; only the auto-concede timer is cancelled.
    */
   holdForReconnect(pid: PlayerId): void {
-    if (!this.ownsAuthority()) return;
+    if (!this.ownsAuthority() || this.gameRunState === "not-started") return;
     const grace = this.disconnectedSeats.get(pid);
     if (grace) {
       if (grace.timer !== null) clearTimeout(grace.timer);
@@ -7840,7 +8027,7 @@ type PendingSubmissionOutcome =
 const actionNotSentError = () =>
   new AdapterError(AdapterErrorCode.ACTION_NOT_SENT, "Failed to send action", true);
 const actionInDoubtError = () =>
-  new AdapterError("P2P_ERROR", "Host disconnected while submitting an action", true);
+  new AdapterError(AdapterErrorCode.ACTION_OUTCOME_UNKNOWN, "Host disconnected while submitting an action", true);
 
 /**
  * Guest-side P2P adapter. Maintains the `Peer` reference for auto-reconnect,
@@ -7974,6 +8161,7 @@ export class P2PGuestAdapter implements EngineAdapter {
   }
 
   private emit(event: P2PAdapterEvent): void {
+    noteAdapterEvent(event);
     for (const listener of this.listeners) {
       listener(event);
     }
@@ -8121,7 +8309,7 @@ export class P2PGuestAdapter implements EngineAdapter {
     // as the engine `actor`. If this client were malicious and claimed
     // another identity, the host would detect the mismatch and drop the
     // action before touching the engine.
-    this.requireAuthenticatedSession();
+    this.requireAuthenticatedSession(AdapterErrorCode.ACTION_NOT_SENT);
     if (action.type === "SayPhrase") {
       return this.submitSaying(action);
     }
@@ -8264,7 +8452,7 @@ export class P2PGuestAdapter implements EngineAdapter {
     submission: InteractionSubmission,
     _actor: PlayerId,
   ): Promise<SubmitResult> {
-    this.requireAuthenticatedSession();
+    this.requireAuthenticatedSession(AdapterErrorCode.ACTION_NOT_SENT);
     return this.submitParked({
       type: "interaction",
       senderPlayerId: this.assignedPlayerId!,
@@ -8865,7 +9053,9 @@ export class P2PGuestAdapter implements EngineAdapter {
         break;
       }
       case "action_failed": {
-        const failure = new AdapterError("P2P_ERROR", msg.message, true);
+        const code = msg.delivery === "not-sent" ? AdapterErrorCode.ACTION_NOT_SENT
+          : msg.delivery === "maybe-sent" ? AdapterErrorCode.ACTION_OUTCOME_UNKNOWN : "P2P_ERROR";
+        const failure = new AdapterError(code, msg.message, true);
         if (!this.settlePendingSubmission({ kind: "reject", error: failure }, msg.requestId)
           && this.submissions.unmatched(msg.requestId).surfaces) {
           this.emit({ type: "operationFailed", message: msg.message });
@@ -9061,11 +9251,9 @@ export class P2PGuestAdapter implements EngineAdapter {
    *
    * A submission parked while one is already pending SETTLES the displaced one
    * (retryable rejection) instead of dropping the reference and leaving that
-   * caller's promise parked forever. Displacement is reachable:
-   * `dispatchInteraction` never touches `isAnimating`/`inFlightLocalAction`
-   * while `dispatchActionInternal` does, so an interaction submit can overlap
-   * an action submit, and two concurrent `dispatchInteraction` calls can
-   * displace each other.
+   * caller's promise parked forever. Displacement is reachable: a draft match's
+   * between-games command is submitted beside the dispatch queue, so it can
+   * overlap a queued submit.
    *
    * A late reply to the displaced submission cannot take its successor's slot:
    * the host echoes the request id on each completion, on the same session.
@@ -9075,7 +9263,7 @@ export class P2PGuestAdapter implements EngineAdapter {
     reject: (error: Error) => void,
   ): PendingSubmission {
     this.rejectPendingSubmission(new AdapterError(
-      "P2P_ERROR",
+      AdapterErrorCode.ACTION_OUTCOME_UNKNOWN,
       "Superseded by a later submission before the host replied",
       true,
     ));
@@ -9085,7 +9273,7 @@ export class P2PGuestAdapter implements EngineAdapter {
       if (!this.submissions.release(pending)) return;
       this.pendingSubmissionTimer = null;
       pending.reject(new AdapterError(
-        "P2P_ERROR",
+        AdapterErrorCode.ACTION_OUTCOME_UNKNOWN,
         "The host did not answer this action in time",
         true,
       ));
@@ -9146,13 +9334,13 @@ export class P2PGuestAdapter implements EngineAdapter {
     return this.session;
   }
 
-  private requireAuthenticatedSession(): PeerSession {
+  private requireAuthenticatedSession(errorCode: "P2P_ERROR" | typeof AdapterErrorCode.ACTION_NOT_SENT = "P2P_ERROR"): PeerSession {
     const session = this.currentAuthenticatedSession();
     if (session) return session;
     if (this.session === null) {
-      throw new AdapterError("P2P_ERROR", "Not connected to host", true);
+      throw new AdapterError(errorCode, "Not connected to host", true);
     }
-    throw new AdapterError("P2P_ERROR", "Not yet assigned a player ID", true);
+    throw new AdapterError(errorCode, "Not yet assigned a player ID", true);
   }
 
   private handleHostDisconnect(session: PeerSession): void {

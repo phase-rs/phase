@@ -7,7 +7,6 @@ import type {
 } from "../../adapter/types";
 import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory";
 import {
-  buildGrantedKeywordSources,
   buildPTSources,
   formatPTDelta,
 } from "../attribution";
@@ -205,31 +204,5 @@ describe("formatPTDelta", () => {
     expect(
       formatPTDelta({ sourceName: "X", deltaPower: 0, deltaToughness: -3 }),
     ).toBe("+0/-3");
-  });
-});
-
-describe("buildGrantedKeywordSources still works with refactored helper", () => {
-  it("returns keyword → source map and excludes self-grants", () => {
-    const lord = makeObject({
-      id: 10,
-      name: "Lord",
-      static_definitions: [
-        {
-          modifications: [{ type: "AddKeyword", keyword: "Flying" }],
-        },
-      ],
-    });
-    const attribution: ObjectAttribution = {
-      by_layer: {
-        Ability: [
-          { type: "Static", data: { source: 10, def_index: 0, mod_index: 0 } },
-        ],
-      },
-    };
-    const map = buildGrantedKeywordSources(attribution, 1, {
-      objects: buildObjectMap(lord),
-      transientContinuousEffects: [],
-    });
-    expect(map.get("Flying")).toBe("Lord");
   });
 });

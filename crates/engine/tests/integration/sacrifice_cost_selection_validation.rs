@@ -227,7 +227,7 @@ fn public_concession_refuses_stale_sacrifice_before_any_payment() {
                 .unwrap();
                 // CR 701.21a: The payer sacrifices its controlled permanent into the owner's graveyard.
                 assert!(runner.state().players[2].graveyard.contains(&fodder));
-                assert!(result.events.iter().any(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id } if *object_id == fodder && *player_id == P0)));
+                assert!(result.events.iter().any(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id, .. } if *object_id == fodder && *player_id == P0)));
                 assert!(result.events.iter().any(|event| matches!(event, GameEvent::ZoneChanged { object_id, record, .. } if *object_id == fodder && record.controller == P0)));
                 finish_payoff(&mut runner, source, &[fodder]);
             }
@@ -696,7 +696,7 @@ fn normal_and_replacement_sacrifice_settle_once_and_survive_checked_restore() {
                 }
                 assert_eq!(runner.state().players[0].mana_pool.total(), 3);
                 for id in [a, b] {
-                    assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id } if *object_id == id && *player_id == P0)).count(), 1);
+                    assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::PermanentSacrificed { object_id, player_id, .. } if *object_id == id && *player_id == P0)).count(), 1);
                     assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::ZoneChanged { object_id, from: Some(Zone::Battlefield), to, record } if *object_id == id && *to == if replacement && accept { Zone::Exile } else { Zone::Graveyard } && record.controller == P0)).count(), 1);
                 }
                 assert!(

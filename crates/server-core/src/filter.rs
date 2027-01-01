@@ -101,6 +101,32 @@ mod tests {
         state
     }
 
+    mod counter_recipient_board {
+        include!("../../engine/tests/fixtures/counter_recipient_board.rs");
+    }
+
+    /// CR 400.7 + CR 708.5: what the server hands each seat and a spectator.
+    #[test]
+    fn counter_recipient_incarnation_reaches_every_viewer_without_hidden_names() {
+        let db = engine::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let board = counter_recipient_board::board(&db);
+        let turn_controller = PlayerId(2);
+        for (state, controller) in [
+            (board.state.clone(), None),
+            (board.controlled_by(turn_controller), Some(turn_controller)),
+        ] {
+            for viewer in [0, 1, 2, 3, 255].map(PlayerId) {
+                let events = filter_events_for_player(&board.events, &state, viewer);
+                board.assert_view(
+                    viewer,
+                    viewer == PlayerId(0) || Some(viewer) == controller,
+                    &serde_json::to_value(events).unwrap(),
+                    &serde_json::to_value(filter_state_for_player(&state, viewer)).unwrap(),
+                );
+            }
+        }
+    }
+
     #[test]
     fn server_snapshot_omits_internal_resolution_frames() {
         let mut state = GameState::new_two_player(42);
@@ -431,6 +457,7 @@ mod tests {
             mass_library_order: None,
             enters_modified_if: None,
             duration: None,
+            entry_withheld: None,
         };
 
         let filtered = filter_state_for_player(&state, PlayerId(1));
@@ -500,6 +527,7 @@ mod tests {
             mass_library_order: None,
             enters_modified_if: None,
             duration: None,
+            entry_withheld: None,
         };
         // CR 402.3: a Hand-scoped prompt clears its candidate list even when a
         // single eligible card exists, so the opponent's envelope is empty
@@ -595,6 +623,7 @@ mod tests {
             is_cost_payment: false,
             enters_modified_if: None,
             duration: None,
+            entry_withheld: None,
         };
         state.pending_mass_library_order_choice = Some(Box::new(PendingMassLibraryOrderChoice {
             source_id: ObjectId(100),

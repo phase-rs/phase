@@ -85,7 +85,8 @@
   },
   "manaCurve": {
     "title": "マナカーブ",
-    "bucketLabel": "マナ総量{{bucket}}"
+    "bucketLabel": "マナ総量{{bucket}}",
+    "bucketPreviewValue": "{{count}}（プレビュー {{delta}}）"
   },
   "pickTimer": {
     "label": "ピックの制限時間",
@@ -118,7 +119,12 @@
     "draftedCardCount_many": "{{player}}が{{count}}枚獲得",
     "draftedCardCount_other": "{{player}}が{{count}}枚獲得"
   },
+  "cardSupport": {
+    "unsupported": "このカードはエンジンで完全には対応していません。",
+    "unknown": "このカードのルールデータがエンジンにありません。"
+  },
   "setSelector": {
+    "supportNotice": "一部のカードはまだ完全には対応していません。パックとプールで ! が付きます。",
     "botDifficulty": "ボットの強さ",
     "pickEnhancements": {
       "label": "ドラフトのピック強化を備えた内蔵AIを使用する",
@@ -163,6 +169,18 @@
     "draftSet": "{{name}}でドラフト",
     "fillRemaining_one": "最後のパックを{{name}}にする",
     "fillRemaining_other": "残りの{{count}}パックを{{name}}にする",
+    "searchPlaceholder": "セット名またはコードで検索",
+    "filterLabel": "セットを絞り込む",
+    "noMatches": "一致するセットがありません。",
+    "categories": {
+      "all": "すべて",
+      "recent": "最新",
+      "standard": "スタンダード",
+      "masters": "マスターズ",
+      "remastered": "リマスター"
+    },
+    "fillTile": "{{count}}パック埋める",
+    "fillOpenPacks": "空いている{{count}}パックを{{name}}にする",
     "startDraft": "ドラフトを開始",
     "startSealed": "シールドを開始"
   },
@@ -200,6 +218,8 @@
     "openPack": "パックを開封",
     "openPackArt": "パック開封の画像",
     "openAllPacks": "すべてのパックを開封",
+    "skipToBuilder": "デッキ構築へスキップ",
+    "flipCard": "{{card}}の別の面を表示",
     "pulls": "開封したカード",
     "nextPack": "次のパック",
     "viewPool": "カードプールを表示",
@@ -322,9 +342,66 @@
       "columns": "列",
       "maxPerRow": "1行の最大列数",
       "decreaseMaxPerRow": "1行の最大列数を減らす",
-      "increaseMaxPerRow": "1行の最大列数を増やす"
+      "increaseMaxPerRow": "1行の最大列数を増やす",
+      "sort": "並べ替え"
+    },
+    "builderLayout": {
+      "label": "配置",
+      "rail": "デッキ列",
+      "boards": "ボード",
+      "columns": "列",
+      "stacks": "スタック",
+      "list": "リスト",
+      "inspector": "インスペクター",
+      "settings": "配置の設定"
+    },
+    "inspector": {
+      "rail": "カードとデッキ",
+      "stats": "統計",
+      "empty": "カードにカーソルを合わせるかフォーカスすると表示されます。"
+    },
+    "phoneLayout": {
+      "tabs": "タブ",
+      "drawer": "ドロワー"
+    },
+    "drawer": {
+      "label": "デッキ",
+      "view": "デッキを見る",
+      "done": "完了"
+    },
+    "picks": {
+      "label": "ピックしたカード",
+      "pending": "ピックしたカードを読み込んでいます…",
+      "unavailable": "ピックの統計は利用できません。",
+      "averageManaValue": "平均MV",
+      "averageManaValueLabel": "平均マナ総量: {{value}}",
+      "averageManaValuePreview": "平均マナ総量: {{value}}（プレビュー {{next}}）",
+      "stats": "統計",
+      "statsLabel": "ピックの統計",
+      "previewHeading": "{{names}} を含むプレビュー",
+      "colorPreview": "{{color}}: {{count}}（プレビュー {{delta}}）"
+    },
+    "stacks": {
+      "rail": "デッキの概要",
+      "otherLands": "その他の土地"
+    },
+    "filters": {
+      "label": "フィルター",
+      "search": "カード名を検索",
+      "colors": "色",
+      "types": "タイプ",
+      "rarities": "レアリティ",
+      "min": "マナ総量の最小値",
+      "max": "マナ総量の最大値",
+      "showing": "{{total}} 枚中 {{shown}} 枚を表示",
+      "reset": "リセット",
+      "sevenPlus": "7+"
     },
     "sort": {
+      "thenOrderBy": "次に並べ替え",
+      "swap": "グループ化と並べ替えを入れ替え",
+      "name": "名前",
+      "none": "なし",
       "label": "グループ分け",
       "group": "グループ分け",
       "cmc": "マナ総量",
@@ -382,6 +459,7 @@
     },
     "announcement": {
       "moved": "{{card}}を{{zone}}の列{{column}}、位置{{position}}に移動しました。",
+      "movedToSurface": "{{card}}を{{zone}}（{{surface}}）に移動しました。",
       "columnRemoved": "列{{column}}を削除し、ボードを再配置しました。"
     }
   },
@@ -395,6 +473,11 @@
     "versus": "対"
   },
   "limitedDeck": {
+    "list": {
+      "creatures": "クリーチャー",
+      "spells": "クリーチャー以外の呪文",
+      "lands": "土地"
+    },
     "clearDeck": "デッキを空にする",
     "undoClear": "元に戻す",
     "basicLandsCount_one": "基本土地（{{count}}）",
@@ -422,6 +505,9 @@
     "lands": "土地",
     "snowCovered": "冠雪",
     "autoLands": "土地を自動追加",
+    "pips": "シンボル",
+    "inDeck": "デッキ内",
+    "done": "完了",
     "visualBuilder": "画像で構築",
     "textBasedBuilder": "テキストで構築",
     "textBuilder": "テキスト入力",
@@ -429,12 +515,15 @@
     "deckStats": "デッキの統計",
     "manaColor": "マナの色",
     "countInCost": "コスト内の数",
+    "manaSources": "マナ源",
+    "manaSourcesNote": "マナ源は、土地カード自体に書かれている色で数えます。選べる色と、条件付きの色（River of Tears など）も含みます。誘発型能力で加えるマナ（Crumbling Vestige など）と、他のカード、統率者、ゲームの状況に委ねられる色（Reflecting Pool、Command Tower など）は数えません。",
     "type": "タイプ",
     "count": "枚数",
     "percent": "%",
     "basicLand": "基本土地",
     "total": "合計",
     "suggestDeck": "デッキを提案",
+    "deckSuggested": "デッキを提案しました",
     "submitDeck": "デッキを提出",
     "validationTitle": "デッキを確認してください",
     "submitFailed": "デッキを提出できません",
@@ -462,8 +551,7 @@
     "statisticsUnavailable": "現在デッキの統計を表示できません — 一部のカードを識別できませんでした。",
     "addCards": "カードを追加",
     "cards": "カード",
-    "queueReduced": "追加できる枚数が減ったため、選択を減らしました。確認してからもう一度追加してください。",
-    "queueRefused": "一部のカードを追加できませんでした。残りは選択されたままです。",
+    "addCardRefused": "そのカードを追加できませんでした。",
     "cardDetailsPending": "カード情報を読み込んでいます — それまで冠雪の基本土地は他と一緒に表示されます。",
     "cardDataUnavailable": "カード情報を読み込めなかったため、デッキの統計とクリアは使えません。",
     "retryCardData": "再試行",
@@ -568,7 +656,8 @@
     "addablesCustomOnly": "指定したカードのみ",
     "customAddableCards": "追加を許可するカード",
     "customAddablePlaceholder": "1行に1枚のカード名",
-    "startCubeDraft": "キューブ・ドラフトを開始"
+    "startCubeDraft": "キューブ・ドラフトを開始",
+    "wholeNumbersRequired": "席数・パック数・パック枚数・最小デッキ枚数は整数で入力してください。"
   },
   "formatPicker": {
     "title": "デッキの準備ができました",
@@ -763,6 +852,7 @@
     "connection": "接続エラー",
     "incompatible": "このドラフトはお使いのプロトコルバージョンと互換性がありません。",
     "unreadable": "この保存されたドラフトは読み込めないため、再開できません。",
+    "ending": "このドラフトはまだ終了処理中です。しばらくしてからもう一度お試しください。",
     "recoverySave": "ドラフトの復帰情報を保存できませんでした",
     "selectSetFirst": "先にセットを選択してください。",
     "displayNameRequired": "表示名を入力してください。",
@@ -836,6 +926,13 @@
   "lobby": {
     "title": "ドラフト卓のロビー",
     "draftKind": "{{kind}}ドラフト",
+    "chaosSets": "カオス（{{sets}}）",
+    "packCount_one": "{{count, number}}パック",
+    "packCount_few": "{{count, number}}パック",
+    "packCount_many": "{{count, number}}パック",
+    "packCount_other": "{{count, number}}パック",
+    "pickClockTimed": "制限時間あり",
+    "pickClockUntimed": "制限時間なし",
     "botSeat": "ボット",
     "waitingSeat": "待機中…",
     "seatNumber": "席{{number}}",
@@ -867,5 +964,30 @@
     "fallback": "エンジンが選択",
     "waiting": "全プレイヤーの選択を待っています…",
     "seatStatus": "{{seat}}：{{status}}"
+  },
+  "draftLog": {
+    "openButton": "ドラフトログ",
+    "title": "ドラフトログ",
+    "close": "閉じる",
+    "seatLabel": "席",
+    "seatFallback": "席 {{index}}",
+    "botBadge": "ボット",
+    "otherSeatsHidden": "他の席のピックはドラフト完了後に公開されます。",
+    "otherSeatsHiddenOutsideDraft": "ドラフト後の対戦はこのセッション外で行われるため、他の座席のピックは非表示のままになります。",
+    "packTab": "パック {{pack}}",
+    "packPickHeading": "パック {{pack}}・ピック {{pick}}",
+    "stepProgress": "ピック {{current}} / {{total}}",
+    "pickPill": "P{{pack}}P{{pick}}",
+    "previousPick": "前のピック",
+    "nextPick": "次のピック",
+    "pickedBadge": "ピック",
+    "pickedSummary": "ピック: {{cards}}",
+    "packCardsCount_one": "パック内に{{count}}枚",
+    "packCardsCount_few": "パック内に{{count}}枚",
+    "packCardsCount_many": "パック内に{{count}}枚",
+    "packCardsCount_other": "パック内に{{count}}枚",
+    "unknownCard": "不明なカード ({{id}})",
+    "empty": "このドラフトのピック履歴はありません。",
+    "keyboardHint": "← / → キーでピックを切り替えられます"
   }
 }

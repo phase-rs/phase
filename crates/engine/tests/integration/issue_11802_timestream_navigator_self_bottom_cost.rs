@@ -75,8 +75,9 @@ use engine::game::{
     CardDbRehydrationFinalization,
 };
 use engine::types::ability::{
-    AbilityBlockEntry, AbilityBlockKind, AbilityCost, AbilityDefinition, AbilityKind, Effect,
-    TapStateChange, TargetRef,
+    AbilityBlockEntry, AbilityBlockKind, AbilityCost, AbilityDefinition, AbilityKind,
+    ControllerRef, Effect, FilterProp, TapCreaturesRequirement, TapStateChange, TargetFilter,
+    TargetRef, TypeFilter,
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::events::GameEvent;
@@ -376,8 +377,10 @@ fn tapped_navigator_not_offered() {
 }
 
 /// V5c + V12: CR 601.2h + CR 118.3, with only {U}{U} the Navigator is not
-/// offered but is read out as a resource shortfall, while a structurally
-/// refused effect cost on the same board is not.
+/// offered but is read out as a resource shortfall, and Crackleburr's typed
+/// Untap cost is likewise read out as a resource shortfall (its {Q} source is
+/// untapped and no tapped blue creatures exist), not asserted absent as a
+/// structural refusal.
 #[test]
 fn navigator_short_on_mana_is_read_out_not_offered() {
     let Some(Board {
@@ -408,9 +411,10 @@ fn navigator_short_on_mana_is_read_out_not_offered() {
     // Crackleburr's {Q} ability (ability index 1), verbatim Oracle text:
     // "{U/R}{U/R}, {Q}, Untap two tapped blue creatures you control: Return
     // target creature to its owner's hand."
-    // F3 — CR 107.6 + CR 701.26b: the control is real only while slot 1 exists
-    // with its structural legs: the untap symbol and the untap-two-creatures
-    // effect cost.
+    // CR 107.6 + CR 701.26b: the control is real only while slot 1 exists
+    // with its typed legs: the {Q} untap symbol and the TapCreatures
+    // { direction: Untap, Count(2), blue creature you control } leg (the old
+    // EffectCost{SetTapState} misparse is gone).
     let definitions = activated_ability_definitions(runner.state(), crackleburr);
     let (_, control) = definitions
         .iter()
@@ -430,17 +434,24 @@ fn navigator_short_on_mana_is_read_out_not_offered() {
     assert!(
         costs.iter().any(|leg| matches!(
             leg,
-            AbilityCost::EffectCost { effect }
-                if matches!(
-                    effect.as_ref(),
-                    Effect::SetTapState { state: TapStateChange::Untap, .. }
-                )
+            AbilityCost::TapCreatures {
+                requirement: TapCreaturesRequirement::Count { count: 2 },
+                filter: TargetFilter::Typed(typed),
+                direction: TapStateChange::Untap,
+            } if typed.type_filters.contains(&TypeFilter::Creature)
+                && typed.controller == Some(ControllerRef::You)
+                && typed.properties.contains(&FilterProp::HasColor {
+                    color: engine::types::mana::ManaColor::Blue,
+                })
         )),
-        "the untap-two-creatures effect cost leg is present; got {costs:?}"
+        "the typed Untap two tapped blue creatures cost leg is present; got {costs:?}"
     );
+    let crackleburr_read_out = read_out(&map, crackleburr);
     assert!(
-        !read_out(&map, crackleburr).iter().any(|(i, _)| *i == 1),
-        "the structurally refused effect cost is not read out"
+        crackleburr_read_out.contains(&(1, AbilityBlockKind::CostNotPayableNow)),
+        "reach guard: Crackleburr's typed Untap cost is read out as a resource \
+         shortfall on this board (untapped {{Q}} source, no tapped blue creatures); got \
+         {crackleburr_read_out:?}"
     );
 }
 
@@ -1125,12 +1136,12 @@ fn sakashima_commander_copy_of_navigator_declines_to_library_bottom() {
 }
 
 // ---------------------------------------------------------------------------
-// CR 730.3a: a merged permanent's library move splits into its components and
+// CR 731.3a: a merged permanent's library move splits into its components and
 // asks the owner for their order. The parked activation must resume when that
 // component delivery finishes, not stay parked behind the priority boundary.
 // ---------------------------------------------------------------------------
 
-/// CR 730.3a + CR 602.2 + CR 601.2h: mutate a Sea-Dasher Octopus under Timestream
+/// CR 731.3a + CR 602.2 + CR 601.2h: mutate a Sea-Dasher Octopus under Timestream
 /// Navigator, activate the merged permanent, and answer the component-order
 /// prompt. The activation is still paid once and grants one extra turn; the
 /// chosen order decides which component is the bottom card.
@@ -1269,7 +1280,7 @@ fn merged_navigator_resumes_after_the_component_order_prompt() {
     } = &activation.waiting_for
     else {
         panic!(
-            "CR 730.3a: the split permanent offers the component order; got {:?}",
+            "CR 731.3a: the split permanent offers the component order; got {:?}",
             activation.waiting_for
         );
     };

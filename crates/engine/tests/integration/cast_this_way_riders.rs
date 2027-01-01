@@ -221,7 +221,7 @@ fn bull_exiles_original_and_casts_copy_without_mana() {
     answer_copy_cast(&mut runner, bolt, true);
     assert!(matches!(
         runner.state().waiting_for,
-        WaitingFor::CopyRetarget { .. }
+        WaitingFor::TargetSelection { .. }
     ));
     runner
         .act(GameAction::ChooseTarget {
@@ -1083,7 +1083,6 @@ fn nita_grants_a_foreign_spell_and_its_redirect() {
 }
 
 #[test]
-#[ignore = "existing Quintorius condition_wrong misparse leaves its linked card uncastable"]
 fn quintorius_casts_a_linked_card_and_puts_it_on_the_bottom() {
     use engine::types::ability::CastingPermission;
     use engine::types::game_state::CastPaymentMode;

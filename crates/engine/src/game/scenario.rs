@@ -1009,7 +1009,7 @@ impl GameScenario {
         obj.card_types.core_types.push(CoreType::Enchantment);
         obj.base_card_types = obj.card_types.clone();
         // CR 208.3: a noncreature object not on the battlefield has power or
-        // toughness only if it has a power and toughness printed on it.
+        // toughness only if it has a printed power and toughness that isn't part of an ability.
 
         let mut builder = CardBuilder {
             state: &mut self.state,
@@ -1862,7 +1862,7 @@ impl GameRunner {
     /// individual-turn formats (`teammates` is empty there), so single-seat
     /// drivers keep their behavior.
     ///
-    /// CR 723.3 + CR 723.5: each seat's pass is submitted as its authorized
+    /// CR 724.3 + CR 724.5: each seat's pass is submitted as its authorized
     /// submitter, so a controlled seat's pass is made by its controller —
     /// the same mapping `apply_as_current` performs.
     pub fn pass_holding_team(&mut self) -> Result<Vec<GameEvent>, EngineError> {
@@ -2310,6 +2310,7 @@ impl GameRunner {
             WaitingFor::MeldPairChoice { .. } => "MeldPairChoice",
             WaitingFor::MeldAttackTargetChoice { .. } => "MeldAttackTargetChoice",
             WaitingFor::EntryAttackTargetChoice { .. } => "EntryAttackTargetChoice",
+            WaitingFor::EntryBlockingAttackerChoice { .. } => "EntryBlockingAttackerChoice",
             WaitingFor::MulliganDecision { .. } => "MulliganDecision",
             WaitingFor::OpeningHandBottomCards { .. } => "OpeningHandBottomCards",
             WaitingFor::ManaPayment { .. } => "ManaPayment",
@@ -2515,6 +2516,7 @@ impl GameRunner {
             WaitingFor::ChooseAnnouncingOpponent { .. } => "ChooseAnnouncingOpponent",
             WaitingFor::ClashCardPlacement { .. } => "ClashCardPlacement",
             WaitingFor::PhysicalContest { .. } => "PhysicalContest",
+            WaitingFor::AuctionBid { .. } => "AuctionBid",
             WaitingFor::VoteChoice { .. } => "VoteChoice",
             WaitingFor::CategoryChoice { .. } => "CategoryChoice",
             WaitingFor::EachPlayerCopyChosenSelection { .. } => "EachPlayerCopyChosenSelection",
@@ -2761,7 +2763,7 @@ impl<'a> SpellCast<'a> {
     }
 
     /// Choose the creature face (`true`) or Adventure face (`false`) when the
-    /// engine offers an Adventure cast choice (CR 715.3a).
+    /// engine offers an Adventure cast choice (CR 716.3a).
     pub fn adventure_face(mut self, creature: bool) -> Self {
         self.adventure_creature = Some(creature);
         self
@@ -2813,7 +2815,7 @@ impl<'a> SpellCast<'a> {
     }
 
     /// Choose which face of a spell//spell MDFC or split card to cast (CR
-    /// 712.11b / CR 709.3). Required when the engine surfaces
+    /// 712.8b / CR 709.3). Required when the engine surfaces
     /// `WaitingFor::ModalFaceChoice`.
     pub fn modal_back_face(mut self, back: bool) -> Self {
         self.modal_back_face = Some(back);
@@ -4066,9 +4068,9 @@ fn drive_resolution(
                 act_collect(runner, GameAction::SelectCards { cards }, &mut events)?;
             }
             // CR 705.1 + CR 614.1a: with replacement-created multiple flip
-            // results, keep the first required result deterministically.
-            WaitingFor::CoinFlipKeepChoice { keep_count, .. } => {
-                let keep_indices = (0..*keep_count).collect();
+            // results, keep the first coin of each flip deterministically.
+            WaitingFor::CoinFlipKeepChoice { sets, .. } => {
+                let keep_indices = vec![0; sets.len()];
                 act_collect(
                     runner,
                     GameAction::SelectCoinFlips { keep_indices },

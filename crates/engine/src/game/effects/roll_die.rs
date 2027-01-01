@@ -6,8 +6,8 @@ use std::collections::HashSet;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
-    AbilityDefinition, DieRollIgnoreRule, DieRollModifier, Effect, EffectError, EffectKind,
-    ResolvedAbility, TargetFilter, TargetRef,
+    effect_owns_resolution_zone_choice, AbilityDefinition, DieRollIgnoreRule, DieRollModifier,
+    Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, ResolvingTriggerContext, WaitingFor};
@@ -342,6 +342,12 @@ pub(crate) fn resolve_step(
     // continuation drain keeps it.
     if count == 0 {
         publish_die_result(state, Some(0));
+        // CR 706.1: no dice were rolled, so no individual result exists for a
+        // "for each even result" reader. Defense in depth alongside the
+        // resolution-start clear in `stack::resolve_top`: no printed reader
+        // reads the ledger without a preceding completed roll in its own
+        // resolution.
+        state.die_results_this_resolution.clear();
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::RollDie,
             source_id: ability.source_id,
@@ -492,6 +498,7 @@ fn execute_roll(
             // CR 614.6: the roll never happened — no dice, no branches. Clear
             // any stale die result so "equal to the result" reads nothing.
             publish_die_result(state, None);
+            state.die_results_this_resolution.clear();
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::RollDie,
                 source_id: instruction.source_id,
@@ -561,6 +568,7 @@ fn execute_roll(
         next_index: 0,
         running_total: 0,
         rolled_any: false,
+        rolled_results: Vec::new(),
         // CR 706.6: the determined part of the ignore set, held so the resume
         // path drops it alongside whatever the roller picks from the tie.
         forced_ignored: outcome.forced.clone(),
@@ -596,6 +604,17 @@ fn execute_roll(
         picks > 0 && outcome.tied.len() > picks,
         "CR 706.6: a prompt is only correct when the roller has a real choice",
     );
+    let tied_rolls_are_equal = outcome
+        .tied
+        .windows(2)
+        .all(|pair| pending.results[pair[0]] == pending.results[pair[1]]);
+    if state.unasked_mana_tail.is_some() && tied_rolls_are_equal {
+        // CR 706.6: the tied rolls are equal, so ignoring any of them leaves the same
+        // results. No player is asked here, so the engine picks.
+        let mut ignored = outcome.forced;
+        ignored.extend(outcome.tied.into_iter().take(picks));
+        return resume_after_ignore(state, pending, ignored, events, ability);
+    }
     let waiting = WaitingFor::DieKeepChoice {
         player: pending.roller,
         results: pending.results.clone(),
@@ -646,7 +665,8 @@ pub(crate) fn resume_roll_dice_after_replacement(
 
     // CR 701.52a + CR 703.4g: the roll-to-visit turn-based action owns its own
     // completion — it has no results table, applies no modifier, and stamps no
-    // resolution context, so it must not be routed through `execute_roll`.
+    // resolution context (neither the aggregate nor the individual-results
+    // ledger), so it must not be routed through `execute_roll`.
     // Dispatched BEFORE the resolution-context restore below: the turn-based
     // action is not a resolution, so `die_result_this_resolution` must stay
     // cleared for it (its parked `die_result` is `None` by construction, and
@@ -686,7 +706,14 @@ pub(crate) fn resume_roll_dice_after_replacement(
 
 /// CR 706.4 + CR 608.2c: the immediate parent resumes with the completed
 /// aggregate, replacing the partial per-survivor value captured at suspension.
+///
+/// CR 605.3b + CR 608.2c: when the roll was a mana ability's last instruction and that
+/// ability was used while something else resolves, the active continuation belongs to that
+/// outer resolution. It has no part in this roll.
 pub(crate) fn publish_completed_result_to_parent(state: &mut GameState) {
+    if state.counter_cost_root_is_due() {
+        return;
+    }
     let result = state.die_result_this_resolution;
     if let Some(context) = state
         .active_ability_continuation_frame_mut()
@@ -818,6 +845,7 @@ pub(crate) fn resume_after_ignore(
         next_index,
         running_total,
         rolled_any: already_rolled_any,
+        mut rolled_results,
         // The already-settled ignore set arrives as the `ignore_indices`
         // argument (the caller unions the roller's picks into it), so the
         // frame's own copy is only a carrier across the suspension.
@@ -939,6 +967,9 @@ pub(crate) fn resume_after_ignore(
             as_enters_rolls.push(rolled.clone());
         }
         events.push(rolled);
+        // CR 706.4: record this survivor's individual result for "for each
+        // even result" readers once the instruction completes.
+        rolled_results.push(actual);
 
         let actual_amount = i32::from(actual);
         total_actual = total_actual.saturating_add(actual_amount);
@@ -958,11 +989,23 @@ pub(crate) fn resume_after_ignore(
             // sub_abilities, conditions, etc.). `ResolvedAbility::new` with only the
             // effect drops `player_scope`, so "each opponent loses N life" on a d20
             // table (Herald of Hadar) incorrectly hit the controller (#2026).
+            // CR 706.3a + CR 608.2d: a row that owns a resolution zone choice
+            // ("a land card from among those cards") picks from its own
+            // population as it resolves; the roll's bound objects are not its
+            // pick.
+            let row_targets = if effect_owns_resolution_zone_choice(
+                &branch.effect.effect,
+                branch.effect.target_choice_timing,
+            ) {
+                Vec::new()
+            } else {
+                targets.clone()
+            };
             let mut sub = build_resolved_from_def_with_targets_and_chain_root(
                 &branch.effect,
                 source_id,
                 controller,
-                targets.clone(),
+                row_targets,
                 chain_root_targets.clone(),
             );
             // CR 706.3b + CR 400.7: the row is part of the ability that rolled, so
@@ -987,6 +1030,7 @@ pub(crate) fn resume_after_ignore(
                 next_index: index + 1,
                 running_total: total_actual,
                 rolled_any,
+                rolled_results: rolled_results.clone(),
                 // CR 706.6: carry the ALREADY-SETTLED ignore set forward
                 // verbatim. It was decided over the naturals before any die
                 // was emitted, and a tie the roller broke by hand is not
@@ -1067,6 +1111,10 @@ pub(crate) fn resume_after_ignore(
     } else {
         publish_die_result(state, None);
     }
+    // CR 706.4 + CR 706.6: publish every surviving die's individual result
+    // (empty when every roll was ignored) for "for each even result" and
+    // "if you rolled 6 exactly seven times" readers later in this resolution.
+    state.die_results_this_resolution = rolled_results;
 
     // CR 706.3b + CR 608.2c: restore the enclosing chain's tracked set on
     // completion so any post-roll sibling reads the pre-roll set rather than
@@ -1230,6 +1278,7 @@ mod tests {
         state.liminal_entries.insert(
             roller,
             crate::types::game_state::LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
@@ -1356,7 +1405,7 @@ mod tests {
         );
         assert!(without_the_handover(&state, &before) == before);
 
-        // CR 104.4b + CR 732: no saved order can answer a die roll's prompt (its
+        // CR 104.4b + CR 733: no saved order can answer a die roll's prompt (its
         // replacements' branches can prompt, so the auto-choice key refuses them),
         // so the pipeline records no loop decision here; the handover of the tally
         // is tested on `PreEntryRulesView::replace` itself.
@@ -1946,6 +1995,7 @@ mod tests {
         // The triggering event carries amount 6 (combat damage). If the cascade
         // is wrong, the sub_ability would draw 6 instead of the rolled result.
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(1)),
             amount: 6,
@@ -2014,6 +2064,7 @@ mod tests {
             );
         }
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(1)),
             amount: 20,
@@ -2235,6 +2286,7 @@ mod tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: vec![],
             trigger_context: None,
@@ -3199,6 +3251,7 @@ mod preroll_tests {
             next_index: 0,
             running_total: 0,
             rolled_any: false,
+            rolled_results: Vec::new(),
             forced_ignored: vec![],
             chain_root_targets: vec![],
             trigger_context: None,
@@ -3254,6 +3307,7 @@ mod preroll_tests {
             next_index: 1,
             running_total: 5,
             rolled_any: true,
+            rolled_results: vec![5],
             forced_ignored: vec![],
             chain_root_targets: vec![],
             trigger_context: None,

@@ -65,6 +65,33 @@ describe("uiStore inspectObject hover latency", () => {
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
   });
 
+  it("keeps the focused preview on leave but cancels another card's delayed show", () => {
+    const source = document.createElement("button");
+    source.dataset.focusInspects = "6";
+    document.body.append(source);
+    try {
+      source.focus();
+      vi.spyOn(document, "querySelector").mockReturnValue(null);
+      usePreferencesStore.setState({ cardPreviewHoverDelayMs: 100 });
+      const ui = useUiStore.getState;
+      ui().inspectObject(6, undefined, "immediate");
+      ui().leaveInspect(6);
+      vi.advanceTimersByTime(50);
+      expect(ui().inspectedObjectId).toBe(6);
+
+      ui().dismissPreview();
+      ui().inspectObject(5);
+      expect(ui().isPreviewShownOrPending()).toBe(true);
+      expect(ui().inspectedObjectId).toBeNull();
+      vi.advanceTimersByTime(80);
+      ui().leaveInspect(5);
+      vi.advanceTimersByTime(50);
+      expect(ui().isPreviewShownOrPending()).toBe(false);
+    } finally {
+      source.remove();
+    }
+  });
+
   it("keeps a pending show through a transient leave while the pointer remains over a card", () => {
     const hoveredCard = document.createElement("div");
     hoveredCard.dataset.cardHover = "true";
@@ -100,6 +127,36 @@ describe("uiStore inspectObject hover latency", () => {
     vi.advanceTimersByTime(50);
 
     expect(useUiStore.getState().inspectedObjectId).toBe(5);
+  });
+
+  it.each([["a hover's", false], ["a sticky", true]] as const)("keeps %s preview while the stack's moving bubble covers the still mouse, and closes it once the bubble rests there", (_name, sticky) => {
+    let moving = true;
+    vi.spyOn(document, "querySelector").mockImplementation((sel) =>
+      moving && sel === "[data-stack-callout-moving]:not([data-stack-callout-mouse-moved]):hover" ? document.createElement("div") : null,
+    );
+    useUiStore.getState().inspectObject(5);
+    useUiStore.setState({ previewSticky: sticky });
+    useUiStore.getState().inspectObject(null);
+    vi.advanceTimersByTime(1000);
+    expect(useUiStore.getState().inspectedObjectId).toBe(5);
+    moving = false;
+    vi.advanceTimersByTime(50);
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  });
+
+  it("shows no delayed preview once the stack's bubble has come to rest over the card", () => {
+    let moving = true;
+    vi.spyOn(document, "querySelector").mockImplementation((sel) =>
+      moving && sel === "[data-stack-callout-moving]:not([data-stack-callout-mouse-moved]):hover" ? document.createElement("div") : null,
+    );
+    usePreferencesStore.setState({ cardPreviewHoverDelayMs: 300 });
+    useUiStore.getState().inspectObject(5);
+    vi.advanceTimersByTime(100);
+    useUiStore.getState().inspectObject(null);
+    vi.advanceTimersByTime(150);
+    moving = false;
+    vi.advanceTimersByTime(1000);
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
   });
 
   it("switches instantly while a preview is already open", () => {

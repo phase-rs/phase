@@ -2,10 +2,11 @@ import { CardFoilImage } from "./cardVfx/CardFoilOverlay.tsx";
 import type { ImgHTMLAttributes, ReactNode } from "react";
 import { useEffect, useRef } from "react";
 
-import type { CardPrinting, GameObject, TokenImageRef } from "../../adapter/types.ts";
+import type { CardPrinting, GameObject, PrintedRef, TokenImageRef } from "../../adapter/types.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
 import type { TokenSearchFilters } from "../../services/scryfall.ts";
+import { DecodedCardImage } from "../card/DecodedCardImage.tsx";
 
 export interface AnimationImageSnapshot {
   objectId: number;
@@ -16,8 +17,12 @@ export interface AnimationImageSnapshot {
   isToken: boolean;
   tokenFilters?: TokenSearchFilters;
   tokenImageRef?: TokenImageRef | null;
+  /** The public marker of a face-down permanent, which shows its back where the marker has no picture. */
+  faceDownMarker?: true;
   /** Captured visible carrier value; the viewer preference stays live in the facade. */
   ownerPrinting?: CardPrinting | null;
+  /** The identity that goes with that printing, as a stack row holds it. */
+  ownerPrintedRef?: PrintedRef | null;
 }
 
 export function visibleAnimationImageSnapshot(
@@ -48,6 +53,15 @@ export function visibleAnimationImageSnapshot(
   };
 }
 
+/** The face an effect may draw over a permanent that stays on the battlefield.
+ *  The board shows a face-down permanent (CR 708.2a) as a back or marker to
+ *  everyone, its controller included, so an effect drawn over it has no face
+ *  even for a viewer who may look at the card (CR 708.5). */
+export function paintedPermanentSnapshot(object: GameObject | undefined): AnimationImageSnapshot | null {
+  if (object?.zone === "Battlefield" && object.face_down) return null;
+  return visibleAnimationImageSnapshot(object);
+}
+
 type AnimationImageAttributes = Omit<
   ImgHTMLAttributes<HTMLImageElement>,
   "alt" | "onError" | "onLoad" | "src" | "srcSet"
@@ -58,6 +72,8 @@ interface ResolvedAnimationImageProps extends AnimationImageAttributes {
   size: "small" | "normal" | "art_crop";
   alt: string;
   fallback: ReactNode;
+  /** When supplied, keep this sized image under the face until decode. */
+  decodingFallback?: ReactNode;
   onReady?: (image: HTMLImageElement, capturedSrc: string) => void;
   onExhausted?: () => void;
 }
@@ -67,6 +83,7 @@ export function ResolvedAnimationImage({
   size,
   alt,
   fallback,
+  decodingFallback,
   onReady,
   onExhausted,
   ...imageAttributes
@@ -80,6 +97,7 @@ export function ResolvedAnimationImage({
     oracleId: snapshot.oracleId,
     faceName: snapshot.faceName,
     ownerPrinting: snapshot.ownerPrinting,
+    ownerPrintedRef: snapshot.ownerPrintedRef,
   });
   const settledRef = useRef(false);
 
@@ -89,9 +107,21 @@ export function ResolvedAnimationImage({
     onExhausted?.();
   }, [isLoading, onExhausted, src]);
 
-  if (!src) return fallback;
+  if (!src) return isLoading && decodingFallback !== undefined ? decodingFallback : fallback;
 
   const capturedSrc = src;
+  if (decodingFallback !== undefined) {
+    return (
+      <DecodedCardImage
+        {...imageAttributes}
+        src={capturedSrc}
+        alt={alt}
+        fallback={decodingFallback}
+        onReady={(image) => onReady?.(image, capturedSrc)}
+        onFailure={() => advanceFailedSource?.(capturedSrc)}
+      />
+    );
+  }
   return (
     <CardFoilImage
       ownerFace={ownerFace}

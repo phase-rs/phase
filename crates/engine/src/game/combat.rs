@@ -1,9 +1,12 @@
 use crate::game::object_reads::Reader;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use super::block_requirement_solver::{
+    AttackerSeat, BlockModel, BlockerSeat, HelperGroup, HelperSeat, OfferedPair,
+};
 use super::game_object::GameObject;
 use super::players;
 use crate::game::filter::{matches_target_filter, type_filter_matches, FilterContext};
@@ -15,7 +18,7 @@ use crate::types::ability::{
     TargetRef,
 };
 use crate::types::card_type::{CoreType, Supertype};
-use crate::types::events::GameEvent;
+use crate::types::events::{GameEvent, TapOrigin};
 use crate::types::game_state::{ExtraPhase, GameState, TransientContinuousEffect};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
@@ -68,7 +71,8 @@ struct CombatStaticGates {
     has_cant_attack_or_block: bool,
     has_must_attack: bool,
     has_goad: bool,
-    /// CR 508.1c: any functioning `StaticMode::AttackOnlyNeighbor` present.
+    /// CR 508.1c: any `StaticMode::AttackOnlyNeighbor` in force, on a
+    /// functioning object or held by a player.
     has_attack_only_neighbor: bool,
     /// CR 604.1 + CR 702.3b: the carriers of every functioning
     /// `CanAttackWithDefender` static, resolved by ONE whole-battlefield sweep
@@ -106,12 +110,13 @@ impl CombatStaticGates {
     /// Reads the presence flags from the O(1) `StaticModePresence` index
     /// (Unit 1) instead of sweeping `game_functioning_statics`.
     ///
-    /// `has_attack_only_neighbor` (CR 508.1c) is read from the SAME index; the
-    /// enforcement loop still sweeps `game_functioning_statics`, and the index is
-    /// precise post-flush (a spurious `true` merely runs that loop, which finds no
-    /// `AttackOnlyNeighbor` static and is inert), so the flag and the enforcement
-    /// stay consistent while the per-combat sweep is eliminated. CR 113.6:
-    /// command-zone statics function and are included in the refresh sweep.
+    /// `has_attack_only_neighbor` (CR 508.1c) also counts the grants players
+    /// hold (`static_kind_in_force`), which the index does not cover. The
+    /// enforcement loop reads both. The index is precise post-flush (a spurious
+    /// `true` merely runs that loop, which finds no `AttackOnlyNeighbor` static
+    /// and is inert), so the flag and the enforcement stay consistent while the
+    /// per-combat sweep is eliminated. CR 113.6: command-zone statics function
+    /// and are included in the refresh sweep.
     /// Does NOT increment the static-full-scan perf counter: no scan occurs here.
     fn compute(state: &GameState) -> Self {
         CombatStaticGates {
@@ -119,7 +124,7 @@ impl CombatStaticGates {
             has_cant_attack_or_block: static_kind_present(state, StaticModeKind::CantAttackOrBlock),
             has_must_attack: static_kind_present(state, StaticModeKind::MustAttack),
             has_goad: static_kind_present(state, StaticModeKind::Goaded),
-            has_attack_only_neighbor: static_kind_present(
+            has_attack_only_neighbor: super::static_abilities::static_kind_in_force(
                 state,
                 StaticModeKind::AttackOnlyNeighbor,
             ),
@@ -434,6 +439,17 @@ pub struct CombatState {
         serialize_with = "crate::types::deterministic_serde::hash_set"
     )]
     pub attacking_incarnations_this_combat: HashSet<ObjectIncarnationRef>,
+    /// CR 506.7 + CR 508.1d + CR 400.7: the declared attackers that one or more
+    /// effects were requiring to attack when attackers were declared. A subset of
+    /// `attacking_incarnations_this_combat`, assigned with it. Leaving combat does not
+    /// prune it (CR 506.4), so both CR 603.4 checks read the same answer. A creature
+    /// put onto the battlefield attacking was never declared and is not here
+    /// (CR 508.4c).
+    #[serde(
+        default,
+        serialize_with = "crate::types::deterministic_serde::hash_set"
+    )]
+    pub required_attacker_incarnations_this_combat: HashSet<ObjectIncarnationRef>,
     /// CR 509.1g + CR 400.7: Every blocker/attacker pair created by declaring
     /// blockers this combat, including band members (CR 702.22h), each side
     /// pinned to its exact incarnation. Historical record, not live blocker
@@ -498,6 +514,7 @@ impl PartialEq for CombatState {
             attacked_defenders_this_combat,
             creature_attacked_defenders_this_combat,
             attacking_incarnations_this_combat,
+            required_attacker_incarnations_this_combat,
             creature_blocked_attackers_this_combat,
             removed_attackers_this_combat,
             removed_attacker_defenders,
@@ -521,6 +538,8 @@ impl PartialEq for CombatState {
             && creature_attacked_defenders_this_combat
                 == &other.creature_attacked_defenders_this_combat
             && attacking_incarnations_this_combat == &other.attacking_incarnations_this_combat
+            && required_attacker_incarnations_this_combat
+                == &other.required_attacker_incarnations_this_combat
             && creature_blocked_attackers_this_combat
                 == &other.creature_blocked_attackers_this_combat
             && removed_attackers_this_combat == &other.removed_attackers_this_combat
@@ -558,6 +577,7 @@ impl std::fmt::Debug for CombatState {
             attacked_defenders_this_combat,
             creature_attacked_defenders_this_combat,
             attacking_incarnations_this_combat,
+            required_attacker_incarnations_this_combat,
             creature_blocked_attackers_this_combat,
             removed_attackers_this_combat,
             removed_attacker_defenders,
@@ -592,6 +612,10 @@ impl std::fmt::Debug for CombatState {
             .field(
                 "attacking_incarnations_this_combat",
                 attacking_incarnations_this_combat,
+            )
+            .field(
+                "required_attacker_incarnations_this_combat",
+                required_attacker_incarnations_this_combat,
             )
             .field(
                 "creature_blocked_attackers_this_combat",
@@ -705,6 +729,7 @@ impl CombatState {
             attacked_defenders_this_combat: _,
             creature_attacked_defenders_this_combat,
             attacking_incarnations_this_combat,
+            required_attacker_incarnations_this_combat,
             creature_blocked_attackers_this_combat,
             removed_attackers_this_combat,
             removed_attacker_defenders,
@@ -744,6 +769,9 @@ impl CombatState {
         }
         rekey(creature_attacked_defenders_this_combat, from, to);
         remap(attacking_incarnations_this_combat, |pin| {
+            rename(&mut pin.object_id)
+        });
+        remap(required_attacker_incarnations_this_combat, |pin| {
             rename(&mut pin.object_id)
         });
         remap(creature_blocked_attackers_this_combat, |pair| {
@@ -928,7 +956,7 @@ pub enum DamageTarget {
 
 /// CR 506.4: The exact combat roles one object held at a single moment.
 ///
-/// Recorded by the CR 733 removal command so a replay can verify it is pruning
+/// Recorded by the CR 734 removal command so a replay can verify it is pruning
 /// the same edges the live removal pruned. `damage_assignments` is carried
 /// explicitly because `CombatState`'s hand-written `PartialEq` does NOT compare
 /// that field — a check that leaned on whole-struct equality would be blind to
@@ -1063,7 +1091,7 @@ impl CombatParticipation {
     }
 }
 
-/// CR 733: Wire shape of [`CombatParticipation::blocking`].
+/// CR 734: Wire shape of [`CombatParticipation::blocking`].
 ///
 /// Journal records are persisted in `GameState::resolved_rules_journal`, and
 /// records written before the field became an `Option` hold a bare array in
@@ -1117,7 +1145,7 @@ mod blocking_wire {
 /// blocking membership.
 ///
 /// Single structural authority shared by the live `remove_object_from_combat`
-/// and the CR 733 replay applier, so a replayed prune cannot drift from the
+/// and the CR 734 replay applier, so a replayed prune cannot drift from the
 /// prune the game actually performed.
 pub(crate) fn prune_object_from_combat(state: &mut GameState, oid: ObjectId) -> bool {
     // CR 400.7: the exact incarnation being removed. Every zone-exit route runs
@@ -1373,7 +1401,7 @@ pub(crate) fn retire_incoming_attack_relations(
     retired
 }
 
-/// CR 506.4 + CR 733: [`retire_incoming_attack_relations`] as a journaled live
+/// CR 506.4 + CR 734: [`retire_incoming_attack_relations`] as a journaled live
 /// settlement, so a replay retires the same edges. Returns whether any edge ended.
 pub(crate) fn retire_incoming_attack_relations_journaled(
     state: &mut GameState,
@@ -1395,7 +1423,7 @@ pub(crate) fn retire_incoming_attack_relations_journaled(
     true
 }
 
-/// CR 733: Journals one settled combat-membership edit through its owning family.
+/// CR 734: Journals one settled combat-membership edit through its owning family.
 fn record_combat_membership_edit(
     state: &mut GameState,
     object: ObjectIncarnationRef,
@@ -1641,7 +1669,7 @@ pub fn enter_attacking_at_destination(
     }
 }
 
-/// CR 508.4 + CR 733: seat `object_id` as an attacking creature against an
+/// CR 508.4 + CR 734: seat `object_id` as an attacking creature against an
 /// already-decided defender and journal the settled pair.
 fn push_attacker_and_journal(
     state: &mut GameState,
@@ -1672,7 +1700,7 @@ fn push_attacker_and_journal(
         // CR 506.4: the new pin's kinds are the baseline for later type changes.
         record_attacked_kinds(state, object_id);
 
-        // CR 733 + CR 508.4: the defending player and attack target are a CHOICE
+        // CR 734 + CR 508.4: the defending player and attack target are a CHOICE
         // the rules assign to the controller; record the settled pair so replay
         // installs it instead of re-deriving from ambient state.
         if let Some(reference) = reference {
@@ -1801,7 +1829,7 @@ pub fn place_attacking_alongside(
     }
     // CR 702.49c + CR 702.190b + CR 506.4 + CR 613.1f: Ninjutsu/Sneak place a
     // creature already attacking; re-evaluate Layer 6 FilterProp::Attacking { defender: None }
-    // grants. CR 733: journals through the same attacker-seating authority as
+    // grants. CR 734: journals through the same attacker-seating authority as
     // `enter_attacking` — the caller already chose the defender, so the recorded
     // pair is its argument rather than an ambient derivation.
     push_attacker_and_journal(state, object_id, defending_player, attack_target);
@@ -1844,6 +1872,94 @@ pub fn choose_entry_attack_target_or_enter(
                     object_id,
                     valid_targets,
                     purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+                },
+            );
+            Some(controller)
+        }
+    }
+}
+
+/// CR 400.7 + CR 506.3e + CR 506.4c: whether `info` is an attacker a creature
+/// entering under `blocker_controller`'s control may block. The single
+/// authority shared by the offered list, the answer revalidation, and block
+/// placement: the attacker is still an attacking creature, its attacked
+/// relation is still current through [`active_attack_target`] (so a
+/// planeswalker or battle that left and came back is a different permanent,
+/// CR 400.7), and that relation is `blocker_controller`, a planeswalker they
+/// control, or a battle they protect.
+fn entry_blocking_attacker_is_live(
+    state: &GameState,
+    info: &AttackerInfo,
+    blocker_controller: PlayerId,
+) -> bool {
+    if !is_attacker_in_play(state, info.object_id) {
+        return false;
+    }
+    let Some((target, _)) = active_attack_target(state, info) else {
+        return false;
+    };
+    // CR 508.5: the attacked player, the planeswalker's controller or the
+    // battle's protector.
+    defending_player_for_target(state, target) == Some(blocker_controller)
+}
+
+/// CR 509.4 + CR 506.3e: the live attackers a creature put onto the
+/// battlefield blocking may choose: current attackers still in play whose
+/// live attack destination is `blocker_controller`, a planeswalker they
+/// control, or a battle they protect. Blocking restrictions do not apply
+/// (CR 509.4b); a stale/retired attack destination is not offered.
+pub fn valid_entry_blocking_attackers(
+    state: &GameState,
+    blocker_controller: PlayerId,
+) -> Vec<ObjectId> {
+    let Some(combat) = state.combat.as_ref() else {
+        return Vec::new();
+    };
+    combat
+        .attackers
+        .iter()
+        .filter(|info| entry_blocking_attacker_is_live(state, info, blocker_controller))
+        .map(|info| info.object_id)
+        .collect()
+}
+
+/// CR 509.4 + CR 506.3e: settle which attacker a token put onto the
+/// battlefield blocking blocks as it enters. No legal attacker enters
+/// unblocking (CR 609.3); a sole live legal attacker is seated; several park
+/// `WaitingFor::EntryBlockingAttackerChoice` for the controller's board pick.
+/// Returns the chooser only when resolution must pause.
+pub fn choose_entry_blocking_attacker_or_enter(
+    state: &mut GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> Option<PlayerId> {
+    // CR 613.1 + CR 614.12: settle continuous type changes before deciding
+    // whether the actual entrant is a creature (CR 506.3a). The token may be
+    // asked about before its entry has been marked.
+    crate::game::layers::mark_layers_entered(state, object_id);
+    crate::game::layers::flush_layers(state);
+    let is_creature = state.objects.get(&object_id).is_some_and(|entrant| {
+        entrant.zone == Zone::Battlefield
+            && entrant.card_types.core_types.contains(&CoreType::Creature)
+    });
+    if !is_creature {
+        return None;
+    }
+    let valid_attackers = valid_entry_blocking_attackers(state, controller);
+    match valid_attackers.as_slice() {
+        [] => None,
+        [attacker] => {
+            // CR 509.4: the sole live legal attacker is forced.
+            let _placed = place_blocking(state, object_id, *attacker, events);
+            None
+        }
+        _ => {
+            state.set_waiting_for(
+                crate::types::game_state::WaitingFor::EntryBlockingAttackerChoice {
+                    player: controller,
+                    object_id,
+                    valid_attackers,
                 },
             );
             Some(controller)
@@ -2047,9 +2163,11 @@ pub(crate) fn record_block_edge(
 /// and must not reuse this function.
 ///
 /// CR 506.3a: a noncreature entrant never becomes a blocking permanent. Per
-/// CR 506.3e, a creature only becomes a blocker if `attacker_id` is attacking its
-/// controller, a planeswalker they control, or a battle they protect (captured
-/// by `AttackerInfo.defending_player`); otherwise it enters without blocking.
+/// CR 506.3e + CR 506.4c, a creature only becomes a blocker if `attacker_id` is
+/// still attacking its controller, a planeswalker they control, or a battle
+/// they protect, decided through the shared `entry_blocking_attacker_is_live`
+/// authority (the attacker's own pin and its current attacked permanent's
+/// incarnation); otherwise it enters without blocking.
 /// CR 509.3a/509.3b + CR 509.4: entering blocking never fires blocker-side
 /// "blocks" abilities, so no `BlockersDeclared`
 /// event is emitted. CR 509.3c/509.3d: attacker-side events distinguish the first
@@ -2061,8 +2179,8 @@ pub fn place_blocking(
     attacker_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> bool {
-    // CR 613.1: entry may only have dirtied layers, so settle continuous type
-    // changes before deciding whether the actual entrant is a creature.
+    // CR 613.1: the token may be placed before its entry has been marked.
+    crate::game::layers::mark_layers_entered(state, blocker_id);
     crate::game::layers::flush_layers(state);
     let Some(blocker) = state.objects.get(&blocker_id) else {
         return false;
@@ -2074,12 +2192,21 @@ pub fn place_blocking(
     }
     let blocker_controller = blocker.controller;
     let reference = ObjectIncarnationRef::from_object(blocker);
+    // CR 400.7 + CR 506.3e + CR 506.4c + CR 509.4a: the same live-destination
+    // check the offering and answer paths use; a planeswalker or battle that
+    // left and came back is a different permanent, so the attacker is no longer
+    // attacking anything. Named-pin callers reach this check too.
+    let attacker_is_live = state
+        .combat
+        .as_ref()
+        .and_then(|combat| combat.attackers.iter().find(|a| a.object_id == attacker_id))
+        .is_some_and(|info| entry_blocking_attacker_is_live(state, info, blocker_controller));
+    if !attacker_is_live {
+        return false;
+    }
     let Some(combat) = state.combat.as_mut() else {
         return false;
     };
-    // CR 506.3e: the entering creature only blocks an attacker that is attacking
-    // its controller, a planeswalker they control, or a battle they protect —
-    // exactly the side recorded as `AttackerInfo.defending_player`.
     let Some(info) = combat
         .attackers
         .iter_mut()
@@ -2087,9 +2214,6 @@ pub fn place_blocking(
     else {
         return false;
     };
-    if info.defending_player != blocker_controller {
-        return false;
-    }
     // CR 509.1h: an attacking creature with one or more blockers becomes blocked.
     // The bit is sticky, so its prior value is recorded rather than recomputed.
     let expected_attacker_blocked = info.blocked;
@@ -2102,7 +2226,7 @@ pub fn place_blocking(
     // CR 506.4 + CR 613.1f: a new blocking creature can satisfy Layer 6
     // `FilterProp::Blocking` grants; re-evaluate continuous effects.
     state.layers_dirty.mark_full();
-    // CR 733: journal the settled block. Every write above follows structurally
+    // CR 734: journal the settled block. Every write above follows structurally
     // from this blocker/attacker pair, so the pair plus the prior blocked bit is
     // the whole receipt.
     record_combat_membership_edit(
@@ -2154,7 +2278,7 @@ pub fn mark_attacker_blocked(state: &mut GameState, oid: ObjectId) -> bool {
     info.blocked = true;
     // CR 613.1f: `FilterProp::Blocked` grants may now apply; re-evaluate layers.
     state.layers_dirty.mark_full();
-    // CR 733: journal only the false-to-true transition, so the applier can
+    // CR 734: journal only the false-to-true transition, so the applier can
     // require the bit is still clear before installing it.
     if let Some(reference) = reference.filter(|_| !already_blocked) {
         record_combat_membership_edit(state, reference, ResolvedCombatMembershipEdit::MarkBlocked);
@@ -2491,7 +2615,7 @@ pub fn apply_resolved_combat_membership(
 pub fn validate_attackers(state: &GameState, attacker_ids: &[ObjectId]) -> Result<(), String> {
     // CR 508.1c: a caller holding no prebuilt constraints model pays the
     // whole-battlefield sweep for the global cap here.
-    validate_attackers_with_cap(state, attacker_ids, max_attackers_each_combat(state))
+    validate_attackers_with_cap(state, attacker_ids, max_attackers_each_combat(state), true)
 }
 
 /// CR 508.1a-c body of [`validate_attackers`] against an ALREADY-DERIVED global
@@ -2503,10 +2627,16 @@ pub fn validate_attackers(state: &GameState, attacker_ids: &[ObjectId]) -> Resul
 /// declare-attackers prompt (`selectable_targets_by_attacker`) validates one
 /// witness per (attacker, target) PAIR: re-deriving the cap there cost one full
 /// static sweep per pair, which the model already had in hand.
+///
+/// `collective` gates the whole-declaration properties (CR 506.5
+/// companion/sole-attacker rules): a staged share is judged as a share, so
+/// per-share checks pass `false` and only the completed declaration —
+/// judged as a legal whole under CR 805.10b — passes `true`.
 fn validate_attackers_with_cap(
     state: &GameState,
     attacker_ids: &[ObjectId],
     global_cap: Option<u32>,
+    collective: bool,
 ) -> Result<(), String> {
     let active = state.active_player;
 
@@ -2605,7 +2735,9 @@ fn validate_attackers_with_cap(
     // CR 506.5 + CR 508.1c: CombatAlone(Attack, NeedsCompanion) — creature must
     // NOT be the sole attacker ("can't attack alone"). Two such creatures may
     // attack together (CR 506.5 Example), so only reject when exactly one attacker.
-    if attacker_ids.len() == 1 {
+    // Whole-declaration only (`collective`): a share holding one companion is
+    // fine until the declaration completes, when the merged set is judged.
+    if collective && attacker_ids.len() == 1 {
         let id = attacker_ids[0];
         if let Some(obj) = state.objects.get(&id) {
             if super::functioning_abilities::active_static_definitions(state, obj).any(|sd| {
@@ -2622,8 +2754,10 @@ fn validate_attackers_with_cap(
 
     // CR 506.5 + CR 508.1c: CombatAlone(Attack, MustBeSole) — creature must BE
     // the sole attacker ("can only attack alone"). Reject any multi-attacker
-    // declaration that includes such a creature.
-    if attacker_ids.len() > 1 {
+    // declaration that includes such a creature. Whole-declaration only
+    // (`collective`): a share holding one is fine until completion judges the
+    // merged set.
+    if collective && attacker_ids.len() > 1 {
         for &id in attacker_ids {
             if let Some(obj) = state.objects.get(&id) {
                 if super::functioning_abilities::active_static_definitions(state, obj).any(|sd| {
@@ -3472,6 +3606,19 @@ fn blocker_can_block_shadow_gated(
     can_block_shadow_exists && blocker_can_block_shadow(state, blocker)
 }
 
+/// CR 509.1a + CR 609.4: whether `obj`'s tapped status bars it from being
+/// declared as a blocker. Single authority for that question; a
+/// `CanBlockWhileTapped` static lifts it for the creatures it affects. Attacking
+/// (CR 508.1a) and every other use of tapped status still read `tapped` directly.
+pub fn tapped_status_bars_block(state: &GameState, obj: &GameObject) -> bool {
+    obj.tapped
+        && !crate::game::static_abilities::check_static_ability(
+            state,
+            StaticMode::CanBlockWhileTapped,
+            &static_target_ctx(obj.id),
+        )
+}
+
 /// CR 702.3b + CR 506.2 + CR 508.5:
 /// may `obj` attack despite `Keyword::Defender`?
 ///
@@ -3601,8 +3748,9 @@ fn must_block_sources_gated(
 /// requirement for `player` — the enforcement predicate from the generic-MustBlock
 /// loop in `validate_blockers_for_player` MINUS the "already assigned" check. It
 /// is true iff the creature has a generic `MustBlock` (local or remote-gated),
-/// is `player`'s, is untapped, is not decayed, is not detained, has no "can't
-/// block" static, and can legally block at least one attacker attacking `player`.
+/// is `player`'s, is not barred by tapped status (`tapped_status_bars_block`), is
+/// not decayed, is not detained, has no "can't block" static, and can legally
+/// block at least one attacker attacking `player`.
 /// The hoisted restriction slices + gate keep it O(N) when called per creature.
 #[allow(clippy::too_many_arguments)]
 fn creature_has_must_block_requirement(
@@ -3637,8 +3785,8 @@ fn creature_has_must_block_requirement(
     if !has_must_block {
         return false;
     }
-    // Tapped creatures can't block (CR 509.1a).
-    if obj.tapped {
+    // CR 509.1a: tapped creatures can't block unless a static permits it.
+    if tapped_status_bars_block(state, obj) {
         return false;
     }
     // CR 702.147a: Decayed creatures can't block.
@@ -3719,7 +3867,7 @@ pub enum MaximumBlockDeclarationBlockability {
 }
 
 // The advisory query must avoid constructing a broad pair map or declaration
-// product while the exact declaration solver remains unrestricted.
+// product; the declaration itself is judged by the block requirement solver.
 const MAX_ADVISORY_BLOCK_PAIR_DOMAIN: usize = 64;
 const MAX_ADVISORY_BLOCK_DECLARATION_PRODUCT: usize = 64;
 
@@ -3730,16 +3878,94 @@ const MAX_ADVISORY_BLOCK_DECLARATION_PRODUCT: usize = 64;
 struct BlockDeclarationConstraints {
     player: PlayerId,
     max_new_blockers: usize,
-    /// Legal per-blocker declarations, including the empty choice. Enumerating
-    /// this product respects each blocker's capacity before search rather than
-    /// exploring every raw pair subset and rejecting almost all of them at a
-    /// leaf.
-    choices: Vec<Vec<Vec<(ObjectId, ObjectId)>>>,
+    /// What each blocker may block, in ascending `ObjectId` order. A creature
+    /// that can block any number of attackers has `2^N` declarations against `N`
+    /// of them, so the sets are only ever generated one at a time.
+    options: Vec<BlockerOptions>,
     requirements: Vec<BlockDeclarationRequirement>,
-    /// Memoized feasibility frontier: for every remaining blocker-choice index
-    /// and requirement, whether any later local choice can satisfy it. This
-    /// avoids rescanning the Cartesian product at every search node.
-    future_requirement_satisfaction: Vec<Vec<bool>>,
+}
+
+/// Whether the attacker-seat model enforces the CR 509.1b "blocked by all
+/// creatures ... or none" constraint. The single-seat model enforces it; the
+/// shared-team model relaxes it because one seat's creatures cannot stand in
+/// for the whole team, while the accept closure still judges the real combined
+/// rule.
+#[derive(Clone, Copy)]
+enum AllOrNone {
+    Enforce,
+    Relax,
+}
+
+/// CR 509.1a: the attackers one creature may block, ascending, and how many of
+/// them it may take.
+struct BlockerOptions {
+    blocker: ObjectId,
+    attackers: Vec<ObjectId>,
+    maximum: usize,
+}
+
+impl BlockerOptions {
+    fn pairs(&self) -> impl Iterator<Item = (ObjectId, ObjectId)> + '_ {
+        self.attackers
+            .iter()
+            .map(|&attacker| (self.blocker, attacker))
+    }
+
+    /// Every declaration this creature may make on its own, starting with none,
+    /// each set before its extensions and otherwise in ascending order. There can
+    /// be `2^N` of them: only a search with its own budget may walk this.
+    fn subsets(&self) -> BlockerSubsets<'_> {
+        BlockerSubsets {
+            options: self,
+            picked: None,
+        }
+    }
+}
+
+/// Iterator behind [`BlockerOptions::subsets`]. `picked` holds the previous
+/// subset as ascending indices into `attackers`; `None` before the first.
+struct BlockerSubsets<'a> {
+    options: &'a BlockerOptions,
+    picked: Option<Vec<usize>>,
+}
+
+impl Iterator for BlockerSubsets<'_> {
+    type Item = Vec<(ObjectId, ObjectId)>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let BlockerOptions {
+            blocker,
+            attackers,
+            maximum,
+        } = self.options;
+        let picked = match &mut self.picked {
+            None => self.picked.insert(Vec::new()),
+            Some(picked) => {
+                let next = picked.last().map_or(0, |last| last + 1);
+                if picked.len() < *maximum && next < attackers.len() {
+                    picked.push(next);
+                } else {
+                    // Replace the last pick that still has a successor.
+                    loop {
+                        let next = picked.pop()? + 1;
+                        if next < attackers.len() {
+                            picked.push(next);
+                            break;
+                        }
+                    }
+                }
+                picked
+            }
+        };
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_block_declaration_subset_choices_built(1);
+        Some(
+            picked
+                .iter()
+                .map(|&index| (*blocker, attackers[index]))
+                .collect(),
+        )
+    }
 }
 
 /// Flatten and deduplicate `valid_block_targets` into the legal (blocker,
@@ -3888,10 +4114,9 @@ pub fn must_be_blocked_targets_for_player(
 }
 
 /// Requirement multiset for `player`'s block declarations (bearer-bound
-/// Generic/Exact plus attacker lures), without the subset universe.
-/// Split out of `BlockDeclarationConstraints::build` so the
-/// team-completion lookahead can test requirements-emptiness before
-/// paying for per-blocker subset choices.
+/// Generic/Exact plus attacker lures), in a stable order.
+/// Split out of `BlockDeclarationConstraints::build` so a caller can test
+/// requirements-emptiness before solving for the maximum.
 fn collect_block_declaration_requirements(
     state: &GameState,
     player: PlayerId,
@@ -3905,7 +4130,9 @@ fn collect_block_declaration_requirements(
     let shadow = static_kind_present(state, StaticModeKind::CanBlockShadow);
     let has_must_block = static_kind_present(state, StaticModeKind::MustBlock);
 
-    for &blocker in valid.keys() {
+    let mut blockers: Vec<ObjectId> = valid.keys().copied().collect();
+    blockers.sort_unstable();
+    for blocker in blockers {
         if creature_has_must_block_requirement(
             state,
             blocker,
@@ -4049,7 +4276,7 @@ impl BlockDeclarationConstraints {
         for (blocker, attacker) in pairs {
             by_blocker.entry(blocker).or_default().push(attacker);
         }
-        let choices = by_blocker
+        let options = by_blocker
             .into_iter()
             .filter_map(|(blocker, mut attackers)| {
                 attackers.sort_unstable();
@@ -4058,82 +4285,27 @@ impl BlockDeclarationConstraints {
                 let maximum =
                     block_draft_slots(block_capacity(state, object), 0, attackers.len() as u32)
                         as usize;
-                Some(blocker_assignment_choices(blocker, &attackers, maximum))
+                Some(BlockerOptions {
+                    blocker,
+                    attackers,
+                    maximum,
+                })
             })
             .collect::<Vec<_>>();
-        #[cfg(feature = "test-support")]
-        crate::game::perf_counters::record_block_declaration_subset_choices_built(
-            choices.iter().map(Vec::len).sum::<usize>() as u64,
-        );
-
-        let mut future_requirement_satisfaction =
-            vec![vec![false; requirements.len()]; choices.len() + 1];
-        for choice_index in (0..choices.len()).rev() {
-            let mut remaining = future_requirement_satisfaction[choice_index + 1].clone();
-            for (requirement_index, requirement) in requirements.iter().enumerate() {
-                remaining[requirement_index] |= choices[choice_index]
-                    .iter()
-                    .flatten()
-                    .any(|pair| requirement_is_satisfied(state, requirement, &[*pair]));
-            }
-            future_requirement_satisfaction[choice_index] = remaining;
-        }
 
         Self {
             player,
             max_new_blockers: distinct_blocker_allowance(state, player),
-            choices,
+            options,
             requirements,
-            future_requirement_satisfaction,
         }
     }
 
     fn score_with_state(&self, state: &GameState, assignments: &[(ObjectId, ObjectId)]) -> u32 {
         self.requirements
             .iter()
-            .filter(|requirement| self.requirement_is_satisfied(state, requirement, assignments))
+            .filter(|requirement| requirement_is_satisfied(state, requirement, assignments))
             .count() as u32
-    }
-
-    fn requirement_is_satisfied(
-        &self,
-        state: &GameState,
-        requirement: &BlockDeclarationRequirement,
-        assignments: &[(ObjectId, ObjectId)],
-    ) -> bool {
-        requirement_is_satisfied(state, requirement, assignments)
-    }
-
-    /// Memoize the optimistic score for the exact requirement state at this
-    /// blocker-choice frontier. The cached value intentionally ignores hard
-    /// legality: it is only an upper bound, so a wider bound can cost work but
-    /// can never prune a legal CR 509.1c witness.
-    fn partial_score_upper_bound(
-        &self,
-        state: &GameState,
-        choice_index: usize,
-        assignments: &[(ObjectId, ObjectId)],
-        upper_bound_memo: &mut HashMap<(usize, Vec<bool>), u32>,
-    ) -> u32 {
-        let satisfied: Vec<bool> = self
-            .requirements
-            .iter()
-            .map(|requirement| self.requirement_is_satisfied(state, requirement, assignments))
-            .collect();
-        let key = (choice_index, satisfied.clone());
-        if let Some(&upper_bound) = upper_bound_memo.get(&key) {
-            return upper_bound;
-        }
-        let upper_bound = satisfied
-            .iter()
-            .enumerate()
-            .filter(|(requirement_index, is_satisfied)| {
-                **is_satisfied
-                    || self.future_requirement_satisfaction[choice_index][*requirement_index]
-            })
-            .count() as u32;
-        upper_bound_memo.insert(key, upper_bound);
-        upper_bound
     }
 
     fn max_free_score(&self, state: &GameState) -> u32 {
@@ -4154,62 +4326,300 @@ impl BlockDeclarationConstraints {
             if validate_blockers_core(state, self.player, &[]).is_ok() {
                 return (Vec::new(), 0);
             }
-            let witness = self.first_declaration(state, |candidate| {
-                validate_blockers_core(state, self.player, candidate).is_ok()
-                    && compute_block_tax(state, candidate).is_none()
-            });
+            let witness = self.first_tax_free_declaration(state);
             return (witness.unwrap_or_default(), 0);
         }
-        let mut best = (Vec::new(), 0);
-        let mut chosen = Vec::new();
-        let mut upper_bound_memo = HashMap::new();
-        self.search_free(
-            state,
-            0,
-            self.max_new_blockers,
-            &mut chosen,
-            &mut best,
-            &mut upper_bound_memo,
-        );
-        best
+        self.maximum_free_declaration(state)
     }
 
-    /// The declaration to fall back on when a proposal can't be used: the best
-    /// tax-free one, or the first affordable taxed one when no tax-free
+    fn first_tax_free_declaration(&self, state: &GameState) -> Option<Vec<(ObjectId, ObjectId)>> {
+        let memo = RefCell::new(CompletionMemo::default());
+        self.first_declaration(state, |candidate| {
+            let core_valid =
+                validate_blockers_core_memo(state, self.player, candidate, &mut memo.borrow_mut());
+            core_valid.is_ok() && compute_block_tax(state, candidate).is_none()
+        })
+    }
+
+    /// CR 509.1c: the legal tax-free declaration obeying the most requirements,
+    /// with the fewest blocks among equals, and its score.
+    ///
+    /// Floors on the number of blockers make this problem hard in general, so the
+    /// solver works within a budget, which the boards in
+    /// `block_declaration_wide_attack` stay far inside. Past it the answer is not
+    /// exact: the score is what the best declaration found reaches, never more than
+    /// the true maximum, so a legal declaration is never refused but one that obeys
+    /// too few requirements may be allowed.
+    fn maximum_free_declaration(&self, state: &GameState) -> (Vec<(ObjectId, ObjectId)>, u32) {
+        let pairs = tax_free_pairs(state, self.options.iter().flat_map(BlockerOptions::pairs));
+        let model = self.requirement_model(state, &pairs);
+        let declaration = |picked: &[usize]| -> Vec<(ObjectId, ObjectId)> {
+            picked.iter().map(|&index| pairs[index]).collect()
+        };
+        let mut memo = CompletionMemo::default();
+        let search = model.solve(MAX_REQUIREMENT_SOLVER_STEPS, |picked| {
+            let candidate = declaration(picked);
+            validate_blockers_core_memo(state, self.player, &candidate, &mut memo).is_ok()
+                && compute_block_tax(state, &candidate).is_none()
+        });
+        #[cfg(feature = "test-support")]
+        if search.exhausted {
+            crate::game::perf_counters::record_block_completion_search_exhaustion();
+        }
+        match search.best {
+            Some(best) => (declaration(&best.pairs), best.score),
+            // Nothing legal was found in time, not even declining: a teammate's
+            // blocks need completing. Look for any legal completion.
+            None if search.exhausted => {
+                let found = self.first_tax_free_declaration(state).unwrap_or_default();
+                let score = self.score_with_state(state, &found);
+                (found, score)
+            }
+            None => (Vec::new(), 0),
+        }
+    }
+
+    /// The solver's view of this declaration over `pairs`, the ascending tax-free
+    /// legal pairs.
+    fn requirement_model(&self, state: &GameState, pairs: &[(ObjectId, ObjectId)]) -> BlockModel {
+        let attacker_ids = pair_attacker_ids(pairs);
+        let attackers =
+            Self::attacker_seats(state, self.player, &attacker_ids, pairs, AllOrNone::Enforce);
+        let helpers = self.helper_groups(state, &attacker_ids);
+        build_requirement_model(
+            state,
+            &self.options,
+            &self.requirements,
+            pairs,
+            attackers,
+            helpers,
+            self.max_new_blockers,
+            BandCredit::PairOnly,
+        )
+    }
+
+    /// CR 509.1b: how many blockers each of `attacker_ids` still admits and needs.
+    fn attacker_seats(
+        state: &GameState,
+        player: PlayerId,
+        attacker_ids: &[ObjectId],
+        pairs: &[(ObjectId, ObjectId)],
+        all_or_none: AllOrNone,
+    ) -> Vec<AttackerSeat> {
+        let restrictions = BlockRestrictions::from_statics(state);
+        // CR 805.10d: the defending team's blocks are judged together.
+        let committed_pairs: &[(ObjectId, ObjectId)] =
+            if super::topology::side_takes_shared_turn(state, player) {
+                state.combat.as_ref().map_or(&[], block_legality_pairs)
+            } else {
+                &[]
+            };
+        attacker_ids
+            .iter()
+            .map(|&attacker| {
+                let committed: HashSet<ObjectId> = committed_pairs
+                    .iter()
+                    .filter(|&&(_, blocked)| blocked == attacker)
+                    .map(|&(blocker, _)| blocker)
+                    .collect();
+                let count = committed.len() as u32;
+                let mut seat = AttackerSeat {
+                    room: max_blockers_allowed_from_precomputed(state, attacker, &restrictions)
+                        .map_or(u32::MAX, |max| max.saturating_sub(count)),
+                    floor: min_blockers_required_from_precomputed(state, attacker, &restrictions)
+                        .saturating_sub(count),
+                    owed: count > 0,
+                    ..Default::default()
+                };
+                // CR 509.1b (Tromokratis): blocked by all the creatures the
+                // player it attacks controls, or by none. The ones `player`
+                // controls must block together; a teammate's are that
+                // teammate's to declare.
+                if matches!(all_or_none, AllOrNone::Enforce) {
+                    let needs_all = block_restriction_statics_against_from_precomputed(
+                        state,
+                        attacker,
+                        &restrictions.statics,
+                    )
+                    .into_iter()
+                    .any(|(def, _)| def.mode == StaticMode::CantBeBlockedUnlessAllBlock);
+                    if needs_all {
+                        let own = defending_creatures(state, attacker, player)
+                            .filter(|creature| {
+                                !committed.contains(creature)
+                                    && state
+                                        .objects
+                                        .get(creature)
+                                        .is_some_and(|object| object.controller == player)
+                            })
+                            .map(|creature| pairs.binary_search(&(creature, attacker)).ok())
+                            .collect::<Option<Vec<usize>>>();
+                        match own {
+                            Some(own) => seat.all_of = own,
+                            // One of them can't block it, so nothing may.
+                            None => {
+                                seat = AttackerSeat::default();
+                            }
+                        }
+                    }
+                }
+                seat
+            })
+            .collect()
+    }
+
+    /// CR 805.10d: creatures of the teammates who declare after `player`, and the
+    /// attackers each could still help block.
+    ///
+    /// CR 509.1d + CR 509.1f: a creature whose block costs something can help only
+    /// if its controller can pay, and all of one player's share that player's mana.
+    fn helper_groups(&self, state: &GameState, attacker_ids: &[ObjectId]) -> Vec<HelperGroup> {
+        remaining_defenders_after(state, self.player)
+            .into_iter()
+            .flat_map(|teammate| {
+                let targets = get_valid_block_targets_for_player(state, teammate);
+                let mut free = Vec::new();
+                let mut taxed = Vec::new();
+                for (creature, targets) in targets {
+                    let Some(object) = state.objects.get(&creature) else {
+                        continue;
+                    };
+                    let attackers: Vec<usize> = targets
+                        .iter()
+                        .filter_map(|target| attacker_ids.binary_search(target).ok())
+                        .collect();
+                    let Some(&first) = attackers.first() else {
+                        continue;
+                    };
+                    let seat = HelperSeat {
+                        capacity: extra_block_limit(state, object),
+                        attackers,
+                    };
+                    // A block tax is charged per creature, whatever it blocks.
+                    let pair = (creature, attacker_ids[first]);
+                    match compute_block_tax(state, &[pair]) {
+                        None => free.push((creature, seat)),
+                        Some((cost, _)) => taxed.push((cost.mana_value(), pair, seat)),
+                    }
+                }
+                free.sort_unstable_by_key(|&(creature, _)| creature);
+                taxed.sort_unstable_by_key(|&(value, pair, _)| (value, pair));
+                let allowance = distinct_blocker_allowance(state, teammate);
+                let payable = affordable_blockers(state, teammate, &taxed);
+                [
+                    helper_group(free.into_iter().map(|(_, seat)| seat).collect(), allowance),
+                    helper_group(
+                        taxed.into_iter().map(|(_, _, seat)| seat).collect(),
+                        allowance.min(payable),
+                    ),
+                ]
+            })
+            .filter(|group| group.most > 0)
+            .collect()
+    }
+
+    /// The declaration to fall back on when a proposal can't be used: `free`, the
+    /// best tax-free one, or the first affordable taxed one when no tax-free
     /// declaration is legal. CR 702.111b + CR 805.10d: a teammate's lone blocker
     /// on a menace attacker can leave only taxed blockers to complete the block.
-    fn fallback_declaration(&self, state: &GameState) -> Vec<(ObjectId, ObjectId)> {
-        let (free, required) = self.best_free_declaration(state);
-        if validate_blockers_core(state, self.player, &free).is_ok() {
-            return free;
+    fn fallback_declaration(
+        &self,
+        state: &GameState,
+        free: Vec<(ObjectId, ObjectId)>,
+        required: u32,
+    ) -> Vec<(ObjectId, ObjectId)> {
+        self.fallback_declaration_with_steps(
+            state,
+            free,
+            required,
+            MAX_REQUIREMENT_SOLVER_STEPS,
+            MAX_PREFERRED_BLOCKER_PROPOSALS,
+        )
+    }
+
+    /// CR 509.1c + CR 805.10d: the witness offered when a proposal is refused.
+    /// On a shared team turn the joint team solver's best declaration, restricted
+    /// to this seat, is tried first: the per-seat witness alone can leave a
+    /// teammate unable to reach the team maximum. CR 805.10e: each seat's
+    /// portion is still judged as that one defending player's declaration while
+    /// CR 805.10d judges the combined block. Every candidate is checked by the
+    /// production validator `validate_blockers_for_player` — the same check
+    /// `apply` runs — so a refused candidate is never offered. When none of the
+    /// budgeted candidates yields a fully validated declaration,
+    /// `search_witness_for_player` returns the deterministic best hard-legal
+    /// candidate (`best_last_resort_candidate`) instead.
+    fn fallback_declaration_with_steps(
+        &self,
+        state: &GameState,
+        free: Vec<(ObjectId, ObjectId)>,
+        required: u32,
+        solver_steps: usize,
+        search_steps: usize,
+    ) -> Vec<(ObjectId, ObjectId)> {
+        let budgets = BlockWitnessBudgets {
+            solver_steps,
+            search_steps,
+        };
+        match search_witness_for_player(state, self, free, required, budgets) {
+            BlockWitness::Validated(declaration) | BlockWitness::LastResort(declaration) => {
+                declaration
+            }
         }
-        self.first_declaration(state, |proposed| {
-            blocker_proposal_is_accepted(state, self, required, proposed, CombatTaxPosture::Accept)
-        })
-        .unwrap_or(free)
     }
 
     /// The first declaration `accepts` admits: the small probes first, then the
     /// budgeted search. `defender_has_legal_completion` searches in this same
     /// order, so a completion it grants a teammate can be found again here.
+    /// Production uses `MAX_PREFERRED_BLOCKER_PROPOSALS` for both budgets;
+    /// tests thread smaller values.
     fn first_declaration(
         &self,
         state: &GameState,
         accepts: impl Fn(&[(ObjectId, ObjectId)]) -> bool,
     ) -> Option<Vec<(ObjectId, ObjectId)>> {
+        self.first_declaration_with_steps(state, accepts, MAX_PREFERRED_BLOCKER_PROPOSALS)
+    }
+
+    fn first_declaration_with_steps(
+        &self,
+        state: &GameState,
+        accepts: impl Fn(&[(ObjectId, ObjectId)]) -> bool,
+        search_steps: usize,
+    ) -> Option<Vec<(ObjectId, ObjectId)>> {
+        self.first_declaration_with_steps_collecting(state, accepts, search_steps, None)
+    }
+
+    /// [`Self::first_declaration_with_steps`], optionally appending every
+    /// declaration the `find_declaration` walk visits to `visited` so the
+    /// caller can rank them without a second walk.
+    fn first_declaration_with_steps_collecting(
+        &self,
+        state: &GameState,
+        accepts: impl Fn(&[(ObjectId, ObjectId)]) -> bool,
+        search_steps: usize,
+        mut visited: Option<&mut Vec<Vec<(ObjectId, ObjectId)>>>,
+    ) -> Option<Vec<(ObjectId, ObjectId)>> {
         let pairs = legal_block_pairs(&get_valid_block_targets_for_player(state, self.player));
-        let mut probe_budget = ProbeBudget::default();
+        let mut probe_budget = ProbeBudget {
+            validations: search_steps,
+            ..ProbeBudget::default()
+        };
         probe_singleton_pair_and_triple_completions(&pairs, state, &accepts, &mut probe_budget)
             .or_else(|| {
                 let mut chosen = Vec::new();
-                let mut budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
+                let mut budget = search_steps;
                 self.find_declaration(
                     &SearchPruneBounds::collect(state),
                     0,
                     self.max_new_blockers,
                     &mut chosen,
                     &mut budget,
-                    &mut |candidate| accepts(candidate),
+                    &mut |candidate| {
+                        if let Some(visited) = visited.as_deref_mut() {
+                            visited.push(candidate.to_vec());
+                        }
+                        accepts(candidate)
+                    },
                 )
                 .then_some(chosen)
             })
@@ -4246,13 +4656,13 @@ impl BlockDeclarationConstraints {
         if bounds.prefix_dead(chosen) {
             return false;
         }
-        for (index, choices) in self.choices.iter().enumerate().skip(start) {
-            for choice in choices.iter().filter(|choice| !choice.is_empty()) {
+        for (index, options) in self.options.iter().enumerate().skip(start) {
+            for choice in options.subsets().skip(1) {
                 if *budget == 0 {
                     return false;
                 }
                 let len = chosen.len();
-                chosen.extend_from_slice(choice);
+                chosen.extend(choice);
                 if self.find_declaration(
                     bounds,
                     index + 1,
@@ -4268,63 +4678,426 @@ impl BlockDeclarationConstraints {
         }
         false
     }
+}
 
-    fn search_free(
-        &self,
-        state: &GameState,
-        index: usize,
-        remaining_blockers: usize,
-        chosen: &mut Vec<(ObjectId, ObjectId)>,
-        best: &mut (Vec<(ObjectId, ObjectId)>, u32),
-        upper_bound_memo: &mut HashMap<(usize, Vec<bool>), u32>,
-    ) {
-        #[cfg(feature = "test-support")]
-        crate::game::perf_counters::record_blocker_requirement_search_node();
+/// Budgets for the bounded witness searches: the shared-team solver steps,
+/// and the per-seat and validator-guided search steps.
+#[derive(Clone, Copy)]
+struct BlockWitnessBudgets {
+    solver_steps: usize,
+    search_steps: usize,
+}
 
-        // CR 509.1b: Each nonempty choice uses one distinct blocker. Once the
-        // cap is filled, the only remaining legal choices are empty.
-        let complete = index == self.choices.len() || remaining_blockers == 0;
-        let upper_bound = if complete {
-            self.score_with_state(state, chosen)
-        } else {
-            self.partial_score_upper_bound(state, index, chosen, upper_bound_memo)
-        };
-        // A final declaration can only grow from this prefix. When the best
-        // possible score merely ties the incumbent, a longer prefix cannot
-        // improve the shortest-witness tie break; an equal-length prefix can
-        // improve it only if it is lexicographically earlier. This preserves
-        // the existing score → length → lex ordering exactly while cutting the
-        // wide-board equal-score Cartesian tail.
-        if upper_bound < best.1
-            || (upper_bound == best.1
-                && (chosen.len() > best.0.len()
-                    || (chosen.len() == best.0.len() && *chosen >= best.0)))
-        {
-            return;
+impl BlockWitnessBudgets {
+    const PRODUCTION: Self = Self {
+        solver_steps: MAX_REQUIREMENT_SOLVER_STEPS,
+        search_steps: MAX_PREFERRED_BLOCKER_PROPOSALS,
+    };
+}
+
+/// The witness a refused block proposal is replaced by.
+enum BlockWitness {
+    /// A declaration the production validator accepts.
+    Validated(Vec<(ObjectId, ObjectId)>),
+    /// CR 509.1c + CR 805.10d: no candidate passed the production validator
+    /// within budget; the engine's best hard-legal declaration, which apply
+    /// accepts only as this exact offer (`last_resort_block_offer`).
+    LastResort(Vec<(ObjectId, ObjectId)>),
+}
+
+/// CR 509.1c + CR 805.10d: the bounded witness search shared by
+/// `fallback_declaration_with_steps` and `last_resort_block_offer`.
+/// [`BlockWitness::Validated`] when a candidate passes the production
+/// validator `validate_blockers_for_player`; [`BlockWitness::LastResort`]
+/// when none did, holding the deterministic best hard-legal candidate seen
+/// (`best_last_resort_candidate`).
+fn search_witness_for_player(
+    state: &GameState,
+    constraints: &BlockDeclarationConstraints,
+    free: Vec<(ObjectId, ObjectId)>,
+    required: u32,
+    budgets: BlockWitnessBudgets,
+) -> BlockWitness {
+    let player = constraints.player;
+    let accepts = |candidate: &[(ObjectId, ObjectId)]| {
+        validate_blockers_for_player(state, player, candidate).is_ok()
+    };
+    let mut candidates: Vec<Vec<(ObjectId, ObjectId)>> = Vec::new();
+    // 1. Shared-team joint solver's portion for this seat.
+    if let Some(team_witness) = shared_team_witness_for_player(state, player, budgets.solver_steps)
+    {
+        if accepts(&team_witness) {
+            return BlockWitness::Validated(team_witness);
         }
-        if complete {
-            if validate_blockers_core(state, self.player, chosen).is_ok()
-                && compute_block_tax(state, chosen).is_none()
-            {
-                // The bound is exact here, and the tie-break check above has
-                // already established that this declaration improves on best.
-                *best = (chosen.clone(), upper_bound);
-            }
-            return;
-        }
-        for choice in &self.choices[index] {
-            let start = chosen.len();
-            chosen.extend(choice.iter().copied());
-            self.search_free(
+        candidates.push(team_witness);
+    }
+    // 2. The best free per-seat declaration.
+    if accepts(&free) {
+        return BlockWitness::Validated(free);
+    }
+    candidates.push(free);
+    // 3. The existing per-seat search.
+    let memo = RefCell::new(CompletionMemo::default());
+    let per_seat = constraints.first_declaration_with_steps(
+        state,
+        |proposed| {
+            blocker_proposal_is_accepted_memo(
                 state,
-                index + 1,
-                remaining_blockers - usize::from(!choice.is_empty()),
-                chosen,
-                best,
-                upper_bound_memo,
-            );
-            chosen.truncate(start);
+                constraints,
+                required,
+                proposed,
+                CombatTaxPosture::Accept,
+                &mut memo.borrow_mut(),
+            )
+        },
+        budgets.search_steps,
+    );
+    if let Some(candidate) = per_seat
+        .as_ref()
+        .filter(|candidate| accepts(candidate.as_slice()))
+    {
+        return BlockWitness::Validated(candidate.clone());
+    }
+    if let Some(candidate) = per_seat {
+        candidates.push(candidate);
+    }
+    // 4. The empty declaration.
+    if accepts(&[]) {
+        return BlockWitness::Validated(Vec::new());
+    }
+    candidates.push(Vec::new());
+    // 5. Bounded validator-guided search. The walk retains every declaration it
+    // visits, so the last-resort ranking needs no second walk.
+    let mut guided_candidates = Vec::new();
+    let guided = constraints.first_declaration_with_steps_collecting(
+        state,
+        |proposed| accepts(proposed),
+        budgets.search_steps,
+        Some(&mut guided_candidates),
+    );
+    if let Some(candidate) = guided {
+        return BlockWitness::Validated(candidate);
+    }
+    candidates.extend(guided_candidates);
+    BlockWitness::LastResort(best_last_resort_candidate(state, constraints, &candidates))
+}
+
+/// CR 509.1c + CR 805.10d: the deterministic best last-resort offer among
+/// `candidates`: pass every hard rule
+/// (`validate_blockers_for_player_hard_rules` — every production check except
+/// team-maximum preservation), then the highest per-seat requirement score
+/// (`BlockDeclarationConstraints::score_with_state`, the cheap per-seat score
+/// over the seat's own requirements), then fewest pairs, then lexicographically
+/// smallest sorted pair list. When no candidate passes the hard rules, debug
+/// builds assert the invariant and release returns the best-scoring candidate.
+fn best_last_resort_candidate(
+    state: &GameState,
+    constraints: &BlockDeclarationConstraints,
+    candidates: &[Vec<(ObjectId, ObjectId)>],
+) -> Vec<(ObjectId, ObjectId)> {
+    let mut ranked: Vec<(u32, Vec<(ObjectId, ObjectId)>)> = candidates
+        .iter()
+        .map(|candidate| {
+            let mut pairs = candidate.clone();
+            pairs.sort_unstable();
+            let score = constraints.score_with_state(state, &pairs);
+            (score, pairs)
+        })
+        .collect();
+    ranked.sort_by(|(left_score, left), (right_score, right)| {
+        right_score
+            .cmp(left_score)
+            .then_with(|| left.len().cmp(&right.len()))
+            .then_with(|| left.cmp(right))
+    });
+    ranked.dedup_by(|left, right| left.1 == right.1);
+    for (_, candidate) in &ranked {
+        if validate_blockers_for_player_hard_rules(state, constraints.player, candidate).is_ok() {
+            return candidate.clone();
         }
+    }
+    // Reaching here means the hard-rules validator refused every declaration
+    // the bounded searches produced, including empty. For a live
+    // DeclareBlockers seat CR 509.1c guarantees a legal declaration exists, so
+    // this branch is unreachable whenever the hard-rules validator accepts
+    // legal declarations; it can only be reached when the validator itself
+    // refuses every declaration (for example a malformed or stranded
+    // committed partial block). Debug builds catch that invariant violation;
+    // release returns the best-scoring candidate so callers still get one
+    // action per proposal rather than panicking.
+    debug_assert!(
+        false,
+        "validate_blockers_for_player_hard_rules refused every last-resort candidate"
+    );
+    ranked
+        .into_iter()
+        .next()
+        .map(|(_, candidate)| candidate)
+        .unwrap_or_default()
+}
+
+fn sorted_block_pairs(assignments: &[(ObjectId, ObjectId)]) -> Vec<(ObjectId, ObjectId)> {
+    let mut sorted = assignments.to_vec();
+    sorted.sort_unstable();
+    sorted
+}
+
+/// CR 509.1c + CR 805.10d: the deterministic last-resort block offer for
+/// `player`, a pure function of `state` and `budgets`. Returns `Some` only
+/// when the bounded searches (the shared-team solver, the per-seat and
+/// validator-guided searches) exhibited no declaration the production
+/// validator `validate_blockers_for_player` accepts. The offer is the best
+/// hard-legal candidate among those `search_witness_for_player` keeps: each
+/// search's result and every declaration the validator-guided walk visits. So
+/// `apply` can accept a submitted declaration that exactly matches the
+/// engine's own offer. `None` means a fully validated declaration exists and
+/// callers should use that instead.
+fn last_resort_block_offer(
+    state: &GameState,
+    player: PlayerId,
+    budgets: BlockWitnessBudgets,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
+    if let Some(judged) = block_judgement_state(state) {
+        return last_resort_block_offer(&judged, player, budgets);
+    }
+    #[cfg(feature = "test-support")]
+    LAST_RESORT_OFFER_COMPUTATIONS.with(|count| count.set(count.get() + 1));
+    let constraints = BlockDeclarationConstraints::build(state, player);
+    let (free, required) = constraints.best_free_declaration(state);
+    match search_witness_for_player(state, &constraints, free, required, budgets) {
+        BlockWitness::Validated(_) => None,
+        BlockWitness::LastResort(offer) => Some(offer),
+    }
+}
+
+/// CR 509.1c + CR 805.10d: the deterministic last-resort block offer for
+/// `player`, using the active witness-search budgets (production, or the
+/// test-support override). `None` when a fully validated declaration exists.
+pub fn last_resort_block_offer_for_player(
+    state: &GameState,
+    player: PlayerId,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
+    last_resort_block_offer(state, player, current_block_witness_budgets())
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static BLOCK_WITNESS_BUDGET_OVERRIDE: std::cell::Cell<Option<(usize, usize)>> =
+        const { std::cell::Cell::new(None) };
+    static LAST_RESORT_OFFER_COMPUTATIONS: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// Test-support: reset the per-thread count of last-resort offer computations.
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn reset_last_resort_offer_computations_for_test() {
+    LAST_RESORT_OFFER_COMPUTATIONS.with(|count| count.set(0));
+}
+
+/// Test-support: how many times `last_resort_block_offer` computed an offer on
+/// this thread.
+#[cfg(all(test, feature = "test-support"))]
+pub(crate) fn last_resort_offer_computations_for_test() -> u64 {
+    LAST_RESORT_OFFER_COMPUTATIONS.with(std::cell::Cell::get)
+}
+
+/// Witness-search budgets for the production declare path. Test builds can
+/// override them per thread through [`with_block_witness_budgets_for_test`];
+/// production always uses [`BlockWitnessBudgets::PRODUCTION`].
+fn current_block_witness_budgets() -> BlockWitnessBudgets {
+    #[cfg(feature = "test-support")]
+    {
+        if let Some((solver_steps, search_steps)) =
+            BLOCK_WITNESS_BUDGET_OVERRIDE.with(|cell| cell.get())
+        {
+            return BlockWitnessBudgets {
+                solver_steps,
+                search_steps,
+            };
+        }
+    }
+    BlockWitnessBudgets::PRODUCTION
+}
+
+/// Test-support: run `work` with the declare path's witness-search budgets
+/// overridden on this thread. The previous budgets are restored on drop, so a
+/// failing assertion cannot leak the override into another test.
+#[cfg(feature = "test-support")]
+pub fn with_block_witness_budgets_for_test<R>(
+    solver_steps: usize,
+    search_steps: usize,
+    work: impl FnOnce() -> R,
+) -> R {
+    struct Restore(Option<(usize, usize)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BLOCK_WITNESS_BUDGET_OVERRIDE.with(|cell| cell.set(self.0));
+        }
+    }
+    let previous =
+        BLOCK_WITNESS_BUDGET_OVERRIDE.with(|cell| cell.replace(Some((solver_steps, search_steps))));
+    let _restore = Restore(previous);
+    work()
+}
+
+/// Test-support: [`last_resort_block_offer`] with explicit budgets, so an
+/// integration test can compute the exact offer the declare path recomputes
+/// under a matching budget override.
+#[cfg(feature = "test-support")]
+pub fn last_resort_block_offer_for_test(
+    state: &GameState,
+    player: PlayerId,
+    solver_steps: usize,
+    search_steps: usize,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
+    last_resort_block_offer(
+        state,
+        player,
+        BlockWitnessBudgets {
+            solver_steps,
+            search_steps,
+        },
+    )
+}
+
+/// Test-support: [`last_resort_block_offer`] under the production budgets, so
+/// an integration test can assert a board needs no last-resort offer.
+#[cfg(feature = "test-support")]
+pub fn last_resort_block_offer_production_for_test(
+    state: &GameState,
+    player: PlayerId,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
+    last_resort_block_offer(state, player, BlockWitnessBudgets::PRODUCTION)
+}
+
+/// The distinct attackers of `pairs`, ascending: the attacker-seat order.
+fn pair_attacker_ids(pairs: &[(ObjectId, ObjectId)]) -> Vec<ObjectId> {
+    let mut attacker_ids: Vec<ObjectId> = pairs.iter().map(|&(_, attacker)| attacker).collect();
+    attacker_ids.sort_unstable();
+    attacker_ids.dedup();
+    attacker_ids
+}
+
+/// How the requirement model credits a pair. It must match the scoring that
+/// judges the solver's candidates, or the model's bound and the real score
+/// disagree.
+#[derive(Clone, Copy)]
+enum BandCredit {
+    /// Only the pair itself: a single seat's declaration is scored on its own
+    /// pairs (`BlockDeclarationConstraints::score_with_state`).
+    PairOnly,
+    /// The pair and, per CR 702.22h, the same blocker on every other member of
+    /// the attacker's band: the team maximum scores settled, band-propagated
+    /// pairs (`joint_team_declaration_score`).
+    ThroughBand,
+}
+
+/// The solver's view of a declaration over `pairs`, the ascending tax-free legal
+/// pairs: `options` in ascending blocker order, `requirements` to score,
+/// `attackers` aligned with [`pair_attacker_ids`], plus the helper groups and
+/// distinct-blocker cap the caller's legality model honors. `band_credit` says
+/// which pairs obey a requirement, matching how candidates are scored.
+#[allow(clippy::too_many_arguments)]
+fn build_requirement_model(
+    state: &GameState,
+    options: &[BlockerOptions],
+    requirements: &[BlockDeclarationRequirement],
+    pairs: &[(ObjectId, ObjectId)],
+    mut attackers: Vec<AttackerSeat>,
+    helpers: Vec<HelperGroup>,
+    blocker_cap: usize,
+    band_credit: BandCredit,
+) -> BlockModel {
+    let attacker_ids = pair_attacker_ids(pairs);
+    let mut blockers: Vec<BlockerSeat> = options
+        .iter()
+        .map(|options| BlockerSeat {
+            capacity: options.maximum as u32,
+            any_block_gain: 0,
+        })
+        .collect();
+    let mut offered: Vec<OfferedPair> = pairs
+        .iter()
+        .filter_map(|(blocker, attacker)| {
+            Some(OfferedPair {
+                blocker: options
+                    .binary_search_by_key(blocker, |options| options.blocker)
+                    .ok()?,
+                attacker: attacker_ids.binary_search(attacker).ok()?,
+                gain: 0,
+            })
+        })
+        .collect();
+    // CR 702.22h: once any member of a band is blocked, the whole band is
+    // blocked and every member is considered blocked by the union of blockers
+    // on any member. Under `ThroughBand` a pair therefore also satisfies
+    // requirements written against another member of the attacker's band;
+    // expand each pair to the band-mates it implies so the model credits those
+    // too.
+    let expansions: Vec<Vec<(ObjectId, ObjectId)>> = pairs
+        .iter()
+        .map(|&(blocker, attacker)| {
+            let mut expansion = vec![(blocker, attacker)];
+            if let (BandCredit::ThroughBand, Some(combat)) = (band_credit, state.combat.as_ref()) {
+                if let Some(band_id) = combat
+                    .attackers
+                    .iter()
+                    .find(|info| info.object_id == attacker)
+                    .and_then(|info| info.band_id)
+                {
+                    for member in band_members(combat, band_id) {
+                        if member.object_id != attacker {
+                            expansion.push((blocker, member.object_id));
+                        }
+                    }
+                }
+            }
+            expansion
+        })
+        .collect();
+    let mut any_of = Vec::new();
+    for requirement in requirements {
+        let obeying: Vec<usize> = (0..pairs.len())
+            .filter(|&index| requirement_is_satisfied(state, requirement, &expansions[index]))
+            .collect();
+        let Some(&first) = obeying.first() else {
+            continue;
+        };
+        match requirement {
+            BlockDeclarationRequirement::Generic { .. } => {
+                blockers[offered[first].blocker].any_block_gain += 1;
+            }
+            BlockDeclarationRequirement::Exact { .. }
+            | BlockDeclarationRequirement::Every { .. } => {
+                if obeying.len() == 1 {
+                    offered[first].gain += 1;
+                } else {
+                    any_of.push(obeying);
+                }
+            }
+            BlockDeclarationRequirement::Attacker { .. } => {
+                let seat = offered[first].attacker;
+                let offers = offered.iter().filter(|pair| pair.attacker == seat).count();
+                // Credit "any blocker on this attacker" only when the obeying
+                // set is exactly the pairs offered on this attacker. Band
+                // expansion can make pairs on a band-mate obey too, and those
+                // must not be credited to this attacker.
+                let all_on_seat = obeying.iter().all(|&index| offered[index].attacker == seat);
+                if all_on_seat && obeying.len() == offers {
+                    attackers[seat].any_blocker_gain += 1;
+                } else {
+                    any_of.push(obeying);
+                }
+            }
+        }
+    }
+    BlockModel {
+        blockers,
+        attackers,
+        helpers,
+        pairs: offered,
+        any_of,
+        blocker_cap,
     }
 }
 
@@ -4396,8 +5169,8 @@ pub fn attacker_blockability_in_maximum_free_declaration(
 }
 
 /// Evaluates one CR 509.1c requirement against a complete or partial
-/// declaration. The solver uses the same predicate for scoring and its
-/// memoized remaining-choice feasibility frontier.
+/// declaration. One predicate scores submitted declarations and weighs the pairs
+/// the solver works with.
 fn requirement_is_satisfied(
     state: &GameState,
     requirement: &BlockDeclarationRequirement,
@@ -4432,36 +5205,87 @@ fn requirement_is_satisfied(
     }
 }
 
-/// Enumerate a single blocker's capacity-bounded attacker subsets in stable
-/// order. The empty declaration is always legal at this local layer; global
-/// restrictions and CR 509.1c requirements are applied by the shared solver.
-fn blocker_assignment_choices(
-    blocker: ObjectId,
-    attackers: &[ObjectId],
-    maximum: usize,
-) -> Vec<Vec<(ObjectId, ObjectId)>> {
-    fn collect(
-        blocker: ObjectId,
-        attackers: &[ObjectId],
-        maximum: usize,
-        start: usize,
-        current: &mut Vec<(ObjectId, ObjectId)>,
-        output: &mut Vec<Vec<(ObjectId, ObjectId)>>,
-    ) {
-        output.push(current.clone());
-        if current.len() == maximum {
-            return;
-        }
-        for index in start..attackers.len() {
-            current.push((blocker, attackers[index]));
-            collect(blocker, attackers, maximum, index + 1, current, output);
-            current.pop();
-        }
-    }
+/// The `pairs` whose blocker can block without paying a cost (CR 509.1c). Block
+/// taxes quote per blocker, not per pair, so each blocker is quoted once.
+fn tax_free_pairs(
+    state: &GameState,
+    pairs: impl IntoIterator<Item = (ObjectId, ObjectId)>,
+) -> Vec<(ObjectId, ObjectId)> {
+    let mut tax_free_by_blocker: HashMap<ObjectId, bool> = HashMap::new();
+    pairs
+        .into_iter()
+        .filter(|pair| {
+            *tax_free_by_blocker
+                .entry(pair.0)
+                .or_insert_with(|| compute_block_tax(state, &[*pair]).is_none())
+        })
+        .collect()
+}
 
-    let mut output = Vec::new();
-    collect(blocker, attackers, maximum, 0, &mut Vec::new(), &mut output);
-    output
+/// CR 702.26b: the phased-in creatures of the player `attacker` attacks, or of
+/// `player` when the attacker isn't in combat.
+fn defending_creatures(
+    state: &GameState,
+    attacker: ObjectId,
+    player: PlayerId,
+) -> impl Iterator<Item = ObjectId> + '_ {
+    let defending = state
+        .combat
+        .as_ref()
+        .and_then(|combat| {
+            combat
+                .attackers
+                .iter()
+                .find(|info| info.object_id == attacker)
+        })
+        .map_or(player, |info| info.defending_player);
+    state.battlefield.iter().copied().filter(move |id| {
+        state.objects.get(id).is_some_and(|object| {
+            object.controller == defending
+                && object.card_types.core_types.contains(&CoreType::Creature)
+                && !object.is_phased_out()
+        })
+    })
+}
+
+/// CR 509.1f: how many of `taxed` (tax value, a block by that creature, its seat;
+/// cheapest first) `player` could pay for at once. Never too few: counting the
+/// cheapest is exact when each creature adds its own generic tax, and any other tax
+/// isn't limited.
+fn affordable_blockers(
+    state: &GameState,
+    player: PlayerId,
+    taxed: &[(u32, (ObjectId, ObjectId), HelperSeat)],
+) -> usize {
+    let blocks: Vec<(ObjectId, ObjectId)> = taxed.iter().map(|&(_, pair, _)| pair).collect();
+    let separate: u32 = taxed.iter().map(|&(value, _, _)| value).sum();
+    let generic_and_separate = compute_block_tax(state, &blocks).is_some_and(|(cost, _)| {
+        matches!(
+            cost,
+            crate::types::mana::ManaCost::Cost { ref shards, generic }
+                if shards.is_empty() && generic == separate
+        )
+    });
+    if !generic_and_separate {
+        return blocks.len();
+    }
+    (1..=blocks.len())
+        .take_while(|&count| block_tax_is_affordable(state, player, &blocks[..count]))
+        .count()
+}
+
+/// At most `creatures` of `seats` may block, so together they add no more blocks
+/// than the widest that many.
+fn helper_group(seats: Vec<HelperSeat>, creatures: usize) -> HelperGroup {
+    let mut capacities: Vec<u32> = seats.iter().map(|seat| seat.capacity).collect();
+    capacities.sort_unstable_by(|left, right| right.cmp(left));
+    HelperGroup {
+        most: capacities
+            .into_iter()
+            .take(creatures)
+            .fold(0, u32::saturating_add),
+        seats,
+    }
 }
 
 /// CR 509.1b: Maximum number of distinct blockers this defender can declare
@@ -4483,7 +5307,7 @@ pub fn distinct_blocker_allowance(state: &GameState, player: PlayerId) -> usize 
 }
 
 /// CR 509.1c + CR 805.10d: can `player` advance past a declined block tax
-/// without paying? The empty declaration checks first (no subset table),
+/// without paying? The empty declaration checks first,
 /// else the O1 fallback finds a tax-free declaration and full validation
 /// confirms it end to end. Shared by the no-transaction reopen check and
 /// the staged-split decline intercept so the two can never disagree about
@@ -4492,15 +5316,10 @@ pub(crate) fn block_tax_decline_can_advance(state: &GameState, player: PlayerId)
     if let Some(judged) = block_judgement_state(state) {
         return block_tax_decline_can_advance(&judged, player);
     }
-    // F1 (round 9, extended round 10): the empty declaration checks before
-    // any subset table exists — now recognized even with requirements
-    // present, when the bounded max-zero proof shows no requirement is
-    // satisfiable tax-free. A legal decline on a wide board therefore costs
-    // O(pairs x quote + reqs x pairs): a lone Rays-taxed Avatar facing N
-    // attackers no longer materializes 2^N subsets to learn that declining
-    // is allowed. Any other shape falls through to the gated exact search
-    // below, so nonempty tax-free witnesses still advance exactly as before
-    // and genuine strands still roll back.
+    // The empty declaration is checked first: it's legal whenever no requirement
+    // can be obeyed tax-free, which costs O(pairs x quote + reqs x pairs). Any
+    // other shape needs the search below, so nonempty tax-free witnesses
+    // still advance and genuine strands still roll back.
     let valid = get_valid_block_targets_for_player(state, player);
     let pairs = legal_block_pairs(&valid);
     let requirements = collect_block_declaration_requirements(state, player, &valid, &pairs);
@@ -4509,18 +5328,6 @@ pub(crate) fn block_tax_decline_can_advance(state: &GameState, player: PlayerId)
         && enforce_team_maximum_preservation(state, player, &[]).is_ok()
     {
         return true;
-    }
-    // A witness search is needed: gate the materialization with the same
-    // strictly-greater sum bound as the find path (F2) — past the cap there
-    // is no exhibited witness, so report strand and let the caller
-    // reopen/void (rollback preserved) instead of building the universe. A
-    // seat at exactly the cap still builds, and every pinned sum sits 40x+
-    // below it.
-    if total_subset_entries(state, player).is_none_or(|total| total > MAX_COMPLETION_SUBSET_CHOICES)
-    {
-        #[cfg(feature = "test-support")]
-        crate::game::perf_counters::record_block_completion_search_exhaustion();
-        return false;
     }
     let (assignments, _) =
         BlockDeclarationConstraints::build(state, player).best_free_declaration(state);
@@ -4543,12 +5350,12 @@ pub fn complete_blocker_proposal(
         return complete_blocker_proposal(&judged, player, proposed, posture);
     }
     let constraints = BlockDeclarationConstraints::build(state, player);
-    let required = constraints.max_free_score(state);
+    let (free, required) = constraints.best_free_declaration(state);
     let valid = blocker_proposal_is_accepted(state, &constraints, required, proposed, posture);
     let assignments = if valid {
         proposed.to_vec()
     } else {
-        constraints.fallback_declaration(state)
+        constraints.fallback_declaration(state, free, required)
     };
     crate::types::actions::GameAction::DeclareBlockers { assignments }
 }
@@ -4556,6 +5363,9 @@ pub fn complete_blocker_proposal(
 /// Upper bound on candidate declarations `find_blocker_proposal` examines, so a
 /// wide board with no preferred declaration stays bounded.
 pub const MAX_PREFERRED_BLOCKER_PROPOSALS: usize = 1024;
+
+/// Upper bound on the steps one CR 509.1c maximum search takes.
+const MAX_REQUIREMENT_SOLVER_STEPS: usize = 1024;
 
 /// CR 509.1b + CR 509.1c: the first legal declaration within the distinct-blocker
 /// allowance (in choice order) that satisfies the caller's preference and the
@@ -4569,17 +5379,6 @@ pub fn find_blocker_proposal(
 ) -> Option<crate::types::actions::GameAction> {
     if let Some(judged) = block_judgement_state(state) {
         return find_blocker_proposal(&judged, player, posture, prefer);
-    }
-    // F2: same materialization bound as the completion fallback — past
-    // the cap there is no exhibited declaration to prefer, so report
-    // not-found (callers already handle `None`) instead of building
-    // 2^N subsets for a lone multi-blocker.
-    let subset_bound_tripped = total_subset_entries(state, player)
-        .is_none_or(|total| total > MAX_COMPLETION_SUBSET_CHOICES);
-    if subset_bound_tripped {
-        #[cfg(feature = "test-support")]
-        crate::game::perf_counters::record_block_completion_search_exhaustion();
-        return None;
     }
     let constraints = BlockDeclarationConstraints::build(state, player);
     let required = constraints.max_free_score(state);
@@ -4607,7 +5406,19 @@ fn blocker_proposal_is_accepted(
     proposed: &[(ObjectId, ObjectId)],
     posture: CombatTaxPosture,
 ) -> bool {
-    validate_blockers_core(state, constraints.player, proposed).is_ok()
+    let mut memo = CompletionMemo::default();
+    blocker_proposal_is_accepted_memo(state, constraints, required, proposed, posture, &mut memo)
+}
+
+fn blocker_proposal_is_accepted_memo(
+    state: &GameState,
+    constraints: &BlockDeclarationConstraints,
+    required: u32,
+    proposed: &[(ObjectId, ObjectId)],
+    posture: CombatTaxPosture,
+    memo: &mut CompletionMemo,
+) -> bool {
+    validate_blockers_core_memo(state, constraints.player, proposed, memo).is_ok()
         && constraints.score_with_state(state, proposed) >= required
         && !block_tax_rejects(state, constraints.player, proposed, posture)
 }
@@ -4641,12 +5452,45 @@ pub fn complete_blocker_proposals(
     proposals: &[Vec<(ObjectId, ObjectId)>],
     posture: CombatTaxPosture,
 ) -> Vec<crate::types::actions::GameAction> {
+    complete_blocker_proposals_with_steps(
+        state,
+        player,
+        proposals,
+        posture,
+        MAX_REQUIREMENT_SOLVER_STEPS,
+        MAX_PREFERRED_BLOCKER_PROPOSALS,
+    )
+}
+
+/// [`complete_blocker_proposals`] with explicit team-solver and per-seat
+/// search budgets for tests that force the witness searches to exhaust.
+fn complete_blocker_proposals_with_steps(
+    state: &GameState,
+    player: PlayerId,
+    proposals: &[Vec<(ObjectId, ObjectId)>],
+    posture: CombatTaxPosture,
+    solver_steps: usize,
+    search_steps: usize,
+) -> Vec<crate::types::actions::GameAction> {
     if let Some(judged) = block_judgement_state(state) {
-        return complete_blocker_proposals(&judged, player, proposals, posture);
+        return complete_blocker_proposals_with_steps(
+            &judged,
+            player,
+            proposals,
+            posture,
+            solver_steps,
+            search_steps,
+        );
     }
     let constraints = BlockDeclarationConstraints::build(state, player);
-    let required = constraints.max_free_score(state);
-    let witness = constraints.fallback_declaration(state);
+    let (free, required) = constraints.best_free_declaration(state);
+    let witness = constraints.fallback_declaration_with_steps(
+        state,
+        free,
+        required,
+        solver_steps,
+        search_steps,
+    );
     proposals
         .iter()
         .map(|proposal| {
@@ -4895,11 +5739,26 @@ fn probe_singleton_pair_and_triple_completions(
     budget: &mut ProbeBudget,
 ) -> Option<Vec<(ObjectId, ObjectId)>> {
     let skip = ProbeSkipCache::collect(state, pairs);
+    if let Some(found) = probe_singleton_completions(pairs, &skip, accepts, budget) {
+        return Some(found);
+    }
+    if let Some(found) = probe_pair_completions(pairs, &skip, accepts, budget) {
+        return Some(found);
+    }
+    probe_triple_completions(pairs, &skip, accepts, budget)
+}
+
+fn probe_singleton_completions(
+    pairs: &[(ObjectId, ObjectId)],
+    skip: &ProbeSkipCache,
+    accepts: &impl Fn(&[(ObjectId, ObjectId)]) -> bool,
+    budget: &mut ProbeBudget,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
     for pair in pairs {
         if !budget.examine() {
             return None;
         }
-        if completion_probe_unusable(&skip, &[*pair]) {
+        if completion_probe_unusable(skip, &[*pair]) {
             continue;
         }
         budget.validations -= 1;
@@ -4907,13 +5766,22 @@ fn probe_singleton_pair_and_triple_completions(
             return Some(vec![*pair]);
         }
     }
+    None
+}
+
+fn probe_pair_completions(
+    pairs: &[(ObjectId, ObjectId)],
+    skip: &ProbeSkipCache,
+    accepts: &impl Fn(&[(ObjectId, ObjectId)]) -> bool,
+    budget: &mut ProbeBudget,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
     for i in 0..pairs.len() {
         for j in (i + 1)..pairs.len() {
             if !budget.examine() {
                 return None;
             }
             let candidate = [pairs[i], pairs[j]];
-            if completion_probe_unusable(&skip, &candidate) {
+            if completion_probe_unusable(skip, &candidate) {
                 continue;
             }
             budget.validations -= 1;
@@ -4922,6 +5790,15 @@ fn probe_singleton_pair_and_triple_completions(
             }
         }
     }
+    None
+}
+
+fn probe_triple_completions(
+    pairs: &[(ObjectId, ObjectId)],
+    skip: &ProbeSkipCache,
+    accepts: &impl Fn(&[(ObjectId, ObjectId)]) -> bool,
+    budget: &mut ProbeBudget,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
     for i in 0..pairs.len() {
         for j in (i + 1)..pairs.len() {
             for k in (j + 1)..pairs.len() {
@@ -4929,7 +5806,7 @@ fn probe_singleton_pair_and_triple_completions(
                     return None;
                 }
                 let candidate = [pairs[i], pairs[j], pairs[k]];
-                if completion_probe_unusable(&skip, &candidate) {
+                if completion_probe_unusable(skip, &candidate) {
                     continue;
                 }
                 budget.validations -= 1;
@@ -5003,22 +5880,18 @@ fn defender_has_legal_completion(
     // Every acceptance below shares production legality, the future
     // defender's tax payability (round-2 N3: an unpayable completion
     // strands the teammate at the tax prompt), and the declarer's
-    // union cover (F10). None of it needs the subset universe.
+    // union cover (F10).
     let viable = |candidate: &[(ObjectId, ObjectId)]| {
         !candidate.is_empty()
             && validate_blockers_core(&future, defender, candidate).is_ok()
             && block_tax_is_affordable(&future, defender, candidate)
             && union_cover_satisfied(&future, assignments, candidate, &cover)
     };
-    // R3-F6 (extends round-2 N2): probe singleton/pair/triple
-    // completions BEFORE building the subset universe, on every board.
-    // The score gate uses a sound upper bound (no declaration satisfies
-    // more requirements than exist), so a probe hit is a true completion
-    // decided without the universe; a miss falls through to the full
-    // machinery below. Building first materializes 2^N choices for an
-    // N-attacker multi-blocker even when the first probe hits — with
-    // requirements present the old code always paid it. Quadruples and
-    // beyond still need the universe.
+    // Probe singleton/pair/triple completions before solving for the defender's
+    // exact requirement maximum, on every board. The score gate uses a sound
+    // upper bound (no declaration satisfies more requirements than exist), so a
+    // probe hit is a true completion; a miss falls through to the exact maximum
+    // and the budgeted search below.
     let requirements = collect_block_declaration_requirements(&future, defender, &valid, &pairs);
     let score_bound = requirements.len() as u32;
     let probe_accepts = |candidate: &[(ObjectId, ObjectId)]| {
@@ -5029,34 +5902,67 @@ fn defender_has_legal_completion(
                 .count() as u32
                 >= score_bound
     };
+    let skip = ProbeSkipCache::collect(state, &pairs);
     let mut probe_budget = ProbeBudget::default();
-    if probe_singleton_pair_and_triple_completions(&pairs, state, &probe_accepts, &mut probe_budget)
-        .is_some()
-    {
-        return true;
-    }
-    // F2: bound the materialization BEFORE paying it. The universe below
-    // costs SUM_over_blockers(subset counts) entries (a lone multi-blocker
-    // facing N attackers costs 2^N); past the cap the search it feeds is
-    // already unexplorable, so deny the deferral exactly like a budget
-    // exhaustion (R3-F5) — the declarer re-declares under full core
-    // legality and the teammate declares normally, so nothing strands.
-    let subset_bound_tripped = total_subset_entries(&future, defender)
-        .is_none_or(|total| total > MAX_COMPLETION_SUBSET_CHOICES);
-    if subset_bound_tripped {
+    let shared_team_completion = super::topology::side_takes_shared_turn(&future, player)
+        && !remaining_defenders_after(&future, player).is_empty();
+    let mut precomputed_constraints = None;
+    if shared_team_completion {
+        // Singleton probes stay ahead of the lookahead constraint build: a
+        // singleton hit must not materialize a wide blocker's universe.
+        if probe_singleton_completions(&pairs, &skip, &probe_accepts, &mut probe_budget).is_some() {
+            return true;
+        }
+        let constraints = BlockDeclarationConstraints::build(&future, defender);
         #[cfg(feature = "test-support")]
-        crate::game::perf_counters::record_block_completion_search_exhaustion();
-        return false;
+        crate::game::perf_counters::record_block_lookahead_constraint_build();
+        let required = constraints.max_free_score(&future);
+        let accepts = |candidate: &[(ObjectId, ObjectId)]| {
+            viable(candidate) && constraints.score_with_state(&future, candidate) >= required
+        };
+        // CR 509.1c + CR 805.10d + CR 805.10e: seed the completion with the
+        // joint team solver's best declaration, restricted to `defender`
+        // (computed on the future state with `player`'s assignments landed).
+        // It only speeds up the search: it must still pass the exact
+        // acceptance check the search applies.
+        if shared_team_completion_seed(&future, player, defender)
+            .is_some_and(|seed| accepts(seed.as_slice()))
+        {
+            return true;
+        }
+        if probe_pair_completions(&pairs, &skip, &probe_accepts, &mut probe_budget).is_some() {
+            return true;
+        }
+        if probe_triple_completions(&pairs, &skip, &probe_accepts, &mut probe_budget).is_some() {
+            return true;
+        }
+        precomputed_constraints = Some((constraints, required));
+    } else {
+        if probe_singleton_completions(&pairs, &skip, &probe_accepts, &mut probe_budget).is_some() {
+            return true;
+        }
+        if probe_pair_completions(&pairs, &skip, &probe_accepts, &mut probe_budget).is_some() {
+            return true;
+        }
+        if probe_triple_completions(&pairs, &skip, &probe_accepts, &mut probe_budget).is_some() {
+            return true;
+        }
     }
-    let constraints = BlockDeclarationConstraints::build(&future, defender);
-    #[cfg(feature = "test-support")]
-    crate::game::perf_counters::record_block_lookahead_constraint_build();
-    let required = constraints.max_free_score(&future);
+    let (constraints, required) = match precomputed_constraints {
+        Some(pair) => pair,
+        None => {
+            let constraints = BlockDeclarationConstraints::build(&future, defender);
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_block_lookahead_constraint_build();
+            let required = constraints.max_free_score(&future);
+            (constraints, required)
+        }
+    };
     let accepts = |candidate: &[(ObjectId, ObjectId)]| {
         viable(candidate) && constraints.score_with_state(&future, candidate) >= required
     };
-    // Re-probe with the exact requirement maximum now that the universe
-    // exists: small witnesses still skip the budgeted search below.
+    // Re-probe with the requirement maximum now that the search has found it:
+    // small witnesses still skip the budgeted search below.
     // (Skipped when the pre-build probes already ran this exact gate —
     // empty requirements make the bound and the maximum both zero.)
     if !requirements.is_empty() {
@@ -5093,84 +5999,6 @@ fn defender_has_legal_completion(
     found
 }
 
-/// Upper bound on the joint choice product a team-maximum search may
-/// enumerate. Boards past it fail open (current behavior); see below.
-const MAX_TEAM_MAX_CHOICE_PRODUCT: usize = 4096;
-
-/// Upper bound on one seat's materialized subset entries (F2). The
-/// completion fallback and the preferred-proposal search each pay
-/// SUM_over_blockers(subset counts) entries to build their universe — a
-/// lone multi-blocker facing N attackers costs 2^N — so the bound is a
-/// SUM where the team-maximum guard above is the joint PRODUCT the team
-/// search walks. Every pinned sum sits 40x+ below (two-plus-two 32,
-/// mandated-avatar probe boards, 30x2 90); blowup boards (a lone 2^12+
-/// multi-blocker, Avatar 2^24) trip. Trip iff the estimate is `None`
-/// (overflow, already past any cap) or strictly greater than this cap;
-/// a seat at exactly the cap still builds.
-const MAX_COMPLETION_SUBSET_CHOICES: usize = 4096;
-
-/// One blocker's capacity-bounded attacker subsets: a single entry of
-/// `BlockDeclarationConstraints::choices`, walked once by the joint
-/// team-maximum search.
-type BlockerSubsetList = Vec<Vec<(ObjectId, ObjectId)>>;
-
-/// Upper bound on one seat's declaration space WITHOUT materializing
-/// it (N2 lesson): product over blockers of capacity-bounded subset
-/// counts. Pure arithmetic; `None` means too large to count.
-fn block_declaration_space_estimate(state: &GameState, seat: PlayerId) -> Option<usize> {
-    let valid = get_valid_block_targets_for_player(state, seat);
-    let mut product: usize = 1;
-    for (blocker, attackers) in &valid {
-        let n = attackers.len();
-        let limit = state
-            .objects
-            .get(blocker)
-            .map(|object| extra_block_limit(state, object) as usize)
-            .unwrap_or(0)
-            .min(n);
-        // Sum_{k=0..=limit} C(n,k); C(n,0) = 1, then the recurrence.
-        let mut sum: usize = 1;
-        let mut choose: usize = 1;
-        for k in 1..=limit {
-            choose = choose.checked_mul(n - k + 1)?.checked_div(k)?;
-            sum = sum.checked_add(choose)?;
-        }
-        product = product.checked_mul(sum)?;
-    }
-    Some(product)
-}
-
-/// Sum of one seat's per-blocker capacity-bounded subset counts (F2),
-/// WITHOUT materializing them: the same C(n,k) recurrence as
-/// `block_declaration_space_estimate`'s inner loop, summed instead of
-/// multiplied. Build-side pruning (pairs on already-maxed attackers)
-/// and per-blocker dedup can only shrink the materialized universe, so
-/// this is a conservative upper bound on what
-/// `BlockDeclarationConstraints::build` would allocate. Pure arithmetic;
-/// `None` means the count overflowed.
-fn total_subset_entries(state: &GameState, seat: PlayerId) -> Option<usize> {
-    let valid = get_valid_block_targets_for_player(state, seat);
-    let mut total: usize = 0;
-    for (blocker, attackers) in &valid {
-        let n = attackers.len();
-        let limit = state
-            .objects
-            .get(blocker)
-            .map(|object| extra_block_limit(state, object) as usize)
-            .unwrap_or(0)
-            .min(n);
-        // Sum_{k=0..=limit} C(n,k); C(n,0) = 1, then the recurrence.
-        let mut sum: usize = 1;
-        let mut choose: usize = 1;
-        for k in 1..=limit {
-            choose = choose.checked_mul(n - k + 1)?.checked_div(k)?;
-            sum = sum.checked_add(choose)?;
-        }
-        total = total.checked_add(sum)?;
-    }
-    Some(total)
-}
-
 /// CR 509.1c: max-zero proof for the decline fast path — true when no
 /// collected requirement is satisfiable by any single tax-free pair. Every
 /// requirement variant is existentially witnessed by one pair (the shared
@@ -5181,9 +6009,7 @@ fn total_subset_entries(state: &GameState, seat: PlayerId) -> Option<usize> {
 /// the same score the empty declaration holds — and the validator's
 /// `score < required` deferral is skipped, so the same core + team calls
 /// decide identically. The converse need not hold: a false here falls
-/// through to the gated exact search, which decides narrow boards exactly
-/// and strands conservatively past the cap. O(pairs x quote + reqs x pairs);
-/// builds zero subset entries and records no exhaustion.
+/// through to the maximum search. O(pairs x quote + reqs x pairs).
 fn no_requirement_tax_free_satisfiable(
     state: &GameState,
     requirements: &[BlockDeclarationRequirement],
@@ -5193,35 +6019,75 @@ fn no_requirement_tax_free_satisfiable(
     if requirements.is_empty() {
         return true;
     }
-    // F2: block taxes quote per blocker (not per pair), so quote once per
-    // distinct blocker across its eligible pairs instead of rescanning
-    // battlefield + command zone per pair.
-    let mut tax_free_by_blocker: HashMap<ObjectId, bool> = HashMap::new();
-    let tax_free: Vec<(ObjectId, ObjectId)> = pairs
-        .iter()
-        .copied()
-        .filter(|pair| {
-            *tax_free_by_blocker
-                .entry(pair.0)
-                .or_insert_with(|| compute_block_tax(state, &[*pair]).is_none())
-        })
-        .collect();
+    let tax_free = tax_free_pairs(state, pairs.iter().copied());
     requirements
         .iter()
         .all(|requirement| !requirement_is_satisfied(state, requirement, &tax_free))
 }
 
+/// CR 509.1c + CR 805.10d: the joint team requirement maximum plus the best
+/// legal joint declaration found, split per seat (aligned with the solver's
+/// `seats`).
+struct TeamMaximum {
+    score: u32,
+    complete: bool,
+    per_seat: Vec<Vec<(ObjectId, ObjectId)>>,
+}
+
 /// CR 509.1c + CR 805.10d (R2-F3): cost-free team maximum over `seats`
 /// given the state's committed explicit pairs plus `extra_committed`.
-/// Banked (already satisfied) requirements plus the best joint
-/// declaration found. Returns (maximum, complete): `complete` is false
-/// when a budget or guard cut the search short.
+/// Banked (already satisfied) requirements plus the best joint declaration
+/// found by the block requirement solver. `complete` is false when the
+/// solver's step budget cut the search short; `per_seat` still holds the best
+/// declaration found so far.
 fn team_requirement_maximum(
     state: &GameState,
     extra_committed: &[(ObjectId, ObjectId)],
     seats: &[PlayerId],
     team_set: &[BlockDeclarationRequirement],
-) -> (u32, bool) {
+) -> TeamMaximum {
+    // CR 509.1c + CR 805.10d: production searches use the shared step bound;
+    // the steps-taking helper exists so tests can force exhaustion.
+    team_requirement_maximum_with_steps(
+        state,
+        extra_committed,
+        seats,
+        team_set,
+        MAX_REQUIREMENT_SOLVER_STEPS,
+    )
+}
+
+/// CR 509.1c + CR 805.10d: [`team_requirement_maximum`] with an explicit
+/// solver step budget. On exhaustion the result is a lower bound:
+/// `banked` plus the score of the best legal joint declaration found so far
+/// (rescored by `joint_team_declaration_score`), with `complete = false`.
+fn team_requirement_maximum_with_steps(
+    state: &GameState,
+    extra_committed: &[(ObjectId, ObjectId)],
+    seats: &[PlayerId],
+    team_set: &[BlockDeclarationRequirement],
+    solver_steps: usize,
+) -> TeamMaximum {
+    team_requirement_maximum_with_steps_impl(
+        state,
+        extra_committed,
+        seats,
+        team_set,
+        solver_steps,
+        true,
+    )
+}
+
+fn team_requirement_maximum_with_steps_impl(
+    state: &GameState,
+    extra_committed: &[(ObjectId, ObjectId)],
+    seats: &[PlayerId],
+    team_set: &[BlockDeclarationRequirement],
+    solver_steps: usize,
+    record_exhaustion: bool,
+) -> TeamMaximum {
+    #[cfg(not(feature = "test-support"))]
+    let _ = record_exhaustion;
     let mut scratch = state.clone();
     let all_defenders = defending_players_in_turn_order(&scratch);
     if let Some(combat) = scratch.combat.as_mut() {
@@ -5257,9 +6123,7 @@ fn team_requirement_maximum(
                 }
             }
         }
-        if !extra_committed.is_empty() {
-            propagate_banding_block_state(combat);
-        }
+        propagate_banding_block_state(combat);
         // Strict final judgement: every defending seat decided, so no
         // shortfall defers anywhere in the joint legality below.
         for seat in all_defenders {
@@ -5273,86 +6137,219 @@ fn team_requirement_maximum(
         .as_ref()
         .map(|combat| block_legality_pairs(combat).to_vec())
         .unwrap_or_default();
+    // CR 702.22h: score banked requirements on the same settled, band-propagated
+    // pairs the solver's candidates are scored on.
+    let mut settled: Vec<(ObjectId, ObjectId)> = Vec::new();
+    if let Some(combat) = scratch.combat.as_ref() {
+        for (attacker, blockers) in &combat.blocker_assignments {
+            for blocker in blockers {
+                settled.push((*blocker, *attacker));
+            }
+        }
+    }
     let banked = team_set
         .iter()
-        .filter(|requirement| requirement_is_satisfied(&scratch, requirement, &committed))
+        .filter(|requirement| requirement_is_satisfied(&scratch, requirement, &settled))
         .count() as u32;
-    let outstanding: Vec<&BlockDeclarationRequirement> = team_set
+    let outstanding: Vec<BlockDeclarationRequirement> = team_set
         .iter()
-        .filter(|requirement| !requirement_is_satisfied(&scratch, requirement, &committed))
+        .filter(|requirement| !requirement_is_satisfied(&scratch, requirement, &settled))
+        .cloned()
         .collect();
     if outstanding.is_empty() {
-        return (banked, true);
-    }
-    // Choice-product guard BEFORE materializing per-seat universes.
-    // F2: every give-up below is counted (fail-open downstream, but the
-    // ignorance is still an exhaustion).
-    let mut joint_product: usize = 1;
-    for &seat in seats {
-        let Some(estimate) = block_declaration_space_estimate(&scratch, seat) else {
-            #[cfg(feature = "test-support")]
-            crate::game::perf_counters::record_block_completion_search_exhaustion();
-            return (banked, false);
+        return TeamMaximum {
+            score: banked,
+            complete: true,
+            per_seat: vec![Vec::new(); seats.len()],
         };
-        let Some(product) = joint_product.checked_mul(estimate) else {
-            #[cfg(feature = "test-support")]
-            crate::game::perf_counters::record_block_completion_search_exhaustion();
-            return (banked, false);
-        };
-        joint_product = product;
-        if joint_product > MAX_TEAM_MAX_CHOICE_PRODUCT {
-            #[cfg(feature = "test-support")]
-            crate::game::perf_counters::record_block_completion_search_exhaustion();
-            return (banked, false);
-        }
     }
-    // Flat (seat, blocker-subsets) slots: the search walks every
-    // blocker's subset list once, accumulating per-seat declarations.
-    // Caps need no search-time enforcement — leaf core validation owns
-    // them, exactly as for player declarations.
-    let mut slots: Vec<(usize, BlockerSubsetList)> = Vec::new();
-    for (seat_position, &seat) in seats.iter().enumerate() {
-        for blocker_choices in BlockDeclarationConstraints::build(&scratch, seat).choices {
-            slots.push((seat_position, blocker_choices));
-        }
+    // CR 509.1c + CR 805.10d: one block requirement model over every
+    // undecided seat's tax-free pairs. Per-seat blocker caps, helper groups
+    // and "all or none" constraints are dropped: each only narrows the
+    // model, so the solver's bound stays an upper bound, and the accept
+    // closure decides legality on the real joint state.
+    let mut option_seats: Vec<(usize, BlockerOptions)> = Vec::new();
+    let mut pairs: Vec<(ObjectId, ObjectId)> = Vec::new();
+    for (seat_index, &seat) in seats.iter().enumerate() {
+        let constraints = BlockDeclarationConstraints::build(&scratch, seat);
+        pairs.extend(tax_free_pairs(
+            &scratch,
+            constraints.options.iter().flat_map(BlockerOptions::pairs),
+        ));
+        option_seats.extend(
+            constraints
+                .options
+                .into_iter()
+                .map(|option| (seat_index, option)),
+        );
     }
-    let mut best: u32 = 0;
-    let mut budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
-    let mut exhausted = false;
-    let mut chosen: Vec<Vec<(ObjectId, ObjectId)>> = vec![Vec::new(); seats.len()];
-    team_max_search(
-        &mut scratch,
-        seats,
-        &slots,
+    pairs.sort_unstable();
+    option_seats.sort_unstable_by_key(|(_, option)| option.blocker);
+    let mut blocker_seats: HashMap<ObjectId, usize> = HashMap::new();
+    let blocker_options = option_seats
+        .into_iter()
+        .map(|(seat_index, option)| {
+            blocker_seats.insert(option.blocker, seat_index);
+            option
+        })
+        .collect::<Vec<_>>();
+    let attacker_ids = pair_attacker_ids(&pairs);
+    let attackers = seats.first().map_or_else(Vec::new, |&seat| {
+        BlockDeclarationConstraints::attacker_seats(
+            &scratch,
+            seat,
+            &attacker_ids,
+            &pairs,
+            AllOrNone::Relax,
+        )
+    });
+    let blocker_cap = max_blockers_each_combat(&scratch).map_or(usize::MAX, |max| {
+        let committed_blockers: HashSet<ObjectId> =
+            committed.iter().map(|(blocker, _)| *blocker).collect();
+        (max as usize).saturating_sub(committed_blockers.len())
+    });
+    let model = build_requirement_model(
+        &scratch,
+        &blocker_options,
         &outstanding,
-        &committed,
-        0,
-        &mut chosen,
-        &mut best,
-        &mut budget,
-        &mut exhausted,
+        &pairs,
+        attackers,
+        Vec::new(),
+        blocker_cap,
+        BandCredit::ThroughBand,
     );
-    // F2: a spent budget is an exhaustion like the guard trips above —
-    // still fail-open downstream, still counted.
-    if exhausted {
-        #[cfg(feature = "test-support")]
+    let mut chosen = vec![Vec::new(); seats.len()];
+    let search = model.solve(solver_steps, |picked| {
+        for seat_choices in &mut chosen {
+            seat_choices.clear();
+        }
+        for &index in picked {
+            let pair = pairs[index];
+            let Some(&seat) = blocker_seats.get(&pair.0) else {
+                return false;
+            };
+            chosen[seat].push(pair);
+        }
+        joint_team_declaration_score(&mut scratch, seats, &chosen, &committed, &outstanding)
+            .is_some()
+    });
+    let exhausted = search.exhausted;
+    #[cfg(feature = "test-support")]
+    if exhausted && record_exhaustion {
         crate::game::perf_counters::record_block_completion_search_exhaustion();
     }
-    (banked + best, !exhausted)
+    // CR 509.1c + CR 805.10d: an exhausted search is a lower bound, never
+    // zero-filled — banked plus the best legal joint declaration found so
+    // far (rescored on the real joint state), with `complete = false`.
+    match search.best {
+        Some(best) => {
+            for seat_choices in &mut chosen {
+                seat_choices.clear();
+            }
+            for &index in &best.pairs {
+                let pair = pairs[index];
+                if let Some(&seat) = blocker_seats.get(&pair.0) {
+                    chosen[seat].push(pair);
+                }
+            }
+            let score = joint_team_declaration_score(
+                &mut scratch,
+                seats,
+                &chosen,
+                &committed,
+                &outstanding,
+            )
+            .expect("the accept closure already judged this exact declaration legal");
+            TeamMaximum {
+                score: banked + score,
+                complete: !exhausted,
+                per_seat: chosen,
+            }
+        }
+        // Nothing legal beyond the committed blocks: the empty joint
+        // declaration was checked by the closure.
+        None if !exhausted => TeamMaximum {
+            score: banked,
+            complete: true,
+            per_seat: vec![Vec::new(); seats.len()],
+        },
+        None => TeamMaximum {
+            score: banked,
+            complete: false,
+            per_seat: vec![Vec::new(); seats.len()],
+        },
+    }
+}
+
+/// CR 509.1c + CR 805.10d: the joint team solver's best declaration restricted
+/// to `player`'s portion, for a player declaring as part of a shared team block
+/// whose teammates still have to finish. Identifies the seats and requirement
+/// set exactly as `enforce_team_maximum_preservation` does.
+fn shared_team_witness_for_player(
+    state: &GameState,
+    player: PlayerId,
+    solver_steps: usize,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
+    let remaining = remaining_defenders_after(state, player);
+    if remaining.is_empty() {
+        return None;
+    }
+    let mut undecided = vec![player];
+    undecided.extend(remaining.iter().copied());
+    let team_set = collect_team_block_requirements(state, &undecided);
+    if team_set.is_empty() {
+        return None;
+    }
+    let maximum =
+        team_requirement_maximum_with_steps(state, &[], &undecided, &team_set, solver_steps);
+    maximum.per_seat.into_iter().next()
+}
+
+/// CR 509.1c + CR 805.10d + CR 805.10e: on a shared team turn, the joint team
+/// solver's best declaration for the teammates still to declare in `future`
+/// (with the declaring player's assignments landed), restricted to `defender`'s
+/// portion. CR 805.10e: the completion is judged as that one defending player's
+/// declaration, while CR 805.10d judges the combined block. This is only a
+/// candidate: the caller must still pass it through the same acceptance check
+/// as any other completion.
+fn shared_team_completion_seed(
+    future: &GameState,
+    player: PlayerId,
+    defender: PlayerId,
+) -> Option<Vec<(ObjectId, ObjectId)>> {
+    if !super::topology::side_takes_shared_turn(future, player) {
+        return None;
+    }
+    let remaining = remaining_defenders_after(future, player);
+    let index = remaining.iter().position(|&seat| seat == defender)?;
+    let team_set = collect_team_block_requirements(future, &remaining);
+    if team_set.is_empty() {
+        return None;
+    }
+    // The seed only accelerates the validator; its own exhaustion must not
+    // count as the validating search giving up, so it is not recorded here.
+    let maximum = team_requirement_maximum_with_steps_impl(
+        future,
+        &[],
+        &remaining,
+        &team_set,
+        MAX_REQUIREMENT_SOLVER_STEPS,
+        false,
+    );
+    maximum.per_seat.get(index).cloned()
 }
 
 /// Sound lower bound on the team maximum when the joint search cannot
-/// complete (choice-product guard or budget exhaustion): greedily extend
-/// a feasible joint declaration over `seats`, trying
-/// requirement-raising pairs first, then strictly verify the whole
-/// witness with every seat decided (as in the search leaf). A strictly
-/// legal joint declaration's score can never exceed the true maximum,
-/// so a positive bound proves value the guarded search could not
-/// exhibit — and a zero bound keeps the current fail-open. In
-/// particular, single-pair-satisfiable requirements (mandates, lures)
-/// are found exactly however large the joint space is, so an optional
-/// block that spends their only slot is rejected instead of accepted
-/// on an unexplored-zero fresh maximum. Bounded: at most 256 pairs
+/// complete (its step budget ran out): greedily extend a feasible joint
+/// declaration over `seats`, trying requirement-raising pairs first, then
+/// strictly verify the whole witness with every seat decided (as in the
+/// search leaf). A strictly legal joint declaration's score can never
+/// exceed the true maximum, so a positive bound proves value the budgeted
+/// search could not exhibit, while a zero bound adds nothing to the fresh
+/// lower bound. In particular, single-pair-satisfiable requirements
+/// (mandates, lures) are found exactly however large the joint space is, so
+/// an optional block that spends their only slot is rejected instead of
+/// accepted on an unexplored-zero fresh maximum. Bounded: at most 256 pairs
 /// scanned, 32 takes.
 fn greedy_feasible_team_score(
     state: &GameState,
@@ -5455,139 +6452,116 @@ fn greedy_feasible_team_score(
         .count() as u32
 }
 
-/// Depth-first joint-declaration search for [`team_requirement_maximum`].
-/// `best` counts requirements satisfied beyond `banked`. Every leaf is
-/// judged strictly (all seats decided, tax-free); nodes past the budget
-/// set `exhausted` instead of exploring.
-#[allow(clippy::too_many_arguments)]
-fn team_max_search(
+/// CR 509.1c + CR 805.10d: judge one complete joint team declaration strictly
+/// (every seat decided, tax-free, within the combat-wide blocker cap) and, when
+/// legal, score the `outstanding` requirements satisfied on the settled block.
+/// `None` when illegal. Leaves `scratch` as the caller's state.
+fn joint_team_declaration_score(
     scratch: &mut GameState,
     seats: &[PlayerId],
-    slots: &[(usize, BlockerSubsetList)],
-    outstanding: &[&BlockDeclarationRequirement],
+    chosen_per_seat: &[Vec<(ObjectId, ObjectId)>],
     committed: &[(ObjectId, ObjectId)],
-    slot_index: usize,
-    chosen: &mut [Vec<(ObjectId, ObjectId)>],
-    best: &mut u32,
-    budget: &mut usize,
-    exhausted: &mut bool,
-) {
-    if *exhausted {
-        return;
+    outstanding: &[BlockDeclarationRequirement],
+) -> Option<u32> {
+    let joint: Vec<(ObjectId, ObjectId)> = chosen_per_seat.iter().flatten().copied().collect();
+    let mut combined = committed.to_vec();
+    for &(blocker, attacker) in &joint {
+        if !combined.contains(&(blocker, attacker)) {
+            combined.push((blocker, attacker));
+        }
     }
-    let Some(left) = budget.checked_sub(1) else {
-        *exhausted = true;
-        return;
-    };
-    *budget = left;
-    if slot_index == slots.len() {
-        // Leaf: judge the joint candidate strictly, then settle and score it.
-        let joint: Vec<(ObjectId, ObjectId)> = chosen.iter().flatten().copied().collect();
-        let mut combined = committed.to_vec();
-        for &(blocker, attacker) in &joint {
-            if !combined.contains(&(blocker, attacker)) {
-                combined.push((blocker, attacker));
-            }
+    let combat = scratch.combat.as_mut()?;
+    // Explicit pairs land before legality (floors/maxima judge them);
+    // live maps stay at committed-only so each core call below counts
+    // committed + its own seat once (M3: pre-landing joint double-
+    // counts it against the submitted declaration under a cap).
+    // Both vectors swap so the legality accessor reads the joint set
+    // whether or not a chosen set is locked.
+    let saved_pairs = std::mem::replace(&mut combat.declared_block_pairs, combined.clone());
+    let saved_chosen = combat.chosen_block_pairs.replace(combined);
+    let saved_assignments = combat.blocker_assignments.clone();
+    let saved_to_attacker = combat.blocker_to_attacker.clone();
+    let saved_blocked: Vec<bool> = combat.attackers.iter().map(|info| info.blocked).collect();
+    let mut legal = true;
+    for (index, seat) in seats.iter().enumerate() {
+        let chosen = &chosen_per_seat[index];
+        if validate_blockers_core(scratch, *seat, chosen).is_err()
+            || compute_block_tax(scratch, chosen).is_some()
+        {
+            legal = false;
+            break;
         }
-        let Some(combat) = scratch.combat.as_mut() else {
-            return;
-        };
-        // Explicit pairs land before legality (floors/maxima judge them);
-        // live maps stay at committed-only so each core call below counts
-        // committed + its own seat once (M3: pre-landing joint double-
-        // counts it against the submitted declaration under a cap).
-        // Both vectors swap so the legality accessor reads the joint set
-        // whether or not a chosen set is locked.
-        let saved_pairs = std::mem::replace(&mut combat.declared_block_pairs, combined.clone());
-        let saved_chosen = combat.chosen_block_pairs.replace(combined);
-        let saved_assignments = combat.blocker_assignments.clone();
-        let saved_to_attacker = combat.blocker_to_attacker.clone();
-        let mut legal = true;
-        for (index, seat) in seats.iter().enumerate() {
-            if validate_blockers_core(scratch, *seat, &chosen[index]).is_err()
-                || compute_block_tax(scratch, &chosen[index]).is_some()
-            {
+    }
+    // The combat-wide cap spans seats, which the per-seat core calls
+    // above cannot see: count committed + joint distinct blockers once.
+    // `committed` keeps a blocker that left to pay; the swapped pairs
+    // above hide it from the live count.
+    if legal {
+        if let Some(max) = max_blockers_each_combat(scratch) {
+            let distinct: HashSet<ObjectId> = committed
+                .iter()
+                .chain(&joint)
+                .map(|(blocker, _)| *blocker)
+                .collect();
+            if distinct.len() > max as usize {
                 legal = false;
-                break;
             }
         }
-        // The combat-wide cap spans seats, which the per-seat core calls
-        // above cannot see: count committed + joint distinct blockers once.
-        // `committed` keeps a blocker that left to pay; the swapped pairs
-        // above hide it from the live count.
-        if legal {
-            if let Some(max) = max_blockers_each_combat(scratch) {
-                let distinct: HashSet<ObjectId> = committed
-                    .iter()
-                    .chain(&joint)
-                    .map(|(blocker, _)| *blocker)
-                    .collect();
-                if distinct.len() > max as usize {
-                    legal = false;
+    }
+    let score = if legal {
+        // Score over settled pairs: land joint, propagate, then read.
+        // Lures are satisfied by status, including band propagation.
+        if let Some(combat) = scratch.combat.as_mut() {
+            for &(blocker, attacker) in &joint {
+                combat
+                    .blocker_assignments
+                    .entry(attacker)
+                    .or_default()
+                    .push(blocker);
+                combat
+                    .blocker_to_attacker
+                    .entry(blocker)
+                    .or_default()
+                    .push(attacker);
+                if let Some(info) = combat
+                    .attackers
+                    .iter_mut()
+                    .find(|a| a.object_id == attacker)
+                {
+                    // CR 509.1h: a directly blocked attacker is blocked before
+                    // CR 702.22h blanketing propagates to its band-mates.
+                    info.blocked = true;
+                }
+            }
+            propagate_banding_block_state(combat);
+        }
+        let mut settled: Vec<(ObjectId, ObjectId)> = Vec::new();
+        if let Some(combat) = scratch.combat.as_ref() {
+            for (attacker, blockers) in &combat.blocker_assignments {
+                for blocker in blockers {
+                    settled.push((*blocker, *attacker));
                 }
             }
         }
-        if legal {
-            // Score over settled pairs: land joint, propagate, then read.
-            // Lures are satisfied by status, including band propagation.
-            if let Some(combat) = scratch.combat.as_mut() {
-                for &(blocker, attacker) in &joint {
-                    combat
-                        .blocker_assignments
-                        .entry(attacker)
-                        .or_default()
-                        .push(blocker);
-                    combat
-                        .blocker_to_attacker
-                        .entry(blocker)
-                        .or_default()
-                        .push(attacker);
-                }
-                propagate_banding_block_state(combat);
-            }
-            let mut settled: Vec<(ObjectId, ObjectId)> = Vec::new();
-            if let Some(combat) = scratch.combat.as_ref() {
-                for (attacker, blockers) in &combat.blocker_assignments {
-                    for blocker in blockers {
-                        settled.push((*blocker, *attacker));
-                    }
-                }
-            }
-            let score = outstanding
+        Some(
+            outstanding
                 .iter()
                 .filter(|requirement| requirement_is_satisfied(scratch, requirement, &settled))
-                .count() as u32;
-            *best = (*best).max(score);
-        }
-        if let Some(combat) = scratch.combat.as_mut() {
-            combat.declared_block_pairs = saved_pairs;
-            combat.chosen_block_pairs = saved_chosen;
-            combat.blocker_assignments = saved_assignments;
-            combat.blocker_to_attacker = saved_to_attacker;
-        }
-        return;
-    }
-    let (seat_position, subsets) = &slots[slot_index];
-    for subset in subsets {
-        let len = chosen[*seat_position].len();
-        chosen[*seat_position].extend_from_slice(subset);
-        team_max_search(
-            scratch,
-            seats,
-            slots,
-            outstanding,
-            committed,
-            slot_index + 1,
-            chosen,
-            best,
-            budget,
-            exhausted,
-        );
-        chosen[*seat_position].truncate(len);
-        if *exhausted {
-            return;
+                .count() as u32,
+        )
+    } else {
+        None
+    };
+    if let Some(combat) = scratch.combat.as_mut() {
+        combat.declared_block_pairs = saved_pairs;
+        combat.chosen_block_pairs = saved_chosen;
+        combat.blocker_assignments = saved_assignments;
+        combat.blocker_to_attacker = saved_to_attacker;
+        for (info, blocked) in combat.attackers.iter_mut().zip(saved_blocked) {
+            info.blocked = blocked;
         }
     }
+    score
 }
 
 /// CR 509.1c + CR 805.10d (R3-F3): requirement union over the given
@@ -5627,6 +6601,25 @@ fn enforce_team_maximum_preservation(
     player: PlayerId,
     assignments: &[(ObjectId, ObjectId)],
 ) -> Result<(), String> {
+    enforce_team_maximum_preservation_with_steps(
+        state,
+        player,
+        assignments,
+        MAX_REQUIREMENT_SOLVER_STEPS,
+        MAX_REQUIREMENT_SOLVER_STEPS,
+    )
+}
+
+/// CR 509.1c + CR 805.10d: [`enforce_team_maximum_preservation`] with explicit
+/// fresh and after solver step budgets, so tests can force the incomplete
+/// after-search residual case without a production budget knob.
+fn enforce_team_maximum_preservation_with_steps(
+    state: &GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+    fresh_steps: usize,
+    after_steps: usize,
+) -> Result<(), String> {
     let remaining = remaining_defenders_after(state, player);
     if remaining.is_empty() {
         return Ok(());
@@ -5637,24 +6630,82 @@ fn enforce_team_maximum_preservation(
     if team_set.is_empty() {
         return Ok(());
     }
-    let (fresh_max, fresh_complete) = team_requirement_maximum(state, &[], &undecided, &team_set);
-    let (after_max, after_complete) =
-        team_requirement_maximum(state, assignments, &remaining, &team_set);
+    // CR 509.1c + CR 805.10d: compare the achievable team requirement maximum
+    // before and after this declaration over the undecided team.
+    let fresh = team_requirement_maximum_with_steps(state, &[], &undecided, &team_set, fresh_steps);
+    let after =
+        team_requirement_maximum_with_steps(state, assignments, &remaining, &team_set, after_steps);
     // An unexplored fresh maximum is not a proved zero: when the joint
-    // search gives up (guard or budget), a greedy feasible witness still
+    // search runs out of steps, a greedy feasible witness still
     // lower-bounds it, so a complete after-search at zero rejects only
     // against exhibited value, never against ignorance.
-    let fresh_lower = if fresh_complete {
-        fresh_max
+    let fresh_lower = if fresh.complete {
+        fresh.score
     } else {
-        fresh_max.max(greedy_feasible_team_score(state, &undecided, &team_set))
+        fresh
+            .score
+            .max(greedy_feasible_team_score(state, &undecided, &team_set))
     };
-    if after_complete && after_max < fresh_lower {
-        return Err(format!(
-            "Declaration leaves {after_max} of {fresh_lower} team block requirement(s) achievable (CR 509.1c)"
-        ));
+    if team_maximum_survives(fresh.complete, fresh_lower, after.score, after.complete) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Declaration leaves {} of {fresh_lower} team block requirement(s) achievable (CR 509.1c)",
+            after.score
+        ))
     }
-    Ok(())
+}
+
+/// CR 509.1c + CR 805.10d: whether a declaration keeps the team's achievable
+/// requirement maximum, given the fresh lower bound (exact when
+/// `fresh_complete`) and the after-declaration maximum found (exact when
+/// `after_complete`). Rejects only a proven drop: a complete after-search below
+/// the fresh lower bound.
+///
+/// An acceptance is proven only when the fresh maximum is exact and the found
+/// after-maximum reaches it. Every other acceptance (the fresh search ran out
+/// of steps, so the true maximum may exceed its lower bound; or the after-search
+/// ran out short of it) is unproven. Such a declaration is accepted rather than
+/// refused, so a legal block is never stranded, and each one is counted.
+fn team_maximum_survives(
+    fresh_complete: bool,
+    fresh_lower: u32,
+    after_max: u32,
+    after_complete: bool,
+) -> bool {
+    if after_complete && after_max < fresh_lower {
+        return false;
+    }
+    if !fresh_complete || after_max < fresh_lower {
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_block_team_maximum_unproven();
+    }
+    true
+}
+
+/// Whether [`validate_blockers_for_player_classified`] enforces CR 805.10d
+/// team-maximum preservation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TeamMaximumCheck {
+    /// Production: enforce every rule, including that a shared-team partial
+    /// declaration preserves the defending team's achievable requirement
+    /// maximum.
+    Enforce,
+    /// Last-resort witness selection: enforce every rule except team-maximum
+    /// preservation (and the team-maximum half of the shortfall deferral).
+    Relax,
+}
+
+/// CR 509.1c + CR 805.10d: every check `validate_blockers_for_player` makes
+/// except team-maximum preservation. Used only to choose a last-resort offer
+/// when the bounded searches could not exhibit a fully validated declaration.
+fn validate_blockers_for_player_hard_rules(
+    state: &GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+) -> Result<(), String> {
+    validate_blockers_for_player_classified(state, player, assignments, TeamMaximumCheck::Relax)
+        .map_err(BlockRefusal::into_message)
 }
 
 /// Validate one defending player's blocker declaration per CR 509.1 and CR 802.4.
@@ -5663,31 +6714,62 @@ pub fn validate_blockers_for_player(
     player: PlayerId,
     assignments: &[(ObjectId, ObjectId)],
 ) -> Result<(), String> {
-    if let Some(judged) = block_judgement_state(state) {
-        return validate_blockers_for_player(&judged, player, assignments);
+    validate_blockers_for_player_classified(state, player, assignments, TeamMaximumCheck::Enforce)
+        .map_err(BlockRefusal::into_message)
+}
+
+/// Why a blocker declaration was refused, so callers can tell a violation of a
+/// hard rule from a refusal of team-maximum preservation alone (CR 805.10d).
+enum BlockRefusal {
+    /// A hard rule (CR 509.1b, CR 509.1c requirement coverage, etc.) refused it.
+    HardRule(String),
+    /// Every hard rule passed; only CR 805.10d team-maximum preservation refused.
+    TeamMaximumOnly(String),
+}
+
+impl BlockRefusal {
+    fn into_message(self) -> String {
+        match self {
+            BlockRefusal::HardRule(message) | BlockRefusal::TeamMaximumOnly(message) => message,
+        }
     }
-    // Score the requirements without the subset universe when there are
-    // none to score: a multi-blocker facing N attackers would otherwise
-    // materialize 2^N choices to learn that required and score are both
-    // zero. The team-maximum gate below still runs (teammates may carry
-    // requirements of their own).
+}
+
+fn validate_blockers_for_player_classified(
+    state: &GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+    team_maximum: TeamMaximumCheck,
+) -> Result<(), BlockRefusal> {
+    if let Some(judged) = block_judgement_state(state) {
+        return validate_blockers_for_player_classified(&judged, player, assignments, team_maximum);
+    }
+    // With no requirements to score, required and score are both zero. The
+    // team-maximum gate below still runs (teammates may carry requirements of
+    // their own).
     let valid = get_valid_block_targets_for_player(state, player);
     let pairs = legal_block_pairs(&valid);
     let requirements = collect_block_declaration_requirements(state, player, &valid, &pairs);
-    validate_blockers_core(state, player, assignments)?;
+    validate_blockers_core(state, player, assignments).map_err(BlockRefusal::HardRule)?;
     if requirements.is_empty() {
-        enforce_team_maximum_preservation(state, player, assignments)?;
+        if team_maximum == TeamMaximumCheck::Enforce {
+            enforce_team_maximum_preservation(state, player, assignments)
+                .map_err(BlockRefusal::TeamMaximumOnly)?;
+        }
         return Ok(());
     }
     // F1: bounded max-zero proof shared with the decline helper, so direct
     // submission and transaction replay inherit it. True implies the tax-free
     // maximum score is zero (same score the empty declaration holds), and any
     // declaration scores >= 0, so the `score < required` deferral below is
-    // unreachable — skip the subset table and run only the team-maximum gate.
-    // False falls through to the exact path unchanged, preserving
+    // unreachable — skip the search and run only the team-maximum gate.
+    // False falls through to the maximum search, preserving
     // stranded-split rollback.
     if no_requirement_tax_free_satisfiable(state, &requirements, &pairs) {
-        enforce_team_maximum_preservation(state, player, assignments)?;
+        if team_maximum == TeamMaximumCheck::Enforce {
+            enforce_team_maximum_preservation(state, player, assignments)
+                .map_err(BlockRefusal::TeamMaximumOnly)?;
+        }
         return Ok(());
     }
     let constraints = BlockDeclarationConstraints::build(state, player);
@@ -5710,7 +6792,7 @@ pub fn validate_blockers_for_player(
         // yielding declaration and the satisfying declaration would each
         // be illegal. Judge the deferral against one achievable team
         // maximum instead: a completion must exist and the maximum must
-        // survive this declaration (fail open on exhaustion, as below).
+        // survive this declaration (fail open on solver exhaustion, as below).
         // Duels and requirement-free teams keep the union-cover path.
         let remaining = remaining_defenders_after(state, player);
         let mut undecided = vec![player];
@@ -5734,24 +6816,57 @@ pub fn validate_blockers_for_player(
             let viable_exists = remaining.iter().any(|defender| {
                 defender_has_legal_completion(state, player, assignments, *defender, None)
             });
-            let (fresh_max, fresh_complete) =
-                team_requirement_maximum(state, &[], &undecided, &team_set);
-            let (after_max, after_complete) =
-                team_requirement_maximum(state, assignments, &remaining, &team_set);
-            let fresh_lower = if fresh_complete {
-                fresh_max
-            } else {
-                fresh_max.max(greedy_feasible_team_score(state, &undecided, &team_set))
+            let shortfall_error = || {
+                BlockRefusal::HardRule(format!(
+                    "Declaration obeys {score} block requirement(s) but {required} are obtainable without paying a cost (CR 509.1c)"
+                ))
             };
-            viable_exists && (!after_complete || after_max >= fresh_lower)
+            match team_maximum {
+                TeamMaximumCheck::Relax => {
+                    if !viable_exists {
+                        return Err(shortfall_error());
+                    }
+                }
+                TeamMaximumCheck::Enforce => {
+                    if !viable_exists {
+                        return Err(shortfall_error());
+                    }
+                    // CR 509.1c + CR 805.10d: judge the team requirement
+                    // maximum before and after this declaration over the
+                    // undecided team.
+                    let fresh = team_requirement_maximum(state, &[], &undecided, &team_set);
+                    let after = team_requirement_maximum(state, assignments, &remaining, &team_set);
+                    let fresh_lower = if fresh.complete {
+                        fresh.score
+                    } else {
+                        fresh
+                            .score
+                            .max(greedy_feasible_team_score(state, &undecided, &team_set))
+                    };
+                    if !team_maximum_survives(
+                        fresh.complete,
+                        fresh_lower,
+                        after.score,
+                        after.complete,
+                    ) {
+                        return Err(BlockRefusal::TeamMaximumOnly(format!(
+                            "Declaration obeys {score} block requirement(s) but {required} are obtainable without paying a cost (CR 509.1c)"
+                        )));
+                    }
+                }
+            }
+            true
         };
         if !completable {
-            return Err(format!(
+            return Err(BlockRefusal::HardRule(format!(
                 "Declaration obeys {score} block requirement(s) but {required} are obtainable without paying a cost (CR 509.1c)"
-            ));
+            )));
         }
     }
-    enforce_team_maximum_preservation(state, player, assignments)?;
+    if team_maximum == TeamMaximumCheck::Enforce {
+        enforce_team_maximum_preservation(state, player, assignments)
+            .map_err(BlockRefusal::TeamMaximumOnly)?;
+    }
     Ok(())
 }
 
@@ -5774,6 +6889,140 @@ fn remaining_defenders_after(state: &GameState, player: PlayerId) -> Vec<PlayerI
         .collect()
 }
 
+/// CR 509.1c + CR 805.10d: production declaration acceptance for the apply
+/// path. The strict validator decides first and is unchanged on the accept
+/// path. Only when it refuses a declaration from `player` on a shared-team
+/// turn (a teammate still has to declare) does this recompute the engine's
+/// own last-resort offer from the same state with the active budgets: a
+/// submitted declaration identical to that offer (compared as sorted pair
+/// lists) and legal under every hard rule is accepted. CR 509.1c guarantees a
+/// legal declaration exists, the bounded search could not exhibit one, so the
+/// engine accepts its own best hard-legal declaration rather than stalling
+/// the game; this is the one place a block is not proven to preserve the
+/// team maximum (CR 805.10d). Otherwise the original error is returned.
+/// Nothing is stored in `GameState`: the offer is recomputed, so a client can
+/// only echo the engine's own offer.
+fn validate_blockers_for_player_or_last_resort(
+    state: &GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+    budgets: BlockWitnessBudgets,
+) -> Result<BlockAcceptance, String> {
+    match validate_blockers_for_player_classified(
+        state,
+        player,
+        assignments,
+        TeamMaximumCheck::Enforce,
+    ) {
+        Ok(()) => Ok(BlockAcceptance::Validated),
+        Err(BlockRefusal::HardRule(original)) => Err(original),
+        Err(BlockRefusal::TeamMaximumOnly(original)) => {
+            if remaining_defenders_after(state, player).is_empty() {
+                return Err(original);
+            }
+            let Some(offer) = last_resort_block_offer(state, player, budgets) else {
+                return Err(original);
+            };
+            if sorted_block_pairs(&offer) != sorted_block_pairs(assignments) {
+                return Err(original);
+            }
+            Ok(BlockAcceptance::LastResortOffer)
+        }
+    }
+}
+
+/// How `apply` would admit a block declaration (CR 509.1c + CR 805.10d).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BlockAcceptance {
+    /// The strict validator accepted it.
+    Validated,
+    /// It is exactly the engine's last-resort offer, accepted with only the
+    /// team-maximum check relaxed.
+    LastResortOffer,
+}
+
+/// CR 509.1c + CR 805.10d: whether `apply` accepts a block declaration, using
+/// the active witness-search budgets (production, or the test-support
+/// override). It never records a last-resort acceptance, so the AI gate and
+/// decision contract can ask it freely; `apply` records one only when it takes
+/// the declaration ([`record_block_acceptance`]).
+pub fn validate_block_declaration_for_apply(
+    state: &GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+) -> Result<(), String> {
+    judge_block_declaration_for_apply(state, player, assignments).map(|_| ())
+}
+
+/// [`validate_block_declaration_for_apply`], reporting which path admitted
+/// the declaration so the declare path can record it.
+pub(crate) fn judge_block_declaration_for_apply(
+    state: &GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+) -> Result<BlockAcceptance, String> {
+    validate_blockers_for_player_or_last_resort(
+        state,
+        player,
+        assignments,
+        current_block_witness_budgets(),
+    )
+}
+
+/// CR 509.1c + CR 805.10d: record that the declare path took a block
+/// declaration. Only a last-resort acceptance is counted and logged: it is
+/// the one place a block is not proven to preserve the team maximum.
+pub(crate) fn record_block_acceptance(
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+    acceptance: BlockAcceptance,
+) {
+    if acceptance != BlockAcceptance::LastResortOffer {
+        return;
+    }
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_block_last_resort_offer_accepted();
+    tracing::warn!(
+        ?player,
+        assignment_count = assignments.len(),
+        "accepted the engine's last-resort block declaration (CR 509.1c + CR 805.10d): the bounded search could not exhibit a fully validated declaration, so the engine's own best hard-legal declaration is accepted rather than stalling the game"
+    );
+}
+
+/// Memo of the CR 805.10d completion queries `validate_blockers_core` makes,
+/// keyed by the asked defender and the declaring player's sorted, deduplicated
+/// assignments. Valid only for one fixed `state` and declaring `player`, and
+/// only for `cover == None` queries: those are the inputs of
+/// `defender_has_legal_completion` the key does not carry. Order and repeated
+/// copies of a pair do not change the future combat state the query judges.
+#[derive(Default)]
+struct CompletionMemo {
+    completions: std::collections::BTreeMap<(PlayerId, Vec<(ObjectId, ObjectId)>), bool>,
+}
+
+impl CompletionMemo {
+    fn defender_has_completion(
+        &mut self,
+        state: &GameState,
+        player: PlayerId,
+        assignments: &[(ObjectId, ObjectId)],
+        defender: PlayerId,
+    ) -> bool {
+        let mut key_assignments = assignments.to_vec();
+        key_assignments.sort_unstable();
+        key_assignments.dedup();
+        let key = (defender, key_assignments);
+        if let Some(&completion) = self.completions.get(&key) {
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_block_completion_memo_hit();
+            return completion;
+        }
+        let completion = defender_has_legal_completion(state, player, assignments, defender, None);
+        self.completions.insert(key, completion);
+        completion
+    }
+}
+
 /// The hard-restriction half of declaring blockers. Requirements are deliberately
 /// excluded here: CR 509.1c compares a declaration with the maximum number of
 /// requirements obtainable by *a whole declaration*, not with each requirement
@@ -5782,6 +7031,19 @@ fn validate_blockers_core(
     state: &GameState,
     player: PlayerId,
     assignments: &[(ObjectId, ObjectId)],
+) -> Result<(), String> {
+    let mut memo = CompletionMemo::default();
+    validate_blockers_core_memo(state, player, assignments, &mut memo)
+}
+
+/// Memoized implementation of [`validate_blockers_core`]. `memo` must belong to
+/// one fixed `state` and declaring `player`; every completion query it records
+/// has `cover == None`.
+fn validate_blockers_core_memo(
+    state: &GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+    memo: &mut CompletionMemo,
 ) -> Result<(), String> {
     // CR 509.1b: Block restrictions make the declaration illegal if disobeyed.
     if let Some(max) = max_blockers_each_combat(state) {
@@ -5849,8 +7111,8 @@ fn validate_blockers_core(
             return Err(format!("{:?} is phased out", blocker_id));
         }
 
-        // CR 509.1a + CR 802.4a: Only untapped creatures controlled by this
-        // defending player may block in this declaration.
+        // CR 509.1a + CR 802.4a: Only creatures controlled by this defending
+        // player may block in this declaration.
         if blocker.controller != player {
             return Err(format!(
                 "{:?} is not controlled by defending player {:?}",
@@ -5884,8 +7146,8 @@ fn validate_blockers_core(
             }
         }
 
-        // Must not be tapped
-        if blocker.tapped {
+        // CR 509.1a: must be untapped unless a static permits otherwise.
+        if tapped_status_bars_block(state, blocker) {
             return Err(format!("{:?} is tapped", blocker_id));
         }
         // CR 702.147a: Decayed means "This creature can't block."
@@ -6144,8 +7406,9 @@ fn validate_blockers_core(
     // after legality, it never retroactively engages a floor.
     let remaining_defenders: Vec<PlayerId> = remaining_defenders_after(state, player);
     // The supply a defending teammate yet to declare could still add for
-    // `members` — untapped creatures they control that could legally block
-    // at least one of them and are not already counted in `exclude`.
+    // `members` — creatures they control that tapped status doesn't bar, that
+    // could legally block at least one of them, and that are not already
+    // counted in `exclude`.
     let supply_pool = |members: &[ObjectId], exclude: &HashSet<ObjectId>| -> Vec<ObjectId> {
         let mut supply = Vec::new();
         for &obj_id in &state.battlefield {
@@ -6155,7 +7418,7 @@ fn validate_blockers_core(
             if !remaining_defenders.contains(&obj.controller)
                 || exclude.contains(&obj_id)
                 || !obj.card_types.core_types.contains(&CoreType::Creature)
-                || obj.tapped
+                || tapped_status_bars_block(state, obj)
                 || !obj.is_phased_in()
                 || !obj.detained_by.is_empty()
             {
@@ -6271,9 +7534,9 @@ fn validate_blockers_core(
         // Requirement coverage is enforced separately by the score check
         // in validate_blockers_for_player, so no cover condition is
         // needed here.
-        let completable = remaining_defenders.iter().any(|defender| {
-            defender_has_legal_completion(state, player, assignments, *defender, None)
-        });
+        let completable = remaining_defenders
+            .iter()
+            .any(|defender| memo.defender_has_completion(state, player, assignments, *defender));
         if !completable {
             let (attacker_id, required, _) = shortfalls[0];
             return Err(floor_error(attacker_id, required));
@@ -6304,7 +7567,7 @@ fn validate_blockers_core(
             // that is itself a legal declaration in the future combined
             // state — the shared completion check every deferral uses.
             let can_still_add = remaining_defenders.iter().any(|defender| {
-                defender_has_legal_completion(state, player, assignments, *defender, None)
+                memo.defender_has_completion(state, player, assignments, *defender)
             });
             if !can_still_add {
                 return Err(format!("{sole:?} can't block alone (CR 506.5)"));
@@ -6316,7 +7579,8 @@ fn validate_blockers_core(
     // player controls block it." If the attacker carries this static and has at
     // least one blocker assigned, then every creature the defending player
     // controls must be able to join the block and must be assigned to it; a
-    // tapped creature can't block, so its presence makes any block illegal.
+    // tapped creature can't block unless a static permits it, so its presence
+    // otherwise makes any block illegal.
     // Unblocked (zero blockers) is always legal — the restriction only fires when
     // at least one creature is declared as a blocker.
     //
@@ -6369,7 +7633,7 @@ fn validate_blockers_core(
         // attacked player controls that exists for the declaration must
         // block it too. Creatures that COULD block but have not yet
         // leave scope unmet (deferrable); creatures that CANNOT ever
-        // block (tapped, Decayed, Detained, barred by static or
+        // block (barred by tapped status, Decayed, Detained, barred by static or
         // pairing) make the scope unmeetable — the attacker is
         // unblockable (Gatherer ruling 2/1/2014) and any declaration
         // blocking it is rejected without deferral.
@@ -6393,7 +7657,7 @@ fn validate_blockers_core(
             // CR 702.147a (Decayed), CR 701.35a (Detained), CantBlock
             // statics, and pair legality decide whether this creature
             // could ever block the attacker.
-            let ever_blockable = !obj.tapped
+            let ever_blockable = !tapped_status_bars_block(state, obj)
                 && !obj.has_keyword(&Keyword::Decayed)
                 && obj.detained_by.is_empty()
                 && !blocker_has_cant_block_static_from_precomputed(
@@ -6438,7 +7702,7 @@ fn validate_blockers_core(
         // declaration is judged strictly on the final combined block.
         if scope_unmet {
             let completable = remaining_defenders.iter().any(|defender| {
-                defender_has_legal_completion(state, player, assignments, *defender, None)
+                memo.defender_has_completion(state, player, assignments, *defender)
             });
             if !completable {
                 return Err(format!(
@@ -6537,9 +7801,177 @@ pub(crate) fn combat_tax_relevant_kinds(
         .map(|mode| mode.kind())
 }
 
+/// The source of one combat-tax definition: the object the static is on, or the
+/// resolved ability whose controller holds it.
+struct CombatTaxSource<'a> {
+    source_id: ObjectId,
+    controller: PlayerId,
+    owner: PlayerId,
+    filter_ctx: FilterContext<'a>,
+}
+
+/// Add what one mode-matched definition charges each creature to `per_creature`,
+/// which lists `creatures` in order.
+fn add_combat_tax(
+    state: &GameState,
+    def: &crate::types::ability::StaticDefinition,
+    source: &CombatTaxSource,
+    creatures: &[(ObjectId, Option<AttackTarget>)],
+    per_creature: &mut [(ObjectId, crate::types::mana::ManaCost)],
+) {
+    use crate::types::ability::UnlessPayScaling;
+    use crate::types::mana::ManaCost;
+
+    // CR 611.3a + CR 118.12a: The combat-tax payload may live directly
+    // on `def.condition` (Ghostly Prison) or nested inside an
+    // `And { conditions }` paired with a gating predicate
+    // (Archangel of Tithes — `And { [Not(SourceIsTapped),
+    // UnlessPay {..}] }`). `extract_combat_tax_payload` walks the
+    // tree, returning `None` when no payload exists OR when a paired
+    // gating conjunct evaluates to `false` (the tax is dormant).
+    let Some((base_cost, scaling, defended)) = def.condition.as_ref().and_then(|cond| {
+        extract_combat_tax_payload(cond, state, source.controller, source.source_id)
+    }) else {
+        return;
+    };
+
+    // For each declared creature, determine if this static's affected filter matches.
+    // CR 506.3 + CR 508.1d: When `defended` is set, also require the
+    // declared `AttackTarget` to match the filter, scoped to the
+    // static's source controller. This prevents Propaganda from taxing
+    // attacks made against players OTHER than its controller (#302),
+    // and allows Archangel of Tithes' "you or planeswalkers you
+    // control" to match attacks against either the defender or one
+    // of their planeswalkers.
+    let mut affected_indices: Vec<usize> = Vec::with_capacity(creatures.len());
+    for (index, &(cid, attack_target)) in creatures.iter().enumerate() {
+        if let Some(filter) = defended {
+            if !super::restrictions::attack_target_matches_defended_scope(
+                state,
+                source.source_id,
+                attack_target.as_ref(),
+                filter,
+                source.controller,
+                source.owner,
+            ) {
+                continue;
+            }
+        }
+        let creature_matches = match &def.affected {
+            Some(filter) => matches_target_filter(state, cid, filter, &source.filter_ctx),
+            // No affected filter — treat as "applies to all taxed creatures",
+            // matching the behavior of `check_static_ability` when `affected`
+            // is None.
+            None => true,
+        };
+        if !creature_matches {
+            continue;
+        }
+        affected_indices.push(index);
+    }
+    if affected_indices.is_empty() {
+        return;
+    }
+
+    // Compute per-creature contribution for this static.
+    let per_match_cost: ManaCost = match scaling {
+        UnlessPayScaling::Flat => {
+            // CR 118.12a: Flat "pays {N}" — for taxes, distribute across all
+            // affected creatures so the decline branch can drop individuals
+            // cleanly. Brainwash has exactly one affected creature by
+            // construction (the enchanted creature), so the distribution
+            // collapses to a single per-creature cost.
+            base_cost.clone()
+        }
+        UnlessPayScaling::PerAffectedCreature => {
+            // CR 508.1h: "pays {N} for each of those creatures" — every affected
+            // creature contributes base_cost. Distributed as base_cost per
+            // affected id so the decline branch can drop individuals cleanly.
+            base_cost.clone()
+        }
+        UnlessPayScaling::PerQuantityRef { quantity } => {
+            // CR 202.3e: X-style dynamic cost resolved once for the whole
+            // static (no per-affected multiplier). The full scaled cost is
+            // attributed to the first affected creature so the decline branch
+            // drops all affected creatures together (they share one logical
+            // tax).
+            let n = crate::game::quantity::resolve_quantity(
+                state,
+                &crate::types::ability::QuantityExpr::Ref {
+                    qty: quantity.clone(),
+                },
+                source.controller,
+                source.source_id,
+            );
+            let total = base_cost.scaled(n.max(0) as u32);
+            if let Some(&first_idx) = affected_indices.first() {
+                let slot = &mut per_creature[first_idx].1;
+                *slot = slot.plus(&total);
+            }
+            return;
+        }
+        UnlessPayScaling::PerAffectedAndQuantityRef { quantity } => {
+            // CR 508.1h + CR 202.3e: Sphere of Safety — "pays {X} for each of
+            // those creatures, where X is the number of enchantments you
+            // control". Resolve X once, multiply base_cost, then attribute to
+            // each affected creature.
+            let n = crate::game::quantity::resolve_quantity(
+                state,
+                &crate::types::ability::QuantityExpr::Ref {
+                    qty: quantity.clone(),
+                },
+                source.controller,
+                source.source_id,
+            );
+            let mut cost = base_cost.clone();
+            cost.concretize_x(n.max(0) as u32);
+            cost
+        }
+        UnlessPayScaling::PerAffectedWithRef { quantity } => {
+            // CR 118.12a + CR 202.3e: Nils, Discipline Enforcer — "pays {X},
+            // where X is the number of counters on that creature". The
+            // scaling quantity is resolved per-affected-creature with that
+            // creature as the target, so each attacker pays base_cost times
+            // its own counter count. Attribute the resolved cost directly
+            // to each affected creature and return (skip the shared
+            // per_match_cost distribution below).
+            for &affected_idx in &affected_indices {
+                let aid = per_creature[affected_idx].0;
+                let n = crate::game::quantity::resolve_quantity_with_targets_slice(
+                    state,
+                    &crate::types::ability::QuantityExpr::Ref {
+                        qty: quantity.clone(),
+                    },
+                    source.controller,
+                    source.source_id,
+                    &[crate::types::ability::TargetRef::Object(aid)],
+                );
+                // CR 107.1b + CR 202.3e: Concretize any `{X}` in base_cost by
+                // substituting the resolved per-attacker quantity. This yields
+                // a locked-in generic-mana amount; callers see a `mana_value()`
+                // equal to N (or N × X-shard-count), matching what the player
+                // actually owes at the decision point.
+                let mut cost = base_cost.clone();
+                cost.concretize_x(n.max(0) as u32);
+                if cost.mana_value() == 0 {
+                    continue;
+                }
+                let slot = &mut per_creature[affected_idx].1;
+                *slot = slot.plus(&cost);
+            }
+            return;
+        }
+    };
+
+    for &affected_idx in &affected_indices {
+        let slot = &mut per_creature[affected_idx].1;
+        *slot = slot.plus(&per_match_cost);
+    }
+}
+
 /// CR 508.1d + CR 508.1h + CR 509.1c + CR 509.1d: Walk every battlefield / command-zone
-/// static ability that imposes `CantAttack`/`CantAttackOrBlock` or `CantBlock`/
-/// `CantAttackOrBlock` with a `StaticCondition::UnlessPay` condition, compute the
+/// static ability, and every static a player holds from a resolved ability, that imposes
+/// `CantAttack`/`CantAttackOrBlock` or `CantBlock`/`CantAttackOrBlock` with a `StaticCondition::UnlessPay` condition, compute the
 /// per-creature cost that the taxed player owes for each declared attacker/blocker,
 /// and aggregate the locked-in total.
 ///
@@ -6560,7 +7992,6 @@ pub fn compute_combat_tax(
     crate::types::mana::ManaCost,
     Vec<(ObjectId, crate::types::mana::ManaCost)>,
 )> {
-    use crate::types::ability::UnlessPayScaling;
     use crate::types::mana::ManaCost;
 
     if creatures.is_empty() {
@@ -6602,9 +8033,13 @@ pub fn compute_combat_tax(
     // of them — 2N sweeps for the N single-attacker proposals plus the one
     // alpha-strike proposal, pinned by
     // `attack_candidate_enumeration_does_no_combat_tax_full_scans`.
+    //
+    // The index covers functioning objects only; `static_kind_in_force` also
+    // checks the player-held grants, separately. A board with neither does no
+    // full scan.
     if !combat_tax_relevant_kinds(&context)
         .iter()
-        .any(|&kind| static_kind_present(state, kind))
+        .any(|&kind| super::static_abilities::static_kind_in_force(state, kind))
     {
         return None;
     }
@@ -6617,7 +8052,6 @@ pub fn compute_combat_tax(
         .iter()
         .map(|&(id, _)| (id, ManaCost::zero()))
         .collect();
-    let mut any_tax = false;
 
     // CR 113.6b + CR 114.3/114.4: command-zone sources contribute their
     // statics when they're an emblem (function unconditionally) or when a
@@ -6665,160 +8099,39 @@ pub fn compute_combat_tax(
             if !combat_tax_mode_matches(&def.mode, &context) {
                 continue;
             }
-            // CR 611.3a + CR 118.12a: The combat-tax payload may live directly
-            // on `def.condition` (Ghostly Prison) or nested inside an
-            // `And { conditions }` paired with a gating predicate
-            // (Archangel of Tithes — `And { [Not(SourceIsTapped),
-            // UnlessPay {..}] }`). `extract_combat_tax_payload` walks the
-            // tree, returning `None` when no payload exists OR when a paired
-            // gating conjunct evaluates to `false` (the tax is dormant).
-            let Some((base_cost, scaling, defended)) = def.condition.as_ref().and_then(|cond| {
-                extract_combat_tax_payload(cond, state, source_obj.controller, source_id)
-            }) else {
-                continue;
+            let source = CombatTaxSource {
+                source_id,
+                controller: source_obj.controller,
+                owner: source_obj.owner,
+                filter_ctx: FilterContext::from_source(state, source_id),
             };
-
-            // For each declared creature, determine if this static's affected filter matches.
-            // CR 506.3 + CR 508.1d: When `defended` is set, also require the
-            // declared `AttackTarget` to match the filter, scoped to the
-            // static's source controller. This prevents Propaganda from taxing
-            // attacks made against players OTHER than its controller (#302),
-            // and allows Archangel of Tithes' "you or planeswalkers you
-            // control" to match attacks against either the defender or one
-            // of their planeswalkers.
-            let mut affected_indices: Vec<usize> = Vec::with_capacity(creatures.len());
-            let ctx = FilterContext::from_source(state, source_id);
-            for (index, &(cid, attack_target)) in creatures.iter().enumerate() {
-                if let Some(filter) = defended {
-                    if !super::restrictions::attack_target_matches_defended_scope(
-                        state,
-                        source_id,
-                        attack_target.as_ref(),
-                        filter,
-                        source_obj.controller,
-                        source_obj.owner,
-                    ) {
-                        continue;
-                    }
-                }
-                let creature_matches = match &def.affected {
-                    Some(filter) => matches_target_filter(state, cid, filter, &ctx),
-                    // No affected filter — treat as "applies to all taxed creatures",
-                    // matching the behavior of `check_static_ability` when `affected`
-                    // is None.
-                    None => true,
-                };
-                if !creature_matches {
-                    continue;
-                }
-                affected_indices.push(index);
-            }
-            if affected_indices.is_empty() {
-                continue;
-            }
-
-            // Compute per-creature contribution for this static.
-            let per_match_cost: ManaCost = match scaling {
-                UnlessPayScaling::Flat => {
-                    // CR 118.12a: Flat "pays {N}" — for taxes, distribute across all
-                    // affected creatures so the decline branch can drop individuals
-                    // cleanly. Brainwash has exactly one affected creature by
-                    // construction (the enchanted creature), so the distribution
-                    // collapses to a single per-creature cost.
-                    base_cost.clone()
-                }
-                UnlessPayScaling::PerAffectedCreature => {
-                    // CR 508.1h: "pays {N} for each of those creatures" — every affected
-                    // creature contributes base_cost. Distributed as base_cost per
-                    // affected id so the decline branch can drop individuals cleanly.
-                    base_cost.clone()
-                }
-                UnlessPayScaling::PerQuantityRef { quantity } => {
-                    // CR 202.3e: X-style dynamic cost resolved once for the whole
-                    // static (no per-affected multiplier). The full scaled cost is
-                    // attributed to the first affected creature so the decline branch
-                    // drops all affected creatures together (they share one logical
-                    // tax).
-                    let n = crate::game::quantity::resolve_quantity(
-                        state,
-                        &crate::types::ability::QuantityExpr::Ref {
-                            qty: quantity.clone(),
-                        },
-                        source_obj.controller,
-                        source_id,
-                    );
-                    let total = base_cost.scaled(n.max(0) as u32);
-                    if let Some(&first_idx) = affected_indices.first() {
-                        let slot = &mut per_creature[first_idx].1;
-                        *slot = slot.plus(&total);
-                        any_tax = true;
-                    }
-                    continue;
-                }
-                UnlessPayScaling::PerAffectedAndQuantityRef { quantity } => {
-                    // CR 508.1h + CR 202.3e: Sphere of Safety — "pays {X} for each of
-                    // those creatures, where X is the number of enchantments you
-                    // control". Resolve X once, multiply base_cost, then attribute to
-                    // each affected creature.
-                    let n = crate::game::quantity::resolve_quantity(
-                        state,
-                        &crate::types::ability::QuantityExpr::Ref {
-                            qty: quantity.clone(),
-                        },
-                        source_obj.controller,
-                        source_id,
-                    );
-                    let mut cost = base_cost.clone();
-                    cost.concretize_x(n.max(0) as u32);
-                    cost
-                }
-                UnlessPayScaling::PerAffectedWithRef { quantity } => {
-                    // CR 118.12a + CR 202.3e: Nils, Discipline Enforcer — "pays {X},
-                    // where X is the number of counters on that creature". The
-                    // scaling quantity is resolved per-affected-creature with that
-                    // creature as the target, so each attacker pays base_cost times
-                    // its own counter count. Attribute the resolved cost directly
-                    // to each affected creature and continue (skip the shared
-                    // per_match_cost distribution below).
-                    for &affected_idx in &affected_indices {
-                        let aid = per_creature[affected_idx].0;
-                        let n = crate::game::quantity::resolve_quantity_with_targets_slice(
-                            state,
-                            &crate::types::ability::QuantityExpr::Ref {
-                                qty: quantity.clone(),
-                            },
-                            source_obj.controller,
-                            source_id,
-                            &[crate::types::ability::TargetRef::Object(aid)],
-                        );
-                        // CR 107.1b + CR 202.3e: Concretize any `{X}` in base_cost by
-                        // substituting the resolved per-attacker quantity. This yields
-                        // a locked-in generic-mana amount; callers see a `mana_value()`
-                        // equal to N (or N × X-shard-count), matching what the player
-                        // actually owes at the decision point.
-                        let mut cost = base_cost.clone();
-                        cost.concretize_x(n.max(0) as u32);
-                        if cost.mana_value() == 0 {
-                            continue;
-                        }
-                        let slot = &mut per_creature[affected_idx].1;
-                        *slot = slot.plus(&cost);
-                        any_tax = true;
-                    }
-                    continue;
-                }
-            };
-
-            for &affected_idx in &affected_indices {
-                let slot = &mut per_creature[affected_idx].1;
-                *slot = slot.plus(&per_match_cost);
-                any_tax = true;
-            }
+            add_combat_tax(state, def, &source, creatures, &mut per_creature);
         }
     }
 
-    if !any_tax {
-        return None;
+    // CR 611.2a + CR 113.7a + CR 109.5: a tax made by a resolved ability is held
+    // by that ability's controller, whatever became of its source.
+    for grant in super::static_abilities::player_held_grants(state, None) {
+        if !combat_tax_mode_matches(&grant.definition.mode, &context) {
+            continue;
+        }
+        let effect = grant.effect;
+        let source = CombatTaxSource {
+            source_id: effect.source_id,
+            controller: effect.controller,
+            owner: effect.controller,
+            filter_ctx: FilterContext::from_source_with_controller(
+                effect.source_id,
+                effect.controller,
+            ),
+        };
+        add_combat_tax(
+            state,
+            grant.definition,
+            &source,
+            creatures,
+            &mut per_creature,
+        );
     }
 
     // Drop creatures with no tax — the decline path uses this exact subset to
@@ -7326,7 +8639,8 @@ pub(crate) fn must_attack_defenders_for_creature(
 ///
 /// Mirrors [`RequiredDefender`] after live resolution: `Fixed` is a
 /// resolution-time snapshot (exactly one defender — a `Fixed { player }` lure or
-/// a `Permanent { permanent }` planeswalker); `Matching` is the live player class
+/// a `Permanent { permanent }` planeswalker); `NotADefender` is such a permanent
+/// that can't be attacked as it is now; `Matching` is the live player class
 /// (every current member, e.g. all opponents tied for the most life). Preserving
 /// the directive boundary is load-bearing for CR 508.1d: a `Matching` directive
 /// is ONE alternative-set requirement (attack any member), so flattening its
@@ -7336,6 +8650,10 @@ pub(crate) fn must_attack_defenders_for_creature(
 pub(crate) enum ResolvedRequiredDefender {
     /// CR 611.2: a single snapshotted defender.
     Fixed(AttackTarget),
+    /// CR 506.3: the snapshotted permanent is still there but is no longer a
+    /// planeswalker or battle (Gideon Jura under Imprisoned in the Moon). The
+    /// directive still applies (CR 506.7), and no attack can obey it.
+    NotADefender,
     /// CR 604.1 + CR 508.1b/d: the live class members — attacking ANY ONE obeys
     /// the single requirement; the active player picks among tied legal defenders
     /// (CR 508.1b).
@@ -7343,12 +8661,13 @@ pub(crate) enum ResolvedRequiredDefender {
 }
 
 impl ResolvedRequiredDefender {
-    /// The acceptable defenders (CR 508.1d): a `Fixed` singleton or the live
-    /// `Matching` class members. Borrows without allocating — both arms are the
-    /// same `slice::Iter` type.
+    /// The acceptable defenders (CR 508.1d): a `Fixed` singleton, the live
+    /// `Matching` class members, or none for `NotADefender`. Borrows without
+    /// allocating — every arm is the same `slice::Iter` type.
     fn members(&self) -> std::iter::Copied<std::slice::Iter<'_, AttackTarget>> {
         match self {
             Self::Fixed(defender) => std::slice::from_ref(defender).iter().copied(),
+            Self::NotADefender => [].iter().copied(),
             Self::Matching(defenders) => defenders.iter().copied(),
         }
     }
@@ -7357,7 +8676,23 @@ impl ResolvedRequiredDefender {
     fn into_members(self) -> Vec<AttackTarget> {
         match self {
             Self::Fixed(defender) => vec![defender],
+            Self::NotADefender => Vec::new(),
             Self::Matching(defenders) => defenders,
+        }
+    }
+
+    /// Whether something the directive names is still there. For CR 506.7's "had to
+    /// attack", a directive naming only missing defenders is read as requiring nothing.
+    /// The rule does not address that case, so this is the engine's reading. Whether a
+    /// defender that is there can be attacked does not matter here.
+    fn names_something_present(&self, state: &GameState) -> bool {
+        match self {
+            // Resolving the directive already dropped a permanent that is gone.
+            Self::NotADefender => true,
+            Self::Fixed(_) | Self::Matching(_) => self.members().any(|defender| match defender {
+                AttackTarget::Player(player) => players::player_exists_for_choice(state, player),
+                AttackTarget::Planeswalker(_) | AttackTarget::Battle(_) => true,
+            }),
         }
     }
 }
@@ -7402,15 +8737,17 @@ pub(crate) fn must_attack_defender_directives_for_creature(
                 // CR 506.3 + CR 400.7: a snapshotted PERMANENT defender (Gideon
                 // Jura). Which defender kind it presents is derived LIVE from the
                 // permanent's current card types, so a Gideon animated by its own
-                // third ability is still an attackable planeswalker (CR 306.1).
+                // third ability is still an attackable planeswalker (CR 306.6).
                 // An expired pin (the permanent left the battlefield, or left and
                 // re-entered as a new object) names no defender at all, so the
                 // directive is DROPPED here rather than resolved to an empty set:
                 // CR 508.1d then imposes no requirement, matching the official
                 // ruling that the affected player "may have it attack you,
-                // another one of your planeswalkers, or nothing at all."
+                // another one of your planeswalkers, or nothing at all." A
+                // permanent that is still there but can't be attacked keeps its
+                // directive, because CR 506.7 asks whether one applies.
                 RequiredDefender::Permanent { permanent } => {
-                    ResolvedRequiredDefender::Fixed(permanent_attack_target(state, &permanent)?)
+                    resolve_required_permanent(state, &permanent)?
                 }
                 // CR 604.1 / CR 604.2 + CR 102.2 / CR 102.3: re-evaluate the class
                 // each check. "you"/"your opponents" resolves to the static's
@@ -7446,21 +8783,19 @@ pub(crate) fn must_attack_defender_directives_for_creature(
         .collect()
 }
 
-/// CR 506.3 + CR 400.7: the [`AttackTarget`] a snapshotted permanent defender
-/// currently presents, or `None` when it presents none.
+/// CR 506.3 + CR 400.7: what a snapshotted permanent defender is now, or `None` when
+/// it is gone: it left the battlefield, came back as a new object (CR 400.7), or is
+/// phased out (CR 702.26b: treated as though it does not exist).
 ///
-/// `None` covers every way Gideon Jura's "+2" requirement can go unobeyable:
-/// the pin is stale (the permanent left the battlefield, or left and re-entered
-/// as a new object — CR 400.7), the permanent is phased out (CR 702.26b: treated
-/// as though it does not exist), or its live card types are neither planeswalker
-/// nor battle. CR 506.3 admits exactly planeswalkers and battles as permanent
-/// defenders; a permanent that is ONLY a creature is not attackable, and one
-/// that is a creature AND a planeswalker (a self-animated Gideon, CR 306.1) is
-/// still attacked as a planeswalker — hence planeswalker is tested first.
-fn permanent_attack_target(
+/// CR 506.3 admits exactly planeswalkers and battles as permanent defenders. A
+/// creature that is also a planeswalker (a self-animated Gideon, CR 306.6) is still
+/// attacked as a planeswalker, so that type is tested first. The result does not say
+/// whether this turn's attackers may attack the permanent; its controller can have
+/// changed, and callers check that against the attackable defenders.
+fn resolve_required_permanent(
     state: &GameState,
     permanent: &ObjectIncarnationRef,
-) -> Option<AttackTarget> {
+) -> Option<ResolvedRequiredDefender> {
     if !permanent.is_current(state) {
         return None;
     }
@@ -7468,13 +8803,14 @@ fn permanent_attack_target(
     if obj.zone != Zone::Battlefield || obj.is_phased_out() {
         return None;
     }
-    if obj.card_types.core_types.contains(&CoreType::Planeswalker) {
-        return Some(AttackTarget::Planeswalker(obj.id));
-    }
-    if obj.card_types.core_types.contains(&CoreType::Battle) {
-        return Some(AttackTarget::Battle(obj.id));
-    }
-    None
+    let core_types = &obj.card_types.core_types;
+    Some(if core_types.contains(&CoreType::Planeswalker) {
+        ResolvedRequiredDefender::Fixed(AttackTarget::Planeswalker(obj.id))
+    } else if core_types.contains(&CoreType::Battle) {
+        ResolvedRequiredDefender::Fixed(AttackTarget::Battle(obj.id))
+    } else {
+        ResolvedRequiredDefender::NotADefender
+    })
 }
 
 /// CR 508.1d + CR 701.15b/c: sorted, deduped carriers of every must-attack cause
@@ -7935,7 +9271,7 @@ enum AttackRequirement {
 /// reads it so there is one authority for the per-attacker legal map, the caps,
 /// the CombatAlone classification, and the requirement multiset. Mirrors how
 /// `get_valid_block_targets` centralizes the blocker map.
-struct AttackDeclarationConstraints {
+pub(crate) struct AttackDeclarationConstraints {
     /// Eligible attacker ids (attacking team, all creature-level restrictions
     /// passed), ascending by `ObjectId` for determinism.
     candidates: Vec<ObjectId>,
@@ -8193,11 +9529,18 @@ fn attack_passes_neighbor_restriction(
     let Some(attacker_controller) = state.objects.get(&attacker_id).map(|o| o.controller) else {
         return true;
     };
-    for (source, def) in super::functioning_abilities::game_functioning_statics(state) {
-        if !matches!(def.mode, StaticMode::AttackOnlyNeighbor) {
-            continue;
-        }
-        let Some(dir) = source.chosen_direction() else {
+    let is_neighbor_mode = |mode: &StaticMode| matches!(mode, StaticMode::AttackOnlyNeighbor);
+    // CR 607.2d: a printed or object-bound restriction reads its object's
+    // choice; CR 611.2a: a player-held one reads the direction latched on it.
+    let object_statics = super::functioning_abilities::game_functioning_statics(state)
+        .filter(|(_, def)| is_neighbor_mode(&def.mode))
+        .map(|(source, _)| (source.id, source.chosen_direction()));
+    let player_held = super::static_abilities::player_held_grants(state, None)
+        .filter(|grant| is_neighbor_mode(&grant.definition.mode))
+        .map(|grant| (grant.effect.source_id, grant.effect.chosen_direction));
+    // Each restriction applies on its own: an attack must satisfy all of them.
+    for (source_id, direction) in object_statics.chain(player_held) {
+        let Some(dir) = direction else {
             continue;
         };
         let Some(nearest) = crate::game::players::nearest_opponent(state, attacker_controller, dir)
@@ -8206,7 +9549,7 @@ fn attack_passes_neighbor_restriction(
         };
         if !crate::game::restrictions::attack_target_matches_defended_scope(
             state,
-            source.id,
+            source_id,
             Some(&target),
             &crate::types::triggers::AttackTargetFilter::PlayerOrPlaneswalker,
             nearest,
@@ -8319,7 +9662,7 @@ fn attack_passes_temporary_prohibition(
 }
 
 /// CR 508.1a + CR 805.10a: the attacking team = active player ∪ teammates.
-fn active_attacking_team(state: &GameState) -> Vec<PlayerId> {
+pub(crate) fn active_attacking_team(state: &GameState) -> Vec<PlayerId> {
     std::iter::once(state.active_player)
         .chain(players::teammates(state, state.active_player))
         .collect()
@@ -8478,9 +9821,186 @@ fn team_attacker_eligible(
         && passes_attacker_restriction(state, restriction, obj_id)
 }
 
+/// CR 508.1d + CR 701.15b/c: the requirements on one creature that name no defender
+/// to attack: "attacks if able", and "attacks a player other than X if able". The
+/// declaration solver and CR 506.7's record both start from these.
+fn undirected_attack_requirements(
+    state: &GameState,
+    creature: ObjectId,
+    gates: &CombatStaticGates,
+) -> Vec<AttackRequirement> {
+    let mut requirements = Vec::new();
+    // CR 508.1d + CR 109.5: generic "attacks each combat if able" — any
+    // functioning static whose `affected` filter matches this creature.
+    // The affected filter is the single authority for WHO is required to
+    // attack; a remote-scoped carrier (Fumiko the Lowblood's "creatures
+    // your opponents control attack each combat") never forces itself.
+    let has_generic_must = gates.has_must_attack
+        && crate::game::static_abilities::check_static_ability(
+            state,
+            StaticMode::MustAttack,
+            &static_target_ctx(creature),
+        );
+    // CR 508.1d + CR 701.15b: the distinct players this creature must
+    // attack away from (goad designations + spelled-out grants).
+    let avoided = players_to_attack_away_from_gated(state, creature, gates.has_goad);
+    // CR 701.15b (first clause): a creature under the away-from
+    // requirement ALSO "attacks each combat if able" — emit the generic
+    // requirement independently so it is scored even when the second
+    // (attack-a-different-player) clause is unsatisfiable. This is
+    // executor-confirmation #1 implemented by construction rather than
+    // relying on the shared predicate.
+    if has_generic_must || !avoided.is_empty() {
+        requirements.push(AttackRequirement::MustAttackGeneric { creature });
+    }
+    let mut avoided_list: Vec<PlayerId> = avoided.into_iter().collect();
+    avoided_list.sort_unstable_by_key(|p| p.0);
+    for avoided_player in avoided_list {
+        requirements.push(AttackRequirement::AttackAwayFrom {
+            creature,
+            avoided: avoided_player,
+        });
+    }
+    requirements
+}
+
+/// CR 508.1d + CR 701.15b/c: the requirements on one creature that the declaration
+/// solver scores. One that names defenders is listed only while `all_targets`, the
+/// defenders that can be attacked, holds one of them; `required_attackers` also counts
+/// those no attack can obey. The must-attack query for display and the AI
+/// (`creature_must_attack_with_attackable_targets_gated`) reads the same sources on its
+/// own, so a new source goes in all three. Requirements only. A restriction on the
+/// creature does not remove one, and a requirement on the PLAYER (Trove of Temptation)
+/// is not one of the creature's.
+fn attack_requirements_for_creature(
+    state: &GameState,
+    obj: &GameObject,
+    gates: &CombatStaticGates,
+    all_targets: &[AttackTarget],
+) -> Vec<AttackRequirement> {
+    let creature = obj.id;
+    let mut requirements = undirected_attack_requirements(state, creature, gates);
+    // CR 508.1d + CR 604.1: emit ONE requirement per specific-defender
+    // directive, preserving the directive boundary. `Fixed` directives
+    // collapse by attackable defender (multiple sources naming the same
+    // defender are one requirement — CR 508.1d set semantics); each
+    // `Matching` directive stays a single alternative-set requirement
+    // (attack ANY current member), never merged into the fixed set, so a
+    // coexisting fixed requirement keeps its own CR 701.15c multiplicity.
+    //
+    // CR 508.1b + CR 506.3: `all_targets` is the whole live defender
+    // universe (players, planeswalkers, battles), so a Gideon Jura
+    // requirement is gated on the SAME attackability check as a
+    // player-directed lure — one path, no defender-kind special case.
+    let mut fixed_defenders: Vec<AttackTarget> = Vec::new();
+    for (directive, _) in must_attack_defender_directives_for_creature(state, obj) {
+        match directive {
+            ResolvedRequiredDefender::Fixed(defender) => {
+                if all_targets.contains(&defender) {
+                    fixed_defenders.push(defender);
+                }
+            }
+            // No attack obeys it, so there is nothing to score.
+            ResolvedRequiredDefender::NotADefender => {}
+            // CR 508.1b: only currently-attackable members can satisfy the
+            // directive; an all-unattackable class contributes no obeyable
+            // requirement (mirrors the `Fixed` attackable gate above).
+            ResolvedRequiredDefender::Matching(mut defenders) => {
+                defenders.retain(|defender| all_targets.contains(defender));
+                defenders.sort_unstable();
+                defenders.dedup();
+                if !defenders.is_empty() {
+                    requirements.push(AttackRequirement::MustAttackAnyOf {
+                        creature,
+                        defenders,
+                    });
+                }
+            }
+        }
+    }
+    fixed_defenders.sort_unstable();
+    fixed_defenders.dedup();
+    requirements.extend(
+        fixed_defenders
+            .into_iter()
+            .map(|defender| AttackRequirement::MustAttackDefender { creature, defender }),
+    );
+    requirements
+}
+
+/// CR 506.7: the creatures in `attacks` that had to attack. Read it from the validated
+/// declaration, before attackers are tapped (CR 508.1f) and before any attack cost is
+/// paid (CR 508.1h-j). Whether the declaration obeys a requirement, or could, does not
+/// matter: Gideon Jura's +2 ("creatures that player controls attack Gideon Jura if
+/// able") still applies to that player's creatures after they gain control of him or
+/// turn him into a land. CR 506.7 does not say whether a requirement still counts once
+/// its defender is gone; `names_something_present` reads it as not counting.
+pub(super) fn required_attackers(
+    state: &GameState,
+    attacks: &[(ObjectId, AttackTarget)],
+) -> Vec<ObjectIncarnationRef> {
+    if attacks.is_empty() {
+        return Vec::new();
+    }
+    let gates = CombatStaticGates::compute(state);
+    attacks
+        .iter()
+        .filter_map(|(id, _)| state.objects.get(id))
+        .filter(|obj| {
+            !undirected_attack_requirements(state, obj.id, &gates).is_empty()
+                || must_attack_defender_directives_for_creature(state, obj)
+                    .iter()
+                    .any(|(directive, _)| directive.names_something_present(state))
+        })
+        .map(ObjectIncarnationRef::from_object)
+        .collect()
+}
+
+/// CR 506.7: consume the restore evidence that the save did not record which attackers
+/// had to attack, and refuse the save when an ability in the game, or on a card it can
+/// bring in, may ask.
+///
+/// CR 603.4: the question is only ever printed as a trigger's "if" condition, about the
+/// creature the event names, so trigger conditions are what the scan reads.
+pub(crate) fn validate_legacy_attack_requirements(
+    state: &mut GameState,
+    outside: super::effects::deal_damage::OutsideCards<'_>,
+) -> Result<(), crate::types::game_state::PersistedRestoreError> {
+    use super::effects::deal_damage::{game_has_history_reader, HistoryReaderProbe};
+    use crate::types::ability::{
+        filter_grammar_any, FilterGrammarNode, FilterProp, TriggerCondition,
+    };
+
+    if !std::mem::take(&mut state.legacy_unrecorded_attack_requirements) {
+        return Ok(());
+    }
+    let probe = HistoryReaderProbe {
+        static_condition: None,
+        trigger_condition: Some(|leaf| {
+            matches!(
+                leaf,
+                TriggerCondition::EventDamageSourceMatchesFilter { filter }
+                    | TriggerCondition::EventObjectMatchesFilter { filter }
+                    | TriggerCondition::SourceMatchesFilter { filter }
+                    | TriggerCondition::ZoneChangeObjectMatchesFilter { filter, .. }
+                    if filter_grammar_any(filter, &|node| matches!(
+                        node,
+                        FilterGrammarNode::Prop(FilterProp::HadToAttackThisCombat)
+                    ))
+            )
+        }),
+        outside: Some(outside),
+    };
+    if game_has_history_reader(state, probe) {
+        Err(crate::types::game_state::PersistedRestoreError::LegacyAttackRequirementsNotRestorable)
+    } else {
+        Ok(())
+    }
+}
+
 impl AttackDeclarationConstraints {
     /// CR 508.1a–d: build the model from live state.
-    fn build(state: &GameState) -> Self {
+    pub(crate) fn build(state: &GameState) -> Self {
         let gates = CombatStaticGates::compute(state);
         let active_team = active_attacking_team(state);
         let candidates = team_eligible_attacker_ids(state, &gates);
@@ -8510,86 +10030,12 @@ impl AttackDeclarationConstraints {
             let Some(obj) = state.objects.get(&cid) else {
                 continue;
             };
-            // CR 508.1d + CR 109.5: generic "attacks each combat if able" — any
-            // functioning static whose `affected` filter matches this creature.
-            // The affected filter is the single authority for WHO is required to
-            // attack; a remote-scoped carrier (Fumiko the Lowblood's "creatures
-            // your opponents control attack each combat") never forces itself.
-            let has_generic_must = gates.has_must_attack
-                && crate::game::static_abilities::check_static_ability(
-                    state,
-                    StaticMode::MustAttack,
-                    &static_target_ctx(cid),
-                );
-            // CR 508.1d + CR 701.15b: the distinct players this creature must
-            // attack away from (goad designations + spelled-out grants).
-            let avoided = players_to_attack_away_from_gated(state, cid, gates.has_goad);
-            // CR 701.15b (first clause): a creature under the away-from
-            // requirement ALSO "attacks each combat if able" — emit the generic
-            // requirement independently so it is scored even when the second
-            // (attack-a-different-player) clause is unsatisfiable. This is
-            // executor-confirmation #1 implemented by construction rather than
-            // relying on the shared predicate.
-            if has_generic_must || !avoided.is_empty() {
-                requirements.push(AttackRequirement::MustAttackGeneric { creature: cid });
-            }
-            // CR 508.1d + CR 604.1: emit ONE requirement per specific-defender
-            // directive, preserving the directive boundary. `Fixed` directives
-            // collapse by attackable defender (multiple sources naming the same
-            // defender are one requirement — CR 508.1d set semantics); each
-            // `Matching` directive stays a single alternative-set requirement
-            // (attack ANY current member), never merged into the fixed set, so a
-            // coexisting fixed requirement keeps its own CR 701.15c multiplicity.
-            let directives = must_attack_defender_directives_for_creature(state, obj);
-            let mut fixed_defenders: Vec<AttackTarget> = directives
-                .iter()
-                .filter_map(|(defender, _)| match defender {
-                    ResolvedRequiredDefender::Fixed(defender) => Some(*defender),
-                    ResolvedRequiredDefender::Matching(_) => None,
-                })
-                // CR 508.1b + CR 506.3: `all_targets` is the whole live defender
-                // universe (players, planeswalkers, battles), so a Gideon Jura
-                // requirement is gated on the SAME attackability check as a
-                // player-directed lure — one path, no defender-kind special case.
-                .filter(|defender| all_targets.contains(defender))
-                .collect();
-            fixed_defenders.sort_unstable();
-            fixed_defenders.dedup();
-            for defender in fixed_defenders {
-                requirements.push(AttackRequirement::MustAttackDefender {
-                    creature: cid,
-                    defender,
-                });
-            }
-            for (defender, _) in &directives {
-                let ResolvedRequiredDefender::Matching(members) = defender else {
-                    continue;
-                };
-                // CR 508.1b: only currently-attackable members can satisfy the
-                // directive; an all-unattackable class contributes no obeyable
-                // requirement (mirrors the `Fixed` attackable gate above).
-                let mut defenders: Vec<AttackTarget> = members
-                    .iter()
-                    .copied()
-                    .filter(|defender| all_targets.contains(defender))
-                    .collect();
-                defenders.sort_unstable();
-                defenders.dedup();
-                if !defenders.is_empty() {
-                    requirements.push(AttackRequirement::MustAttackAnyOf {
-                        creature: cid,
-                        defenders,
-                    });
-                }
-            }
-            let mut avoided_list: Vec<PlayerId> = avoided.into_iter().collect();
-            avoided_list.sort_unstable_by_key(|p| p.0);
-            for avoided_player in avoided_list {
-                requirements.push(AttackRequirement::AttackAwayFrom {
-                    creature: cid,
-                    avoided: avoided_player,
-                });
-            }
+            requirements.extend(attack_requirements_for_creature(
+                state,
+                obj,
+                &gates,
+                &all_targets,
+            ));
             // CR 506.5: CombatAlone classification.
             for sd in super::functioning_abilities::active_static_definitions(state, obj) {
                 if let StaticMode::CombatAlone {
@@ -8800,7 +10246,7 @@ impl AttackDeclarationConstraints {
         // per-pair `validate_declaration_core` that would have caught it.
         self.candidates
             .iter()
-            .all(|&cid| validate_attackers_with_cap(state, &[cid], self.global_cap).is_ok())
+            .all(|&cid| validate_attackers_with_cap(state, &[cid], self.global_cap, true).is_ok())
     }
 
     /// The closed form itself, WITHOUT its precondition. Correct only when
@@ -9569,15 +11015,51 @@ fn complete_one(
     posture: CombatTaxPosture,
     witness_cache: &mut Option<AttackAssignment>,
 ) -> crate::types::actions::GameAction {
-    let proposal_legal = validate_declaration_core(
-        state,
-        proposed_attacks,
-        proposed_bands,
-        constraints,
-        required,
-    )
-    .is_ok();
-    let proposal_score = score_declaration(constraints, proposed_attacks);
+    // CR 805.10b: the AI submits a SHARE, not the whole declaration —
+    // creatures teammates already staged are spoken for. Strip them from
+    // the proposal before judging (a proposal re-declaring one is a
+    // duplicate, never a legal share) and from the emitted declaration
+    // (the tax-free maximum witness is computed over the whole eligible
+    // set, staged included). Empty in a stageless flow: both strips are
+    // no-ops there.
+    let staged_ids: HashSet<ObjectId> = state
+        .staged_attack_declarations
+        .values()
+        .flat_map(|share| share.attacks.iter().map(|(id, _)| *id))
+        .collect();
+    let proposed_attacks: Vec<(ObjectId, AttackTarget)> = proposed_attacks
+        .iter()
+        .copied()
+        .filter(|(id, _)| !staged_ids.contains(id))
+        .collect();
+    let proposed_bands: Vec<Vec<ObjectId>> = proposed_bands
+        .iter()
+        .filter(|band| band.iter().all(|id| !staged_ids.contains(id)))
+        .cloned()
+        .collect();
+    // CR 805.10b: judge the merged declaration — staged shares plus this
+    // proposal — as the legal whole, since collective checks (companions,
+    // sole-attacker, requirements, bands) belong to the whole, never to a
+    // share alone. A companion staged apart from its partner (two Mogg
+    // Flunkies across separate shares) completes here even though the share
+    // alone would fail the whole-declaration check. With nothing staged the
+    // merged set IS the proposal, so single-submit behavior is unchanged.
+    let mut merged_attacks: Vec<(ObjectId, AttackTarget)> = state
+        .staged_attack_declarations
+        .values()
+        .flat_map(|share| share.attacks.iter().copied())
+        .collect();
+    merged_attacks.extend(proposed_attacks.iter().copied());
+    let mut merged_bands: Vec<Vec<ObjectId>> = state
+        .staged_attack_declarations
+        .values()
+        .flat_map(|share| share.bands.iter().cloned())
+        .collect();
+    merged_bands.extend(proposed_bands.iter().cloned());
+    let proposal_legal =
+        validate_declaration_core(state, &merged_attacks, &merged_bands, constraints, required)
+            .is_ok();
+    let proposal_score = score_declaration(constraints, &merged_attacks);
     // CR 508.1d: the per-pair probe is the cheap gate — only a proposal that is
     // actually taxed pays for the full quote + auto-tap affordability probe.
     let proposal_taxed = proposed_attacks
@@ -9586,17 +11068,23 @@ fn complete_one(
     let tax_rejected = proposal_taxed
         && match posture {
             CombatTaxPosture::Refuse => true,
-            CombatTaxPosture::Accept => !attack_tax_is_affordable(state, proposed_attacks),
+            CombatTaxPosture::Accept => !attack_tax_is_affordable(state, &proposed_attacks),
         };
     if proposal_legal && proposal_score >= required && !tax_rejected {
         return crate::types::actions::GameAction::DeclareAttackers {
-            attacks: proposed_attacks.to_vec(),
-            bands: proposed_bands.to_vec(),
+            attacks: proposed_attacks,
+            bands: proposed_bands,
         };
     }
     let witness = witness_cache.get_or_insert_with(|| best_free_declaration(constraints, state).0);
     crate::types::actions::GameAction::DeclareAttackers {
-        attacks: witness.clone(),
+        // The witness is a whole declaration over the eligible set: drop the
+        // already-staged attackers so the emitted share stages cleanly.
+        attacks: witness
+            .iter()
+            .copied()
+            .filter(|(id, _)| !staged_ids.contains(id))
+            .collect(),
         bands: vec![],
     }
 }
@@ -9633,7 +11121,7 @@ fn validate_declaration_core(
     // the prebuilt model (`AttackDeclarationConstraints::build` derives all three
     // from this same `state`), so read them instead of taking three more
     // whole-battlefield static sweeps per validated declaration.
-    validate_attackers_with_cap(state, &attacker_ids, constraints.global_cap)?;
+    validate_attackers_with_cap(state, &attacker_ids, constraints.global_cap, true)?;
     // CR 508.1c + CR 508.5: defender-scoped attacker caps.
     validate_per_defender_attacker_caps_with(
         attacks,
@@ -9673,6 +11161,341 @@ fn validate_declaration_core(
     Ok(())
 }
 
+/// Outcome of staging one teammate's share of a shared-team attack
+/// declaration.
+pub enum StagedAttackProgress {
+    /// Every living teammate has staged, or the merged set already covers
+    /// every eligible attacker: the merged declaration, fully validated
+    /// (requirements bar included). The caller commits it through the single
+    /// existing path (tax, exert/enlist, triggers, priority).
+    Complete {
+        attacks: Vec<(ObjectId, AttackTarget)>,
+        bands: Vec<Vec<ObjectId>>,
+    },
+    /// More teammates still owe a share; the next declarer in team order.
+    /// `reopened_reason` is `Some` only when a failing multi-share
+    /// completion cleared every share and re-parked: the merged-declaration
+    /// failure the team must rebuild around, surfaced on the prompt so the
+    /// recovery is explained, not silent.
+    Incomplete {
+        next: PlayerId,
+        reopened_reason: Option<String>,
+    },
+}
+
+/// Whether `submitter` may stage `attacks`/`bands` as their share: the
+/// pre-insertion gate of [`stage_team_attack_declaration`] without the insert
+/// or the completion judgment. Single authority for "is this share
+/// stageable", shared by the reducer and by the AI's candidate legality
+/// check (CR 805.10b) so neither can drift from the other. Bands and the
+/// requirement bar are completion-only judgments and are NOT checked here —
+/// an undeclared teammate may still satisfy them.
+///
+/// Whether `submitter` may stage `attacks`/`bands` as their share, for
+/// consumers outside the engine (the AI crates): the verdict of
+/// [`staged_share_stageable`] without the reusable model. The combat
+/// fast-path, which bypasses the candidate pipeline, gates its emission
+/// through this and falls back to the empty share instead of stalling.
+pub fn staged_share_is_acceptable(
+    state: &GameState,
+    submitter: PlayerId,
+    attacks: &[(ObjectId, AttackTarget)],
+    bands: &[Vec<ObjectId>],
+) -> bool {
+    staged_share_stageable(state, submitter, attacks, bands).is_ok()
+}
+
+/// Returns the constraints model the gate built, so the completion judgment
+/// reuses it instead of re-sweeping the defender universe: the insert only
+/// touches `staged_attack_declarations`, which the model never reads, so the
+/// build is identical before and after.
+pub(crate) fn staged_share_stageable(
+    state: &GameState,
+    submitter: PlayerId,
+    attacks: &[(ObjectId, AttackTarget)],
+    bands: &[Vec<ObjectId>],
+) -> Result<AttackDeclarationConstraints, String> {
+    let constraints = AttackDeclarationConstraints::build(state);
+    staged_share_stageable_with(state, &constraints, submitter, attacks, bands)?;
+    Ok(constraints)
+}
+
+/// Whether a partial declaration check is validating a live share submission
+/// (which preserves the existing `CR 508.1c/d attack restriction` error text)
+/// or surviving shares after a player departure (which cites `CR 508.1b/c`).
+enum PartialAttackContext {
+    Submission,
+    DepartureRecovery,
+}
+
+/// Shared partial-declaration legality check used by both live share
+/// submission and post-departure recovery. Validates attacker legality,
+/// per-pair target legality, uniqueness, and monotone aggregate caps;
+/// collective whole-declaration rules (CR 506.5, CR 508.1d–e) stay deferred
+/// (`false`). When `prior_attacks` is non-empty, `pairs` is checked without a
+/// cap first so individual creature errors surface before merged-cap errors.
+fn validate_partial_attack_declaration(
+    state: &GameState,
+    constraints: &AttackDeclarationConstraints,
+    team: &[PlayerId],
+    pairs: &[(ObjectId, AttackTarget)],
+    prior_attacks: &[(ObjectId, AttackTarget)],
+    context: PartialAttackContext,
+) -> Result<(), String> {
+    let pair_ids: Vec<ObjectId> = pairs.iter().map(|(id, _)| *id).collect();
+    let per_pair_cap = if prior_attacks.is_empty() {
+        constraints.global_cap
+    } else {
+        None
+    };
+    validate_attackers_with_cap(state, &pair_ids, per_pair_cap, false)?;
+
+    // Per-pair target legality against the same authority the map builder uses.
+    let gates = CombatStaticGates::compute(state);
+    let target_rule = match context {
+        PartialAttackContext::Submission => "CR 508.1c/d attack restriction",
+        PartialAttackContext::DepartureRecovery => "CR 508.1b/c",
+    };
+    for (attacker_id, target) in pairs {
+        if !attacker_can_attack_target(state, *attacker_id, *target, &gates, team) {
+            return Err(format!(
+                "{attacker_id:?} can't attack {target:?} ({target_rule})"
+            ));
+        }
+    }
+
+    if prior_attacks.is_empty() {
+        validate_per_defender_attacker_caps_with(
+            pairs,
+            &constraints.per_defender_caps,
+            &constraints.per_permanent_defender_caps,
+        )?;
+        return Ok(());
+    }
+
+    // Caps and uniqueness are monotone in the merged set: judge the previous
+    // shares plus this one, so a cap broken by the combination — or a
+    // creature a teammate already staged — rejects this submitter with the
+    // same messages a combined submission always produced.
+    let mut merged_ids: Vec<ObjectId> = prior_attacks.iter().map(|(id, _)| *id).collect();
+    merged_ids.extend(pair_ids);
+    validate_attackers_with_cap(state, &merged_ids, constraints.global_cap, false)?;
+    let mut merged_pairs: Vec<(ObjectId, AttackTarget)> = prior_attacks.to_vec();
+    merged_pairs.extend(pairs.iter().copied());
+    validate_per_defender_attacker_caps_with(
+        &merged_pairs,
+        &constraints.per_defender_caps,
+        &constraints.per_permanent_defender_caps,
+    )?;
+    Ok(())
+}
+
+/// [`staged_share_stageable`] against a PREBUILT model. The AI candidate
+/// filter judges many shares against one unchanged `state`, so it builds
+/// once and shares the model instead of re-sweeping per share.
+pub(crate) fn staged_share_stageable_with(
+    state: &GameState,
+    constraints: &AttackDeclarationConstraints,
+    submitter: PlayerId,
+    attacks: &[(ObjectId, AttackTarget)],
+    bands: &[Vec<ObjectId>],
+) -> Result<(), String> {
+    // The submitter must be a living member of the attacking team who has not
+    // staged yet. Staged members are not re-prompted and cannot resubmit.
+    let team = active_attacking_team(state);
+    if !team.contains(&submitter) || !players::is_alive(state, submitter) {
+        return Err(format!(
+            "{submitter:?} is not a living member of the attacking team"
+        ));
+    }
+    if state.staged_attack_declarations.contains_key(&submitter) {
+        return Err(format!(
+            "{submitter:?} has already staged their attack declaration"
+        ));
+    }
+
+    let prior_attacks: Vec<(ObjectId, AttackTarget)> = state
+        .staged_attack_declarations
+        .values()
+        .flat_map(|share| share.attacks.iter().copied())
+        .collect();
+    validate_partial_attack_declaration(
+        state,
+        constraints,
+        &team,
+        attacks,
+        &prior_attacks,
+        PartialAttackContext::Submission,
+    )?;
+    let _ = bands;
+
+    Ok(())
+}
+
+/// CR 800.4a + CR 805.10b: verify that surviving staged attack shares remain
+/// valid against the post-departure board by reusing
+/// [`validate_partial_attack_declaration`] plus the departure-specific band
+/// membership check.
+pub(super) fn validate_surviving_staged_shares(state: &GameState) -> Result<(), String> {
+    if state.staged_attack_declarations.is_empty() {
+        return Ok(());
+    }
+    let constraints = AttackDeclarationConstraints::build(state);
+    let team = active_attacking_team(state);
+    let mut merged_attacks: Vec<(ObjectId, AttackTarget)> = Vec::new();
+    let mut merged_bands: Vec<&[ObjectId]> = Vec::new();
+    for player in &team {
+        let Some(share) = state.staged_attack_declarations.get(player) else {
+            continue;
+        };
+        merged_attacks.extend(share.attacks.iter().copied());
+        merged_bands.extend(share.bands.iter().map(Vec::as_slice));
+    }
+    validate_partial_attack_declaration(
+        state,
+        &constraints,
+        &team,
+        &merged_attacks,
+        &[],
+        PartialAttackContext::DepartureRecovery,
+    )?;
+    let merged_ids: Vec<ObjectId> = merged_attacks.iter().map(|(id, _)| *id).collect();
+    // Cross-share bands may name creatures staged by another survivor or still
+    // eligible for an unstaged teammate; reject only members that are neither.
+    for band in merged_bands {
+        if !band
+            .iter()
+            .all(|id| merged_ids.contains(id) || constraints.candidates.contains(id))
+        {
+            return Err(
+                "A staged attack band references a creature no longer able to attack".to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Stage one teammate's submission without committing it. CR 508.1a–c
+/// govern attacker and target legality. The full declaration checks
+/// requirements and bands under CR 508.1d–e and must be legal as a whole
+/// under CR 805.10b.
+///
+/// Each living member stages exactly once (possibly empty); a resubmission is
+/// rejected so a staged share is never silently replaced. Per-submit checks
+/// (see [`staged_share_stageable`]) cover what is decidable per share.
+/// Requirement floors, bands, and the maximum-requirement bar are judged only
+/// at completion, on the merged set, because an undeclared teammate may still
+/// satisfy them. A failing completion with no other shares staged rejects
+/// with the board untouched, exactly as a single combined submission always
+/// did. A failing completion WITH other shares staged reopens the whole
+/// declaration as a SUCCESSFUL step — clearing every share and re-parking on
+/// the first declarer — because the fault may lie in an earlier locked share
+/// the failing submitter cannot amend, and an `Err` would restore the
+/// pre-action snapshot (keeping the wedge) instead of persisting the reopen.
+pub fn stage_team_attack_declaration(
+    state: &mut GameState,
+    submitter: PlayerId,
+    attacks: &[(ObjectId, AttackTarget)],
+    bands: &[Vec<ObjectId>],
+) -> Result<StagedAttackProgress, String> {
+    use crate::types::game_state::StagedAttackDeclaration;
+
+    let constraints = staged_share_stageable(state, submitter, attacks, bands)?;
+
+    state.staged_attack_declarations.insert(
+        submitter,
+        StagedAttackDeclaration {
+            attacks: attacks.to_vec(),
+            bands: bands.to_vec(),
+        },
+    );
+
+    // Completion: every living member staged, or the merged set already covers
+    // every eligible attacker (the single-submit fast path — a complete
+    // declaration commits immediately, exactly as before).
+    let team = active_attacking_team(state);
+    let living_team: Vec<PlayerId> = team
+        .iter()
+        .copied()
+        .filter(|player| players::is_alive(state, *player))
+        .collect();
+    let all_staged = living_team
+        .iter()
+        .all(|player| state.staged_attack_declarations.contains_key(player));
+    let merged_ids: Vec<ObjectId> = state
+        .staged_attack_declarations
+        .values()
+        .flat_map(|share| share.attacks.iter().map(|(id, _)| *id))
+        .collect();
+    let eligible: HashSet<ObjectId> = get_valid_attacker_ids(state).into_iter().collect();
+    let merged_covers_all = eligible.iter().all(|id| merged_ids.contains(id));
+    if all_staged || merged_covers_all {
+        let (merged_attacks, merged_bands) = merge_staged_attack_declarations(state);
+        // Perf: reuse the gate's constraints build for the completion
+        // judgment instead of rebuilding the whole model (one
+        // defender-universe sweep) inside `validate_attack_declaration`.
+        // Same `state` — the insert only touched `staged_attack_declarations`,
+        // which the model never reads — so the build is identical.
+        let required = max_no_payment(&constraints, state);
+        if let Err(error) = validate_declaration_core(
+            state,
+            &merged_attacks,
+            &merged_bands,
+            &constraints,
+            required,
+        ) {
+            if state.staged_attack_declarations.len() <= 1 {
+                // Sole share: the submitter's own fault entirely — reject
+                // with the message, as a single combined submission did.
+                state.staged_attack_declarations.remove(&submitter);
+                return Err(error);
+            }
+            // Otherwise the fault may lie in an earlier locked share, so the
+            // failing seat cannot fix it alone. Reopen as a success (an Err
+            // restores the pre-action snapshot and keeps the wedge): drop
+            // every share and re-park on the first declarer so the team can
+            // rebuild a legal combined attack. The merged failure reason
+            // travels with the prompt so the recovery is explained.
+            state.staged_attack_declarations.clear();
+            let next = next_attacking_player_to_declare_attackers(state)
+                .expect("the submitter is living, so a declarer remains after clearing");
+            return Ok(StagedAttackProgress::Incomplete {
+                next,
+                reopened_reason: Some(error),
+            });
+        }
+        return Ok(StagedAttackProgress::Complete {
+            attacks: merged_attacks,
+            bands: merged_bands,
+        });
+    }
+
+    let next = next_attacking_player_to_declare_attackers(state)
+        .expect("an unstaged living teammate remains while the declaration is incomplete");
+    Ok(StagedAttackProgress::Incomplete {
+        next,
+        reopened_reason: None,
+    })
+}
+
+/// Merge the staged shares into one combined declaration in team order
+/// (active player first, then teammates). Shares are disjoint by construction
+/// (already-staged creatures are rejected at stage time), so the merge is a
+/// plain concatenation.
+pub(crate) fn merge_staged_attack_declarations(
+    state: &GameState,
+) -> (Vec<(ObjectId, AttackTarget)>, Vec<Vec<ObjectId>>) {
+    let mut attacks = Vec::new();
+    let mut bands = Vec::new();
+    for player in active_attacking_team(state) {
+        if let Some(share) = state.staged_attack_declarations.get(&player) {
+            attacks.extend(share.attacks.iter().copied());
+            bands.extend(share.bands.iter().cloned());
+        }
+    }
+    (attacks, bands)
+}
+
 pub(super) fn next_attack_declaration_ordinal(state: &GameState, attacker: &GameObject) -> u32 {
     u32::try_from(attack_declarations_this_turn(
         state,
@@ -9703,7 +11526,8 @@ pub fn declare_attackers_with_bands(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), String> {
     validate_attack_declaration(state, attacks, bands)?;
-    commit_attack_declaration(state, attacks, bands, events);
+    let required = required_attackers(state, attacks);
+    commit_attack_declaration(state, attacks, bands, &required, events);
     Ok(())
 }
 
@@ -9711,6 +11535,8 @@ pub fn declare_attackers_with_bands(
 /// mark chosen creatures attacking, populate `CombatState`, emit `AttackersDeclared`,
 /// and record per-turn tracking. Pure mutation; NO validation (the caller has
 /// already run `validate_attack_declaration`, or resolved a snapshot).
+/// `required_attackers` is the CR 506.7 answer taken from the validated declaration;
+/// it is recorded, never recomputed.
 ///
 /// CR 508.1f note: the tap is modeled here at commit time. On the tax path this is
 /// AFTER the CR 508.1i mana-ability window, which PRESERVES CURRENT SHIPPED
@@ -9724,17 +11550,18 @@ pub(super) fn commit_attack_declaration(
     state: &mut GameState,
     attacks: &[(ObjectId, AttackTarget)],
     bands: &[Vec<ObjectId>],
+    required_attackers: &[ObjectIncarnationRef],
     events: &mut Vec<GameEvent>,
 ) {
     let attacker_ids: Vec<ObjectId> = attacks.iter().map(|(id, _)| *id).collect();
     // CR 508.1f: Tap attackers. CR 508.1k: Creatures become attacking creatures.
     for &id in &attacker_ids {
         // CR 702.20a: Vigilance prevents tapping on attack.
-        let Some(incarnation) = state
+        let Some((player, incarnation)) = state
             .objects
             .get(&id)
             .filter(|obj| !obj.has_keyword(&Keyword::Vigilance))
-            .map(|obj| obj.incarnation)
+            .map(|obj| (obj.controller, obj.incarnation))
         else {
             continue;
         };
@@ -9747,8 +11574,10 @@ pub(super) fn commit_attack_declaration(
         .expect("a present attacker accepts its attack tap");
         events.push(GameEvent::PermanentTapped {
             object_id: id,
+            player: Some(player),
             caused_by: None,
             incarnation: Some(incarnation),
+            origin: Some(TapOrigin::AttackDeclaration),
         });
     }
 
@@ -9767,9 +11596,16 @@ pub(super) fn commit_attack_declaration(
         .iter()
         .filter_map(|(id, target)| bind_attack_target(state, *target).map(|pin| (*id, pin)))
         .collect();
-    let attacking_incarnations_this_combat = attacker_ids
+    let attacking_incarnations_this_combat: HashSet<ObjectIncarnationRef> = attacker_ids
         .iter()
         .filter_map(|id| state.objects.get(id).map(ObjectIncarnationRef::from_object))
+        .collect();
+    // CR 506.7 + CR 400.7: keep only creatures that really became attackers; a paused
+    // declaration can lose some before it commits.
+    let required_attacker_incarnations_this_combat = required_attackers
+        .iter()
+        .copied()
+        .filter(|required| attacking_incarnations_this_combat.contains(required))
         .collect();
     let combat = state.combat.get_or_insert_with(CombatState::default);
     // R3-F1: a new attack declaration starts a new combat — drop any
@@ -9821,6 +11657,7 @@ pub(super) fn commit_attack_declaration(
         .map(|attacker| (attacker.object_id, attacker.defending_player))
         .collect();
     combat.attacking_incarnations_this_combat = attacking_incarnations_this_combat;
+    combat.required_attacker_incarnations_this_combat = required_attacker_incarnations_this_combat;
     combat.attacked_defenders_this_combat.clear();
     combat.creature_attacked_defenders_this_combat.clear();
     for (attacker_id, defending_player) in &creature_attacked_defenders {
@@ -9924,6 +11761,7 @@ pub(super) fn commit_attack_declaration_from_snapshot(
         AttackTarget,
     )],
     snapshot_bands: &[Vec<crate::types::identifiers::ObjectIncarnationRef>],
+    snapshot_required: &[ObjectIncarnationRef],
     events: &mut Vec<GameEvent>,
 ) -> Vec<(ObjectId, AttackTarget)> {
     let active_team = active_attacking_team(state);
@@ -9950,7 +11788,7 @@ pub(super) fn commit_attack_declaration_from_snapshot(
             band.iter().any(|&id| has_banding(state, id))
         })
         .collect();
-    commit_attack_declaration(state, &attacks, &bands, events);
+    commit_attack_declaration(state, &attacks, &bands, snapshot_required, events);
     attacks
 }
 
@@ -10087,31 +11925,109 @@ pub(crate) fn goading_players_for_creature_gated(
     if obj.zone != Zone::Battlefield || obj.is_phased_out() {
         return HashSet::new();
     }
-    let mut players = obj.goaded_by.clone();
-
-    // CR 701.15b + CR 611.2a/b: A resolving effect designates the exact
-    // registered object for its stated lifetime. Its controller is the goader;
-    // removing abilities from the recipient does not remove that designation.
-    players.extend(state.transient_continuous_effects.iter().filter_map(|tce| {
-        (matches!(tce.affected, TargetFilter::SpecificObject { id } if id == creature_id)
-            && tce.modifications.iter().any(|modification| {
-                matches!(
-                    modification,
-                    ContinuousModification::AddStaticMode {
-                        mode: StaticMode::Goaded
-                    }
-                )
-            })
-            && super::layers::transient_effect_is_live(state, tce))
-        .then_some(tce.controller)
-    }));
-
+    let transients = state
+        .transient_continuous_effects
+        .iter()
+        .filter_map(|effect| transient_goad(state, effect, |id| id == creature_id))
+        .map(|(_, player)| player);
     if has_goad_static {
         crate::game::perf_counters::record_static_full_scan();
-        players.extend(goad_static_hits_for_creature(state, creature_id).map(|(p, _)| p));
+    }
+    let statics = has_goad_static.then(|| goad_static_sources(state));
+    goading_players_for_permanent(state, obj, transients, statics.into_iter().flatten()).collect()
+}
+
+/// CR 701.15b + CR 611.2a: a live resolution-created designation records its
+/// player on the exact registered recipient, independently of its abilities.
+fn transient_goad(
+    state: &GameState,
+    effect: &TransientContinuousEffect,
+    includes: impl FnOnce(ObjectId) -> bool,
+) -> Option<(ObjectId, PlayerId)> {
+    let &TargetFilter::SpecificObject { id } = &effect.affected else {
+        return None;
+    };
+    (includes(id)
+        && effect.modifications.iter().any(|modification| {
+            matches!(
+                modification,
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::Goaded,
+                }
+            )
+        })
+        && super::layers::transient_effect_is_live(state, effect))
+    .then_some((id, effect.controller))
+}
+
+fn goading_players_for_permanent<'a>(
+    state: &'a GameState,
+    object: &'a GameObject,
+    transients: impl Iterator<Item = PlayerId> + 'a,
+    statics: impl Iterator<Item = (&'a GameObject, &'a TargetFilter)> + 'a,
+) -> impl Iterator<Item = PlayerId> + 'a {
+    object
+        .goaded_by
+        .iter()
+        .copied()
+        .chain(transients)
+        .chain(goad_static_hits(state, object.id, statics).map(|(player, _)| player))
+}
+
+/// Same sources as `goading_players_for_creature_gated`, gathered once for a
+/// projection that asks about every permanent.
+pub(crate) struct BattlefieldGoadSources<'a> {
+    transients: HashMap<ObjectId, Vec<PlayerId>>,
+    statics: Vec<(&'a GameObject, &'a TargetFilter)>,
+}
+
+impl<'a> BattlefieldGoadSources<'a> {
+    pub(crate) fn collect(state: &'a GameState) -> Self {
+        let mut transients = HashMap::<_, Vec<_>>::new();
+        for (id, player) in state
+            .transient_continuous_effects
+            .iter()
+            .filter_map(|effect| transient_goad(state, effect, |_| true))
+        {
+            transients.entry(id).or_default().push(player);
+        }
+        let statics = if static_kind_present(state, StaticModeKind::Goaded) {
+            crate::game::perf_counters::record_static_full_scan();
+            goad_static_sources(state).collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            transients,
+            statics,
+        }
     }
 
-    players
+    pub(crate) fn display_players(
+        &mut self,
+        state: &GameState,
+        object: &GameObject,
+    ) -> Vec<PlayerId> {
+        if self.transients.is_empty() && self.statics.is_empty() && object.goaded_by.is_empty() {
+            return Vec::new();
+        }
+        let mut players = if object.is_phased_out() {
+            // Preserve the stored designations while continuous effects don't apply.
+            object.goaded_by.iter().copied().collect::<Vec<_>>()
+        } else {
+            let mut players = self.transients.remove(&object.id).unwrap_or_default();
+            players.extend(goading_players_for_permanent(
+                state,
+                object,
+                std::iter::empty(),
+                self.statics.iter().copied(),
+            ));
+            players
+        };
+        players.sort_unstable();
+        players.dedup();
+        players
+    }
 }
 
 pub(crate) fn goading_players_for_creature(
@@ -10218,17 +12134,28 @@ fn goad_static_hits_for_creature<'a>(
     state: &'a GameState,
     creature_id: ObjectId,
 ) -> impl Iterator<Item = (PlayerId, ObjectId)> + 'a {
-    super::functioning_abilities::battlefield_active_statics(state).filter_map(
-        move |(source, def)| {
-            if !static_designates_goad(def) {
-                return None;
-            }
-            let affected = def.affected.as_ref()?;
-            let ctx = FilterContext::from_source(state, source.id);
-            matches_target_filter(state, creature_id, affected, &ctx)
-                .then_some((source.controller, source.id))
-        },
-    )
+    goad_static_hits(state, creature_id, goad_static_sources(state))
+}
+
+fn goad_static_sources(state: &GameState) -> impl Iterator<Item = (&GameObject, &TargetFilter)> {
+    battlefield_active_statics(state).filter_map(|(source, def)| {
+        if !static_designates_goad(def) {
+            return None;
+        }
+        Some((source, def.affected.as_ref()?))
+    })
+}
+
+fn goad_static_hits<'a>(
+    state: &'a GameState,
+    creature_id: ObjectId,
+    sources: impl Iterator<Item = (&'a GameObject, &'a TargetFilter)> + 'a,
+) -> impl Iterator<Item = (PlayerId, ObjectId)> + 'a {
+    sources.filter_map(move |(source, affected)| {
+        let ctx = FilterContext::from_source(state, source.id);
+        matches_target_filter(state, creature_id, affected, &ctx)
+            .then_some((source.controller, source.id))
+    })
 }
 
 /// Declare blockers: validate, populate CombatState, emit event, auto-order by ObjectId.
@@ -10289,7 +12216,7 @@ pub fn restore_declared_block_pairs(state: &mut GameState) -> Result<(), String>
         )
     {
         return Err(
-            "incompatible mid-declaration save: seats are marked decided with no pending declaration record to rebuild explicit blocks from"
+            "RESTORE_INCOMPATIBLE_BLOCK_DECLARATION: incompatible mid-declaration save: seats are marked decided with no pending declaration record to rebuild explicit blocks from"
                 .to_string(),
         );
     }
@@ -10384,7 +12311,22 @@ pub fn declare_blockers_for_player(
     assignments: &[(ObjectId, ObjectId)],
     events: &mut Vec<GameEvent>,
 ) -> Result<(), String> {
-    validate_blockers_for_player(state, player, assignments)?;
+    let acceptance = judge_block_declaration_for_apply(state, player, assignments)?;
+    declare_blockers_for_player_validated(state, player, assignments, events)?;
+    record_block_acceptance(player, assignments, acceptance);
+    Ok(())
+}
+
+/// Land a block declaration that already passed
+/// [`validate_block_declaration_for_apply`], snapshotting the pre-split
+/// backup first (CR 509.1c + CR 805.10d). Callers must validate once before
+/// this call; the ordinary entry is [`declare_blockers_for_player`].
+pub(crate) fn declare_blockers_for_player_validated(
+    state: &mut GameState,
+    player: PlayerId,
+    assignments: &[(ObjectId, ObjectId)],
+    events: &mut Vec<GameEvent>,
+) -> Result<(), String> {
     snapshot_block_declaration_for_reopen(state, player);
     land_block_declaration(state, player, assignments, events)
 }
@@ -10539,7 +12481,7 @@ pub(crate) fn land_block_declaration(
     // creature and each attacker it blocks a blocked creature, so Layer 6
     // `FilterProp::Blocking` / `Blocked` grants and `SourceIsBlocking` /
     // `SourceIsBlocked` gates must re-evaluate before the next priority window,
-    // exactly as `place_blocking` and the CR 733 Block replay do.
+    // exactly as `place_blocking` and the CR 734 Block replay do.
     if !assignments.is_empty() {
         state.layers_dirty.mark_full();
     }
@@ -10940,6 +12882,146 @@ pub(crate) fn ordered_valid_blocker_ids(
     blocker_ids
 }
 
+#[cfg(test)]
+thread_local! {
+    static ATTACK_TARGET_SUPPORT_BUILDS: std::cell::Cell<u64> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// Compute the board-dependent attacker-target support (independent of which
+/// teammates have already staged and which seat currently holds the prompt).
+fn compute_attack_target_support(
+    state: &GameState,
+) -> crate::types::game_state::CachedAttackTargetSupport {
+    #[cfg(test)]
+    ATTACK_TARGET_SUPPORT_BUILDS.with(|count| count.set(count.get() + 1));
+
+    let constraints = AttackDeclarationConstraints::build(state);
+    let attacker_constraints =
+        attacker_constraints_for_active_player(state, &constraints.candidates);
+    let valid_attack_targets_by_attacker = constraints.selectable_targets_by_attacker(state);
+    crate::types::game_state::CachedAttackTargetSupport {
+        valid_attacker_ids: constraints.candidates,
+        valid_attack_targets_by_attacker,
+        attacker_constraints,
+    }
+}
+
+/// Project cached board-dependent support onto the live staged exclusions and
+/// declaring seat.
+fn project_declare_attackers_waiting_for(
+    state: &GameState,
+    declarer: PlayerId,
+    support: &crate::types::game_state::CachedAttackTargetSupport,
+) -> crate::types::game_state::WaitingFor {
+    // Already-staged creatures are spoken for: exclude them so the next
+    // declarer can only stage what is still undeclared.
+    let staged_ids: HashSet<ObjectId> = state
+        .staged_attack_declarations
+        .values()
+        .flat_map(|share| share.attacks.iter().map(|(id, _)| *id))
+        .collect();
+    let valid_attacker_ids: Vec<ObjectId> = support
+        .valid_attacker_ids
+        .iter()
+        .copied()
+        .filter(|id| !staged_ids.contains(id))
+        .collect();
+    let attacker_constraints: HashMap<ObjectId, CombatRequirement> = support
+        .attacker_constraints
+        .iter()
+        .filter(|(id, _)| !staged_ids.contains(id))
+        .map(|(&id, req)| (id, req.clone()))
+        .collect();
+    let valid_attack_targets_by_attacker: HashMap<ObjectId, Vec<AttackTarget>> = support
+        .valid_attack_targets_by_attacker
+        .iter()
+        .filter(|(id, _)| !staged_ids.contains(id))
+        .map(|(&id, targets)| (id, targets.clone()))
+        .collect();
+    let mut valid_attack_targets: Vec<AttackTarget> = valid_attack_targets_by_attacker
+        .values()
+        .flatten()
+        .copied()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    valid_attack_targets.sort_unstable();
+    // CR 805.10b + CR 508.1a: the declaring seat's own creatures among the
+    // valid set. The client offers exactly these for both bulk ("Attack with
+    // All") and per-creature selection; on a controlled turn the declarer is
+    // the controlled seat, whose creatures the controller does not control.
+    let declarer_valid_attacker_ids: Vec<ObjectId> = valid_attacker_ids
+        .iter()
+        .copied()
+        .filter(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|object| object.controller == declarer)
+        })
+        .collect();
+    // CR 805.10b: one scoped list per living team member, so every viewer
+    // is offered exactly the decision owner's creatures — their own seat
+    // on an ordinary window, the controlled seat on a controlled turn.
+    let mut valid_attacker_ids_by_owner: HashMap<PlayerId, Vec<ObjectId>> = HashMap::new();
+    for member in active_attacking_team(state)
+        .into_iter()
+        .filter(|player| super::players::is_alive(state, *player))
+    {
+        valid_attacker_ids_by_owner.insert(
+            member,
+            valid_attacker_ids
+                .iter()
+                .copied()
+                .filter(|id| {
+                    state
+                        .objects
+                        .get(id)
+                        .is_some_and(|object| object.controller == member)
+                })
+                .collect(),
+        );
+    }
+    crate::types::game_state::WaitingFor::DeclareAttackers {
+        player: declarer,
+        valid_attacker_ids,
+        declarer_valid_attacker_ids,
+        valid_attacker_ids_by_owner,
+        // A fresh park is never a reopen; the reopening paths patch the
+        // reason onto the prompt they build.
+        reopened_reason: None,
+        valid_attack_targets,
+        valid_attack_targets_by_attacker: Some(valid_attack_targets_by_attacker),
+        attacker_constraints,
+    }
+}
+
+/// Build `WaitingFor::DeclareAttackers`, reusing `state.cached_attack_target_support`
+/// when board legality inputs have not changed across staged handoffs or reopens.
+pub(crate) fn build_declare_attackers_waiting_for_cached(
+    state: &mut GameState,
+    declarer: PlayerId,
+) -> crate::types::game_state::WaitingFor {
+    let cached = if matches!(
+        state.layers_dirty,
+        crate::types::game_state::LayersDirty::Clean
+    ) {
+        state.cached_attack_target_support.clone()
+    } else {
+        None
+    };
+    let support = match cached {
+        Some(support) => support,
+        None => {
+            let computed = std::sync::Arc::new(compute_attack_target_support(state));
+            state.cached_attack_target_support = Some(std::sync::Arc::clone(&computed));
+            computed
+        }
+    };
+    project_declare_attackers_waiting_for(state, declarer, &support)
+}
+
 /// CR 508.1a / CR 509.1a: Rebuild the eligibility snapshot carried by the
 /// `DeclareAttackers` / `DeclareBlockers` waiting states from the live game
 /// queries. The declare-step waiting payloads are computed exactly once by
@@ -10957,26 +13039,10 @@ pub(crate) fn ordered_valid_blocker_ids(
 /// `Some(map)` (never `None`, which is legacy-only).
 pub fn build_declare_attackers_waiting_for(
     state: &GameState,
+    declarer: PlayerId,
 ) -> crate::types::game_state::WaitingFor {
-    let constraints = AttackDeclarationConstraints::build(state);
-    let valid_attacker_ids = constraints.candidates.clone();
-    let attacker_constraints = attacker_constraints_for_active_player(state, &valid_attacker_ids);
-    let valid_attack_targets_by_attacker = constraints.selectable_targets_by_attacker(state);
-    let mut valid_attack_targets: Vec<AttackTarget> = valid_attack_targets_by_attacker
-        .values()
-        .flatten()
-        .copied()
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    valid_attack_targets.sort_unstable();
-    crate::types::game_state::WaitingFor::DeclareAttackers {
-        player: state.active_player,
-        valid_attacker_ids,
-        valid_attack_targets,
-        valid_attack_targets_by_attacker: Some(valid_attack_targets_by_attacker),
-        attacker_constraints,
-    }
+    let support = compute_attack_target_support(state);
+    project_declare_attackers_waiting_for(state, declarer, &support)
 }
 
 /// CR 509.1a-c: Build a fresh blocker prompt from the sole live constraint
@@ -11011,13 +13077,48 @@ pub fn build_declare_blockers_waiting_for(
 
 pub fn refresh_combat_declaration_waiting_for(state: &mut GameState) {
     match &state.waiting_for {
-        crate::types::game_state::WaitingFor::DeclareAttackers { .. } => {
+        crate::types::game_state::WaitingFor::DeclareAttackers {
+            player,
+            reopened_reason,
+            ..
+        } => {
             // CR 508.1a: rebuild the entire payload — including the per-attacker
             // legal map — from the single constraints authority. This is the
             // in-place writer that `E0063` cannot flag (it mutates fields on an
             // existing binding), so it must route through the shared builder or the
-            // new field would silently stay unpopulated.
-            let rebuilt = build_declare_attackers_waiting_for(state);
+            // new field would silently stay unpopulated. The staged shares are
+            // state, not prompt: mid-flow the prompt legitimately sits with a
+            // teammate, so the rebuild keeps the current declarer and
+            // re-excludes what teammates already staged. Outside a staged
+            // flow the active player is the only legal declarer, so a stale
+            // saved owner is normalized back to them instead of preserved.
+            // A reopened declaration keeps its recovery reason through the
+            // refresh (restore, departure recovery): the builder always parks
+            // a fresh `None`, so re-attach the saved reason when the rebuild
+            // is for the same declarer. A changed declarer is a different
+            // declaration — a fresh park, never a reopen.
+            let saved_owner = *player;
+            let saved_reason = reopened_reason.clone();
+            let declarer = if state.staged_attack_declarations.is_empty() {
+                state.active_player
+            } else {
+                saved_owner
+            };
+            state.cached_attack_target_support = None;
+            let mut rebuilt = build_declare_attackers_waiting_for_cached(state, declarer);
+            if let (
+                crate::types::game_state::WaitingFor::DeclareAttackers {
+                    player: rebuilt_owner,
+                    reopened_reason: slot,
+                    ..
+                },
+                Some(reason),
+            ) = (&mut rebuilt, saved_reason)
+            {
+                if *rebuilt_owner == saved_owner {
+                    *slot = Some(reason);
+                }
+            }
             state.set_waiting_for(rebuilt);
         }
         crate::types::game_state::WaitingFor::DeclareBlockers { player, .. } => {
@@ -11331,7 +13432,7 @@ fn ring_bearer_unblockable_by_greater_power(
 /// block-choice enumerator read it through `block_draft_slots`,
 /// `extra_block_limit` is its numeric form, and `block_capacities` publishes
 /// it as the prompt rows the published block-draft rooms are built from.
-fn block_capacity(state: &GameState, blocker: &GameObject) -> Option<u32> {
+pub fn block_capacity(state: &GameState, blocker: &GameObject) -> Option<u32> {
     let mut total: u32 = 1;
     // CR 702.26b + CR 604.1: `active_static_definitions` owns the gating.
     for sd in super::functioning_abilities::active_static_definitions(state, blocker) {
@@ -11748,16 +13849,38 @@ pub(crate) fn player_is_attacking_player(
     attacker_controller: PlayerId,
     defender: PlayerId,
 ) -> bool {
-    state.combat.as_ref().is_some_and(|combat| {
-        combat.attackers.iter().any(|info| {
+    live_attackers_of(state, defender).any(|info| {
+        state
+            .objects
+            .get(&info.object_id)
+            .is_some_and(|obj| obj.controller == attacker_controller)
+    })
+}
+
+/// CR 508.6 + CR 506.3 + CR 506.4: `defender` "is being attacked" iff some
+/// creature is attacking that player RIGHT NOW. Attacking a player's
+/// planeswalker or a battle they protect is not attacking that player
+/// (CR 506.3), and a creature removed from combat stops being an attacking
+/// creature (CR 506.4). This is the live relation read by
+/// `PlayerFilter::BeingAttacked`, never the declaration ledger behind
+/// `GameState::player_attacked_player_this_combat`.
+pub(crate) fn player_is_being_attacked(state: &GameState, defender: PlayerId) -> bool {
+    live_attackers_of(state, defender).next().is_some()
+}
+
+/// The attackers currently attacking `defender` directly: the attack target is
+/// read kind-preserving (CR 506.3), and an attacker no longer in play is
+/// skipped (CR 506.4). Shared by `player_is_attacking_player` and
+/// `player_is_being_attacked` so the two live relations cannot drift apart.
+fn live_attackers_of(state: &GameState, defender: PlayerId) -> impl Iterator<Item = &AttackerInfo> {
+    state
+        .combat
+        .iter()
+        .flat_map(|combat| combat.attackers.iter())
+        .filter(move |info| {
             attacked_player_for_target(info.attack_target) == Some(defender)
                 && is_attacker_in_play(state, info.object_id)
-                && state
-                    .objects
-                    .get(&info.object_id)
-                    .is_some_and(|obj| obj.controller == attacker_controller)
         })
-    })
 }
 
 /// CR 508.5 + CR 508.5a: Single authority for resolving the defending player a
@@ -11800,21 +13923,33 @@ pub fn resolve_defending_player(state: &GameState, source_id: ObjectId) -> Optio
 /// `state.current_trigger_event`: the latter may still hold a stale event from
 /// an unrelated in-flight resolution in the same step (issue #1323). A bound
 /// event that is not an `AttackersDeclared` binds nothing (it does not fall
-/// through to the other candidate).
-///
-/// The detection event is an owned clone, so the event is lent to a closure
-/// rather than returned. Keeping the selection in one function is what stops
-/// two doors disagreeing about which attack an anaphor is bound to.
+/// through to the other candidate). The selection itself is
+/// [`with_bound_trigger_event`]; this door adds only the attack-event filter.
 fn with_bound_attack_event<R>(
     state: &GameState,
     trigger_source: Option<&crate::types::game_state::TriggerSourceContext>,
     f: impl FnOnce(Option<&GameEvent>) -> R,
 ) -> R {
+    with_bound_trigger_event(state, trigger_source, |event| {
+        f(event.filter(|event| attack_entries(event).is_some()))
+    })
+}
+
+/// Run `f` with the event, of any kind, that a triggered ability's anaphor is
+/// bound to: the explicit detection event, else `state.current_trigger_event`;
+/// nothing outside a triggered ability's scope (CR 608.2k). See
+/// [`with_bound_attack_event`] for why the detection event comes first.
+///
+/// The detection event is an owned clone, so the event is lent to a closure
+/// rather than returned. Keeping the selection in one function is what stops
+/// two doors disagreeing about which event an anaphor is bound to.
+fn with_bound_trigger_event<R>(
+    state: &GameState,
+    trigger_source: Option<&crate::types::game_state::TriggerSourceContext>,
+    f: impl FnOnce(Option<&GameEvent>) -> R,
+) -> R {
     let detection = trigger_source.and_then(|_| crate::game::quantity::detection_trigger_event());
-    let event = trigger_source
-        .and_then(|_| detection.as_ref().or(state.current_trigger_event.as_ref()))
-        .filter(|event| attack_entries(event).is_some());
-    f(event)
+    f(trigger_source.and_then(|_| detection.as_ref().or(state.current_trigger_event.as_ref())))
 }
 
 /// Destructure an `AttackersDeclared` into its per-attacker entries and its
@@ -11889,6 +14024,25 @@ fn current_attacker_defender(
             )
         })
     }
+}
+
+/// CR 508.5 + CR 508.5a: the defending player of the attacker a bound
+/// becomes-blocked event names, current or as it was removed from combat.
+fn blocked_attacker_defender(
+    state: &GameState,
+    entry_id: ObjectId,
+    trigger_source: Option<&crate::types::game_state::TriggerSourceContext>,
+) -> Option<PlayerId> {
+    with_bound_trigger_event(state, trigger_source, |event| match event {
+        Some(GameEvent::AttackerBecameBlocked { attacker, .. }) => current_attacker_defender(
+            state,
+            *attacker,
+            *attacker == entry_id,
+            trigger_source,
+            event,
+        ),
+        _ => None,
+    })
 }
 
 /// CR 508.5 first clause: the ASKER's own entry in the bound event.
@@ -11990,7 +14144,7 @@ pub(crate) fn defending_player_in_attack_event(
 /// calls THIS FUNCTION WITH THESE ARGUMENTS AND NOTHING ELSE (the reading is
 /// the leaf's own), so one anaphor can never bind two different players.
 ///
-/// # The one binding rule (implemented in `with_bound_attack_event`)
+/// # The one binding rule (implemented in `with_bound_trigger_event`)
 ///
 /// An attack event binds a "defending player" reference **if and only if** the
 /// reference is being evaluated inside the scope of a triggered ability — i.e.
@@ -12029,6 +14183,11 @@ pub(crate) fn defending_player_in_attack_event(
 /// branch).
 ///
 /// # Precedence
+///
+/// Under an `AttackerBecameBlocked` event, the `Current` reading first answers
+/// with the blocked attacker's defending player (`blocked_attacker_defender`): the
+/// ability refers to that attacking creature (CR 508.5, individually per
+/// CR 508.5a), so it outranks the asker's own attack. The steps below follow.
 ///
 /// 1. The asker's current defending player (`current_attacker_defender`: while
 ///    it is the exact live attacker, its live one, else the one recorded when
@@ -12122,6 +14281,14 @@ pub(crate) fn attack_defender_cr508(
     let latch = trigger_source.and_then(|source| source.combat_status.defending_player);
     let entry_id = trigger_source.map_or(asker_id, |source| source.identity.reference.object_id);
 
+    // CR 508.5 + CR 508.5a: "defending player" in a becomes-blocked trigger is the
+    // blocked attacker's, whoever the asker itself is attacking.
+    if reading == AttackRelationReading::Current {
+        if let Some(defender) = blocked_attacker_defender(state, entry_id, trigger_source) {
+            return Some(defender);
+        }
+    }
+
     // The ONE binding rule, evaluated in the ONE place it may be evaluated.
     with_bound_attack_event(state, trigger_source, |event| {
         // CR 508.5 + CR 508.7a: the defending player is the one the creature IS
@@ -12202,9 +14369,10 @@ fn referent_attacker(event: Option<&GameEvent>, entry_id: ObjectId) -> ObjectId 
 }
 
 /// CR 506.3: the attack target recorded when the observer's attacker `referent` left
-/// the battlefield (CR 608.2h last-known information). The departure row of the DECLARED incarnation is selected, so a
+/// the battlefield (CR 608.2h last-known information). The departure row of the incarnation
+/// the event stamped (declared as attacking, or blocked) is selected, so a
 /// creature that was blinked since (CR 400.7: a new object) still answers for the
-/// object that was attacking. A legacy declaration that recorded no incarnation falls
+/// object that was attacking. An event that recorded no incarnation falls
 /// back to the object's terminal battlefield departure.
 fn departed_attack_row<'a>(
     state: &'a GameState,
@@ -12213,20 +14381,16 @@ fn departed_attack_row<'a>(
     is_asker: bool,
     event: Option<&GameEvent>,
 ) -> Option<&'a crate::types::game_state::ZoneChangeRecord> {
-    let declared_incarnation = match event {
-        Some(GameEvent::AttackersDeclared {
-            declaration_records,
-            ..
-        }) => declaration_records
-            .iter()
-            .find(|record| record.object_id == referent)
-            .and_then(|record| record.incarnation),
-        _ => None,
-    };
     let exact_identity = if is_asker {
         Some(asker?.identity.reference)
     } else {
-        declared_incarnation.map(|incarnation| ObjectIncarnationRef::of(referent, incarnation))
+        event.and_then(|event| {
+            crate::game::targeting::event_context_incarnation(
+                &TargetFilter::TriggeringSource,
+                event,
+                referent,
+            )
+        })
     };
     match exact_identity {
         Some(identity) => {
@@ -12451,9 +14615,32 @@ pub fn next_defending_player_to_declare_blockers(state: &GameState) -> Option<Pl
         .find(|player| !declared.contains(player))
 }
 
+/// CR 508.1 + CR 805.10b: the next attacking-team member who still owes a
+/// staged share of the combined attack declaration, in team order (active
+/// player first, then teammates). Mirrors
+/// [`next_defending_player_to_declare_blockers`], but reads the staged shares
+/// (which live on [`GameState`](crate::types::game_state::GameState) because
+/// nothing commits until the combined declaration is complete) instead of a
+/// combat-state ledger. `None` once every living member has staged.
+pub fn next_attacking_player_to_declare_attackers(state: &GameState) -> Option<PlayerId> {
+    unstaged_attacking_team_members(state).into_iter().next()
+}
+
+/// CR 805.10b: the living attacking-team members that have not yet staged
+/// their share of the combined attack declaration, in team order (active
+/// player first, then teammates). Read by the ownership authority so the
+/// prompt, the bindings, and every driver move on past staged teammates.
+pub fn unstaged_attacking_team_members(state: &GameState) -> Vec<PlayerId> {
+    active_attacking_team(state)
+        .into_iter()
+        .filter(|player| players::is_alive(state, *player))
+        .filter(|player| !state.staged_attack_declarations.contains_key(player))
+        .collect()
+}
+
 /// Return the IDs of all creatures that could legally be assigned as blockers.
-/// A creature is a valid blocker if it's an untapped creature controlled by a defending player
-/// (any player being attacked in the current combat).
+/// A creature is a valid blocker if it's controlled by a defending player (any player being
+/// attacked in the current combat) and tapped status doesn't bar it (`tapped_status_bars_block`).
 pub fn get_valid_blocker_ids(state: &GameState) -> Vec<ObjectId> {
     // Collect all defending players from combat state (CR 805.10a: the whole
     // defending team on a shared team turn, via `defending_player_set`)
@@ -12484,7 +14671,7 @@ pub fn get_valid_blocker_ids(state: &GameState) -> Vec<ObjectId> {
             let obj = state.objects.get(id)?;
             if defending_players.contains(&obj.controller)
                 && obj.card_types.core_types.contains(&CoreType::Creature)
-                && !obj.tapped
+                && !tapped_status_bars_block(state, obj)
                 && !obj.has_keyword(&Keyword::Decayed)
             {
                 Some(*id)
@@ -12739,6 +14926,26 @@ pub fn prune_attackers_not_in_play(state: &mut GameState) {
     }
 }
 
+/// CR 702.3b: the creatures `player` controls that defender doesn't keep from
+/// attacking. Tapped and summoning-sick creatures are included. CR 702.26b: a
+/// phased-out creature is treated as though it doesn't exist.
+pub fn creatures_not_held_by_defender(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
+    let gates = CombatStaticGates::compute(state);
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            state.objects.get(id).is_some_and(|obj| {
+                obj.controller == player
+                    && obj.card_types.core_types.contains(&CoreType::Creature)
+                    && !obj.is_phased_out()
+                    && creature_can_attack_despite_defender(state, obj, &gates, None)
+            })
+        })
+        .collect()
+}
+
 /// Check if the active player controls any creatures that could legally attack.
 pub fn has_potential_attackers(state: &GameState) -> bool {
     let active = state.active_player;
@@ -12770,6 +14977,7 @@ pub fn has_potential_attackers(state: &GameState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::game_object::{PhaseOutCause, PhaseStatus};
     use crate::game::zones::create_object;
     use crate::parser::oracle_static::{parse_static_line, parse_static_line_multi};
     use crate::types::ability::{
@@ -13178,6 +15386,69 @@ mod tests {
             attack_defender_cr508(&state, source, Some(&ctx), AttackRelationReading::Current),
             Some(PlayerId(1)),
             "the asker's own CR 608.2h combat snapshot answers a batch it is not in"
+        );
+    }
+
+    /// CR 508.5 + CR 508.5a: under a becomes-blocked event the blocked attacker's
+    /// defending player answers, ahead of the asker's own attack: while it is
+    /// attacking, after it left, and after it returned as a new object
+    /// (CR 400.7) and left again, when only the stamped incarnation's departure
+    /// row records a defending player.
+    #[test]
+    fn blocked_attacker_defender_outranks_the_askers_own_attack_cr_508_5a() {
+        let (mut state, source) = anchor_state();
+        make_creature(&mut state, source);
+        let blocked = spawn_creature(&mut state, 2, "Blocked attacker");
+        declare_combat(&mut state, &[(source, PlayerId(1)), (blocked, PlayerId(2))]);
+        let ctx = latch_context(&state, source);
+        assert_eq!(
+            ctx.combat_status.defending_player,
+            Some(PlayerId(1)),
+            "precondition: the asker attacks P1"
+        );
+        let stamped = ObjectIncarnationRef::from_object(&state.objects[&blocked]);
+        state.current_trigger_event = Some(GameEvent::AttackerBecameBlocked {
+            attacker: blocked,
+            attacker_incarnation: Some(stamped.incarnation),
+        });
+        let answer =
+            |state: &GameState, reading| attack_defender_cr508(state, source, Some(&ctx), reading);
+        let current = AttackRelationReading::Current;
+
+        assert_eq!(answer(&state, current), Some(PlayerId(2)), "attacking");
+        assert_eq!(
+            answer(&state, AttackRelationReading::AsDeclared),
+            Some(PlayerId(1)),
+            "the as-declared reading does not consult the block"
+        );
+        assert_eq!(
+            attack_defender_cr508(&state, source, None, current),
+            Some(PlayerId(1)),
+            "CR 608.2k: with no trigger source the event binds nothing"
+        );
+
+        let mut events = Vec::new();
+        crate::game::zones::move_to_zone(&mut state, blocked, Zone::Graveyard, &mut events);
+        assert_eq!(answer(&state, current), Some(PlayerId(2)), "after it left");
+
+        crate::game::zones::move_to_zone(&mut state, blocked, Zone::Battlefield, &mut events);
+        assert_ne!(
+            state.objects[&blocked].incarnation, stamped.incarnation,
+            "reach guard: a new object"
+        );
+        crate::game::zones::move_to_zone(&mut state, blocked, Zone::Graveyard, &mut events);
+        assert_eq!(
+            crate::types::game_state::terminal_battlefield_departure_row(&state, blocked)
+                .expect("reach guard: the second departure is recorded")
+                .combat_status
+                .defending_player,
+            None,
+            "reach guard: the later object was not attacking"
+        );
+        assert_eq!(
+            answer(&state, current),
+            Some(PlayerId(2)),
+            "the stamped incarnation's own departure answers"
         );
     }
 
@@ -13651,7 +15922,7 @@ mod tests {
         assert!(combat.attackers.iter().any(|info| info.object_id == source));
     }
 
-    /// CR 506.4 + CR 733: live retirement ends only the relations naming the exact
+    /// CR 506.4 + CR 734: live retirement ends only the relations naming the exact
     /// incarnation, as its replay requires, so a stale pin to another incarnation
     /// of the same object id is left for its own authority and the journaled
     /// retirement replays to the same relations.
@@ -13876,7 +16147,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&replay.combat).unwrap(), untouched);
     }
 
-    /// CR 506.4 + CR 733: a live type-loss retirement journals `RetireAttacked`, which
+    /// CR 506.4 + CR 734: a live type-loss retirement journals `RetireAttacked`, which
     /// replays onto the pre-retirement state, ends the same edge, and refuses to apply
     /// a second time.
     #[test]
@@ -14596,6 +16867,9 @@ mod tests {
         let valid_attack_targets = get_valid_attack_targets(&state);
         state.waiting_for = crate::types::game_state::WaitingFor::DeclareAttackers {
             player: PlayerId(0),
+            declarer_valid_attacker_ids: valid_attacker_ids.clone(),
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attacker_ids,
             valid_attack_targets,
             valid_attack_targets_by_attacker: None,
@@ -16181,12 +18455,12 @@ mod tests {
     }
 
     /// THE STANDING INVARIANT: every caller of
-    /// `creature_can_attack_despite_defender` is enumerated; **exactly four pass
+    /// `creature_can_attack_despite_defender` is enumerated; **exactly five pass
     /// the literal `None`, exactly one passes any other expression, and that one
     /// lies inside `fn attacker_can_attack_target`.**
     ///
     /// The row counts the COMPLEMENT of `None`, not occurrences of `Some(` — the
-    /// drift shape it must catch is a FIFTH site written
+    /// drift shape it must catch is a NEW site written
     /// `creature_can_attack_despite_defender(state, obj, gates, maybe_target)`
     /// with a bound `Option<AttackTarget>`, which contains no literal `Some(` at
     /// all. Any argument expression that is not the literal `None` is a
@@ -16203,6 +18477,7 @@ mod tests {
     /// | `creature_must_attack_with_attackable_targets_gated` | literal `None` |
     /// | `team_eligible_attacker_ids` | literal `None` |
     /// | `has_potential_attackers` | literal `None` |
+    /// | `creatures_not_held_by_defender` | literal `None` |
     /// | `attacker_can_attack_target` | **`Some(target)`** |
     #[test]
     fn exactly_one_defender_permission_caller_binds_a_target() {
@@ -16232,8 +18507,8 @@ mod tests {
         // (a) the total.
         assert_eq!(
             calls.len(),
-            5,
-            "exactly five call sites must exist; got {calls:?}"
+            6,
+            "exactly six call sites must exist; got {calls:?}"
         );
         for (_, args) in &calls {
             assert_eq!(
@@ -16251,13 +18526,13 @@ mod tests {
         // (b) + (c).
         assert_eq!(
             creature_level.len(),
-            4,
-            "exactly FOUR creature-level sites must pass the literal `None`; got {calls:?}"
+            5,
+            "exactly FIVE creature-level sites must pass the literal `None`; got {calls:?}"
         );
         assert_eq!(
             binding.len(),
             1,
-            "exactly ONE site may bind a target — a fifth would reconstitute the \
+            "exactly ONE site may bind a target — a second would reconstitute the \
              second pairability predicate PR #8900 removed; got {binding:?}"
         );
         // (d) and it is the per-pairing authority.
@@ -16294,6 +18569,51 @@ mod tests {
         assert_ne!(
             model.legal_targets[&wall], attackable,
             "control: the per-pairing authority really narrowed the target set"
+        );
+    }
+
+    /// CR 702.3b: defender keeps a creature out of the list unless a permission
+    /// covers it; being tapped doesn't. CR 702.26b: phased out does.
+    #[test]
+    fn creatures_not_held_by_defender_honours_attack_permissions() {
+        let player = PlayerId(0);
+        let mut state = setup();
+        let wall = dp_create_defender(&mut state, player, "Wall of Omens");
+        let permitted = dp_create_defender(&mut state, player, "Demon Wall");
+        let bears = create_creature(&mut state, player, "Grizzly Bears", 2, 2);
+        create_creature(&mut state, PlayerId(1), "Hill Giant", 3, 3);
+        state.objects.get_mut(&bears).unwrap().tapped = true;
+        assert_eq!(creatures_not_held_by_defender(&state, player), [bears]);
+
+        // Assault Formation's activated grant: the permission sits on its target.
+        dp_push_static(&mut state, permitted, dp_intrinsic_permission(None));
+        crate::game::layers::evaluate_layers(&mut state);
+        assert_eq!(
+            creatures_not_held_by_defender(&state, player),
+            [permitted, bears]
+        );
+
+        let felothar = create_creature(&mut state, player, "Felothar the Steadfast", 0, 5);
+        dp_push_static(
+            &mut state,
+            felothar,
+            parse_static_line(
+                "Creatures you control can attack as though they didn't have defender.",
+            )
+            .expect("Felothar's permission parses"),
+        );
+        crate::game::layers::evaluate_layers(&mut state);
+        assert_eq!(
+            creatures_not_held_by_defender(&state, player),
+            [wall, permitted, bears, felothar]
+        );
+
+        state.objects.get_mut(&bears).unwrap().phase_status = PhaseStatus::PhasedOut {
+            cause: PhaseOutCause::Directly,
+        };
+        assert_eq!(
+            creatures_not_held_by_defender(&state, player),
+            [wall, permitted, felothar]
         );
     }
 
@@ -17054,7 +19374,7 @@ mod tests {
                 "fixture: this board carries NO Defender creature"
             );
             crate::game::perf_counters::reset();
-            let payload = build_declare_attackers_waiting_for(&state);
+            let payload = build_declare_attackers_waiting_for(&state, state.active_player);
             let scans = crate::game::perf_counters::snapshot().static_full_scans;
             let crate::types::game_state::WaitingFor::DeclareAttackers {
                 valid_attacker_ids, ..
@@ -17079,7 +19399,7 @@ mod tests {
         // THE NON-ZERO CONTROL: the same K = 12 board plus ONE Defender creature.
         let (state, walls) = dp_remote_carrier_board(12, 1);
         crate::game::perf_counters::reset();
-        let _ = build_declare_attackers_waiting_for(&state);
+        let _ = build_declare_attackers_waiting_for(&state, state.active_player);
         let scans = crate::game::perf_counters::snapshot().static_full_scans;
         assert!(
             scans > 0,
@@ -17104,7 +19424,7 @@ mod tests {
         for k in [3usize, 12] {
             let (state, _walls) = dp_remote_carrier_board(k, 1);
             crate::game::perf_counters::reset();
-            let payload = build_declare_attackers_waiting_for(&state);
+            let payload = build_declare_attackers_waiting_for(&state, state.active_player);
             let scans = crate::game::perf_counters::snapshot().static_full_scans;
             let crate::types::game_state::WaitingFor::DeclareAttackers {
                 valid_attacker_ids, ..
@@ -17278,7 +19598,7 @@ mod tests {
             crate::game::layers::evaluate_layers(&mut state);
 
             crate::game::perf_counters::reset();
-            let payload = build_declare_attackers_waiting_for(&state);
+            let payload = build_declare_attackers_waiting_for(&state, state.active_player);
             let scans = crate::game::perf_counters::snapshot().static_full_scans;
             let crate::types::game_state::WaitingFor::DeclareAttackers {
                 valid_attacker_ids, ..
@@ -17322,7 +19642,7 @@ mod tests {
         dp_assert_survived(&state, carrier, &StaticMode::CanAttackWithDefender, "F2");
 
         crate::game::perf_counters::reset();
-        let payload = build_declare_attackers_waiting_for(&state);
+        let payload = build_declare_attackers_waiting_for(&state, state.active_player);
         let scans = crate::game::perf_counters::snapshot().static_full_scans;
         let crate::types::game_state::WaitingFor::DeclareAttackers {
             valid_attacker_ids, ..
@@ -17567,7 +19887,7 @@ mod tests {
         for k in [3usize, 12] {
             let (state, _walls) = dp_remote_carrier_board(k, 1);
             crate::game::perf_counters::reset();
-            let _ = build_declare_attackers_waiting_for(&state);
+            let _ = build_declare_attackers_waiting_for(&state, state.active_player);
             readings.push(
                 crate::game::perf_counters::attack_declaration_solver_snapshot()
                     .defender_permission_lookups,
@@ -17592,7 +19912,7 @@ mod tests {
             "fixture: no Defender creature on this board"
         );
         crate::game::perf_counters::reset();
-        let _ = build_declare_attackers_waiting_for(&state);
+        let _ = build_declare_attackers_waiting_for(&state, state.active_player);
         assert_eq!(
             crate::game::perf_counters::attack_declaration_solver_snapshot()
                 .defender_permission_lookups,
@@ -17823,7 +20143,7 @@ mod tests {
         crate::game::layers::evaluate_layers(&mut state);
         dp_assert_survived(&state, wall, &StaticMode::CanAttackWithDefender, "row 2");
 
-        let waiting = build_declare_attackers_waiting_for(&state);
+        let waiting = build_declare_attackers_waiting_for(&state, state.active_player);
         let crate::types::game_state::WaitingFor::DeclareAttackers {
             valid_attack_targets_by_attacker,
             ..
@@ -17922,7 +20242,7 @@ mod tests {
         dp_assert_survived(&state, wall, &StaticMode::CanAttackWithDefender, "row 3");
 
         // ONE published snapshot, three observables.
-        let waiting = build_declare_attackers_waiting_for(&state);
+        let waiting = build_declare_attackers_waiting_for(&state, state.active_player);
         let crate::types::game_state::WaitingFor::DeclareAttackers {
             valid_attacker_ids,
             valid_attack_targets_by_attacker,
@@ -18652,7 +20972,7 @@ mod tests {
     /// declaration ledger (`attacked_defenders_this_combat`) is written too.
     fn commit_attacks(state: &mut GameState, attacks: &[(ObjectId, AttackTarget)]) {
         let mut events = Vec::new();
-        commit_attack_declaration(state, attacks, &[], &mut events);
+        commit_attack_declaration(state, attacks, &[], &[], &mut events);
     }
 
     /// CR 508.6 + CR 506.3: a creature attacking the enchanted player's
@@ -18981,7 +21301,7 @@ mod tests {
             .collect();
 
         crate::game::perf_counters::reset();
-        let waiting = build_declare_attackers_waiting_for(&state);
+        let waiting = build_declare_attackers_waiting_for(&state, state.active_player);
         let snap = crate::game::perf_counters::attack_declaration_solver_snapshot();
 
         let crate::types::game_state::WaitingFor::DeclareAttackers {
@@ -19224,7 +21544,7 @@ mod tests {
             .collect();
 
         crate::game::perf_counters::reset();
-        let waiting = build_declare_attackers_waiting_for(&state);
+        let waiting = build_declare_attackers_waiting_for(&state, state.active_player);
         let snap = crate::game::perf_counters::attack_declaration_solver_snapshot();
 
         let crate::types::game_state::WaitingFor::DeclareAttackers {
@@ -20260,6 +22580,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: get_valid_attacker_ids(&state),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: get_valid_attack_targets(&state),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -20338,6 +22661,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: PlayerId(0),
             valid_attacker_ids: get_valid_attacker_ids(&state),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: get_valid_attack_targets(&state),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -21480,7 +23806,7 @@ mod tests {
 
         state.phase = Phase::DeclareAttackers;
         state.combat = Some(CombatState::default());
-        state.waiting_for = build_declare_attackers_waiting_for(&state);
+        state.waiting_for = build_declare_attackers_waiting_for(&state, state.active_player);
         assert!(declaration_pending_at_current_phase(&state));
     }
 
@@ -21493,7 +23819,7 @@ mod tests {
         create_creature(&mut state, PlayerId(0), "Ready", 2, 2);
         state.phase = Phase::DeclareAttackers;
         state.combat = Some(CombatState::default());
-        state.waiting_for = build_declare_attackers_waiting_for(&state);
+        state.waiting_for = build_declare_attackers_waiting_for(&state, state.active_player);
         assert!(declaration_pending_at_current_phase(&state));
         state.waiting_for = crate::types::game_state::WaitingFor::Priority {
             player: PlayerId(0),
@@ -21559,7 +23885,7 @@ mod tests {
         assert!(!declaration_pending_at_current_phase(runner.state()));
     }
 
-    /// CR 508.1d + CR 733.1: declining the attack tax reverses the declaration,
+    /// CR 508.1d + CR 734.1: declining the attack tax reverses the declaration,
     /// which stays pending until the player declares again.
     #[test]
     fn declaration_pending_at_current_phase_holds_through_a_declined_attack_tax() {
@@ -21636,7 +23962,8 @@ mod tests {
         let mut attack_step = runner.state().clone();
         attack_step.phase = Phase::DeclareAttackers;
         assert!(!declaration_pending_at_current_phase(&attack_step));
-        attack_step.waiting_for = build_declare_attackers_waiting_for(&attack_step);
+        attack_step.waiting_for =
+            build_declare_attackers_waiting_for(&attack_step, attack_step.active_player);
         assert!(declaration_pending_at_current_phase(&attack_step));
     }
 
@@ -22847,8 +25174,9 @@ mod tests {
 
         // Register the transient continuous effect that grants
         // `AddStaticMode { CantBeBlockedBy { IsChosenColor } }` to the target.
-        // This is exactly what `effect::resolve` produces when Skrelv's third
-        // sub-ability resolves on its chosen creature target.
+        // Skrelv's own grant arrives with the colour already latched
+        // (`snapshot_transient_modifications`); this pins the live layer read of an
+        // unlatched mode.
         let unresolved_mode = StaticMode::CantBeBlockedBy {
             filter: TargetFilter::Typed(
                 TypedFilter::creature().properties(vec![FilterProp::CHOSEN_COLOR]),
@@ -22930,8 +25258,9 @@ mod tests {
             .chosen_attributes
             .push(ChosenAttribute::Color(ManaColor::Red));
 
-        // Grant `Protection(ChosenColor)` to the target — exactly what the
-        // injected grant sub-ability produces when it resolves.
+        // Grant `Protection(ChosenColor)` to the target, unlatched. Mother of
+        // Runes' own grant arrives latched (`snapshot_transient_modifications`);
+        // this pins the live layer read of an unlatched grant.
         state.add_transient_continuous_effect(
             source,
             PlayerId(0),
@@ -22966,12 +25295,12 @@ mod tests {
     /// `chosen_attributes.push`), this drives the REAL runtime: parse the Oracle
     /// text, activate the `{T}` ability, target the creature, resolve, then
     /// answer the injected `Choose(Color)` through the actual `ChooseOption`
-    /// action. The injected choice must persist (`persist: true`) so the resolver
-    /// stores its `source_id`; answering it routes through `bind_named_choice`,
-    /// which writes `ChosenAttribute::Color` onto Mother of Runes and re-runs
-    /// layers — baking `Protection(ChosenColor)` → `Protection(Color(White))` on
-    /// the target. With `persist: false` the source carried no color and the
-    /// grant was a silent no-op (the bug this test guards against).
+    /// action. The injected choice persists (`persist: true`), so the prompt names
+    /// Mother of Runes as its source; answering it routes through
+    /// `bind_named_choice`, and the grant latches the answer as
+    /// `Protection(Color(White))` when it is applied
+    /// (`effect::snapshot_transient_modifications`). Without the injected choice
+    /// the grant has no color and protects from nothing (issue #4371).
     #[test]
     fn mother_of_runes_chosen_color_protection_resolves_through_choose_option() {
         use crate::game::scenario::GameScenario;
@@ -23526,30 +25855,21 @@ mod tests {
         );
     }
 
-    /// CR 508.1c + CR 611.2a/c + CR 607.2d: RUNTIME test for Teyo, Geometric
-    /// Tactician's [−2] duration-bound grant — the seam a parser-shape test
-    /// cannot reach. Teyo's [−2] resolves an `Effect::GenericEffect` that grants
-    /// `StaticMode::AttackOnlyNeighbor` to itself until its controller's next
-    /// turn. This test drives the full runtime chain, NOT the AST shape:
+    /// CR 508.1c + CR 611.2a + CR 607.2d: the object-bound Teyo grant, the shape
+    /// a game saved before the restriction became player-held still carries: a
+    /// `SpecificObject{Teyo}` transient effect granting `AttackOnlyNeighbor`,
+    /// with no latched direction. A fresh [−2] makes a player-held grant instead
+    /// (see `temporary_player_effects.rs`). This pins that the old shape still
+    /// works:
     ///
-    /// 1. Install the grant through the SAME production storage the effect
-    ///    resolver uses: `effect::register_transient_effect`'s `SelfRef` branch
-    ///    calls `add_transient_continuous_effect` with a `SpecificObject{self}`
-    ///    filter, a `GrantStaticAbility(AttackOnlyNeighbor)` modification, and the
-    ///    `UntilNextTurnOf{Controller}` duration. We call that same function with
-    ///    the same arguments, then run the real `evaluate_layers` so the granted
-    ///    static is materialized onto Teyo's `static_definitions` and surfaced by
-    ///    `battlefield_active_statics` (CR 611.2c object-set fixing).
+    /// 1. Install it with `add_transient_continuous_effect`, then run the real
+    ///    `evaluate_layers` so the granted static is materialized onto Teyo's
+    ///    `static_definitions`.
     /// 2. Bind Teyo's direction through the production `bind_named_choice`
-    ///    authority (source = Teyo) — the SAME {Left,Right} hijack the printed
-    ///    card uses — so `Teyo.chosen_direction()` is set, NOT hand-pushed.
-    /// 3. Assert the combat gate READS the layer-granted static: with Left chosen,
-    ///    the non-neighbor attack via real `declare_attackers` is rejected and the
-    ///    neighbor attack is legal (proves the granted static reaches the gate).
-    /// 4. Assert EXPIRY: prune P0's `UntilNextTurnOf{Controller}` grant via the
-    ///    production `prune_until_next_turn_effects` (the exact call the untap step
-    ///    makes at the controller's next turn), re-evaluate layers, and confirm the
-    ///    same non-neighbor attack is now legal — the restriction is gone.
+    ///    authority, so `Teyo.chosen_direction()` is set, NOT hand-pushed.
+    /// 3. Real `declare_attackers` rejects the non-neighbor and accepts the
+    ///    neighbor.
+    /// 4. Prune through `prune_until_next_turn_effects`; the attack is legal.
     ///
     /// REVERT-FAILING: without the grant+layer wiring, the granted static never
     /// lands on Teyo and step 3's `is_err` flips to `is_ok`; without the duration
@@ -23567,12 +25887,7 @@ mod tests {
         // materialized by the layer system from the transient continuous effect.
         let teyo = create_planeswalker(&mut state, PlayerId(0), "Teyo, Geometric Tactician");
 
-        // Step 1: install the grant exactly as `effect::register_transient_effect`
-        // (SelfRef branch) does when Teyo's parsed [−2] `GenericEffect` resolves:
-        // a `SpecificObject{self}`-affected transient continuous effect carrying a
-        // `GrantStaticAbility(AttackOnlyNeighbor)` modification, bounded by the
-        // `UntilNextTurnOf{Controller}` duration `try_parse_temporary_attack_only_neighbor`
-        // attaches. This is the identical grant the [−2] `GenericEffect` produces.
+        // Step 1: the object-bound grant an old save carries.
         state.add_transient_continuous_effect(
             teyo,
             PlayerId(0),
@@ -26994,6 +29309,61 @@ mod tests {
         assert!(attacks_non_owner.is_ok());
     }
 
+    /// CR 506.7 + CR 508.1d: a creature had to attack when an effect required it to. A
+    /// requirement naming only a player who has left the game is read as requiring nothing
+    /// (Alluring Siren, "Target creature an opponent controls attacks you this turn if
+    /// able.", whose controller then left); CR 506.7 does not address it. Galactus's names a class of players, and one of them is
+    /// there ("Galactus attacks an opponent with the most life among your opponents each
+    /// combat if able").
+    #[test]
+    fn required_attackers_ignore_missing_defenders() {
+        let mut state = setup_multiplayer_combat(4);
+        state.players[3].is_eliminated = true;
+        state.eliminated_players.push(PlayerId(3));
+        state.players[2].life = 50;
+        let (_, most_life) = crate::parser::oracle_effect::parse_opponent_most_life_restriction(
+            " with the most life among your opponents",
+        )
+        .expect("Galactus's class of players");
+        let mut lured_to = |defender: RequiredDefender| {
+            let bear = create_creature(&mut state, PlayerId(0), "Lured Bear", 2, 2);
+            state
+                .objects
+                .get_mut(&bear)
+                .unwrap()
+                .static_definitions
+                .push(StaticDefinition::new(StaticMode::MustAttackDefender {
+                    defender,
+                }));
+            bear
+        };
+        let required = lured_to(PlayerId(2).into());
+        let galactus = lured_to(RequiredDefender::Matching { filter: most_life });
+        let stray = lured_to(PlayerId(3).into());
+
+        declare_attackers(
+            &mut state,
+            &[
+                (required, AttackTarget::Player(PlayerId(2))),
+                (galactus, AttackTarget::Player(PlayerId(2))),
+                (stray, AttackTarget::Player(PlayerId(2))),
+            ],
+            &mut vec![],
+        )
+        .expect("all three may attack P2");
+        assert_eq!(
+            state
+                .combat
+                .as_ref()
+                .unwrap()
+                .required_attacker_incarnations_this_combat,
+            HashSet::from(
+                [required, galactus]
+                    .map(|id| ObjectIncarnationRef::from_object(&state.objects[&id]))
+            )
+        );
+    }
+
     #[test]
     fn cant_attack_owner_or_planeswalker_blocks_owner_side_targets() {
         let mut state = setup_multiplayer_combat(3);
@@ -29074,7 +31444,7 @@ mod tests {
         );
     }
 
-    /// CR 509.1g + CR 733: the removal receipt distinguishes a blocking
+    /// CR 509.1g + CR 734: the removal receipt distinguishes a blocking
     /// creature with no attacker assigned (`Some([])`, holds a role) from an
     /// object that is not blocking at all (`None`, holds no role).
     #[test]
@@ -29407,7 +31777,7 @@ mod tests {
         }
     }
 
-    /// CR 733 + CR 506.4: an orphan's removal receipt replays (pruning its
+    /// CR 734 + CR 506.4: an orphan's removal receipt replays (pruning its
     /// key) and fails closed when re-applied or when its recorded assignment
     /// list disagrees with live state.
     #[test]
@@ -29459,7 +31829,7 @@ mod tests {
         );
     }
 
-    /// CR 733: a journal holding an orphan-only removal (`blocking: Some([])`,
+    /// CR 734: a journal holding an orphan-only removal (`blocking: Some([])`,
     /// nothing else) survives the serialized-authority validation, while an
     /// all-empty receipt is still rejected.
     #[test]
@@ -29505,7 +31875,7 @@ mod tests {
         assert!(error.to_string().contains("prunes no combat role"));
     }
 
-    /// CR 733: the `blocking` wire shape. Legacy bare arrays decode exactly
+    /// CR 734: the `blocking` wire shape. Legacy bare arrays decode exactly
     /// (`[]` = not blocking), `Some([])` is written as `null`, and `None` and
     /// `Some([])` never collide.
     #[test]
@@ -29610,5 +31980,1436 @@ mod tests {
             "reach guard: the blocker was declared"
         );
         assert!(state.layers_dirty.is_dirty());
+    }
+
+    /// Most restriction and requirement kinds the declaration model reads (no block costs),
+    /// dealt at random over a small combat. In the shared-team boards `P2` is under
+    /// attack; either it declares first with `P3` still to come, or `P3` declares
+    /// last on top of `P2`'s one block.
+    fn random_block_board(rng: &mut rand_chacha::ChaCha8Rng) -> (GameState, PlayerId) {
+        use rand::Rng;
+
+        let shared_team = rng.random_range(0..2) == 0;
+        let (mut state, attacked) = if shared_team {
+            let state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+            (state, PlayerId(2))
+        } else {
+            (setup(), PlayerId(1))
+        };
+        state.turn_number = 2;
+        state.active_player = PlayerId(0);
+        state.phase = Phase::DeclareBlockers;
+        let grant = |state: &mut GameState, id: ObjectId, mode: StaticMode| {
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .static_definitions
+                .push(StaticDefinition::new(mode));
+        };
+
+        let attackers: Vec<ObjectId> = (0..rng.random_range(2..=3))
+            .map(|_| create_creature(&mut state, PlayerId(0), "Attacker", 2, 2))
+            .collect();
+        for &attacker in &attackers {
+            match rng.random_range(0..9) {
+                0 | 1 => {
+                    let object = state.objects.get_mut(&attacker).unwrap();
+                    object.keywords.push(Keyword::Menace);
+                }
+                // Stalking Tiger.
+                2 => grant(
+                    &mut state,
+                    attacker,
+                    StaticMode::CantBeBlockedByMoreThan { max: 1 },
+                ),
+                // Tromokratis.
+                3 => grant(
+                    &mut state,
+                    attacker,
+                    StaticMode::CantBeBlockedUnlessAllBlock,
+                ),
+                _ => {}
+            }
+            match rng.random_range(0..5) {
+                0 | 1 => add_must_be_blocked_by_all(&mut state, attacker),
+                2 => add_must_be_blocked(&mut state, attacker),
+                3 => add_must_be_blocked_by_dalek(&mut state, attacker),
+                _ => {}
+            }
+        }
+        // Caverns of Despair.
+        if rng.random_range(0..4) == 0 {
+            grant(
+                &mut state,
+                attackers[0],
+                StaticMode::MaxBlockersEachCombat { max: 2 },
+            );
+        }
+        let mut creatures = |state: &mut GameState, controller: PlayerId, count: usize| {
+            let created: Vec<ObjectId> = (0..count)
+                .map(|_| create_creature(state, controller, "Blocker", 2, 2))
+                .collect();
+            for &creature in &created {
+                match rng.random_range(0..5) {
+                    // Palace Guard, Foriysian Brigade.
+                    0 | 1 => grant(state, creature, StaticMode::ExtraBlockers { count: None }),
+                    2 => grant(
+                        state,
+                        creature,
+                        StaticMode::ExtraBlockers { count: Some(1) },
+                    ),
+                    _ => {}
+                }
+                match rng.random_range(0..8) {
+                    // Craven Hulk.
+                    0 => grant(
+                        state,
+                        creature,
+                        StaticMode::CombatAlone {
+                            action: CombatAloneAction::Block,
+                            requirement: CombatAloneRequirement::NeedsCompanion,
+                        },
+                    ),
+                    1 => grant(state, creature, StaticMode::MustBlock),
+                    2 => add_must_block_attacker(state, creature, attackers[0]),
+                    3 => state.objects.get_mut(&creature).unwrap().tapped = true,
+                    _ => {}
+                }
+                if rng.random_range(0..2) == 0 {
+                    let object = state.objects.get_mut(&creature).unwrap();
+                    object.card_types.subtypes.push("Dalek".to_string());
+                }
+            }
+            created
+        };
+        let defenders = creatures(&mut state, attacked, 2);
+        if shared_team {
+            creatures(&mut state, PlayerId(3), 2);
+        }
+        state.combat = Some(CombatState {
+            attackers: attackers
+                .iter()
+                .map(|&attacker| AttackerInfo::attacking_player(attacker, attacked))
+                .collect(),
+            ..Default::default()
+        });
+        if !shared_team || rng.random_range(0..2) == 0 {
+            return (state, attacked);
+        }
+        let block = vec![(defenders[0], attackers[0])];
+        if validate_blockers_core(&state, attacked, &block).is_ok() {
+            let combat = state.combat.as_mut().unwrap();
+            combat
+                .blocker_assignments
+                .insert(attackers[0], vec![defenders[0]]);
+            combat
+                .blocker_to_attacker
+                .insert(defenders[0], vec![attackers[0]]);
+            combat.declared_block_pairs = block;
+        }
+        state
+            .combat
+            .as_mut()
+            .unwrap()
+            .blockers_declared_by
+            .push(attacked);
+        (state, PlayerId(3))
+    }
+
+    /// CR 509.1b + CR 509.1c + CR 805.10d: on small real boards the solver finds
+    /// the same maximum, with as few blocks, as trying every set of legal pairs
+    /// against the production legality check.
+    #[test]
+    fn maximum_free_declaration_matches_exhaustive_search() {
+        use rand::SeedableRng;
+
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(509);
+        let (mut limited, mut shared) = (0, 0);
+        for case in 0..400 {
+            let (state, player) = random_block_board(&mut rng);
+            let constraints = BlockDeclarationConstraints::build(&state, player);
+            if constraints.requirements.is_empty() {
+                continue;
+            }
+            let pairs: Vec<(ObjectId, ObjectId)> = constraints
+                .options
+                .iter()
+                .flat_map(BlockerOptions::pairs)
+                .collect();
+            let best = (0u32..1 << pairs.len())
+                .map(|mask| {
+                    (0..pairs.len())
+                        .filter(|index| mask & (1 << index) != 0)
+                        .map(|index| pairs[index])
+                        .collect::<Vec<_>>()
+                })
+                .filter(|declaration| {
+                    validate_blockers_core(&state, player, declaration).is_ok()
+                        && compute_block_tax(&state, declaration).is_none()
+                })
+                .map(|declaration| {
+                    (
+                        constraints.score_with_state(&state, &declaration),
+                        std::cmp::Reverse(declaration.len()),
+                    )
+                })
+                .max();
+            let (found, score) = constraints.maximum_free_declaration(&state);
+            let Some((expected, std::cmp::Reverse(length))) = best else {
+                assert_eq!((found, score), (Vec::new(), 0), "case {case}");
+                continue;
+            };
+            assert!(
+                validate_blockers_core(&state, player, &found).is_ok(),
+                "case {case}: {found:?}"
+            );
+            assert_eq!(
+                score,
+                constraints.score_with_state(&state, &found),
+                "case {case}"
+            );
+            assert_eq!((score, found.len()), (expected, length), "case {case}");
+            limited += usize::from((expected as usize) < constraints.requirements.len());
+            shared += usize::from(player != PlayerId(1));
+        }
+        assert!(
+            limited > 100 && shared > 100,
+            "boards must be constrained ({limited}) and shared ({shared})"
+        );
+    }
+
+    /// Small 2HG board: one to three attackers aimed at either defending seat,
+    /// sometimes with two attackers in one band (one carrying Banding), an
+    /// all-or-none attacker, or a combat-wide blocker cap, and one to two
+    /// blockers per defending seat carrying some combination of Taunting Elf
+    /// "all able block" lures, must-be-blocked lures, "blocks each combat if
+    /// able" requirements, and Palace Guard "any number" grants. Sometimes P2
+    /// has already declared one legal block and only P3 remains.
+    fn random_team_block_board(rng: &mut rand_chacha::ChaCha8Rng) -> RandomTeamBlockBoard {
+        use rand::Rng;
+
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.turn_number = 2;
+        state.active_player = PlayerId(0);
+        state.phase = Phase::DeclareBlockers;
+        let grant = |state: &mut GameState, id: ObjectId, mode: StaticMode| {
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .static_definitions
+                .push(StaticDefinition::new(mode));
+        };
+
+        let attacker_count = rng.random_range(1..=3);
+        let attackers: Vec<ObjectId> = (0..attacker_count)
+            .map(|_| create_creature(&mut state, PlayerId(0), "Attacker", 2, 2))
+            .collect();
+        let mut defending: Vec<PlayerId> = (0..attacker_count)
+            .map(|_| {
+                if rng.random_range(0..2) == 0 {
+                    PlayerId(2)
+                } else {
+                    PlayerId(3)
+                }
+            })
+            .collect();
+        let band = if attacker_count >= 2 && rng.random_range(0..3) == 0 {
+            defending[1] = defending[0];
+            state
+                .objects
+                .get_mut(&attackers[0])
+                .unwrap()
+                .keywords
+                .push(Keyword::Banding);
+            Some((0usize, 1usize))
+        } else {
+            None
+        };
+        let menace = rng.random_range(0..2) == 0;
+        let mut has_requirement = false;
+        for &attacker in &attackers {
+            if menace {
+                let object = state.objects.get_mut(&attacker).unwrap();
+                object.keywords.push(Keyword::Menace);
+            }
+            match rng.random_range(0..5) {
+                0 | 1 => {
+                    add_must_be_blocked_by_all(&mut state, attacker);
+                    has_requirement = true;
+                }
+                2 => {
+                    add_must_be_blocked(&mut state, attacker);
+                    has_requirement = true;
+                }
+                3 => {
+                    let eldrazi = TargetFilter::Typed(
+                        crate::types::ability::TypedFilter::default()
+                            .subtype("Eldrazi".to_string()),
+                    );
+                    grant(
+                        &mut state,
+                        attacker,
+                        StaticMode::MustBeBlocked { by: Some(eldrazi) },
+                    );
+                    has_requirement = true;
+                }
+                _ => {}
+            }
+        }
+        if !has_requirement {
+            add_must_be_blocked(&mut state, attackers[0]);
+        }
+        if rng.random_range(0..5) == 0 {
+            let attacker = attackers[rng.random_range(0..attacker_count)];
+            grant(
+                &mut state,
+                attacker,
+                StaticMode::CantBeBlockedUnlessAllBlock,
+            );
+        }
+        if rng.random_range(0..4) == 0 {
+            grant(
+                &mut state,
+                attackers[0],
+                StaticMode::MaxBlockersEachCombat { max: 2 },
+            );
+        }
+        let mut p2_blockers = Vec::new();
+        let mut p3_blockers = Vec::new();
+        for seat in [PlayerId(2), PlayerId(3)] {
+            let created = if seat == PlayerId(2) {
+                &mut p2_blockers
+            } else {
+                &mut p3_blockers
+            };
+            for _ in 0..rng.random_range(1..=2) {
+                let creature = create_creature(&mut state, seat, "Blocker", 2, 2);
+                match rng.random_range(0..4) {
+                    0 => grant(
+                        &mut state,
+                        creature,
+                        StaticMode::ExtraBlockers { count: None },
+                    ),
+                    1 => grant(
+                        &mut state,
+                        creature,
+                        StaticMode::ExtraBlockers { count: Some(1) },
+                    ),
+                    _ => {}
+                }
+                if rng.random_range(0..4) == 0 {
+                    grant(&mut state, creature, StaticMode::MustBlock);
+                }
+                if rng.random_range(0..3) == 0 {
+                    state
+                        .objects
+                        .get_mut(&creature)
+                        .unwrap()
+                        .card_types
+                        .subtypes
+                        .push("Eldrazi".to_string());
+                }
+                created.push(creature);
+            }
+        }
+        state.combat = Some(CombatState {
+            attackers: attackers
+                .iter()
+                .enumerate()
+                .map(|(index, &attacker)| {
+                    let mut info = AttackerInfo::attacking_player(attacker, defending[index]);
+                    if let Some((first, second)) = band {
+                        if index == first || index == second {
+                            info.band_id = Some(1);
+                        }
+                    }
+                    info
+                })
+                .collect(),
+            ..Default::default()
+        });
+        let mut seats = vec![PlayerId(2), PlayerId(3)];
+        let mut extra_committed: Vec<(ObjectId, ObjectId)> = Vec::new();
+        if rng.random_range(0..3) == 0 {
+            let attacker = attackers[0];
+            let committed = p2_blockers
+                .iter()
+                .copied()
+                .find(|&blocker| {
+                    validate_blockers_core(&state, PlayerId(2), &[(blocker, attacker)]).is_ok()
+                })
+                .map(|blocker| (blocker, attacker));
+            if let Some((blocker, attacker)) = committed {
+                let combat = state.combat.as_mut().unwrap();
+                combat.blocker_assignments.insert(attacker, vec![blocker]);
+                combat.blocker_to_attacker.insert(blocker, vec![attacker]);
+                combat.declared_block_pairs = vec![(blocker, attacker)];
+                if let Some(info) = combat
+                    .attackers
+                    .iter_mut()
+                    .find(|a| a.object_id == attacker)
+                {
+                    info.blocked = true;
+                }
+                combat.blockers_declared_by.push(PlayerId(2));
+                propagate_banding_block_state(combat);
+                seats = vec![PlayerId(3)];
+            }
+        } else if band.is_some() && rng.random_range(0..2) == 0 {
+            // Cover a block passed in as extra_committed on a banded attacker.
+            let attacker = attackers[0];
+            let committed = p2_blockers.iter().copied().find(|&blocker| {
+                validate_blockers_core(&state, PlayerId(2), &[(blocker, attacker)]).is_ok()
+            });
+            if let Some(blocker) = committed {
+                extra_committed.push((blocker, attacker));
+                seats = vec![PlayerId(3)];
+            }
+        }
+        let team_set = collect_team_block_requirements(&state, &seats);
+        RandomTeamBlockBoard {
+            state,
+            seats,
+            team_set,
+            extra_committed,
+        }
+    }
+
+    /// One random 2HG board: the state, the undecided defending seats, the
+    /// team's requirements, and a block already committed (`extra_committed`).
+    struct RandomTeamBlockBoard {
+        state: GameState,
+        seats: Vec<PlayerId>,
+        team_set: Vec<BlockDeclarationRequirement>,
+        extra_committed: Vec<(ObjectId, ObjectId)>,
+    }
+
+    /// CR 509.1c + CR 805.10d: on small 2HG boards the team requirement solver
+    /// finds the same maximum as trying every joint declaration of both seats.
+    /// Returns the number of boards actually checked.
+    /// Boards the exhaustive comparison checked, with how many of them carried
+    /// each shape the comparison must cover.
+    #[derive(Default)]
+    struct TeamMaximumCoverage {
+        checked: usize,
+        filtered_requirement: usize,
+        banded_extra_committed: usize,
+    }
+
+    fn check_team_maximum_against_exhaustive_search(seed: u64, cases: u32) -> TeamMaximumCoverage {
+        use rand::SeedableRng;
+
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
+        let mut coverage = TeamMaximumCoverage::default();
+        for case in 0..cases {
+            let RandomTeamBlockBoard {
+                state,
+                seats,
+                team_set,
+                extra_committed,
+            } = random_team_block_board(&mut rng);
+            if team_set.is_empty() {
+                continue;
+            }
+            let mut scratch = state.clone();
+            let all_defenders = defending_players_in_turn_order(&scratch);
+            if let Some(combat) = scratch.combat.as_mut() {
+                for &(blocker, attacker) in &extra_committed {
+                    let combined = combat.blocker_assignments.entry(attacker).or_default();
+                    if !combined.contains(&blocker) {
+                        combined.push(blocker);
+                    }
+                    let blocked_attackers = combat.blocker_to_attacker.entry(blocker).or_default();
+                    if !blocked_attackers.contains(&attacker) {
+                        blocked_attackers.push(attacker);
+                    }
+                    if let Some(info) = combat
+                        .attackers
+                        .iter_mut()
+                        .find(|a| a.object_id == attacker)
+                    {
+                        info.blocked = true;
+                    }
+                    if !combat.declared_block_pairs.contains(&(blocker, attacker)) {
+                        combat.declared_block_pairs.push((blocker, attacker));
+                    }
+                    if let Some(chosen) = combat.chosen_block_pairs.as_mut() {
+                        if !chosen.contains(&(blocker, attacker)) {
+                            chosen.push((blocker, attacker));
+                        }
+                    }
+                }
+                propagate_banding_block_state(combat);
+                for seat in all_defenders {
+                    if !combat.blockers_declared_by.contains(&seat) {
+                        combat.blockers_declared_by.push(seat);
+                    }
+                }
+            }
+            let mut pairs: Vec<(ObjectId, ObjectId)> = Vec::new();
+            let mut blocker_seats: HashMap<ObjectId, usize> = HashMap::new();
+            for (seat_index, &seat) in seats.iter().enumerate() {
+                let constraints = BlockDeclarationConstraints::build(&scratch, seat);
+                for option in &constraints.options {
+                    blocker_seats.insert(option.blocker, seat_index);
+                }
+                pairs.extend(tax_free_pairs(
+                    &scratch,
+                    constraints.options.iter().flat_map(BlockerOptions::pairs),
+                ));
+            }
+            pairs.sort_unstable();
+            if pairs.len() > 14 {
+                continue;
+            }
+            let committed: Vec<(ObjectId, ObjectId)> = scratch
+                .combat
+                .as_ref()
+                .map(|combat| block_legality_pairs(combat).to_vec())
+                .unwrap_or_default();
+            let expected = (0u32..1 << pairs.len())
+                .filter_map(|mask| {
+                    let mut chosen = vec![Vec::new(); seats.len()];
+                    for (index, &pair) in pairs.iter().enumerate() {
+                        if mask & (1 << index) != 0 {
+                            chosen[blocker_seats[&pair.0]].push(pair);
+                        }
+                    }
+                    joint_team_declaration_score(
+                        &mut scratch,
+                        &seats,
+                        &chosen,
+                        &committed,
+                        &team_set,
+                    )
+                })
+                .max()
+                .unwrap_or(0);
+            let maximum = team_requirement_maximum(&state, &extra_committed, &seats, &team_set);
+            assert!(
+                maximum.complete,
+                "seed {seed} case {case}: the solver must be complete"
+            );
+            assert_eq!(maximum.score, expected, "seed {seed} case {case}");
+            coverage.checked += 1;
+            if team_set.iter().any(|requirement| {
+                matches!(
+                    requirement,
+                    BlockDeclarationRequirement::Attacker { by: Some(_), .. }
+                )
+            }) {
+                coverage.filtered_requirement += 1;
+            }
+            let banded = |attacker: ObjectId| {
+                state.combat.as_ref().is_some_and(|combat| {
+                    combat
+                        .attackers
+                        .iter()
+                        .any(|info| info.object_id == attacker && info.band_id.is_some())
+                })
+            };
+            if extra_committed
+                .iter()
+                .any(|&(_, attacker)| banded(attacker))
+            {
+                coverage.banded_extra_committed += 1;
+            }
+        }
+        coverage
+    }
+
+    /// CR 509.1c + CR 805.10d: on small 2HG boards the team requirement solver
+    /// finds the same maximum as trying every joint declaration of both seats.
+    #[test]
+    fn team_requirement_maximum_matches_exhaustive_search() {
+        let coverage = check_team_maximum_against_exhaustive_search(805, 300);
+        assert!(
+            coverage.checked > 150,
+            "boards exercised: {}",
+            coverage.checked
+        );
+        // CR 702.22h: the comparison must reach filtered "must be blocked by"
+        // requirements and a block already committed on a banded attacker.
+        assert!(
+            coverage.filtered_requirement > 0,
+            "no board carried a filtered requirement"
+        );
+        assert!(
+            coverage.banded_extra_committed > 0,
+            "no board committed a block on a banded attacker"
+        );
+    }
+
+    /// CR 509.1c + CR 805.10d: wide seed sweep of the exhaustive comparison.
+    /// Reads a seed range `START..END` from `TEAM_MAX_SEEDS` (default
+    /// `0..20`) and checks 300 boards per seed. Run locally with `--ignored`:
+    /// `cargo test -p phase-engine --lib team_requirement_maximum_matches_exhaustive_search_wide -- --ignored`
+    #[test]
+    #[ignore]
+    fn team_requirement_maximum_matches_exhaustive_search_wide() {
+        let spec = std::env::var("TEAM_MAX_SEEDS").unwrap_or_else(|_| "0..20".to_string());
+        let (start, end) = spec
+            .split_once("..")
+            .unwrap_or_else(|| panic!("TEAM_MAX_SEEDS must be START..END, got {spec:?}"));
+        let start: u64 = start
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("invalid TEAM_MAX_SEEDS start in {spec:?}"));
+        let end: u64 = end
+            .trim()
+            .parse()
+            .unwrap_or_else(|_| panic!("invalid TEAM_MAX_SEEDS end in {spec:?}"));
+        assert!(
+            start < end,
+            "TEAM_MAX_SEEDS must be a non-empty range, got {spec:?}"
+        );
+        let mut checked = 0;
+        for seed in start..end {
+            checked += check_team_maximum_against_exhaustive_search(seed, 300).checked;
+        }
+        assert!(checked > 50, "boards exercised: {checked}");
+    }
+
+    /// CR 509.1c + CR 805.10d fixture: an attacker that must be blocked and "can't
+    /// be blocked unless all creatures defending player controls block it", P2
+    /// holding two able blockers and P3 one. No printed card has both; the nearest
+    /// is Tromokratis, which has the restriction without the requirement. With
+    /// `second_attacker`, a vanilla attacker that must also be blocked adds a
+    /// second outstanding requirement.
+    fn all_or_none_team_block_board(
+        second_attacker: bool,
+    ) -> (
+        GameState,
+        Vec<PlayerId>,
+        Vec<BlockDeclarationRequirement>,
+        ObjectId,
+        ObjectId,
+    ) {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.turn_number = 2;
+        state.active_player = PlayerId(0);
+        state.phase = Phase::DeclareBlockers;
+        let attacker_a = create_creature(&mut state, PlayerId(0), "All-or-None Attacker", 7, 7);
+        state
+            .objects
+            .get_mut(&attacker_a)
+            .unwrap()
+            .static_definitions
+            .push(StaticDefinition::new(
+                StaticMode::CantBeBlockedUnlessAllBlock,
+            ));
+        add_must_be_blocked(&mut state, attacker_a);
+        let mut attackers = vec![AttackerInfo::attacking_player(attacker_a, PlayerId(2))];
+        if second_attacker {
+            let attacker_b = create_creature(&mut state, PlayerId(0), "Second Attacker", 2, 2);
+            add_must_be_blocked(&mut state, attacker_b);
+            attackers.push(AttackerInfo::attacking_player(attacker_b, PlayerId(2)));
+        }
+        let p2_a = create_creature(&mut state, PlayerId(2), "P2 A", 2, 2);
+        let _p2_b = create_creature(&mut state, PlayerId(2), "P2 B", 2, 2);
+        let _p3_c = create_creature(&mut state, PlayerId(3), "P3 C", 2, 2);
+        state.combat = Some(CombatState {
+            attackers,
+            ..Default::default()
+        });
+        let seats = vec![PlayerId(2), PlayerId(3)];
+        let team_set = collect_team_block_requirements(&state, &seats);
+        (state, seats, team_set, attacker_a, p2_a)
+    }
+
+    /// CR 509.1c + CR 805.10d: a team search cut short by its step budget
+    /// returns `complete = false` and a lower bound that still includes the
+    /// banked requirements, never a zero-filled maximum.
+    #[test]
+    fn exhausted_team_maximum_search_returns_a_lower_bound() {
+        crate::game::perf_counters::reset();
+        let (state, seats, team_set, attacker_a, p2_a) = all_or_none_team_block_board(true);
+        let extra_committed = [(p2_a, attacker_a)];
+        let banked = team_set
+            .iter()
+            .filter(|requirement| requirement_is_satisfied(&state, requirement, &extra_committed))
+            .count() as u32;
+        assert_eq!(banked, 1, "the committed pair banks one requirement");
+        let maximum =
+            team_requirement_maximum_with_steps(&state, &extra_committed, &seats, &team_set, 1);
+        assert!(
+            !maximum.complete,
+            "one solver step cannot finish this board"
+        );
+        assert!(
+            maximum.score >= banked,
+            "an exhausted search still returns at least the banked maximum: {} < {banked}",
+            maximum.score
+        );
+        assert!(
+            crate::game::perf_counters::snapshot().block_completion_search_exhaustions >= 1,
+            "the exhausted search is counted"
+        );
+    }
+
+    /// CR 509.1c + CR 805.10d: the per-seat portions of the team solver's best
+    /// joint declaration, applied P2 then P3, reach the team maximum score.
+    #[test]
+    fn team_maximum_per_seat_halves_apply_in_order_and_reach_the_maximum() {
+        let (mut state, seats, team_set, _attacker, _p2_a) = all_or_none_team_block_board(true);
+        assert!(
+            !team_set.is_empty(),
+            "the board carries an outstanding requirement"
+        );
+        let maximum = team_requirement_maximum(&state, &[], &seats, &team_set);
+        assert!(
+            maximum.complete,
+            "the small board solver must complete within its budget"
+        );
+        assert!(maximum.score > 0, "the board has an achievable maximum");
+        let mut events = Vec::new();
+        for (seat_index, &seat) in seats.iter().enumerate() {
+            let portion = &maximum.per_seat[seat_index];
+            declare_blockers_for_player(&mut state, seat, portion, &mut events).unwrap_or_else(
+                |error| panic!("{seat:?}'s team-maximum portion was refused: {error}"),
+            );
+        }
+        let combined: Vec<(ObjectId, ObjectId)> = state
+            .combat
+            .as_ref()
+            .map(|combat| block_legality_pairs(combat).to_vec())
+            .unwrap_or_default();
+        let reached = team_set
+            .iter()
+            .filter(|requirement| requirement_is_satisfied(&state, requirement, &combined))
+            .count() as u32;
+        assert_eq!(
+            reached, maximum.score,
+            "applying both per-seat portions must reach the team maximum: {combined:?}"
+        );
+    }
+
+    /// CR 509.1c + CR 805.10d: even when the shared-team witness solver is
+    /// forced to zero budget, the offered witness is non-empty and passes the
+    /// production validator (the same check apply runs).
+    #[test]
+    fn exhausted_team_witness_still_offers_a_valid_declaration() {
+        let (state, _seats, team_set, _attacker, _p2_a) = all_or_none_team_block_board(true);
+        assert!(
+            !team_set.is_empty(),
+            "the board carries an outstanding requirement"
+        );
+        let actions = complete_blocker_proposals_with_steps(
+            &state,
+            PlayerId(2),
+            &[Vec::new()],
+            CombatTaxPosture::Refuse,
+            0,
+            MAX_PREFERRED_BLOCKER_PROPOSALS,
+        );
+        assert_eq!(actions.len(), 1, "one action per proposal");
+        let crate::types::actions::GameAction::DeclareBlockers { assignments } = &actions[0] else {
+            panic!("expected DeclareBlockers");
+        };
+        assert!(
+            !assignments.is_empty(),
+            "the offered declaration must not be empty"
+        );
+        assert!(
+            validate_blockers_for_player(&state, PlayerId(2), assignments).is_ok(),
+            "the offered declaration must pass the production validator: {assignments:?}"
+        );
+        let mut applied = state.clone();
+        applied.waiting_for = crate::types::game_state::WaitingFor::DeclareBlockers {
+            player: PlayerId(2),
+            valid_blocker_ids: Vec::new(),
+            valid_block_targets: Default::default(),
+            block_requirements: Default::default(),
+            blocker_constraints: Default::default(),
+            must_be_blocked_targets: Default::default(),
+            block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
+        };
+        crate::game::engine::apply(
+            &mut applied,
+            PlayerId(2),
+            crate::types::actions::GameAction::DeclareBlockers {
+                assignments: assignments.clone(),
+            },
+        )
+        .expect("apply accepts the offered declaration");
+    }
+
+    /// CR 509.1c + CR 805.10d: the residual fail-open case — an incomplete
+    /// after-search whose lower bound is below the fresh lower bound — accepts
+    /// the declaration and counts it. The after-search budget is injected
+    /// directly through the internal helper; no production budget knob exists.
+    #[test]
+    fn unproven_team_maximum_declaration_is_accepted_and_counted() {
+        let (state, _seats, team_set, _attacker, _p2_a) = all_or_none_team_block_board(false);
+        assert!(
+            !team_set.is_empty(),
+            "the board carries an outstanding requirement"
+        );
+        crate::game::perf_counters::reset();
+        let result = enforce_team_maximum_preservation_with_steps(
+            &state,
+            PlayerId(2),
+            &[],
+            MAX_REQUIREMENT_SOLVER_STEPS,
+            1,
+        );
+        assert!(
+            result.is_ok(),
+            "the unproven declaration fails open: {result:?}"
+        );
+        assert!(
+            crate::game::perf_counters::snapshot().block_team_maximum_unproven >= 1,
+            "the unproven acceptance is counted"
+        );
+    }
+
+    /// CR 509.1c + CR 805.10d: the fresh-incomplete branch — a fresh search
+    /// cut short by its step budget accepts a declaration whose complete
+    /// after-search cannot prove a drop, and counts the acceptance.
+    #[test]
+    fn unproven_team_maximum_fresh_search_is_accepted_and_counted() {
+        let (state, _seats, team_set, _attacker, _p2_a) = all_or_none_team_block_board(false);
+        assert!(
+            !team_set.is_empty(),
+            "the board carries an outstanding requirement"
+        );
+        crate::game::perf_counters::reset();
+        let result = enforce_team_maximum_preservation_with_steps(
+            &state,
+            PlayerId(2),
+            &[],
+            1,
+            MAX_REQUIREMENT_SOLVER_STEPS,
+        );
+        assert!(
+            result.is_ok(),
+            "the unproven declaration fails open: {result:?}"
+        );
+        assert!(
+            crate::game::perf_counters::snapshot().block_team_maximum_unproven >= 1,
+            "the unproven acceptance is counted"
+        );
+    }
+
+    fn declare_blockers_waiting_for_player(mut state: GameState, player: PlayerId) -> GameState {
+        state.waiting_for = crate::types::game_state::WaitingFor::DeclareBlockers {
+            player,
+            valid_blocker_ids: Vec::new(),
+            valid_block_targets: Default::default(),
+            block_requirements: Default::default(),
+            blocker_constraints: Default::default(),
+            must_be_blocked_targets: Default::default(),
+            block_capacities: Default::default(),
+            block_draft_rooms: Default::default(),
+        };
+        state
+    }
+
+    fn zero_budget_offer(state: &GameState, player: PlayerId) -> Option<Vec<(ObjectId, ObjectId)>> {
+        last_resort_block_offer(
+            state,
+            player,
+            BlockWitnessBudgets {
+                solver_steps: 0,
+                search_steps: 0,
+            },
+        )
+    }
+
+    /// CR 509.1c + CR 805.10d: on the all-or-none team board every search
+    /// budget at zero leaves no fully validated witness: the shared-team seed
+    /// is empty, the per-seat/guided searches spend nothing, the walk visits
+    /// nothing, and free fails the team-maximum gate. The hard-legal free
+    /// declaration is the last-resort offer, and apply accepts exactly it,
+    /// counting the acceptance once.
+    #[test]
+    fn last_resort_offer_is_accepted_on_exhausted_team_board() {
+        let (state, _seats, team_set, _attacker, _p2_a) = all_or_none_team_block_board(true);
+        assert!(!team_set.is_empty(), "the board carries requirements");
+        let offer = zero_budget_offer(&state, PlayerId(2))
+            .expect("zeroed budgets fall back to the last-resort offer");
+        assert!(
+            !offer.is_empty(),
+            "the hard-legal offer declares blockers: {offer:?}"
+        );
+        let mut applied = declare_blockers_waiting_for_player(state, PlayerId(2));
+        crate::game::perf_counters::reset();
+        let result = with_block_witness_budgets_for_test(0, 0, || {
+            crate::game::engine::apply(
+                &mut applied,
+                PlayerId(2),
+                crate::types::actions::GameAction::DeclareBlockers {
+                    assignments: offer.clone(),
+                },
+            )
+        });
+        result.expect("apply accepts the engine's own last-resort offer");
+        assert_eq!(
+            crate::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+            1,
+            "accepting the offer is counted exactly once"
+        );
+    }
+
+    /// CR 509.1c + CR 805.10d: only the engine's own recomputed offer may pass
+    /// the last-resort path; a different declaration from the same seat is
+    /// still refused and leaves the acceptance counter untouched. Blocking the
+    /// all-or-none attacker with one blocker is core-invalid.
+    #[test]
+    fn a_different_declaration_is_not_accepted_by_the_last_resort_path() {
+        let (state, _seats, team_set, attacker_a, p2_a) = all_or_none_team_block_board(true);
+        assert!(!team_set.is_empty(), "the board carries requirements");
+        let offer = zero_budget_offer(&state, PlayerId(2))
+            .expect("zeroed budgets fall back to the last-resort offer");
+        let different = vec![(p2_a, attacker_a)];
+        assert_ne!(
+            offer, different,
+            "the hard-legal offer cannot be the illegal single block"
+        );
+        crate::game::perf_counters::reset();
+        let mut rejected = declare_blockers_waiting_for_player(state, PlayerId(2));
+        let result = with_block_witness_budgets_for_test(0, 0, || {
+            crate::game::engine::apply(
+                &mut rejected,
+                PlayerId(2),
+                crate::types::actions::GameAction::DeclareBlockers {
+                    assignments: different,
+                },
+            )
+        });
+        assert!(
+            result.is_err(),
+            "a declaration other than the engine's own offer must still be refused"
+        );
+        assert_eq!(
+            crate::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+            0,
+            "a refused declaration must not move the acceptance counter"
+        );
+    }
+
+    /// CR 509.1c + CR 805.10d: the last-resort relaxation never applies to
+    /// another seat and never applies on a single-defender (non-shared) turn.
+    #[test]
+    fn last_resort_relaxation_never_applies_to_another_seat_or_a_single_defender() {
+        let (state, _seats, team_set, _attacker, _p2_a) = all_or_none_team_block_board(true);
+        assert!(!team_set.is_empty(), "the board carries requirements");
+        let offer = zero_budget_offer(&state, PlayerId(2))
+            .expect("zeroed budgets fall back to the last-resort offer");
+
+        // P3 cannot submit on P2's prompt.
+        crate::game::perf_counters::reset();
+        let mut rejected = declare_blockers_waiting_for_player(state.clone(), PlayerId(2));
+        let wrong_actor = with_block_witness_budgets_for_test(0, 0, || {
+            crate::game::engine::apply(
+                &mut rejected,
+                PlayerId(3),
+                crate::types::actions::GameAction::DeclareBlockers {
+                    assignments: offer.clone(),
+                },
+            )
+        });
+        assert!(
+            wrong_actor.is_err(),
+            "another seat may not submit P2's offer on P2's prompt"
+        );
+        assert_eq!(
+            crate::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+            0
+        );
+
+        // After P2's accepted offer, P3's prompt still refuses P2's blockers.
+        let mut applied = declare_blockers_waiting_for_player(state, PlayerId(2));
+        let accepted = with_block_witness_budgets_for_test(0, 0, || {
+            crate::game::engine::apply(
+                &mut applied,
+                PlayerId(2),
+                crate::types::actions::GameAction::DeclareBlockers {
+                    assignments: offer.clone(),
+                },
+            )
+        });
+        accepted.expect("P2's last-resort offer is accepted");
+        assert!(
+            matches!(
+                applied.waiting_for,
+                crate::types::game_state::WaitingFor::DeclareBlockers { player, .. }
+                    if player == PlayerId(3)
+            ),
+            "expected P3 to declare blockers, got {:?}",
+            applied.waiting_for
+        );
+        crate::game::perf_counters::reset();
+        let p3_refused = with_block_witness_budgets_for_test(0, 0, || {
+            crate::game::engine::apply(
+                &mut applied,
+                PlayerId(3),
+                crate::types::actions::GameAction::DeclareBlockers { assignments: offer },
+            )
+        });
+        assert!(
+            p3_refused.is_err(),
+            "P3 cannot declare P2's blockers as its own"
+        );
+        assert_eq!(
+            crate::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+            0
+        );
+
+        // A single-defender (non-shared) turn: the free declaration validates
+        // strictly, so there is no last-resort offer, and a refused declaration
+        // is never accepted or counted.
+        let mut single = setup();
+        single.phase = Phase::DeclareBlockers;
+        let attacker = create_creature(&mut single, PlayerId(0), "Lure Beast", 3, 3);
+        add_must_be_blocked(&mut single, attacker);
+        let _blocker = create_creature(&mut single, PlayerId(1), "Bear", 2, 2);
+        single.combat = Some(CombatState {
+            attackers: vec![AttackerInfo::attacking_player(attacker, PlayerId(1))],
+            ..Default::default()
+        });
+        assert!(
+            zero_budget_offer(&single, PlayerId(1)).is_none(),
+            "a single defender needs no last-resort offer"
+        );
+        crate::game::perf_counters::reset();
+        let mut refused = declare_blockers_waiting_for_player(single, PlayerId(1));
+        let result = with_block_witness_budgets_for_test(0, 0, || {
+            crate::game::engine::apply(
+                &mut refused,
+                PlayerId(1),
+                crate::types::actions::GameAction::DeclareBlockers {
+                    assignments: Vec::new(),
+                },
+            )
+        });
+        assert!(
+            result.is_err(),
+            "a single defender's refused declaration stays refused"
+        );
+        assert_eq!(
+            crate::game::perf_counters::snapshot().block_last_resort_offer_accepted,
+            0
+        );
+    }
+
+    /// CR 509.1b + CR 509.1c + CR 805.10d: a submitted block that breaks a hard
+    /// rule is refused before the expensive last-resort offer is computed.
+    #[test]
+    fn illegal_block_is_refused_without_computing_the_last_resort_offer() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.turn_number = 2;
+        state.active_player = PlayerId(0);
+        state.phase = Phase::DeclareBlockers;
+        let attacker = create_creature(&mut state, PlayerId(0), "Storm Crow", 1, 2);
+        state
+            .objects
+            .get_mut(&attacker)
+            .unwrap()
+            .keywords
+            .push(Keyword::Flying);
+        let blocker = create_creature(&mut state, PlayerId(2), "Grizzly Bears", 2, 2);
+        let _teammate_blocker = create_creature(&mut state, PlayerId(3), "Grizzly Bears", 2, 2);
+        state.combat = Some(CombatState {
+            attackers: vec![AttackerInfo::attacking_player(attacker, PlayerId(2))],
+            ..Default::default()
+        });
+
+        reset_last_resort_offer_computations_for_test();
+        let result = validate_blockers_for_player_or_last_resort(
+            &state,
+            PlayerId(2),
+            &[(blocker, attacker)],
+            BlockWitnessBudgets {
+                solver_steps: 0,
+                search_steps: 0,
+            },
+        );
+        assert!(
+            result.is_err(),
+            "a blocker that cannot block the attacker is refused"
+        );
+        assert_eq!(
+            last_resort_offer_computations_for_test(),
+            0,
+            "the hard-rule failure must return before computing the last-resort offer"
+        );
+    }
+
+    /// CR 509.1c + CR 805.10d: the classified validator agrees with running the
+    /// strict and relax modes separately — a declaration is TeamMaximumOnly
+    /// exactly when Enforce refuses it and Relax accepts it.
+    #[test]
+    fn blocker_refusal_classification_agrees_with_enforce_and_relax() {
+        let (state, _seats, team_set, attacker_a, p2_a) = all_or_none_team_block_board(true);
+        assert!(!team_set.is_empty(), "the board carries requirements");
+        let offer = zero_budget_offer(&state, PlayerId(2))
+            .expect("zeroed budgets fall back to the last-resort offer");
+
+        // Requirement-free shared-team board.
+        let mut plain = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        plain.turn_number = 2;
+        plain.active_player = PlayerId(0);
+        plain.phase = Phase::DeclareBlockers;
+        let plain_attacker = create_creature(&mut plain, PlayerId(0), "Bear", 2, 2);
+        let plain_p2 = create_creature(&mut plain, PlayerId(2), "P2 Bear", 2, 2);
+        let _plain_p3 = create_creature(&mut plain, PlayerId(3), "P3 Bear", 2, 2);
+        plain.combat = Some(CombatState {
+            attackers: vec![AttackerInfo::attacking_player(plain_attacker, PlayerId(2))],
+            ..Default::default()
+        });
+
+        // F1-style taxed requirement board: the requirement exists but no pair
+        // can satisfy it tax-free, so the tax-free short-circuit fires before
+        // the team-maximum gate.
+        let mut taxed = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        taxed.turn_number = 2;
+        taxed.active_player = PlayerId(0);
+        taxed.phase = Phase::DeclareBlockers;
+        let taxed_attacker = create_creature(&mut taxed, PlayerId(0), "Taxing Raider", 3, 3);
+        add_must_be_blocked(&mut taxed, taxed_attacker);
+        let block_tax = parse_static_line(
+            "As long as this creature is attacking, creatures can't block unless their \
+             controller pays {1} for each of those creatures.",
+        )
+        .expect("the block-tax static should parse");
+        taxed
+            .objects
+            .get_mut(&taxed_attacker)
+            .unwrap()
+            .static_definitions
+            .push(block_tax);
+        let taxed_p2 = create_creature(&mut taxed, PlayerId(2), "P2 Wall", 2, 2);
+        let _taxed_p3 = create_creature(&mut taxed, PlayerId(3), "P3 Wall", 2, 2);
+        taxed.combat = Some(CombatState {
+            attackers: vec![AttackerInfo::attacking_player(taxed_attacker, PlayerId(2))],
+            ..Default::default()
+        });
+
+        /// One validator case: the board, the declaring player and the declaration.
+        type Case<'a> = (&'a GameState, PlayerId, Vec<(ObjectId, ObjectId)>);
+        let cases: Vec<Case<'_>> = vec![
+            (&state, PlayerId(2), Vec::new()),
+            (&state, PlayerId(2), vec![(p2_a, attacker_a)]),
+            (&state, PlayerId(2), offer),
+            (&plain, PlayerId(2), Vec::new()),
+            (&plain, PlayerId(2), vec![(plain_p2, plain_attacker)]),
+            (&taxed, PlayerId(2), Vec::new()),
+            (&taxed, PlayerId(2), vec![(taxed_p2, taxed_attacker)]),
+        ];
+        let mut saw_team_maximum_only = false;
+        for (state, player, declaration) in cases {
+            let classified = validate_blockers_for_player_classified(
+                state,
+                player,
+                &declaration,
+                TeamMaximumCheck::Enforce,
+            );
+            let strict = validate_blockers_for_player(state, player, &declaration);
+            let relaxed = validate_blockers_for_player_hard_rules(state, player, &declaration);
+            assert_eq!(
+                strict.is_ok(),
+                classified.is_ok(),
+                "classified result must match strict acceptance: {declaration:?}"
+            );
+            match &classified {
+                Ok(()) => assert!(strict.is_ok()),
+                Err(BlockRefusal::HardRule(message)) => {
+                    assert!(strict.is_err());
+                    assert!(
+                        relaxed.is_err(),
+                        "a HardRule must be refused relaxed: {declaration:?}"
+                    );
+                    assert_eq!(strict.as_ref().err(), Some(message));
+                    assert_eq!(relaxed.as_ref().err(), Some(message));
+                }
+                Err(BlockRefusal::TeamMaximumOnly(message)) => {
+                    saw_team_maximum_only = true;
+                    assert!(strict.is_err());
+                    assert!(
+                        relaxed.is_ok(),
+                        "TeamMaximumOnly must be accepted relaxed: {declaration:?}"
+                    );
+                    assert_eq!(strict.as_ref().err(), Some(message));
+                }
+            }
+        }
+        assert!(
+            saw_team_maximum_only,
+            "cases must include a TeamMaximumOnly refusal"
+        );
+
+        // CR 509.1c + CR 805.10d: a shortfall no teammate can make up is a hard
+        // rule. P0 attacks P2 with Gaea's Protector ("This creature must be
+        // blocked if able."); P2 has one Grizzly Bears and P3 has no creatures.
+        // P2 declining leaves the requirement unmet and P3 cannot block, so the
+        // refusal is HardRule. With Oppressive Rays on the Bears ("Enchanted
+        // creature can't attack or block unless its controller pays {3}.") the
+        // block costs mana, nothing is obtainable for free, and declining is
+        // legal.
+        let lone_defender_board = |rays: bool| {
+            let mut board = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+            board.turn_number = 2;
+            board.active_player = PlayerId(0);
+            board.phase = Phase::DeclareBlockers;
+            let protector = create_creature(&mut board, PlayerId(0), "Gaea's Protector", 4, 2);
+            add_must_be_blocked(&mut board, protector);
+            let bears = create_creature(&mut board, PlayerId(2), "Grizzly Bears", 2, 2);
+            if rays {
+                let aura = create_creature(&mut board, PlayerId(0), "Oppressive Rays", 0, 0);
+                let tax = parse_static_line(
+                    "Enchanted creature can't attack or block unless its controller pays {3}.",
+                )
+                .expect("Oppressive Rays' block tax should parse");
+                let aura_obj = board.objects.get_mut(&aura).unwrap();
+                aura_obj.card_types.core_types = vec![CoreType::Enchantment];
+                aura_obj.attached_to = Some(bears.into());
+                aura_obj.static_definitions.push(tax);
+            }
+            board.combat = Some(CombatState {
+                attackers: vec![AttackerInfo::attacking_player(protector, PlayerId(2))],
+                ..Default::default()
+            });
+            board
+        };
+        let untaxed = lone_defender_board(false);
+        assert!(
+            matches!(
+                validate_blockers_for_player_classified(
+                    &untaxed,
+                    PlayerId(2),
+                    &[],
+                    TeamMaximumCheck::Enforce,
+                ),
+                Err(BlockRefusal::HardRule(_))
+            ),
+            "declining with no teammate able to block the Protector is a hard-rule refusal"
+        );
+        let taxed_by_rays = lone_defender_board(true);
+        assert!(
+            validate_blockers_for_player_classified(
+                &taxed_by_rays,
+                PlayerId(2),
+                &[],
+                TeamMaximumCheck::Enforce,
+            )
+            .is_ok(),
+            "with Oppressive Rays on the Bears no block is free, so declining is legal"
+        );
+    }
+
+    /// CR 805.10b + CR 508.1c + CR 508.1d: across repeated staged share handoffs
+    /// and failed-completion reopens on a coupled board (printed Caverns of
+    /// Despair + printed Juggernaut + two Grizzly Bears), the engine reuses its
+    /// cached board-dependent attacker-target support instead of re-running the
+    /// exact solver. A departure that removes Caverns of Despair invalidates the
+    /// cache, triggers a single recomputation, and lets all three creatures
+    /// attack cleanly.
+    #[test]
+    fn attack_target_support_reused_across_handoffs_and_reopens_and_invalidated_on_departure() {
+        use crate::game::engine::apply;
+        use crate::game::scenario::GameScenario;
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::actions::GameAction;
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::WaitingFor;
+        use crate::types::phase::Phase;
+        use crate::types::zones::Zone;
+
+        const P0: PlayerId = PlayerId(0);
+        const P1: PlayerId = PlayerId(1);
+        const P2: PlayerId = PlayerId(2);
+        const P3: PlayerId = PlayerId(3);
+
+        let db = crate::test_support::shared_card_db();
+        let mut format = FormatConfig::archenemy();
+        format.archenemy_player = Some(P0);
+        let mut sc = GameScenario::new_with_format(format, 4, 42);
+        sc.at_phase(Phase::PreCombatMain);
+        for player in [P0, P1, P2, P3] {
+            sc.with_library_top(player, &["Swamp"; 12]);
+        }
+        let bear_one = sc.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let bear_two = sc.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let juggernaut = sc.add_real_card(P2, "Juggernaut", Zone::Battlefield, db);
+        sc.add_real_card(P3, "Caverns of Despair", Zone::Battlefield, db);
+        let mut runner = sc.build();
+        runner.state_mut().archenemy = Some(P0);
+
+        // Advance to turn 3 heroes' pre-combat main phase.
+        for _ in 0..512 {
+            let state = runner.state();
+            if state.turn_number == 3
+                && state.active_player == P1
+                && state.phase == Phase::PreCombatMain
+                && matches!(state.waiting_for, WaitingFor::Priority { .. })
+            {
+                break;
+            }
+            match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } => {
+                    runner.pass_holding_team().expect("pass priority");
+                }
+                WaitingFor::DeclareAttackers { .. } => {
+                    runner
+                        .act(GameAction::DeclareAttackers {
+                            attacks: vec![],
+                            bands: vec![],
+                        })
+                        .expect("empty declaration");
+                }
+                WaitingFor::DiscardToHandSize {
+                    ref cards, count, ..
+                } => {
+                    let discards: Vec<ObjectId> = cards.iter().copied().take(*count).collect();
+                    runner
+                        .act(GameAction::SelectCards { cards: discards })
+                        .expect("discard down");
+                }
+                WaitingFor::ChooseDrawStepOrder { ref candidates, .. } => {
+                    runner
+                        .act(GameAction::ChooseDrawStepPlayer {
+                            player: candidates[0],
+                        })
+                        .expect("order draw");
+                }
+                other => panic!("unexpected prompt while advancing: {other:?}"),
+            }
+        }
+        assert_eq!(runner.state().turn_number, 3);
+
+        // Reset counter right before entering DeclareAttackers.
+        ATTACK_TARGET_SUPPORT_BUILDS.with(|count| count.set(0));
+        for _ in 0..64 {
+            if matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareAttackers { .. }
+            ) {
+                break;
+            }
+            runner
+                .pass_holding_team()
+                .expect("pass to declare attackers");
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { player, .. } if player == P1
+        ));
+        assert_eq!(
+            ATTACK_TARGET_SUPPORT_BUILDS.with(std::cell::Cell::get),
+            1,
+            "entering DeclareAttackers builds attacker-target support once"
+        );
+
+        // Two full failing cycles (4 handoffs + 2 reopens) must reuse the
+        // cached support with zero additional builds.
+        for cycle in 1..=2 {
+            apply(
+                runner.state_mut(),
+                P1,
+                GameAction::DeclareAttackers {
+                    attacks: vec![
+                        (bear_one, AttackTarget::Player(P0)),
+                        (bear_two, AttackTarget::Player(P0)),
+                    ],
+                    bands: vec![],
+                },
+            )
+            .expect("P1 stages two Bears into the cap");
+            apply(
+                runner.state_mut(),
+                P2,
+                GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+            )
+            .expect("P2 stages empty");
+            apply(
+                runner.state_mut(),
+                P3,
+                GameAction::DeclareAttackers {
+                    attacks: vec![],
+                    bands: vec![],
+                },
+            )
+            .expect("P3 empty share triggers reopen");
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::DeclareAttackers {
+                        player,
+                        reopened_reason: Some(_),
+                        ..
+                    } if player == P1
+                ),
+                "cycle {cycle} must reopen on P1 with a reason, got {:?}",
+                runner.state().waiting_for
+            );
+            assert_eq!(
+                ATTACK_TARGET_SUPPORT_BUILDS.with(std::cell::Cell::get),
+                1,
+                "cycle {cycle} handoffs and reopen must reuse cached support"
+            );
+        }
+
+        // Removing Caverns of Despair via P3's concession changes legality
+        // inputs and must invalidate and recompute support once.
+        apply(
+            runner.state_mut(),
+            P3,
+            GameAction::Concede { player_id: P3 },
+        )
+        .expect("P3 concedes and removes Caverns of Despair");
+        assert_eq!(
+            ATTACK_TARGET_SUPPORT_BUILDS.with(std::cell::Cell::get),
+            2,
+            "legality-changing departure must recompute attacker-target support once"
+        );
+
+        // All three creatures can now attack together, reusing the post-departure support.
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::DeclareAttackers {
+                attacks: vec![
+                    (bear_one, AttackTarget::Player(P0)),
+                    (bear_two, AttackTarget::Player(P0)),
+                ],
+                bands: vec![],
+            },
+        )
+        .expect("P1 stages both Bears");
+        apply(
+            runner.state_mut(),
+            P2,
+            GameAction::DeclareAttackers {
+                attacks: vec![(juggernaut, AttackTarget::Player(P0))],
+                bands: vec![],
+            },
+        )
+        .expect("P2 completes with Juggernaut");
+        assert_eq!(
+            ATTACK_TARGET_SUPPORT_BUILDS.with(std::cell::Cell::get),
+            2,
+            "post-departure handoff must reuse the recomputed support"
+        );
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        let attackers: Vec<(ObjectId, AttackTarget)> = runner
+            .state()
+            .combat
+            .as_ref()
+            .expect("combat state after declaration")
+            .attackers
+            .iter()
+            .map(|info| (info.object_id, info.attack_target))
+            .collect();
+        assert_eq!(attackers.len(), 3, "all three attack: {attackers:?}");
     }
 }

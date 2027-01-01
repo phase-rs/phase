@@ -1,0 +1,21 @@
+Frozen v0.148.0 save for #10187 (resolution-state wire version 26).
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_148_0/flock_first_keep_prompt.json.gz
+  gzip size: 105606 bytes
+  gzip SHA-256: 82665b1f5e069cb4ede02cb4e62ee039478cf543305c531b3c7c06a62d505e21
+  JSON size: 483168 bytes
+  JSON SHA-256: 1bca9dcdebd4a0d472074bd0cdecc60d5810cf42f7f40ce3399ab38c2a59e223
+  compressed with `gzip -9n` (deterministic header: mtime 0, no original name).
+
+State: P0 controls Krark's Thumb and resolves Flock of Rabid Sheep with X = 2. The
+  save is at the keep prompt for the first pair, which the released engine offered
+  before the second flip:
+  {"type":"CoinFlipKeepChoice","data":{"player":0,"results":[true,false],"keep_count":1}}
+  The released engine's second pair, from the RNG position in the save, was
+  [false, false].
+
+Writer: `PersistedGameState::capture(state)` after `state.capture_rng_word_pos()`,
+  serialized with serde_json::to_string.
+
+Commit, command, output and generator source: ../coin_flips_v0_148_v12.provenance,
+  first game. Never regenerate it with a newer engine.

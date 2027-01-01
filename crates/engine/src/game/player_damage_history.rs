@@ -74,7 +74,7 @@ fn pool_readers(db: &CardDatabase) -> &[(String, Findings)] {
             .filter_map(|(key, face)| {
                 let scan = ReaderScan::default();
                 scan.face(face);
-                // CR 707.2 + CR 722.2b: the copy carries a prepare spell,
+                // CR 707.2 + CR 723.2b: the copy carries a prepare spell,
                 // but it does not acquire an arbitrary second face.
                 if let Some(prepare) = printed_prepare_face(db, face) {
                     scan.back(&prepare);
@@ -344,24 +344,14 @@ impl ReaderScan {
     }
 
     fn printed(&self, db: &CardDatabase, identity: &PrintedCardRef) {
-        if let Some(face) = db.get_face_by_printed_ref(identity) {
+        for face in super::printed_cards::printed_ref_faces(db, identity) {
             self.face(face);
-        }
-        if let Some(other) = db.get_other_face_by_printed_ref(identity) {
-            self.face(other);
         }
     }
 
     fn outside(&self, face: &CardFace, db: Option<&CardDatabase>) {
-        self.face(face);
-        if let Some(db) = db {
-            if let Some(identity) = super::printed_cards::printed_ref_from_face(face) {
-                self.printed(db, &identity);
-            } else if let Some(rules) = db.get_by_name(&face.name) {
-                for current in crate::database::synthesis::layout_faces(&rules.layout) {
-                    self.face(current);
-                }
-            }
+        for face in super::printed_cards::outside_card_faces(face, db) {
+            self.face(face);
         }
     }
 

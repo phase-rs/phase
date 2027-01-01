@@ -57,6 +57,55 @@ pub(crate) fn looked_at_controller_library_cards(
         .collect()
 }
 
+/// CR 400.7j + CR 608.2g: "the discarded card" names the public arrival
+/// of this discard. Both the offer and the cast must use that exact card.
+/// An empty binding bars fallback to another card from the chain.
+pub(super) fn bind_discarded_cast(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<Box<ResolvedAbility>> {
+    use crate::game::game_object::ObjectIncarnationRefExt;
+    use crate::types::identifiers::{ObjectIncarnationRef, TrackedSetId};
+
+    let Effect::CastFromZone {
+        target:
+            TargetFilter::TrackedSetFiltered {
+                id: TrackedSetId(0),
+                filter,
+                caused_by: Some(ThisWayCause::Discarded),
+            },
+        driver,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    if !driver.is_during_resolution()
+        || !is_free_immediate_cast(&ability.effect)
+        || **filter != TargetFilter::Any
+    {
+        return None;
+    }
+
+    // CR 400.2 + CR 400.7: even a revealed library is hidden. Check the
+    // successor of the hand departure so a later move invalidates the cast.
+    let card = super::settled_discard_departure(state).and_then(|record| {
+        let arrival = record.recorded_zone_change_successor()?;
+        let object = state.objects.get(&arrival.object_id)?;
+        (object.zone == record.to_zone
+            && !object.face_down
+            && ObjectIncarnationRef::from_object(object) == arrival)
+            .then_some(TargetRef::Object(arrival.object_id))
+    });
+    Some(super::rebound_ability(ability, |bound| {
+        *bound
+            .effect
+            .target_filter_mut()
+            .expect("CastFromZone filter") = TargetFilter::ParentTarget;
+        bound.set_unpinned_targets(card.into_iter().collect());
+    }))
+}
+
 /// CR 608.2c + CR 115.1: Bind a tracked-set cast anaphor ("you may cast the
 /// exiled cards this turn") from the published set ITSELF, not from
 /// `ability.targets`.
@@ -94,7 +143,7 @@ fn tracked_set_cast_candidates(
     target_filter: &TargetFilter,
     window_bounds: Option<ResolutionCastWindow>,
 ) -> Vec<ObjectId> {
-    // CR 712.11c: bind membership and producer provenance before looking at
+    // CR 712.8c: bind membership and producer provenance before looking at
     // spell characteristics. The cast window tests the chosen face instead.
     let membership_filter = match target_filter {
         TargetFilter::TrackedSetFiltered { id, caused_by, .. } if window_bounds.is_some() => {
@@ -176,7 +225,7 @@ fn tracked_set_cast_candidates(
     if !state.tracked_object_sets.contains_key(&id) {
         return Vec::new();
     }
-    // CR 730.3c: the members, then the components this cast reader finds (D2, D7, D4).
+    // CR 731.3c: the members, then the components this cast reader finds (D2, D7, D4).
     let members =
         crate::game::merge::tracked_set_found_objects(state, id, Some(ability), caused_by);
     let mut seen = HashSet::new();
@@ -374,7 +423,7 @@ fn compute_hand_pick_eligible(
                     *id,
                     &face_policy,
                 )
-                .count()
+                .printed_face_count()
                     != 0;
             }
             crate::game::filter::matches_target_filter(state, *id, target_filter, &ctx)
@@ -465,7 +514,7 @@ pub(crate) fn stash_declined_cast_fallback(
 /// whole ability, so the instruction is re-stashed as the pending
 /// continuation, unperformed: the commit-point latch in
 /// `finalize_cast_with_phyrexian_choices_inner` marks it performed once the
-/// spell is cast (CR 601.2i), and a cast that is undone (CR 733.1) or rejected
+/// spell is cast (CR 601.2i), and a cast that is undone (CR 734.1) or rejected
 /// never reaches it. Consumed cast riders
 /// before it (enters-with-counter, gains-modifications, the "exile it instead"
 /// graveyard redirect) are skipped: they are cast metadata, not instructions.
@@ -535,6 +584,41 @@ fn is_free_immediate_graveyard_pick(ability: &ResolvedAbility) -> bool {
             &ability.effect,
             Effect::CastFromZone { target, .. } if target.extract_in_zone() == Some(Zone::Graveyard)
         )
+}
+
+/// The zone a resolving spell's "you may cast a spell from ... without paying its
+/// mana cost" picks its card from, when that card is chosen as the spell resolves
+/// (Baral's Expertise, Sorcerous Squall). `None` for a spell that offers a specific
+/// card (Knowledge Exploitation, Memory Plunder's target).
+pub(crate) fn resolution_pick_zone(spell: &ResolvedAbility) -> Option<Zone> {
+    std::iter::successors(Some(spell), |node| node.sub_ability.as_deref()).find_map(|node| {
+        let Effect::CastFromZone { target, .. } = &node.effect else {
+            return None;
+        };
+        let zone = target.extract_in_zone()?;
+        let picks = match zone {
+            Zone::Hand => is_free_immediate_cast(&node.effect),
+            Zone::Graveyard => is_free_immediate_graveyard_pick(node),
+            _ => false,
+        };
+        picks.then_some(zone)
+    })
+}
+
+/// CR 109.5 + CR 608.2d: the cards an open pick offers its controller now. The
+/// stashed instruction is the one [`open_private_zone_cast_selection`] raised the
+/// prompt with.
+pub(crate) fn current_pick_candidates(
+    state: &GameState,
+    stash: &ResolvedAbility,
+    source_zone: Zone,
+) -> Vec<ObjectId> {
+    match &stash.effect {
+        Effect::CastFromZone { target, .. } => {
+            compute_hand_pick_eligible(state, stash, target, source_zone)
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// CR 608.2d: A player can't choose an impossible option. An optional
@@ -639,6 +723,7 @@ fn open_private_zone_cast_selection(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     });
     Ok(())
 }
@@ -688,29 +773,39 @@ fn private_zone_pick_stash(
     (stash, stored_filter)
 }
 
-/// CR 608.2d: whether `card` could be cast right now by the immediate
-/// resolution cast `ability` describes, previewed on an isolated clone of the
-/// projection's flushed baseline. Shared by every resolution-time pick so a
-/// card the caster could not cast is never offered.
+/// CR 608.2d + CR 601.2b + CR 601.2h: whether `card` could be cast right now
+/// by the immediate resolution cast `ability` describes, previewed on an
+/// isolated clone of the projection's flushed baseline. Shared by every
+/// resolution-time pick so a card the caster could not cast is never offered.
+/// A required additional cost with no payable non-mana part cannot be paid, so
+/// the cast is impossible and the card is not offered; nor is one cast for an
+/// alternative cost, or for free, whose total mana can't be paid at the lowest X it
+/// allows (`spell_face_legality`). A printed mana cost is left to payment.
 fn resolution_cast_is_possible(
     projection: &crate::game::casting::ResolutionCastProjection,
     ability: &ResolvedAbility,
     card: ObjectId,
 ) -> bool {
-    projection
-        .with_flushed_baseline(|baseline| private_resolution_cast_request(baseline, ability, card))
-        .is_some_and(|request| {
+    projection.with_flushed_baseline(|baseline| {
+        crate::game::casting_costs::resolution_required_residual_passes_before_targets(
+            baseline,
+            ability.controller,
+            card,
+        ) && private_resolution_cast_request(baseline, ability, card).is_some_and(|request| {
             projection
                 .spell_face_legality(ability.controller, card, &request)
                 .count()
                 != 0
         })
+    })
 }
 
-/// CR 608.2d: whether the immediate free cast `ability` describes could cast
-/// `card` right now, with the instruction's cap frozen as the cast will read
-/// it. The optional-effect offer uses this so an impossible cast is never
-/// offered and declining routes the card to its not-cast instruction.
+/// CR 608.2d: whether the immediate resolution cast `ability` describes could
+/// cast `card` right now, with the instruction's cap frozen as the cast will
+/// read it. Covers both free and paid (`FullCost`/`Alternative`) immediate
+/// casts; used by optional-effect feasibility probes and the paid single-card
+/// offer so an impossible cast is never offered. A free cast [`resolve`] makes now
+/// whatever the driver ([`free_cast_resolves_now`]) is judged as one made now.
 pub(crate) fn immediate_resolution_cast_is_possible(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -718,8 +813,76 @@ pub(crate) fn immediate_resolution_cast_is_possible(
 ) -> bool {
     let mut stash = ability.clone();
     snapshot_cast_from_zone_constraint_into_effect(state, ability, &mut stash);
+    if free_cast_resolves_now(ability, state.objects.get(&card)) {
+        if let Effect::CastFromZone { driver, .. } = &mut stash.effect {
+            *driver = crate::types::ability::CastFromZoneDriver::DuringResolution;
+        }
+    }
     let projection = crate::game::casting::ResolutionCastProjection::new(state);
     resolution_cast_is_possible(&projection, &stash, card)
+}
+
+/// CR 608.2g: whether a free instruction bound to the single card `object` casts it (or,
+/// for a Play instruction, plays it) as the ability resolves: the `DuringResolution`
+/// driver, and any instruction with no duration for a card in a graveyard. The one
+/// routing authority of [`resolve`] and the optional-effect feasibility probe.
+fn free_cast_resolves_now(
+    ability: &ResolvedAbility,
+    object: Option<&crate::game::game_object::GameObject>,
+) -> bool {
+    let Effect::CastFromZone {
+        without_paying_mana_cost: true,
+        alt_ability_cost: None,
+        driver,
+        duration,
+        mode,
+        ..
+    } = &ability.effect
+    else {
+        return false;
+    };
+    let driver_free_cast = driver.is_during_resolution()
+        && !(mode.is_play()
+            && object.map(resolution_play_route)
+                == Some(ResolutionPlayRoute::LingeringFaceElection));
+    let immediate_graveyard_free_cast =
+        duration.is_none() && object.is_some_and(|object| object.zone == Zone::Graveyard);
+    driver_free_cast || immediate_graveyard_free_cast
+}
+
+/// CR 608.2d + CR 118.9d: whether `ability` would have its single bound `card` cast for
+/// free now, and that cast can't be made: no legal target, a prohibition, or a total cost
+/// (Sphere of Resistance) the player can't pay. The free casts [`resolve`] makes another
+/// way answer `false`: a window or a private pick filters its own cards, and a copy
+/// already on the stack isn't cast through a permission.
+pub(crate) fn single_free_cast_is_impossible(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    card: ObjectId,
+) -> bool {
+    let (Effect::CastFromZone { target, driver, .. }, Some(object)) =
+        (&ability.effect, state.objects.get(&card))
+    else {
+        return false;
+    };
+    let looked_at_pick = object.zone == Zone::Library && target.references_exiled_by_source();
+    free_cast_resolves_now(ability, Some(object))
+        && driver.window_bounds().is_none()
+        && cast_slot_group(ability).is_empty()
+        && !looked_at_pick
+        && !is_stack_spell_copy(state, card)
+        && !immediate_resolution_cast_is_possible(state, ability, card)
+}
+
+/// CR 310.12b + CR 608.2c: the card a self-referential instruction ("you may cast it")
+/// binds when it has no object target: the ability's source (Suspend, a defeated Siege).
+pub(crate) fn self_ref_card(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target: &TargetFilter,
+) -> Option<ObjectId> {
+    (matches!(target, TargetFilter::SelfRef) && ability.self_ref_is_current(state))
+        .then_some(ability.source_id)
 }
 
 /// CR 607.2a + CR 608.2g: Offer one card of the source's linked exile for a
@@ -793,6 +956,7 @@ fn open_linked_exile_cast_selection(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     });
     Ok(())
 }
@@ -813,6 +977,8 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    let discarded = bind_discarded_cast(state, ability);
+    let ability = discarded.as_deref().unwrap_or(ability);
     let (
         target_filter,
         without_paying,
@@ -912,7 +1078,9 @@ pub fn resolve(
     // Mirrors the existing "No targets resolved — nothing to cast" exit below,
     // including its `EffectKind::CastFromZone` literal, so both no-op paths emit
     // the same event.
-    if ability.pinned_object_targets_all_stale(state) {
+    if (discarded.is_some() && target_ids.is_empty())
+        || ability.pinned_object_targets_all_stale(state)
+    {
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::CastFromZone,
             source_id: ability.source_id,
@@ -1096,10 +1264,21 @@ pub fn resolve(
                 }
             };
             target_ids.retain(|id| {
-                crate::game::casting::resolution_spell_face_admission(state, *id, &face_policy)
-                    .count()
-                    != 0
-                    || land_admission(state, *id, &face_policy)
+                let spell =
+                    crate::game::casting::resolution_spell_face_admission(state, *id, &face_policy);
+                // CR 719.3: a grant for later doesn't offer the prototyped form, so
+                // `LingeringPermission` must not admit a card for that form alone.
+                // `DuringResolution` also grants for later when several cards are
+                // bound (`single_resolution_card`). That grant keeps the mana value
+                // limit, which still refuses a normal form over it.
+                let castable = match driver {
+                    crate::types::ability::CastFromZoneDriver::ResolutionWindow { .. }
+                    | crate::types::ability::CastFromZoneDriver::DuringResolution => spell.count(),
+                    crate::types::ability::CastFromZoneDriver::LingeringPermission { .. } => {
+                        spell.printed_face_count()
+                    }
+                };
+                castable != 0 || land_admission(state, *id, &face_policy)
             });
         }
     }
@@ -1180,11 +1359,8 @@ pub fn resolve(
     // Siege defeat and Suspend self-cast triggers), fall back to the source
     // directly so the card can be cast during resolution rather than silently
     // staying in exile.
-    if target_ids.is_empty()
-        && matches!(target_filter, TargetFilter::SelfRef)
-        && ability.self_ref_is_current(state)
-    {
-        target_ids = vec![ability.source_id];
+    if target_ids.is_empty() {
+        target_ids.extend(self_ref_card(state, ability, target_filter));
     }
 
     if target_ids.is_empty() {
@@ -1299,7 +1475,7 @@ pub fn resolve(
     // the ability resolves — cast if it is a spell, played as a land if it is a
     // land — never deferred to a later priority window ("You can't play it later
     // in the turn", Djinn of Wishes ruling). `resolution_play_route` picks the
-    // route per card. CR 712.11b + CR 712.12: a spell//land modal card takes the
+    // route per card. CR 712.8b + CR 712.9: a spell//land modal card takes the
     // resolution-owned face election (`ResolutionPlayRoute::ElectFace`): the
     // player casts its spell face or plays its land face, each by its own
     // legality. A land//land modal card keeps the lingering grant
@@ -1313,11 +1489,6 @@ pub fn resolve(
         .filter(|_| mode.is_play())
         .and_then(|id| state.objects.get(&id))
         .map(resolution_play_route);
-    let driver_free_cast = driver.is_during_resolution()
-        && without_paying
-        && alt_ability_cost.is_none()
-        && single_card.is_some()
-        && play_route != Some(ResolutionPlayRoute::LingeringFaceElection);
 
     // CR 608.2g: A targeted immediate free-cast of a card in a graveyard must
     // be driven DURING resolution — the controller chooses whether to cast as
@@ -1337,15 +1508,10 @@ pub fn resolve(
     //
     // `play_route` is never `LingeringFaceElection` here: this gate requires the
     // Graveyard, which `resolution_play_route` excludes from that route by
-    // construction.
-    let immediate_graveyard_free_cast = without_paying
-        && alt_ability_cost.is_none()
-        && duration.is_none()
-        && target_ids.len() == 1
-        && state
-            .objects
-            .get(&target_ids[0])
-            .is_some_and(|obj| obj.zone == Zone::Graveyard);
+    // construction. Both gates (`driver_free_cast` and `immediate_graveyard_free_cast`)
+    // live in `free_cast_resolves_now`.
+    let free_cast_now =
+        single_card.is_some_and(|id| free_cast_resolves_now(ability, state.objects.get(&id)));
 
     // CR 608.2g + CR 609.4b: paid during-resolution cast of a CHOSEN target. The
     // caster pays the real printed cost as the granting ability resolves; the mana
@@ -1441,6 +1607,16 @@ pub fn resolve(
         if paid_alternative_cost.is_some()
             && (additional_cost.is_some() || mana_spend_permission.is_some())
         {
+            return Ok(());
+        }
+        // CR 608.2d + CR 305.1 + CR 601.2c: A player can't choose an option that's
+        // illegal or impossible. A land is never a spell, a spell with no legal target
+        // or under a casting prohibition/restriction cannot be cast — so no offer
+        // opens, the instruction casts nothing, and the chained "If you don't"
+        // directive runs from the decline path. Probe on the same resolution-cast
+        // projection the cast itself uses; paying the cost is judged at accept
+        // (this does not test mana affordability, matching every paid offer).
+        if !immediate_resolution_cast_is_possible(state, ability, target_ids[0]) {
             return Ok(());
         }
         // Mint before publishing the offer. The ID is cleanup authority, not a
@@ -1559,7 +1735,7 @@ pub fn resolve(
         );
     }
 
-    if driver_free_cast || immediate_graveyard_free_cast {
+    if free_cast_now {
         // CR 608.2g: both gates require `alt_ability_cost.is_none()`, so the
         // pre-targeted free-cast path never carries a borrowed keyword cost —
         // The Face of Boe (alt=Some) reaches the hand-pick path instead.
@@ -1571,7 +1747,7 @@ pub fn resolve(
             Some(ResolutionPlayRoute::PlayLand) => {
                 play_land_during_resolution_instruction(state, ability, target_ids[0], events)
             }
-            // CR 701.18b + CR 712.11b + CR 712.12: a spell//land modal card
+            // CR 701.18b + CR 712.8b + CR 712.9: a spell//land modal card
             // elects its spell face or its land face under a Play policy.
             Some(ResolutionPlayRoute::ElectFace) => {
                 let request =
@@ -1778,18 +1954,18 @@ pub(crate) fn single_resolution_card(target_ids: &[ObjectId]) -> Option<ObjectId
 /// CR 701.18b: how a free single-card Play instruction executes for one card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResolutionPlayRoute {
-    /// CR 608.2g: cast as a spell during resolution (CR 712.8a: by the face it
+    /// CR 608.2g: cast as a spell during resolution (CR 712.6a: by the face it
     /// has where it is).
     CastSpell,
     /// CR 305.2a + CR 305.9: played as a land during resolution.
     PlayLand,
-    /// CR 701.18b + CR 712.11b + CR 712.12: a spell//land modal DFC (nonland
+    /// CR 701.18b + CR 712.8b + CR 712.9: a spell//land modal DFC (nonland
     /// front face, modal land back face), in any zone. The player elects the
     /// spell face (cast during resolution, CR 608.2g) or the land face (played
     /// during resolution, CR 305.2a), each by its own legality
     /// ([`resolution_play_face_legality`]).
     ElectFace,
-    /// CR 712.12: a land//land modal DFC (front face and back face both lands),
+    /// CR 712.9: a land//land modal DFC (front face and back face both lands),
     /// whose land face the player may choose, bound in any zone the lingering
     /// grant serves (exiled Hideaway card in place; library-revealed Djinn-class
     /// card delivered to exile by `grant_lingering_permissions`). The single-card
@@ -1804,7 +1980,7 @@ pub(crate) enum ResolutionPlayRoute {
     LingeringFaceElection,
 }
 
-/// CR 701.18b + CR 712.8a + CR 712.12: the one per-card dispatch authority for a
+/// CR 701.18b + CR 712.6a + CR 712.9: the one per-card dispatch authority for a
 /// free single-card Play instruction, read by both [`resolve`] and the
 /// optional-effect feasibility probe so they cannot disagree.
 pub(crate) fn resolution_play_route(
@@ -1814,7 +1990,7 @@ pub(crate) fn resolution_play_route(
         .card_types
         .core_types
         .contains(&crate::types::card_type::CoreType::Land);
-    // CR 712.12: zone-independent except the Graveyard (see the variant doc),
+    // CR 712.9: zone-independent except the Graveyard (see the variant doc),
     // and land//land only — the front face must also be a Land.
     if obj.zone != Zone::Graveyard
         && front_is_land
@@ -1824,7 +2000,7 @@ pub(crate) fn resolution_play_route(
     } else if front_is_land {
         ResolutionPlayRoute::PlayLand
     } else if crate::game::engine::modal_land_face_election_available(obj) {
-        // CR 712.12: a nonland front with a modal land back face, in any zone.
+        // CR 712.9: a nonland front with a modal land back face, in any zone.
         ResolutionPlayRoute::ElectFace
     } else {
         ResolutionPlayRoute::CastSpell
@@ -2288,7 +2464,7 @@ fn private_resolution_cast_request(
     let constraint = constraint.or_else(|| effective_cast_from_zone_constraint(ability));
     // A private pick stays a spell-only election (CR 601.2): the land face of a
     // picked spell//land card is out of this route's scope.
-    Some(resolution_cast_request_for_single_target(
+    let mut request = resolution_cast_request_for_single_target(
         state,
         ability,
         card,
@@ -2296,7 +2472,15 @@ fn private_resolution_cast_request(
         cast_transformed,
         cost,
         crate::types::ability::CardPlayMode::Cast,
-    ))
+    );
+    // CR 734.1 + CR 608.2c: a library pick whose cast is undone is part of "the
+    // rest", even when it was the only card looked at or revealed. A direct
+    // "cast that card" isn't a pick, and its card stays where it was.
+    if state.objects.get(&card)?.zone == Zone::Library {
+        request.cleanup.reject_action =
+            crate::types::ability::ResolutionMvRejectAction::BottomWithMisses;
+    }
+    Some(request)
 }
 
 /// CR 608.2h: Freeze the effective mana-value gate of a hand-pick `CastFromZone`
@@ -2473,7 +2657,13 @@ fn freeze_resolution_controller_ref(
     ability: &ResolvedAbility,
     controller: crate::types::ability::ControllerRef,
 ) -> crate::types::ability::ControllerRef {
-    if matches!(controller, crate::types::ability::ControllerRef::Opponent) {
+    // CR 109.5: "you" and "an opponent" are read from the controller the policy is
+    // stored with. A resolving spell's controller can change while its offer is open
+    // (the player who took control of it leaves), and "your hand" is then theirs.
+    if matches!(
+        controller,
+        crate::types::ability::ControllerRef::You | crate::types::ability::ControllerRef::Opponent
+    ) {
         return controller;
     }
     crate::game::filter::controller_ref_player(
@@ -2598,19 +2788,62 @@ fn effective_cast_from_zone_constraint(
     })
 }
 
-/// CR 707.10 + CR 608.2g: A `CopySpell` that put a spell copy onto the stack
-/// (Isochron Scepter / Spellbinder) is not yet cast. A chained `CastFromZone {
-/// ParentTarget, DuringResolution }` completes that cast without moving zones.
+/// CR 707.12 + CR 608.2g: whether the card to cast is an uncast copy that already
+/// is on the stack. The copy of an exiled card (Isochron Scepter, Spellbinder) is
+/// created in exile and cast from there. Earlier versions put it onto the stack
+/// first, and a game saved between that copy and its cast finishes the cast here.
+/// So does a copy whose source the parser doesn't bind to an exiled card (Reversal
+/// of Fortune, Arcane Savant, Niv-Mizzet's Diary).
 fn is_stack_spell_copy(state: &GameState, object_id: ObjectId) -> bool {
     state.objects.get(&object_id).is_some_and(|obj| {
         obj.zone == Zone::Stack && state.stack.iter().any(|entry| entry.id == object_id)
     })
 }
 
-/// CR 707.10 + CR 118.9: Finish casting a spell copy that `CopySpell` already
-/// placed on the stack — emit `SpellCast`, open CR 707.10c retarget selection
-/// when needed, and do not route through `initiate_cast_during_resolution`
-/// (Stack is not a castable origin zone).
+/// CR 707.12 + CR 704.5e: an earlier version put the copy of an exiled card onto the stack
+/// before asking whether to cast it. In a game saved at that question, a declined copy was
+/// never cast, and ceases to exist. The question names the copy (Isochron Scepter), or was
+/// asked for "any number of the copies" without naming one (Arcane Bombardment, saved with
+/// `target: Any`); those copies are the ones of the cards exiled with the source. A copy of a spell (CR 707.10) comes from the stack, not from exile, and stays.
+pub(super) fn cease_declined_stack_copy(state: &mut GameState, ability: &ResolvedAbility) {
+    let Effect::CastFromZone {
+        target: target @ (TargetFilter::ParentTarget | TargetFilter::Any),
+        ..
+    } = &ability.effect
+    else {
+        return;
+    };
+    let linked: Vec<&str> =
+        crate::game::players::linked_exile_cards_for_source(state, ability.source_id)
+            .iter()
+            .filter_map(|link| state.objects.get(&link.exiled_id))
+            .map(|card| card.name.as_str())
+            .collect();
+    let copies_a_linked_card = |id: &ObjectId| {
+        matches!(target, TargetFilter::Any) && linked.contains(&state.objects[id].name.as_str())
+    };
+    let uncast = state.stack.iter().map(|entry| entry.id).filter(|id| {
+        state.objects.get(id).is_some_and(|object| {
+            object.zone == Zone::Stack
+                && object.controller == ability.controller
+                && object.cast_occurrence.is_none()
+                && object
+                    .copied_from_zone
+                    .is_some_and(|origin| origin.zone == Zone::Exile)
+        })
+    });
+    let declined: Vec<ObjectId> = uncast
+        .filter(|id| copies_a_linked_card(id) || ability.targets.contains(&TargetRef::Object(*id)))
+        .collect();
+    for copy in declined {
+        crate::game::effects::prepare::cleanup_failed_prepared_copy_cast(state, copy);
+    }
+}
+
+/// CR 707.12 + CR 118.9: Finish casting a copy that an earlier version already
+/// placed on the stack (see `is_stack_spell_copy`) — emit `SpellCast`, open the
+/// target selection when needed, and do not route through
+/// `initiate_cast_during_resolution` (Stack is not a castable origin zone).
 fn cast_stack_spell_copy_during_resolution(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -2667,15 +2900,20 @@ fn cast_stack_spell_copy_during_resolution(
     // synthesis (notably multiple Ripple grants) after the event is recorded.
     crate::game::casting::snapshot_cast_spell_keywords(state, ability.controller, copy_id);
 
-    if crate::game::effects::prepare::open_copy_target_selection(
+    match crate::game::effects::prepare::open_copy_target_selection(
         state,
         copy_id,
         ability.controller,
         None,
-    )
-    .map_err(EffectError::InvalidParam)?
-    {
-        return Ok(());
+    ) {
+        Ok(true) => return Ok(()),
+        Ok(false) => {}
+        // CR 601.2c + CR 704.5e: a copy whose targets can't be announced isn't cast, and
+        // ceases to exist.
+        Err(_) => {
+            crate::game::effects::prepare::cleanup_failed_prepared_copy_cast(state, copy_id);
+            return Ok(());
+        }
     }
     // CR 707.12 + CR 601.2i: with no target to announce, the copy is cast now;
     // otherwise it becomes cast when its announcement walk completes.
@@ -2728,7 +2966,7 @@ fn cast_single_target_during_resolution(
     cast_resolution_request_during_resolution(state, ability, card, request, events)
 }
 
-/// CR 701.18b + CR 712.11b + CR 712.12: the free resolution-time election for
+/// CR 701.18b + CR 712.8b + CR 712.9: the free resolution-time election for
 /// a spell//land modal card under a no-duration Play instruction. The policy
 /// carries `CardPlayMode::Play`, so the election admits the land face as well
 /// as the spell face. `resolve`'s `ElectFace` dispatch and the feasibility
@@ -2757,7 +2995,7 @@ fn resolution_play_request_for_single_target(
     )
 }
 
-/// CR 701.18b + CR 712.11c + CR 712.12: every legal face of `card` under the
+/// CR 701.18b + CR 712.8c + CR 712.9: every legal face of `card` under the
 /// free Play election `resolve` would open for it. The one per-card authority
 /// shared by `resolve` (through the same request builder) and the
 /// optional-effect feasibility probe, so they cannot disagree about which
@@ -2788,8 +3026,9 @@ fn resolution_cast_request_for_single_target(
     play_mode: crate::types::ability::CardPlayMode,
 ) -> crate::game::casting::ResolutionCastRequest {
     // CR 702.62a's "if you don't, it remains exiled" disposition is `RemainExiled`
-    // for targeted single-card free casts. A library-peek pick instead bottoms
-    // its declined hit with all unchosen looked-at cards (CR 401.4).
+    // for targeted single-card free casts. A card with other looked-at cards
+    // instead goes to the bottom with them, and so does every library pick
+    // (`private_resolution_cast_request`).
     let exiled_misses = if state
         .objects
         .get(&card)
@@ -2889,7 +3128,7 @@ fn cast_resolution_request_during_resolution(
             .map_err(|e| EffectError::InvalidParam(e.to_string()))?;
             state.set_waiting_for(next);
         }
-        // CR 712.12 + CR 305.2a: the land face is the only legal face of a
+        // CR 712.9 + CR 305.2a: the land face is the only legal face of a
         // Play election, so it is played as the instruction resolves.
         crate::game::casting::ResolutionElectionInitiation::PlayLandFace { cleanup, face } => {
             let commit = crate::game::engine_resolution_choices::play_resolution_land_face(
@@ -2921,7 +3160,7 @@ fn cast_resolution_request_during_resolution(
 /// Thranduil's Decree goes to its owner's graveyard (CR 701.6a) and is not
 /// published as "exiled this way". Asked once because the answer is not
 /// stable over the resolution: an Adventure or Omen spell has its creature
-/// face restored right after the destination is chosen (CR 715.4 / CR 720.4,
+/// face restored right after the destination is chosen (CR 716.4 / CR 721.4,
 /// via `restores_front_face_after_stack_exit`).
 ///
 /// Asked of the concrete object rather than through `evaluate_condition`: that
@@ -3578,16 +3817,17 @@ mod tests {
     use crate::game::zones::create_object;
     use crate::types::ability::{
         CardPlayMode, CastFromZoneDriver, CastPermissionConstraint, Comparator, ControllerRef,
-        Effect, EffectOutcomeSignal, FilterProp, LibraryPosition, ObjectScope, PtStat,
+        Effect, EffectOutcomeSignal, FilterProp, LibraryPosition, ObjectScope, PtStat, PtValue,
         PtValueScope, QuantityExpr, QuantityRef, ResolutionCastWindow, TargetChoiceTiming,
         TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
     };
     use crate::types::actions::GameAction;
-    use crate::types::card::LayoutKind;
-    use crate::types::card_type::CoreType;
+    use crate::types::card::{CardFace, LayoutKind};
+    use crate::types::card_type::{CardType, CoreType, Supertype};
     use crate::types::counter::CounterMatch;
     use crate::types::game_state::{ExileLink, ExileLinkKind, WaitingFor};
     use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
+    use crate::types::mana::ManaCostShard;
     use crate::types::player::PlayerId;
 
     fn make_test_state() -> GameState {
@@ -4858,7 +5098,7 @@ mod tests {
             obj.base_card_types = obj.card_types.clone();
             obj.mana_cost = MC::generic(7);
             obj.keywords.push(Keyword::Suspend {
-                count: 0,
+                count: crate::types::keywords::SuspendCount::Fixed(0),
                 cost: MC::zero(),
             });
             obj.base_keywords = obj.keywords.clone();
@@ -4910,45 +5150,31 @@ mod tests {
         );
     }
 
-    /// CR 707.10 + CR 608.2g (issue #4792): Isochron Scepter copies an imprinted
-    /// instant onto the stack, then a chained `CastFromZone { ParentTarget,
-    /// DuringResolution }` completes the free cast. The copy must not be routed
-    /// through `initiate_cast_during_resolution` — Stack is not a castable zone.
-    #[test]
-    fn stack_spell_copy_parent_target_casts_without_zone_move() {
+    /// The state of `state` in such a save: a card with "deals 2 damage to `target`" in exile, its
+    /// uncast copy on the stack, and the instruction that casts the copy.
+    fn exiled_card_with_a_copy_on_the_stack(
+        state: &mut GameState,
+        target: TargetFilter,
+    ) -> (ObjectId, ObjectId, ResolvedAbility) {
         use std::sync::Arc;
 
         use crate::game::effects::copy_spell;
         use crate::types::ability::{
             AbilityDefinition, AbilityKind, CopyRetargetPermission, QuantityExpr,
         };
-        use crate::types::game_state::{StackEntry, StackEntryKind};
 
-        let mut state = make_test_state();
         let scepter_id = ObjectId(5);
-        let target_creature = create_object(
-            &mut state,
-            CardId(99),
-            PlayerId(1),
-            "Grizzly Bears".to_string(),
-            Zone::Battlefield,
-        );
-        {
-            let obj = state.objects.get_mut(&target_creature).unwrap();
-            obj.card_types.core_types.push(CoreType::Creature);
-        }
-
         let imprint_spell = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::DealDamage {
                 amount: QuantityExpr::Fixed { value: 2 },
-                target: TargetFilter::Any,
+                target,
                 damage_source: None,
                 excess: None,
             },
         );
         let imprint_id = create_object(
-            &mut state,
+            state,
             CardId(1),
             PlayerId(0),
             "Shock".to_string(),
@@ -4973,8 +5199,7 @@ mod tests {
             scepter_id,
             PlayerId(0),
         );
-        let mut events = Vec::new();
-        copy_spell::resolve(&mut state, &copy_ability, &mut events).unwrap();
+        copy_spell::resolve(state, &copy_ability, &mut Vec::new()).unwrap();
         let copy_id = state.stack.back().expect("copy on stack").id;
         assert_eq!(state.objects[&copy_id].cast_occurrence, None);
         assert!(state.spells_cast_this_turn_by_player.is_empty());
@@ -4997,6 +5222,33 @@ mod tests {
             scepter_id,
             PlayerId(0),
         );
+        (imprint_id, copy_id, cast_ability)
+    }
+
+    /// CR 608.2g + CR 707.12 (issue #4792): a saved game from before Isochron Scepter made its
+    /// copy in exile can hold the copy on the stack, with its `CastFromZone { ParentTarget,
+    /// DuringResolution }` still to come. The cast completes there. The copy must not be routed
+    /// through `initiate_cast_during_resolution` — Stack is not a castable zone.
+    #[test]
+    fn stack_spell_copy_parent_target_casts_without_zone_move() {
+        use crate::types::game_state::{StackEntry, StackEntryKind};
+
+        let mut state = make_test_state();
+        let target_creature = create_object(
+            &mut state,
+            CardId(99),
+            PlayerId(1),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&target_creature).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+        }
+
+        let (imprint_id, copy_id, cast_ability) =
+            exiled_card_with_a_copy_on_the_stack(&mut state, TargetFilter::Any);
+        let mut events = Vec::new();
         resolve(&mut state, &cast_ability, &mut events).unwrap();
 
         assert_eq!(
@@ -5071,6 +5323,84 @@ mod tests {
                 )
             }),
             "copy spell must remain on the stack after targeting"
+        );
+    }
+
+    /// CR 704.5e: in a game saved at "you may cast the copy", with the copy already on the stack,
+    /// a declined copy is not left there to resolve uncast. An older Arcane Bombardment asked with
+    /// `target: Any` and the default driver, and named no copy.
+    #[test]
+    fn declined_stack_spell_copy_ceases_to_exist() {
+        // The copy is named, or it is the copy of a card exiled with the source. A copy that
+        // another source made is neither, and stays.
+        for (names_the_copy, linked) in [(true, false), (false, true), (false, false)] {
+            let mut state = make_test_state();
+            let (imprint_id, copy_id, mut cast_ability) =
+                exiled_card_with_a_copy_on_the_stack(&mut state, TargetFilter::Any);
+            cast_ability.optional = true;
+            if !names_the_copy {
+                cast_ability.effect = serde_json::from_str(
+                    r#"{"type":"CastFromZone","target":{"type":"Any"},"without_paying_mana_cost":true,"mode":"Cast"}"#,
+                )
+                .expect("the older card data");
+                cast_ability.clear_targets();
+            }
+            if linked {
+                state.exile_links.push(crate::types::game_state::ExileLink {
+                    exiled_id: imprint_id,
+                    source_id: cast_ability.source_id,
+                    kind: crate::types::game_state::ExileLinkKind::TrackedBySource,
+                    supplier: None,
+                });
+            }
+            let mut events = Vec::new();
+            crate::game::effects::resolve_ability_chain(&mut state, &cast_ability, &mut events, 0)
+                .unwrap();
+            assert!(
+                matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. }),
+                "{:?}",
+                state.waiting_for
+            );
+            assert_eq!(state.stack.back().map(|entry| entry.id), Some(copy_id));
+
+            apply_as_current(
+                &mut state,
+                GameAction::DecideOptionalEffect { accept: false },
+            )
+            .expect("decline to cast the copy");
+            let removed = names_the_copy || linked;
+            assert_eq!(state.stack.is_empty(), removed, "{:?}", state.stack);
+            assert_eq!(state.objects.contains_key(&copy_id), !removed);
+            assert_eq!(state.objects[&imprint_id].zone, Zone::Exile);
+        }
+    }
+
+    /// CR 601.2c + CR 608.2d + CR 704.5e: such a copy without a legal target can't be cast, so an
+    /// optional cast is not offered. A cast that was already offered in the saved game takes the
+    /// copy off the stack instead of leaving it to resolve uncast.
+    #[test]
+    fn stack_spell_copy_without_a_legal_target_ceases_to_exist() {
+        let mut state = make_test_state();
+        let (imprint_id, copy_id, cast_ability) = exiled_card_with_a_copy_on_the_stack(
+            &mut state,
+            TargetFilter::Typed(TypedFilter::creature()),
+        );
+        assert!(crate::game::effects::optional_instruction_is_infeasible(
+            &state,
+            &cast_ability,
+            None
+        ));
+        let mut events = Vec::new();
+        resolve(&mut state, &cast_ability, &mut events).unwrap();
+
+        assert!(state.stack.is_empty(), "{:?}", state.stack);
+        assert!(!state.objects.contains_key(&copy_id));
+        assert_eq!(state.objects[&imprint_id].zone, Zone::Exile);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, GameEvent::SpellCast { .. })),
+            "{events:?}"
         );
     }
 
@@ -5736,7 +6066,7 @@ mod tests {
             obj.base_card_types = obj.card_types.clone();
             obj.mana_cost = MC::generic(5);
             obj.keywords.push(Keyword::Suspend {
-                count: 4,
+                count: crate::types::keywords::SuspendCount::Fixed(4),
                 cost: suspend_cost.clone(),
             });
             obj.base_keywords = obj.keywords.clone();
@@ -5764,7 +6094,7 @@ mod tests {
                         .properties(vec![
                             FilterProp::WithKeyword {
                                 value: Keyword::Suspend {
-                                    count: 0,
+                                    count: crate::types::keywords::SuspendCount::Fixed(0),
                                     cost: MC::zero(),
                                 },
                             },
@@ -6564,6 +6894,392 @@ mod tests {
         )
     }
 
+    /// Printed instant/sorcery face built from its verbatim Oracle text (runs
+    /// the real parser, not a hand-written stub ability).
+    fn printed_spell_face(
+        name: &str,
+        instant: bool,
+        mana_cost: ManaCost,
+        oracle_text: &str,
+    ) -> CardFace {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            oracle_text,
+            name,
+            &[],
+            &[if instant { "Instant" } else { "Sorcery" }.to_string()],
+            &[],
+        );
+        CardFace {
+            name: name.to_string(),
+            mana_cost,
+            card_type: CardType {
+                core_types: vec![if instant {
+                    CoreType::Instant
+                } else {
+                    CoreType::Sorcery
+                }],
+                ..Default::default()
+            },
+            oracle_text: Some(oracle_text.to_string()),
+            keywords: parsed.extracted_keywords,
+            abilities: parsed.abilities,
+            triggers: parsed.triggers,
+            static_abilities: parsed.statics,
+            replacements: parsed.replacements,
+            additional_cost: parsed.additional_cost,
+            ..Default::default()
+        }
+    }
+
+    /// Printed basic land Island face with its verbatim Oracle text.
+    fn printed_island_face() -> CardFace {
+        let oracle_text = "({T}: Add {U}.)";
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            oracle_text,
+            "Island",
+            &[],
+            &["Land".to_string()],
+            &["Island".to_string()],
+        );
+        CardFace {
+            name: "Island".to_string(),
+            mana_cost: ManaCost::NoCost,
+            card_type: CardType {
+                supertypes: vec![Supertype::Basic],
+                core_types: vec![CoreType::Land],
+                subtypes: vec!["Island".to_string()],
+            },
+            oracle_text: Some(oracle_text.to_string()),
+            abilities: parsed.abilities,
+            triggers: parsed.triggers,
+            static_abilities: parsed.statics,
+            replacements: parsed.replacements,
+            ..Default::default()
+        }
+    }
+
+    /// Printed Grizzly Bears: a 2/2 vanilla creature.
+    fn printed_grizzly_bears_face() -> CardFace {
+        CardFace {
+            name: "Grizzly Bears".to_string(),
+            mana_cost: ManaCost::Cost {
+                shards: vec![ManaCostShard::Green],
+                generic: 1,
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["Bear".to_string()],
+                ..Default::default()
+            },
+            power: Some(PtValue::Fixed(2)),
+            toughness: Some(PtValue::Fixed(2)),
+            ..Default::default()
+        }
+    }
+
+    fn add_printed_face_in_zone(
+        state: &mut GameState,
+        owner: PlayerId,
+        card_id: CardId,
+        face: &CardFace,
+        zone: Zone,
+    ) -> ObjectId {
+        let id = create_object(state, card_id, owner, face.name.clone(), zone);
+        crate::game::printed_cards::apply_card_face_to_object(
+            state.objects.get_mut(&id).expect("just created"),
+            face,
+        );
+        id
+    }
+
+    /// CR 608.2d + CR 305.1: the paid during-resolution offer never opens for a
+    /// printed land — Island is never cast as a spell — while the same shape
+    /// opens for printed Shock, which has a legal target (player P1). Reverting
+    /// the feasibility probe makes the Island case open `CastOffer`.
+    #[test]
+    fn paid_during_resolution_offer_is_not_opened_for_land() {
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_100),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let island_face = printed_island_face();
+        let island = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_101),
+            &island_face,
+            Zone::Graveyard,
+        );
+        let grant = paid_during_resolution_grant(source, island);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::CastOffer { .. }),
+            "CR 305.1: a land card must never open a paid resolution cast offer, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            state.objects[&island].zone,
+            Zone::Graveyard,
+            "the uncastable land stays in the graveyard"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::CastFromZone,
+                    source_id,
+                    ..
+                } if *source_id == source
+            )),
+            "reach guard: the resolver entered the paid branch and emitted EffectResolved"
+        );
+
+        // Paired positive: printed Shock (instant, {R}) has a legal target, so
+        // the identical paid during-resolution shape opens the offer.
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_102),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let shock_face = printed_spell_face(
+            "Shock",
+            true,
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 0,
+            },
+            "Shock deals 2 damage to any target.",
+        );
+        let shock = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_103),
+            &shock_face,
+            Zone::Graveyard,
+        );
+        let grant = paid_during_resolution_grant(source, shock);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+        assert!(
+            matches!(
+                &state.waiting_for,
+                WaitingFor::CastOffer {
+                    player,
+                    kind: crate::types::game_state::CastOfferKind::GraveyardPaidCast { hit_card, .. },
+                } if *player == PlayerId(0) && *hit_card == shock
+            ),
+            "reach guard: a legal printed spell must open the paid offer, got {:?}",
+            state.waiting_for
+        );
+    }
+
+    /// CR 608.2d: a targeted spell with no legal target is not offered; adding
+    /// the printed Grizzly Bears gives printed Murder a legal target, so the
+    /// same shape opens the offer. Reverting the feasibility probe makes the
+    /// empty-board case open `CastOffer`.
+    #[test]
+    fn paid_during_resolution_offer_is_not_opened_for_spell_without_legal_targets() {
+        let murder_face = printed_spell_face(
+            "Murder",
+            true,
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+                generic: 1,
+            },
+            "Destroy target creature.",
+        );
+
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_110),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let murder = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_111),
+            &murder_face,
+            Zone::Graveyard,
+        );
+        let grant = paid_during_resolution_grant(source, murder);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::CastOffer { .. }),
+            "CR 608.2d: a spell with no legal target must not open the offer, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            state.objects[&murder].zone,
+            Zone::Graveyard,
+            "the unoffered Murder stays in the graveyard"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::CastFromZone,
+                    source_id,
+                    ..
+                } if *source_id == source
+            )),
+            "reach guard: the resolver entered the paid branch and emitted EffectResolved"
+        );
+
+        // Paired positive: the only change is printed Grizzly Bears on the
+        // battlefield, which gives Murder a legal creature target.
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_112),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let murder = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_113),
+            &murder_face,
+            Zone::Graveyard,
+        );
+        let bears_face = printed_grizzly_bears_face();
+        let _bears = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(1),
+            CardId(9_114),
+            &bears_face,
+            Zone::Battlefield,
+        );
+        let grant = paid_during_resolution_grant(source, murder);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+        assert!(
+            matches!(
+                &state.waiting_for,
+                WaitingFor::CastOffer {
+                    player,
+                    kind: crate::types::game_state::CastOfferKind::GraveyardPaidCast { hit_card, .. },
+                } if *player == PlayerId(0) && *hit_card == murder
+            ),
+            "reach guard: with a legal creature target Murder opens the paid offer, got {:?}",
+            state.waiting_for
+        );
+    }
+
+    /// CR 608.2d + CR 601.2b + CR 601.2h: a required additional cost with no
+    /// payable non-mana part is impossible to pay, so printed Village Rites
+    /// (sacrifice a creature) is not offered with no creature to sacrifice;
+    /// adding a P0-owned printed Grizzly Bears opens the paid offer.
+    /// Reverting the required-cost screen makes the empty-board case open
+    /// `CastOffer`.
+    #[test]
+    fn paid_during_resolution_offer_is_not_opened_for_unpayable_required_additional_cost() {
+        let village_rites_face = printed_spell_face(
+            "Village Rites",
+            true,
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Black],
+                generic: 0,
+            },
+            "As an additional cost to cast this spell, sacrifice a creature.\nDraw two cards.",
+        );
+
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_120),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let rites = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_121),
+            &village_rites_face,
+            Zone::Graveyard,
+        );
+        let grant = paid_during_resolution_grant(source, rites);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+
+        assert!(
+            !matches!(state.waiting_for, WaitingFor::CastOffer { .. }),
+            "CR 601.2h + CR 608.2d: a spell whose required sacrifice has no legal creature must not open the offer, got {:?}",
+            state.waiting_for
+        );
+        assert_eq!(
+            state.objects[&rites].zone,
+            Zone::Graveyard,
+            "the unoffered Village Rites stays in the graveyard"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: EffectKind::CastFromZone,
+                    source_id,
+                    ..
+                } if *source_id == source
+            )),
+            "reach guard: the resolver entered the paid branch and emitted EffectResolved"
+        );
+
+        // Paired positive: the only change is a P0-owned printed Grizzly Bears
+        // on the battlefield, which the caster can sacrifice.
+        let mut state = make_test_state();
+        let source = create_object(
+            &mut state,
+            CardId(9_122),
+            PlayerId(0),
+            "Paid Offer Source".to_string(),
+            Zone::Battlefield,
+        );
+        let rites = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_123),
+            &village_rites_face,
+            Zone::Graveyard,
+        );
+        let bears_face = printed_grizzly_bears_face();
+        let _bears = add_printed_face_in_zone(
+            &mut state,
+            PlayerId(0),
+            CardId(9_124),
+            &bears_face,
+            Zone::Battlefield,
+        );
+        let grant = paid_during_resolution_grant(source, rites);
+        let mut events = vec![];
+        resolve(&mut state, &grant, &mut events).unwrap();
+        assert!(
+            matches!(
+                &state.waiting_for,
+                WaitingFor::CastOffer {
+                    player,
+                    kind: crate::types::game_state::CastOfferKind::GraveyardPaidCast { hit_card, .. },
+                } if *player == PlayerId(0) && *hit_card == rites
+            ),
+            "reach guard: with a creature to sacrifice Village Rites opens the paid offer, got {:?}",
+            state.waiting_for
+        );
+    }
+
     /// CR 608.2c + CR 611.2a (row 6.1): the paid during-resolution mint
     /// snapshots the ability's gains-modifications rider beside the destination
     /// rider, so the accept can thread it into the elected permission.
@@ -7238,7 +7954,7 @@ mod tests {
         assert_eq!(state.objects[&instant].zone, Zone::Stack);
     }
 
-    /// B3m — CR 712.11b + CR 305.2b + CR 608.2g: at the land allowance the land
+    /// B3m — CR 712.8b + CR 305.2b + CR 608.2g: at the land allowance the land
     /// face of a spell//land MDFC is unavailable, so the election's single
     /// legal face — the spell face — is cast during resolution (through the
     /// `ElectFace` route); no lingering grant remains.
@@ -7266,7 +7982,7 @@ mod tests {
         );
     }
 
-    /// B3l — CR 712.12: a land//land modal card keeps the lingering grant (the
+    /// B3l — CR 712.9: a land//land modal card keeps the lingering grant (the
     /// land-face election fallback); it is not played during resolution.
     #[test]
     fn play_now_keeps_a_land_land_modal_card_on_the_lingering_grant() {
@@ -7519,7 +8235,7 @@ mod tests {
         }
     }
 
-    /// B6 — CR 701.18b + CR 712.8a + CR 712.12: the per-card Play route. Only a
+    /// B6 — CR 701.18b + CR 712.6a + CR 712.9: the per-card Play route. Only a
     /// land//land MODAL card outside the graveyard keeps the lingering grant; a
     /// spell//land MODAL card elects its face in any zone.
     #[test]
@@ -7552,7 +8268,7 @@ mod tests {
             ResolutionPlayRoute::ElectFace
         );
 
-        // A Transform nonland-front / land-back card is not modal (CR 712.8a):
+        // A Transform nonland-front / land-back card is not modal (CR 712.6a):
         // it is cast by its front face.
         let transform_spell_land = add_card_to_exile(&mut state, PlayerId(0), CardId(9_118));
         set_front_types(&mut state, transform_spell_land, CoreType::Creature);
@@ -7606,7 +8322,7 @@ mod tests {
             ResolutionPlayRoute::PlayLand
         );
 
-        // A Transform land-front / land-back card is not modal (CR 712.8a): it is
+        // A Transform land-front / land-back card is not modal (CR 712.6a): it is
         // played by its front face as a land.
         let transform_land = add_exiled_land(&mut state, CardId(9_116));
         set_back_face(

@@ -143,7 +143,9 @@ fn legacy_latched_snapshot_without_token_art_deserializes() {
 /// so stripping their keys reproduces the pre-bundle skip-serialized shape.
 fn printed_card_copy_token_spec() -> CopyTokenSpec {
     CopyTokenSpec {
+        required_attack: None,
         blocking_attacker: None,
+        blocking_choice: Default::default(),
         values: Box::new(sample_values()),
         display: DisplayIdentity {
             display_source: DisplaySource::Card,

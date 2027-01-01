@@ -104,7 +104,7 @@ function seedAllocation(viewerInteraction: ViewerInteraction | null, player = 0,
         scope: { type: "DamageReplacement", data: { destination: { Player: 1 }, rows } },
       },
     }).build();
-  setGameStoreForTest({ gameMode: "online", gameState, viewerInteraction, dispatch: dispatchMock });
+  setGameStoreForTest({ gameMode: "online", gameState, viewerInteraction });
 }
 
 describe("damage redirection", () => {
@@ -267,6 +267,15 @@ describe("DistributeAmongModal", () => {
     render(<DistributeAmongModal data={distributeAmongData({ type: "Counters", data: "lore" })} />);
 
     expect(screen.getByText("Distribute 2 lore counter")).toBeInTheDocument();
+  });
+
+  it("calls a divided prevention shield prevention, not damage", () => {
+    render(<DistributeAmongModal data={distributeAmongData({ type: "Prevention" })} />);
+
+    expect(screen.getByText("Distribute 2 damage prevention")).toBeInTheDocument();
+    expect(
+      screen.getByText("Assign at least 1 damage prevention to each target. Remaining: 2"),
+    ).toBeInTheDocument();
   });
 
   it("allows a resolution-time division among any number of candidates", () => {

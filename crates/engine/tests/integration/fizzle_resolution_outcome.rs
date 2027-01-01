@@ -126,6 +126,120 @@ fn spell_fizzle_reports_all_targets_illegal() {
 }
 
 #[test]
+fn aura_spell_fizzle_reports_all_targets_illegal() {
+    // CR 608.3b + CR 608.2b: an Aura spell (Pacifism) whose target is illegal doesn't resolve.
+    // Asserts the engine reports AllTargetsIllegal and no battlefield entry.
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let bear = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    let pacifism = s.add_real_card(P0, "Pacifism", Zone::Hand, db());
+    let bounce = s.add_real_card(P1, "Unsummon", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(2, ManaType::White));
+    s.with_mana_pool(P1, mana(1, ManaType::Blue));
+    let mut r = s.build();
+    let mut cast = r.cast(pacifism).target_object(bear).commit();
+    respond(&mut cast, bounce, bear);
+    assert_eq!(cast.state().objects[&bear].zone, Zone::Hand);
+    let done = cast.resolve();
+    assert_eq!(done.zone_of(bear), Zone::Hand);
+    assert_eq!(done.zone_of(pacifism), Zone::Graveyard);
+    exit_then_report(done.events(), pacifism, Zone::Graveyard, AllTargetsIllegal);
+    assert!(!done.events().iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::ZoneChanged {
+                object_id,
+                to: Zone::Battlefield,
+                ..
+            } if *object_id == pacifism
+        )
+    }));
+}
+
+#[test]
+fn targeted_copy_fizzles_under_its_own_identity_while_the_original_resolves() {
+    // CR 707.10 + CR 608.2b: a copied spell is its own stack object and checks its own targets.
+    // Asserts the engine reports the copy's failure under the copy's own stack id.
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let first_bear = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    let second_bear = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+    let twincast = s.add_real_card(P0, "Twincast", Zone::Hand, db());
+    let bounce = s.add_real_card(P1, "Unsummon", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(1, ManaType::Red));
+    s.with_mana_pool(P0, mana(2, ManaType::Blue));
+    s.with_mana_pool(P1, mana(1, ManaType::Blue));
+    let mut r = s.build();
+    r.cast(bolt).target_object(first_bear).commit();
+    r.cast(twincast).target_object(bolt).commit();
+    r.act(GameAction::PassPriority).unwrap();
+    let prompt = r.act(GameAction::PassPriority).unwrap();
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id,
+        target_slots,
+        ..
+    } = &prompt.waiting_for
+    else {
+        panic!(
+            "Twincast must offer new targets for the copy, got {:?}",
+            prompt.waiting_for
+        );
+    };
+    let copy_id = *copy_id;
+    assert_ne!(copy_id, bolt);
+    let [slot] = target_slots.as_slice() else {
+        panic!("the copy of Lightning Bolt must address one target");
+    };
+    assert_eq!(slot.current, Some(TargetRef::Object(first_bear)));
+    assert!(slot
+        .legal_alternatives
+        .contains(&TargetRef::Object(second_bear)));
+    let chosen = r
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(second_bear)),
+        })
+        .unwrap();
+    assert!(matches!(
+        chosen.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_eq!(r.state().stack.len(), 2);
+    assert_eq!(r.state().stack.front().unwrap().id, bolt);
+    assert_eq!(r.state().stack.back().unwrap().id, copy_id);
+
+    r.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    r.cast(bounce).target_object(second_bear).commit();
+    assert_eq!(r.state().objects[&bounce].zone, Zone::Stack);
+    r.act(GameAction::PassPriority).unwrap();
+    let bounced = r.act(GameAction::PassPriority).unwrap();
+    assert_eq!(reports(&bounced.events, bounce), [Resolved]);
+    assert_eq!(r.state().objects[&second_bear].zone, Zone::Hand);
+    assert_eq!(r.state().objects[&first_bear].zone, Zone::Battlefield);
+
+    let mut copy_events = Vec::new();
+    copy_events.extend(r.act(GameAction::PassPriority).unwrap().events);
+    copy_events.extend(r.act(GameAction::PassPriority).unwrap().events);
+    assert_eq!(reports(&copy_events, copy_id), [AllTargetsIllegal]);
+    assert!(reports(&copy_events, bolt).is_empty());
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack.front().unwrap().id, bolt);
+
+    let mut original_events = Vec::new();
+    original_events.extend(r.act(GameAction::PassPriority).unwrap().events);
+    original_events.extend(r.act(GameAction::PassPriority).unwrap().events);
+    assert_eq!(reports(&original_events, bolt), [Resolved]);
+    assert!(reports(&original_events, copy_id).is_empty());
+    assert_eq!(r.state().objects[&first_bear].zone, Zone::Graveyard);
+    assert_eq!(r.state().objects[&second_bear].zone, Zone::Hand);
+}
+
+#[test]
 fn successful_and_fizzled_bolts_report_after_their_replaced_exit() {
     for fizzle in [false, true] {
         for index in 0..2 {
@@ -1102,6 +1216,7 @@ fn cancel_resolution_free_cast_preserves_its_parent_report() {
         };
         s.at_phase(Phase::PreCombatMain);
         s.add_real_card(P0, "Thalia, Guardian of Thraben", Zone::Battlefield, db());
+        let fodder = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
         let altar = s.add_real_card(P0, "Phyrexian Altar", Zone::Battlefield, db());
         let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
         let target = s.add_real_card(P1, "Serra Angel", Zone::Battlefield, db());
@@ -1170,6 +1285,9 @@ fn cancel_resolution_free_cast_preserves_its_parent_report() {
             r.state().waiting_for,
             WaitingFor::CastOffer { .. }
         ));
+        // Escaped Bitter Triumph would pause here, but escape cannot be
+        // combined with either parent’s free casting alternative.
+        crate::support::add_exile_tax(r.state_mut(), 1);
         r.act(GameAction::FreeCastWindowChoice {
             selection: Some(child),
         })
@@ -1189,19 +1307,39 @@ fn cancel_resolution_free_cast_preserves_its_parent_report() {
         r.act(GameAction::DecideOptionalCost { index: 0 }).unwrap();
         // CR 701.9b: the Island is the whole hand, so the discard is paid
         // without a selection prompt.
-        assert!(matches!(
-            r.state().waiting_for,
-            WaitingFor::ManaPayment { .. }
-        ));
+        assert!(
+            matches!(r.state().waiting_for, WaitingFor::ManaPayment { .. }),
+            "expected mana, got {:?}",
+            r.state().waiting_for
+        );
+        assert_eq!(
+            r.state().pending_cast.as_ref().unwrap().cost,
+            ManaCost::generic(1)
+        );
+        r.act(GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the Altar");
+        r.act(GameAction::SelectCards {
+            cards: vec![fodder],
+        })
+        .expect("sacrifice the second Bear");
+        r.act(GameAction::ChooseManaColor {
+            choice: engine::types::game_state::ManaChoice::SingleColor(ManaType::Red),
+            count: 1,
+        })
+        .expect("fund the tax");
+        assert_eq!(r.state().objects[&fodder].zone, Zone::Graveyard);
+        r.act(GameAction::PassPriority)
+            .expect("pay Thalia and discard");
+        crate::support::assert_exile_payment(r.state());
         assert_eq!(r.state().objects[&island].zone, Zone::Graveyard);
         assert_eq!(r.state().objects[&altar].zone, Zone::Battlefield);
         assert_eq!(r.state().objects[&bear].zone, Zone::Battlefield);
         let raw = serde_json::to_value(PersistedGameState::capture(r.state().clone())).unwrap();
         assert_eq!(raw["state"]["spell_cast_reversal"]["cost_mutations"], true);
-        assert_eq!(
-            r.state().pending_cast.as_ref().unwrap().cost,
-            ManaCost::generic(1)
-        );
         if independent_concession {
             let bystander = engine::types::player::PlayerId(2);
             let conceded = engine::game::engine::apply(
@@ -1213,18 +1351,13 @@ fn cancel_resolution_free_cast_preserves_its_parent_report() {
             )
             .unwrap();
             assert!(!engine::game::players::is_alive(r.state(), bystander));
-            assert!(matches!(
-                conceded.waiting_for,
-                WaitingFor::ManaPayment { .. }
-            ));
+            assert!(matches!(conceded.waiting_for, WaitingFor::PayCost { .. }));
             assert!(reports(&conceded.events, parent).is_empty());
-            assert_eq!(
-                r.state().pending_cast.as_ref().unwrap().cost,
-                ManaCost::generic(1)
-            );
+            crate::support::assert_exile_payment(r.state());
         }
         let mut replay = GameRunner::from_state(checked_state(r.state()));
         let canceled = r.act(GameAction::CancelCast).unwrap();
+        assert_eq!(r.state().objects[&fodder].zone, Zone::Battlefield);
         assert_eq!(r.state().objects[&island].zone, Zone::Hand);
         assert_eq!(
             r.state().objects[&child].zone,

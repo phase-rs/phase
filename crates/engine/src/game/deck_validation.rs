@@ -520,7 +520,7 @@ pub fn evaluate_deck_compatibility(
     let unknown_cards = collect_unknown_cards(db, request);
     let standard = evaluate_standard(db, request, &unknown_cards);
     let commander = evaluate_commander(db, request, &unknown_cards);
-    // CR 100.4a / CR 903.5e: A "BO3-ready" deck is one with a real sideboard
+    // CR 100.4a / CR 903.5f: A "BO3-ready" deck is one with a real sideboard
     // the format actually uses. Decks that declare a commander are
     // Commander-style (CR 903) — their submitted sideboard slot is Phase's
     // builder-only Maybeboard staging area and the engine drops it at load
@@ -591,7 +591,7 @@ fn evaluate_deck_compatibility_summary(
     db: &CardDatabase,
     request: &DeckCompatibilityRequest,
 ) -> DeckCompatibilityResult {
-    // CR 100.4a / CR 903.5e: A "BO3-ready" deck is one with a real sideboard
+    // CR 100.4a / CR 903.5f: A "BO3-ready" deck is one with a real sideboard
     // the format actually uses. Decks that declare a commander are
     // Commander-style (CR 903) — their submitted sideboard slot is Phase's
     // builder-only Maybeboard staging area and the engine drops it at load
@@ -688,7 +688,7 @@ pub fn validate_deck_for_format(
         return Ok(());
     }
     let unknown_cards = collect_unknown_cards(db, request);
-    // CR 100.4a / CR 903.5e: A "BO3-ready" deck is one with a real sideboard
+    // CR 100.4a / CR 903.5f: A "BO3-ready" deck is one with a real sideboard
     // the format actually uses. Decks that declare a commander are
     // Commander-style (CR 903) — their submitted sideboard slot is Phase's
     // builder-only Maybeboard staging area and the engine drops it at load
@@ -922,7 +922,7 @@ pub fn supplementary_deck_violations(
         } else {
             Some(CardPoolAuthority::for_format(rules.format))
         };
-        // CR 717.2a and CR 717.2b: constructed Attractions have distinct
+        // CR 718.2a and CR 718.2b: constructed Attractions have distinct
         // English names. Unstable applies its own 15-card constructed minimum
         // to Contraptions and permits any number from a Limited pool.
         for (names, subtype, minimum) in [
@@ -2029,7 +2029,7 @@ impl CommanderVariantRules {
 
 /// Strip the sideboard slot from a request before running the validators
 /// that share `all_deck_cards`/`combined_copy_counts`. Commander, Brawl, and
-/// their variants drop the sideboard at game load (CR 903.5e), so its
+/// their variants drop the sideboard at game load (CR 903.5f), so its
 /// contents must not contribute to singleton, color-identity, or legality
 /// rules. The original request is preserved for callers that still need it
 /// (e.g. unknown-card collection, which is computed once upstream).
@@ -2134,7 +2134,7 @@ fn evaluate_commander_with_format(
     // class) widens an exact rule to its minimum — the count side already
     // includes the command-zone cards via `deck_size_subject_count`.
     let deck_size = effective_deck_size_rule(db, format_rules.deck_size, &request.commander);
-    // CR 903.5e: the sideboard is dropped at game load for Commander-style
+    // CR 903.5f: the sideboard is dropped at game load for Commander-style
     // formats. Re-scope the request so singleton, color-identity, and legality
     // checks operate on the actual game deck.
     let stripped = request_without_sideboard(request);
@@ -2190,10 +2190,10 @@ fn evaluate_commander_with_format(
         }
     }
 
-    // CR 903.5e (+ variant rules): Commander-style formats do not start the
+    // CR 903.5f (+ variant rules): Commander-style formats do not start the
     // game with a sideboard. We accept extra entries in the submitted list
     // (Phase's deck builder uses that slot as a builder-only "Maybeboard"
-    // staging area) and enforce CR 903.5e at game load by dropping them —
+    // staging area) and enforce CR 903.5f at game load by dropping them —
     // see `load_deck_into_state` in `deck_loading.rs`.
 
     let total_cards = deck_size_subject_count(format_rules.format.deck_size_subject(), db, request);
@@ -2330,7 +2330,7 @@ fn evaluate_brawl(
     format_label: &str,
     format_rules: &FormatConfig,
 ) -> CompatibilityCheck {
-    // CR 903.5e (Brawl variant): drop the sideboard slot before shape /
+    // CR 903.5f (Brawl variant): drop the sideboard slot before shape /
     // singleton / identity checks — it is not part of the loaded deck.
     let stripped = request_without_sideboard(request);
     let request = &stripped;
@@ -2363,7 +2363,7 @@ fn evaluate_brawl(
 
     validate_commander_companion(db, request, format_rules, &mut reasons);
 
-    // CR 903.5e (via Brawl variant): Brawl formats do not start the game with
+    // CR 903.5f (via Brawl variant): Brawl formats do not start the game with
     // a sideboard. Extra entries in the submitted list are silently ignored at
     // load time — see `load_deck_into_state` in `deck_loading.rs`.
 
@@ -2796,7 +2796,7 @@ fn tiny_leaders_face_cost_identity_ok(db: &CardDatabase, face: &CardFace) -> boo
     // value (a Fire // Ice-style card is MV 4, not 2). Every other layout keeps the
     // format's per-face check (each DFC/MDFC/Adventure face's own cost), so only a
     // split card reads the whole-card off-stack value, which for any other layout
-    // is the front face's (CR 712.8a).
+    // is the front face's (CR 712.6a).
     let is_split = face
         .scryfall_oracle_id
         .as_deref()
@@ -3658,7 +3658,7 @@ fn quick_commander_check(
             request.commander.len()
         ));
     }
-    // CR 903.5e: Commander-style formats do not start with a sideboard. Extra
+    // CR 903.5f: Commander-style formats do not start with a sideboard. Extra
     // entries in the submitted list are silently ignored at game load (see
     // `load_deck_into_state` in `deck_loading.rs`) — strip them here so the
     // shape, singleton, and color-identity checks below operate on the actual
@@ -4218,8 +4218,9 @@ fn evaluate_deck_coverage(db: &CardDatabase, request: &DeckCompatibilityRequest)
     // it is excluded from the total instead. Unknown cards are surfaced to the
     // user separately, through `collect_unknown_cards`.
     let mut resolved_unique = 0usize;
-    // Same database-derived subtype lexicon `analyze_coverage` uses, so the
-    // deck verdict matches coverage-report for valid subtypes printed elsewhere.
+    // Same CR 205.3 + loaded-face subtype lexicon `analyze_coverage` uses, so
+    // the deck verdict matches coverage-report for both canonical CR 205.3
+    // subtypes and subtypes printed on loaded faces.
     let valid_subtypes = db.valid_subtypes();
 
     for (canonical, name) in &unique_names {
@@ -4580,7 +4581,7 @@ pub fn companion_fits_commander_identity<'a>(
 /// the registered companion joins it when one choice covers both. A deck registers at most one
 /// companion (`validate_commander_companion` refuses more), so only the first is read. The
 /// sideboard never fixes the choice: it is set aside before the starting deck is fixed
-/// (CR 103.2a), and Commander games use none (CR 903.5e). An unknown name resolves to no face
+/// (CR 103.2a), and Commander games use none (CR 903.5f). An unknown name resolves to no face
 /// and is skipped, as the legality checks already report it.
 fn request_commander_color_identity(
     db: &CardDatabase,
@@ -4707,7 +4708,7 @@ fn card_is_known(db: &CardDatabase, name: &str) -> bool {
 /// unaccented aliases fold to the indexed name.
 ///
 /// CR 709.2 (although split cards have two castable halves, each split card is
-/// only one card) and CR 712.1 + CR 712.8a (a double-faced card is one card
+/// only one card) and CR 712.1 + CR 712.6a (a double-faced card is one card
 /// with two faces; outside the battlefield and stack — which includes every
 /// deck-construction zone — it has only its front face's characteristics) are
 /// what authorize collapsing a composite spelling and a front-face spelling to
@@ -4840,7 +4841,7 @@ fn is_commander_entry(db: &CardDatabase, request: &DeckCompatibilityRequest, nam
 /// CR 100.2a (no more than four of any card with a particular English name) and
 /// CR 903.5b (each card in a Commander deck must have a different English name)
 /// both count PHYSICAL cards, so the bucket must be one per physical card. A
-/// multi-face card is one card — CR 709.2 for split cards, CR 712.1 + CR 712.8a
+/// multi-face card is one card — CR 709.2 for split cards, CR 712.1 + CR 712.6a
 /// for double-faced cards, which have only their front face's characteristics
 /// in every deck-construction zone — so both of its spellings key to one
 /// bucket. That collapse comes from the one-card rule, NOT from CR 201.3:
@@ -7823,7 +7824,7 @@ mod tests {
         main.push("Commander Banned".to_string());
         let request = DeckCompatibilityRequest {
             main_deck: main,
-            // CR 903.5e: a Commander deck's sideboard slot is Phase's
+            // CR 903.5f: a Commander deck's sideboard slot is Phase's
             // builder-only Maybeboard — extra entries are accepted by the
             // validator and dropped at game load. They must not contribute
             // to the singleton count below.
@@ -11368,7 +11369,7 @@ mod tests {
 
     #[test]
     fn commander_sideboard_policy_accepts_maybeboard_entries() {
-        // CR 903.5e: Phase's deck builder reuses the sideboard slot as a
+        // CR 903.5f: Phase's deck builder reuses the sideboard slot as a
         // builder-only "Maybeboard" for Commander-style formats. The
         // validator must accept extra entries (the engine drops them at game
         // load) and the deck must not be flagged as BO3-ready.
@@ -12689,13 +12690,13 @@ mod tests {
     /// Deck coverage and coverage-report share one per-face gap computation, so a
     /// printed card whose only gaps are a parse warning or a silent drop is
     /// unsupported in both (issue #9972). The witnesses are exported faces, not
-    /// stubs: Hinder's "top or bottom of its owner's library instead" rider raises
+    /// stubs: Back for Seconds' bargain rider raises
     /// `Swallow:Replacement_Instead`, and Druid of the Emerald Grove's printed
     /// pipe-form die table is flagged by silent-drop line accounting (the
     /// exported RollDie still carries every result range).
     #[test]
     fn deck_coverage_matches_report_for_printed_warning_and_silent_drop_witnesses() {
-        const WARNING: &str = "Hinder";
+        const WARNING: &str = "Back for Seconds";
         const SILENT_DROP: &str = "Druid of the Emerald Grove";
         let shared = crate::test_support::shared_card_db();
         let printed = |name: &str| {
@@ -12920,18 +12921,34 @@ mod tests {
         );
     }
 
-    /// Deck coverage reads the database subtype lexicon, the same one the report
-    /// builds. Mishra's Factory "becomes a 2/2 Assembly-Worker artifact creature";
-    /// Assembly-Worker is a creature type (CR 205.3m) printed on no face of a
-    /// database holding only the Factory, so both the report and the deck flag
-    /// the animation. Loading Cogwork Assembler, an Assembly-Worker, clears the
-    /// gap in both (issue #9972).
+    /// Deck coverage reads the database subtype lexicon (`db.valid_subtypes()`),
+    /// the same CR 205.3 + loaded-face union `analyze_coverage` builds.
+    ///
+    /// 1. Mishra's Factory "becomes a 2/2 Assembly-Worker artifact creature":
+    ///    `Assembly-Worker` is a CR 205.3m creature type in
+    ///    `default_valid_subtypes()`, so a 1-card database holding only
+    ///    Mishra's Factory reports zero gaps in both report and deck verdict.
+    /// 2. To prove deck verdicts still read `db.valid_subtypes()` rather than
+    ///    `default_valid_subtypes()` alone, we test a synthetic face applying
+    ///    `AddSubtype { subtype: "Dominaria" }`. No printed card in
+    ///    `AtomicCards.json` applies `AddSubtype { subtype: "Dominaria" }`; the
+    ///    nearest printed cards are `Academy at Tolaria West` (`Plane — Dominaria`,
+    ///    present in the integration fixture) and `Mishra's Factory` (nearest
+    ///    printed animating card). Retaining the `face_headers()` union ensures
+    ///    CR 205.3n planar subtypes and newly printed subtypes work ahead of
+    ///    `oracle-subtypes.json` refreshes (issue #9972, #12553).
     #[test]
     fn deck_coverage_uses_database_subtype_lexicon() {
+        use crate::types::ability::{ContinuousModification, StaticDefinition};
+        use crate::types::card::CardFace;
+
         const FACTORY: &str = "Mishra's Factory";
-        const INVALID: &str = "ParserMisfire:InvalidSubtype(Assembly-Worker)";
+        const PLANE: &str = "Academy at Tolaria West";
+        const ADDER: &str = "Synthetic Dominaria Adder";
+        const INVALID_DOMINARIA: &str = "ParserMisfire:InvalidSubtype(Dominaria)";
+
         let shared = crate::test_support::shared_card_db();
-        let database = |names: &[&str]| {
+        let database = |names: &[&str], extra: Option<&CardFace>| {
             let mut cards = Map::new();
             for name in names {
                 let face = shared
@@ -12942,11 +12959,17 @@ mod tests {
                     serde_json::to_value(face).expect("printed face serializes"),
                 );
             }
+            if let Some(face) = extra {
+                cards.insert(
+                    face.name.to_lowercase(),
+                    serde_json::to_value(face).expect("extra face serializes"),
+                );
+            }
             CardDatabase::from_json_str(&Value::Object(cards).to_string()).unwrap()
         };
-        let deck_gaps = |db: &CardDatabase| -> Vec<String> {
+        let deck_gaps = |db: &CardDatabase, card_name: &str| -> Vec<String> {
             let request = DeckCompatibilityRequest {
-                main_deck: vec![FACTORY.to_string()],
+                main_deck: vec![card_name.to_string()],
                 ..Default::default()
             };
             let coverage = evaluate_deck_compatibility(db, &request)
@@ -12956,33 +12979,63 @@ mod tests {
             coverage
                 .unsupported_cards
                 .into_iter()
-                .find(|card| card.name == FACTORY)
+                .find(|card| card.name == card_name)
                 .map(|card| card.gaps)
                 .unwrap_or_default()
         };
-        let report_gaps = |db: &CardDatabase| -> Vec<String> {
+        let report_gaps = |db: &CardDatabase, card_name: &str| -> Vec<String> {
             crate::game::coverage::analyze_coverage(db)
                 .cards
                 .into_iter()
-                .find(|card| card.card_name == FACTORY)
-                .expect("factory in report")
+                .find(|card| card.card_name == card_name)
+                .expect("card in report")
                 .gap_details
                 .into_iter()
                 .map(|gap| gap.handler)
                 .collect()
         };
 
-        // Reach guard: the default Oracle vocabulary lists Assembly-Worker, so a
-        // deck verdict built on it would pass the Factory alone.
+        // 1. CR 205.3m creature type in default_valid_subtypes() passes without
+        // needing an Assembly-Worker card in the database.
         assert!(crate::game::coverage::default_valid_subtypes().contains("Assembly-Worker"));
+        let factory_only = database(&[FACTORY], None);
+        assert!(report_gaps(&factory_only, FACTORY).is_empty());
+        assert!(deck_gaps(&factory_only, FACTORY).is_empty());
 
-        let factory_only = database(&[FACTORY]);
-        assert_eq!(report_gaps(&factory_only), vec![INVALID.to_string()]);
-        assert_eq!(deck_gaps(&factory_only), report_gaps(&factory_only));
+        // 2. Reach guard: CR 205.3n planar subtype "Dominaria" is absent from
+        // default_valid_subtypes(), so only db.valid_subtypes() (via loaded
+        // face headers) clears it when Academy at Tolaria West is present.
+        assert!(!crate::game::coverage::default_valid_subtypes().contains("Dominaria"));
+        let mut adder = CardFace {
+            name: ADDER.to_string(),
+            ..Default::default()
+        };
+        adder
+            .static_abilities
+            .push(StaticDefinition::continuous().modifications(vec![
+                ContinuousModification::AddSubtype {
+                    subtype: "Dominaria".to_string(),
+                },
+            ]));
 
-        let with_worker = database(&[FACTORY, "Cogwork Assembler"]);
-        assert!(report_gaps(&with_worker).is_empty());
-        assert!(deck_gaps(&with_worker).is_empty());
+        let without_plane = database(&[], Some(&adder));
+        assert_eq!(
+            report_gaps(&without_plane, ADDER),
+            vec![INVALID_DOMINARIA.to_string()]
+        );
+        assert_eq!(
+            deck_gaps(&without_plane, ADDER),
+            vec![INVALID_DOMINARIA.to_string()]
+        );
+
+        let with_plane = database(&[PLANE], Some(&adder));
+        assert!(report_gaps(&with_plane, ADDER).is_empty());
+        assert!(deck_gaps(&with_plane, ADDER).is_empty());
+        assert_eq!(
+            crate::game::coverage::card_face_coverage(&adder).gap_handlers(),
+            vec![INVALID_DOMINARIA.to_string()],
+            "default-only coverage without the database lexicon still flags Dominaria"
+        );
     }
 
     /// A printed warning-only Scheme is unsupported for submitted-scheme

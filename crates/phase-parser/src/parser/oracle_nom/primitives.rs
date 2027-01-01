@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till1, take_until};
-use nom::character::complete::{char, digit1, multispace0, satisfy, space0};
+use nom::character::complete::{alphanumeric1, char, digit1, multispace0, satisfy, space0};
 use nom::combinator::{all_consuming, eof, map, map_res, not, opt, peek, recognize, value, verify};
 use nom::multi::many1;
 use nom::sequence::{delimited, preceded, terminated};
@@ -12,17 +12,26 @@ use nom::Parser;
 
 use super::error::{OracleError, OracleResult};
 use crate::parser::oracle_ir::ast::AnaphorNumber;
-use crate::types::ability::{AggregateFunction, ObjectProperty, PtValue};
+use crate::types::ability::{AbilityTag, AggregateFunction, ObjectProperty, PtValue};
 use crate::types::card_type::CoreType;
 use crate::types::counter::{CounterType, KEYWORD_COUNTERS};
-use crate::types::keywords::KeywordKind;
-use crate::types::mana::{ManaCost, ManaCostShard};
+use crate::types::keywords::{Keyword, KeywordKind};
+use crate::types::mana::{ManaCost, ManaCostShard, ManaType};
 use crate::types::player::PlayerCounterKind;
 
 pub use crate::types::text_grammar::parse_color;
 use crate::types::text_grammar::parse_digit_number;
 pub use crate::types::text_grammar::parse_number;
 pub(crate) use crate::types::text_grammar::parse_your_commanders_color_identity;
+
+/// CR 106.1b: a mana type word names one of the five colors or colorless.
+pub(crate) fn parse_mana_type_word(input: &str) -> OracleResult<'_, ManaType> {
+    alt((
+        value(ManaType::Colorless, tag("colorless")),
+        map(parse_color, ManaType::from),
+    ))
+    .parse(input)
+}
 
 /// CR 702.8a: Flash is a static ability that functions in every zone from
 /// which its card could be played.
@@ -53,6 +62,49 @@ pub(crate) fn parse_self_spell_has_flash_prefix(input: &str) -> OracleResult<'_,
 /// Longest match first: "an " is tried before "a " to avoid partial matches.
 pub fn parse_article(input: &str) -> OracleResult<'_, ()> {
     value((), alt((tag("an "), tag("a ")))).parse(input)
+}
+
+/// Grammatical number carried by a possessive apostrophe mark.
+///
+/// `'s` / `’s` is singular (`"that player's"`); a bare `'` / `’` is plural
+/// (`"your opponents'"`). Shared by the life-lock possessor grammar and the
+/// battlefield-entry owner clause, and the single axis later duration
+/// possessives consume, so singular and plural spellings cannot drift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PossessiveMark {
+    Singular,
+    Plural,
+}
+
+/// Strict SINGULAR possessive view (`'s` / `’s`). Rejects a bare
+/// apostrophe, which belongs to [`parse_plural_possessive_mark`].
+pub(crate) fn parse_singular_possessive_mark(input: &str) -> OracleResult<'_, PossessiveMark> {
+    value(
+        PossessiveMark::Singular,
+        alt((tag::<_, _, OracleError<'_>>("'s"), tag("\u{2019}s"))),
+    )
+    .parse(input)
+}
+
+/// Strict PLURAL possessive view (bare `'` / `’`). The `not(tag("s"))`
+/// lookahead makes the rejection of `'s` / `’s` explicit, so a plural stem can
+/// never silently consume a singular mark (`"opponents's"` fails closed).
+pub(crate) fn parse_plural_possessive_mark(input: &str) -> OracleResult<'_, PossessiveMark> {
+    value(
+        PossessiveMark::Plural,
+        terminated(
+            alt((tag::<_, _, OracleError<'_>>("'"), tag("\u{2019}"))),
+            not(tag("s")),
+        ),
+    )
+    .parse(input)
+}
+
+/// Shared longest-first possessive-mark axis: `'s` / `’s` singular
+/// first, then bare `'` / `’` plural. Used by `enters_under.rs`; the strict
+/// views above are consumed by the life-lock possessor arms.
+pub(crate) fn parse_possessive_mark(input: &str) -> OracleResult<'_, PossessiveMark> {
+    alt((parse_singular_possessive_mark, parse_plural_possessive_mark)).parse(input)
 }
 
 /// Parse a bare anaphoric object pronoun that names a previously-referenced
@@ -807,6 +859,45 @@ pub fn parse_keyword_name(input: &str) -> OracleResult<'_, &str> {
     )))
 }
 
+/// A bare keyword name read as a presence test, "[object] has <keyword>".
+/// CR 702.11e, CR 702.16a, CR 702.124n: variants sharing the keyword's kind count.
+/// Trample over planeswalkers (CR 702.19c) has a separate kind and does not.
+pub(crate) fn parse_keyword_presence_kind(input: &str) -> OracleResult<'_, KeywordKind> {
+    // `Keyword::from_str` reads bare "protection" as `Unknown`, and "partner" is
+    // deliberately absent from `KEYWORDS`.
+    let bare: OracleResult<'_, KeywordKind> = terminated(
+        alt((
+            value(KeywordKind::Protection, tag("protection")),
+            value(KeywordKind::Partner, tag("partner")),
+        )),
+        not(peek(alphanumeric1)),
+    )
+    .parse(input);
+    if bare.is_ok() {
+        return bare;
+    }
+    let (rest, name) = parse_keyword_name(input)?;
+    let Ok(keyword) = name.parse::<Keyword>();
+    match keyword.kind() {
+        KeywordKind::Unknown => Err(nom::Err::Error(OracleError::new(
+            input,
+            nom::error::ErrorKind::Fail,
+        ))),
+        kind => Ok((rest, kind)),
+    }
+}
+
+/// CR 702.43a: keyword names whose keyword defines a triggered ability that
+/// carries an `AbilityTag` at synthesis, as printed in "a <keyword> triggered
+/// ability would …" (Zabaz, the Glimmerwasp). Only keywords a printed card
+/// names in that grammar are listed (one today: Modular). The caller
+/// supplies the trailing word boundary (" triggered ability …"), as
+/// `oracle_static::cost_mod::parse_taggable_ability_tag` (the activated-keyword
+/// sibling) does.
+pub(crate) fn parse_triggered_ability_tag(input: &str) -> OracleResult<'_, AbilityTag> {
+    value(AbilityTag::Modular, tag("modular")).parse(input)
+}
+
 /// Parse an alt-cost keyword name (lowercase Oracle text) into its `KeywordKind`
 /// discriminant. Used by rider parsers that refer to a named alt-cost keyword
 /// (e.g., "using its blitz ability", "using their sneak abilities"). Extend the
@@ -1522,6 +1613,25 @@ mod tests {
     use super::*;
     use crate::types::mana::ManaColor;
     use nom::bytes::complete::tag;
+
+    /// CR 702.43a: the triggered-keyword tag combinator recognises exactly the
+    /// keywords a printed card names in "a <keyword> triggered ability would …"
+    /// (Modular, Zabaz, the Glimmerwasp) and leaves the trailing word boundary
+    /// to the caller. Activated-keyword tags (Boast) and triggered keywords no
+    /// printed card names in that grammar (Backup, Evolve) are rejected.
+    #[test]
+    fn parse_triggered_ability_tag_accepts_only_printed_triggered_keywords() {
+        assert_eq!(
+            parse_triggered_ability_tag("modular triggered"),
+            Ok((" triggered", AbilityTag::Modular))
+        );
+        for rejected in ["boast", "backup", "evolve"] {
+            assert!(
+                parse_triggered_ability_tag(rejected).is_err(),
+                "{rejected} must not parse as a triggered-keyword tag"
+            );
+        }
+    }
 
     /// The total wrapper keeps `parse_period_sentence`'s contract (terminal '.'
     /// kept, leading whitespace excluded) and adds exactly one thing: the
@@ -2669,5 +2779,74 @@ mod tests {
                 "{input:?} must be declined"
             );
         }
+    }
+
+    /// The shared possessive-mark axis is longest-first and its strict
+    /// singular/plural views never cross-match.
+    #[test]
+    fn possessive_mark_views_are_strict_and_longest_first() {
+        fn assert_derives<T: Copy + Clone + std::fmt::Debug + PartialEq + Eq>() {}
+        assert_derives::<PossessiveMark>();
+
+        // Longest-first combined view: `'s`/`’s` is never short-matched by the
+        // bare apostrophe arm.
+        assert_eq!(
+            parse_possessive_mark("'s"),
+            Ok(("", PossessiveMark::Singular))
+        );
+        assert_eq!(
+            parse_possessive_mark("\u{2019}s"),
+            Ok(("", PossessiveMark::Singular))
+        );
+        assert_eq!(
+            parse_possessive_mark("' control"),
+            Ok((" control", PossessiveMark::Plural))
+        );
+        assert_eq!(
+            parse_possessive_mark("\u{2019} rest"),
+            Ok((" rest", PossessiveMark::Plural))
+        );
+
+        // Strict singular view accepts `'s` / `’s` only.
+        assert_eq!(
+            parse_singular_possessive_mark("'s tail"),
+            Ok((" tail", PossessiveMark::Singular))
+        );
+        assert_eq!(
+            parse_singular_possessive_mark("\u{2019}s tail"),
+            Ok((" tail", PossessiveMark::Singular))
+        );
+        assert!(parse_singular_possessive_mark("' tail").is_err());
+        assert!(parse_singular_possessive_mark("\u{2019} tail").is_err());
+
+        // Strict plural view accepts a bare apostrophe at eof or before space,
+        // and rejects `'s` / `’s` through its `not(tag("s"))` lookahead.
+        assert_eq!(
+            parse_plural_possessive_mark("'"),
+            Ok(("", PossessiveMark::Plural))
+        );
+        assert_eq!(
+            parse_plural_possessive_mark("\u{2019}"),
+            Ok(("", PossessiveMark::Plural))
+        );
+        assert_eq!(
+            parse_plural_possessive_mark("' control"),
+            Ok((" control", PossessiveMark::Plural))
+        );
+        assert_eq!(
+            parse_plural_possessive_mark("\u{2019} rest"),
+            Ok((" rest", PossessiveMark::Plural))
+        );
+        assert!(parse_plural_possessive_mark("'s").is_err());
+        assert!(parse_plural_possessive_mark("\u{2019}s").is_err());
+        assert!(parse_plural_possessive_mark("'s control").is_err());
+        assert!(parse_plural_possessive_mark("\u{2019}s control").is_err());
+
+        let mark = parse_singular_possessive_mark("'s")
+            .expect("reach guard: singular mark parses")
+            .1;
+        let copied = mark;
+        assert_eq!(copied, mark);
+        assert_eq!(format!("{mark:?}"), "Singular");
     }
 }
