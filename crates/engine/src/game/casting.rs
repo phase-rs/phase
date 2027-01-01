@@ -38534,7 +38534,13 @@ fn manual_activation_untap_witness_successors(
             break;
         };
         let mut events = Vec::new();
-        let Ok(waiting) = super::mana_abilities::activate_mana_ability_on_copy(
+        // A payment search chooses the floating mana that pays, in the manual window.
+        let payment_mode = match search.asked_colors() {
+            Some(_) => CastPaymentMode::Manual,
+            None => CastPaymentMode::Auto,
+        };
+        super::mana_abilities::follow_mana_tails_on_copy(&mut next);
+        let Ok(waiting) = super::mana_abilities::activate_mana_ability_with_payment_mode(
             &mut next,
             src,
             player,
@@ -38543,6 +38549,7 @@ fn manual_activation_untap_witness_successors(
             &mut events,
             ManaAbilityResume::Priority,
             None,
+            payment_mode,
         ) else {
             continue;
         };
@@ -39096,8 +39103,45 @@ fn settle_witness_mana_ability(
                 );
             }
         }
-        // Its mana cost can't be paid yet, and a payment search makes that mana first.
-        WaitingFor::ManaAbilityManaPayment { .. } if search.asked_colors().is_some() => {}
+        WaitingFor::ManaAbilityManaPayment {
+            pending_mana_ability: mut pending,
+            ..
+        } => {
+            let Some(asked) = search.asked_colors() else {
+                search.left_answers_untried();
+                return;
+            };
+            // The mana is missing even for the Auto payer: a payment search makes it first.
+            if pending.payment_mode.is_auto() {
+                return;
+            }
+            // CR 118.3a: the player says which floating mana pays.
+            state.restamp_pool_pip_ids(player);
+            let pool = &state.players[player.0 as usize].mana_pool;
+            let spare = pool.units().filter(|unit| !asked.contains(&unit.color));
+            pending.pinned_pool_units = spare.map(|unit| unit.pip_id).collect();
+            pending.payment_mode = CastPaymentMode::Auto;
+            let Ok(next_waiting) = super::mana_abilities::advance_mana_ability_activation(
+                &mut state,
+                *pending,
+                &mut Vec::new(),
+            ) else {
+                return;
+            };
+            settle_witness_mana_ability(
+                state,
+                next_waiting,
+                player,
+                outer_source,
+                outer_ability_index,
+                outer_filter,
+                outer_requires_untap_symbol,
+                mana_cost,
+                depth,
+                search,
+                out,
+            );
+        }
         // CR 601.2g + CR 605.3b: every interactive prompt a simulated
         // automatic mana-ability activation can return is settled above
         // (Priority, mana-ability PayCost, ChooseManaColor, RevealChoice,
@@ -39486,14 +39530,8 @@ fn payment_sequence_covers(
         }) {
             search.mark_inconclusive();
         }
-        // CR 118.3a: the player says which floating mana pays.
-        board.restamp_pool_pip_ids(player);
-        let pool = &board.players[player.0 as usize].mana_pool;
-        let spare = pool.units().filter(|unit| !asked.contains(&unit.color));
-        board.active_payment_pins = spare.map(|unit| unit.pip_id).collect();
         let mut reached = Vec::new();
         for mut next in exile_window_successors(board, player, spell, None, cost, &mut search) {
-            next.active_payment_pins.clear();
             super::layers::flush_layers(&mut next);
             let after = PaymentBoard::of(&next, player, &asked);
             // Where all mana can be counted, more life is never worse.
