@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use crate::game::ability_scan::for_each_resolution_count_reader;
 use crate::game::conditions::eval_is_monarch;
 use crate::game::cost_payability::AbilityCostPayability;
+use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::{CastOrigin, GameObject};
+use crate::game::layers::static_affected_filter;
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityTag, AbilityUseTally, ActivationRestriction,
@@ -1456,8 +1458,8 @@ pub(crate) fn object_reads_resolution_count(state: &GameState, key: &AbilityReso
             .values()
             .flat_map(object_abilities)
             .any(|def| reads(def) && same_ability_text(def, key)),
-        AbilityResolutionKey::Indexed { source, .. } => {
-            state.battlefield.contains(source) && may_regain_counting_trigger(state, *source)
+        AbilityResolutionKey::Indexed { .. } => {
+            state.battlefield.contains(&source.id) && may_regain_counting_trigger(state, source)
         }
     }
 }
@@ -1465,29 +1467,32 @@ pub(crate) fn object_reads_resolution_count(state: &GameState, key: &AbilityReso
 /// CR 611.3b: only a static ability that grants triggers can give `source` one
 /// it does not print. Older saves also indexed activations, so a slot alone
 /// does not name a trigger.
-fn may_regain_counting_trigger(state: &GameState, source: ObjectId) -> bool {
+fn may_regain_counting_trigger(state: &GameState, source: &GameObject) -> bool {
     let reads = |def: &AbilityDefinition| def.reads_ability_use_count(AbilityUseTally::Resolved);
-    let any_trigger_reads = state.objects.values().flat_map(trigger_effects).any(reads);
-    let grants_reader = |modification: &ContinuousModification| match modification {
-        ContinuousModification::GrantTrigger { trigger } => {
-            trigger.execute.as_deref().is_some_and(reads)
-        }
-        ContinuousModification::GrantAllTriggeredAbilitiesOf { .. } => any_trigger_reads,
-        _ => false,
-    };
     state.objects.values().any(|grantor| {
+        let recipient = FilterContext::from_source(state, grantor.id);
+        let provider = FilterContext::from_source_with_controller(grantor.id, source.controller);
+        let grants_reader = |modification: &ContinuousModification| {
+            if let ContinuousModification::GrantTrigger { trigger } = modification {
+                trigger.execute.as_deref().is_some_and(reads)
+            } else if let ContinuousModification::GrantAllTriggeredAbilitiesOf { source: cards } =
+                modification
+            {
+                state.objects.values().any(|card| {
+                    trigger_effects(card).any(reads)
+                        && matches_target_filter(state, card.id, cards, &provider)
+                })
+            } else {
+                false
+            }
+        };
         grantor
             .static_definitions
             .iter_all()
             .chain(grantor.base_static_definitions.iter())
             .filter(|def| def.modifications.iter().any(grants_reader))
             .any(|def| {
-                super::filter::matches_target_filter(
-                    state,
-                    source,
-                    &super::layers::static_affected_filter(def),
-                    &super::filter::FilterContext::from_source(state, grantor.id),
-                )
+                matches_target_filter(state, source.id, &static_affected_filter(def), &recipient)
             })
     })
 }

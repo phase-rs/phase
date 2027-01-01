@@ -897,10 +897,10 @@ fn a_hidden_grant_can_read_the_shared_count() {
     assert_shared_count_refused(shared_save(&r));
 }
 
-// CR 613.1f + CR 611.3b: Dress Down hides both the grant and the granted landfall.
-#[test]
-fn a_hidden_trigger_grant_can_read_the_shared_count() {
-    let (mut s, spell) = board();
+fn koh_borrows_landfall(
+    mut s: GameScenario,
+    spell: ObjectId,
+) -> (GameRunner, ObjectId, AbilityResolutionKey) {
     let (omnath, [land, ..]) = omnath(&mut s);
     let koh = s.add_creature_from_oracle(P0, "Koh, the Face Stealer", 6, 6,
         "When Koh enters, exile up to one other target creature.\nWhenever another nontoken creature dies, you may exile it.\nPay 1 life: Choose a creature card exiled with Koh.\nKoh has all activated and triggered abilities of the last chosen card.")
@@ -908,7 +908,6 @@ fn a_hidden_trigger_grant_can_read_the_shared_count() {
         .with_subtypes(vec!["Shapeshifter", "Spirit"])
         .id();
     let other = s.add_creature(P1, "Grizzly Bears", 2, 2).id();
-    let dress = dress_down(&mut s);
     let mut r = s.build();
     blink(&mut r, spell, koh);
     let WaitingFor::TriggerTargetSelection {
@@ -964,13 +963,40 @@ fn a_hidden_trigger_grant_can_read_the_shared_count() {
     first(&mut r, 23);
     settled(&r);
     assert_eq!(r.state().ability_resolutions_this_turn.get(&key), Some(&1));
+    (r, koh, key)
+}
 
+// CR 613.1f + CR 611.3b: Dress Down hides both the grant and the granted landfall.
+#[test]
+fn a_hidden_trigger_grant_can_read_the_shared_count() {
+    let (mut s, spell) = board();
+    let dress = dress_down(&mut s);
+    let (mut r, koh, key) = koh_borrows_landfall(s, spell);
     r.cast(dress).resolve();
     r.advance_until_stack_empty();
     settled(&r);
     assert!(r.state().objects[&koh].trigger_definitions.is_empty());
     assert_eq!(r.state().ability_resolutions_this_turn.get(&key), Some(&1));
     assert_shared_count_refused(shared_save(&r));
+}
+
+// CR 400.7 + CR 607.2a: the returned Koh has no link to the exiled Omnath.
+#[test]
+fn a_returned_koh_cannot_read_the_borrowed_landfalls_count() {
+    let (mut s, spell) = board();
+    let again = s
+        .add_spell_to_hand_from_oracle(
+            P0, "Cloudshift", true,
+            "Exile target creature you control, then return that card to the battlefield under your control.",
+        )
+        .id();
+    let (mut r, koh, key) = koh_borrows_landfall(s, spell);
+    blink(&mut r, again, koh);
+    r.act(GameAction::ChooseTarget { target: None }).unwrap();
+    r.advance_until_stack_empty();
+    settled(&r);
+    let restored = load_legacy(shared_save(&r)).unwrap();
+    assert_eq!(restored.ability_resolutions_this_turn.get(&key), None);
 }
 
 #[test]
