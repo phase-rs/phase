@@ -180,6 +180,10 @@ test("each setup history entry shows and clears its own resume refusal", async (
 });
 
 test("a Home import whose saved game cannot be read back leaves the worker free to host", async ({ page }) => {
+  // A phone shares one engine worker between the app and a hosted game.
+  await page.addInitScript(() => {
+    Object.defineProperty(Reflect.get(globalThis, "navigator"), "userAgent", { value: "Android Mobile" });
+  });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
   await page.goto(proofUrl);
   await page.waitForFunction(() => Reflect.has(globalThis, "openHomeImportProof"));
@@ -192,7 +196,7 @@ test("a Home import whose saved game cannot be read back leaves the worker free 
   await expect(page.getByText("The saved game could not be read.", { exact: true })).toBeFocused();
   expect(await page.evaluate(() => Reflect.get(globalThis, "importedSaveSurvives")())).toBe(true);
   expect(await page.evaluate(() => Reflect.get(globalThis, "startHostAfterContinuationRefusal")())).toMatchObject({
-    installed: true,
+    sharedAdapter: true, sharedWorker: true, installed: true, error: "",
   });
 });
 
