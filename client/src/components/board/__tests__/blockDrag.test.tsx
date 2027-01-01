@@ -369,20 +369,20 @@ describe("a button pressed while the pointer is still", () => {
 });
 
 describe("a drag only adds, and only what is offered", () => {
-  function dragOnto(attacker: number) {
+  function dragOnto(attacker: number, stroke: string) {
     const blocker = cardEl(BLOCKER);
     stubUnder(() => cardEl(attacker));
     press(blocker);
     move(blocker, 40);
     act(() => { move(window, 200); });
-    expect(mainLine()).not.toBeNull();
+    expect(mainLine()?.getAttribute("stroke")).toBe(stroke);
     act(() => { release(window, 200); });
   }
 
   it.each([
-    { name: "keeps the block it holds and adds the second", capacity: 2, rooms: [2, 1], after: [ATTACKER_A, ATTACKER_B] },
-    { name: "leaves a full blocker's block where it is", capacity: 1, rooms: [1], after: [ATTACKER_A] },
-  ])("$name", ({ capacity, rooms, after }) => {
+    { name: "keeps the block it holds and adds the second", capacity: 2, rooms: [2, 1], after: [ATTACKER_A, ATTACKER_B], stroke: "#38bdf8" },
+    { name: "leaves a full blocker's block where it is", capacity: 1, rooms: [1], after: [ATTACKER_A], stroke: "#e2e8f0" },
+  ])("$name", ({ capacity, rooms, after, stroke }) => {
     setupBoard({
       prompt: blockerPrompt({ block_capacities: { [BLOCKER]: capacity }, block_draft_rooms: { [BLOCKER]: rooms } }),
       rooms: { [BLOCKER]: rooms },
@@ -391,14 +391,28 @@ describe("a drag only adds, and only what is offered", () => {
     act(() => { toggleBlock(useUiStore.getState().blockOffer, BLOCKER, ATTACKER_A); });
     expect(held(BLOCKER)).toEqual([ATTACKER_A]);
 
-    dragOnto(ATTACKER_B);
+    dragOnto(ATTACKER_B, stroke);
     expect(held(BLOCKER)).toEqual(after);
   });
 
   it("stages nothing on an attacker the engine does not offer this blocker", () => {
     setupBoard({ prompt: blockerPrompt({ valid_block_targets: { [BLOCKER]: [ATTACKER_A] } }) });
     renderCards();
-    dragOnto(ATTACKER_B);
+    dragOnto(ATTACKER_B, "#e2e8f0");
+    expect(held(BLOCKER)).toEqual([]);
+  });
+
+  it("stages nothing when the lift is off the shown attacker, without a move", () => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder((x) => (x < 250 ? cardEl(ATTACKER_A) : null));
+    press(blocker);
+    move(blocker, 40);
+    act(() => { move(window, 200); });
+    expect(mainLine()?.getAttribute("stroke")).toBe("#38bdf8");
+
+    act(() => { release(window, 300); });
     expect(held(BLOCKER)).toEqual([]);
   });
 
@@ -972,6 +986,26 @@ describe("presses and pointers that never drag", () => {
     act(() => { chord(3, 40); });
     expect(mainLine()).toBeNull();
     expect(useUiStore.getState().pendingBlocker).toBeNull();
+  });
+
+  it("a finger's tap delivered after the drag's lift picks its card, and the drag's own click is still used up", () => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => null);
+    const click = (pointerId: number, pointerType: string) => act(() => {
+      fireEvent(blocker, new PointerEvent("click", { pointerId, pointerType, detail: 1, bubbles: true }));
+    });
+
+    press(blocker);
+    move(blocker, 40);
+    act(() => { release(window, 200); });
+    click(2, "touch");
+    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
+
+    // Red if the drag's click picks or unpicks the card.
+    click(1, "mouse");
+    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
   });
 
   it("a finger's click with no pointer id passes while the mouse drag's click is still to come", () => {

@@ -1,4 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, type PointerEvent as ReactPointerEvent } from "react";
+import { flushSync } from "react-dom";
 
 import type { ObjectId } from "../../adapter/types.ts";
 import { canToggleBlock, isLiveBlockOffer, toggleBlock, type BlockOffer } from "../../game/choiceDraft.ts";
@@ -117,7 +118,8 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
       const origin = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
       const previous = ui.pendingBlocker;
       dragged.current = offer;
-      ui.setPendingBlocker(objectId);
+      // Rendered before the first sample: picking the blocker turns some piles into pickers.
+      flushSync(() => ui.setPendingBlocker(objectId));
       if (beginTracking(origin, move.nativeEvent, card)) return true;
       const now = useUiStore.getState();
       if (now.pendingBlocker === objectId) now.setPendingBlocker(previous);

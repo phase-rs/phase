@@ -61,8 +61,9 @@ export function useLongPress(
   const dragRef = useRef<DragPress | null>(null);
   // A drag's own lift must not click its card. Only that click follows the lift with no pointer event in between:
   // every other real click has a pointer event of its own first, and the keyboard's and a script's carry `detail` 0.
-  // Apart from the hold's own bit.
-  const dragClick = useRef(false);
+  // A tap delivered late has had its pointer events, so the click's own pointer is asked too, where it names one.
+  // Holds the drag's pointer while its click is still to come. Apart from the hold's own bit.
+  const dragClick = useRef<number | null>(null);
   const stopDragClick = useRef<(() => void) | null>(null);
 
   /** Waits for the primary button of this pointer to lift: the last lift is a `pointerup`, one under another held
@@ -75,13 +76,13 @@ export function useLongPress(
       window.removeEventListener("pointermove", lift, true);
       for (const type of later) window.removeEventListener(type, stop, true);
       clearTimeout(timer);
-      dragClick.current = false;
+      dragClick.current = null;
     };
     const lift = (event: PointerEvent) => {
       if (event.pointerId !== pointerId || event.buttons & 1) return;
       window.removeEventListener("pointerup", lift, true);
       window.removeEventListener("pointermove", lift, true);
-      dragClick.current = true;
+      dragClick.current = pointerId;
       // Added now, so the lift itself does not reach them.
       for (const type of later) window.addEventListener(type, stop, true);
       timer = setTimeout(stop);
@@ -252,7 +253,10 @@ export function useLongPress(
     },
     /** Takes the click of a drag's own lift, once. */
     consumeDragClick(event: React.MouseEvent) {
-      if (!dragClick.current || event.detail === 0) return false;
+      if (dragClick.current === null || event.detail === 0) return false;
+      const native = event.nativeEvent;
+      if ("pointerId" in native && typeof native.pointerId === "number"
+        && native.pointerId > 0 && native.pointerId !== dragClick.current) return false;
       stopDragClick.current?.();
       return true;
     },

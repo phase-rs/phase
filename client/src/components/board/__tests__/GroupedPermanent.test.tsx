@@ -1541,6 +1541,22 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     });
   });
 
+  it("draws no valid aim on a pile that the drag itself turns into a picker", () => {
+    const { container } = renderBoard(blockersPrompt());
+    const blocker = container.querySelector('[data-permanent-card="100"]')!;
+    const face = container.querySelector('[data-permanent-card="11"]')!;
+    expect(face).not.toHaveAttribute("data-click-opens");
+    Object.defineProperty(document, "elementFromPoint", { value: () => face, configurable: true });
+    const mouse = { button: 0, isPrimary: true, pointerId: 1, pointerType: "mouse", clientY: 10 };
+
+    fireEvent.pointerDown(blocker, { ...mouse, clientX: 10 });
+    fireEvent.pointerMove(blocker, { ...mouse, clientX: 40, buttons: 1 });
+
+    expect(face).toHaveAttribute("data-click-opens");
+    expect(document.querySelector("body > svg line[stroke-width='6']")).toHaveAttribute("stroke", "#e2e8f0");
+    fireEvent.pointerUp(window, { ...mouse, clientX: 40 });
+  });
+
   it("offers no picker on the pile when the prompt belongs to another player", () => {
     renderBoard(blockersPrompt({ player: 1 }));
     // Isolate the waitingForPlayer gate from the (also-null, since ActionButton
