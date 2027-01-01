@@ -809,13 +809,13 @@ fn an_open_cast_that_ended_a_granted_keyword_still_loads() {
     let keywords = |runner: &GameRunner| runner.state().objects[&bears].keywords.clone();
     let granted = keywords(&runner);
     assert_eq!(
-        granted.iter().cloned().collect::<Vec<_>>(),
+        granted.to_vec(),
         [Keyword::FirstStrike, Keyword::Haste],
         "reach: haste is the later of the two entries"
     );
     spite_at_the_discard(&mut runner, &[hysteria, made[0], made[1]]);
     assert_eq!(
-        keywords(&runner).iter().cloned().collect::<Vec<_>>(),
+        keywords(&runner).to_vec(),
         [Keyword::FirstStrike],
         "reach: the sacrifice ended the later grant"
     );
