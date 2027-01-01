@@ -13829,12 +13829,19 @@ fn finalize_copy_walk(
                 EngineError::InvalidAction("Copy is no longer on the stack".to_string())
             })??;
     }
-    // CR 601.2i + CR 707.12: a cast copy's announcement is complete, so the
-    // copy becomes cast now. A copy of a spell (Retarget) is not cast.
-    if walk.mode == crate::types::game_state::CopyChoiceMode::Announce {
-        let cast_start = events.len();
-        super::casting_costs::commit_copy_cast(state, walk.copy_id, walk.player, events)?;
-        collect_copy_cast_observers(state, events, cast_start);
+    match walk.mode {
+        // CR 707.10c: a copy of a spell (Retarget) is not cast. Its targets are
+        // decided now, including the ones its controller kept.
+        crate::types::game_state::CopyChoiceMode::Retarget => {
+            effects::copy_spell::emit_copy_targeting_events(state, walk.copy_id, events);
+        }
+        // CR 601.2i + CR 707.12: a cast copy's announcement is complete, so the
+        // copy becomes cast now.
+        crate::types::game_state::CopyChoiceMode::Announce => {
+            let cast_start = events.len();
+            super::casting_costs::commit_copy_cast(state, walk.copy_id, walk.player, events)?;
+            collect_copy_cast_observers(state, events, cast_start);
+        }
     }
     // CR 603.3 + CR 603.3b: the latched observers wait in `deferred_triggers`.
     // Once the offering resolution has finished, the post-action pipeline
