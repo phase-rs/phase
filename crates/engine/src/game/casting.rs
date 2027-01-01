@@ -4287,9 +4287,8 @@ pub(crate) fn pending_phyrexian_route_is_payable_for(
     if pending.object_id != spell_object {
         return false;
     }
-    let by_life = Some(symbols_paid_with_life(choices));
-    if let Some(counts) = casting_costs::life_counts_to_announce(state, player, pending, by_life) {
-        return !counts.is_empty();
+    if let Some(counts) = casting_costs::life_counts_to_announce(state, player, pending) {
+        return counts.contains(&symbols_paid_with_life(choices));
     }
     let Some(player_data) = state
         .players
@@ -30361,162 +30360,319 @@ pub(crate) fn life_payments_under_minimum(
     applies.then(|| symbols.min(affordable))
 }
 
+/// How sure it is that a payment can be completed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PaymentAnswer {
+    Payable,
+    /// The search for mana ended early.
+    Open,
+    Unpayable,
+}
+
 /// CR 601.2f-h: Where [`life_payments_under_minimum`] applies, how many Phyrexian symbols the
-/// player can announce to pay with life: every such number, the largest first, or only
-/// `announced`. Each is judged by its own total, and by whether its life is left once the mana is
-/// made.
+/// player can announce to pay with life, the largest number first. Each number is judged by its
+/// own total, and by whether its life and the `other_life` that the spell costs are left once the
+/// mana is made. An offer needs only `one` number that is payable.
 ///
 /// The payment planner's "no" isn't always final: it leaves mana out that a player can make by
-/// hand (a second Krark-Clan Ironworks sacrifice). As for {X} ([`lowest_x_refusal_is_final`]),
-/// the cost before the announcement then decides.
-pub(super) fn life_counts_under_minimum<'a>(
-    state: &'a GameState,
+/// hand (a second Krark-Clan Ironworks sacrifice). [`pay_by_hand`] then tries the mana abilities.
+/// A number stays open where that search ends early and only the cost before the announcement is
+/// `payable`.
+pub(super) fn life_counts_under_minimum(
+    state: &GameState,
     player: PlayerId,
     spell_id: ObjectId,
-    cost: &'a ManaCost,
-    announced: Option<usize>,
-    payable: impl Fn(&GameState, &ManaCost) -> bool + 'a,
-) -> Option<impl Iterator<Item = usize> + 'a> {
+    cost: &ManaCost,
+    other_life: u32,
+    one: bool,
+    payable: impl Fn(&GameState, &ManaCost) -> bool,
+) -> Option<Vec<(usize, PaymentAnswer)>> {
     use super::mana_sources::{usable_mana_coverage, ManaCoverage};
+    use PaymentAnswer::{Open, Payable, Unpayable};
 
+    let (mana_window, bills) = bills_under_minimum(state, player, spell_id, cost, other_life)?;
+    let mut plans = Vec::new();
+    for (bill, by_life) in bills.iter().zip((0..bills.len()).rev()) {
+        let plan = auto_tap_leaves_life(&mana_window, player, spell_id, bill);
+        if one && plan == Some(true) {
+            return Some(vec![(by_life, Payable)]);
+        }
+        plans.push(plan);
+    }
+    // Where every mana ability that the player has is in its plan, the planner's "no" is final.
+    let is_final = plans.iter().any(|plan| *plan != Some(true))
+        && usable_mana_coverage(state, player, spell_id) == ManaCoverage::Complete;
+    let mut answers: Vec<_> = plans
+        .into_iter()
+        .zip(&bills)
+        .map(|(plan, (total, _))| match plan {
+            Some(true) => Payable,
+            None if is_final && payable(&mana_window, total) => Payable,
+            None if is_final => Unpayable,
+            // Ancient Tomb took the life that the mana was for, or the player can make more mana.
+            Some(false) | None => Open,
+        })
+        .collect();
+    let is_answered =
+        |answers: &[PaymentAnswer]| !answers.contains(&Open) || one && answers.contains(&Payable);
+    if !is_answered(&answers) {
+        pay_by_hand(&mana_window, player, spell_id, &bills, &mut answers, one);
+    }
+    if !is_answered(&answers) {
+        // CR 702.51a + CR 702.126a: the planner knows convoke and improvise, the search doesn't.
+        let taps_for_mana = spell_tap_payment_mode(&mana_window, player, spell_id).is_some();
+        let left_open = match payable(&mana_window, cost) {
+            true => Open,
+            false => Unpayable,
+        };
+        for (answer, (total, _)) in answers.iter_mut().zip(&bills) {
+            if *answer == Open {
+                *answer = match taps_for_mana && payable(&mana_window, total) {
+                    true => Payable,
+                    false => left_open,
+                };
+            }
+        }
+    }
+    let counts = (0..bills.len()).rev().zip(answers);
+    Some(counts.filter(|(_, answer)| *answer != Unpayable).collect())
+}
+
+/// Where [`life_payments_under_minimum`] applies, what each number of symbols paid with life costs
+/// in mana and in life, the largest number first, and the board on which that is judged.
+fn bills_under_minimum(
+    state: &GameState,
+    player: PlayerId,
+    spell_id: ObjectId,
+    cost: &ManaCost,
+    other_life: u32,
+) -> Option<(GameState, Vec<(ManaCost, u32)>)> {
     let most = life_payments_under_minimum(state, player, spell_id, cost)?;
-    // CR 601.2g-h: The mana abilities come before the life is paid, so they see the life total as
-    // it is (Death's Shadow, whose power Selvala, Heart of the Wilds counts).
+    // CR 601.2g: The planner and the mana abilities read `waiting_for`, which at the prompt still
+    // names the announcement. Devotion and granted abilities need current layers.
     let mut mana_window = state.clone();
     mana_window.set_waiting_for(WaitingFor::Priority { player });
     super::layers::flush_layers(&mut mana_window);
-    let is_payable = move |by_life: usize, total: &ManaCost| {
-        let after_auto_tap = |left_out: &HashSet<ObjectId>| {
-            after_auto_tap(&mana_window, player, spell_id, total, left_out)
-        };
-        let life = 2 * by_life as u32;
-        let life_is_left = |tapped: &GameState| {
-            super::life_costs::can_pay_life_cast_or_activation_cost(tapped, player, life)
-        };
-        match after_auto_tap(&HashSet::new()) {
-            // CR 119.4: Ancient Tomb would take the announced life, so other sources have to do.
-            // Those that damage most are left out first, and those with a harmless ability as
-            // well (Karplusan Forest) last.
-            Some(tapped) if !life_is_left(&tapped) => {
-                use super::mana_sources::ManaSourcePenalty as Penalty;
-                let sources =
-                    super::mana_sources::activatable_mana_source_selections(&mana_window, player);
-                let harm = |source: &ManaSourceSelection| match source.penalty {
-                    Penalty::DealsDamageOnResolution { fixed_amount }
-                    | Penalty::PaysLifeOnActivation { fixed_amount } => Some(fixed_amount),
-                    Penalty::None | Penalty::HasIrreversibleContinuation | Penalty::Sacrifices => {
-                        None
-                    }
-                };
-                let harmless: HashSet<ObjectId> = sources
-                    .iter()
-                    .filter(|source| harm(source).is_none())
-                    .map(|source| source.source.object_id)
-                    .collect();
-                let mut harmful: Vec<_> = sources
-                    .iter()
-                    .filter_map(|source| {
-                        let id = source.source.object_id;
-                        harm(source)
-                            .map(|life| (harmless.contains(&id), std::cmp::Reverse(life), id))
-                    })
-                    .collect();
-                harmful.sort_unstable();
-                harmful.dedup();
-                let mut left_out = HashSet::new();
-                harmful.into_iter().any(|(.., id)| {
-                    left_out.insert(id);
-                    after_auto_tap(&left_out).is_some_and(|tapped| life_is_left(&tapped))
-                })
-            }
-            Some(_) => true,
-            None => payable(&mana_window, total),
-        }
-    };
-    let may_pay_by_hand = std::cell::OnceCell::new();
-    let most_mana = std::cell::OnceCell::new();
-    let counts = (0..=most).rev();
-    let counts = counts.filter(move |by_life| announced.is_none_or(|only| only == *by_life));
-    Some(counts.filter(move |&by_life| {
-        let total = total_with_life_announced(state, player, spell_id, cost, by_life);
-        // The cheaper question first.
-        *may_pay_by_hand.get_or_init(|| {
-            usable_mana_coverage(state, player, spell_id) == ManaCoverage::MayFallShort
-                && is_payable(0, cost)
-        }) && most_mana
-            .get_or_init(|| {
-                after_tapping_every_source(state, player, spell_id)
-                    .or_else(|| with_mana_of_every_source_type(state, player, spell_id, cost))
-            })
-            .as_ref()
-            .is_none_or(|most_mana| {
-                after_auto_tap(most_mana, player, spell_id, &total, &HashSet::new()).is_some()
-            })
-            || is_payable(by_life, &total)
-    }))
+    let bills = (0..=most)
+        .rev()
+        .map(|by_life| {
+            let total = total_with_life_announced(state, player, spell_id, cost, by_life);
+            (total, 2 * by_life as u32 + other_life)
+        })
+        .collect();
+    Some((mana_window, bills))
 }
 
-/// CR 605.4a: The game once every mana source of `player` is tapped for the spell, with the mana
-/// that Wild Growth or Mana Flare adds. `None` where that may not be all they can make.
-fn after_tapping_every_source(
-    state: &GameState,
-    player: PlayerId,
-    spell_id: ObjectId,
-) -> Option<GameState> {
-    if !super::mana_sources::sources_only_tap(state, player, spell_id) {
-        return None;
-    }
-    let mut tapped = state.clone();
-    let mut events = Vec::new();
-    let more_than_any = ManaCost::generic(u32::MAX);
-    casting_costs::auto_tap_mana_sources(&mut tapped, player, &more_than_any, &mut events, None);
-    let settled = super::triggers::settle_echo_bonuses_for_preview(&mut tapped, &events);
-    // A trigger that lets the player choose the mana hasn't added it yet.
-    let is_all = settled.choice_owing.is_empty()
-        && tapped.deferred_triggers.len() == state.deferred_triggers.len()
-        && !mana_ability_cost_payment_is_paused(&tapped);
-    is_all.then_some(tapped)
-}
-
-/// The game with more than enough mana for `cost` of every type that `player`'s sources can make,
-/// where how much they make isn't certain. `None` where the types aren't either.
-fn with_mana_of_every_source_type(
+/// Where [`life_payments_under_minimum`] applies, whether auto-tap makes the mana for some number
+/// of symbols paid with life.
+pub(crate) fn auto_tap_pays_under_minimum(
     state: &GameState,
     player: PlayerId,
     spell_id: ObjectId,
     cost: &ManaCost,
-) -> Option<GameState> {
-    let types = super::mana_sources::types_sources_can_make(state, player, spell_id)?;
-    let mut filled = state.clone();
-    let pool = &mut filled.players[player.0 as usize].mana_pool;
-    for mana_type in types {
-        for _ in 0..cost.mana_value() {
-            pool.add(ManaUnit::new(mana_type, spell_id, false, Vec::new()));
-        }
-    }
-    Some(filled)
+) -> Option<bool> {
+    let (mana_window, bills) = bills_under_minimum(state, player, spell_id, cost, 0)?;
+    let mut bills = bills.iter();
+    Some(bills.any(|bill| auto_tap_leaves_life(&mana_window, player, spell_id, bill) == Some(true)))
 }
 
-/// The game after auto-tap has made the mana for `cost` without the `excluded` sources, or `None`
-/// if it can't.
-pub(super) fn after_auto_tap(
-    state: &GameState,
+/// Where auto-tap makes the mana for the total of `bill` on `board`, whether the life of `bill` is
+/// left then (CR 119.4): Ancient Tomb takes some.
+pub(super) fn auto_tap_leaves_life(
+    board: &GameState,
     player: PlayerId,
     spell_id: ObjectId,
-    cost: &ManaCost,
-    excluded: &HashSet<ObjectId>,
-) -> Option<GameState> {
-    let mut tapped = state.clone();
-    let spell_meta = build_spell_meta(state, player, spell_id);
+    (total, life): &(ManaCost, u32),
+) -> Option<bool> {
+    let mut paid = board.clone();
+    let spell_meta = build_spell_meta(board, player, spell_id);
     can_pay_mana_cost_after_auto_tap_with_context_in_place(
-        &mut tapped,
+        &mut paid,
         player,
         Some(spell_id),
-        cost,
+        total,
         spell_meta.as_ref().map(PaymentContext::Spell).as_ref(),
-        excluded,
+        &HashSet::new(),
     )
-    .then_some(tapped)
+    .then(|| super::life_costs::can_pay_life_cast_or_activation_cost(&paid, player, *life))
+}
+
+/// CR 601.2g: Answers those of the `answers` that are open, one for each of `bills`: whether
+/// `player` can use mana abilities in the `mana_window` of `spell_id` so that auto-tap then makes
+/// the rest of the mana and the life is left. Each ability is really used, on a copy of the game,
+/// with its costs and with what it triggers. For an offer, `one` payable bill is enough. Answers
+/// stay open after [`MANA_WINDOW_BOARDS`] boards, or where something is asked that the search
+/// doesn't answer.
+pub(super) fn pay_by_hand(
+    mana_window: &GameState,
+    player: PlayerId,
+    spell_id: ObjectId,
+    bills: &[(ManaCost, u32)],
+    answers: &mut [PaymentAnswer],
+    one: bool,
+) {
+    use PaymentAnswer::{Open, Payable, Unpayable};
+
+    // CR 702.51a + CR 702.126a: convoke and improvise aren't mana abilities.
+    let taps_for_mana = spell_tap_payment_mode(mana_window, player, spell_id).is_some();
+    let mut first = mana_window.clone();
+    first.set_waiting_for(WaitingFor::ManaPayment {
+        player,
+        convoke_mode: None,
+    });
+    // CR 601.2a: the spell is on the stack by then, and not a card to discard.
+    let spell = &mana_window.objects[&spell_id];
+    if spell.zone != Zone::Stack {
+        super::zones::remove_from_zone(&mut first, spell_id, spell.zone, spell.owner);
+    }
+    let abilities = witness_mana_ability_candidates(mana_window, player).into_iter();
+    let asked: Vec<_> = abilities
+        .filter_map(|(.., ability)| ability.cost)
+        .map(|cost| activation_mana_component(&cost))
+        .chain(bills.iter().map(|(total, _)| total.clone()))
+        .filter_map(|cost| match cost {
+            ManaCost::Cost { shards, .. } => Some(ManaCost::Cost { shards, generic: 0 }),
+            _ => None,
+        })
+        .collect();
+    let mut walk = ManaAbilityWalk {
+        asked: &asked,
+        is_open: taps_for_mana,
+    };
+    let signature = |board: &GameState| mana_window_signature(board, player, &asked);
+    let mut seen = HashSet::from([signature(&first)]);
+    let mut boards = std::collections::VecDeque::from([first]);
+    while let Some(board) = boards.pop_front() {
+        if seen.len() >= MANA_WINDOW_BOARDS {
+            walk.is_open = true;
+            break;
+        }
+        for after in after_each_mana_ability(&board, player, spell_id, &mut walk) {
+            if !seen.insert(signature(&after)) {
+                continue;
+            }
+            for (answer, bill) in answers.iter_mut().zip(bills) {
+                if *answer == Open {
+                    match auto_tap_leaves_life(&after, player, spell_id, bill) {
+                        Some(true) => *answer = Payable,
+                        Some(false) => {}
+                        // The other bills ask for no less mana.
+                        None => break,
+                    }
+                }
+            }
+            if !answers.contains(&Open) || one && answers.contains(&Payable) {
+                return;
+            }
+            boards.push_back(after);
+        }
+    }
+    if !walk.is_open {
+        for answer in answers.iter_mut().filter(|answer| **answer == Open) {
+            *answer = Unpayable;
+        }
+    }
+}
+
+/// How many boards [`pay_by_hand`] looks at.
+const MANA_WINDOW_BOARDS: usize = 64;
+
+/// The boards one mana ability of `player` after `board`. Of sources that are the same (two
+/// untapped Forests) only the first is used.
+fn after_each_mana_ability(
+    board: &GameState,
+    player: PlayerId,
+    spell_id: ObjectId,
+    walk: &mut ManaAbilityWalk,
+) -> Vec<GameState> {
+    use super::mana_abilities::ManaActivationPurpose::Explicit;
+
+    let on_battlefield = super::mana_sources::mana_source_selections(board, player, Explicit)
+        .into_iter()
+        .filter(|selection| {
+            same_sources_first(board, selection.source.object_id) == selection.source.object_id
+        })
+        .filter_map(|selection| exact_mana_action(board, &selection));
+    // Simian Spirit Guide in hand.
+    let elsewhere = witness_mana_ability_candidates(board, player)
+        .into_iter()
+        .filter(|(id, ..)| *id != spell_id && board.objects[id].zone != Zone::Battlefield)
+        .map(
+            |(source_id, ability_index, _)| GameAction::ActivateAbility {
+                source_id,
+                ability_index,
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+    let mut boards = Vec::new();
+    for action in on_battlefield.chain(elsewhere) {
+        boards.extend(after_exact_mana_action(board.clone(), player, action, walk));
+    }
+    boards
+}
+
+/// The first permanent that is the same as `id` for a payment.
+fn same_sources_first(board: &GameState, id: ObjectId) -> ObjectId {
+    let object = &board.objects[&id];
+    let is_same = |other: &GameObject| {
+        other.name == object.name
+            && other.controller == object.controller
+            && other.tapped == object.tapped
+            && other.attachments.is_empty()
+            && object.attachments.is_empty()
+            && other.counters(Reader::Bookkeeping) == object.counters(Reader::Bookkeeping)
+            && super::combat::has_summoning_sickness(other)
+                == super::combat::has_summoning_sickness(object)
+            && other.card_types == object.card_types
+            && other.chosen_attributes == object.chosen_attributes
+            && other.power(Reader::Rule) == object.power(Reader::Rule)
+            && other.abilities == object.abilities
+    };
+    let mut battlefield = board.battlefield.iter().copied();
+    battlefield
+        .find(|other| is_same(&board.objects[other]))
+        .unwrap_or(id)
+}
+
+/// What tells two boards of [`pay_by_hand`] apart: of the mana, the types that are `asked` for,
+/// and the source where it can't be spent on everything.
+fn mana_window_signature(
+    board: &GameState,
+    player: PlayerId,
+    asked: &[ManaCost],
+) -> impl Eq + std::hash::Hash {
+    let mut permanents: Vec<_> = board
+        .battlefield
+        .iter()
+        .map(|id| {
+            let object = &board.objects[id];
+            let counters: u32 = object.counters(Reader::Bookkeeping).values().sum();
+            (same_sources_first(board, *id).0, object.tapped, counters)
+        })
+        .collect();
+    permanents.sort_unstable();
+    let owner = &board.players[player.0 as usize];
+    let mut mana: Vec<_> = owner
+        .mana_pool
+        .units()
+        .map(|unit| {
+            let source = (!unit.restrictions.is_empty()).then_some(unit.source_id);
+            (
+                Some(unit.color).filter(|color| is_asked_for(asked, *color)),
+                source,
+            )
+        })
+        .collect();
+    mana.sort_unstable();
+    let life = super::players::team_life_total(board, player);
+    (
+        permanents,
+        mana,
+        life,
+        owner.energy,
+        owner.hand.len(),
+        owner.graveyard.len(),
+    )
 }
 
 fn auto_tap_probe(
@@ -31090,22 +31246,64 @@ fn exact_cast_payment_mana_successors(
 /// ordinary reducer for both activation and every required mana choice rather
 /// than estimating a filter land's output from its source profile.
 fn exact_mana_ability_successors(
-    mut state: GameState,
+    state: GameState,
     player: PlayerId,
     selection: &ManaSourceSelection,
 ) -> Vec<GameState> {
-    let action = match super::mana_sources::priority_mana_route(&state, selection) {
-        Some(super::mana_sources::PriorityManaRoute::LandTap) => GameAction::TapLandForMana {
+    exact_mana_action(&state, selection).map_or_else(Vec::new, |action| {
+        let mut walk = ManaAbilityWalk {
+            asked: &[ManaCost::NoCost],
+            is_open: false,
+        };
+        after_exact_mana_action(state, player, action, &mut walk)
+    })
+}
+
+/// The action that uses the source `selection` names.
+fn exact_mana_action(state: &GameState, selection: &ManaSourceSelection) -> Option<GameAction> {
+    use super::mana_sources::PriorityManaRoute;
+    super::mana_sources::priority_mana_route(state, selection).map(|route| match route {
+        PriorityManaRoute::LandTap => GameAction::TapLandForMana {
             selection: selection.clone(),
             payment_mode: CastPaymentMode::Auto,
         },
-        Some(super::mana_sources::PriorityManaRoute::NonlandActivation) => {
-            GameAction::ActivateManaSource {
-                selection: selection.clone(),
-            }
-        }
-        None => return Vec::new(),
-    };
+        PriorityManaRoute::NonlandActivation => GameAction::ActivateManaSource {
+            selection: selection.clone(),
+        },
+    })
+}
+
+/// What a walk over mana abilities, each used by the exact reducer, leaves out.
+struct ManaAbilityWalk<'a> {
+    /// The costs that the mana is for. Mana of a type that none of them asks for is as good as
+    /// any other such mana, so one of those types is enough.
+    asked: &'a [ManaCost],
+    /// Becomes true where an answer that could be another one is left out.
+    is_open: bool,
+}
+
+impl ManaAbilityWalk<'_> {
+    fn types_to_try(&self, options: &[ManaType]) -> Vec<ManaType> {
+        let (mut types, others): (Vec<_>, Vec<_>) = options
+            .iter()
+            .partition(|&&mana_type| is_asked_for(self.asked, mana_type));
+        types.extend(others.first());
+        types
+    }
+}
+
+fn is_asked_for(asked: &[ManaCost], mana_type: ManaType) -> bool {
+    let mut costs = asked.iter();
+    costs.any(|cost| witness_mana_cost_accepts_mana_type(cost, mana_type))
+}
+
+/// [`exact_mana_ability_successors`] for one mana `action`.
+fn after_exact_mana_action(
+    mut state: GameState,
+    player: PlayerId,
+    action: GameAction,
+    walk: &mut ManaAbilityWalk,
+) -> Vec<GameState> {
     // The witness clone opens its own action boundary; a spell carrier still on it belongs
     // to the outer action that called this witness.
     state.in_flight_spell_trigger_carrier = None;
@@ -31113,17 +31311,19 @@ fn exact_mana_ability_successors(
     {
         return Vec::new();
     }
-    settle_exact_mana_ability_prompts(state, player, 3)
+    settle_exact_mana_ability_prompts(state, player, 3, walk)
 }
 
 /// Continue a bounded mana-ability reducer walk through payments, single-
-/// permanent sacrifices, and mana choices. Other prompts fail closed.
+/// object costs, and mana choices. Other prompts fail closed, and leave the `walk` open.
 fn settle_exact_mana_ability_prompts(
     state: GameState,
     player: PlayerId,
     remaining_steps: u8,
+    walk: &mut ManaAbilityWalk,
 ) -> Vec<GameState> {
     if remaining_steps == 0 {
+        walk.is_open = true;
         return Vec::new();
     }
 
@@ -31148,7 +31348,14 @@ fn settle_exact_mana_ability_prompts(
         // spell's payment window once the reducer pays its sacrifice cost.
         WaitingFor::PayCost {
             player: waiting_player,
-            kind: PayCostKind::Sacrifice,
+            kind:
+                PayCostKind::Sacrifice
+                | PayCostKind::Discard
+                | PayCostKind::ExileFromManaZone { .. }
+                | PayCostKind::TapCreatures {
+                    mode: TapCreaturesSelectionMode::Fixed,
+                    ..
+                },
             choices,
             count: 1,
             resume: CostResume::ManaAbility { .. },
@@ -31162,9 +31369,9 @@ fn settle_exact_mana_ability_prompts(
             choice,
             context: ManaChoiceContext::ManaAbility(_),
         } if *waiting_player == player => match choice {
-            ManaChoicePrompt::SingleColor { options } => options
-                .iter()
-                .copied()
+            ManaChoicePrompt::SingleColor { options } => walk
+                .types_to_try(options)
+                .into_iter()
                 .map(|color| GameAction::ChooseManaColor {
                     choice: ManaChoice::SingleColor(color),
                     count: 1,
@@ -31178,7 +31385,27 @@ fn settle_exact_mana_ability_prompts(
                     count: 1,
                 })
                 .collect(),
-            ManaChoicePrompt::AnyCombination { .. } => Vec::new(),
+            ManaChoicePrompt::AnyCombination { count: 2, options } => {
+                let types = walk.types_to_try(options);
+                let pairs = types
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(at, first)| types[at..].iter().map(|second| vec![*first, *second]));
+                pairs
+                    .map(|colors| GameAction::ChooseManaColor {
+                        choice: ManaChoice::Combination(colors),
+                        count: 1,
+                    })
+                    .collect()
+            }
+            // Of more mana, not every combination.
+            ManaChoicePrompt::AnyCombination { count, .. } => {
+                walk.is_open |= *count > 1;
+                witness_mana_choices(choice, &ManaCost::NoCost)
+                    .into_iter()
+                    .map(|choice| GameAction::ChooseManaColor { choice, count: 1 })
+                    .collect()
+            }
         },
         // CR 601.2g + CR 106.4: The feasibility witness may choose to fund
         // the payer's own pool when the mana ability offers that recipient.
@@ -31195,7 +31422,13 @@ fn settle_exact_mana_ability_prompts(
                 .into_iter()
                 .collect()
         }
-        _ => Vec::new(),
+        // The player can make the mana for this ability before using it. Treasonous Ogre can take
+        // the last life.
+        WaitingFor::ManaAbilityManaPayment { .. } | WaitingFor::GameOver { .. } => Vec::new(),
+        _ => {
+            walk.is_open = true;
+            Vec::new()
+        }
     };
 
     actions
@@ -31204,7 +31437,7 @@ fn settle_exact_mana_ability_prompts(
             let mut next = state.clone();
             apply_for_seat_with_mode(&mut next, player, action, PublicFinalizeMode::RulesOnly)
                 .ok()
-                .map(|_| settle_exact_mana_ability_prompts(next, player, remaining_steps - 1))
+                .map(|_| settle_exact_mana_ability_prompts(next, player, remaining_steps - 1, walk))
         })
         .flatten()
         .collect()
@@ -31458,14 +31691,14 @@ fn feasibly_payable_without_x(
         payable_by_auto_tap_or_by_hand(state, player, source_id, cost, probe, paused, capacity_use)
     };
     let counts = source_id.and_then(|sid| {
-        let payable = move |scratch: &GameState, total: &ManaCost| payable(scratch, total, None);
-        life_counts_under_minimum(state, player, sid, cost, None, payable)
+        let payable = |scratch: &GameState, total: &ManaCost| payable(scratch, total, None);
+        life_counts_under_minimum(state, player, sid, cost, 0, true, payable)
     });
     match counts {
         // CR 601.2g: A probe can hold other life that the spell costs (Terror of the Peaks), and
         // then Sanctum of the Sun makes too little mana there.
-        Some(mut counts) => {
-            counts.next().is_some()
+        Some(counts) => {
+            !counts.is_empty()
                 || (super::mana_sources::makes_mana_for_life_total(state, player)
                     && payable(state, cost, probe))
         }

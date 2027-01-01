@@ -579,15 +579,12 @@ fn structurally_valid_priority_cast_with_probe(
     // announced; it is payable when some option is.
     match casting::effective_spell_cost(state, *player, *object_id) {
         // CR 601.2f: a minimum (Trinisphere) raises this cost once life is announced.
-        Some(cost)
-            if casting::life_payments_under_minimum(state, *player, *object_id, &cost)
-                .is_some() =>
-        {
-            false
-        }
-        Some(cost) => casting::can_pay_cost_after_auto_tap_with_probe(
-            state, *player, *object_id, &cost, probe,
-        ),
+        Some(cost) => casting::auto_tap_pays_under_minimum(state, *player, *object_id, &cost)
+            .unwrap_or_else(|| {
+                casting::can_pay_cost_after_auto_tap_with_probe(
+                    state, *player, *object_id, &cost, probe,
+                )
+            }),
         None => casting::announced_cast_payable_by_some_option(state, *player, *object_id, probe),
     }
 }

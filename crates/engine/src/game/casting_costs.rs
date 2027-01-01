@@ -23805,7 +23805,7 @@ fn announce_life_under_minimum(
     events: &mut Vec<GameEvent>,
 ) -> Option<Result<WaitingFor, EngineError>> {
     let counts = with_payment_root(state, Some(pending), |state| {
-        life_counts_to_announce(state, player, pending, None)
+        life_counts_to_announce(state, player, pending)
     })?;
     if counts.is_empty() {
         let refused = EngineError::ActionNotAllowed("Cannot pay mana cost".to_string());
@@ -23835,21 +23835,31 @@ fn announce_life_under_minimum(
     }))
 }
 
-/// [`super::casting::life_counts_under_minimum`] for `pending`, whose cost is locked.
+/// [`super::casting::life_counts_under_minimum`] for `pending`, whose cost is locked: the numbers
+/// that are payable, or else all.
 pub(super) fn life_counts_to_announce(
     state: &GameState,
     player: PlayerId,
     pending: &PendingCast,
-    announced: Option<usize>,
 ) -> Option<Vec<usize>> {
+    use super::casting::PaymentAnswer::Payable;
+
     let (spell_id, variant) = (pending.object_id, pending.casting_variant);
     let payable = |scratch: &GameState, total: &ManaCost| {
         let tap_payment = available_tap_payment(scratch, player, spell_id, variant);
         payment_planner_accepts(scratch, player, pending, total, tap_payment)
     };
+    let costs = pending.unpaid_spell_costs.iter().map(|leg| Some(&leg.cost));
+    let other_life = committed_life_of(state, player, spell_id, costs);
     let cost = &pending.cost;
-    super::casting::life_counts_under_minimum(state, player, spell_id, cost, announced, payable)
-        .map(Iterator::collect)
+    let counts = super::casting::life_counts_under_minimum(
+        state, player, spell_id, cost, other_life, false, payable,
+    )?;
+    let any_certain = counts.iter().any(|(_, answer)| *answer == Payable);
+    let counts = counts
+        .into_iter()
+        .filter(|(_, answer)| (*answer == Payable) == any_certain);
+    Some(counts.map(|(by_life, _)| by_life).collect())
 }
 
 /// Whether [`announce_life_under_minimum`] asks the prompt that the pending cast is paused at.
@@ -23887,43 +23897,49 @@ fn pay_with_life_announced(
     // CR 601.2g: the prompt is answered, and mana abilities can be activated.
     state.set_waiting_for(WaitingFor::Priority { player });
     if pending.payment_mode != CastPaymentMode::Manual {
-        let (cost, none) = (&pending.cost, HashSet::new());
-        // Whether the player has life left after all that this spell costs.
-        let survives = |state: &GameState| {
-            let mut state = state.clone();
-            for leg in &pending.unpaid_spell_costs {
-                let life = committed_life_of(&state, player, spell_id, [Some(&leg.cost)]);
-                let pay = super::life_costs::pay_life_as_cast_or_activation_cost;
-                let _ = pay(&mut state, player, life, &mut Vec::new());
-            }
-            super::players::team_life_total(&state, player) > 0
-        };
-        match super::casting::after_auto_tap(state, player, spell_id, cost, &none) {
-            // Auto-tap would take the player's last life, or finds no way: the player taps.
-            Some(tapped) if by_life > 0 && !survives(&tapped) && survives(state) => {
-                pending.payment_mode = CastPaymentMode::Manual;
-            }
-            None if !super::casting::can_feasibly_pay_mana_cost(
+        if by_life > 0 {
+            // The offer chose the mode for less mana than the minimum. A source that is sacrificed
+            // may be needed now, and the player chooses that one.
+            let sources = mana_sources::activatable_mana_source_selections(state, player);
+            pending.payment_mode = super::casting::payment_mode_for_prepared_spell_cost(
                 state,
                 player,
-                Some(spell_id),
-                cost,
-            ) =>
-            {
-                pending.payment_mode = CastPaymentMode::Manual;
-            }
-            // The offer chose the mode for less mana than the minimum. A source that is
-            // sacrificed may be needed now, and the player chooses that one.
-            _ if by_life > 0 => {
-                let sources = mana_sources::activatable_mana_source_selections(state, player);
-                pending.payment_mode = super::casting::payment_mode_for_prepared_spell_cost(
-                    state, player, spell_id, cost, &sources,
-                );
-            }
-            _ => {}
+                spell_id,
+                &pending.cost,
+                &sources,
+            );
+        }
+        if !auto_payment_completes(state, player, &pending) {
+            pending.payment_mode = CastPaymentMode::Manual;
         }
     }
     finish_pending_cost_or_cast(state, player, pending, events)
+}
+
+/// Whether the payment of `pending` completes as its mode starts it, or the player can complete it
+/// from there. Auto-tap can spend the mana that an ability needs, or the player's last life.
+fn auto_payment_completes(state: &GameState, player: PlayerId, pending: &PendingCast) -> bool {
+    let spell_id = pending.object_id;
+    let costs = || pending.unpaid_spell_costs.iter().map(|leg| Some(&leg.cost));
+    let life_of = |state: &GameState| committed_life_of(state, player, spell_id, costs());
+    let life_left = |state: &GameState| super::players::team_life_total(state, player);
+    let survives = || i64::from(life_left(state)) > i64::from(life_of(state));
+    let mut after = state.clone();
+    match finish_pending_cost_or_cast(&mut after, player, pending.clone(), &mut Vec::new()) {
+        Ok(WaitingFor::ManaPayment { convoke_mode, .. }) if convoke_mode.is_some() => true,
+        Ok(WaitingFor::ManaPayment { .. } | WaitingFor::ManaSourceSelection { .. }) => {
+            use super::casting::{auto_tap_leaves_life, pay_by_hand, PaymentAnswer};
+            let life = life_of(&after) + u32::from(survives());
+            let bill = (pending.cost.clone(), life);
+            let mut answer = [PaymentAnswer::Open];
+            auto_tap_leaves_life(&after, player, spell_id, &bill) == Some(true) || {
+                pay_by_hand(&after, player, spell_id, &[bill], &mut answer, true);
+                answer == [PaymentAnswer::Payable]
+            }
+        }
+        Ok(_) => life_left(&after) > 0 || !survives(),
+        Err(_) => false,
+    }
 }
 
 /// Classifies the payment mode from effective keywords and eligible resources.

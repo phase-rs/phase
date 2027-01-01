@@ -727,26 +727,23 @@ fn announced_life_does_not_change_the_mana_made_before_it_is_paid() {
     for (life, mana) in [(10, 3), (12, 2)] {
         let mut before = board("Dismember", &sources, life);
         assert_eq!(tap_forest_and_selvala(&mut before), mana, "at {life} life");
-
-        let mut dismember = board("Dismember", &sources, life);
-        let mut offer = dismember.offer().expect("the spell is offered");
-        if let GameAction::CastSpell { payment_mode, .. } = &mut offer {
-            *payment_mode = CastPaymentMode::Manual;
-        }
-        dismember.runner.act(offer).expect("the offer is legal");
-        let target = Some(TargetRef::Object(dismember.creature));
-        dismember.answer(GameAction::ChooseTarget { target });
-        dismember.answer(GameAction::SubmitPhyrexianChoices {
-            choices: vec![PayLife, PayLife],
-        });
-        assert_eq!(tap_forest_and_selvala(&mut dismember), mana);
-        assert_eq!(dismember.runner.life(P0), life, "no life is paid yet");
-        let paid = dismember.runner.act(GameAction::PassPriority).is_ok();
-        assert_eq!(paid, mana == 3);
-        let left = if paid { life - 4 } else { life };
-        assert_eq!(dismember.runner.life(P0), left);
-        assert_eq!(dismember.mana_spent(), if paid { 3 } else { 0 });
     }
+    assert!(board("Dismember", &sources, 12).offer().is_none());
+    let mut dismember = board("Dismember", &sources, 10);
+    let mut offer = dismember.offer().expect("the spell is offered");
+    if let GameAction::CastSpell { payment_mode, .. } = &mut offer {
+        *payment_mode = CastPaymentMode::Manual;
+    }
+    dismember.runner.act(offer).expect("the offer is legal");
+    let target = Some(TargetRef::Object(dismember.creature));
+    dismember.answer(GameAction::ChooseTarget { target });
+    dismember.answer(GameAction::SubmitPhyrexianChoices {
+        choices: vec![PayLife, PayLife],
+    });
+    assert_eq!(tap_forest_and_selvala(&mut dismember), 3);
+    assert_eq!(dismember.runner.life(P0), 10, "no life is paid yet");
+    dismember.answer(GameAction::PassPriority);
+    assert_eq!((dismember.mana_spent(), dismember.runner.life(P0)), (3, 6));
 }
 
 #[test]
@@ -800,10 +797,12 @@ fn mana_for_the_life_total_is_counted_before_the_announced_life_is_paid() {
 #[test]
 fn mana_for_the_life_total_is_counted_before_a_tax_is_paid() {
     // Terror of the Peaks: "Spells your opponents cast that target this creature cost an
-    // additional 3 life to cast." At 5 life, the Sanctum makes five mana first.
-    let mut dismember = board_with_sanctum("Dismember", 5, "Terror of the Peaks", &[]);
-    let paid = cast_beside_trinisphere(&mut dismember, &[ManaOrLife; 2], &[PayMana; 2]);
-    assert_eq!(paid, (3, 3));
+    // additional 3 life to cast." At 6 life, the Sanctum makes six mana first. Then there is life
+    // for that and for one symbol.
+    let mut dismember = board_with_sanctum("Dismember", 6, "Terror of the Peaks", &[]);
+    let paid =
+        cast_beside_trinisphere(&mut dismember, &[ManaOrLife, ManaOnly], &[PayLife, PayMana]);
+    assert_eq!(paid, (3, 5));
     // Tapped, it makes none. Two Forests and 2 life would pay {2}{R/P}, but not three mana.
     let forests = ["Forest", "Forest"];
     let mut shot = board_with_sanctum("Gut Shot", 20, "Grizzly Bears", &forests);
@@ -1059,6 +1058,100 @@ fn sources_pay_only_for_symbols_of_a_color_they_make() {
         let sources = [&["Trinisphere"], &forests[..], &others].concat();
         board("Gut Shot", &sources, 20).cast_to_prompt(&[ManaOrLife]);
     }
+}
+
+#[test]
+fn mana_is_offered_only_where_its_own_cost_can_be_paid() {
+    // Two green mana are in the pool, and Prismatic Lens is untapped: "{T}: Add {C}." and "{1},
+    // {T}: Add one mana of any color." With {R} from the Lens, only two mana are left.
+    let sources = ["Trinisphere", "Prismatic Lens", "Forest", "Forest"];
+    let green_mana = || {
+        let mut shot = board("Gut Shot", &sources, 20);
+        shot.tap_for_mana("Forest");
+        shot.tap_for_mana("Forest");
+        shot
+    };
+    let mut by_mana = green_mana();
+    by_mana.cast_to_prompt(&[LifeOnly]);
+    let only_mana = GameAction::SubmitPhyrexianChoices {
+        choices: vec![PayMana],
+    };
+    assert!(by_mana.runner.act(only_mana).is_err());
+    let by_life = cast_beside_trinisphere(&mut green_mana(), &[LifeOnly], &[PayLife]);
+    assert_eq!(by_life, (3, 2));
+}
+
+#[test]
+fn life_is_offered_only_where_the_mana_leaves_it() {
+    // Treasonous Ogre: "Pay 3 life: Add {R}." At 4 life, it makes the third mana for Gut Shot,
+    // and 1 life is left. That is enough for the spell with {R}, but not for 2 life more.
+    let sources = ["Trinisphere", "Treasonous Ogre", "Forest", "Forest"];
+    let mut shot = board("Gut Shot", &sources, 4);
+    assert_eq!(shot.least_life(), Some(3));
+    let offer = shot.offer().expect("the spell is offered");
+    shot.runner.act(offer).expect("the offer is legal");
+    while let WaitingFor::TargetSelection { .. } = &shot.runner.state().waiting_for {
+        shot.answer(legal_actions(shot.runner.state()).swap_remove(0));
+    }
+    // There is nothing to choose, so the player isn't asked.
+    let state = shot.runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::ManaPayment { .. }),
+        "{:?}",
+        state.waiting_for
+    );
+    // At 5 life, either way is open.
+    board("Gut Shot", &sources, 5).cast_to_prompt(&[ManaOrLife]);
+}
+
+#[test]
+fn where_the_search_for_mana_ends_early_the_spell_stays_offered() {
+    // Two lands make two mana, and "{1}, {T}: Add one mana of any color." never makes more of it.
+    let mut sources = vec!["Trinisphere", "Wastes", "Forest", "Chromatic Star"];
+    assert!(board("Dismember", &sources, 20).offer().is_none());
+    // With many such sources the engine doesn't try every order. Then it offers the spell, as it
+    // would for the cost before the announcement, and the player can take it back.
+    sources.extend([
+        "Barbed Sextant",
+        "Golden Egg",
+        "Omni-Cheese Pizza",
+        "Mana Cylix",
+        "Prophetic Prism",
+        "Celestial Prism",
+    ]);
+    let mut dismember = board("Dismember", &sources, 20);
+    let before = dismember.resources();
+    dismember.cast_to_prompt(&[ManaOrLife; 2]);
+    dismember.answer(GameAction::SubmitPhyrexianChoices {
+        choices: vec![PayLife; 2],
+    });
+    dismember.answer(GameAction::CancelCast);
+    assert_eq!(dismember.resources(), before);
+}
+
+#[test]
+fn auto_tap_does_not_spoil_a_payment_that_was_offered() {
+    // For the {B} of Dismember, auto-tap spends the mana of Wastes on Prismatic Lens ("{1}, {T}:
+    // Add one mana of any color."). Blood Pet ("Sacrifice this creature: Add {B}.") is then one
+    // mana too few. So the player taps, and it is enough.
+    let sources = ["Trinisphere", "Wastes", "Prismatic Lens", "Blood Pet"];
+    let mut dismember = board("Dismember", &sources, 20);
+    dismember.cast_to_prompt(&[LifeOnly, ManaOrLife]);
+    dismember.answer(GameAction::SubmitPhyrexianChoices {
+        choices: vec![PayLife, PayMana],
+    });
+    dismember.tap_for_mana("Wastes");
+    for source in ["Prismatic Lens", "Blood Pet"] {
+        let mut objects = dismember.runner.state().objects.values();
+        let source = objects.find(|object| object.name == source);
+        dismember.answer(GameAction::ActivateAbility {
+            source_id: source.expect("the source is there").id,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        });
+    }
+    dismember.answer(GameAction::PassPriority);
+    assert_eq!((dismember.mana_spent(), dismember.runner.life(P0)), (3, 18));
 }
 
 #[test]
