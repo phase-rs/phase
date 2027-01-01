@@ -340,6 +340,8 @@ mod library_top_arrangement;
 mod lictor_opponent_entered_this_turn;
 mod life_and_limb_sylvan_advocate;
 mod life_at_stake_both_choosers_6965;
+mod life_auction_replay_released_writer;
+mod life_auctions;
 mod life_bar_projection;
 mod life_changed_this_turn_quantity;
 mod life_gain_where_x;
