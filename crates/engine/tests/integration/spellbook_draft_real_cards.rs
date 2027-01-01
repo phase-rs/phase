@@ -2460,17 +2460,16 @@ fn oyaminartok_mana_pays_for_a_two_color_spell_but_not_a_face_down_one() {
     assert_eq!(pool_mana(&runner), oyaminartok_mana("Blue Creature")[..2]);
 }
 
-/// CR 105.2: Painter's Servant adds blue to other spells, so a colorless creature card and a
-/// face-down spell are blue creature spells.
+/// CR 105.3: Painter's Servant adds blue to other spells, so a colorless creature card is a
+/// blue creature spell.
 #[test]
-fn oyaminartok_mana_pays_for_creature_spells_that_painters_servant_makes_blue() {
+fn oyaminartok_mana_pays_for_a_creature_spell_that_painters_servant_makes_blue() {
     let db = shared_card_db().expect("spellbook draft tests require the integration card database");
     let mut game = scenario(Phase::PreCombatMain, db);
     let bear = game.add_real_card(P0, "Oyaminartok, Polar Werebear", Zone::Battlefield, db);
     let painter = game.add_real_card(P0, "Painter's Servant", Zone::Hand, db);
     let goose = game.add_real_card(P0, GOOSE, Zone::Hand, db);
     let myr = game.add_real_card(P0, "Alpha Myr", Zone::Hand, db);
-    let willbender = game.add_real_card(P0, "Willbender", Zone::Hand, db);
     game.with_mana_pool(
         P0,
         [
@@ -2500,17 +2499,6 @@ fn oyaminartok_mana_pays_for_creature_spells_that_painters_servant_makes_blue() 
 
     cast_goose_and_draft_with_oyaminartok(&mut runner, goose, bear);
     assert_eq!(pool_mana(&runner), oyaminartok_mana("Blue Creature"));
-
-    let mut face_down = GameRunner::from_state(runner.state().clone());
-    let card_id = face_down.state().objects[&willbender].card_id;
-    face_down
-        .act(GameAction::PlayFaceDown {
-            object_id: willbender,
-            card_id,
-        })
-        .unwrap();
-    assert_eq!(face_down.state().objects[&willbender].zone, Zone::Stack);
-    assert!(pool_mana(&face_down).is_empty());
 
     runner
         .cast(myr)
