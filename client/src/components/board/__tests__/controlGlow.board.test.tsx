@@ -1,7 +1,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { nextSnapshotSeq, type EngineAdapter, type GameEvent, type GameObject, type GameState, type LocalMutationResult, type ManaColor, type UndoOutcome } from "../../../adapter/types.ts";
+import { nextSnapshotSeq, type EngineAdapter, type GameEvent, type GameObject, type GameState, type LocalMutationResult, type ManaColor, type UndoOutcome, type WaitingFor } from "../../../adapter/types.ts";
 import type * as DrawTiming from "../../../animation/cardFlightTiming.ts";
 import { carryControlGlow } from "../../../animation/controlGlow.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
@@ -399,13 +399,18 @@ describe("mutate", () => {
 
   it("glows when the player's own merge choice goes through local dispatch", async () => {
     const { dispatchAction } = await vi.importActual<typeof Dispatch>("../../../game/dispatch.ts");
-    const state = real(top.before);
-    const merged = real(top.after, top.card);
+    // The board at the prompt: seat 0 is answering, and its spell has not merged yet. Underneath, no
+    // power or toughness report comes with the merge.
+    const prompt: WaitingFor = { type: "MutateMergeChoice",
+      data: { player: 0, merging_id: underneath.card.id, target_id: host } };
+    const state: GameState = { ...real(underneath.before, { ...underneath.card, zone: "Stack" }),
+      active_player: 0, priority_player: 0, waiting_for: prompt };
+    const merged = real(underneath.after, underneath.card);
     const before = mockLocalPosition(state);
     const after = { ...mockLocalPosition(merged), position: "merged" };
     const snapshot = { state: merged, localPosition: after, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq() };
     const receipt: LocalMutationResult = { kind: "completed", before, after,
-      outcome: { status: "applied", result: { events: top.events, log_entries: [] } }, pair: { kind: "read", snapshot } };
+      outcome: { status: "applied", result: { events: underneath.events, log_entries: [] } }, pair: { kind: "read", snapshot } };
     const adapter = buildEngineAdapterMock(state, {
       getSnapshot: vi.fn(async () => snapshot),
       mutateLocal: vi.fn<NonNullable<EngineAdapter["mutateLocal"]>>(async (_, admission) => {
@@ -418,14 +423,16 @@ describe("mutate", () => {
     useGameStore.setState({ adapter, gameMode: "local", gameState: state, waitingFor: state.waiting_for, localPosition: before });
     expect(bindLocalGame(adapter, before)).toBeDefined();
     render(<Rows />);
+    expect(glow()).toBeNull();
     await act(async () => {
-      const done = dispatchAction({ type: "ChooseMutateMergeSide", data: { side: "Top" } }, 0);
+      const done = dispatchAction({ type: "ChooseMutateMergeSide", data: { side: "Bottom" } }, 0);
       for (let waited = 0; waited < 3000 && !useGameStore.getState().gameState?.objects[host].merged_components; waited += 50) {
         await vi.advanceTimersByTimeAsync(50);
       }
       await vi.advanceTimersByTimeAsync(0);
       await done;
     });
+    expect(useGameStore.getState().waitingFor?.type).toBe("Priority");
     expect(glow()?.parentElement).toBe(mergedTile());
     expect(glow()).toHaveStyle({ color: "#ffd66e" });
   });
