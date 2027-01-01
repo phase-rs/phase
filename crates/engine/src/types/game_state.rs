@@ -30091,9 +30091,10 @@ pub struct PreparedPersistedGameState {
     checkpoint_unattributed_tap_counts: crate::game::triggers::UnattributedLegacyTapCounts,
     /// The tokens of the live board and of a staged recovery checkpoint whose
     /// creator an older save does not name, judged after rehydration
-    /// (`exile_links::refuse_unknown_token_creators`).
-    unattributed_tokens: crate::game::exile_links::UnattributedTokens,
-    checkpoint_unattributed_tokens: crate::game::exile_links::UnattributedTokens,
+    /// (`exile_links::refuse_unknown_token_creators`). `None` when the save's
+    /// writer linked every token at birth, or when there is no checkpoint.
+    unattributed_tokens: Option<crate::game::exile_links::UnattributedTokens>,
+    checkpoint_unattributed_tokens: Option<crate::game::exile_links::UnattributedTokens>,
 }
 
 /// CR 601.2i + CR 707.10: What a legacy record proves about whether live play
@@ -30684,20 +30685,32 @@ impl PreparedPersistedGameState {
             )?;
         }
         // CR 607.2c: like the tap counts, decided on both boards once the callback
-        // has installed the current "created with" abilities.
-        crate::game::exile_links::refuse_unknown_token_creators(
-            &state,
-            &self.unattributed_tokens,
-            card_db.as_deref(),
-        )?;
-        if let Some(checkpoint) = state
+        // has installed the current "created with" abilities. CR 734.1: so are the
+        // boards that canceling an open cast or activation would bring back.
+        if let Some(unattributed) = &self.unattributed_tokens {
+            crate::game::exile_links::refuse_unknown_token_creators(
+                &state,
+                unattributed,
+                card_db.as_deref(),
+            )?;
+            crate::game::exile_links::settle_tokens_of_open_reversals(
+                &mut state,
+                card_db.as_deref(),
+            )?;
+        }
+        if let Some((checkpoint, unattributed)) = state
             .payment_transaction
-            .as_deref()
-            .and_then(|transaction| transaction.recovered.as_deref())
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
+            .zip(self.checkpoint_unattributed_tokens.as_ref())
         {
             crate::game::exile_links::refuse_unknown_token_creators(
                 &checkpoint.state,
-                &self.checkpoint_unattributed_tokens,
+                unattributed,
+                card_db.as_deref(),
+            )?;
+            crate::game::exile_links::settle_tokens_of_open_reversals(
+                &mut checkpoint.state,
                 card_db.as_deref(),
             )?;
         }
@@ -31176,11 +31189,10 @@ impl PersistedGameState {
                 .and_then(|transaction| transaction.recovered.as_deref_mut())
                 .map(|checkpoint| {
                     crate::game::exile_links::restore_legacy_token_links(&mut checkpoint.state)
-                })
-                .unwrap_or_default();
-            (live, checkpoint)
+                });
+            (Some(live), checkpoint)
         } else {
-            Default::default()
+            (None, None)
         };
         crate::game::engine_casting::restore_legacy_pitch_cost_resume(&mut state);
         crate::game::effects::choose_from_zone::migrate_legacy_per_player_frame_on_restore(

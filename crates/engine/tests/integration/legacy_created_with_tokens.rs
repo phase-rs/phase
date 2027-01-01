@@ -12,11 +12,11 @@ use engine::game::printed_cards::{
 };
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{CharacteristicSetRef, FaceDownCause};
+use engine::types::ability::{CharacteristicSetRef, FaceDownCause, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{
-    is_incompatible_save_refusal, GameState, PersistedGameState, PersistedRestoreError,
-    PersistedRestoreFinalization, WaitingFor,
+    is_incompatible_save_refusal, CastPaymentMode, GameState, PayCostKind, PersistedGameState,
+    PersistedRestoreError, PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaType, ManaUnit};
@@ -37,6 +37,7 @@ const SAME_TURN_SOLDIERS: &[u8] =
 const ARTISANS: &str = "Faerie Artisans";
 const BEARS: &str = "Grizzly Bears";
 const GIANT: &str = "Hill Giant";
+const SPITE: &str = "Kaervek's Spite";
 
 fn db() -> &'static Arc<CardDatabase> {
     static DB: LazyLock<Arc<CardDatabase>> =
@@ -592,4 +593,110 @@ fn a_copy_token_made_this_turn_is_linked_again() {
     only(tokens(&runner, P1, GIANT));
     assert!(!on_battlefield(&runner, first), "the first copy is exiled");
     soldiers(&runner);
+}
+
+/// Plays Kaervek's Spite ("As an additional cost to cast this spell, sacrifice all permanents you
+/// control and discard your hand.") up to its hand-discard prompt, with `sacrificed` already in the
+/// graveyard.
+fn spite_at_the_discard(runner: &mut GameRunner, sacrificed: &[ObjectId]) {
+    let spite = hand_card(runner, P0, SPITE);
+    give_priority(runner, P0);
+    fund(runner, P0);
+    let card_id = runner.state().objects[&spite].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spite,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the cast is offered");
+    for _ in 0..4 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            },
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                choices,
+                ..
+            } => GameAction::SelectCards {
+                cards: choices.clone(),
+            },
+            _ => break,
+        };
+        runner.act(action).expect("the cast goes on");
+    }
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayCost {
+                kind: PayCostKind::Discard,
+                ..
+            }
+        ),
+        "reach: the hand discard, got {:?}",
+        runner.state().waiting_for
+    );
+    for id in sacrificed {
+        assert_eq!(
+            runner.state().objects[id].zone,
+            Zone::Graveyard,
+            "reach: the sacrifice is paid"
+        );
+    }
+}
+
+/// CR 734.1 + CR 607.2c: an older save holds the Artisans and its copy token in the graveyard, paid
+/// as a cost. Canceling the cast brings both back, and "exile all other tokens created with this
+/// creature" still finds the copy.
+#[test]
+fn a_token_returned_by_a_cancelled_cast_is_linked_again() {
+    let mut runner = board(&[ARTISANS], &[SPITE, GIANT, BEARS]);
+    let artisans = permanent(&runner, ARTISANS);
+    play_until(&mut runner, P1, Phase::PreCombatMain);
+    fund(&mut runner, P1);
+    let giant = hand_card(&runner, P1, GIANT);
+    cast(&mut runner, P1, giant, None);
+    let copy = only(tokens(&runner, P0, GIANT));
+    let born = runner.state().objects[&copy].linked_ability_source;
+    assert_eq!(born.unwrap().creator.object_id, artisans);
+    spite_at_the_discard(&mut runner, &[artisans, copy]);
+
+    let mut runner = restore(&as_old_writer(&save(&runner))).expect("the older save restores");
+    runner
+        .act(GameAction::CancelCast)
+        .expect("the cast is canceled");
+    assert!(on_battlefield(&runner, artisans) && on_battlefield(&runner, copy));
+    assert!(reads_created_tokens(&runner.state().objects[&artisans]));
+    assert_eq!(runner.state().objects[&copy].linked_ability_source, born);
+}
+
+/// The Soldiers of an earlier turn have no record, so the save is refused although neither they nor
+/// the Artisans is on the battlefield: canceling the cast would bring them back together. Those of
+/// the same turn were created by a spell, so that save loads.
+#[test]
+fn a_token_of_unknown_origin_that_a_cancelled_cast_would_return_is_refused() {
+    for same_turn in [false, true] {
+        let mut runner = board(&[ARTISANS], &["Raise the Alarm", SPITE, GIANT, BEARS]);
+        let artisans = permanent(&runner, ARTISANS);
+        p0_casts(&mut runner, "Raise the Alarm", None);
+        let made = soldiers(&runner);
+        if !same_turn {
+            play_until(&mut runner, P1, Phase::PreCombatMain);
+        }
+        spite_at_the_discard(&mut runner, &[artisans, made[0], made[1]]);
+        let old = as_old_writer(&save(&runner));
+        if same_turn {
+            let mut runner = restore(&old).expect("the save of the spell's turn restores");
+            runner
+                .act(GameAction::CancelCast)
+                .expect("the cast is canceled");
+            assert!(on_battlefield(&runner, artisans));
+            assert_eq!(soldiers(&runner), made);
+            assert_unlinked(&runner, &made);
+        } else {
+            assert!(made.contains(&refused_token(&old)));
+        }
+    }
 }

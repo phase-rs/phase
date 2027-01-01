@@ -568,6 +568,30 @@ pub(super) fn restore_sparse_cast_fields(
     Ok(())
 }
 
+/// CR 734.1: the boards that canceling the open cast, its current payment or the
+/// open activation would bring back. The live state is not changed.
+pub(super) fn boards_after_cancel(state: &GameState) -> Vec<Result<GameState, EngineError>> {
+    let cast = state.spell_cast_reversal.as_deref();
+    let whole_cast = cast
+        .filter(|cast| cast.cost_mutations && !cast.library_undo_forbidden)
+        .map(|cast| &cast.undo);
+    let payment = cast
+        .and_then(|cast| cast.payment.as_deref())
+        .map(|payment| &payment.undo);
+    let activation = state.activation_reversal.as_deref().map(|open| &open.undo);
+    // A cast made by a resolving object may hold that object's final part open.
+    let parent = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
+    [whole_cast, payment, activation]
+        .into_iter()
+        .flatten()
+        .map(|undo| {
+            let mut board = state.clone();
+            restore_sparse_cast_fields(&mut board, undo, parent)?;
+            Ok(board)
+        })
+        .collect()
+}
+
 /// CR 734.1: whether the inverse of the whole cast can take back every payment.
 fn whole_cast_is_reversible(cast: &SpellCastReversal) -> bool {
     cast.undoes_every_payment && !cast.library_undo_forbidden

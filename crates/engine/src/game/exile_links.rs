@@ -965,6 +965,49 @@ pub(crate) fn refuse_unknown_token_creators(
     }
 }
 
+/// CR 734.1 + CR 607.2c: the same link-or-refuse rule for the boards that
+/// canceling an open cast or activation of an older save would bring back. A cost
+/// already paid may have moved a token, or the permanent that created it, off the
+/// battlefield, where the live board's own pass does not see it. The links are
+/// written to the live objects, which the inverse edits return with them.
+pub(crate) fn settle_tokens_of_open_reversals(
+    state: &mut GameState,
+    db: Option<&CardDatabase>,
+) -> Result<(), PersistedRestoreError> {
+    let Some(unlinked) = state
+        .objects
+        .values()
+        .find(|object| object.is_token && object.linked_ability_source.is_none())
+        .map(|object| object.id)
+    else {
+        return Ok(());
+    };
+    for board in crate::game::engine_casting::boards_after_cancel(state) {
+        // An inverse that cannot be applied cannot be judged either.
+        let mut board =
+            board.map_err(|_| PersistedRestoreError::LegacyTokenCreatorNotRestorable {
+                object_id: unlinked,
+            })?;
+        let unattributed = restore_legacy_token_links(&mut board);
+        refuse_unknown_token_creators(&board, &unattributed, db)?;
+        for token in board
+            .battlefield
+            .iter()
+            .filter_map(|id| board.objects.get(id))
+            .filter(|object| object.is_token && object.linked_ability_source.is_some())
+        {
+            if let Some(live) = state
+                .objects
+                .get_mut(&token.id)
+                .filter(|live| live.linked_ability_source.is_none())
+            {
+                live.linked_ability_source = token.linked_ability_source;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// CR 400.7: whether `permanent` may be the creator of a token that entered on
 /// turn `token_entered`. One that entered on a later turn cannot be.
 fn may_have_created(
