@@ -1,6 +1,7 @@
 //! "An opponent controls N or more [type]" asks whether one single opponent
 //! controls N (CR 109.4 + CR 109.5). Opponents' permanents are never added
-//! together, so every board here has two opponents.
+//! together, so the threshold boards here have two opponents. The trigger-order
+//! tests for Defense of the Heart use two players.
 //!
 //! The five printed cards with this condition are covered: Tectonic Edge
 //! (activation restriction), Razorlash Transmogrant (activation cost), Avatar of
@@ -9,7 +10,10 @@
 //! control", which does add opponents together, and guards that reading.
 
 use engine::ai_support::legal_actions;
+use engine::game::game_object::AttachTarget;
+use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::move_to_zone;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -20,6 +24,8 @@ use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const P2: PlayerId = PlayerId(2);
 
@@ -418,6 +424,162 @@ fn defense_of_the_heart_resolves_for_a_different_opponent() {
     move_to_zone(state, board.p2_reserve, Zone::Battlefield, &mut Vec::new());
     assert_eq!(state.objects[&board.p2_reserve].controller, P2);
     assert_defense_resolves(&mut board);
+}
+
+/// Two Defenses of the Heart under P0's control, in a two-player game.
+struct TwoDefenses {
+    runner: GameRunner,
+    first: ObjectId,
+    /// Owned by P1 when `steal` is set, by P0 otherwise.
+    second: ObjectId,
+    steal: Option<ObjectId>,
+    elves: [ObjectId; 3],
+    /// The only creature card in P0's library.
+    elesh_norn: ObjectId,
+}
+
+/// P0's upkeep has begun and P1 controls three Llanowar Elves, so both Defenses
+/// have triggered. If `stolen`, P0 controls P1's copy through Steal Enchantment.
+fn two_defenses(stolen: bool) -> TwoDefenses {
+    let db = shared_card_db().expect("the card fixture loads");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::Untap);
+    let second_owner = if stolen { P1 } else { P0 };
+    let second = scenario
+        .add_enchantment_from_oracle(second_owner, "Defense of the Heart", DEFENSE_OF_THE_HEART)
+        .id();
+    // CR 303.4f: it enters attached to the only enchantment there is.
+    let steal =
+        stolen.then(|| scenario.add_real_card(P0, "Steal Enchantment", Zone::Battlefield, db));
+    let first = scenario
+        .add_enchantment_from_oracle(P0, "Defense of the Heart", DEFENSE_OF_THE_HEART)
+        .id();
+    let elves =
+        [(); 3].map(|()| scenario.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, db));
+    let elesh_norn = scenario.add_real_card(P0, "Elesh Norn, Grand Cenobite", Zone::Library, db);
+    let mut runner = scenario.build();
+    evaluate_layers(runner.state_mut());
+
+    let objects = &runner.state().objects;
+    if let Some(steal) = steal {
+        assert_eq!(
+            objects[&steal].attached_to,
+            Some(AttachTarget::Object(second))
+        );
+    }
+    assert_eq!(objects[&first].owner, P0);
+    assert_eq!(objects[&first].controller, P0);
+    assert_eq!(objects[&second].owner, second_owner);
+    assert_eq!(objects[&second].controller, P0);
+
+    runner.advance_to_upkeep();
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert_eq!(runner.state().active_player, P0);
+    TwoDefenses {
+        runner,
+        first,
+        second,
+        steal,
+        elves,
+        elesh_norn,
+    }
+}
+
+/// CR 603.3b: P0 orders the two abilities. Whichever resolves first sacrifices its
+/// source and finds Elesh Norn, Grand Cenobite, whose -2/-2 kills P1's Elves
+/// (CR 704.5f), so the other ability does nothing (CR 603.4). The order decides
+/// which Defense survives, and Steal Enchantment goes with P1's copy (CR 704.5m).
+#[test]
+fn a_stolen_defense_of_the_heart_makes_the_trigger_order_a_choice() {
+    for stolen_first in [false, true] {
+        let mut board = two_defenses(true);
+        let steal = board.steal.expect("the stolen board has Steal Enchantment");
+        let (resolves_first, survivor) = if stolen_first {
+            (board.second, board.first)
+        } else {
+            (board.first, board.second)
+        };
+        let runner = &mut board.runner;
+
+        let sources: Vec<ObjectId> = match &runner.state().waiting_for {
+            WaitingFor::OrderTriggers { player, triggers } => {
+                assert_eq!(*player, P0);
+                triggers.iter().map(|trigger| trigger.source_id).collect()
+            }
+            other => panic!(
+                "P0 orders the two Defense triggers, got {other:?} with {} abilities on the stack",
+                runner.state().stack.len()
+            ),
+        };
+        assert_eq!(sources.len(), 2);
+        assert!(sources.contains(&board.first) && sources.contains(&board.second));
+
+        // The last ability put on the stack resolves first.
+        let mut order = vec![0, 1];
+        order.sort_by_key(|&index| sources[index] == resolves_first);
+        runner
+            .act(GameAction::OrderTriggers { order })
+            .expect("P0 may put the abilities on the stack in either order");
+        assert_eq!(runner.state().stack.len(), 2);
+        assert_eq!(
+            runner.state().stack.last().unwrap().source_id,
+            resolves_first
+        );
+
+        runner.advance_until_stack_empty();
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::SearchChoice { player: P0, .. }
+            ),
+            "expected the library search, got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![board.elesh_norn],
+            })
+            .expect("Elesh Norn can be found");
+        runner.advance_until_stack_empty();
+
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(zone(runner, board.elesh_norn), Zone::Battlefield);
+        assert_eq!(runner.state().objects[&board.elesh_norn].controller, P0);
+        for elf in board.elves {
+            assert_eq!(zone(runner, elf), Zone::Graveyard);
+        }
+        assert_eq!(zone(runner, resolves_first), Zone::Graveyard);
+        assert_eq!(zone(runner, survivor), Zone::Battlefield);
+        assert_eq!(runner.state().objects[&survivor].controller, P0);
+        if stolen_first {
+            assert_eq!(zone(runner, steal), Zone::Graveyard);
+        } else {
+            assert_eq!(zone(runner, steal), Zone::Battlefield);
+            assert_eq!(
+                runner.state().objects[&steal].attached_to,
+                Some(AttachTarget::Object(survivor))
+            );
+        }
+    }
+}
+
+/// Two copies P0 both owns and controls go on the stack without an order prompt.
+#[test]
+fn two_owned_defenses_of_the_heart_need_no_order() {
+    let board = two_defenses(false);
+    let state = board.runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player: P0 }),
+        "no order prompt, got {:?}",
+        state.waiting_for
+    );
+    let sources: Vec<ObjectId> = state.stack.iter().map(|entry| entry.source_id).collect();
+    assert_eq!(sources.len(), 2);
+    assert!(sources.contains(&board.first) && sources.contains(&board.second));
 }
 
 // --- Walking Dream ---

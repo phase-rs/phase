@@ -1890,17 +1890,18 @@ fn defense_ability() -> ResolvedAbility {
 }
 
 /// S-1 — Defense of the Heart's effect chain with an opponents'-board
-/// `ObjectCount` gate, which pins the controller span. The card's own gate is
-/// `PlayerCount(ControlsCount)`, which reports no board read; it is the added
-/// case. POS: same-event 2-copy, both P0, sources installed
+/// `ObjectCount` gate, which pins the controller span, and with the card's own
+/// gate, `PlayerCount(ControlsCount)`, whose board read takes its controller span
+/// from `relation`. POS: same-event 2-copy, both P0, sources installed
 /// owner==controller==P0; the opponents'-board census read is ctrl-disjoint
-/// (Opponents) from the your-library battlefield entry (You) ⇒ AUTO. The added
-/// case is AUTO too: a copy only adds creatures you control, so it can't change
-/// the other copy's check of an opponent's creatures. NEG reach-guard: flip the
-/// read's controller to `You` ⇒ ctrl spans overlap ⇒ PROMPT. The NEG also proves
-/// the auto is NOT a `source_independent` fast-path fluke — `Sacrifice{SelfRef}`
-/// keeps `source_independent` false in both, so only the membership-ctrl span
-/// differs.
+/// (Opponents) from the your-library battlefield entry (You) ⇒ AUTO. The card's
+/// gate is AUTO too: the profiled writes touch only your own cards and permanents.
+/// It PROMPTS once one copy is owned by an opponent, when `relation` covers you,
+/// or when the threshold itself counts your creatures. NEG reach-guard: flip the
+/// `ObjectCount` read's controller to `You` ⇒ ctrl spans overlap ⇒ PROMPT. The NEG
+/// also proves the auto is NOT a `source_independent` fast-path fluke —
+/// `Sacrifice{SelfRef}` keeps `source_independent` false in both, so only the
+/// membership-ctrl span differs.
 #[test]
 fn s1_defense_membership_ctrl_span() {
     let mut state = empty_state();
@@ -1932,39 +1933,56 @@ fn s1_defense_membership_ctrl_span() {
         "S1 POS: opponents'-board read × your-library entry are ctrl-disjoint ⇒ auto"
     );
 
-    let card_cond = || TriggerCondition::QuantityComparison {
-        lhs: qref(QuantityRef::PlayerCount {
-            filter: PlayerFilter::ControlsCount {
-                relation: PlayerRelation::Opponent,
-                filter: TargetFilter::Typed(TypedFilter::creature()),
-                comparator: Comparator::GE,
-                count: Box::new(qfix(3)),
-            },
-        }),
-        comparator: Comparator::GE,
-        rhs: qfix(1),
+    // Owner P1, controller P0 (a stolen copy).
+    install_source(&mut state, 12, 1, 0);
+    let card_is_auto = |relation: PlayerRelation, count: QuantityExpr, other: u64| {
+        let group: Vec<_> = [10, other]
+            .into_iter()
+            .map(|source| {
+                let condition = TriggerCondition::QuantityComparison {
+                    lhs: qref(QuantityRef::PlayerCount {
+                        filter: PlayerFilter::ControlsCount {
+                            relation,
+                            filter: creature(),
+                            comparator: Comparator::GE,
+                            count: Box::new(count.clone()),
+                        },
+                    }),
+                    comparator: Comparator::GE,
+                    rhs: qfix(1),
+                };
+                ctx_c_from_observed_source(
+                    &state,
+                    source,
+                    0,
+                    defense_ability(),
+                    Some(condition),
+                    ev.clone(),
+                )
+            })
+            .collect();
+        group_is_order_independent(&state, &group)
     };
-    let card = vec![
-        ctx_c_from_observed_source(
-            &state,
-            10,
-            0,
-            defense_ability(),
-            Some(card_cond()),
-            ev.clone(),
-        ),
-        ctx_c_from_observed_source(
-            &state,
-            11,
-            0,
-            defense_ability(),
-            Some(card_cond()),
-            ev.clone(),
-        ),
-    ];
     assert!(
-        group_is_order_independent(&state, &card),
-        "S1 card: a per-opponent creature threshold can't be fed by a your-library entry ⇒ auto"
+        card_is_auto(PlayerRelation::Opponent, qfix(3), 11),
+        "S1 card: an opponents'-board read and writes to your own cards and permanents ⇒ auto"
+    );
+    assert!(
+        !card_is_auto(PlayerRelation::Opponent, qfix(3), 12),
+        "S1 card, one copy owned by an opponent: \"your\" cards no longer prove disjoint ⇒ prompt"
+    );
+    for relation in [PlayerRelation::Controller, PlayerRelation::All] {
+        assert!(
+            !card_is_auto(relation, qfix(3), 11),
+            "S1 card, {relation:?}: the read covers your board ⇒ prompt"
+        );
+    }
+    let your_creatures = qref(QuantityRef::ObjectCount {
+        filter: creatures_of(ControllerRef::You),
+    });
+    assert!(
+        !card_is_auto(PlayerRelation::Opponent, your_creatures, 11),
+        "S1 card: the threshold's own read of your board is kept ⇒ prompt"
     );
 
     let neg_cond = || obj_count_cmp(creatures_of(ControllerRef::You), Comparator::GE, 3);

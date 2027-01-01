@@ -110,11 +110,11 @@ use crate::types::ability::{
     AttackSubject, AttackedYouScope, CardTypeSetSource, CombatRelationSubject,
     ContinuousModification, ControllerRef, CountScope, DamageSource, Duration, Effect,
     GuessSubject, KeeperConstraint, LibraryInstructionActor, ModalChoice, MultiTargetSpec,
-    NameStickerSet, ObjectProperty, ObjectScope, PlayerFilter, PlayerScope, PtValue, QuantityExpr,
-    QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ReplacementDefinition,
-    ResolvedAbility, StaticCondition, StaticDefinition, TargetFilter, TokenAttackDestination,
-    TriggerCondition, TriggerDefinition, TurnJournalKind, TypeFilter, TypedFilter,
-    ZoneChoiceCandidateSource, ZoneRef,
+    NameStickerSet, ObjectProperty, ObjectScope, PlayerFilter, PlayerRelation, PlayerScope,
+    PtValue, QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation,
+    ReplacementDefinition, ResolvedAbility, StaticCondition, StaticDefinition, TargetFilter,
+    TokenAttackDestination, TriggerCondition, TriggerDefinition, TurnJournalKind, TypeFilter,
+    TypedFilter, ZoneChoiceCandidateSource, ZoneRef,
 };
 use crate::types::ability::{CopyRetargetPermission, CopyTargetReferent};
 use crate::types::ability::{RelativeTurnOrderAnchor, TurnOrderAnchor};
@@ -539,6 +539,15 @@ fn player_span_of_filter(pf: &PlayerFilter) -> PlayerSpan {
         PlayerFilter::Controller => PlayerSpan::You,
         PlayerFilter::Opponent => PlayerSpan::Opponents,
         _ => PlayerSpan::Any,
+    }
+}
+
+/// CR 102.2 + CR 109.5: relative player span of a `PlayerRelation`.
+fn player_span_of_relation(relation: PlayerRelation) -> PlayerSpan {
+    match relation {
+        PlayerRelation::Controller => PlayerSpan::You,
+        PlayerRelation::Opponent => PlayerSpan::Opponents,
+        PlayerRelation::All => PlayerSpan::Any,
     }
 }
 
@@ -1160,8 +1169,9 @@ fn feeds(reads: KindSet, writes: KindSet, context: FeedContext<'_>) -> bool {
     // CR 400.1 zones), and PR-6.75 controller-refined (`mctrl_ok`, CR 110.2). A
     // battlefield token creation cannot feed a graveyard read even though both
     // name "creature" — their zones are disjoint (Tombstone); and an opponents'-
-    // board count (an `ObjectCount` with controller `Opponent`) cannot feed a
-    // your-cards battlefield entry.
+    // board count (an `ObjectCount` with controller `Opponent`, or Defense of the
+    // Heart's `ControlsCount` with relation `Opponent`) cannot feed a your-cards
+    // battlefield entry.
     if reads.set_membership
         && writes.set_membership
         && census_overlap(context.read_census, context.write_census)
@@ -4374,7 +4384,8 @@ fn board_membership_read(filter: &TargetFilter) -> RwProfile {
     p.reads_membership_zones = zones_of_filter(filter);
     // §4.3.7 (CR 110.2): the controller-field span the read observes (Smaug,
     // Wicked Worm's "the number of artifacts your opponents control" ⇒ Opponents).
-    // Unrefined / composite filters ⇒ Any.
+    // Unrefined / composite filters ⇒ Any. `controls_count_read` overrides this
+    // span for a per-player count.
     p.reads_membership_ctrl = ctrl_span_of_filter(filter);
     // CR 603.10a (PR-6.75 c5): a read whose filter names a per-member-bound set /
     // attachment / chosen referent is member-distinct ⇒ refuses batch-T1.
@@ -4382,6 +4393,18 @@ fn board_membership_read(filter: &TargetFilter) -> RwProfile {
         p.bind_per_member();
     }
     flag_source_combat_pairing(&mut p, filter);
+    p
+}
+
+/// CR 109.4 + CR 603.3b: the reads of "a player who controls [count] [filter]":
+/// the counted permanents plus whatever `count` reads. The runtime evaluates
+/// `filter` with the candidate player as its controller, so a controller named
+/// there is not the ability's "you"; the caller supplies the controller span.
+fn controls_count_read(filter: &TargetFilter, count: &QuantityExpr, ctrl: PlayerSpan) -> RwProfile {
+    let mut p = board_membership_read(filter);
+    // Before the merge: `count` adds its own span.
+    p.reads_membership_ctrl = ctrl;
+    p.merge(rw_quantity_expr(count));
     p
 }
 
@@ -7593,7 +7616,7 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
             }
             profile
         }
-        QuantityRef::PlayerCount { filter: _ } => RwProfile::empty(),
+        QuantityRef::PlayerCount { filter } => rw_player_count(filter),
         QuantityRef::EventContextPlayerCount { filter: _ } => reads_event_live(),
         QuantityRef::CountersOn { scope, .. } | QuantityRef::Intensity { scope, .. } => {
             read_object_scope(scope, StateKind::ObjectCounters)
@@ -8573,6 +8596,62 @@ fn rw_target_filter(x: &TargetFilter) -> RwProfile {
     p
 }
 
+/// CR 109.4 + CR 603.3b: the reads of `QuantityRef::PlayerCount`. Its relation is
+/// resolved against the ability's controller, so a `ControlsCount` read takes its
+/// controller span from `relation`.
+fn rw_player_count(x: &PlayerFilter) -> RwProfile {
+    match x {
+        PlayerFilter::ControlsCount {
+            relation,
+            filter,
+            count,
+            comparator: _,
+        } => controls_count_read(filter, count, player_span_of_relation(*relation)),
+        PlayerFilter::AllExcept {
+            exclude,
+            relation: _,
+        } => rw_player_count(exclude),
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
+            let mut p = RwProfile::empty();
+            for f in filters {
+                p.merge(rw_player_count(f));
+            }
+            p
+        }
+        // Not recorded for a player count. This doesn't claim these filters are
+        // read-free: see `rw_player_filter` for what each of them reads.
+        PlayerFilter::Controller
+        | PlayerFilter::Opponent
+        | PlayerFilter::DefendingPlayer
+        | PlayerFilter::OpponentLostLife
+        | PlayerFilter::OpponentGainedLife
+        | PlayerFilter::HasLostTheGame
+        | PlayerFilter::OpponentDealtDamage { .. }
+        | PlayerFilter::OpponentAttacked { .. }
+        | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
+        | PlayerFilter::All
+        | PlayerFilter::HighestSpeed
+        | PlayerFilter::ZoneChangedThisWay
+        | PlayerFilter::PerformedActionThisWay { .. }
+        | PlayerFilter::OwnersOfCardsExiledBySource
+        | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
+        | PlayerFilter::OpponentOtherThanTriggering
+        | PlayerFilter::OpponentOfTriggeringPlayer
+        | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
+        | PlayerFilter::VotedFor { .. }
+        | PlayerFilter::ParentObjectTargetController
+        | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::GrantingObjectCaster
+        | PlayerFilter::PlayerAttribute { .. }
+        | PlayerFilter::ChosenPlayer { .. }
+        | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
+        | PlayerFilter::TrackedSetPossessor { .. } => RwProfile::empty(),
+    }
+}
+
 fn rw_player_filter(x: &PlayerFilter) -> RwProfile {
     match x {
         PlayerFilter::OpponentLostLife | PlayerFilter::OpponentGainedLife => {
@@ -8620,13 +8699,11 @@ fn rw_player_filter(x: &PlayerFilter) -> RwProfile {
         PlayerFilter::ControlsCount {
             filter,
             count,
+            // Not proven to be relative to the group's controller for these
+            // callers (a `player_scope` iteration can rebind it) ⇒ `Any`.
             relation: _,
             comparator: _,
-        } => {
-            let mut p = board_membership_read(filter);
-            p.merge(rw_quantity_expr(count));
-            p
-        }
+        } => controls_count_read(filter, count, PlayerSpan::Any),
         PlayerFilter::PlayerAttribute {
             attr,
             value,
@@ -12160,6 +12237,7 @@ mod tests {
 #[cfg(test)]
 mod attacked_referent_classification_tests {
     use super::*;
+    use crate::types::ability::Comparator;
 
     #[test]
     fn fixed_damage_ability_profiles_its_recipient_reads() {
@@ -12322,6 +12400,47 @@ mod attacked_referent_classification_tests {
                 .reads_board
                 .turn_structure
         );
+    }
+
+    /// CR 109.4 + CR 603.3b: counting the players who control N creatures reads the
+    /// creatures of the players in `relation`, also when the filter is nested.
+    #[test]
+    fn player_count_of_controls_count_reads_the_related_players_board() {
+        let creature = TargetFilter::Typed(TypedFilter::creature());
+        let read = |filter| rw_quantity_ref(&QuantityRef::PlayerCount { filter });
+        for (relation, span) in [
+            (PlayerRelation::Controller, PlayerSpan::You),
+            (PlayerRelation::Opponent, PlayerSpan::Opponents),
+            (PlayerRelation::All, PlayerSpan::Any),
+        ] {
+            let controls = PlayerFilter::ControlsCount {
+                relation,
+                filter: creature.clone(),
+                comparator: Comparator::GE,
+                count: Box::new(QuantityExpr::Fixed { value: 3 }),
+            };
+            let mut expected = board_membership_read(&creature);
+            expected.reads_membership_ctrl = span;
+            assert!(expected.reads_board.set_membership);
+
+            assert_eq!(read(controls.clone()), expected);
+            assert_eq!(
+                read(PlayerFilter::AnyOf {
+                    filters: vec![controls.clone()],
+                }),
+                expected
+            );
+            assert_eq!(
+                read(PlayerFilter::AllExcept {
+                    exclude: Box::new(controls),
+                    relation: PlayerRelation::All,
+                }),
+                expected
+            );
+        }
+
+        // Contrast: counting opponents reads no permanents.
+        assert_eq!(read(PlayerFilter::Opponent), RwProfile::empty());
     }
 }
 
