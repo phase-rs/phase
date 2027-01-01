@@ -4104,7 +4104,6 @@ fn reserved_alternative_verdict_with_budget(
         return ReservationVerdict::Witness;
     }
     let mana_sources = permanents_that_can_fund_mana(state, player, object_id);
-    let unheld = std::cell::OnceCell::new();
     let mut held = Vec::new();
     let mut explored = 0;
     match assign_reserved_legs(
@@ -4113,10 +4112,7 @@ fn reserved_alternative_verdict_with_budget(
         &mut held,
         &mut explored,
         budget,
-        &|objects| {
-            // Without copies left, a "no" with nothing held settles every assignment left.
-            (copies.get() > 0 || *unheld.get_or_init(|| payable(&[]))) && payable(objects)
-        },
+        &payable,
     ) {
         Some(true) => ReservationVerdict::Witness,
         Some(false) => ReservationVerdict::Rejected,

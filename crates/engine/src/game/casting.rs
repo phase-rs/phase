@@ -39406,7 +39406,8 @@ fn distinct_mana_choices(answers: &mut Vec<ManaChoice>, asked: &HashSet<ManaType
     });
 }
 
-/// How many copies of the game the payment searches for one cast may make.
+/// How many copies of the game the payment searches for one offer or declaration may make.
+/// Emerge has as many again for each creature it could sacrifice.
 pub(super) const PAYMENT_SEARCH_COPIES: u32 = 128;
 
 /// What tells two boards of a payment search apart, beside life.

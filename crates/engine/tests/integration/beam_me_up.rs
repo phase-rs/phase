@@ -3266,7 +3266,8 @@ fn announced_amounts_and_limited_abilities_pay_as_often_as_they_can() {
 }
 
 /// One mana of its color pays a {2/W} symbol (CR 107.4e), so three creatures sacrificed to
-/// Phyrexian Altar pay {2/W}{2/W}{2/W}.
+/// Phyrexian Altar pay {2/W}{2/W}{2/W}. The spell is made up because no printed cost that also
+/// takes a permanent has such symbols; the nearest is Spectral Procession's mana cost.
 #[test]
 fn a_hybrid_symbol_asks_for_one_mana() {
     for (bears, is_offered) in [(3, false), (4, true)] {
@@ -3282,20 +3283,20 @@ fn a_hybrid_symbol_asks_for_one_mana() {
     }
 }
 
-/// Apprentice Wizard ("{U}, {T}: Add {C}{C}{C}.") makes three of the four mana and leaves the
-/// Swamp for the last.
+/// Apprentice Wizard ("{U}, {T}: Add {C}{C}{C}.") makes the {3} of Energize's {3}{U} from one
+/// Island. The other Island pays the {U}, and Blood Pet pays for Sphere of Resistance.
 #[test]
 fn mana_that_pays_for_more_mana_is_not_needed_twice() {
     for (wizards, is_offered) in [(0, false), (1, true), (2, true)] {
         let mut scenario = main_phase();
         add_n(&mut scenario, P0, "Apprentice Wizard", wizards);
-        for name in ["Grizzly Bears", "Island", "Swamp", "Blood Pet"] {
+        for name in ["Grizzly Bears", "Island", "Island", "Blood Pet"] {
             add(&mut scenario, P0, name, Zone::Battlefield);
         }
-        let spell = scenario
-            .add_spell_to_graveyard(P0, "Generic Beam", false)
-            .with_keyword(Keyword::BeamMeUp(cost(4, &[])))
-            .id();
+        for name in ["Hill Giant", "Sphere of Resistance"] {
+            add(&mut scenario, P1, name, Zone::Battlefield);
+        }
+        let spell = add(&mut scenario, P0, "Energize", Zone::Graveyard);
         assert_eq!(offered(&scenario.build(), spell), is_offered, "{wizards}");
     }
 }
@@ -3349,11 +3350,14 @@ fn another_creature_to_return_adds_no_copies_to_a_long_search() {
 }
 
 /// How many copies of the game it takes to refuse Transporter Malfunction for `own` and
-/// `creatures` beside eight lands without {R}, two Signets and Birds of Paradise.
+/// `creatures` beside eight lands without {R}, two Signets and Birds of Paradise. A Mountain
+/// makes it payable.
 fn copies_to_refuse_red_short(own: &[&str], creatures: &[&str]) -> u64 {
     let lands = [&["Island"; 3][..], &["Swamp"; 4], &["Underground Sea"]].concat();
     let rocks = ["Izzet Signet", "Dimir Signet", "Birds of Paradise"];
     let own = [&lands, &rocks[..], own, creatures].concat();
+    let payable = [&own[..], &["Mountain"]].concat();
+    assert!(FuelBoard::new("Transporter Malfunction", &payable).offered());
     let board = FuelBoard::new("Transporter Malfunction", &own);
     let before = perf_counters::take_cost_snapshot();
     assert!(!board.offered(), "{own:?}");
@@ -3379,25 +3383,18 @@ fn another_creature_to_return_adds_no_estimate_after_a_long_search() {
     assert!(six < one + one / 2, "{six} copies after {one}");
 }
 
-/// Izzet Signet's {U} and {R} pay one symbol each beside Ashnod's Altar's {C}{C}.
+/// Simic Signet's {G} and {U} pay one symbol each of Lashweed Lurker's emerge cost {5}{G}{U},
+/// less {2} for the Bears sacrificed to it. A Plains and Ashnod's Altar pay the {3}.
 #[test]
 fn one_signet_pays_two_different_colors() {
     let mut scenario = main_phase();
-    for name in [
-        "Izzet Signet",
-        "Plains",
-        "Ashnod's Altar",
-        "Grizzly Bears",
-        "Grizzly Bears",
-    ] {
+    for name in ["Simic Signet", "Ashnod's Altar"] {
         add(&mut scenario, P0, name, Zone::Battlefield);
     }
-    let colors = [ManaCostShard::Blue, ManaCostShard::Red];
-    let spell = scenario
-        .add_spell_to_graveyard(P0, "Generic Beam", false)
-        .with_keyword(Keyword::BeamMeUp(cost(2, &colors)))
-        .id();
-    assert!(offered(&scenario.build(), spell));
+    add_n(&mut scenario, P0, "Plains", 2);
+    add_n(&mut scenario, P0, "Grizzly Bears", 2);
+    let lurker = add(&mut scenario, P0, "Lashweed Lurker", Zone::Hand);
+    assert!(offered(&scenario.build(), lurker));
 }
 
 /// Each dual land makes {R} by its own ability, then {R} again for Squandered Resources.
@@ -3448,4 +3445,36 @@ fn creatures_that_make_the_chosen_color_pay_for_emerge_before_their_sacrifice() 
     }
     runner.state_mut().layers_dirty.mark_full();
     assert!(offered(&runner, fiend));
+}
+
+/// Coral Atoll ("{T}: Add {C}{U}.") pays two of Energize's four mana beside Ashnod's Altar
+/// ("Sacrifice a creature: Add {C}{C}."). An Island pays one.
+#[test]
+fn coral_atoll_counts_its_colorless_mana_and_its_blue() {
+    let board = |land: &str| {
+        let own = [land, "Ashnod's Altar", "Grizzly Bears", "Grizzly Bears"];
+        let mut board = FuelBoard::with("Energize", &own, &["Hill Giant"], &[], &[]);
+        let land = board.permanents[0];
+        let land = board.runner.state_mut().objects.get_mut(&land);
+        land.expect("the land exists").tapped = false;
+        board
+    };
+    assert!(board("Coral Atoll").offered());
+    assert!(!board("Island").offered());
+}
+
+/// Cascade Bluffs ("{U/R}, {T}: Add {U}{U}, {U}{R}, or {R}{R}.") makes an Island's {U} into
+/// {R}{R}, and the Mountain adds the third {R}. Ashnod's Altar pays the generic mana.
+#[test]
+fn cascade_bluffs_counts_its_best_combination() {
+    let board = |land: &str| {
+        let own = [
+            &["Island", "Cascade Bluffs", "Ashnod's Altar", land][..],
+            &["Grizzly Bears"; 3],
+        ]
+        .concat();
+        FuelBoard::new("Transporter Malfunction", &own)
+    };
+    assert!(board("Mountain").offered());
+    assert!(!board("Plains").offered());
 }

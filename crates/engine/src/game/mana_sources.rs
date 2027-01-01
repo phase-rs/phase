@@ -3249,7 +3249,8 @@ pub(crate) enum CapacityUse<'a> {
     RepeatedSum,
     /// CR 601.2g-h: no estimate. The abilities are really used on a copy of the game, beside a
     /// permanent that an alternative cost takes ([`super::casting::payment_sequence_covers`]).
-    /// All searches for one cast share these copies.
+    /// The searches for one offer or declaration share these copies, but emerge starts anew for
+    /// each creature it could sacrifice.
     PaymentSearch(&'a std::cell::Cell<u32>),
     /// The {X} ceiling sums capacities with no per-color accounting, so a
     /// source whose amount depends on the color it is activated for (Nyx Lotus
