@@ -2337,7 +2337,9 @@
     "prototypeEyebrow": "Protótipo",
     "prototypeNormalLabel": "Conjurar Normalmente",
     "prototypeAltLabel": "Conjurar com Protótipo",
-    "prototypeSubtitle": "Conjure {{name}} normalmente, ou pague seu custo de Protótipo para conjurá-lo com seu poder, resistência e cor menores.",
+    "prototypeSubtitle": "Conjure {{name}} normalmente, ou conjure-o como mágica protótipo com seu custo de mana, poder e resistência menores e sua cor.",
+    "resolutionBaseManaCost": "Custo de mana base:",
+    "resolutionTotalNote": "Aumentos e reduções de custo podem mudar o total que você paga.",
     "spectacleEyebrow": "Espetáculo",
     "spectacleNormalLabel": "Conjurar Normalmente",
     "spectacleAltLabel": "Conjurar com Espetáculo",
@@ -3246,6 +3248,17 @@
     "reportTitle": "WaitingFor não tratado: {{type}}",
     "reportWhatHappened": "**O que aconteceu**\n_descreva brevemente o que você estava fazendo_\n\n**Diagnóstico**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Leilão de pontos de vida",
+    "opening": "Escolha seu lance inicial",
+    "substitute": "Escolha o lance inicial de {{player}}",
+    "high": "Maior lance: {{amount}} de {{player}}",
+    "outstanding": "Aguardando resposta: {{players}}",
+    "minimum": "Dê um lance de pelo menos {{min}}",
+    "cannotRaise": "Não é possível superar este lance.",
+    "bid": "Dar lance",
+    "decline": "Passar"
+  },
   "voteChoice": {
     "subjectName": "Jogador {{number}}",
     "titleLabel": "Rotular Jogador",
@@ -3446,6 +3459,8 @@
     "waitingFor": "Aguardando <player/>",
     "waitingForReason": "Aguardando <player/> — {{reason}}",
     "reason": {
+      "openingBid": "escolhendo o lance inicial",
+      "bidding": "dando um lance (maior lance: {{amount}})",
       "declareAttackers": "declarando atacantes",
       "declareBlockers": "declarando bloqueadores",
       "assigningDamage": "atribuindo dano de combate",
@@ -3462,6 +3477,8 @@
       "thinking": "decidindo"
     },
     "seat": {
+      "openingBid": "Escolhendo o lance inicial",
+      "bidding": "Dando um lance (maior lance: {{amount}})",
       "declareAttackers": "Atacando",
       "declareBlockers": "Bloqueando",
       "assigningDamage": "Atribuindo dano",

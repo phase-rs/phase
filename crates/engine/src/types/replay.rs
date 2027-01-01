@@ -137,16 +137,23 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// treats Hinder's unsupported redirect as a parse gap. `ReplayPlayer` rejects
 /// earlier recordings at new stack-exit choices and affected moves, and
 /// conservatively rejects casts from another player's graveyard or library.
-/// Version 24 offers "Gift an Octopus" while its spell is cast (CR 702.174a, CR 702.174i;
+/// Version 24 asks for life bids during resolution (CR 608.2d). Illicit Auction
+/// and Mages' Contest also require targets (CR 601.2c). Earlier recordings
+/// skipped bidding and cast these spells without targets. `ReplayPlayer`
+/// rejects them at the first changed cast, offer, priority stop, or bid.
+/// Version 25 offers "Gift an Octopus" while its spell is cast (CR 702.174a, CR 702.174i;
 /// Octomancer). Earlier formats didn't know that gift: they cast the spell without an offer, or,
 /// before v0.146.0, offered a card. `ReplayPlayer` rejects such a recording at the step that now
-/// stops at the offer. Version 24 also drops a promised gift when the spell enters as a copy of
+/// stops at the offer. Version 25 also drops a promised gift when the spell enters as a copy of
 /// another permanent (CR 607.2i; Scrapshooter under Mystic Reflection). `ReplayPlayer` rejects
 /// an older recording at such an entry, whatever permanent is copied.
 pub const REPLAY_FORMAT_VERSION: u32 = OCTOPUS_GIFT_FORMAT_VERSION;
 
 /// First format version in which casting a spell with "Gift an Octopus" offers the gift.
-pub const OCTOPUS_GIFT_FORMAT_VERSION: u32 = 24;
+pub const OCTOPUS_GIFT_FORMAT_VERSION: u32 = 25;
+
+/// First format version with life auctions and their targets.
+pub const LIFE_AUCTION_FORMAT_VERSION: u32 = 24;
 
 /// First format version with stack-exit exile handled by replacement ordering.
 pub const STACK_EXIT_EXILE_FORMAT_VERSION: u32 = 23;

@@ -258,11 +258,13 @@
     "prototypeAltLabel": "以原型施放",
     "prototypeEyebrow": "原型",
     "prototypeNormalLabel": "正常施放",
-    "prototypeSubtitle": "正常施放{{name}}，或支付其原型费用，以它较小的力量、防御力和颜色施放。",
+    "prototypeSubtitle": "正常施放{{name}}，或将其作为原型咒语施放，使用较小的法术力费用、力量和防御力，并具有相应的颜色。",
     "prowlAltLabel": "以伺机施放",
     "prowlEyebrow": "伺机",
     "prowlNormalLabel": "正常施放",
     "prowlSubtitle": "正常施放{{name}}，或支付其伺机费用（因本回合中有符合条件的生物对牌手造成战斗伤害而可用）。",
+    "resolutionBaseManaCost": "基础法术力费用：",
+    "resolutionTotalNote": "费用增加或减少可能会改变你支付的总费用。",
     "spectacleAltLabel": "以揭幕施放",
     "spectacleEyebrow": "揭幕",
     "spectacleNormalLabel": "正常施放",
@@ -3262,6 +3264,8 @@
   },
   "status": {
     "reason": {
+      "openingBid": "正在选择起拍价",
+      "bidding": "正在出价（最高价：{{amount}}）",
       "assigningDamage": "分配战斗伤害",
       "choosingTargets": "选择目标",
       "declareAttackers": "宣告攻击者",
@@ -3278,6 +3282,8 @@
       "thinking": "决策中"
     },
     "seat": {
+      "openingBid": "正在选择起拍价",
+      "bidding": "正在出价（最高价：{{amount}}）",
       "assigningDamage": "分配伤害",
       "choosingTargets": "选择目标",
       "declareAttackers": "宣告攻击者",
@@ -3413,6 +3419,17 @@
     "reportTitle": "未处理的 WaitingFor：{{type}}",
     "reportWhatHappened": "**发生了什么**\n_简要描述你当时在做什么_\n\n**诊断信息**\n```\n{{diagnostic}}\n```",
     "title": "需要你操作，但界面缺失"
+  },
+  "auctionBid": {
+    "title": "生命竞拍",
+    "opening": "选择你的起拍价",
+    "substitute": "为{{player}}选择起拍价",
+    "high": "最高出价：{{amount}}（{{player}}）",
+    "outstanding": "仍需回应：{{players}}",
+    "minimum": "出价至少为{{min}}",
+    "cannotRaise": "无法再加价。",
+    "bid": "出价",
+    "decline": "放弃加价"
   },
   "voteChoice": {
     "subjectName": "牌手 {{number}}",
