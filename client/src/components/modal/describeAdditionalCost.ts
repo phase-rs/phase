@@ -1,6 +1,7 @@
 import type { TFunction } from "i18next";
 
-import type { SerializedAbilityCost } from "../../adapter/types.ts";
+import type { ResolutionCastCost, SerializedAbilityCost } from "../../adapter/types.ts";
+import { manaCostToShards } from "../../viewmodel/costLabel.ts";
 
 /**
  * CR 601.2f-h: Compact display copy for the non-mana portion of an
@@ -73,6 +74,42 @@ export function describeAlternativeCastCost(
         : t("cascadeChoice.altCostGeneric");
     default:
       return t("cascadeChoice.altCostGeneric");
+  }
+}
+
+/**
+ * CR 118.9 + CR 601.2b + CR 609.4b: Display copy, in parentheses, for what a cast
+ * made during a resolution is paid with: nothing, the spell's mana cost (with an
+ * additional cost and a payment concession named when present), or an alternative
+ * cost.
+ */
+export function describeResolutionCastCost(
+  cost: ResolutionCastCost,
+  t: TFunction<"game">,
+): string {
+  switch (cost.type) {
+    case "Free":
+      return t("cascadeChoice.castSuffix");
+    case "Alternative":
+      return t("cascadeChoice.castAlternativeSuffix", {
+        cost: describeAlternativeCastCost(cost.cost, t),
+      });
+    case "FullCost": {
+      const extra = cost.additional_cost
+        ? manaCostToShards(cost.additional_cost)
+            .map((shard) => `{${shard}}`)
+            .join("")
+        : "";
+      return t("cascadeChoice.castPaidSuffix", {
+        extra: extra ? t("cascadeChoice.paidExtraFragment", { extra }) : "",
+        concession:
+          cost.mana_spend_permission === "AnyTypeOrColor"
+            ? t("cascadeChoice.paidAnyTypeSuffixFragment")
+            : cost.mana_spend_permission === "AnyColor"
+              ? t("cascadeChoice.paidAnyColorSuffixFragment")
+              : "",
+      });
+    }
   }
 }
 
