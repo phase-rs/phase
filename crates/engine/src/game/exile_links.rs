@@ -1357,7 +1357,7 @@ pub(crate) mod legacy_token_link_tests {
         ResolvedStackRemovalCommand, ResolvedTokenCreationCommand,
     };
 
-    /// Removes the "created with" property and the token links from serialized state, as v0.154.0
+    /// Removes the "created with" property and the token links from serialized state, as v0.155.0
     /// and earlier wrote it. Returns how many properties it removed.
     pub(crate) fn strip_created_with(value: &mut serde_json::Value) -> usize {
         match value {
