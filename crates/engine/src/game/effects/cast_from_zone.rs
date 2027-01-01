@@ -1,3 +1,4 @@
+use crate::game::casting::{self, ResolutionFaceAction};
 use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest};
 use crate::types::ability::{
     graveyard_destination_rider, is_graveyard_exile_rider_subability, AbilityCondition,
@@ -787,24 +788,15 @@ pub(crate) fn immediate_resolution_cast_is_possible(
     resolution_cast_is_possible(&projection, &stash, card)
 }
 
-/// CR 709.3a + CR 712.8 + CR 716.3a: whether resolving the free cast `ability` offers for
-/// `card` casts the face that is showing, with no face to choose: it is the only legal one.
-pub(crate) fn free_cast_uses_showing_face(
+/// CR 702.62a + CR 701.18b: whether the only way to play `card` now, as `ability` offers
+/// it for free, is to cast the face that is showing. Another castable face (CR 709.3a) or
+/// a playable land back (CR 712.9) is a second way.
+pub(crate) fn free_play_only_casts_showing_face(
     state: &GameState,
     ability: &ResolvedAbility,
     card: ObjectId,
 ) -> bool {
-    use crate::game::casting::{self, ResolutionFaceAction};
-    let Effect::CastFromZone {
-        constraint,
-        cast_transformed,
-        ..
-    } = &ability.effect
-    else {
-        return false;
-    };
-    let request =
-        free_spell_cast_request(state, ability, card, constraint.clone(), *cast_transformed);
+    let request = resolution_play_request_for_single_target(state, ability, card);
     casting::preview_resolution_election(state, ability.controller, card, &request)
         .is_ok_and(|faces| faces.front == Some(ResolutionFaceAction::Cast) && faces.back.is_none())
 }
@@ -1749,6 +1741,7 @@ pub fn resolve(
                 target_ids[0],
                 constraint.clone(),
                 cast_transformed,
+                None,
                 events,
             ),
         };
@@ -2913,29 +2906,26 @@ fn cast_single_target_during_resolution(
     card: ObjectId,
     constraint: Option<crate::types::ability::CastPermissionConstraint>,
     cast_transformed: bool,
+    alt_mana_cost: Option<ManaCost>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let request = free_spell_cast_request(state, ability, card, constraint, cast_transformed);
-    cast_resolution_request_during_resolution(state, ability, card, request, events)
-}
-
-// CR 601.2: a Cast policy never admits a land face.
-fn free_spell_cast_request(
-    state: &GameState,
-    ability: &ResolvedAbility,
-    card: ObjectId,
-    constraint: Option<CastPermissionConstraint>,
-    cast_transformed: bool,
-) -> crate::game::casting::ResolutionCastRequest {
-    resolution_cast_request_for_single_target(
+    let cost = match alt_mana_cost {
+        Some(cost) => crate::types::ability::ResolutionCastCost::Alternative {
+            cost: AbilityCost::Mana { cost },
+        },
+        None => crate::types::ability::ResolutionCastCost::Free,
+    };
+    // CR 601.2: a Cast policy never admits a land face.
+    let request = resolution_cast_request_for_single_target(
         state,
         ability,
         card,
         constraint,
         cast_transformed,
-        crate::types::ability::ResolutionCastCost::Free,
+        cost,
         crate::types::ability::CardPlayMode::Cast,
-    )
+    );
+    cast_resolution_request_during_resolution(state, ability, card, request, events)
 }
 
 /// CR 701.18b + CR 712.8b + CR 712.9: the free resolution-time election for

@@ -2524,9 +2524,9 @@ fn suspended_cast(
             return None;
         }
     }
-    // CR 601.2c + CR 709.3a + CR 716.3a: only a cast that can be made, and is sure to be
-    // of the named face, is named.
-    if !super::effects::cast_from_zone::free_cast_uses_showing_face(state, head, id) {
+    // CR 702.62a + CR 701.18b: suspend says "play", so the card is named only if casting
+    // this face is the one legal way to play it.
+    if !super::effects::cast_from_zone::free_play_only_casts_showing_face(state, head, id) {
         return None;
     }
     Some(ChoiceQuestion::CastWithoutPaying {

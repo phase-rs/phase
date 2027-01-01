@@ -239,7 +239,7 @@ fn printed_creature() {
     restored_answers("Errant Ephemeron", 2);
 }
 
-fn jhoira_offer(mut s: GameScenario, name: &str) -> (GameRunner, ObjectId) {
+fn jhoira_suspend(mut s: GameScenario, name: &str) -> (GameRunner, ObjectId) {
     let jhoira = card(&mut s, P0, "Jhoira of the Ghitu", Zone::Battlefield);
     let id = card(&mut s, P0, name, Zone::Hand);
     mana(&mut s, ManaType::Colorless, 2);
@@ -247,6 +247,11 @@ fn jhoira_offer(mut s: GameScenario, name: &str) -> (GameRunner, ObjectId) {
     begin_activation(&mut r, jhoira, 0);
     r.act(GameAction::SelectCards { cards: vec![id] }).unwrap();
     resolve(&mut r, jhoira);
+    (r, id)
+}
+
+fn jhoira_offer(s: GameScenario, name: &str) -> (GameRunner, ObjectId) {
+    let (mut r, id) = jhoira_suspend(s, name);
     last_upkeep(&mut r, id);
     resolve(&mut r, id);
     (r, id)
@@ -257,7 +262,6 @@ fn jhoira_granted_suspend_names_only_the_unambiguous_face() {
     for (name, needs_face_choice) in [
         (BEARS, false),
         ("Delver of Secrets", false),
-        ("Tangled Florahedron", false),
         ("Akki Lavarunner", false),
         ("Adventurous Eater", false),
         ("Dusk", false),
@@ -284,6 +288,53 @@ fn jhoira_granted_suspend_names_only_the_unambiguous_face() {
             ));
         }
     }
+}
+
+// CR 305.2a + CR 305.3: Tangled Vale needs a land play on P0's turn.
+#[test]
+fn suspended_spell_land_is_named_only_when_the_land_is_unplayable() {
+    let mut s = setup(2, Phase::PreCombatMain);
+    let clock = card(&mut s, P0, "Clockspinning", Zone::Hand);
+    let land = card(&mut s, P0, "Island", Zone::Hand);
+    card(&mut s, P0, "Island", Zone::Battlefield);
+    card(&mut s, P1, "Island", Zone::Library);
+    let (mut r, id) = jhoira_suspend(s, "Tangled Florahedron");
+    let counters = r
+        .state_mut()
+        .objects
+        .get_mut(&id)
+        .unwrap()
+        .counters_mut(Reader::Outside);
+    assert_eq!(counters.insert(CounterType::Time, 1), Some(4));
+
+    let remove_last = |r: &mut GameRunner| {
+        r.cast(clock).target_object(id).commit().resolve();
+        r.act(GameAction::ChooseBranch { index: 0 }).unwrap();
+        resolve(r, id);
+    };
+
+    let mut available = fork(&r);
+    remove_last(&mut available);
+    generic(&available, P0);
+    decline(available, id, Zone::Exile);
+
+    let mut other_turn = fork(&r);
+    next_main(&mut other_turn);
+    other_turn.act(GameAction::PassPriority).unwrap();
+    remove_last(&mut other_turn);
+    named(&other_turn, id, P0);
+    decline(other_turn, id, Zone::Exile);
+
+    play(&mut r, land);
+    remove_last(&mut r);
+    let offer = named(&r, id, P0);
+    assert_eq!(offer["question"]["card"]["name"], "Tangled Florahedron");
+    decline(fork(&r), id, Zone::Exile);
+    decide(&mut r, true);
+    let spell = &r.state().objects[&id];
+    assert_eq!(spell.zone, Zone::Stack);
+    assert_eq!(spell.name, "Tangled Florahedron");
+    priority(&r);
 }
 
 // CR 716.3a + CR 601.2c: Petty Theft now has a legal target.
