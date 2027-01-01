@@ -10819,6 +10819,24 @@ mod tests {
         );
     }
 
+    /// `judge` applied to the engine's offer of `source`'s `pick` activation, with and without
+    /// its Legendary supertype.
+    fn judge_legendary_and_nonlegendary<T, R>(
+        mana: &[ManaType],
+        setup: impl Fn(&mut GameScenario) -> T,
+        source: impl Fn(&T) -> ObjectId,
+        pick: impl Fn(&AbilityDefinition) -> bool,
+        judge: impl Fn(&GameState, &CandidateAction) -> R,
+    ) -> (R, R) {
+        let (legendary, built) = legend_priority_state(mana, &setup);
+        let id = source(&built);
+        let index = legend_activation_index(&legendary, id, &pick);
+        let mut nonlegendary = legendary.clone();
+        strip_legendary(&mut nonlegendary, id);
+        let judged = |state: &GameState| judge(state, &offered_activation(state, id, index));
+        (judged(&legendary), judged(&nonlegendary))
+    }
+
     /// The AntiSelfHarm verdict on the engine's offer of `source`'s `pick` activation, with and
     /// without its Legendary supertype: `Ok(delta)` for a score, `Err(kind)` for a rejection.
     fn legendary_and_nonlegendary_verdicts<T>(
@@ -10827,14 +10845,8 @@ mod tests {
         source: impl Fn(&T) -> ObjectId,
         pick: impl Fn(&AbilityDefinition) -> bool,
     ) -> (Result<f64, &'static str>, Result<f64, &'static str>) {
-        let (legendary, built) = legend_priority_state(mana, &setup);
-        let id = source(&built);
-        let index = legend_activation_index(&legendary, id, &pick);
-        let mut nonlegendary = legendary.clone();
-        strip_legendary(&mut nonlegendary, id);
-        let verdict = |state: &GameState| {
-            let candidate = offered_activation(state, id, index);
-            let verdict = shared_registry_verdicts_for(state, &candidate)
+        judge_legendary_and_nonlegendary(mana, setup, source, pick, |state, candidate| {
+            let verdict = shared_registry_verdicts_for(state, candidate)
                 .into_iter()
                 .find_map(|(id, verdict)| (id == PolicyId::AntiSelfHarm).then_some(verdict))
                 .expect("AntiSelfHarm judges the candidate");
@@ -10842,8 +10854,28 @@ mod tests {
                 Some(kind) => Err(kind),
                 None => Ok(score_delta(&verdict)),
             }
+        })
+    }
+
+    /// AntiSelfHarm's unclamped pre-rejection score (the `score_pre_cast` contribution for a
+    /// cast or activation), which a rejection verdict would otherwise hide.
+    fn anti_self_harm_pre_rejection_score(state: &GameState, candidate: &CandidateAction) -> f64 {
+        let config = AiConfig::default();
+        let decision = AiDecisionContext {
+            waiting_for: state.waiting_for.clone(),
+            candidates: engine::ai_support::candidate_actions(state),
         };
-        (verdict(&legendary), verdict(&nonlegendary))
+        let context = crate::context::AiContext::empty(&config.weights);
+        AntiSelfHarmPolicy.score(&PolicyContext {
+            state,
+            decision: &decision,
+            candidate,
+            ai_player: PlayerId(0),
+            config: &config,
+            context: &context,
+            cast_facts: None,
+            search_depth: crate::policies::context::SearchDepth::Root,
+        })
     }
 
     /// R5: Sheoldred's `{4}{B}` exile-and-return-transformed is a battlefield self-blink; the
@@ -10895,22 +10927,37 @@ mod tests {
         let blink = |a: &AbilityDefinition| {
             a.kind == AbilityKind::Activated && is_root_change_zone_self(a, Zone::Exile, false)
         };
-        let (legendary, nonlegendary) = legendary_and_nonlegendary_verdicts(
-            &[ManaType::White, ManaType::Blue, ManaType::Colorless],
-            |scenario| {
-                scenario.add_real_card(
-                    PlayerId(0),
-                    "Stenn, Paranoid Partisan",
-                    Zone::Battlefield,
-                    db,
-                )
-            },
-            |id| *id,
-            blink,
-        );
+        let mana = [ManaType::White, ManaType::Blue, ManaType::Colorless];
+        let stenn = |scenario: &mut GameScenario| {
+            scenario.add_real_card(
+                PlayerId(0),
+                "Stenn, Paranoid Partisan",
+                Zone::Battlefield,
+                db,
+            )
+        };
+        let (legendary, nonlegendary) =
+            legendary_and_nonlegendary_verdicts(&mana, stenn, |id| *id, blink);
         assert_eq!(
             legendary, nonlegendary,
             "Stenn's delayed self-blink is judged as if he were not legendary"
+        );
+        // The verdict above is a rejection either way, which hides the legend-rule penalty;
+        // compare the pre-rejection score, where that penalty would land.
+        let (legendary, nonlegendary) = judge_legendary_and_nonlegendary(
+            &mana,
+            stenn,
+            |id| *id,
+            blink,
+            anti_self_harm_pre_rejection_score,
+        );
+        assert_eq!(
+            legendary, nonlegendary,
+            "Stenn's delayed self-blink scores as if he were not legendary"
+        );
+        assert_eq!(
+            legendary, 0.0,
+            "Stenn's delayed self-blink is not penalised"
         );
     }
 
