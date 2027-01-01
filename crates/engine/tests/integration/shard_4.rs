@@ -493,6 +493,7 @@ mod mistcaller_enter_wasnt_cast_exile;
 mod mixed_triggered_mana_abilities;
 mod mixed_type_relative_clause;
 mod mizzixs_mastery;
+mod modal_deferred_choice_keeps_later_targets;
 mod modal_enters_becomes_choice;
 mod modal_mode_labels;
 mod modal_modes_bind_their_own_player;
