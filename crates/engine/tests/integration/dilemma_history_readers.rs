@@ -1,7 +1,6 @@
-//! Readers of the per-turn dilemma history. Under the face-a-dilemma rule
-//! (absent from the pinned rules edition), choosing one or more modes for a
-//! spell or ability this turn counts once. CR 700.2a / CR 700.2b govern those
-//! mode choices.
+//! Readers of the per-turn dilemma history. CR 700.17: choosing one or more
+//! modes for a spell or ability this turn counts once. CR 700.2a / CR 700.2b
+//! govern those mode choices.
 //!
 //! - Captain Benjamin Sisko: "At the beginning of your end step, create a 1/1
 //!   red Officer creature token for each dilemma you've faced this turn."
