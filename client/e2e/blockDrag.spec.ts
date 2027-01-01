@@ -487,33 +487,32 @@ test("desktop 1280x720: a card in the creatures drawer is clicked, not dragged",
 
 test("desktop 800x650: the attacker's row scrolled under a still pointer greys the arrow before the release", async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 650 });
-  // Sixty-one creatures on the attacker's side: their rows do not fit, and they scroll.
-  await loadPrompt(page, 2, false, 0, 60);
+  // Twelve creatures on the attacker's side wrap into two lines.
+  await loadPrompt(page, 2, false, 0, 11);
   const lions = card(page, LIONS);
-  await lions.scrollIntoViewIfNeeded();
-  // How far the row can still scroll either way.
-  const room = await lions.evaluate((element) => {
+  // The board sizes its cards so that both lines fit. The case caps the row's height itself, so that it scrolls.
+  await lions.evaluate((element) => {
+    const high = element.getBoundingClientRect().height;
     let row = element.parentElement;
-    while (row && !(row.scrollHeight > row.clientHeight + 1 && getComputedStyle(row).overflowY === "auto")) row = row.parentElement;
-    if (!row) return null;
+    while (row && row.getBoundingClientRect().height < high * 1.8) row = row.parentElement;
+    if (!row) throw new Error("the attacker's row has one line");
+    row.style.maxHeight = `${high * 1.2}px`;
+    row.style.overflowY = "auto";
     row.setAttribute("data-scrolled-row", "");
-    return { down: row.scrollHeight - row.clientHeight - row.scrollTop, up: row.scrollTop };
   });
-  if (!room) throw new Error("the attacker's row does not scroll");
-  const by = room.down >= room.up ? room.down : -room.up;
-  const box = await lions.boundingBox();
+  const row = page.locator("[data-scrolled-row]");
+  await expect.poll(() => row.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(0);
+  const at = await centreOf(page, LIONS);
   const from = await centreOf(page, BEARS);
-  if (!box) throw new Error("the attacker is not painted");
-  // At the edge the card leaves first.
-  const at = { x: box.x + box.width / 2, y: by > 0 ? box.y + box.height - 4 : box.y + 4 };
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
   await page.mouse.move(at.x, at.y, { steps: 12 });
   const line = page.locator("body > svg line[stroke-width='6']");
   await expect(line).toHaveAttribute("stroke", "#38bdf8");
 
-  await page.locator("[data-scrolled-row]").evaluate((row, top) => row.scrollBy({ top, behavior: "instant" }), by);
-  expect(await lions.evaluate((element, point) => element.contains(document.elementFromPoint(point.x, point.y)), at)).toBe(false);
+  // The wheel, with the button held and the pointer still.
+  await page.mouse.wheel(0, 1000);
+  await expect.poll(() => lions.evaluate((element, point) => element.contains(document.elementFromPoint(point.x, point.y)), at)).toBe(false);
   await expect(line).toHaveAttribute("stroke", "#e2e8f0");
   await page.mouse.up();
   await noBlockStaged(page);
