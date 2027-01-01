@@ -428,10 +428,10 @@ function shownParts(label: Box, cover: LiveRect | null): Point[][] {
   const [xs, ys] = [shape.map(({ x }) => x), shape.map(({ y }) => y)];
   if (!cover || Math.max(...xs) <= cover.left || Math.min(...xs) >= cover.left + cover.width
     || Math.max(...ys) <= cover.top || Math.min(...ys) >= cover.top + cover.height) return [shape];
-  // The outline is nowhere further inside the round corner than GRAZE, so a name under it
-  // never counts.
+  // With round corners a pixel tighter than the panel's, the outline holds the whole panel, so
+  // nothing under it counts. A sliver under GRAZE showing at a corner may count as covered.
   const { left, top, width, height } = cover;
-  const outline = polygonOf({ x: left + width / 2, y: top + height / 2, w: width, h: height, angleDeg: 0, radius: PANEL_CORNER });
+  const outline = polygonOf({ x: left + width / 2, y: top + height / 2, w: width, h: height, angleDeg: 0, radius: PANEL_CORNER - 1 });
   return outline.flatMap(([x, y], i) => {
     const [nextX, nextY] = outline[(i + 1) % outline.length];
     const beyond = (point: Point) => (nextY - y) * (point.x - x) - (nextX - x) * (point.y - y);

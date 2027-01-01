@@ -997,12 +997,33 @@ describe("ArrowLayer", () => {
           expect(strength("7-0"), "it is still there, not to be seen").toBe(0);
         }],
         ["back after being lost", true, (stage) => { stage.place(0); settle(); stage.remove(0); frames30(); stage.back(0); frame(); }],
-        ["leaving", false, (stage) => { stage.place(0); settle(); stage.show({ dropped: true }); }],
-        ["wanted again before it has left", true, (stage) => { stage.place(0); settle(); stage.show({ dropped: true }); frame(); stage.show({}); }],
+        ["leaving", false, (stage) => {
+          stage.place(0);
+          settle();
+          stage.show({ dropped: true });
+          expect(strength("7-0"), "the sibling is still on its way out").toBeGreaterThan(0);
+        }],
+        ["wanted again before it has left", true, (stage) => {
+          stage.place(0);
+          settle();
+          const sibling = arrow("7-0");
+          stage.show({ dropped: true });
+          frame();
+          expect(strength("7-0"), "the sibling is still on its way out").toBeGreaterThan(0);
+          stage.show({});
+          expect(arrow("7-0"), "the same arrow, not a new one").toBe(sibling);
+        }],
         ["faded away for a strike", true, (stage) => { hidden(stage, { striking: true }); }],
         ["faded away once damage is dealt", true, (stage) => { hidden(stage, { damageDone: true }); }],
         ["dimmed by focus elsewhere", true, (stage) => { stage.place(0); settle(); stage.show({ focus: true }); settle(); }],
-        ["waiting on the stack", true, (stage) => { stage.place(0); settle(); stage.show({ waiting: true }); settle(); }],
+        ["waiting on the stack", true, (stage) => {
+          stage.place(0);
+          settle();
+          stage.show({ waiting: true });
+          settle();
+          expect(strength("7-0"), "the sibling shows, dimmed").toBeGreaterThan(0);
+          expect(strength("7-0")).toBeLessThan(1);
+        }],
       ])("%s: %s", (_, fanned, arrange) => {
         const stage = twoTargets();
         arrange(stage);
