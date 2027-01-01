@@ -10,8 +10,10 @@
 //! control", which does add opponents together, and guards that reading.
 
 use engine::ai_support::legal_actions;
+use engine::game::casting::can_activate_ability_now;
 use engine::game::game_object::AttachTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::perf_counters::{control_count_traversals, reset_control_count_traversals};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::move_to_zone;
@@ -28,6 +30,7 @@ use engine::types::zones::Zone;
 use crate::support::shared_card_db;
 
 const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
 const TECTONIC_EDGE: &str = "{T}: Add {C}.\n{1}, {T}, Sacrifice this land: Destroy target nonbasic land. Activate only if an opponent controls four or more lands.";
 const RAZORLASH_TRANSMOGRANT: &str = "This creature can't block.\n{4}{B}{B}: Return this card from your graveyard to the battlefield with a +1/+1 counter on it. This ability costs {4} less to activate if an opponent controls four or more nonbasic lands.";
@@ -220,6 +223,45 @@ fn tectonic_edge_checks_the_land_count_only_on_activation() {
         WaitingFor::Priority { player: P0 }
     ));
     assert!(!offers_activation(&runner, edges[2], DESTROY));
+}
+
+/// CR 602.5: one legality check in a four-player game reads the battlefield once
+/// for the condition, whichever opponent qualifies, and still needs a single
+/// opponent with four lands.
+#[test]
+fn tectonic_edge_counts_every_opponents_lands_in_one_battlefield_traversal() {
+    for (opponents_lands, qualifies) in [
+        ([3, 3, 3], false),
+        ([4, 0, 0], true),
+        ([0, 4, 0], true),
+        ([0, 0, 4], true),
+        ([3, 3, 4], true),
+        ([4, 4, 4], true),
+    ] {
+        let mut scenario = GameScenario::new_n_player(4, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        // P0's five lands never count. Every board has a nonbasic land to target.
+        let edge = add_edges(&mut scenario, P0, 2)[0];
+        add_basics(&mut scenario, P0, 3);
+        for (player, lands) in [P1, P2, P3].into_iter().zip(opponents_lands) {
+            add_basics(&mut scenario, player, lands);
+        }
+        scenario.with_mana_pool(P0, pool(&[ManaType::Colorless]));
+        let runner = scenario.build();
+
+        reset_control_count_traversals();
+        assert_eq!(
+            can_activate_ability_now(runner.state(), P0, edge, DESTROY),
+            qualifies,
+            "{opponents_lands:?}"
+        );
+        assert_eq!(control_count_traversals(), 1, "{opponents_lands:?}");
+        assert_eq!(
+            offers_activation(&runner, edge, DESTROY),
+            qualifies,
+            "{opponents_lands:?}"
+        );
+    }
 }
 
 // --- Razorlash Transmogrant ---

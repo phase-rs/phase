@@ -157,6 +157,30 @@ pub fn reset_mana_tail_replacement_walks() {
     MANA_TAIL_REPLACEMENT_WALKS.with(|count| count.set(0));
 }
 
+// Standalone for the same reason as the landwalk counter: kept out of the
+// `PerfCounterSnapshot` baseline.
+#[cfg(feature = "test-support")]
+thread_local! {
+    static CONTROL_COUNT_TRAVERSALS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Recorded once per battlefield traversal that counts the permanents players
+/// control for `PlayerFilter::ControlsCount`.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_control_count_traversal() {
+    CONTROL_COUNT_TRAVERSALS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn control_count_traversals() -> u64 {
+    CONTROL_COUNT_TRAVERSALS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_control_count_traversals() {
+    CONTROL_COUNT_TRAVERSALS.with(|count| count.set(0));
+}
+
 #[cfg(feature = "test-support")]
 thread_local! {
     static BLOCKER_REQUIREMENT_SEARCH_NODES: Cell<u64> = const { Cell::new(0) };

@@ -1010,23 +1010,51 @@ fn player_control_count_compares_in_trigger_context(
     source_id: ObjectId,
     stack_trigger_context: Option<crate::game::targeting::StackTriggerContext<'_>>,
 ) -> bool {
-    let mut ctx = filter::FilterContext::from_source_with_controller(source_id, candidate_player);
-    ctx.stack_trigger_context = stack_trigger_context;
-    let count = state
-        .battlefield
-        .iter()
-        .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|obj| obj.controller == candidate_player)
-                && filter::matches_target_filter(state, **id, filter, &ctx)
-        })
-        .count();
-    comparator.evaluate(
-        crate::game::arithmetic::usize_to_i32_saturating(count),
-        threshold,
+    control_count_tally(
+        state,
+        [candidate_player],
+        filter,
+        source_id,
+        stack_trigger_context,
     )
+    .into_iter()
+    .any(|(_, count)| comparator.evaluate(count, threshold))
+}
+
+/// CR 109.4: how many battlefield permanents matching `filter` each of
+/// `candidates` controls, in the order given and including the players who
+/// control none. One battlefield traversal covers every candidate.
+///
+/// Each permanent is evaluated with its own controller as the filter's "you"
+/// (CR 109.5), which is the context a count for that one candidate uses.
+pub(crate) fn control_count_tally(
+    state: &GameState,
+    candidates: impl IntoIterator<Item = PlayerId>,
+    filter: &TargetFilter,
+    source_id: ObjectId,
+    stack_trigger_context: Option<crate::game::targeting::StackTriggerContext<'_>>,
+) -> Vec<(PlayerId, i32)> {
+    let mut tally: Vec<(PlayerId, i32)> =
+        candidates.into_iter().map(|player| (player, 0)).collect();
+    if tally.is_empty() {
+        return tally;
+    }
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_control_count_traversal();
+    for id in &state.battlefield {
+        let Some(controller) = state.objects.get(id).map(|obj| obj.controller) else {
+            continue;
+        };
+        let Some((_, count)) = tally.iter_mut().find(|(player, _)| *player == controller) else {
+            continue;
+        };
+        let mut ctx = filter::FilterContext::from_source_with_controller(source_id, controller);
+        ctx.stack_trigger_context = stack_trigger_context;
+        if filter::matches_target_filter(state, *id, filter, &ctx) {
+            *count = count.saturating_add(1);
+        }
+    }
+    tally
 }
 
 /// Whether `attr` is a spell-count attr that [`candidate_player_scalar`] can
