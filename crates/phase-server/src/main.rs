@@ -47336,12 +47336,10 @@ mod issue_4548_full_create_tests {
     fn a_waiting_rooms_retire_rechecks_the_hosts_fresh_absence_before_retiring() {
         // One blocking worker, which takes queued jobs in order: a job
         // awaited here has every earlier one, a retirement included, behind it.
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .max_blocking_threads(1)
-            .build()
-            .expect("runtime")
-            .block_on(waiting_room_retire_recheck());
+        crate::socket_test_hooks::run_async_test_with_blocking_limit(
+            Some(1),
+            waiting_room_retire_recheck,
+        );
     }
 
     async fn waiting_room_retire_recheck() {
@@ -47367,7 +47365,7 @@ mod issue_4548_full_create_tests {
             send_test_message(&mut returning, &ClientMessage::Ping { timestamp: 1 }, false).await;
             let ServerMessage::Pong { timestamp } = recv_server_message(&mut returning).await
             else {
-                panic!("expected the decoder's Pong after the queued Reconnect");
+                panic!("expected the Pong after the queued Reconnect");
             };
             assert_eq!(timestamp, 1);
 
@@ -47416,7 +47414,8 @@ mod issue_4548_full_create_tests {
             assert_eq!(player_id, PlayerId(0));
             assert_eq!(full_key.as_ref(), Some(&room.full_key));
 
-            app.sessions.lock().await.reconnect.grace_period = Duration::from_secs(10);
+            // Still unlapsing: the stale half below sees this absence before
+            // its cutoff however late the test runs.
             drop(returning);
             await_seat_departed(&app, &room.code, 0).await;
             let new_absence = app
@@ -47428,8 +47427,8 @@ mod issue_4548_full_create_tests {
                 .expect("the fresh absence");
             assert_eq!(
                 new_absence.lapses_at.duration_since(new_absence.left_at),
-                Duration::from_secs(10),
-                "reach: the fresh absence carries the short real grace"
+                UNLAPSING_FULL_GRACE,
+                "reach: the fresh absence cannot lapse under the stale half"
             );
             assert!(
                 !matches!(
@@ -47484,6 +47483,19 @@ mod issue_4548_full_create_tests {
             );
             assert!(app.connections.lock().await.contains_key(&room.code));
             assert!(app.lobby.lock().await.lobby().has_game(&room.code));
+
+            // Cleanup runs past a real cutoff of a real departure: the host
+            // returns once more and leaves on a short grace.
+            let mut again = connect_and_hello(url.clone()).await;
+            send_test_message(&mut again, &room.reconnect(), false).await;
+            let reply = settled_reply(&mut again).await;
+            assert!(
+                matches!(reply, ServerMessage::SessionAttached { .. }),
+                "{reply:?}"
+            );
+            app.sessions.lock().await.reconnect.grace_period = Duration::from_millis(100);
+            drop(again);
+            await_seat_departed(&app, &room.code, 0).await;
 
             loop {
                 let expired = matches!(
