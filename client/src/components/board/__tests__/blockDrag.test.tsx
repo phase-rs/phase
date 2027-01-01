@@ -980,6 +980,34 @@ describe("declaring blockers while a drag is held", () => {
     expect(mainLine()).not.toBeNull();
   });
 
+  it("keeps the new offer marked when the old one's send is answered", async () => {
+    setupBoard();
+    const { submitAction } = adapter();
+    let refuse!: (reason: Error) => void;
+    submitAction
+      .mockReturnValueOnce(new Promise<SubmitResult>((_resolve, reject) => { refuse = reject; }))
+      .mockReturnValue(new Promise<SubmitResult>(() => {}));
+    toggleBlock(useUiStore.getState().blockOffer, BLOCKER, ATTACKER_A);
+    renderBoard();
+    const confirm = () => act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }), { detail: 0 });
+    });
+    await confirm();
+    act(() => { useGameStore.setState({ rewindCount: 1 }); });
+    act(() => { toggleBlock(useUiStore.getState().blockOffer, BLOCKER, ATTACKER_A); });
+    await confirm();
+    const second = useUiStore.getState().blockOffer;
+
+    await act(async () => { refuse(new Error("Worker refused the declaration")); });
+
+    expect(useUiStore.getState().blockSubmissionOffer).toBe(second);
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_B));
+    press(blocker);
+    act(() => { move(blocker, 40); });
+    expect(mainLine()).toBeNull();
+  });
+
   it("refuses a second send of the same offer while the first is out", async () => {
     setupBoard({ rooms: { [BLOCKER]: [2, 1] } });
     const { submitAction } = adapter();
@@ -1209,13 +1237,15 @@ describe("presses and pointers that never drag", () => {
     press(blocker);
     act(() => { move(blocker, 40); });
     const asked = vi.spyOn(choiceDraft, "isLiveBlockOffer");
+    try {
+      act(() => { move(blocker, 60); });
+      expect(asked).not.toHaveBeenCalled();
 
-    act(() => { move(blocker, 60); });
-    expect(asked).not.toHaveBeenCalled();
-
-    act(() => { useGameStore.setState({ rewindCount: 1 }); });
-    expect(mainLine()).toBeNull();
-    asked.mockRestore();
+      act(() => { useGameStore.setState({ rewindCount: 1 }); });
+      expect(mainLine()).toBeNull();
+    } finally {
+      asked.mockRestore();
+    }
   });
 
   it.each([
@@ -1340,6 +1370,10 @@ describe("presses and pointers that never drag", () => {
     act(() => { fireEvent.pointerUp(blocker, { ...mouse, clientX: 40, clientY: 10 }); });
     // Red if the drag's click goes back to sharing the hold's bit.
     act(() => { fireEvent(blocker, new PointerEvent("click", { pointerId: 1, detail: 1, clientX: 40, clientY: 10, bubbles: true })); });
+    // The hold's own click comes after: the mouse's click must not have spent its guard.
+    if (finger !== "cancelled") {
+      act(() => { fireEvent(blocker, new PointerEvent("click", { pointerId: 2, pointerType: "touch", detail: 1, clientX: 10, clientY: 10, bubbles: true })); });
+    }
     expect(clickHandler).not.toHaveBeenCalled();
   });
 
