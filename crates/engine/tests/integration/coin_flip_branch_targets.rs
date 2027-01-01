@@ -4646,6 +4646,7 @@ fn copied_coin_child_re_elects_a_departed_announcer_without_rebinding_other_grou
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: engine::types::ability::TargetFilter::Controller,
         },
     );
     let mut copy_exiled = AbilityDefinition::new(

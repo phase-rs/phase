@@ -1623,8 +1623,10 @@ fn optional_cost_presentation(
     };
     let (question, outcomes) = if matches!(offer, AdditionalCost::Choice(_)) {
         source.as_ref()?;
-        if *origin != AdditionalCostOrigin::Other
-            || gift_kind.is_some()
+        if !matches!(
+            *origin,
+            AdditionalCostOrigin::Other | AdditionalCostOrigin::Buyback
+        ) || gift_kind.is_some()
             || visible.alternative_cost_election != pending_cast.alternative_cost_election
             || visible.alt_cost_grant_source != pending_cast.alt_cost_grant_source
             || !super::interaction::valid_single_prompt_binding(state, interaction_id.as_ref())
@@ -1653,7 +1655,7 @@ fn optional_cost_presentation(
             return None;
         }
         let family = match origin {
-            AdditionalCostOrigin::Other => {
+            AdditionalCostOrigin::Other | AdditionalCostOrigin::Buyback => {
                 let price = casting_costs::buyback_declaration(state)?;
                 casting_costs::unique_buyback(&seen.keywords, operand).then_some(())?;
                 KeywordCostFamily::Once {

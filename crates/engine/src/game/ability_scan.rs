@@ -2418,6 +2418,10 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             mana_spend_permission: _,
             additional_cost: _,
             cast_cost_modifier: _,
+            // CR 109.5: The caster selector is an ability-local player reference
+            // resolved by the cast instruction, not a scanned payload; this arm
+            // stays conservative.
+            caster: _,
         } => {
             let mut acc = Axes::CONSERVATIVE.or(scan_target_filter(target, target_ctx, mode));
             if let Some(c) = constraint {

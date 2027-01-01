@@ -25130,6 +25130,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
         )
     }

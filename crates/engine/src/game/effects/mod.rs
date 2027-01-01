@@ -64,7 +64,7 @@ use crate::types::game_state::{
     PendingDiscardBatchCompletion, PendingPlayerScopeReveal, PendingPlayerScopeSacrificeChoice,
     PendingPlayerScopeSacrificeCompletion, PendingPlayerScopeSacrificeFollowUp,
     PendingPlayerScopeTail, PendingSacrificeMove, PendingSacrificeProvenance,
-    RepeatIterationChoice, RepeatIterationMovement, RepeatProcessRequest,
+    PendingScopedCastPools, RepeatIterationChoice, RepeatIterationMovement, RepeatProcessRequest,
     RepeatUntilIterationWitness, RepeatUntilStopWitness, ResolutionOptionalPaymentOption,
     ResolutionPaymentOrigin, ResolvingTriggerContext, ReturnResultOccurrenceId,
     ScopedLibrarySearchCompletion, SeatCreatedTokens, StackEntryKind, TrackedMemberOrigin,
@@ -2220,6 +2220,191 @@ pub(crate) fn settle_empty_forwarded_zone_result(state: &mut GameState, producer
 /// they do not write. A failed body or tail discards the scope's publication and
 /// restores the caller's entry die scalar and enclosing publication. Numeric
 /// Attraction events and context replay are not writes.
+/// CR 608.2c + CR 608.2g + CR 109.5: open or continue a player-scoped
+/// one-cast-per-owner pool (The Ur-Sphinx's milled cards, Jetsam's opponent
+/// graveyards). Every surviving owner pool is probed against the live state on
+/// each step, so a card that only becomes legal after an earlier spell is
+/// announced (Concentrate, then Counterspell targeting it) appears on the next
+/// combined offer. A successful cast consumes its owner's pool; a declined
+/// offer finishes the instruction, and a cancelled cast leaves the pool intact.
+fn advance_scoped_player_cast_pools(
+    state: &mut GameState,
+    template: &ResolvedAbility,
+    mut pools: PendingScopedCastPools,
+    events: &mut Vec<GameEvent>,
+) -> Result<ResolutionProgress, EffectError> {
+    if let Some((card, owner)) = pools.pending_cast.take() {
+        let cast_succeeded = state
+            .objects
+            .get(&card)
+            .is_some_and(|object| object.zone == Zone::Stack);
+        if cast_succeeded {
+            pools
+                .remaining_owners
+                .retain(|remaining| *remaining != owner);
+        }
+    }
+    pools.candidate_owners.clear();
+    let kind = match &template.effect {
+        Effect::CastFromZone {
+            driver: CastFromZoneDriver::ResolutionWindow { .. },
+            ..
+        } => EffectKind::FreeCastFromZones,
+        _ => EffectKind::CastFromZone,
+    };
+    let finish = |state: &mut GameState,
+                  pools: &mut PendingScopedCastPools,
+                  events: &mut Vec<GameEvent>|
+     -> Result<ResolutionProgress, EffectError> {
+        for _ in &pools.remaining_owners {
+            events.push(GameEvent::EffectResolved {
+                kind,
+                source_id: template.source_id,
+                subject: None,
+            });
+        }
+        finish_player_scope_reveal_if_complete(state, events);
+        state.clause_minimum_snapshot = None;
+        match pools.after_scope.take() {
+            Some(tail) => resolve_after_scope_with_created_seats(state, &tail, None, events, 1),
+            None => Ok(ResolutionProgress::Complete),
+        }
+    };
+    if pools.declined {
+        return finish(state, &mut pools, events);
+    }
+    let controller = pools.controller;
+    let mut candidates = Vec::new();
+    let mut candidate_owners = Vec::new();
+    let mut eligible_pool_count = 0u32;
+    for &owner in &pools.remaining_owners {
+        let owner_candidates =
+            cast_from_zone::scoped_pool_candidates(state, template, controller, owner);
+        if !owner_candidates.is_empty() {
+            eligible_pool_count = eligible_pool_count.saturating_add(1);
+        }
+        for card in owner_candidates {
+            if !candidates.contains(&card) {
+                candidates.push(card);
+                candidate_owners.push((card, owner));
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return finish(state, &mut pools, events);
+    }
+    pools.candidate_owners = candidate_owners;
+    let is_resolution_window = matches!(
+        &template.effect,
+        Effect::CastFromZone {
+            driver: CastFromZoneDriver::ResolutionWindow { .. },
+            ..
+        }
+    );
+    if is_resolution_window {
+        let mut zones = Vec::new();
+        for &card in &candidates {
+            if let Some(zone) = state.objects.get(&card).map(|object| object.zone) {
+                if !zones.contains(&zone) {
+                    zones.push(zone);
+                }
+            }
+        }
+        // The offer is driven by this coordinator's per-owner metadata rather
+        // than the generic single-policy window handler; its card list is the
+        // complete live combined pool. The inert policy keeps the serialized
+        // prompt shape valid while the answer handler re-derives each cast from
+        // the owner's bound template.
+        let face_policy = crate::types::ability::ResolutionCastFacePolicy::new(
+            TargetFilter::Any,
+            template.source_id,
+            controller,
+            None,
+        );
+        state.set_waiting_for(WaitingFor::CastOffer {
+            player: controller,
+            kind: CastOfferKind::FreeCastWindow {
+                member_pool: candidates.clone(),
+                candidates,
+                remaining_casts: Some(eligible_pool_count.min(u8::MAX as u32) as u8),
+                remaining_mv_budget: None,
+                face_policy,
+                zones,
+                graveyard_replacement: None,
+                enters_with_modifications: Default::default(),
+            },
+        });
+    } else {
+        state.set_waiting_for(WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
+            performed_by: None,
+            player: controller,
+            cards: candidates,
+            count: 1,
+            min_count: 0,
+            up_to: true,
+            source_id: template.source_id,
+            effect_kind: EffectKind::CastFromZone,
+            zone: Zone::Graveyard,
+            destination: None,
+            enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            enter_transformed: false,
+            enters_under_player: None,
+            enters_attacking: false,
+            owner_library: false,
+            track_exiled_by_source: false,
+            face_down_in_exile: crate::types::ability::ExileConcealment::Public,
+            face_down_profile: None,
+            with_entry_effect: None,
+            enter_with_counters: vec![],
+            conditional_enter_with_counters: vec![],
+            count_param: 0,
+            library_position: None,
+            library_shuffle: crate::types::ability::LibraryShuffleMode::PerObject,
+            mass_library_order: None,
+            is_cost_payment: false,
+            enters_modified_if: None,
+            duration: None,
+            privacy_zones: None,
+            entry_withheld: None,
+        });
+    }
+    let mut pending = PendingContinuation::new(Box::new(template.clone()), state);
+    pending.scoped_cast_pools = Some(pools);
+    state.park_ability_continuation(pending);
+    Ok(ResolutionProgress::Waiting)
+}
+
+fn start_scoped_player_cast_pools(
+    state: &mut GameState,
+    template: &ResolvedAbility,
+    controller: PlayerId,
+    owners: Vec<PlayerId>,
+    after_scope: Option<Box<ResolvedAbility>>,
+    events: &mut Vec<GameEvent>,
+) -> Result<ResolutionProgress, EffectError> {
+    let pools = PendingScopedCastPools {
+        controller,
+        remaining_owners: owners,
+        candidate_owners: Vec::new(),
+        pending_cast: None,
+        declined: false,
+        after_scope,
+    };
+    advance_scoped_player_cast_pools(state, template, pools, events)
+}
+
+/// Resume a parked scoped-pool coordinator after a cast committed, was
+/// cancelled, or the caster declined the combined offer.
+fn resume_scoped_player_cast_pools(
+    state: &mut GameState,
+    template: &ResolvedAbility,
+    pools: PendingScopedCastPools,
+    events: &mut Vec<GameEvent>,
+) -> Result<ResolutionProgress, EffectError> {
+    advance_scoped_player_cast_pools(state, template, pools, events)
+}
+
 pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec<GameEvent>) {
     let cast_in_flight_before = spell_cast_in_flight(state);
     let waits_for_resolution_or_cast = |state: &GameState| {
@@ -2431,6 +2616,7 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
             attach_completion,
             player_scope_tail,
             player_scope_queue_end,
+            scoped_cast_pools,
             head_payment_origin,
             // Consumed by the payment answer that announced X, before this drain.
             x_announcement: _,
@@ -2493,7 +2679,13 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
         let enclosing_die_publication = state.die_result_publication.take();
         let mut chain_progress = None;
         let mut execution_failed = false;
-        if !player_scope_queue_end {
+        if let Some(pools) = scoped_cast_pools {
+            chain_progress = Some(
+                resume_scoped_player_cast_pools(state, &chain, pools, events)
+                    .inspect_err(|_| execution_failed = true)
+                    .unwrap_or(ResolutionProgress::Complete),
+            );
+        } else if !player_scope_queue_end {
             if let Some(completion) = attach_completion {
                 chain_progress = settle_attach_reflexive(state, &chain, completion, events, 1)
                     .inspect_err(|_| execution_failed = true)
@@ -5349,6 +5541,7 @@ fn prepend_to_pending_continuation_with_producer(
             attach_completion,
             player_scope_tail,
             player_scope_queue_end,
+            scoped_cast_pools,
             x_announcement: existing_x_announcement,
             replacement_action,
             // The existing record is fresh: a latched one was parked above.
@@ -5384,6 +5577,7 @@ fn prepend_to_pending_continuation_with_producer(
                 attach_completion,
                 player_scope_tail,
                 player_scope_queue_end,
+                scoped_cast_pools,
                 x_announcement: None,
                 replacement_action,
                 // CR 118.12: the latch belongs to the chain's head, which is
@@ -6054,6 +6248,58 @@ fn pin_draw_continuation_to_chain_set(
         pin(child, set, &mut rebound);
     }
     rebound.then_some(owned)
+}
+
+/// CR 608.2c + CR 601.2h: bind a resolution-timed cast's `TrackedSetId(0)`
+/// sentinel to the set its chain already published, before the `player_scope`
+/// driver splits the instruction into seat copies.
+///
+/// The Ur-Sphinx's "For each player, you may cast a card that player milled
+/// this way without paying its mana cost." names the batch milled by its
+/// preceding instruction. Each seat's offer resolves one at a time, and casting
+/// a spell in an earlier seat may pay an additional cost that exiles cards and
+/// publishes its own tracked set for a "for each card exiled this way" cost
+/// reduction (Gorex, the Tombshell). A later seat that still carried the
+/// sentinel would read that new set instead of the milled batch. Binding the
+/// concrete set on the head before any seat leg is cloned keeps every parked
+/// seat reading the milled cards after intervening casts publish their own sets.
+///
+/// Unscoped sentinel casts are left untouched: they resolve immediately and
+/// keep their sentinel for their dedicated resolver. Malcolm, Alluring
+/// Scoundrel's "you may cast the discarded card without paying its mana cost"
+/// is an unscoped `CastFromZone` reading `TrackedSetId(0)` with
+/// `caused_by: Some(Discarded)`; `cast_from_zone::bind_discarded_cast` keys on
+/// that exact id-0 sentinel shape and `settled_discard_departure`, so rewriting
+/// it to a concrete set would bypass the discarded-card binding. Only the
+/// `player_scope` driver's per-seat legs outlive an intervening cast's set
+/// publication.
+///
+/// `None` when the head is not a scoped cast reading a sentinel, no chain set
+/// is open, or binding left the effect unchanged.
+fn pin_tracked_set_cast_to_chain_set(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<Box<ResolvedAbility>> {
+    ability.player_scope.as_ref()?;
+    if !matches!(
+        &ability.effect,
+        Effect::CastFromZone {
+            target: TargetFilter::TrackedSetFiltered {
+                id: TrackedSetId(0),
+                ..
+            } | TargetFilter::TrackedSet {
+                id: TrackedSetId(0)
+            },
+            ..
+        }
+    ) {
+        return None;
+    }
+    let set = state.chain_tracked_set_id?;
+    let mut owned = Box::new(ability.clone());
+    let before = owned.effect.clone();
+    owned.effect.bind_tracked_set_sentinel(set);
+    (owned.effect != before).then_some(owned)
 }
 
 /// CR 608.2c + CR 616.1: publish the accumulated result of a paused damage
@@ -16503,7 +16749,7 @@ fn strip_consumed_not_optional_effect_performed(
     }
 }
 
-fn should_resolve_subability_on_optional_decline(ability: &ResolvedAbility) -> bool {
+pub(crate) fn should_resolve_subability_on_optional_decline(ability: &ResolvedAbility) -> bool {
     match ability.condition {
         Some(AbilityCondition::Not { ref condition })
             if condition.is_optional_effect_performed() =>
@@ -17388,6 +17634,19 @@ fn detach_after_player_scope_local_chain(
         .player_scope
         .as_ref()
         .is_some_and(|child_scope| child_scope != scope);
+    // CR 614.1a + CR 608.2c + CR 109.5: a cast-this-way graveyard destination
+    // rider is per-cast metadata on every seat leg of a scoped CastFromZone,
+    // never a standalone instruction or an unscoped after_scope tail. Parser-
+    // built riders attach as SequentialSibling (not ContinuationStep), so this
+    // keep-local rule is independent of next_is_local_continuation.
+    let next_scope_matches = next
+        .player_scope
+        .as_ref()
+        .is_none_or(|child_scope| child_scope == scope);
+    let next_is_cast_graveyard_destination_rider =
+        matches!(&node.effect, Effect::CastFromZone { .. })
+            && next_scope_matches
+            && graveyard_destination_rider(&next.effect, next.condition.as_ref()).is_some();
     let next_is_local_continuation = next.sub_link == SubAbilityLink::ContinuationStep
         && !child_scope_is_distinct
         && is_player_scope_local_continuation(&node.effect, &next.effect, scope)
@@ -17409,13 +17668,14 @@ fn detach_after_player_scope_local_chain(
         || next_is_co_scoped_anaphoric_consumer
         || next_is_optional_clause_continuation
         || next_is_local_continuation
+        || next_is_cast_graveyard_destination_rider
         || next_is_gated_instruction_step
     {
         // CR 608.2c: co-scoped continuations kept inside the scoped template
         // inherit the outer iteration — redundant `player_scope` on the child
         // would re-enter the fan-out driver mid-instruction (Grave Sifter:
         // Choose → graveyard ChangeZone must run once per outer iteration).
-        if next_is_local_continuation {
+        if next_is_local_continuation || next_is_cast_graveyard_destination_rider {
             next.player_scope = None;
         }
         let next_membership = if next_is_performed_gated || next_is_gated_instruction_step {
@@ -34532,6 +34792,8 @@ fn resolve_chain_body(
     let ability = awaited_damage_owned.as_deref().unwrap_or(ability);
     let draw_pinned_owned = pin_draw_continuation_to_chain_set(state, ability);
     let ability = draw_pinned_owned.as_deref().unwrap_or(ability);
+    let cast_pinned_owned = pin_tracked_set_cast_to_chain_set(state, ability);
+    let ability = cast_pinned_owned.as_deref().unwrap_or(ability);
 
     let mut progress = ResolutionProgress::Complete;
     let mut tail_ownership = TailOwnership::Caller;
@@ -35061,6 +35323,21 @@ fn resolve_chain_body(
         // split time, before any completion route (sync, sidecar, sacrifice,
         // search, draw, discard batch) takes the tail.
         mark_co_scoped_created_referent_consumer(&scoped_template, scope, &mut after_scope);
+        // CR 608.2c + CR 608.2g + CR 109.5: a scoped one-cast-per-owner pool
+        // (The Ur-Sphinx's milled batch, Jetsam's opponent graveyards) is one
+        // coordinated offer: the resolving caster may choose any remaining
+        // owner's pool, each pool allows at most one cast, and every later
+        // offer re-probes live legality after the previous announcement.
+        if cast_from_zone::is_scoped_player_pool_cast(&scoped_template) {
+            return start_scoped_player_cast_pools(
+                state,
+                &scoped_template,
+                controller,
+                matching_players,
+                after_scope,
+                events,
+            );
+        }
         // CR 608.2e + CR 603.10d: a `Head` control-change template captures its
         // boundary now, before any seat (or coordinator) mutates.
         let head_capture = stamp_fan_out_head_capture(state, &mut scoped_template);
@@ -53392,6 +53669,7 @@ mod tests {
                     mana_spend_permission: None,
                     additional_cost: None,
                     cast_cost_modifier: None,
+                    caster: TargetFilter::Controller,
                 },
                 vec![],
                 ObjectId(1),
@@ -66365,6 +66643,7 @@ mod tests {
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: TargetFilter::Controller,
         });
 
         // Hex Magic's immediate reader still names the set from before the draw.
@@ -70993,6 +71272,189 @@ mod tests {
         }
     }
 
+    /// CR 614.1a + CR 608.2c + CR 109.5: a CastFromZone parent's cast-this-way
+    /// graveyard destination rider stays on the scoped template (child scope
+    /// absent or equal), independent of ContinuationStep vs SequentialSibling;
+    /// the carried child scope is cleared and a written tail after the rider
+    /// detaches once. Ordinary siblings, distinct child scopes, and riders under
+    /// non-CastFromZone parents still detach as the unscoped tail.
+    #[test]
+    fn split_player_scope_chain_keeps_cast_graveyard_destination_rider() {
+        let cast_parent = || {
+            let mut parent = ResolvedAbility::new(
+                Effect::CastFromZone {
+                    target: TargetFilter::Typed(TypedFilter::card().properties(vec![
+                        FilterProp::Owned {
+                            controller: ControllerRef::ScopedPlayer,
+                        },
+                        FilterProp::InZone {
+                            zone: Zone::Graveyard,
+                        },
+                    ])),
+                    without_paying_mana_cost: true,
+                    mode: CardPlayMode::Cast,
+                    cast_transformed: false,
+                    alt_ability_cost: None,
+                    constraint: None,
+                    duration: None,
+                    driver: CastFromZoneDriver::DuringResolution,
+                    mana_spend_permission: None,
+                    additional_cost: None,
+                    cast_cost_modifier: None,
+                    caster: TargetFilter::OriginalController,
+                },
+                vec![],
+                ObjectId(1),
+                PlayerId(0),
+            );
+            parent.player_scope = Some(PlayerFilter::Opponent);
+            parent
+        };
+        let exile_rider = || {
+            ResolvedAbility::new(
+                Effect::ChangeZone {
+                    actor: crate::types::ability::LibraryInstructionActor::Controller,
+                    library_shuffle: Default::default(),
+                    origin: None,
+                    destination: Zone::Exile,
+                    target: TargetFilter::ParentTarget,
+                    owner_library: false,
+                    enter_transformed: false,
+                    enters_under: None,
+                    enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                    enters_attacking: false,
+                    up_to: false,
+                    enter_with_counters: vec![],
+                    conditional_enter_with_counters: vec![],
+                    face_down_profile: None,
+                    enters_modified_if: None,
+                },
+                vec![],
+                ObjectId(1),
+                PlayerId(0),
+            )
+        };
+        let draw_sibling = || {
+            ResolvedAbility::new(
+                Effect::Draw {
+                    target: TargetFilter::Controller,
+                    count: QuantityExpr::Fixed { value: 1 },
+                },
+                vec![],
+                ObjectId(1),
+                PlayerId(0),
+            )
+        };
+        let assert_kept_rider = |link: SubAbilityLink, rider_scope: Option<PlayerFilter>| {
+            let mut head = cast_parent();
+            let mut rider = exile_rider();
+            rider.sub_link = link;
+            rider.player_scope = rider_scope;
+            head.sub_ability = Some(Box::new(rider));
+            let (scoped, tail) = split_player_scope_chain(&head, &PlayerFilter::Opponent);
+            let kept = scoped
+                .sub_ability
+                .as_ref()
+                .expect("graveyard destination rider must stay on the scoped template");
+            assert!(
+                matches!(
+                    kept.effect,
+                    Effect::ChangeZone {
+                        origin: None,
+                        destination: Zone::Exile,
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    }
+                ),
+                "kept rider effect: {:?}",
+                kept.effect
+            );
+            assert!(
+                kept.player_scope.is_none(),
+                "kept rider's redundant child scope is cleared"
+            );
+            assert!(kept.condition.is_none());
+            assert!(kept.sub_ability.is_none());
+            assert!(tail.is_none(), "no tail when only the rider follows");
+        };
+        assert_kept_rider(SubAbilityLink::SequentialSibling, None);
+        assert_kept_rider(SubAbilityLink::ContinuationStep, None);
+        assert_kept_rider(
+            SubAbilityLink::SequentialSibling,
+            Some(PlayerFilter::Opponent),
+        );
+
+        // Distinct child scope detaches as the unscoped tail.
+        let mut head = cast_parent();
+        let mut rider = exile_rider();
+        rider.player_scope = Some(PlayerFilter::All);
+        head.sub_ability = Some(Box::new(rider));
+        let (scoped, tail) = split_player_scope_chain(&head, &PlayerFilter::Opponent);
+        assert!(scoped.sub_ability.is_none());
+        let tail = tail.expect("distinct-scope rider detaches as the tail");
+        assert!(matches!(tail.effect, Effect::ChangeZone { .. }));
+
+        // Ordinary sibling detaches.
+        let mut head = cast_parent();
+        let mut sibling = draw_sibling();
+        sibling.sub_link = SubAbilityLink::SequentialSibling;
+        head.sub_ability = Some(Box::new(sibling));
+        let (scoped, tail) = split_player_scope_chain(&head, &PlayerFilter::Opponent);
+        assert!(scoped.sub_ability.is_none());
+        let tail = tail.expect("ordinary sibling detaches as the tail");
+        assert!(matches!(tail.effect, Effect::Draw { .. }));
+
+        // Rider under a non-CastFromZone parent detaches.
+        let mut head = ResolvedAbility::new(
+            Effect::Mill {
+                count: QuantityExpr::Fixed { value: 3 },
+                target: TargetFilter::Controller,
+                destination: Zone::Graveyard,
+                position: LibraryPosition::Top,
+            },
+            vec![],
+            ObjectId(1),
+            PlayerId(0),
+        );
+        head.player_scope = Some(PlayerFilter::Opponent);
+        let mut rider = exile_rider();
+        rider.sub_link = SubAbilityLink::SequentialSibling;
+        head.sub_ability = Some(Box::new(rider));
+        let (scoped, tail) = split_player_scope_chain(&head, &PlayerFilter::Opponent);
+        assert!(scoped.sub_ability.is_none());
+        assert!(
+            tail.is_some(),
+            "non-CastFromZone parent never keeps the rider"
+        );
+
+        // Written tail after the rider detaches once; the rider stays attached.
+        let mut head = cast_parent();
+        let mut rider = exile_rider();
+        rider.sub_link = SubAbilityLink::SequentialSibling;
+        let mut tail_draw = draw_sibling();
+        tail_draw.sub_link = SubAbilityLink::ContinuationStep;
+        rider.sub_ability = Some(Box::new(tail_draw));
+        head.sub_ability = Some(Box::new(rider));
+        let (scoped, tail) = split_player_scope_chain(&head, &PlayerFilter::Opponent);
+        let kept = scoped.sub_ability.as_ref().expect("rider stays attached");
+        assert!(matches!(
+            kept.effect,
+            Effect::ChangeZone {
+                origin: None,
+                destination: Zone::Exile,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ));
+        assert!(
+            kept.sub_ability.is_none(),
+            "written tail detaches from beneath the kept rider"
+        );
+        let tail = tail.expect("written tail detaches once");
+        assert!(matches!(tail.effect, Effect::Draw { .. }));
+        assert!(tail.sub_ability.is_none());
+    }
+
     /// CR 608.2e + CR 614.1a + CR 400.7 — the per-seat binding of a co-scoped
     /// second action's created referent: each seat's leg names exactly the
     /// tokens that seat's instruction created (its entry in the producer's
@@ -74154,6 +74616,7 @@ mod tests {
                     mana_spend_permission: None,
                     additional_cost: None,
                     cast_cost_modifier: None,
+                    caster: TargetFilter::Controller,
                 })),
             ),
             (
@@ -83218,6 +83681,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
         );
         let ability = build_resolved_from_def(&pure_peek_definition(cast, 1), source, PlayerId(0));
@@ -83287,6 +83751,7 @@ mod tests {
                     mana_spend_permission: None,
                     additional_cost: None,
                     cast_cost_modifier: None,
+                    caster: TargetFilter::Controller,
                 },
             )
             .optional();
@@ -83325,6 +83790,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             bound.map(TargetRef::Object).into_iter().collect(),
             source,
@@ -83934,6 +84400,7 @@ mod tests {
                         mana_spend_permission: None,
                         additional_cost: None,
                         cast_cost_modifier: None,
+                        caster: TargetFilter::Controller,
                     },
                     vec![],
                     ObjectId(900),
@@ -83970,6 +84437,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![],
             ObjectId(900),
@@ -84300,6 +84768,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![TargetRef::Object(spell)],
             source,
@@ -84340,6 +84809,7 @@ mod tests {
                     mana_spend_permission: None,
                     additional_cost: None,
                     cast_cost_modifier: None,
+                    caster: TargetFilter::Controller,
                 },
                 vec![],
                 ObjectId(900),
@@ -84467,6 +84937,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
         )
         .optional();
@@ -84590,6 +85061,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
         );
         let dig_def = AbilityDefinition::new(
@@ -88443,6 +88915,7 @@ mod resolution_progress_contract_tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![],
             ObjectId(100),

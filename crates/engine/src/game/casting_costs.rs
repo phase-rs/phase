@@ -8,12 +8,12 @@ use crate::game::functioning_abilities::static_kind_present;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     is_chosen_remove_counter_cost_count, AbilityCondition, AbilityCost, AbilityDefinition,
-    AbilityKind, AdditionalCost, AdditionalCostInstance, AdditionalCostOrigin,
-    AdditionalCostRepeatability, AggregateFunction, BeholdCostAction, CastTimingPermission,
-    Comparator, CostMoveOutcome, CostObjectCount, CostPaidObjectRecord, CostPaidObjectSnapshot,
-    CounterCostSelection, Duration, Effect, KickerVariant, LibraryPosition, ManaProduction,
-    NotedManaPayment, ObjectProperty, PlayerRecipientCost, QuantityExpr, QuantityRef,
-    ReplacementDefinition, ResolutionCastCleanup, ResolvedAbility, SacrificeCost,
+    AbilityKind, AdditionalCost, AdditionalCostInstance, AdditionalCostInstancePayment,
+    AdditionalCostOrigin, AdditionalCostRepeatability, AggregateFunction, BeholdCostAction,
+    CastTimingPermission, Comparator, CostMoveOutcome, CostObjectCount, CostPaidObjectRecord,
+    CostPaidObjectSnapshot, CounterCostSelection, Duration, Effect, KickerVariant, LibraryPosition,
+    ManaProduction, NotedManaPayment, ObjectProperty, PlayerRecipientCost, QuantityExpr,
+    QuantityRef, ReplacementDefinition, ResolutionCastCleanup, ResolvedAbility, SacrificeCost,
     SacrificeRequirement, SpellCastingOptionKind, SpellContext, SpellStackToGraveyardReplacement,
     StaticCondition, TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef,
     ThisWayCause, TypeFilter, TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
@@ -2139,7 +2139,23 @@ pub(crate) fn handle_decide_additional_cost(
     } else {
         pending.additional_cost_source
     };
+    let spell_object_id = pending.object_id;
     let mut ability = pending.ability;
+    let optional_cost_is_buyback = |state: &GameState, cost: &AbilityCost| {
+        matches!(
+            additional_cost,
+            AdditionalCost::Optional {
+                printed_additional_cost_ordinal: None,
+                ..
+            }
+        ) && state.objects.get(&spell_object_id).is_some_and(|object| {
+            object.additional_cost.as_ref() == Some(additional_cost)
+                && unique_buyback(
+                    &super::casting::effective_spell_keywords(state, player, spell_object_id),
+                    cost,
+                )
+        })
+    };
 
     // CR 702.166a: Track whether this decision paid an optional additional cost
     // (Bargain), so the self-spell cost-modifier passes can be re-run afterward —
@@ -2157,12 +2173,17 @@ pub(crate) fn handle_decide_additional_cost(
             ..
         } => {
             if pay {
+                let paid_origin = if optional_cost_is_buyback(state, cost) {
+                    AdditionalCostOrigin::Buyback
+                } else {
+                    AdditionalCostOrigin::Other
+                };
                 if let Some(instance) = current_instance.as_ref() {
                     ability.context.record_payment_for_instance(instance, 1);
                 } else {
                     ability
                         .context
-                        .record_additional_cost_payment(AdditionalCostOrigin::Other, 1);
+                        .record_additional_cost_payment(paid_origin, 1);
                 }
                 optional_cost_paid = true;
                 Some(cost.clone())
@@ -5578,6 +5599,7 @@ pub(super) fn repeatable_declaration(
         | AdditionalCostOrigin::Bargain
         | AdditionalCostOrigin::Teamwork
         | AdditionalCostOrigin::Gift
+        | AdditionalCostOrigin::Buyback
         | AdditionalCostOrigin::Printed
         | AdditionalCostOrigin::Other => return None,
     };
@@ -26278,7 +26300,8 @@ fn handle_resolution_cast_success(
     }
 }
 
-/// CR 400.7h + CR 614.1a: install a replacement on the committed spell.
+/// CR 400.7h + CR 614.1a + CR 702.27a: install a stack-exit graveyard redirect
+/// replacement on the spell (cast-granted rider or paid buyback).
 pub(crate) fn apply_spell_graveyard_replacement_rider(
     state: &mut GameState,
     cast_object: ObjectId,
@@ -26365,6 +26388,128 @@ pub(crate) fn restore_legacy_spell_graveyard_replacements(state: &mut GameState)
     }
 }
 
+const LEGACY_PAID_BUYBACK_RESTORE_ERROR: &str =
+    "RESTORE_INCOMPATIBLE_LEGACY_BUYBACK_PAYMENT: This saved game was made by an earlier version that recorded a paid Buyback cost as an unspecified additional cost, and the saved payment ledger cannot be identified unambiguously. Load a save from before the spell was cast or start a new game.";
+
+fn legacy_buyback_optional_on_object(object: &super::game_object::GameObject) -> bool {
+    let Some(AdditionalCost::Optional {
+        cost,
+        printed_additional_cost_ordinal: None,
+        ..
+    }) = object.additional_cost.as_ref()
+    else {
+        return false;
+    };
+    unique_buyback(&object.keywords, cost)
+}
+
+fn legacy_buyback_other_payment_index(
+    payments: &[AdditionalCostInstancePayment],
+) -> Result<Option<usize>, String> {
+    if payments
+        .iter()
+        .any(|payment| payment.origin == AdditionalCostOrigin::Buyback)
+    {
+        return Ok(None);
+    }
+    let mut others = payments
+        .iter()
+        .enumerate()
+        .filter(|(_, payment)| payment.origin == AdditionalCostOrigin::Other);
+    let Some((index, payment)) = others.next() else {
+        return Ok(None);
+    };
+    if others.next().is_some()
+        || payment.origin_ordinal != 0
+        || payment.count != 1
+        || payment.objects_paid != 0
+        || payment.grant_source.is_some()
+    {
+        return Err(LEGACY_PAID_BUYBACK_RESTORE_ERROR.to_string());
+    }
+    Ok(Some(index))
+}
+
+fn migrate_legacy_buyback_payment_ledger(
+    payments: &mut [AdditionalCostInstancePayment],
+) -> Result<bool, String> {
+    let Some(index) = legacy_buyback_other_payment_index(payments)? else {
+        return Ok(false);
+    };
+    payments[index].origin = AdditionalCostOrigin::Buyback;
+    Ok(true)
+}
+
+fn migrate_legacy_buyback_context_tree(ability: &mut ResolvedAbility) -> Result<(), String> {
+    migrate_legacy_buyback_payment_ledger(&mut ability.context.additional_cost_payments)?;
+    for (_, child) in ability.child_links_mut() {
+        migrate_legacy_buyback_context_tree(child)?;
+    }
+    Ok(())
+}
+
+/// CR 702.27a: a pre-change save recorded a paid Buyback cost in the generic
+/// `AdditionalCostOrigin::Other` ledger, so `SpellContext::buyback_paid()` cannot
+/// see it. Convert the one unambiguous paid-Buyback record on a spell whose
+/// printed synthesized optional cost is Buyback; refuse an ambiguous legacy
+/// ledger rather than load a spell that would miss its return to hand.
+pub(crate) fn migrate_legacy_paid_buyback_payments(state: &mut GameState) -> Result<(), String> {
+    let mut spell_ids = Vec::new();
+    for entry in state.stack.iter().chain(state.resolving_stack_entry.iter()) {
+        if matches!(&entry.kind, StackEntryKind::Spell { .. }) && !spell_ids.contains(&entry.id) {
+            spell_ids.push(entry.id);
+        }
+    }
+    for spell_id in spell_ids {
+        if !state
+            .objects
+            .get(&spell_id)
+            .is_some_and(legacy_buyback_optional_on_object)
+        {
+            continue;
+        }
+        if let Some(object) = state.objects.get_mut(&spell_id) {
+            migrate_legacy_buyback_payment_ledger(&mut object.additional_cost_payments)?;
+        }
+        for entry in state
+            .stack
+            .iter_mut()
+            .chain(state.resolving_stack_entry.iter_mut())
+        {
+            if entry.id == spell_id {
+                if let Some(ability) = entry.ability_mut() {
+                    migrate_legacy_buyback_context_tree(ability)?;
+                }
+            }
+        }
+    }
+    if state.pending_cast.as_ref().is_some_and(|pending| {
+        state
+            .objects
+            .get(&pending.object_id)
+            .is_some_and(legacy_buyback_optional_on_object)
+    }) {
+        if let Some(pending) = state.pending_cast.as_deref_mut() {
+            migrate_legacy_buyback_context_tree(&mut pending.ability)?;
+        }
+    }
+    let waiting_object_id = state
+        .waiting_for
+        .pending_cast_ref()
+        .map(|pending| pending.object_id);
+    if waiting_object_id.is_some_and(|object_id| {
+        state
+            .objects
+            .get(&object_id)
+            .is_some_and(legacy_buyback_optional_on_object)
+    }) {
+        if let Some(pending) = state.waiting_for.pending_cast_mut() {
+            migrate_legacy_buyback_context_tree(&mut pending.ability)?;
+        }
+    }
+    Ok(())
+}
+
 fn is_spell_graveyard_replacement(replacement: &ReplacementDefinition) -> bool {
     use crate::types::ability::ReplacementPurpose;
 
@@ -26388,14 +26533,15 @@ fn is_spell_graveyard_replacement(replacement: &ReplacementDefinition) -> bool {
 const SPELL_GRAVEYARD_RIDER_DESCRIPTION_PREFIX: &str =
     "CR 614.1a: if this spell would be put into its owner's graveyard, ";
 
-/// CR 614.1a + CR 608.2n: The synthetic self-scoped redirect installed by a
-/// `CastFromZone` / free-cast graveyard-redirect rider (Torrential Gearhulk →
-/// exile; Kylox's Voltstrider → library bottom; the hand variant → owner's
-/// hand). Mirrors the Rest in Peace redirect shape (`ReplacementEvent::Moved`,
-/// `destination_zone: Graveyard`) but scoped to the cast spell via
-/// `valid_card: SelfRef`. The `execute` ability carries the destination-correct
-/// move: a `ChangeZone` for exile/hand, a `PutAtLibraryPosition` (no shuffle,
-/// CR 401.7) for a library position.
+/// CR 614.1a + CR 608.2n + CR 702.27a: The synthetic self-scoped redirect
+/// installed by a `CastFromZone` / free-cast graveyard-redirect rider
+/// (Torrential Gearhulk → exile; Kylox's Voltstrider → library bottom; the hand
+/// variant → owner's hand) or by a paid buyback as the spell resolves
+/// (owner's hand). Mirrors the Rest in Peace redirect shape
+/// (`ReplacementEvent::Moved`, `destination_zone: Graveyard`) but scoped to the
+/// spell via `valid_card: SelfRef`. The `execute` ability carries the
+/// destination-correct move: a `ChangeZone` for exile/hand, a
+/// `PutAtLibraryPosition` (no shuffle, CR 401.7) for a library position.
 fn spell_graveyard_replacement_def(
     dest: SpellStackToGraveyardReplacement,
 ) -> ReplacementDefinition {

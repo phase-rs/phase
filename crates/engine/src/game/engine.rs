@@ -33513,6 +33513,7 @@ mod legacy_copy_announcement_tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
         );
         cast_copy.sub_ability = Some(Box::new(self_exile));

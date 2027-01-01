@@ -61731,7 +61731,7 @@ mod auto_pass_refusal_wire_tests {
                 "Whispers of the Muse" => Some((
                     "Buyback",
                     "{5}",
-                    engine::types::ability::AdditionalCostOrigin::Other,
+                    engine::types::ability::AdditionalCostOrigin::Buyback,
                     6,
                     1,
                 )),
@@ -62061,7 +62061,11 @@ mod auto_pass_refusal_wire_tests {
                 };
                 if let Some((_, _, origin, yes, no)) = fixed {
                     assert_eq!(*actual_mana_spent, if accepted { yes } else { no });
-                    if origin == engine::types::ability::AdditionalCostOrigin::Other {
+                    if matches!(
+                        origin,
+                        engine::types::ability::AdditionalCostOrigin::Other
+                            | engine::types::ability::AdditionalCostOrigin::Buyback
+                    ) {
                         assert!(ability.is_some(), "draw spell has an ability");
                     }
                     if let Some(resolved) = ability {

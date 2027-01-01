@@ -3413,6 +3413,7 @@ fn coordinated_exile_play_effect(effect: &Effect) -> Option<Effect> {
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: _,
         } => {
             let faithful = match driver {
                 // CR 608.2g: Gix — played and cast as the ability resolves.

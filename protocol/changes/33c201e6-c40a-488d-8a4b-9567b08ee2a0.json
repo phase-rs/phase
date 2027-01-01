@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "The Ur-Sphinx: Effect::CastFromZone carries an optional caster selector for per-player resolution-scope casts, PendingContinuation carries an optional scoped_cast_pools coordinator for combined per-owner cast offers with live legality rechecks, and paid Buyback is recorded under the new serialized AdditionalCostOrigin::Buyback payment origin. Older readers ignore the caster and coordinator, replay the obsolete fixed seat order, and cannot decode the new Buyback enum variant. RESOLUTION_STATE_WIRE_VERSION moves from 36 to 38 (37 added the caster selector, 38 adds the scoped cast-pool coordinator and Buyback origin) so peers refuse the new parked chains; v36 frames without caster remain readable with the Controller default, and v37 frames without pools remain readable."
+}

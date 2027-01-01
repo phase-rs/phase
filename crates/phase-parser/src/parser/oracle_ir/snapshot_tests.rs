@@ -4287,3 +4287,27 @@ fn spellpyre_phoenix_turn_history_two_layer() {
     insta::assert_json_snapshot!("spellpyre_phoenix_turn_history_ir", &ir);
     insta::assert_json_snapshot!("spellpyre_phoenix_turn_history_lowered", &lowered);
 }
+
+#[test]
+fn the_ur_sphinx_ir_and_lowered() {
+    const THE_UR_SPHINX: &str = "Eminence — As long as The Ur-Sphinx is in the command zone or on the battlefield, other Sphinx spells you cast cost {1} less to cast.\nFlying\nWhenever one or more Sphinxes you control attack, each player mills that many cards. For each player, you may cast a card that player milled this way without paying its mana cost.";
+    let (ir, lowered) = parse_two_layer_with_keywords(
+        THE_UR_SPHINX,
+        "The Ur-Sphinx",
+        &["Flying"],
+        &["Legendary", "Creature"],
+        &["Sphinx", "Avatar"],
+    );
+    assert!(
+        ir.diagnostics.is_empty(),
+        "The Ur-Sphinx IR must have no diagnostics: {:?}",
+        ir.diagnostics
+    );
+    assert!(
+        lowered.parse_warnings.is_empty(),
+        "The Ur-Sphinx must lower without parser warnings: {:?}",
+        lowered.parse_warnings
+    );
+    insta::assert_json_snapshot!("the_ur_sphinx_ir", &ir);
+    insta::assert_json_snapshot!("the_ur_sphinx_lowered", &lowered);
+}

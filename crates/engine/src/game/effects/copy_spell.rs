@@ -5492,6 +5492,7 @@ mod tests {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: TargetFilter::Controller,
             },
             vec![],
             source_id,

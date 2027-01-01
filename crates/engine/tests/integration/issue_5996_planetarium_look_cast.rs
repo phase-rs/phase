@@ -489,6 +489,7 @@ fn missing_look_referent_does_not_play_inherited_unrelated_object() {
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: engine::types::ability::TargetFilter::Controller,
         },
         vec![],
         source,

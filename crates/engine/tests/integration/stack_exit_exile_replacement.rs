@@ -14,7 +14,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
     AutoPassMode, CastPaymentMode, CastingVariant, GameState, PersistedGameState,
-    PriorityPassingMode, TurnBoundary, WaitingFor,
+    PriorityPassingMode, StackEntryKind, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -765,20 +765,43 @@ fn kess_rider_competes_with_dauthi() {
     both_dauthi_choices(runner, spell, dauthi.unwrap());
 }
 
+/// CR 702.27a: the casting-cost authority records paid Buyback as its own
+/// origin, not as an aggregate "some optional cost was paid" flag. Paid Buyback
+/// returns a normal cast spell to Hand; through Kess its graveyard-only exile
+/// rider competes with Buyback under CR 616.1e/f, and both Hand and Exile are
+/// selectable destinations.
 #[test]
-fn restored_buyback_preserves_the_legacy_payment_and_destination() {
-    for (origin, destination) in [(Zone::Hand, Zone::Hand), (Zone::Graveyard, Zone::Exile)] {
+fn paid_buyback_payment_origin_and_kess_destination_choices() {
+    let mut scenario = board();
+    let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Hand, db());
+    let mut runner = start(scenario);
+    runner.cast(spell).accept_optional().commit();
+    let drawn = runner.state().library_of(P0)[0];
+    let [payment] = runner.state().objects[&spell]
+        .additional_cost_payments
+        .as_slice()
+    else {
+        panic!("expected one paid additional cost");
+    };
+    assert_eq!(payment.origin, AdditionalCostOrigin::Buyback);
+    let mut recording = ExitRecording::new(restore_choice(&runner));
+    recording.resolve();
+    assert_eq!(zone(&recording.runner, drawn), Zone::Hand);
+    recording.check(spell, Zone::Hand, None);
+
+    for (label, expected_zone) in [
+        ("return it to its owner's hand instead.", Zone::Hand),
+        ("exile it instead", Zone::Exile),
+    ] {
         let mut scenario = board();
-        let kess = (origin == Zone::Graveyard)
-            .then(|| scenario.add_real_card(P0, KESS, Zone::Battlefield, db()));
-        let spell = scenario.add_real_card(P0, "Whispers of the Muse", origin, db());
+        let kess = scenario.add_real_card(P0, KESS, Zone::Battlefield, db());
+        let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Graveyard, db());
         let mut runner = start(scenario);
-        let cast = runner.cast(spell).accept_optional();
-        if let Some(kess) = kess {
-            cast.casting_variant(kess_variant(kess)).commit();
-        } else {
-            cast.commit();
-        }
+        runner
+            .cast(spell)
+            .accept_optional()
+            .casting_variant(kess_variant(kess))
+            .commit();
         let drawn = runner.state().library_of(P0)[0];
         let [payment] = runner.state().objects[&spell]
             .additional_cost_payments
@@ -786,13 +809,409 @@ fn restored_buyback_preserves_the_legacy_payment_and_destination() {
         else {
             panic!("expected one paid additional cost");
         };
-        assert_eq!(payment.origin, AdditionalCostOrigin::Other);
+        assert_eq!(
+            payment.origin,
+            AdditionalCostOrigin::Buyback,
+            "Kess + paid Buyback must record the buyback payment specifically"
+        );
 
         let mut recording = ExitRecording::new(restore_choice(&runner));
         recording.resolve();
-        assert_eq!(zone(&recording.runner, drawn), Zone::Hand);
-        recording.check(spell, destination, None);
+        let WaitingFor::ReplacementChoice {
+            player: P0,
+            candidate_count: 2,
+            candidates,
+            ..
+        } = &recording.runner.state().waiting_for
+        else {
+            panic!(
+                "Kess's graveyard-only rider and paid Buyback must both be offered, got {:?}",
+                recording.runner.state().waiting_for
+            );
+        };
+        assert_eq!(candidates.len(), 2);
+        let index = candidates
+            .iter()
+            .position(|candidate| {
+                candidate.description.to_ascii_lowercase().ends_with(label)
+                    || candidate.description.eq_ignore_ascii_case(label)
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "no replacement candidate matching {label:?}: {:?}",
+                    candidates
+                        .iter()
+                        .map(|candidate| candidate.description.as_str())
+                        .collect::<Vec<_>>()
+                )
+            });
+        recording.act(GameAction::ChooseReplacement { index });
+        assert_eq!(
+            zone(&recording.runner, spell),
+            expected_zone,
+            "choice {label:?} must settle in {expected_zone:?}"
+        );
+        assert_eq!(
+            zone(&recording.runner, drawn),
+            Zone::Hand,
+            "Whispers still resolves and draws before leaving the stack"
+        );
+        recording.check(spell, expected_zone, Some(1));
     }
+}
+
+/// CR 702.27a: a pre-change save recorded a paid Buyback cost under the
+/// generic `Other` origin. The v37 decoder must recover the Buyback-specific
+/// payment on both the spell object and its stack ability so the resolving
+/// spell still returns to its owner's hand.
+#[test]
+fn legacy_v37_bought_back_spell_migrates_payment_and_returns_to_hand() {
+    let mut scenario = board();
+    let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Hand, db());
+    let mut runner = start(scenario);
+    runner.cast(spell).accept_optional().commit();
+    let drawn = runner.state().library_of(P0)[0];
+
+    let mut saved =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    let state_json = saved
+        .get_mut("state")
+        .expect("trusted envelope carries state");
+    state_json["resolution_state_version"] = serde_json::Value::from(37);
+    fn strip_buyback_origins(value: &mut serde_json::Value) -> usize {
+        match value {
+            serde_json::Value::Object(fields) => {
+                let mut stripped = usize::from(
+                    fields.get("origin").and_then(serde_json::Value::as_str) == Some("Buyback")
+                        && fields.remove("origin").is_some(),
+                );
+                for child in fields.values_mut() {
+                    stripped += strip_buyback_origins(child);
+                }
+                stripped
+            }
+            serde_json::Value::Array(items) => items.iter_mut().map(strip_buyback_origins).sum(),
+            _ => 0,
+        }
+    }
+    let stripped = strip_buyback_origins(state_json);
+    assert!(
+        stripped >= 2,
+        "object and stack ability ledgers must revert to the legacy Other origin"
+    );
+
+    let saved: PersistedGameState = serde_json::from_value(saved).expect("legacy v37 save decodes");
+    let restored = saved.into_game_state().expect("legacy v37 save restores");
+    let entry = restored
+        .stack
+        .iter()
+        .find(|entry| entry.id == spell)
+        .expect("Whispers on stack");
+    let StackEntryKind::Spell {
+        ability: Some(ability),
+        ..
+    } = &entry.kind
+    else {
+        panic!("expected resolved spell ability");
+    };
+    assert!(
+        ability.context.buyback_paid(),
+        "decoder must recover the Buyback payment on the stack spell"
+    );
+    let [payment] = restored.objects[&spell].additional_cost_payments.as_slice() else {
+        panic!("expected one additional-cost payment");
+    };
+    assert_eq!(payment.origin, AdditionalCostOrigin::Buyback);
+
+    let mut restored = GameRunner::from_state(restored);
+    let events = resolve(&mut restored);
+    assert_eq!(zone(&restored, spell), Zone::Hand);
+    assert_eq!(zone(&restored, drawn), Zone::Hand);
+    assert_eq!(reports(&events, spell), [StackResolutionOutcome::Resolved]);
+    assert_settled(&restored);
+}
+
+/// CR 702.27a + CR 702.34a: flashback's stack-exit exile still takes the
+/// card instead of returning it to hand when buyback was also paid; no
+/// replacement-ordering choice is raised for the spell.
+#[test]
+fn bought_back_flashback_spell_exiles_without_buyback_choice() {
+    let mut scenario = board();
+    let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Graveyard, db());
+    let grant = scenario.add_real_card(P0, "Past in Flames", Zone::Hand, db());
+    let mut runner = start(scenario);
+    runner.cast(grant).commit();
+    runner.resolve_top();
+    let drawn = runner.state().library_of(P0)[0];
+
+    runner
+        .cast(spell)
+        .casting_variant(CastingVariant::Flashback)
+        .accept_optional()
+        .commit();
+    let entry = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.id == spell)
+        .expect("Whispers on stack");
+    let StackEntryKind::Spell {
+        ability: Some(ability),
+        ..
+    } = &entry.kind
+    else {
+        panic!("expected resolved spell ability");
+    };
+    assert!(
+        ability.context.buyback_paid(),
+        "buyback {{5}} must be recorded as the buyback-specific payment on the flashback cast"
+    );
+    assert!(
+        ability.context.additional_cost_paid,
+        "buyback {{5}} also sets the aggregate additional-cost flag"
+    );
+    let [payment] = runner.state().objects[&spell]
+        .additional_cost_payments
+        .as_slice()
+    else {
+        panic!("expected exactly one recorded additional-cost payment");
+    };
+    assert_eq!(
+        payment.origin,
+        AdditionalCostOrigin::Buyback,
+        "the recorded additional-cost payment must be buyback"
+    );
+
+    let events = resolve(&mut runner);
+    assert_eq!(zone(&runner, spell), Zone::Exile);
+    assert_eq!(zone(&runner, drawn), Zone::Hand);
+    assert_eq!(reports(&events, spell), [StackResolutionOutcome::Resolved]);
+    assert_settled(&runner);
+}
+
+/// CR 702.27a + CR 702.56a + CR 702.56b + CR 614.1a: paying Djinn
+/// Illuminatus's granted replicate cost sets the aggregate additional-cost
+/// flag but does not pay Buyback. Casting the opponent's Whispers through
+/// Jetsam with replicate paid and buyback declined must make a copy and exile
+/// the original through Jetsam's rider without offering Buyback's Hand choice.
+#[test]
+fn replicated_whispers_without_buyback_is_copied_then_exiled_without_hand_choice() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Djinn Illuminatus", Zone::Battlefield, db());
+    let jetsam = scenario.add_real_card(P0, "Jetsam", Zone::Hand, db());
+    let whispers = scenario.add_real_card(P1, "Whispers of the Muse", Zone::Graveyard, db());
+    let mut runner = start(scenario);
+    let commit = runner.cast(jetsam).modal_back_face(false).commit();
+    let mut events = commit.events().to_vec();
+    assert_eq!(
+        commit.state().objects[&jetsam].zone,
+        Zone::Stack,
+        "Jetsam must be on the stack before priority passes"
+    );
+    drop(commit);
+    for _ in 0..4 {
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::EffectZoneChoice { .. }
+        ) {
+            break;
+        }
+        events.extend(act(&mut runner, GameAction::PassPriority));
+    }
+    let WaitingFor::EffectZoneChoice {
+        player: P0, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "Jetsam must open its opponent-graveyard offer, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert!(
+        cards.contains(&whispers),
+        "Whispers of the Muse must be offered from P1's graveyard: {cards:?}"
+    );
+    events.extend(act(
+        &mut runner,
+        GameAction::SelectCards {
+            cards: vec![whispers],
+        },
+    ));
+
+    let mut paid_replicate = false;
+    let mut declined_buyback = false;
+    for _ in 0..32 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OptionalCostChoice {
+                player: P0,
+                origin,
+                times_kicked,
+                cost,
+                ..
+            } => {
+                if origin == AdditionalCostOrigin::Replicate {
+                    let pay = times_kicked == 0;
+                    if pay {
+                        paid_replicate = true;
+                    }
+                    events.extend(act(
+                        &mut runner,
+                        GameAction::DecideOptionalCost {
+                            index: if pay { 0 } else { 1 },
+                        },
+                    ));
+                } else {
+                    assert_eq!(
+                        origin,
+                        AdditionalCostOrigin::Other,
+                        "the only legacy optional cost here is Whispers' Buyback"
+                    );
+                    assert!(matches!(cost, AdditionalCost::Optional { .. }));
+                    assert!(!declined_buyback, "Buyback must be offered exactly once");
+                    declined_buyback = true;
+                    events.extend(act(
+                        &mut runner,
+                        GameAction::DecideOptionalCost { index: 1 },
+                    ));
+                }
+            }
+            WaitingFor::ManaPayment { .. } => {
+                events.extend(act(&mut runner, GameAction::PassPriority));
+            }
+            WaitingFor::Priority { .. } => break,
+            other => {
+                panic!("unexpected waiting state while casting replicated Whispers: {other:?}")
+            }
+        }
+    }
+    assert!(
+        paid_replicate,
+        "replicate {{U}} must be offered and paid once"
+    );
+    assert!(
+        declined_buyback,
+        "buyback {{5}} must be offered and declined"
+    );
+
+    let original = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| entry.source_id == whispers)
+        .expect("original Whispers on the stack");
+    let StackEntryKind::Spell {
+        ability: Some(ability),
+        ..
+    } = &original.kind
+    else {
+        panic!("expected the original Whispers spell ability on the stack");
+    };
+    assert!(
+        ability.context.additional_cost_paid,
+        "paying replicate sets the aggregate additional-cost flag"
+    );
+    assert!(
+        !ability.context.buyback_paid(),
+        "replicate payment must not be recorded as paid Buyback"
+    );
+    assert_eq!(
+        ability
+            .context
+            .instance_payment_count(AdditionalCostOrigin::Replicate),
+        1,
+        "one replicate payment must be recorded under its own origin"
+    );
+    assert_eq!(
+        runner.state().objects[&whispers]
+            .additional_cost_payments
+            .iter()
+            .map(|payment| payment.origin)
+            .collect::<Vec<_>>(),
+        vec![AdditionalCostOrigin::Replicate],
+        "the original spell's payment ledger must contain replicate, not buyback"
+    );
+
+    let mut copied = false;
+    for _ in 0..32 {
+        if copied {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                events.extend(act(&mut runner, GameAction::PassPriority));
+                copied = events.iter().any(|event| {
+                    matches!(
+                        event,
+                        GameEvent::SpellCopied { original_id, .. } if *original_id == whispers
+                    )
+                });
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                events.extend(act(
+                    &mut runner,
+                    GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    },
+                ));
+            }
+            WaitingFor::ReplacementChoice { candidates, .. } => panic!(
+                "unpaid Buyback must not be offered as a Hand replacement: {:?}",
+                candidates
+                    .iter()
+                    .map(|candidate| candidate.description.as_str())
+                    .collect::<Vec<_>>()
+            ),
+            other => panic!("unexpected state while resolving replicate: {other:?}"),
+        }
+    }
+    assert!(
+        copied,
+        "paying replicate must create a copy and emit SpellCopied"
+    );
+
+    for _ in 0..64 {
+        if matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            && runner.state().stack.is_empty()
+        {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                events.extend(act(&mut runner, GameAction::PassPriority));
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                events.extend(act(
+                    &mut runner,
+                    GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    },
+                ));
+            }
+            WaitingFor::ReplacementChoice { candidates, .. } => panic!(
+                "original Whispers was not bought back; no Hand/Exile choice may be offered: {:?}",
+                candidates
+                    .iter()
+                    .map(|candidate| candidate.description.as_str())
+                    .collect::<Vec<_>>()
+            ),
+            other => panic!("unexpected state while resolving copied Whispers: {other:?}"),
+        }
+    }
+    assert_settled(&runner);
+    assert_eq!(
+        zone(&runner, whispers),
+        Zone::Exile,
+        "Jetsam's cast-this-way rider exiles the original Whispers"
+    );
+    assert!(
+        !runner.state().players[1].hand.contains(&whispers),
+        "unpaid Buyback must not return Whispers to its owner's hand"
+    );
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        2,
+        "the original resolve and its replicate copy each draw one card"
+    );
 }
 
 #[test]
@@ -901,7 +1320,7 @@ fn version_22_replays_casualty_paid_and_buyback_declined() {
     )));
     recording.resolve();
     recording.resolve();
-    recording.check(spell, Zone::Hand, None);
+    recording.check(spell, Zone::Graveyard, None);
 }
 
 #[test]

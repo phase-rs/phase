@@ -6848,6 +6848,7 @@ fn r33_fresh_offering_copy_keeps_completed_land() {
                 mana_spend_permission: None,
                 additional_cost: None,
                 cast_cost_modifier: None,
+                caster: engine::types::ability::TargetFilter::Controller,
             },
         );
         cast_copy.sub_ability = Some(Box::new(self_exile));

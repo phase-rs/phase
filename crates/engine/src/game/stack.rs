@@ -1397,20 +1397,47 @@ pub(crate) fn restore_alternative_spell_normal_face(
     }
 }
 
-/// CR 608.2n + CR 614.6: put a resolved instant or sorcery that is still on the
-/// stack into `dest` through the zone-change pipeline, so self-scoped `Moved`
-/// redirects (the Invoke Calamity rider) and board-wide RIP/Leyline redirects
-/// fire, then record a Rod of Absorption link and apply an exile-instead
-/// consequence rider when the spell landed in exile. Shared by `resolve_top`
-/// and the deferred final part (`finish_deferred_spell_resolution`). A
-/// `NeedsChoice` result means the move is parked for a CR 616.1 ordering choice.
+/// CR 608.2n + CR 614.6 + CR 702.27a: put a resolved instant or sorcery that is
+/// still on the stack into `dest` through the zone-change pipeline, so
+/// self-scoped `Moved` redirects (the Invoke Calamity rider, Jetsam's
+/// cast-this-way exile rider, and a paid buyback's return-to-hand replacement)
+/// and board-wide RIP/Leyline redirects fire, then record a Rod of Absorption
+/// link and apply an exile-instead consequence rider when the spell landed in
+/// exile. Shared by `resolve_top` and the deferred final part
+/// (`finish_deferred_spell_resolution`). A `NeedsChoice` result means the move
+/// is parked for a CR 616.1 ordering choice.
+///
+/// CR 702.27a: buyback applies only "as it resolves", so its replacement is
+/// installed here (not when the spell was cast), keeping countered and fizzled
+/// spells from ever seeing it.
 fn deliver_resolved_spell_off_stack(
     state: &mut GameState,
     spell_id: ObjectId,
     spell_controller: PlayerId,
+    casting_variant: CastingVariant,
+    ability: Option<&ResolvedAbility>,
     dest: Zone,
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
+    if dest == Zone::Graveyard
+        && ability.is_some_and(|ability| ability.context.buyback_paid())
+        // CR 702.34a + CR 702.127a + CR 702.133a: an all-destination stack-exit
+        // exile (flashback, harmonize, jump-start, aftermath) takes precedence
+        // over buyback and settles in Exile without a replacement choice.
+        // CR 702.27a + CR 614.1a: graveyard-only riders (Kess) replace only a
+        // Graveyard move, so paid buyback's Hand replacement is installed and
+        // competes with them under CR 616.1e/f.
+        && !casting_variant.exiles_when_leaving_stack_for_any_reason()
+        && !super::casting::aftermath_spell_cast_from_graveyard(state, spell_id)
+    {
+        // CR 702.27a + CR 616.1e/f: the paid buyback is an applicable
+        // stack-exit replacement alongside any cast-this-way rider (Jetsam).
+        super::casting_costs::apply_spell_graveyard_replacement_rider(
+            state,
+            spell_id,
+            crate::types::ability::SpellStackToGraveyardReplacement::Hand,
+        );
+    }
     let stack_exile_link_source = stack_exile_linked_source(state, spell_id);
     // CR 603.7a + CR 702.170c: snapshot the exile-instead
     // consequence rider BEFORE the move — every zone exit clears the
@@ -2603,11 +2630,12 @@ pub(crate) fn stack_exit_exile_applies(state: &GameState, object_id: ObjectId, t
 /// The proposed destination after a spell's instructions finish. Permanent
 /// spells enter the battlefield (CR 608.3). Instant and sorcery spells go to
 /// their owner's graveyard by default (CR 608.2n). Resolution-specific
-/// instructions and hooks can propose another destination.
+/// instructions and hooks can propose another destination. A paid buyback is
+/// not chosen here: its CR 702.27a redirect is installed as a stack-exit
+/// replacement so it competes with other applicable replacements (CR 616.1e/f).
 fn resolved_spell_destination(
     state: &GameState,
     entry_id: ObjectId,
-    ability: Option<&ResolvedAbility>,
     casting_variant: CastingVariant,
     arming: OnResolutionArming,
 ) -> Zone {
@@ -2637,23 +2665,12 @@ fn resolved_spell_destination(
     } else if is_permanent_spell(state, entry_id) {
         // CR 608.3: Permanent spells enter the battlefield.
         Zone::Battlefield
-    } else if ability.is_some_and(|ability| ability.context.additional_cost_paid)
-        && state.objects.get(&entry_id).is_some_and(|object| {
-            // allow-raw-authority: buyback keeps reading the announced spell's keyword list.
-            object
-                .keywords
-                .iter()
-                .any(|keyword| matches!(keyword, crate::types::keywords::Keyword::Buyback(_)))
-        })
-        && !casting_variant.replaces_stack_to_graveyard_with_exile()
-        && !super::casting::aftermath_spell_cast_from_graveyard(state, entry_id)
-    {
-        // CR 702.27a + CR 614.1a: preserve buyback's resolution destination.
-        // Casts that already take precedence over buyback propose a graveyard
-        // move so the exile replacement can apply.
-        Zone::Hand
     } else {
         // CR 608.2n: Non-permanent spells are put into owner's graveyard.
+        // CR 702.27a: A paid buyback is a self-scoped stack-exit replacement
+        // installed when resolution begins (see `deliver_resolved_spell_off_stack`),
+        // so it competes with other applicable replacements such as Jetsam's
+        // cast-this-way exile rider.
         Zone::Graveyard
     }
 }
@@ -2929,12 +2946,19 @@ pub(super) fn finish_deferred_spell_resolution(
         state.resolving_stack_outcome = Some(StackReportDebt::Instructions { entry: owed.spell });
         return DeferredFinalPart::Parked;
     };
-    let dest =
-        resolved_spell_destination(state, entry.id, ability.as_ref(), casting_variant, arming);
+    let dest = resolved_spell_destination(state, entry.id, casting_variant, arming);
     // `spell_awaiting_final_part` admits only a spell still on the stack, so
     // the inline path's stack-residency guard holds here by construction.
     let start = events.len();
-    match deliver_resolved_spell_off_stack(state, entry.id, entry.controller, dest, events) {
+    match deliver_resolved_spell_off_stack(
+        state,
+        entry.id,
+        entry.controller,
+        casting_variant,
+        ability.as_ref(),
+        dest,
+        events,
+    ) {
         ZoneMoveTerminalResult::Completed(_) => {
             finish_spell_stack_exit(state, entry.id, casting_variant, events);
             let owed = take_final_part(state, entry.id);
@@ -3712,13 +3736,7 @@ fn finish_stack_resolution(
             }
         )
     {
-        let dest = resolved_spell_destination(
-            state,
-            entry.id,
-            ability.as_deref(),
-            casting_variant,
-            arming,
-        );
+        let dest = resolved_spell_destination(state, entry.id, casting_variant, arming);
         if dest == Zone::Battlefield {
             // CR 707.10f + CR 608.3f: A copy of a permanent spell becomes a token
             // permanent AS it resolves onto the battlefield — BEFORE the ETB
@@ -4258,6 +4276,8 @@ fn finish_stack_resolution(
                     state,
                     entry.id,
                     entry.controller,
+                    casting_variant,
+                    ability.as_deref(),
                     dest,
                     events,
                 ) {
@@ -12039,7 +12059,12 @@ mod tests {
             spell_id,
             PlayerId(0),
         );
-        resolved.context.additional_cost_paid = buyback_paid;
+        if buyback_paid {
+            resolved.context.record_additional_cost_payment(
+                crate::types::ability::AdditionalCostOrigin::Buyback,
+                1,
+            );
+        }
 
         state.stack.push_back(StackEntry {
             id: spell_id,

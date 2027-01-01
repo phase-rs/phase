@@ -6755,6 +6755,7 @@ mod resolution_cast_face_policy_serde_tests {
             mana_spend_permission: None,
             additional_cost: None,
             cast_cost_modifier: None,
+            caster: TargetFilter::Controller,
         };
 
         let shared = cast_from_zone(CastFromZoneDriver::LingeringPermission {
@@ -6774,6 +6775,92 @@ mod resolution_cast_face_policy_serde_tests {
             serde_json::from_value::<Effect>(encoded).unwrap(),
             per_object
         );
+    }
+
+    #[test]
+    fn cast_from_zone_caster_serde_default_omits_and_round_trips_tagged() {
+        let cast = |caster| Effect::CastFromZone {
+            target: TargetFilter::Any,
+            without_paying_mana_cost: true,
+            mode: CardPlayMode::Cast,
+            cast_transformed: false,
+            alt_ability_cost: None,
+            constraint: None,
+            duration: None,
+            driver: CastFromZoneDriver::DuringResolution,
+            mana_spend_permission: None,
+            additional_cost: None,
+            cast_cost_modifier: None,
+            caster,
+        };
+
+        let default_effect = cast(TargetFilter::Controller);
+        let encoded = serde_json::to_value(&default_effect).unwrap();
+        assert!(encoded.get("caster").is_none());
+        assert_eq!(
+            serde_json::from_value::<Effect>(encoded.clone()).unwrap(),
+            default_effect
+        );
+
+        let legacy: Effect = serde_json::from_value(encoded.clone()).unwrap();
+        match legacy {
+            Effect::CastFromZone {
+                target,
+                without_paying_mana_cost,
+                caster,
+                ..
+            } => {
+                assert_eq!(target, TargetFilter::Any);
+                assert!(without_paying_mana_cost);
+                assert_eq!(caster, TargetFilter::Controller);
+            }
+            other => panic!("expected CastFromZone, got {other:?}"),
+        }
+
+        let minimal: Effect = serde_json::from_value(serde_json::json!({
+            "type": "CastFromZone"
+        }))
+        .unwrap();
+        match minimal {
+            Effect::CastFromZone { caster, .. } => {
+                assert_eq!(caster, TargetFilter::Controller);
+            }
+            other => panic!("expected CastFromZone, got {other:?}"),
+        }
+
+        let original = cast(TargetFilter::OriginalController);
+        let original_encoded = serde_json::to_value(&original).unwrap();
+        assert_eq!(
+            original_encoded["caster"],
+            serde_json::json!({ "type": "OriginalController" })
+        );
+        assert!(original_encoded["caster"].is_object());
+        let round_tripped: Effect = serde_json::from_value(original_encoded).unwrap();
+        assert_eq!(round_tripped, original);
+        match &round_tripped {
+            Effect::CastFromZone { caster, .. } => {
+                assert_eq!(*caster, TargetFilter::OriginalController);
+            }
+            other => panic!("expected CastFromZone, got {other:?}"),
+        }
+
+        let mut hostile = encoded.clone();
+        hostile["caster"] = serde_json::json!("OriginalController");
+        assert!(serde_json::from_value::<Effect>(hostile).is_err());
+
+        let mut explicit_controller = encoded;
+        explicit_controller["caster"] = serde_json::json!({ "type": "Controller" });
+        let decoded: Effect = serde_json::from_value(explicit_controller).unwrap();
+        match &decoded {
+            Effect::CastFromZone { caster, .. } => {
+                assert_eq!(*caster, TargetFilter::Controller);
+            }
+            other => panic!("expected CastFromZone, got {other:?}"),
+        }
+        assert!(serde_json::to_value(&decoded)
+            .unwrap()
+            .get("caster")
+            .is_none());
     }
 }
 
@@ -23996,6 +24083,10 @@ pub enum AdditionalCostOrigin {
     /// dedicated origin distinguishes a promised gift from an unrelated optional
     /// additional cost and lets the UI present Gift-specific promise copy.
     Gift,
+    /// CR 702.27a: the optional Buyback cost was paid. A dedicated origin keeps
+    /// paid Buyback separate from aggregate additional-cost flags that also
+    /// record unrelated costs such as Replicate (Djinn Illuminatus).
+    Buyback,
     /// An additional cost declared by the spell's own rules text.
     Printed,
     #[default]
@@ -28986,6 +29077,16 @@ pub enum Effect {
         /// `additional_cost` applies in the opposite direction.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cast_cost_modifier: Option<CastCostModifier>,
+        /// CR 109.5 + CR 608.2f + CR 608.2g: The player who performs the cast or play.
+        /// Defaults to the ability's current controller (`Controller`). `OriginalController`
+        /// is used when a `player_scope` iteration binds a per-player pool owner
+        /// (`scoped_player`, e.g. `Owned { ScopedPlayer }`) while the printed "you"
+        /// remains the cast actor. Resolved once at the top of `cast_from_zone::resolve`.
+        #[serde(
+            default = "default_target_filter_controller",
+            skip_serializing_if = "is_target_filter_controller"
+        )]
+        caster: TargetFilter,
     },
     /// CR 608.2g + CR 601.2 + CR 118.9: Open an interactive "free-cast window"
     /// during this spell/ability's resolution: the controller may cast up to
@@ -49953,8 +50054,10 @@ impl AdditionalTokenSpec {
 /// Identifies a runtime-installed replacement with its own lifetime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReplacementPurpose {
-    /// CR 400.7h + CR 614.1a: Redirect a spell cast through a grant when it
-    /// would move from the stack to a graveyard.
+    /// CR 400.7h + CR 614.1a: Redirect a spell when it would move from the
+    /// stack to a graveyard. Covers cast-grant riders (Jetsam, Invoke Calamity)
+    /// and a paid buyback's return-to-hand replacement (CR 702.27a); all share
+    /// the spell's stack-exit lifetime.
     CastGrantedGraveyardRedirect,
 }
 
