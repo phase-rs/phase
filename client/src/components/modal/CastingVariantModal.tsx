@@ -85,13 +85,26 @@ function CastingVariantContent({
   const objects = useGameStore((s) => s.gameState?.objects);
   const legalActions = useGameStore((s) => s.legalActions);
   if (!obj) return null;
+  // CR 305.9: a land is played, never cast, so its menu is a land play's and
+  // can be backed out of.
+  const isLandPlay = obj.card_types.core_types.includes("Land");
 
   return (
     <DialogShell
-      eyebrow={t("castingVariant.eyebrow")}
-      title={t("castingVariant.title")}
+      eyebrow={t(isLandPlay ? "castingVariant.landEyebrow" : "castingVariant.eyebrow")}
+      title={t(isLandPlay ? "castingVariant.landTitle" : "castingVariant.title")}
       subtitle={obj.name}
       previewObjectId={data.object_id}
+      footer={
+        isLandPlay ? (
+          <button
+            onClick={() => dispatch({ type: "CancelCast" })}
+            className="rounded-[16px] border border-white/8 bg-white/5 px-4 py-2 text-sm text-slate-200 transition hover:bg-white/8"
+          >
+            {t("castingVariant.landCancel")}
+          </button>
+        ) : undefined
+      }
     >
       <div className="flex flex-col gap-2 px-3 py-3 lg:px-5 lg:py-5">
         {data.options.map((option, index) => {
@@ -107,11 +120,14 @@ function CastingVariantContent({
             className="rounded-[16px] border border-white/8 bg-white/5 px-4 py-3 text-left transition hover:bg-white/8 hover:ring-1 hover:ring-cyan-400/30"
           >
             <span className="font-semibold text-white">
-              {labelForVariant(option.variant, t)} {labelForFace(option.face, obj)}
+              {isLandPlay ? t("castingVariant.variantGraveyardLand") : labelForVariant(option.variant, t)}{" "}
+              {labelForFace(option.face, obj)}
             </span>
-            <span className="ml-2">
-              <ManaCostSymbols cost={option.mana_cost} />
-            </span>
+            {!isLandPlay && (
+              <span className="ml-2">
+                <ManaCostSymbols cost={option.mana_cost} />
+              </span>
+            )}
             {option.additional_cost && (
               <span className="ml-2 text-xs text-slate-300">
                 {describeAdditionalCost(option.additional_cost, t)}

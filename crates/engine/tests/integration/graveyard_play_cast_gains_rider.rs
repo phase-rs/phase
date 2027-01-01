@@ -3,18 +3,20 @@
 //! through the permission gains the ability; nothing else does.
 
 use super::blitz_em_dash_graveyard_cast::{add_mana, offered_cast};
+use crate::support::shared_card_db as load_db;
 use engine::game::scenario::{CardBuilder, GameRunner, GameScenario, P0};
-use engine::types::ability::TargetFilter;
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{ContinuousModification, Duration, TargetFilter};
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::card_type::CoreType;
+use engine::types::game_state::{CastingVariantChoiceOption, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaType};
 use engine::types::phase::Phase;
+use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 
 const SERRA: &str = "Flying\nOnce during each of your turns, you may play a land from your graveyard or cast a permanent spell with mana value 3 or less from your graveyard. If you do, it gains \"When this permanent is put into a graveyard from the battlefield, exile it and you gain 2 life.\"";
-const CRUCIBLE: &str = "You may play lands from your graveyard.";
-const MULDROTHA: &str = "During each of your turns, you may play a land and cast a permanent spell of each permanent type from your graveyard. (If a card has multiple permanent types, choose one as you play it.)";
 const STEAM_VENTS: &str = "({T}: Add {U} or {R}.)\nAs this land enters, you may pay 2 life. If you don't, it enters tapped.";
 const DESTROY: &str = "Destroy target permanent.";
 const BOUNCE: &str = "Return target permanent to its owner's hand.";
@@ -270,34 +272,344 @@ fn use_resets_on_your_next_turn_and_is_off_on_theirs() {
     assert!(offered_cast(&runner, flash).is_some());
 }
 
-/// A rider-free grant is elected first, whichever source entered first.
+/// A card from the fixture database. Serra Paragon is built from its printed
+/// text instead: the fixture's stored parse predates its permission.
+fn real(scenario: &mut GameScenario, name: &str, zone: Zone) -> ObjectId {
+    if name == "Serra Paragon" {
+        return serra(scenario);
+    }
+    let db = load_db().expect("card database");
+    scenario.add_real_card(P0, name, zone, db)
+}
+
+/// The announcement menu `PlayLand` asks.
+fn land_menu(runner: &mut GameRunner, land: ObjectId) -> Vec<CastingVariantChoiceOption> {
+    play_land(runner, land);
+    current_menu(runner)
+}
+
+fn current_menu(runner: &GameRunner) -> Vec<CastingVariantChoiceOption> {
+    match &runner.state().waiting_for {
+        WaitingFor::CastingVariantChoice { options, .. } => options.clone(),
+        other => panic!("the land play must ask for its permission, got {other:?}"),
+    }
+}
+
+/// The menu index of the grant on `source`, or of the card's own permission.
+fn under(options: &[CastingVariantChoiceOption], source: Option<ObjectId>) -> usize {
+    options
+        .iter()
+        .position(|option| {
+            option
+                .authority
+                .as_ref()
+                .map(|authority| authority.announcement.permission.source)
+                == source
+        })
+        .unwrap_or_else(|| panic!("no option under {source:?} in {options:?}"))
+}
+
+fn choose(runner: &mut GameRunner, index: usize) {
+    runner
+        .act(GameAction::ChooseCastingVariant { index })
+        .expect("an offered permission is legal");
+}
+
 #[test]
-fn land_play_prefers_a_rider_free_grant() {
-    for (oracle, serra_first) in [
-        (CRUCIBLE, true),
-        (CRUCIBLE, false),
-        (MULDROTHA, true),
-        (MULDROTHA, false),
+fn serra_or_crucible_is_elected_for_a_land_play() {
+    for (elect_serra, serra_first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut scenario = scenario();
+        let mut sources = ["Serra Paragon", "Crucible of Worlds"];
+        if !serra_first {
+            sources.reverse();
+        }
+        let ids = sources.map(|name| (name, real(&mut scenario, name, Zone::Battlefield)));
+        let find = |wanted| ids.iter().find(|(name, _)| *name == wanted).unwrap().1;
+        let (paragon, crucible) = (find("Serra Paragon"), find("Crucible of Worlds"));
+        let wilds = real(&mut scenario, "Evolving Wilds", Zone::Graveyard);
+        let bear = creature(&mut scenario, 2);
+        let mut runner = build(scenario);
+        let options = land_menu(&mut runner, wilds);
+        assert_eq!(options.len(), 2, "{options:?}");
+        let source = if elect_serra { paragon } else { crucible };
+        choose(&mut runner, under(&options, Some(source)));
+        assert_eq!(zone(&runner, wilds), Zone::Battlefield);
+        assert_eq!(offered_cast(&runner, bear).is_none(), elect_serra);
+
+        let life = runner.life(P0);
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: wilds,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("sacrificing Evolving Wilds is legal");
+        runner.advance_until_stack_empty();
+        let (destination, gained) = if elect_serra {
+            (Zone::Exile, 2)
+        } else {
+            (Zone::Graveyard, 0)
+        };
+        assert_eq!(zone(&runner, wilds), destination);
+        assert_eq!(runner.life(P0), life + gained);
+    }
+}
+
+#[test]
+fn a_land_under_serra_and_muldrotha_spends_only_the_elected_use() {
+    for (land_name, elect_serra) in [
+        ("Forest", true),
+        ("Forest", false),
+        ("Dryad Arbor", true),
+        ("Dryad Arbor", false),
     ] {
         let mut scenario = scenario();
-        if serra_first {
-            serra(&mut scenario);
-        }
-        scenario.add_creature_from_oracle(P0, "Other Source", 4, 4, oracle);
-        if !serra_first {
-            serra(&mut scenario);
-        }
-        let land = scenario.add_land_to_graveyard(P0, "Forest").id();
-        let bear = creature(&mut scenario, 2);
-        let destroy = spell(&mut scenario, "Vindicate", DESTROY);
+        let paragon = real(&mut scenario, "Serra Paragon", Zone::Battlefield);
+        let muldrotha = real(&mut scenario, "Muldrotha, the Gravetide", Zone::Battlefield);
+        let land = real(&mut scenario, land_name, Zone::Graveyard);
         let mut runner = build(scenario);
-        play_land(&mut runner, land);
-        assert!(offered_cast(&runner, bear).is_some(), "{oracle}");
-        let life = runner.life(P0);
-        cast_at(&mut runner, destroy, land);
-        assert_eq!(zone(&runner, land), Zone::Graveyard, "{oracle}");
-        assert_eq!(runner.life(P0), life, "{oracle}");
+        let options = land_menu(&mut runner, land);
+        let source = if elect_serra { paragon } else { muldrotha };
+        choose(&mut runner, under(&options, Some(source)));
+        if !elect_serra && land_name == "Dryad Arbor" {
+            assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::ChoosePermanentTypeSlot { .. }
+                ),
+                "{:?}",
+                runner.state().waiting_for
+            );
+            // The creature slot is still a land play (CR 305.9).
+            runner
+                .act(GameAction::ChoosePermanentTypeSlot {
+                    slot: CoreType::Creature,
+                })
+                .expect("the slot answer is legal");
+        }
+        assert_eq!(zone(&runner, land), Zone::Battlefield, "{land_name}");
+        let once = &runner.state().graveyard_cast_permissions_used;
+        let per_type = &runner.state().graveyard_cast_permissions_used_per_type;
+        assert_eq!(once.contains(&paragon), elect_serra);
+        assert_eq!(per_type.len(), usize::from(!elect_serra));
     }
+}
+
+#[test]
+fn two_crucibles_ask_nothing() {
+    let mut scenario = scenario();
+    real(&mut scenario, "Crucible of Worlds", Zone::Battlefield);
+    real(&mut scenario, "Crucible of Worlds", Zone::Battlefield);
+    let land = scenario.add_land_to_graveyard(P0, "Forest").id();
+    let mut runner = build(scenario);
+    play_land(&mut runner, land);
+    assert_eq!(zone(&runner, land), Zone::Battlefield);
+}
+
+/// A land milled by Ark of Hunger carries its own play permission.
+#[test]
+fn a_lands_own_permission_is_offered_beside_serra_and_spends_nothing() {
+    for own in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_library_top(P0, &["Forest"]);
+        let paragon = real(&mut scenario, "Serra Paragon", Zone::Battlefield);
+        let ark = real(&mut scenario, "Ark of Hunger", Zone::Battlefield);
+        let mut runner = build(scenario);
+        let land = runner.state().players[0].library[0];
+        {
+            let object = runner.state_mut().objects.get_mut(&land).unwrap();
+            object.card_types.core_types = vec![CoreType::Land];
+            object.base_card_types.core_types = vec![CoreType::Land];
+        }
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: ark,
+                ability_index: 0,
+                payment_mode: Default::default(),
+            })
+            .expect("Ark of Hunger mills");
+        runner.advance_until_stack_empty();
+        assert_eq!(zone(&runner, land), Zone::Graveyard);
+
+        let options = land_menu(&mut runner, land);
+        assert_eq!(options.len(), 2, "{options:?}");
+        choose(&mut runner, under(&options, (!own).then_some(paragon)));
+        assert_eq!(zone(&runner, land), Zone::Battlefield);
+        assert_eq!(
+            runner
+                .state()
+                .graveyard_cast_permissions_used
+                .contains(&paragon),
+            !own
+        );
+    }
+}
+
+#[test]
+fn a_pathway_chooses_its_face_then_its_permission_and_can_be_cancelled() {
+    let mut scenario = scenario();
+    let paragon = real(&mut scenario, "Serra Paragon", Zone::Battlefield);
+    real(&mut scenario, "Crucible of Worlds", Zone::Battlefield);
+    let land = real(&mut scenario, "Branchloft Pathway", Zone::Graveyard);
+    let mut runner = build(scenario);
+    for cancel in [true, false] {
+        play_land(&mut runner, land);
+        runner
+            .act(GameAction::ChooseModalFace { back_face: true })
+            .expect("the back face is a land");
+        let options = current_menu(&runner);
+        if cancel {
+            runner
+                .act(GameAction::CancelCast)
+                .expect("the land play can be cancelled");
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            assert_eq!(zone(&runner, land), Zone::Graveyard);
+            assert_eq!(runner.state().objects[&land].name, "Branchloft Pathway");
+        } else {
+            choose(&mut runner, under(&options, Some(paragon)));
+        }
+    }
+    assert_eq!(zone(&runner, land), Zone::Battlefield);
+    assert_eq!(runner.state().objects[&land].name, "Boulderloft Pathway");
+}
+
+#[test]
+fn an_invalid_or_stale_land_permission_is_refused() {
+    let mut scenario = scenario();
+    let paragon = real(&mut scenario, "Serra Paragon", Zone::Battlefield);
+    real(&mut scenario, "Crucible of Worlds", Zone::Battlefield);
+    let land = scenario.add_land_to_graveyard(P0, "Forest").id();
+    let mut runner = build(scenario);
+    let options = land_menu(&mut runner, land);
+    assert!(runner
+        .act(GameAction::ChooseCastingVariant { index: 2 })
+        .is_err());
+    let mut events = Vec::new();
+    engine::game::zones::move_to_zone(runner.state_mut(), paragon, Zone::Exile, &mut events);
+    assert!(runner
+        .act(GameAction::ChooseCastingVariant {
+            index: under(&options, Some(paragon)),
+        })
+        .is_err());
+    assert_eq!(zone(&runner, land), Zone::Graveyard);
+}
+
+#[test]
+fn legal_actions_offer_one_land_play_then_each_permission() {
+    let mut scenario = scenario();
+    real(&mut scenario, "Serra Paragon", Zone::Battlefield);
+    real(&mut scenario, "Crucible of Worlds", Zone::Battlefield);
+    let land = scenario.add_land_to_graveyard(P0, "Forest").id();
+    let mut runner = build(scenario);
+    let plays = engine::ai_support::legal_actions(runner.state())
+        .into_iter()
+        .filter(|action| matches!(action, GameAction::PlayLand { .. }))
+        .count();
+    assert_eq!(plays, 1);
+    play_land(&mut runner, land);
+    let actions = engine::ai_support::legal_actions(runner.state());
+    for index in 0..2 {
+        assert!(
+            actions.contains(&GameAction::ChooseCastingVariant { index }),
+            "{actions:?}"
+        );
+    }
+}
+
+/// {X}{X}: X=1 is mana value 2, X=2 is mana value 4.
+fn ballista_board(sources: &[&str]) -> (GameRunner, Vec<ObjectId>, ObjectId) {
+    let mut scenario = scenario();
+    let sources: Vec<_> = sources
+        .iter()
+        .map(|name| real(&mut scenario, name, Zone::Battlefield))
+        .collect();
+    let ballista = real(&mut scenario, "Walking Ballista", Zone::Graveyard);
+    let mut scenario_runner = scenario.build();
+    engine::game::layers::flush_layers(scenario_runner.state_mut());
+    add_mana(&mut scenario_runner, ManaType::Colorless, 4);
+    (scenario_runner, sources, ballista)
+}
+
+fn announce_cast(runner: &mut GameRunner, card: ObjectId) {
+    let card_id = runner.state().objects[&card].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: card,
+            card_id,
+            targets: vec![],
+            payment_mode: Default::default(),
+        })
+        .expect("the graveyard cast starts");
+}
+
+fn x_offered(runner: &GameRunner, value: u32) -> bool {
+    engine::ai_support::legal_actions(runner.state()).contains(&GameAction::ChooseX { value })
+}
+
+#[test]
+fn announced_x_must_fit_the_graveyard_permission() {
+    for source in ["Serra Paragon", "Lurrus of the Dream-Den"] {
+        let (mut runner, ids, ballista) = ballista_board(&[source]);
+        announce_cast(&mut runner, ballista);
+        assert!(x_offered(&runner, 1), "{source}");
+        assert!(!x_offered(&runner, 2), "{source}");
+        assert!(runner.act(GameAction::ChooseX { value: 2 }).is_err());
+        assert_eq!(runner.state().players[0].mana_pool.total(), 4);
+        assert!(!runner
+            .state()
+            .graveyard_cast_permissions_used
+            .contains(&ids[0]));
+        runner
+            .act(GameAction::ChooseX { value: 1 })
+            .expect("X=1 is still open");
+        runner.advance_until_stack_empty();
+        assert_eq!(zone(&runner, ballista), Zone::Battlefield, "{source}");
+
+        if source == "Serra Paragon" {
+            let life = runner.life(P0);
+            let counters = GameAction::ActivateAbility {
+                source_id: ballista,
+                ability_index: 1,
+                payment_mode: Default::default(),
+            };
+            runner.act(counters).expect("remove the counter: 1 damage");
+            runner
+                .choose_first_legal_target()
+                .expect("a target for the damage");
+            runner.advance_until_stack_empty();
+            assert_eq!(zone(&runner, ballista), Zone::Exile);
+            assert!(runner.life(P0) > life, "the rider gains 2 life");
+        }
+    }
+}
+
+#[test]
+fn announced_x_is_judged_against_the_elected_permission_only() {
+    let (mut runner, ids, ballista) =
+        ballista_board(&["Serra Paragon", "Muldrotha, the Gravetide"]);
+    announce_cast(&mut runner, ballista);
+    let options = current_menu(&runner);
+    choose(&mut runner, under(&options, Some(ids[1])));
+    if let WaitingFor::ChoosePermanentTypeSlot {
+        available_slots, ..
+    } = &runner.state().waiting_for
+    {
+        let slot = available_slots[0];
+        runner
+            .act(GameAction::ChoosePermanentTypeSlot { slot })
+            .expect("the slot answer is legal");
+    }
+    runner
+        .act(GameAction::ChooseX { value: 2 })
+        .expect("Muldrotha has no mana value limit");
+    assert!(!runner
+        .state()
+        .graveyard_cast_permissions_used
+        .contains(&ids[0]));
 }
 
 #[test]
@@ -326,4 +638,47 @@ fn permission_ends_when_serra_paragon_leaves() {
     assert_eq!(zone(&runner, paragon), Zone::Graveyard);
     assert!(!land_offered(&runner, land));
     assert!(offered_cast(&runner, bear).is_none());
+}
+
+/// No printed card creates a mana-value-limited graveyard permission that
+/// outlives its source, so Lurrus's printed grant is installed as a
+/// resolution-created one. With no source object to judge the announced spell
+/// against it rejects no X; with one it limits X like a static grant.
+#[test]
+fn a_transient_grant_with_a_missing_source_rejects_no_x() {
+    for source_exists in [true, false] {
+        let mut scenario = scenario();
+        let lurrus = real(&mut scenario, "Lurrus of the Dream-Den", Zone::Battlefield);
+        let ballista = real(&mut scenario, "Walking Ballista", Zone::Graveyard);
+        let mut runner = scenario.build();
+        let definition = runner.state().objects[&lurrus]
+            .static_definitions
+            .iter_unchecked()
+            .find(|definition| {
+                matches!(definition.mode, StaticMode::GraveyardCastPermission { .. })
+            })
+            .expect("Lurrus's printed permission")
+            .clone();
+        let mut events = Vec::new();
+        engine::game::zones::move_to_zone(runner.state_mut(), lurrus, Zone::Exile, &mut events);
+        let source = if source_exists {
+            lurrus
+        } else {
+            ObjectId(9999)
+        };
+        runner.state_mut().add_transient_continuous_effect(
+            source,
+            P0,
+            Duration::UntilEndOfTurn,
+            TargetFilter::SpecificPlayer { id: P0 },
+            vec![ContinuousModification::GrantStaticAbility {
+                definition: Box::new(definition),
+            }],
+            None,
+        );
+        add_mana(&mut runner, ManaType::Colorless, 4);
+        announce_cast(&mut runner, ballista);
+        let result = runner.act(GameAction::ChooseX { value: 2 });
+        assert_eq!(result.is_err(), source_exists, "{result:?}");
+    }
 }

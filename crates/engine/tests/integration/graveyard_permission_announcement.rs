@@ -1624,27 +1624,48 @@ fn a_spent_bounded_grant_leaves_the_unlimited_one_usable_for_a_land() {
     );
 }
 
-/// Both grants usable: whether the play spends the once-per-turn slot is an
-/// announcement with no land-play prompt, so it fails closed.
+/// Both grants usable: whether the play spends the once-per-turn slot is the
+/// player's announcement.
 #[test]
-fn a_live_bounded_and_unlimited_land_grant_pair_plays_no_land() {
-    let (mut runner, host, forest) = bounded_and_unlimited_land_board();
-    assert!(!land_offered(&runner, forest));
-    assert!(play_land(&mut runner, forest).is_err());
-    assert_eq!(runner.state().objects[&forest].zone, Zone::Graveyard);
+fn a_live_bounded_and_unlimited_land_grant_pair_offers_both() {
+    for spend in [true, false] {
+        let (mut runner, host, forest) = bounded_and_unlimited_land_board();
+        let waiting = play_land(&mut runner, forest).expect("the land play starts");
+        let WaitingFor::CastingVariantChoice { options, .. } = waiting else {
+            panic!("two permissions ask for the announcement, got {waiting:?}");
+        };
+        assert_eq!(options.len(), 2);
+        let index = usize::from(!spend);
+        runner
+            .act(GameAction::ChooseCastingVariant { index })
+            .expect("an offered permission is legal");
+        assert_eq!(runner.state().objects[&forest].zone, Zone::Battlefield);
+        assert_eq!(once_used(&runner, host), spend);
+    }
+}
+
+/// Two once-per-turn grants share their source's slot and are not offered; the
+/// unlimited grant beside them is the only permission, so nothing is asked.
+#[test]
+fn two_bounded_and_one_unlimited_land_grant_play_through_the_unlimited_one() {
+    use engine::types::ability::{CardPlayMode, TypedFilter};
+    let grant = |frequency| land_permission(frequency, CardPlayMode::Play, TypedFilter::land());
+    let (mut runner, host, forest) = land_board(vec![
+        grant(CastFrequency::OncePerTurn),
+        grant(CastFrequency::OncePerTurn),
+        grant(CastFrequency::Unlimited),
+    ]);
+    play_land(&mut runner, forest).expect("the land play is legal");
+    assert_eq!(runner.state().objects[&forest].zone, Zone::Battlefield);
     assert!(!once_used(&runner, host));
 }
 
 const CRUCIBLE_OF_WORLDS: &str = "You may play lands from your graveyard.";
 
-/// No regression, and a known limitation: a graveyard Forest admitted by two
-/// DIFFERENT sources (Muldrotha, then Crucible of Worlds) is still offered and
-/// played, through the first source, as before this change, so Muldrotha's
-/// land slot is spent. The Muldrotha ruling lets the player announce Crucible
-/// instead; `PlayLand` carries no permission, so announcing which permission a
-/// land play uses is a follow-up.
+/// CR 601.2a: a graveyard Forest admitted by two different sources (Muldrotha,
+/// then Crucible of Worlds) asks which permission the play uses.
 #[test]
-fn a_land_admitted_by_two_sources_still_plays_through_the_first() {
+fn a_land_admitted_by_two_sources_asks_which_permission() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let muldrotha = add_permission_source(
@@ -1659,15 +1680,15 @@ fn a_land_admitted_by_two_sources_still_plays_through_the_first() {
     let forest = scenario.add_land_to_graveyard(P0, "Forest").id();
     let mut runner = scenario.build();
     engine::game::layers::flush_layers(runner.state_mut());
-    assert!(
-        engine::game::casting::graveyard_lands_playable_by_permission(runner.state(), P0)
-            .contains(&(forest, crucible)),
-        "reach: Crucible admits the Forest too"
-    );
-    assert!(land_offered(&runner, forest));
-    play_land(&mut runner, forest).expect("the land play is legal");
-    assert_eq!(runner.state().objects[&forest].zone, Zone::Battlefield);
-    assert_eq!(per_type_used(&runner), vec![(muldrotha, CoreType::Land)]);
+    let waiting = play_land(&mut runner, forest).expect("the land play starts");
+    let WaitingFor::CastingVariantChoice { options, .. } = waiting else {
+        panic!("two permissions ask for the announcement, got {waiting:?}");
+    };
+    let sources: Vec<_> = options
+        .iter()
+        .filter_map(|option| announcement(option).map(|a| a.permission.source))
+        .collect();
+    assert_eq!(sources, vec![muldrotha, crucible]);
 }
 
 // --- Identical grants are distinct permissions -------------------------------

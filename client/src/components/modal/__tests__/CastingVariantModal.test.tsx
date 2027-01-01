@@ -382,5 +382,39 @@ describe("CastingVariantModal", () => {
       data: { index: 1 },
     });
   });
-});
 
+  it("words a land play's permission menu as a play and can cancel it", () => {
+    const land = gameObjectFactory.land().withId(7).named("Forest").build();
+    const gameState = gameStateFactory
+      .withPlayers(0, 1)
+      .withObjects(land)
+      .waitingFor({
+        type: "CastingVariantChoice",
+        data: {
+          player: 0,
+          object_id: land.id,
+          card_id: land.card_id,
+          options: [
+            {
+              variant: { type: "GraveyardPermission" } as never,
+              face: "Current",
+              mana_cost: { type: "NoCost" },
+            },
+          ],
+        },
+      })
+      .build();
+    setGameStoreForTest({
+      gameState,
+      legalActions: [{ type: "ChooseCastingVariant", data: { index: 0 } }],
+    });
+    dispatchActionMock.mockClear();
+
+    render(<CastingVariantModal />);
+
+    expect(screen.getByText("Choose Permission")).toBeTruthy();
+    expect(screen.getByText(/Play from Graveyard/)).toBeTruthy();
+    fireEvent.click(screen.getByText("Cancel"));
+    expect(dispatchActionMock.mock.calls[0]?.[0]).toEqual({ type: "CancelCast" });
+  });
+});

@@ -650,6 +650,58 @@ mod tests {
         );
     }
 
+    /// A land under a once-per-turn permission and an unlimited one: the AI
+    /// announces the unlimited one. Between two once-per-turn permissions, the
+    /// one whose slot other graveyard cards want is kept.
+    #[test]
+    fn a_land_play_keeps_the_slot_other_cards_want() {
+        use engine::game::scenario::{GameScenario, P0};
+        use engine::types::phase::Phase;
+        const SERRA: &str = "Flying\nOnce during each of your turns, you may play a land from your graveyard or cast a permanent spell with mana value 3 or less from your graveyard. If you do, it gains \"When this permanent is put into a graveyard from the battlefield, exile it and you gain 2 life.\"";
+        const CRUCIBLE: &str = "You may play lands from your graveyard.";
+        const MULDROTHA: &str = "During each of your turns, you may play a land and cast a permanent spell of each permanent type from your graveyard. (If a card has multiple permanent types, choose one as you play it.)";
+        for other in [CRUCIBLE, MULDROTHA] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.add_creature_from_oracle(P0, "Serra Paragon", 3, 4, SERRA);
+            let source = scenario
+                .add_creature_from_oracle(P0, "Other Source", 4, 4, other)
+                .id();
+            let forest = scenario.add_land_to_graveyard(P0, "Forest").id();
+            // A creature only Serra's use and Muldrotha's creature slot admit:
+            // it wants Serra's shared use, not Muldrotha's land slot.
+            scenario.add_creature_to_graveyard(P0, "Bear", 2, 2);
+            let mut runner = scenario.build();
+            engine::game::layers::flush_layers(runner.state_mut());
+            let card_id = runner.state().objects[&forest].card_id;
+            runner
+                .act(GameAction::PlayLand {
+                    object_id: forest,
+                    card_id,
+                })
+                .expect("the land play starts");
+            let WaitingFor::CastingVariantChoice { options, .. } =
+                runner.state().waiting_for.clone()
+            else {
+                panic!("two permissions ask for the announcement");
+            };
+            let index = options
+                .iter()
+                .position(|option| {
+                    option
+                        .authority
+                        .as_ref()
+                        .is_some_and(|a| a.announcement.permission.source == source)
+                })
+                .expect("the permission is offered");
+            assert_eq!(
+                same_method_announcement(runner.state(), &weights(), P0),
+                Some(GameAction::ChooseCastingVariant { index }),
+                "{other}"
+            );
+        }
+    }
+
     /// Options of different methods are never compared.
     #[test]
     fn methods_are_not_compared() {
