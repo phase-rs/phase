@@ -2520,10 +2520,14 @@ fn suspended_cast(
             || object.card_types.core_types.contains(&CoreType::Land)
             || object.transformed
             || object.modal_back_face
-            || object.back_face.is_some()
         {
             return None;
         }
+    }
+    // CR 601.2c + CR 709.3a + CR 716.3a: only a cast that can be made, and is sure to be
+    // of the named face, is named.
+    if !super::effects::cast_from_zone::free_cast_uses_showing_face(state, head, id) {
+        return None;
     }
     Some(ChoiceQuestion::CastWithoutPaying {
         card: VisibleCard {

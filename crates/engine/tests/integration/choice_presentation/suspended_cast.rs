@@ -239,24 +239,42 @@ fn printed_creature() {
     restored_answers("Errant Ephemeron", 2);
 }
 
+fn jhoira_offer(mut s: GameScenario, name: &str) -> (GameRunner, ObjectId) {
+    let jhoira = card(&mut s, P0, "Jhoira of the Ghitu", Zone::Battlefield);
+    let id = card(&mut s, P0, name, Zone::Hand);
+    mana(&mut s, ManaType::Colorless, 2);
+    let mut r = build(s);
+    begin_activation(&mut r, jhoira, 0);
+    r.act(GameAction::SelectCards { cards: vec![id] }).unwrap();
+    resolve(&mut r, jhoira);
+    last_upkeep(&mut r, id);
+    resolve(&mut r, id);
+    (r, id)
+}
+
 #[test]
-fn jhoira_grants_suspend_but_adventure_keeps_its_face_choice() {
-    for name in [BEARS, "Bonecrusher Giant"] {
-        let mut s = setup(2, Phase::PreCombatMain);
-        let jhoira = card(&mut s, P0, "Jhoira of the Ghitu", Zone::Battlefield);
-        let id = card(&mut s, P0, name, Zone::Hand);
-        mana(&mut s, ManaType::Colorless, 2);
-        let mut r = build(s);
-        begin_activation(&mut r, jhoira, 0);
-        r.act(GameAction::SelectCards { cards: vec![id] }).unwrap();
-        resolve(&mut r, jhoira);
-        last_upkeep(&mut r, id);
-        resolve(&mut r, id);
-        if name == BEARS {
-            named(&r, id, P0);
+fn jhoira_granted_suspend_names_only_the_unambiguous_face() {
+    for (name, needs_face_choice) in [
+        (BEARS, false),
+        ("Delver of Secrets", false),
+        ("Tangled Florahedron", false),
+        ("Akki Lavarunner", false),
+        ("Adventurous Eater", false),
+        ("Dusk", false),
+        ("Brazen Borrower", false),
+        ("Bonecrusher Giant", true),
+        ("Cosima, God of the Voyage", true),
+        ("Fire", true),
+    ] {
+        let (mut r, id) = jhoira_offer(setup(2, Phase::PreCombatMain), name);
+        if !needs_face_choice {
+            let offer = named(&r, id, P0);
+            assert_eq!(offer["question"]["card"]["name"], name);
             decline(fork(&r), id, Zone::Exile);
             decide(&mut r, true);
-            assert_eq!(r.state().objects[&id].zone, Zone::Stack);
+            let spell = &r.state().objects[&id];
+            assert_eq!(spell.zone, Zone::Stack);
+            assert_eq!(spell.name, name);
             priority(&r);
         } else {
             let accepted = generic_cast(r, id);
@@ -264,6 +282,62 @@ fn jhoira_grants_suspend_but_adventure_keeps_its_face_choice() {
                 accepted.state().waiting_for,
                 WaitingFor::ModalFaceChoice { player: P0, object_id, .. } if object_id == id
             ));
+        }
+    }
+}
+
+// CR 716.3a + CR 601.2c: Petty Theft now has a legal target.
+#[test]
+fn jhoira_offers_both_faces_with_an_opponents_nonland_permanent() {
+    let mut s = setup(2, Phase::PreCombatMain);
+    card(&mut s, P1, BEARS, Zone::Battlefield);
+    let (r, id) = jhoira_offer(s, "Brazen Borrower");
+    let accepted = generic_cast(r, id);
+    assert!(matches!(
+        accepted.state().waiting_for,
+        WaitingFor::ModalFaceChoice { player: P0, object_id, .. } if object_id == id
+    ));
+}
+
+// CR 709.3a + CR 601.2c: no spell to copy, so only Explosion can be cast.
+#[test]
+fn jhoira_casts_only_the_other_half_without_a_face_choice() {
+    let (r, id) = jhoira_offer(setup(2, Phase::PreCombatMain), "Expansion");
+    assert!(r.state().stack.is_empty());
+    let mut accepted = generic_cast(r, id);
+    for player in [P1, P0] {
+        targeting(&accepted, id);
+        accepted
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(player)),
+            })
+            .unwrap();
+    }
+    let spell = &accepted.state().objects[&id];
+    assert_eq!(spell.zone, Zone::Stack);
+    assert_eq!(spell.name, "Explosion");
+    priority(&accepted);
+}
+
+// CR 601.2c + CR 800.4a: the only creature to fight leaves with its owner.
+#[test]
+fn a_cast_that_lost_its_only_target_is_not_named() {
+    let mut s = setup(3, Phase::PreCombatMain);
+    card(&mut s, P1, BEARS, Zone::Battlefield);
+    let (r, id) = jhoira_offer(s, "Prey Upon");
+    for (player_id, castable) in [(PlayerId(2), true), (P1, false)] {
+        let mut r = fork(&r);
+        named(&r, id, P0);
+        apply(r.state_mut(), player_id, GameAction::Concede { player_id }).unwrap();
+        if castable {
+            named(&r, id, P0);
+            decide(&mut r, true);
+            assert_eq!(r.state().objects[&id].zone, Zone::Stack);
+            priority(&r);
+        } else {
+            let accepted = generic_cast(r, id);
+            assert_eq!(accepted.state().objects[&id].zone, Zone::Exile);
+            finished(&accepted);
         }
     }
 }
@@ -601,9 +675,11 @@ fn invalid_suspend_frames_stay_generic() {
         ("land", &|s, _| {
             obj(s, id).card_types.core_types.push(CoreType::Land)
         }),
-        ("back face", &|_, v| {
-            let card = obj(v, id);
-            card.back_face = Some(engine::game::printed_cards::snapshot_object_face(card));
+        ("back face", &|s, _| {
+            let card = obj(s, id);
+            let mut back = engine::game::printed_cards::snapshot_object_face(card);
+            back.layout_kind = Some(engine::types::card::LayoutKind::Modal);
+            card.back_face = Some(back);
         }),
         ("missing from exile", &|_, v| v.exile.retain(|x| *x != id)),
         ("eliminated", &|s, _| s.players[0].is_eliminated = true),

@@ -23641,6 +23641,25 @@ pub(super) fn initiate_cast_during_resolution(
     }
 }
 
+/// CR 709.3a + CR 712.8c: the faces [`initiate_resolution_election`] would find legal
+/// under `request` now, read on a copy of the state.
+pub(super) fn preview_resolution_election(
+    state: &GameState,
+    player: PlayerId,
+    hit_card: ObjectId,
+    request: &ResolutionCastRequest,
+) -> Result<ResolutionFaceLegality, EngineError> {
+    let mut projected = state.clone();
+    let permission = install_resolution_cast_permission(&mut projected, player, hit_card, request)?;
+    Ok(resolution_face_legality_for_permission(
+        &projected,
+        player,
+        hit_card,
+        &request.face_policy,
+        permission.index,
+    ))
+}
+
 /// CR 608.2g + CR 712.8b + CR 701.18b + CR 712.9: begin a resolution-owned
 /// face election for `hit_card` under `request`.  The exact temporary
 /// permission is installed first, then every legal face is read through it
