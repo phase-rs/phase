@@ -1,0 +1,78 @@
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import i18n from "i18next";
+
+import type { PlayerId } from "../../adapter/types.ts";
+import { getPlayerId } from "../../hooks/usePlayerId.ts";
+import { isSpectatorModeNow } from "../../hooks/useSpectatorMode.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
+import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
+import { fill, slots } from "../modal/choiceSlots.tsx";
+
+type Designation = "monarch" | "initiative";
+interface Line {
+  key: number;
+  lang: string;
+  text: ReactNode;
+}
+const EMPTY_LINES: Record<Designation, Line | null> = { monarch: null, initiative: null };
+
+/** Announces the holders on the same committed board the HUD badges read. */
+export function MomentAnnouncer() {
+  const [lines, setLines] = useState(EMPTY_LINES);
+  const nextKey = useRef(0);
+
+  useLayoutEffect(() => {
+    return useGameStore.subscribe((next, previous) => {
+      const { gameState: before } = previous;
+      const { gameState: after, gameId, gameSessionGeneration } = next;
+      // A terminal notice can end the game without replacing the board.
+      if (before?.match_phase !== "InGame" || after?.match_phase !== "InGame"
+        || previous.waitingFor?.type === "GameOver" || next.waitingFor?.type === "GameOver"
+        || gameId !== previous.gameId || gameSessionGeneration !== previous.gameSessionGeneration
+        || before.game_number !== after.game_number) {
+        setLines(EMPTY_LINES);
+        return;
+      }
+      if (before === after) return;
+
+      const monarch = after.monarch ?? null;
+      const initiative = after.initiative ?? null;
+      const monarchChanged = monarch !== (before.monarch ?? null);
+      const initiativeChanged = initiative !== (before.initiative ?? null);
+      if (!monarchChanged && !initiativeChanged) return;
+
+      const changedMonarch = monarchChanged ? monarch : null;
+      const changedInitiative = initiativeChanged ? initiative : null;
+      const ownSeat = (changedMonarch !== null || changedInitiative !== null) && !isSpectatorModeNow()
+        ? getPlayerId() : null;
+      const t = i18n.getFixedT(i18n.language, "game");
+      const makeLine = (designation: Designation, holder: PlayerId): Line => {
+        const self = holder === ownSeat;
+        const { res, usedLng } = self
+          ? t(`badges.${designation}AnnouncementSelf`, { returnDetails: true })
+          : t(`badges.${designation}Announcement`, { name: slots.player, returnDetails: true });
+        const name = getPlayerDisplayName(holder, undefined, "seat");
+        // A player without a readable name already goes by the seat.
+        const named = name === t("player.seat", { seat: holder + 1 }) ? res
+          : res.replace(slots.player, t("markers.playerAtSeat", { name: slots.player, seat: holder + 1, lng: usedLng }));
+        const text = self ? res : fill(named, name);
+        return { key: ++nextKey.current, lang: usedLng, text };
+      };
+      const newMonarch = changedMonarch !== null ? makeLine("monarch", changedMonarch) : null;
+      const newInitiative = changedInitiative !== null ? makeLine("initiative", changedInitiative) : null;
+      setLines((current) => {
+        const nextMonarch = monarchChanged ? newMonarch : current.monarch;
+        const nextInitiative = initiativeChanged ? newInitiative : current.initiative;
+        if (nextMonarch === current.monarch && nextInitiative === current.initiative) return current;
+        return { monarch: nextMonarch, initiative: nextInitiative };
+      });
+    });
+  }, []);
+
+  return (
+    <div role="status" aria-live="polite" aria-atomic="false" className="sr-only">
+      {lines.monarch && <span key={lines.monarch.key} lang={lines.monarch.lang} className="block">{lines.monarch.text}</span>}
+      {lines.initiative && <span key={lines.initiative.key} lang={lines.initiative.lang} className="block">{lines.initiative.text}</span>}
+    </div>
+  );
+}
