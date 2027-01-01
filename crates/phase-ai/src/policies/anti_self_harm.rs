@@ -27,7 +27,7 @@ use engine::types::ability::DelayedTriggerPlayerBinding;
 use engine::types::ability::{
     become_copy_recipient_slot_filter, extract_target_filter_from_effect, AbilityCost,
     AbilityDefinition, AbilityKind, ContinuousModification, DelayedTriggerCondition, Duration,
-    Effect, QuantityExpr, ReplacementMode, TargetFilter, TargetRef,
+    Effect, EffectScope, QuantityExpr, ReplacementMode, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -67,6 +67,7 @@ use super::registry::{
 use super::removal_lethality;
 use super::self_cost::{count_death_triggers_on_board, sacrifice_fires_extra_trigger};
 use super::strategy_helpers::{can_pay_ward_cost, ward_cost_against_ai};
+use super::x_reference::unconditional_node;
 use crate::features::DeckFeatures;
 use crate::tactical_gate::cast_may_pay_off_elsewhere;
 #[cfg(test)]
@@ -542,7 +543,8 @@ fn effect_loses_game_for_controller(effect: &Effect) -> bool {
     }
 }
 
-/// CR 712.11a: the face of its source that a self-entry puts onto the battlefield.
+/// The face of its source that a self-entry puts onto the battlefield (CR 712.11a),
+/// or that a self-transform turns up (CR 701.27a).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EntryFace {
     /// The face the source shows now: its front face off the battlefield
@@ -550,15 +552,20 @@ enum EntryFace {
     Current,
     /// Put onto the battlefield "transformed": back face up.
     Back,
+    /// CR 701.27a + CR 701.27c: the battlefield source itself, turned over by the
+    /// ability so its other face is up: the same permanent, under that face's name.
+    Transformed,
 }
 
 /// CR 704.5j: the name of the legendary permanent `source` enters as with `face` up,
 /// or `None` when that face is not legendary or does not exist (CR 712.11a: a card
 /// without a back face put onto the battlefield transformed stays where it is).
+/// `back_face` holds the face not showing: the back face while front face up, the
+/// front face once transformed (`printed_cards::swap_object_faces`).
 fn legendary_entrant_name(source: &GameObject, face: EntryFace) -> Option<&str> {
     let (name, card_types) = match face {
         EntryFace::Current => (source.name.as_str(), &source.card_types),
-        EntryFace::Back => source
+        EntryFace::Back | EntryFace::Transformed => source
             .back_face
             .as_ref()
             .map(|back| (back.name.as_str(), &back.card_types))?,
@@ -581,6 +588,9 @@ fn legendary_entrant_name(source: &GameObject, face: EntryFace) -> Option<&str> 
 ///   space) moves its source onto the battlefield or makes a legendary token copy
 ///   of it — see [`own_permanent_entry`]. The root-only walk matches how an
 ///   activation is announced (CR 700.2a).
+/// - An activation that transforms its own battlefield source (CR 701.27a) makes
+///   the source show its other face. That face is the entrant when the transform
+///   is unconditional (CR 608.2c).
 fn legend_rule_entrant<'a>(ctx: &PolicyContext<'a>) -> Option<&'a str> {
     let source = ctx.source_object()?;
     match &ctx.candidate.action {
@@ -589,7 +599,15 @@ fn legend_rule_entrant<'a>(ctx: &PolicyContext<'a>) -> Option<&'a str> {
             let ability = ctx.effective_activated_ability()?;
             collect_definition_effects_with(&ability, ModeWalk::RootOnly)
                 .into_iter()
-                .find_map(|effect| own_permanent_entry(effect, source))
+                .find_map(|effect| match own_permanent_entry(effect, source)? {
+                    // CR 608.2c: "Then if …, transform ~" or an "Otherwise" leg may not
+                    // happen, so a self-transform is judged only in the unconditional
+                    // chain, on a node with no condition of its own.
+                    EntryFace::Transformed => {
+                        unconditional_node(&ability, effect).map(|_| EntryFace::Transformed)
+                    }
+                    face @ (EntryFace::Current | EntryFace::Back) => Some(face),
+                })
                 .and_then(|face| legendary_entrant_name(source, face))
         }
         GameAction::PassPriority
@@ -741,7 +759,8 @@ fn legend_rule_entrant<'a>(ctx: &PolicyContext<'a>) -> Option<&'a str> {
 
 /// The face of `source` that `effect`, in an ability of `source`, puts onto the
 /// battlefield under the ability's controller as a permanent built from `source`
-/// (the card itself, or a token copy of it), or `None` when it puts none.
+/// (the card itself, or a token copy of it), or the face it turns its battlefield
+/// source to (a self-transform), or `None` when it does neither.
 fn own_permanent_entry(effect: &Effect, source: &GameObject) -> Option<EntryFace> {
     match effect {
         // CR 702.84a: Unearth / graveyard self-return puts the card onto the
@@ -749,9 +768,10 @@ fn own_permanent_entry(effect: &Effect, source: &GameObject) -> Option<EntryFace
         // source's return is a new object (CR 400.7); untransformed, its only
         // same-name partner is the source, which has left; a transformed
         // battlefield return is not judged here (the AI already controlling the
-        // back face's legend is the unjudged case). CR 712.11a: a transformed
-        // return enters back face up, so the back face's name and supertype are
-        // compared.
+        // back face's legend is the unjudged case); a self-transform, which is the
+        // same permanent rather than a new one (CR 701.27c), is judged by its own
+        // arm below. CR 712.11a: a transformed return enters back face up, so the
+        // back face's name and supertype are compared.
         Effect::ChangeZone {
             destination: Zone::Battlefield,
             target: TargetFilter::SelfRef,
@@ -774,8 +794,19 @@ fn own_permanent_entry(effect: &Effect, source: &GameObject) -> Option<EntryFace
             target: TargetFilter::SelfRef,
             ..
         } => (!copy_effect_strips_legendary(effect)).then_some(EntryFace::Current),
+        // CR 701.27a + CR 701.27c: "Transform ~" turns the battlefield source over, so
+        // its other face is up. It stays the same permanent, and the scan reads it under
+        // the face it shows now, so the legend rule compares the other face's name with
+        // the other legendary permanents its controller controls (CR 704.5j). A
+        // transform of another object (`ParentTarget`, a chosen target) or a mass
+        // transform is not the source's own.
+        Effect::Transform {
+            target: TargetFilter::SelfRef,
+            scope: EffectScope::Single,
+        } => (source.zone == Zone::Battlefield).then_some(EntryFace::Transformed),
         Effect::ChangeZone { .. }
         | Effect::CopyTokenOf { .. }
+        | Effect::Transform { .. }
         | Effect::StartYourEngines { .. }
         | Effect::ChangeSpeed { .. }
         | Effect::DealDamage { .. }
@@ -866,7 +897,6 @@ fn own_permanent_entry(effect: &Effect, source: &GameObject) -> Option<EntryFace
         | Effect::Mana { .. }
         | Effect::Discard { .. }
         | Effect::Shuffle { .. }
-        | Effect::Transform { .. }
         | Effect::FlipPermanent { .. }
         | Effect::SearchLibrary { .. }
         | Effect::SearchOutsideGame { .. }
@@ -1032,7 +1062,9 @@ fn score_pre_cast(ctx: &PolicyContext<'_>, whiff: Option<BurnWhiff>) -> f64 {
     // the source card / its legendary token copy that an activation puts onto the
     // battlefield (CR 702.84a Unearth, CR 702.128a Embalm, CR 707.2). Activating
     // an ability of a battlefield legend adds no permanent, so the source matching
-    // itself is not a duplicate (see `legend_rule_entrant`).
+    // itself is not a duplicate — unless the ability transforms its source
+    // (CR 701.27a), whose other face's name is then compared (see
+    // `legend_rule_entrant`).
     // Skip same-name copies that the engine's legend-rule SBA would exclude under
     // a "legend rule doesn't apply" exemption (Mirror Gallery / Sakashima / Sliver
     // Gravemother class). Reuse the engine's own legend-rule predicate
@@ -2695,6 +2727,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::ability_chain::{collect_scoped_nodes, AbilityScope};
     use crate::choose_action_with_session_diagnostic;
     use crate::config::{create_config, AiConfig, AiDifficulty, Platform};
     use crate::policies::effect_classify::targeted_player_impact_in_with_bound_parent_target;
@@ -10724,28 +10757,217 @@ mod tests {
         );
     }
 
-    /// R2: Kefka, Court Mage's `{8}` sacrifice-and-transform activation is not a legend-rule
-    /// duplicate (issue #13266).
-    #[test]
-    fn kefka_court_mages_transform_activation_is_not_a_legend_rule_duplicate() {
+    /// True when `ability` is an activated ability whose root walk transforms its own source
+    /// (`Transform { SelfRef, Single }`): the parse-shape reach-guard of the self-transform rows.
+    fn is_self_transform_activation(ability: &AbilityDefinition) -> bool {
+        ability.kind == AbilityKind::Activated
+            && collect_definition_effects_with(ability, ModeWalk::RootOnly)
+                .iter()
+                .any(|effect| {
+                    matches!(
+                        effect,
+                        Effect::Transform {
+                            target: TargetFilter::SelfRef,
+                            scope: EffectScope::Single,
+                        }
+                    )
+                })
+    }
+
+    /// Asserts `id` shows `name` as a legendary face (the board reach-guard for a transformed
+    /// partner).
+    fn assert_shows_legend(state: &GameState, id: ObjectId, name: &str) {
+        let permanent = &state.objects[&id];
+        assert_eq!(permanent.name, name);
+        assert!(permanent
+            .card_types
+            .supertypes
+            .contains(&Supertype::Legendary));
+    }
+
+    /// Asserts the face `id` does not show (its `back_face` slot) is the legendary `name`.
+    fn assert_other_face_is_legend(state: &GameState, id: ObjectId, name: &str) {
+        let other = state.objects[&id]
+            .back_face
+            .as_ref()
+            .expect("the source stores its other face");
+        assert_eq!(other.name, name);
+        assert!(other.card_types.supertypes.contains(&Supertype::Legendary));
+    }
+
+    /// R2: real Kefka, Court Mage on P0's battlefield with 8 Islands for its `{8}`
+    /// sacrifice-and-transform activation, beside a second Court Mage transformed into Kefka,
+    /// Ruler of Ruin when `ruler`; the AntiSelfHarm delta of the engine's offer of the
+    /// activation, with the scaled legend penalty.
+    fn kefka_transform_delta(ruler: bool) -> (f64, f64) {
         let db = crate::test_support::shared_integration_card_db();
-        let (state, kefka) = legend_priority_state(&[], |scenario| {
-            for _ in 0..9 {
+        let (mut state, (kefka, partner)) = legend_priority_state(&[], |scenario| {
+            for _ in 0..8 {
                 scenario.add_basic_land(PlayerId(0), ManaColor::Blue);
             }
-            scenario.add_real_card(PlayerId(0), "Kefka, Court Mage", Zone::Battlefield, db)
+            let kefka =
+                scenario.add_real_card(PlayerId(0), "Kefka, Court Mage", Zone::Battlefield, db);
+            let partner = ruler.then(|| {
+                scenario.add_real_card(PlayerId(0), "Kefka, Court Mage", Zone::Battlefield, db)
+            });
+            (kefka, partner)
         });
-        let index = legend_activation_index(&state, kefka, |a| {
-            a.kind == AbilityKind::Activated
-                && a.sub_ability
-                    .as_ref()
-                    .is_some_and(|sub| matches!(&*sub.effect, Effect::Transform { .. }))
-        });
+        if let Some(partner) = partner {
+            // CR 701.27a: the engine's transform turns the second Court Mage into Ruler of Ruin.
+            engine::game::transform::transform_permanent(&mut state, partner, &mut Vec::new())
+                .unwrap();
+            assert_shows_legend(&state, partner, "Kefka, Ruler of Ruin");
+        }
+        assert_other_face_is_legend(&state, kefka, "Kefka, Ruler of Ruin");
+        let index = legend_activation_index(&state, kefka, is_self_transform_activation);
         let candidate = offered_activation(&state, kefka, index);
-        assert_eq!(
+        (
             anti_self_harm_registry_delta(&state, &candidate),
-            0.0,
+            scaled_legend_penalty(&state),
+        )
+    }
+
+    /// R2a: Kefka, Court Mage's `{8}` sacrifice-and-transform activation turns it into Kefka,
+    /// Ruler of Ruin (CR 701.27a); with no other Ruler of Ruin controlled, the legend rule does
+    /// not apply (CR 704.5j), so the AI keeps using the `{8}` (issue #13266).
+    #[test]
+    fn kefka_court_mages_transform_activation_is_not_a_legend_rule_duplicate() {
+        let (delta, _) = kefka_transform_delta(false);
+        assert_eq!(
+            delta, 0.0,
             "Kefka's transform activation must not carry the legend-rule penalty"
+        );
+    }
+
+    /// R2b: the same activation beside a controlled Kefka, Ruler of Ruin: the transform makes a
+    /// second Ruler of Ruin, the same permanent under its other face (CR 701.27a + CR 701.27c),
+    /// so the legend rule puts one into the graveyard (CR 704.5j).
+    #[test]
+    fn kefka_transforming_beside_a_controlled_ruler_of_ruin_is_a_legend_rule_duplicate() {
+        let (delta, penalty) = kefka_transform_delta(true);
+        assert!(
+            delta < 0.0,
+            "the self-transform into a controlled legend is penalised"
+        );
+        assert_close(delta, penalty, "Kefka transforming beside Ruler of Ruin");
+    }
+
+    /// R2c/R2d: real Aclazotz, Deepest Betrayal on P0's battlefield, transformed into Temple of
+    /// the Dead, with {2}{B} floating and empty hands (so "a player has one or fewer cards in
+    /// hand" holds), beside a second, front-face Aclazotz when `partner`; the AntiSelfHarm
+    /// delta of the engine's offer of the Temple's transform, with the scaled legend penalty.
+    fn temple_transform_delta(partner: bool) -> (f64, f64) {
+        let db = crate::test_support::shared_integration_card_db();
+        let (mut state, temple) = legend_priority_state(
+            &[ManaType::Black, ManaType::Colorless, ManaType::Colorless],
+            |scenario| {
+                let temple = scenario.add_real_card(
+                    PlayerId(0),
+                    "Aclazotz, Deepest Betrayal",
+                    Zone::Battlefield,
+                    db,
+                );
+                if partner {
+                    scenario.add_real_card(
+                        PlayerId(0),
+                        "Aclazotz, Deepest Betrayal",
+                        Zone::Battlefield,
+                        db,
+                    );
+                }
+                temple
+            },
+        );
+        // CR 701.27a: the engine's transform turns this Aclazotz into Temple of the Dead.
+        engine::game::transform::transform_permanent(&mut state, temple, &mut Vec::new()).unwrap();
+        let shown = &state.objects[&temple];
+        assert_eq!(shown.name, "Temple of the Dead");
+        assert!(!shown.card_types.supertypes.contains(&Supertype::Legendary));
+        // The slot holds the front face once transformed (back → front).
+        assert_other_face_is_legend(&state, temple, "Aclazotz, Deepest Betrayal");
+        let index = legend_activation_index(&state, temple, is_self_transform_activation);
+        let candidate = offered_activation(&state, temple, index);
+        (
+            anti_self_harm_registry_delta(&state, &candidate),
+            scaled_legend_penalty(&state),
+        )
+    }
+
+    /// R2c: Temple of the Dead transforms back to its front face, Aclazotz, Deepest Betrayal
+    /// (CR 701.27a), beside a controlled Aclazotz: a legend-rule duplicate (CR 704.5j).
+    #[test]
+    fn temple_of_the_dead_transforming_beside_a_controlled_aclazotz_is_a_legend_rule_duplicate() {
+        let (delta, penalty) = temple_transform_delta(true);
+        assert!(
+            delta < 0.0,
+            "the back-to-front transform into a controlled legend is penalised"
+        );
+        assert_close(
+            delta,
+            penalty,
+            "Temple of the Dead transforming beside Aclazotz",
+        );
+    }
+
+    /// R2d: the same transform with no other Aclazotz controlled is no duplicate (CR 704.5j).
+    #[test]
+    fn temple_of_the_dead_transforming_with_no_other_aclazotz_is_not_a_duplicate() {
+        let (delta, _) = temple_transform_delta(false);
+        assert_eq!(delta, 0.0, "no other Aclazotz is controlled");
+    }
+
+    /// R2e: Azor's Gateway transforms only "if cards with five or more different mana values
+    /// are exiled", decided at resolution (CR 608.2c), so its activation is not judged: a
+    /// controlled Sanctum of the Sun (a second Gateway, transformed) changes nothing.
+    #[test]
+    fn azors_gateways_conditional_transform_is_not_judged() {
+        let db = crate::test_support::shared_integration_card_db();
+        let gateway_delta = |sanctum: bool| {
+            let (mut state, (gateway, partner)) =
+                legend_priority_state(&[ManaType::Colorless], |scenario| {
+                    for _ in 0..2 {
+                        scenario.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Library, db);
+                    }
+                    let gateway = scenario.add_real_card(
+                        PlayerId(0),
+                        "Azor's Gateway",
+                        Zone::Battlefield,
+                        db,
+                    );
+                    let partner = sanctum.then(|| {
+                        scenario.add_real_card(PlayerId(0), "Azor's Gateway", Zone::Battlefield, db)
+                    });
+                    (gateway, partner)
+                });
+            if let Some(partner) = partner {
+                // CR 701.27a: the engine's transform turns the second Gateway into the Sanctum.
+                engine::game::transform::transform_permanent(&mut state, partner, &mut Vec::new())
+                    .unwrap();
+                assert_shows_legend(&state, partner, "Sanctum of the Sun");
+            }
+            assert_other_face_is_legend(&state, gateway, "Sanctum of the Sun");
+            let index = legend_activation_index(&state, gateway, |a| {
+                is_self_transform_activation(a)
+                    // Node reach-guard: the Transform node carries its own condition.
+                    && collect_scoped_nodes(a, AbilityScope::Unconditional)
+                        .iter()
+                        .any(|node| {
+                            matches!(
+                                &*node.effect,
+                                Effect::Transform {
+                                    target: TargetFilter::SelfRef,
+                                    scope: EffectScope::Single,
+                                }
+                            ) && node.condition.is_some()
+                        })
+            });
+            let candidate = offered_activation(&state, gateway, index);
+            anti_self_harm_registry_delta(&state, &candidate)
+        };
+        assert_eq!(
+            gateway_delta(true),
+            gateway_delta(false),
+            "the conditional transform is not judged"
         );
     }
 
