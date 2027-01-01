@@ -30769,6 +30769,7 @@ pub(super) fn pay_by_hand(
     // CR 601.2a: the spell is on the stack by then, and not a card to discard.
     let spell = &mana_window.objects[&spell_id];
     if spell.zone != Zone::Stack {
+        // allow-raw-zone: a copy for payment feasibility only.
         super::zones::remove_from_zone(&mut first, spell_id, spell.zone, spell.owner);
     }
     let abilities = witness_mana_ability_candidates(mana_window, player);
