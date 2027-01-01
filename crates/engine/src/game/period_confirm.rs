@@ -6727,15 +6727,6 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             })
             .as_ref()
     };
-    // CR 701.54c + CR 733.2a: a take of a period in which the Ring tempts a player, and which
-    // nothing certifies, performs every repetition, so the cover compares how often it has tempted.
-    let performs_each_temptation =
-        both_cycles && s_n.ring_tempt_count != s_n1.ring_tempt_count && certified().is_none();
-    let verdict = if performs_each_temptation && verdict.certifies() {
-        ObjectGrowthVerdict::ResourceRecurrence(None)
-    } else {
-        verdict
-    };
     // CR 733.2a: one count per offer. Something of its proposer's own falling makes the period
     // the counting replay's; any other period with a loss axis is the threshold authority's.
     // A spend verdict asks the sign check only for its refusals.
@@ -6851,13 +6842,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             )),
             _,
         ) if crossing() => (
-            // A loss axis ends the count, so only a period without one is refused here.
-            match period_sign_check(prior, current, holder, library_cost) {
-                Ok(PeriodSign::Unbounded(_)) if performs_each_temptation => {
-                    Err(OfferRefusal::Cover(verdict.clone()))
-                }
-                sign => sign,
-            },
+            period_sign_check(prior, current, holder, library_cost),
             Admission::Crossing,
         ),
         (sign, _) => (sign, Admission::Covered),
@@ -6893,6 +6878,17 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
     // (CR 613.4c), without a certified law, counts the repetitions a take reaches: it is the
     // counting replay's, as a spend is.
     let sign = match sign {
+        // CR 701.54c + CR 733.2a: a take of a period in which the Ring tempts a player, and which
+        // nothing certifies, performs every repetition, so one that nothing ends is refused.
+        Ok(PeriodSign::Unbounded(_))
+            if both_cycles
+                && s_n.ring_tempt_count != s_n1.ring_tempt_count
+                && certified().is_none() =>
+        {
+            Err(OfferRefusal::Cover(
+                ObjectGrowthVerdict::ResourceRecurrence(None),
+            ))
+        }
         Ok(PeriodSign::Unbounded(_))
             if growth_read || (multiplying.is_none() && grows_each_time) =>
         {

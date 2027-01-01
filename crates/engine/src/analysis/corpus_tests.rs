@@ -2776,7 +2776,8 @@ fn separately_placed_attendant_triggers_keep_the_offered_repetition() {
 /// Beside Faramir, Field Commander ("Whenever the Ring tempts you, if you chose a creature other
 /// than Faramir as your Ring-bearer, create a 1/1 white Human Soldier creature token.") Boromir's
 /// "Creatures you control gain indestructible until end of turn." starts one effect more each time,
-/// so a take would perform every repetition and the loop is refused, an engine limit.
+/// so a take would perform every repetition and the loop is refused, an engine limit, unless Blood
+/// Artist ("target player loses 1 life") ends it at P1's life.
 #[test]
 fn a_payoff_that_watches_the_ring_is_offered_only_where_its_take_is_applied() {
     use crate::analysis::corpus::ResourceFamily;
@@ -2799,11 +2800,11 @@ fn a_payoff_that_watches_the_ring_is_offered_only_where_its_take_is_applied() {
             .sum();
         (state.ring_tempt_count.get(&P0).copied().unwrap_or(0), made)
     }
-    let board = |payoff| {
-        corpus::ratadrabik_boromir_board(card_db(), &[payoff])
+    let board = |payoffs: &[&'static str]| {
+        corpus::ratadrabik_boromir_board(card_db(), payoffs)
             .expect("Ratadrabik of Urborg + Boromir, Warden of the Tower's board")
     };
-    let (reading, offer) = board("Nazgûl").played_to();
+    let (reading, offer) = board(&["Nazgûl"]).played_to();
     let Ok(corpus::Driven::Offered { certificate, count }) = reading else {
         panic!("{reading:?}");
     };
@@ -2822,7 +2823,7 @@ fn a_payoff_that_watches_the_ring_is_offered_only_where_its_take_is_applied() {
         )
     );
 
-    let (reading, refused) = board("Faramir, Field Commander").played_to();
+    let (reading, refused) = board(&["Faramir, Field Commander"]).played_to();
     assert!(
         matches!(
             reading,
@@ -2837,6 +2838,19 @@ fn a_payoff_that_watches_the_ring_is_offered_only_where_its_take_is_applied() {
         temptations >= 3 && made as u32 >= temptations - 1,
         "reach: each temptation but one left a Human Soldier: {temptations}, {made}"
     );
+
+    let (reading, offer) = board(&["Faramir, Field Commander", "Blood Artist"]).played_to();
+    let Ok(corpus::Driven::Offered { count, .. }) = reading else {
+        panic!("{reading:?}");
+    };
+    assert_eq!(
+        (count, offer.players[1].life),
+        (IterationCount::Fixed(18), 18)
+    );
+    assert!(matches!(
+        taken_from(&offer, 18).waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    ));
 }
 
 /// CR 121.4 + CR 733.2a: Sensei's Divining Top cast off the library under Bolas's Citadel draws one

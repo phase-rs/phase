@@ -298,6 +298,11 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
         PositionRead::Fieldwise,
         "skips nothing; an entry shared by pointer is equal without a walk",
     ),
+    (
+        "RepetitionSlice",
+        PositionRead::Fieldwise,
+        "skips nothing; an entry shared by pointer is equal without a walk",
+    ),
     ("DisplayOnly", PositionRead::Opaque, "always equal"),
     (
         "SpellCastReversal",
@@ -1350,7 +1355,7 @@ fn debug_fields(text: &str) -> BTreeMap<&str, Vec<&str>> {
 }
 
 /// The journal records one repetition appended, in journal order.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct RepetitionSlice {
     pub entries: im::Vector<Arc<ResolvedCommandJournalEntry>>,
     pub nodes: im::Vector<SettlementNode>,
@@ -1378,6 +1383,23 @@ impl JournalLengths {
             spent: journal.spent_mana().len(),
             settles: journal.settles().len(),
         }
+    }
+}
+
+impl PartialEq for RepetitionSlice {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            entries,
+            nodes,
+            produced,
+            spent,
+            settles,
+        } = self;
+        crate::types::resolved_commands::entries_equal(entries, &other.entries)
+            && *nodes == other.nodes
+            && *produced == other.produced
+            && *spent == other.spent
+            && *settles == other.settles
     }
 }
 
@@ -2400,6 +2422,16 @@ pub(crate) enum IdSorted<'a> {
 }
 
 impl IdSorted<'_> {
+    /// Whether the vector holds enough entries to fall out of order.
+    fn orders(&self) -> bool {
+        match self {
+            Self::Objects(ids) => ids.len() > 1,
+            Self::BlockPairs(pairs) => pairs.len() > 1,
+            Self::Causes(causes) => causes.len() > 1,
+            Self::Origins(origins) => origins.len() > 1,
+        }
+    }
+
     fn restore(self) {
         match self {
             Self::Objects(ids) => ids.sort_unstable(),
@@ -2420,13 +2452,14 @@ fn restore_producer_order(value: &mut impl AdvanceOperands) {
     });
 }
 
-/// The entries of `slice` that hold an id-sorted vector; no other record of a slice does.
+/// The entries of `slice` that hold an id-sorted vector of two or more, which an advance keeps at its
+/// length; no other record of a slice holds one.
 fn id_sorted_entries(slice: &RepetitionSlice) -> Rc<[usize]> {
     let holds = |entry: &Arc<ResolvedCommandJournalEntry>| {
         let mut held = false;
-        entry
-            .clone()
-            .operands(&mut |operand| held |= matches!(operand, Operand::IdSorted(_)));
+        entry.clone().operands(&mut |operand| {
+            held |= matches!(operand, Operand::IdSorted(sorted) if sorted.orders());
+        });
         held
     };
     (0..slice.entries.len())

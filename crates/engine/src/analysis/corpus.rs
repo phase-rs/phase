@@ -5059,7 +5059,9 @@ pub(crate) fn ratadrabik_boromir_board(
                 .then(|| ab_id(s, boromir, has("Sacrifice")))
                 .flatten()
         },
-        score: |s, a| names_id(a, newest(s, "Boromir, Warden of the Tower")),
+        score: |s, a| {
+            names_id(a, newest(s, "Boromir, Warden of the Tower")) + targets_player(a, P1)
+        },
     })
 }
 

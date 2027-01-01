@@ -15603,7 +15603,6 @@ fn apply_continuous_effect_filtered(
     } else {
         None
     };
-    let all_creature_types = state.all_creature_types.clone();
     let copied_card_data = state.copied_card_data;
     // CR 201.5a: a granted body's by-name references bind to the granting object.
     let granter = state
@@ -15622,9 +15621,8 @@ fn apply_continuous_effect_filtered(
         .as_ref()
         .unwrap_or(&effect.modification);
     // CR 613.1b + CR 726.5: pre-read the monarch for designation-anchored
-    // control — a `Copy` scalar read before the per-recipient loop (same
-    // pattern as `all_creature_types` above), so the apply arm below never
-    // borrows `state` under the `obj` mutable borrow. Conditional like the
+    // control — a `Copy` scalar read before the per-recipient loop, so the apply
+    // arm below never borrows `state` under the `obj` mutable borrow. Conditional like the
     // other pre-reads: only designation-anchored effects pay for it.
     let designation_monarch = if matches!(
         effect.modification,
@@ -16101,7 +16099,7 @@ fn apply_continuous_effect_filtered(
                     modification,
                     chosen_subtype.as_deref(),
                     chosen_color,
-                    &all_creature_types,
+                    &state.all_creature_types,
                     effect.characteristic_defining,
                 );
                 debug_assert_eq!(applied, TypeColorModification::Applied);

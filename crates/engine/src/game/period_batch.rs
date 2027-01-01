@@ -5,6 +5,7 @@
 //! writer that performs it on a state.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::analysis::decision_template::PinnedDecision;
 use crate::analysis::repetition_delta::{
@@ -229,87 +230,67 @@ pub fn apply_command(
     }
 }
 
-/// Records `command` through its family's recorder, as its performed writer did.
+/// Records `entry`, whose command is `command`, as its performed writer did, and shares it with the
+/// journal where the writer only appended it.
 fn rerecord(
     journal: &mut ResolvedRulesJournal,
+    entry: &Arc<ResolvedCommandJournalEntry>,
     command: &ResolvedRulesCommand,
-) -> Result<(), ResolvedRulesJournalError> {
+) -> Result<(), BatchRefusal> {
     use ResolvedRulesCommand as C;
-    match command {
-        C::ManaInsert(command) => journal.record_mana_insert(command.clone()).map(drop),
+    let recorded = match command {
+        // Opens its payment node, whose ordinal is the one it takes.
         C::ManaSpend(command) => {
             let units: Vec<ManaUnit> = command
                 .units
                 .iter()
                 .map(|spent| spent.unit.clone())
                 .collect();
-            journal
+            return journal
                 .record_mana_spend(command.payer, command.recipient.clone(), &units)
                 .map(drop)
+                .map_err(BatchRefusal::Journal);
         }
-        C::PlayerEdit(command) => journal.record_player_edit(command.clone()).map(drop),
-        C::ObjectEdit(command) => journal.record_object_edit(command.clone()).map(drop),
-        C::ObjectCounter(command) => journal.record_object_counter(command.clone()).map(drop),
-        C::ObjectTransform(command) => journal.record_object_transform(command.clone()).map(drop),
-        C::Attachment(command) => journal.record_attachment(command.clone()).map(drop),
-        C::DelayedTriggerInstall(command) => journal
-            .record_delayed_trigger_install(command.as_ref().clone())
-            .map(drop),
-        C::ContinuousEffect(edit) => journal
-            .record_continuous_effect_edit(edit.as_ref().clone())
-            .map(drop),
-        C::CombatMembership(command) => journal.record_combat_membership(command.clone()).map(drop),
-        C::ControllerOverride(command) => journal
-            .record_controller_override(command.clone())
-            .map(drop),
-        C::ObjectProvenance(command) => journal.record_object_provenance(command.clone()).map(drop),
-        C::ObjectCease(command) => journal.record_object_cease(command.clone()).map(drop),
-        C::PlayerLeave(command) => journal.record_player_leave(command.clone()).map(drop),
-        C::TokenCreation(command) => journal
-            .record_token_creation(command.as_ref().clone())
-            .map(drop),
-        C::Information(command) => journal.record_information(command.clone()).map(drop),
-        C::LedgerEdit(command) => journal.record_ledger_edit(command.clone()).map(drop),
-        C::LibraryShuffle(command) => journal.record_library_shuffle(command.clone()).map(drop),
-        C::RandomDraw(command) => journal.record_random_draw(command.clone()).map(drop),
-        C::ZoneChange(command) => journal
-            .record_zone_change(command.as_ref().clone())
-            .map(drop),
-        C::FrameTransition(command) => journal
-            .record_frame_transition(command.as_ref().clone())
-            .map(drop),
-        C::PromptTransition(command) => journal
-            .record_prompt_transition(command.as_ref().clone())
-            .map(drop),
-        C::TriggerCollection(command) => {
-            journal.record_trigger_collection(command.clone()).map(drop)
+        C::ManaInsert(command) => {
+            journal.record_produced_mana(command.producer, command.unit.clone())
         }
-        C::StackPush(command) => journal
-            .record_stack_push(command.as_ref().clone())
-            .map(drop),
-        C::StackEntryFinalize(command) => journal
-            .record_stack_entry_finalize(command.as_ref().clone())
-            .map(drop),
-        C::UncommittedTriggerRemoval(command) => journal
-            .record_uncommitted_trigger_removal(command.as_ref().clone())
-            .map(drop),
-        C::StackRemoval(command) => journal
-            .record_stack_removal(command.as_ref().clone())
-            .map(drop),
-        C::StackEntryEdit(command) => journal
-            .record_stack_entry_edit(command.as_ref().clone())
-            .map(drop),
-        C::ZoneRecord(command) => journal
-            .record_zone_record(command.as_ref().clone())
-            .map(drop),
-        C::ManaPoolEdit(command) => journal.record_mana_pool_edit(command.clone()).map(drop),
-        C::CopyCreation(command) => journal
-            .record_copy_creation(command.as_ref().clone())
-            .map(drop),
-        C::LibraryArrangement(command) => journal
-            .record_library_arrangement(command.clone())
-            .map(drop),
+        C::PlayerEdit(_)
+        | C::ObjectEdit(_)
+        | C::ObjectCounter(_)
+        | C::ObjectTransform(_)
+        | C::Attachment(_)
+        | C::DelayedTriggerInstall(_)
+        | C::ContinuousEffect(_)
+        | C::CombatMembership(_)
+        | C::ControllerOverride(_)
+        | C::ObjectProvenance(_)
+        | C::ObjectCease(_)
+        | C::PlayerLeave(_)
+        | C::TokenCreation(_)
+        | C::Information(_)
+        | C::LedgerEdit(_)
+        | C::LibraryShuffle(_)
+        | C::RandomDraw(_)
+        | C::ZoneChange(_)
+        | C::FrameTransition(_)
+        | C::PromptTransition(_)
+        | C::TriggerCollection(_)
+        | C::StackPush(_)
+        | C::StackEntryFinalize(_)
+        | C::UncommittedTriggerRemoval(_)
+        | C::StackRemoval(_)
+        | C::StackEntryEdit(_)
+        | C::ZoneRecord(_)
+        | C::ManaPoolEdit(_)
+        | C::CopyCreation(_)
+        | C::LibraryArrangement(_) => Ok(()),
+    };
+    if entry.ordinal != journal.next_command_ordinal() {
+        return Err(BatchRefusal::Rerecorded);
     }
+    recorded
+        .and_then(|()| journal.append_entry(Arc::clone(entry)))
+        .map_err(BatchRefusal::Journal)
 }
 
 /// Reopens the node a command-less entry opened, with the slice node's recorded metadata.
@@ -426,8 +407,7 @@ pub(crate) fn apply_slice_settling(
                     ordinal: entry.ordinal,
                     refusal,
                 })?;
-                rerecord(&mut state.resolved_rules_journal, command)
-                    .map_err(BatchRefusal::Journal)?;
+                rerecord(&mut state.resolved_rules_journal, entry, command)?;
             }
             None => reopen(&mut state.resolved_rules_journal, &nodes, entry)?,
         }
@@ -873,8 +853,7 @@ fn reappend(state: &mut GameState, records: &RepetitionSlice) -> Result<(), Batc
                     ordinal: entry.ordinal,
                     refusal,
                 })?;
-                rerecord(&mut state.resolved_rules_journal, command)
-                    .map_err(BatchRefusal::Journal)?;
+                rerecord(&mut state.resolved_rules_journal, entry, command)?;
             }
             None => reopen(&mut state.resolved_rules_journal, &nodes, entry)?,
         }
@@ -1945,6 +1924,40 @@ mod tests {
         );
         assert_eq!(apply_slice(&mut state, &empty), Ok(()));
         assert!(!state.settle_witness.names(PlayerId(0)));
+    }
+
+    /// A take appends one slice per repetition, so a copy of each entry is paid at every one.
+    #[test]
+    fn an_applied_slice_shares_its_entries_with_the_journal() {
+        let mut before = GameState::new_two_player(7);
+        let card = crate::game::zones::create_object(
+            &mut before,
+            crate::types::identifiers::CardId(1),
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            crate::types::zones::Zone::Hand,
+        );
+        let mut after = before.clone();
+        crate::game::zones::move_to_zone(
+            &mut after,
+            card,
+            crate::types::zones::Zone::Graveyard,
+            &mut Vec::new(),
+        );
+        let slice = crate::analysis::repetition_delta::slice_between(&before, &after)
+            .expect("the journal extends");
+        let commands: Vec<_> = slice
+            .entries
+            .iter()
+            .filter(|entry| entry.command.is_some())
+            .collect();
+        assert!(!commands.is_empty());
+
+        assert_eq!(apply_slice(&mut before, &slice), Ok(()));
+        for entry in commands {
+            let journal = before.resolved_rules_journal.entries();
+            assert!(journal.iter().any(|held| Arc::ptr_eq(held, entry)));
+        }
     }
 
     #[test]

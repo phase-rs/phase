@@ -3581,8 +3581,15 @@ pub struct ResolvedRulesJournal {
     index: JournalIndex,
 }
 
-// An entry's `==` is reflexive, so an entry shared by pointer is equal without a walk; the entry
-// type is not `Eq`, so neither `Arc` nor `im::Vector` takes that shortcut.
+/// An entry's `==` is reflexive, so an entry shared by pointer is equal without a walk; the entry
+/// type is not `Eq`, so neither `Arc` nor `im::Vector` takes that shortcut.
+pub(crate) fn entries_equal(
+    a: &im::Vector<Arc<ResolvedCommandJournalEntry>>,
+    b: &im::Vector<Arc<ResolvedCommandJournalEntry>>,
+) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+}
+
 impl PartialEq for ResolvedRulesJournal {
     fn eq(&self, other: &Self) -> bool {
         let Self {
@@ -3597,11 +3604,7 @@ impl PartialEq for ResolvedRulesJournal {
         } = self;
         *next_command_ordinal == other.next_command_ordinal
             && *next_settlement_node_ordinal == other.next_settlement_node_ordinal
-            && entries.len() == other.entries.len()
-            && entries
-                .iter()
-                .zip(&other.entries)
-                .all(|(entry, other)| Arc::ptr_eq(entry, other) || entry == other)
+            && entries_equal(entries, &other.entries)
             && *nodes == other.nodes
             && *produced_mana == other.produced_mana
             && *spent_mana == other.spent_mana
@@ -4627,18 +4630,28 @@ impl ResolvedRulesJournal {
         node: RulesExecutionNodeRef,
         command: ResolvedRulesCommand,
     ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
-        self.ensure_command_capacity()?;
-        let node_index = self.node_index(node)?;
-        let ordinal = self.allocate_command();
-        let entry = ResolvedCommandJournalEntry {
+        let ordinal = self.next_command_ordinal();
+        self.append_entry(Arc::new(ResolvedCommandJournalEntry {
             ordinal,
             node,
             command: Some(command),
-        };
-        self.index.record_entry(self.entries.len(), &entry);
-        self.entries.push_back(Arc::new(entry));
-        self.nodes[node_index].journal_ordinals.push(ordinal);
+        }))?;
         Ok(ordinal)
+    }
+
+    /// Appends `entry`, which holds the next command ordinal, sharing its command.
+    pub(crate) fn append_entry(
+        &mut self,
+        entry: Arc<ResolvedCommandJournalEntry>,
+    ) -> Result<(), ResolvedRulesJournalError> {
+        self.ensure_command_capacity()?;
+        let node_index = self.node_index(entry.node)?;
+        let ordinal = self.allocate_command();
+        debug_assert_eq!(entry.ordinal, ordinal);
+        self.index.record_entry(self.entries.len(), &entry);
+        self.entries.push_back(entry);
+        self.nodes[node_index].journal_ordinals.push(ordinal);
+        Ok(())
     }
 
     /// Refuses a journal with fewer than [`RESTORE_ORDINAL_RESERVE`] ordinals left in either

@@ -23408,13 +23408,16 @@ impl LoopBoard {
         tried.act(action.clone()).is_ok().then_some(action)
     }
 
-    fn driven(&self) -> Result<Offered, GameState> {
+    fn driven(&self) -> Result<Offered, Box<GameState>> {
         self.driven_past(&mut |_| false)
     }
 
     /// The loop's offer to `proposer`, or the board its turn or the game ends on without one, or
     /// `stop` stops it at; `stop` is shown every board on the way.
-    fn driven_past(&self, stop: &mut dyn FnMut(&GameState) -> bool) -> Result<Offered, GameState> {
+    fn driven_past(
+        &self,
+        stop: &mut dyn FnMut(&GameState) -> bool,
+    ) -> Result<Offered, Box<GameState>> {
         let db = shared_card_db().expect("card db");
         let (mut runner, started, under) = self.scenario(db);
         for (&(_, target, x), spell) in self.under.iter().zip(under) {
@@ -23427,12 +23430,12 @@ impl LoopBoard {
         for _ in 0..500 {
             let state = runner.state();
             if stop(state) {
-                return Err(state.clone());
+                return Err(Box::new(state.clone()));
             }
             let action = match &state.waiting_for {
                 WaitingFor::LoopShortcut { .. } => GameAction::DeclineShortcut,
-                WaitingFor::GameOver { .. } => return Err(state.clone()),
-                _ if state.active_player != self.turn => return Err(state.clone()),
+                WaitingFor::GameOver { .. } => return Err(Box::new(state.clone())),
+                _ if state.active_player != self.turn => return Err(Box::new(state.clone())),
                 WaitingFor::Priority { player }
                     if *player == self.proposer && state.phase == self.step =>
                 {
@@ -23465,7 +23468,7 @@ impl LoopBoard {
                 });
             }
         }
-        Err(runner.state().clone())
+        Err(Box::new(runner.state().clone()))
     }
 
     fn offered(&self) -> Offered {
@@ -24829,11 +24832,11 @@ fn count_was_reached(state: &GameState) -> bool {
 fn logged_take(offered: &GameState, count: u32) -> (GameState, u32, bool) {
     let mut runner = GameRunner::from_state(offered.clone());
     let events = take(&mut runner, count);
-    let last = (events.iter()).filter_map(|event| match event {
+    let last = (events.iter().rev()).find_map(|event| match event {
         GameEvent::ShortcutRepetition { repetition, .. } => Some(*repetition),
         _ => None,
     });
-    let last = last.last().expect("the take logs its last repetition");
+    let last = last.expect("the take logs its last repetition");
     let log = resolve_log_entries(&events, offered, runner.state());
     let says_so = log.iter().any(|entry| {
         (entry.segments.iter()).any(|segment| {
@@ -25562,7 +25565,7 @@ impl Ring {
         lives: [i32; 2],
         beside: &[&str],
         pays: bool,
-    ) -> Result<(GameState, perf_counters::PeriodBatchCounters), GameState> {
+    ) -> Result<(GameState, perf_counters::PeriodBatchCounters), Box<GameState>> {
         let mut board = Self::new(lives, beside, pays);
         for _ in 0..8 {
             let state = board.runner.state();
@@ -25577,7 +25580,7 @@ impl Ring {
                 return Ok((board.runner.state().clone(), spent));
             }
         }
-        Err(board.runner.state().clone())
+        Err(Box::new(board.runner.state().clone()))
     }
 
     fn offered(
