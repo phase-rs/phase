@@ -695,6 +695,8 @@ test.describe("phone 568x320: a choice over the phase button", () => {
     const chip = phaseChip(page);
     const cancel = row.getByRole("button", { name: "Cancel", exact: true });
     expect(await hitsSomewhere(chip)).toBe(false);
+    // Clipped away, so it is not drawn either.
+    await expect(chip).toHaveCSS("clip-path", "inset(50%)");
     const [over, under] = [(await cancel.boundingBox())!, (await chip.boundingBox())!];
     const [left, right] = [Math.max(over.x, under.x), Math.min(over.x + over.width, under.x + under.width)];
     const [top, bottom] = [Math.max(over.y, under.y), Math.min(over.y + over.height, under.y + under.height)];
@@ -729,6 +731,7 @@ test.describe("phone 812x375: board choices", () => {
     }
     await expect(chip).toBeFocused();
     await expect.poll(() => hitsSomewhere(chip)).toBe(true);
+    await expect(chip).toHaveCSS("clip-path", "none");
 
     await page.keyboard.press("Enter");
     await expect(phaseSheet(page)).toBeVisible();
