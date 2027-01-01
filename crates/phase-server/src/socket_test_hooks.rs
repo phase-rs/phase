@@ -187,8 +187,6 @@ impl ResyncGates {
 pub(crate) struct BootstrapGate {
     pub(crate) entered: Notify,
     pub(crate) release: Notify,
-    /// Signalled when a released reconnect still finds its game held.
-    pub(crate) still_waiting: Notify,
     pub(crate) snapshot: Mutex<Option<(server_core::FullSessionKey, u64)>>,
 }
 
@@ -340,17 +338,7 @@ impl Hooks {
             None => {
                 gate.entered.notify_one();
                 gate.release.notified().await;
-                let polled = tokio::task::unconstrained(std::future::poll_fn(|cx| {
-                    Poll::Ready(Future::poll(lock.as_mut(), cx))
-                }))
-                .await;
-                match polled {
-                    Poll::Ready(value) => value,
-                    Poll::Pending => {
-                        gate.still_waiting.notify_one();
-                        lock.await
-                    }
-                }
+                lock.await
             }
         }
     }

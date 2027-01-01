@@ -712,10 +712,6 @@ pub struct GameSession {
     /// late joiners and reconnects do not re-receive the contest. Empty when the
     /// game has not started or the events have already been broadcast.
     pub start_events: Vec<GameEvent>,
-    /// Set while the grace sweep writes this game's end. The sweep holds the
-    /// sending half and drops it when the attempt is over, so a returning
-    /// player waits for it without holding the session. Never persisted.
-    pub terminal_write: Option<tokio::sync::watch::Receiver<()>>,
     /// The GH #1507 takeback authority: rollback history and the open vote.
     /// Deliberately not persisted: a rollback offer is a live-session
     /// affordance, not durable state. Built by `takeback::takeback_ledger_for`
@@ -749,14 +745,6 @@ pub struct ActiveSayPhraseExpiryClaim {
 }
 
 impl GameSession {
-    /// The terminal write under way for this game, if any: it ends when the
-    /// returned receiver reports its sender gone.
-    pub fn terminal_write_pending(&self) -> Option<tokio::sync::watch::Receiver<()>> {
-        self.terminal_write
-            .clone()
-            .filter(|write| write.has_changed().is_ok())
-    }
-
     /// Try to claim the background expiry task for a spoken payment. Returns `Some(claim_id)`
     /// if this caller claimed it (no task was running for this payment), or `None`
     /// if a task for this payment ID is already live.
@@ -1948,7 +1936,6 @@ impl GameSession {
             ranked: ps.ranked,
             booster_pack_pool: ps.booster_pack_pool,
             start_events: Vec::new(),
-            terminal_write: None,
             takeback,
             deck_pools_cache: None,
             contest: Default::default(),
@@ -3234,7 +3221,6 @@ impl SessionManager {
             ranked: false,
             booster_pack_pool: None,
             start_events: Vec::new(),
-            terminal_write: None,
             takeback,
             deck_pools_cache: None,
             contest: Default::default(),
@@ -9947,7 +9933,6 @@ mod tests {
             ranked: false,
             booster_pack_pool: None,
             start_events: Vec::new(),
-            terminal_write: None,
             takeback: TakebackLedger::new(1),
             deck_pools_cache: None,
             contest: Default::default(),
