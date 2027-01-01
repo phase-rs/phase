@@ -306,6 +306,15 @@ describe("chooseBow", () => {
     expect(chooseBow(from, tip, [label], [], [], panel)).toBeCloseTo(-0.3 * fullBow(600));
   });
 
+  it("keeps clear of a name that shows in a round corner of the stack panel", () => {
+    // The panel's bottom left corner is at (500, 250); the straight arrow crosses the name above it.
+    const label: Label = { x: 526, y: 252, width: 50, height: 18, turn: 0, ids: ["7"] };
+    const panel = { left: 500, top: 80, width: 160, height: 170 };
+    const [start, end] = [{ x: 580, y: 210 }, { x: 220, y: 390 }];
+    const curve = curveOf(start, end, chooseBow(start, end, [label], [], [], panel));
+    for (let i = 0; i <= 500; i++) expect(contains(label, pointOn(curve, i / 500)), `sample ${i}`).toBe(false);
+  });
+
   it("takes a bend that only just clears a name", () => {
     const narrow: Label = { x: 200, y: 400, width: 10, height: 10, turn: 0, ids: ["7"] };
     // The 30% bend passes 0.02 px left of this one, on the side the straight line is on:

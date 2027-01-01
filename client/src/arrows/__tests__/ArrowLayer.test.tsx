@@ -883,7 +883,7 @@ describe("ArrowLayer", () => {
     const SPELL = 7;
     const TARGET = 101;
 
-    function spell(targetX = 500, ...others: number[]) {
+    function spell(targetX = 500, ...others: (number | null)[]) {
       const panel = document.body.appendChild(document.createElement("div"));
       panel.dataset.stackPanel = "";
       boxes.set(panel, new DOMRect(500, 80, 160, 220));
@@ -891,7 +891,8 @@ describe("ArrowLayer", () => {
       row.dataset.stackEntry = String(SPELL);
       boxes.set(row, new DOMRect(500, 100, 160, 40));
       const targets = [targetX, ...others].map((x, index) => {
-        place("objectId", TARGET + index, x, 500);
+        // A target without a place has nothing on the page, like a card in a graveyard that isn't shown.
+        if (x !== null) place("objectId", TARGET + index, x, 500);
         return { target: { Object: TARGET + index }, label: "Test Target" };
       });
       const relations = targetRelations([buildStackEntry({ id: SPELL, source_id: SPELL })], {
@@ -912,6 +913,18 @@ describe("ArrowLayer", () => {
       for (const key of ["7-0", "7-1"]) expect(Math.abs(bend(key))).toBeGreaterThan(0.02);
       const [near, far] = [halfway("7-0"), halfway("7-1")];
       expect(Math.hypot(near.x - far.x, near.y - far.y)).toBeGreaterThan(30);
+    });
+
+    it.each([[[100, 700]], [[100, 700, 900]]])("fans every arrow of a spell with more targets (%j more)", (others) => {
+      spell(300, ...others);
+      settle();
+      for (let i = 0; i <= others.length; i++) expect(Math.abs(bend(`7-${i}`)), `arrow ${i}`).toBeGreaterThan(0.02);
+    });
+
+    it("is straight when the spell's other target has nothing on the page", () => {
+      spell(500, null);
+      settle();
+      expect(bend("7-0")).toBeCloseTo(0, 5);
     });
 
     it("is straight when nothing is in its way", () => {

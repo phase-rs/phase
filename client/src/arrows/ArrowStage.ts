@@ -504,13 +504,14 @@ export class ArrowStage {
 
   /** Draws one arrow for this frame. True while it has further to go. */
   private drawArrow(arrow: Arrow, labels: readonly Label[], input: StageInput, now: number, elapsed: number): boolean {
-    const { relation, from, to } = arrow;
-    if (!from.found || !to.found) {
+    const { relation } = arrow;
+    if (!drawable(arrow)) {
       // What is still drawn is from before an undo, or never came.
       arrow.strength = 0;
       arrow.drawing.group.setAttribute("opacity", "0");
       return false;
     }
+    const { from, to } = arrow;
     const scale = this.size ?? 1;
     const target = to.found.rect;
     const stub = from.found.element === to.found.element;
@@ -586,7 +587,8 @@ export class ArrowStage {
   private bowFor(relation: ArrowRelation, start: Point, end: Point, labels: readonly Label[]): number {
     const drawn = [...this.arrows.values()].flatMap(({ leaving, born, bow, from, to }) =>
       (!leaving && born !== null && from.point && to.point ? [curveOf(from.point, to.point, bow)] : []));
-    const fanned = [...this.arrows.values()].filter((other) => !other.leaving && other.relation.from[0] === relation.from[0]).length > 1;
+    const fanned = [...this.arrows.values()]
+      .filter((other) => !other.leaving && drawable(other) && other.relation.from[0] === relation.from[0]).length > 1;
     return chooseBow(start, end, labels, (relation.objectIds ?? []).map(String), drawn, this.cover?.rect, fanned);
   }
 
@@ -748,6 +750,10 @@ function glide(end: End, point: Point, surface: Box, scale: number, now: number,
   end.point = pointAlong([from, ...round, point], 1 - left);
   return true;
 }
+
+/** Whether both of an arrow's ends are on the page, so that it is drawn. */
+const drawable = (arrow: Arrow): arrow is Arrow & { from: { found: object }; to: { found: object } } =>
+  Boolean(arrow.from.found && arrow.to.found);
 
 const PERMANENT = "data-permanent-card";
 

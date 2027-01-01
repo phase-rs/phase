@@ -52,6 +52,8 @@ const CROSSING_SAMPLES = 10;
  *  for arrows fanned out from one source, the side and depth of the bend too. */
 const COST = { edge: 100, arrow: 1.5, side: 0.5, depth: 6 };
 const SCREEN_MARGIN = 4;
+/** The stack panel's corners are round, as StackDisplay's `rounded-[10px]` draws them. */
+const PANEL_CORNER = 10;
 /** What rounding may move a point by: an arrow lying along a box's side still meets the box. */
 const ROUNDING = 1e-9;
 
@@ -410,7 +412,11 @@ function meets(shape: readonly Point[], curve: Curve): boolean {
 function shownParts(label: Box, cover: LiveRect | null): Point[][] {
   const shape = cornersOf(label);
   const [xs, ys] = [shape.map(({ x }) => x), shape.map(({ y }) => y)];
-  if (!cover || Math.max(...xs) <= cover.left || Math.min(...xs) >= cover.left + cover.width
+  // A name that reaches one of the panel's corners may show there: it counts whole.
+  const reaches = (ends: number[], start: number, size: number) => [start, start + size - PANEL_CORNER]
+    .some((corner) => Math.min(...ends) < corner + PANEL_CORNER && Math.max(...ends) > corner);
+  if (!cover || (reaches(xs, cover.left, cover.width) && reaches(ys, cover.top, cover.height))
+    || Math.max(...xs) <= cover.left || Math.min(...xs) >= cover.left + cover.width
     || Math.max(...ys) <= cover.top || Math.min(...ys) >= cover.top + cover.height) return [shape];
   return [
     cut(shape, "x", cover.left, "below"),
