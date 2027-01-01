@@ -1508,6 +1508,7 @@ fn effect_projection(effect: &Effect, scope: &NodeScope) -> Projection {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile

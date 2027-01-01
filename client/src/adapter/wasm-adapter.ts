@@ -1746,33 +1746,20 @@ export class WasmAdapter
    * running on it.
    */
   async releaseHostSession(claimed: boolean, owner?: HostSessionOwner): Promise<void> {
-    if (sharedAdapter !== this) {
-      if (claimed && this.fallback) {
-        if (!owner) throw new Error("Main-thread host release requires its owner handle");
-        try {
-          await this.fallback.releaseHostSession(owner);
-        } finally {
-          this.dispose();
-        }
-        return;
-      }
-      if (claimed && this.engine) {
-        // Final recipient reads may already be posted. Release in worker order,
-        // just like the shared-worker branch, rather than terminating the worker
-        // underneath those reads. No guest receipt participates in this release.
-        const flagCleared = this.setMultiplayerMode(false);
-        const stateCleared = this.resetGameState();
-        try {
-          await Promise.all([flagCleared, stateCleared]);
-        } finally {
-          this.dispose();
-        }
-        return;
-      }
-      this.dispose();
-      return;
+    const keepsRuntime = sharedAdapter === this;
+    try {
+      if (claimed && (keepsRuntime || this.engine || this.fallback)) await this.clearHostedGame(owner);
+    } finally {
+      // A private adapter goes only after its queued final recipient reads and release.
+      if (!keepsRuntime) this.dispose();
     }
-    if (!claimed) return;
+  }
+
+  /**
+   * Clear the game and multiplayer flag a host installed and keep this adapter usable, so a
+   * host whose start was called off can start again. Only for a host that installed a game.
+   */
+  async clearHostedGame(owner?: HostSessionOwner): Promise<void> {
     if (this.fallback) {
       if (!owner) throw new Error("Main-thread host release requires its owner handle");
       await this.fallback.releaseHostSession(owner);
