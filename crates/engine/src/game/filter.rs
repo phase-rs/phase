@@ -24861,8 +24861,8 @@ mod tests {
         let mut forest_piker = piker.clone();
         forest_piker.card_types.core_types.push(CoreType::Land);
         forest_piker.card_types.subtypes.push("Forest".to_string());
-        // Everyone's an Impostor: "All creatures have changeling." A layer 7c
-        // count sees the granted keyword before its types are written.
+        // Synthetic: the comparison can see a granted changeling keyword
+        // before subtype expansion has populated all creature types.
         let mut impostor_piker = piker.clone();
         impostor_piker.keywords.push(Keyword::Changeling);
         // Synthetic: no printed card has a lower-case subtype. Nearest printed
