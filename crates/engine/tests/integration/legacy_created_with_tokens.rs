@@ -6,6 +6,7 @@
 use std::sync::{Arc, LazyLock};
 
 use engine::database::card_db::CardDatabase;
+use engine::game::deck_loading::DeckEntry;
 use engine::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use engine::game::merge::MergeSide;
 use engine::game::printed_cards::{
@@ -14,10 +15,11 @@ use engine::game::printed_cards::{
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{CharacteristicSetRef, FaceDownCause, TargetRef};
-use engine::types::actions::{AlternativeCastDecision, GameAction};
+use engine::types::actions::{AlternativeCastDecision, GameAction, OutsideGameSelection};
 use engine::types::game_state::{
     is_incompatible_save_refusal, CastPaymentMode, CastingVariant, GameState, PayCostKind,
-    PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization, WaitingFor,
+    PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization, PlayerDeckPool,
+    WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::keywords::Keyword;
@@ -516,19 +518,16 @@ fn released_save_with_a_token_copy_of_the_artisans_spares_other_tokens() {
     assert_eq!(soldiers(&runner), before);
 }
 
-/// CR 702.140e: the same for Faerie Artisans under Gemrazer, whose abilities come from the merge.
-#[test]
-fn an_older_save_of_a_mutated_artisans_spares_other_tokens() {
-    let mut runner = board(&[ARTISANS], &["Gemrazer", "Raise the Alarm"]);
-    let artisans = permanent(&runner, ARTISANS);
-    let gemrazer = hand_card(&runner, P0, "Gemrazer");
-    give_priority(&mut runner, P0);
-    fund(&mut runner, P0);
+/// P0 mutates Gemrazer from hand over `target`.
+fn mutate_gemrazer_onto(runner: &mut GameRunner, target: ObjectId) {
+    let gemrazer = hand_card(runner, P0, "Gemrazer");
+    give_priority(runner, P0);
+    fund(runner, P0);
     runner
         .cast(gemrazer)
         .casting_variant(CastingVariant::Mutate)
         .alternative_cast(AlternativeCastDecision::Alternative)
-        .target_object(artisans)
+        .target_object(target)
         .commit();
     runner.pass_both_players();
     runner
@@ -536,7 +535,15 @@ fn an_older_save_of_a_mutated_artisans_spares_other_tokens() {
             side: MergeSide::Top,
         })
         .expect("place the spell");
-    settle(&mut runner);
+    settle(runner);
+}
+
+/// CR 702.140e: the same for Faerie Artisans under Gemrazer, whose abilities come from the merge.
+#[test]
+fn an_older_save_of_a_mutated_artisans_spares_other_tokens() {
+    let mut runner = board(&[ARTISANS], &["Gemrazer", "Raise the Alarm"]);
+    let artisans = permanent(&runner, ARTISANS);
+    mutate_gemrazer_onto(&mut runner, artisans);
     assert_eq!(runner.state().objects[&artisans].name, "Gemrazer");
     play_until(&mut runner, P1, Phase::PreCombatMain);
     p0_casts(&mut runner, "Raise the Alarm", None);
@@ -689,6 +696,147 @@ fn an_older_save_gives_a_face_down_artisans_its_current_ability() {
             assert_eq!(soldiers(&runner), made, "{hider}: {name}");
         }
     }
+}
+
+fn refused_copy(save: &Value) -> String {
+    match restore(save).map(|_| ()) {
+        Err(PersistedRestoreError::LegacyCreatedTokenCopyNotRestorable { name }) => name,
+        other => panic!("another outcome: {other:?}"),
+    }
+}
+
+/// CR 707.2: the waiting trigger of a token copy of Gemrazer over Faerie Artisans does not say which
+/// of the two cards prints it, so its older form cannot be replaced.
+#[test]
+fn an_older_save_with_a_copied_piles_trigger_waiting_is_refused() {
+    let mut runner = board(
+        &[ARTISANS],
+        &["Gemrazer", "Cackling Counterpart", "Raise the Alarm"],
+    );
+    let pile = permanent(&runner, ARTISANS);
+    mutate_gemrazer_onto(&mut runner, pile);
+    p0_casts(&mut runner, "Cackling Counterpart", Some(pile));
+    let copy = only(tokens(&runner, P0, "Gemrazer"));
+    play_until(&mut runner, P1, Phase::PreCombatMain);
+    p0_casts(&mut runner, "Raise the Alarm", None);
+    give_priority(&mut runner, P1);
+    fund(&mut runner, P1);
+    let giant = hand_card(&runner, P1, GIANT);
+    runner.cast(giant).commit();
+    runner.pass_both_players();
+    if let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for {
+        let order = (0..triggers.len()).collect();
+        runner
+            .act(GameAction::OrderTriggers { order })
+            .expect("order the two triggers");
+    }
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == copy),
+        "reach: the copy's trigger waits"
+    );
+    assert_eq!(refused_copy(&as_old_writer(&save(&runner))), ARTISANS);
+}
+
+/// CR 613.1f: Koh, the Face Stealer has the abilities of the exiled Faerie Artisans it chose. The
+/// older save loads while none of them waits, and is refused while one does.
+#[test]
+fn an_older_save_with_a_borrowed_trigger_waiting_is_refused() {
+    let mut runner = board(&[ARTISANS], &["Koh, the Face Stealer", "Raise the Alarm"]);
+    let artisans = permanent(&runner, ARTISANS);
+    let koh = hand_card(&runner, P0, "Koh, the Face Stealer");
+    let answer = |runner: &mut GameRunner| {
+        for _ in 0..40 {
+            let action = match &runner.state().waiting_for {
+                WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                WaitingFor::TriggerTargetSelection { .. } => GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(artisans)),
+                },
+                WaitingFor::ChooseFromZoneChoice { .. } => GameAction::SelectCards {
+                    cards: vec![artisans],
+                },
+                other => panic!("unexpected prompt {other:?}"),
+            };
+            runner.act(action).expect("a legal answer");
+        }
+        panic!("the stack never emptied");
+    };
+    fund(&mut runner, P0);
+    runner.cast(koh).commit();
+    answer(&mut runner);
+    assert_eq!(runner.state().objects[&artisans].zone, Zone::Exile);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: koh,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::default(),
+        })
+        .expect("pay 1 life");
+    answer(&mut runner);
+    play_until(&mut runner, P1, Phase::PreCombatMain);
+    p0_casts(&mut runner, "Raise the Alarm", None);
+    restore(&as_old_writer(&save(&runner))).expect("nothing waits, so the older save restores");
+
+    give_priority(&mut runner, P1);
+    fund(&mut runner, P1);
+    let giant = hand_card(&runner, P1, GIANT);
+    runner.cast(giant).commit();
+    runner.pass_both_players();
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == koh),
+        "reach: the borrowed trigger waits"
+    );
+    assert_eq!(refused_copy(&as_old_writer(&save(&runner))), ARTISANS);
+}
+
+/// CR 400.11b: Living Wish brings Faerie Artisans in from the sideboard of an older save, which
+/// holds the card as that version read it.
+#[test]
+fn a_card_from_an_older_saves_sideboard_has_its_current_ability() {
+    let mut runner = board(&[], &["Living Wish", "Raise the Alarm"]);
+    runner.state_mut().deck_pools = vec![PlayerDeckPool {
+        player: P0,
+        current_sideboard: Arc::new(vec![DeckEntry {
+            card: db().get_face_by_name(ARTISANS).expect("the card").clone(),
+            count: 1,
+        }]),
+        ..Default::default()
+    }];
+    let mut runner = restore(&as_old_writer(&save(&runner))).expect("the older save restores");
+    let wish = hand_card(&runner, P0, "Living Wish");
+    fund(&mut runner, P0);
+    runner.cast(wish).commit();
+    for _ in 0..10 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::OutsideGameChoice { .. } => GameAction::ChooseOutsideGameCards {
+                selections: vec![OutsideGameSelection::Sideboard { sideboard_index: 0 }],
+            },
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            other => panic!("unexpected prompt {other:?}"),
+        };
+        runner.act(action).expect("a legal answer");
+    }
+    p0_casts(&mut runner, ARTISANS, None);
+    p0_casts(&mut runner, "Raise the Alarm", None);
+    let made = soldiers(&runner);
+    play_until(&mut runner, P1, Phase::PreCombatMain);
+    fund(&mut runner, P1);
+    let giant = hand_card(&runner, P1, GIANT);
+    cast(&mut runner, P1, giant, None);
+    only(tokens(&runner, P0, GIANT));
+    assert_eq!(soldiers(&runner), made);
 }
 
 #[test]

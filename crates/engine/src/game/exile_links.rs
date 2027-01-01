@@ -23,7 +23,7 @@ use crate::types::resolved_commands::{ResolvedRulesCommand, ResolvedTokenBody};
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::Zone;
 use crate::util::Deadline;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -999,7 +999,7 @@ pub(crate) fn settle_tokens_of_open_reversals(
         if let Some((board, db)) = board.as_ref().ok().zip(db) {
             // CR 707.2: a copy paid as a cost has its copied abilities only in the
             // inverse edits, which would bring them back in their older form.
-            refuse_older_stored_triggers(board, db)?;
+            refuse_older_instructions(board, db)?;
         }
         let Some(unlinked) = unlinked else {
             continue;
@@ -1432,15 +1432,118 @@ fn restore_stored_field<T: Serialize + DeserializeOwned>(field: &mut T, db: &Car
     }
 }
 
-/// Refuses an older save while any copiable values or object in `state` still have an
-/// older instruction about the tokens created with their source.
-fn refuse_older_stored_triggers(
+/// The older instructions about created tokens of every card that `saved`, a serialized
+/// game, names anywhere. An ability always comes from a card that was in the game, so
+/// no other card's can be in it.
+struct OlderInstructions(Vec<(String, serde_json::Value)>);
+
+impl OlderInstructions {
+    fn of(saved: &serde_json::Value, db: &CardDatabase) -> Self {
+        fn named(saved: &serde_json::Value, cards: &mut BTreeSet<PrintedCardRef>) {
+            match saved {
+                serde_json::Value::Object(fields) => {
+                    if let (Some(oracle_id), Some(face_name)) = (
+                        fields.get("oracle_id").and_then(serde_json::Value::as_str),
+                        fields.get("face_name").and_then(serde_json::Value::as_str),
+                    ) {
+                        cards.insert(PrintedCardRef {
+                            oracle_id: oracle_id.to_string(),
+                            face_name: face_name.to_string(),
+                        });
+                    }
+                    fields.values().for_each(|field| named(field, cards));
+                }
+                serde_json::Value::Array(items) => items.iter().for_each(|item| named(item, cards)),
+                serde_json::Value::Null
+                | serde_json::Value::Bool(_)
+                | serde_json::Value::Number(_)
+                | serde_json::Value::String(_) => {}
+            }
+        }
+        let mut cards = BTreeSet::new();
+        named(saved, &mut cards);
+        Self(
+            cards
+                .into_iter()
+                .filter_map(|card| {
+                    let instructions = created_token_instructions(Some(&card), db)?;
+                    Some((card.face_name, instructions.linked))
+                })
+                .flat_map(|(name, linked)| {
+                    linked
+                        .into_iter()
+                        .map(move |linked| (name.clone(), linked.older))
+                })
+                .collect(),
+        )
+    }
+
+    /// The card whose older instruction is somewhere in `saved` and can still be
+    /// followed or copied.
+    fn held_by(&self, saved: &serde_json::Value) -> Option<&str> {
+        if let Some((name, _)) = self.0.iter().find(|(_, older)| older == saved) {
+            return Some(name);
+        }
+        match saved {
+            serde_json::Value::Object(fields) => {
+                // A trigger with its occurrence is what the layers gave a permanent, or
+                // the record of that.
+                if fields.contains_key("occurrence") && fields.contains_key("definition") {
+                    return None;
+                }
+                fields
+                    .iter()
+                    .filter(|(field, _)| {
+                        !FIELDS_JUDGED_ELSEWHERE.contains(&field.as_str())
+                            && !FIELDS_WITHOUT_TRIGGERS_TO_FOLLOW.contains(&field.as_str())
+                    })
+                    .find_map(|(_, field)| self.held_by(field))
+            }
+            serde_json::Value::Array(items) => items.iter().find_map(|item| self.held_by(item)),
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::String(_) => None,
+        }
+    }
+}
+
+/// The other fields in which the older wording does no harm: the decks, whose cards enter
+/// a game as the card data has them now, the records of abilities that left the stack, and
+/// activated and spell abilities, which no card links to the tokens created with it.
+const FIELDS_WITHOUT_TRIGGERS_TO_FOLLOW: &[&str] = &[
+    "deck_pools",
+    "departed_activated_abilities",
+    "departed_triggered_abilities",
+    "abilities",
+    "base_abilities",
+];
+
+/// Refuses an older save that still holds an older instruction about the tokens created
+/// with its source: in copiable values or an object, or in any ability that waits,
+/// resolves or is delayed and whose card could not be told (Koh, the Face Stealer's, or
+/// that of a copy of a mutated permanent).
+fn refuse_older_instructions(
     state: &GameState,
     db: &CardDatabase,
 ) -> Result<(), PersistedRestoreError> {
+    let mut saved = serialized(state);
+    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        // Nothing resolves now; this is the last entry that did.
+        if let Some(fields) = saved.as_object_mut() {
+            fields.remove("resolving_stack_entry");
+        }
+    }
+    let older = OlderInstructions::of(&saved, db);
+    let held = older.held_by(&saved).map(str::to_string);
     let mut found = StoredTriggers::default();
-    restore_stored_triggers(&mut serialized(state), db, &mut found);
-    match found.converted.into_iter().chain(found.unrecognized).next() {
+    restore_stored_triggers(&mut saved, db, &mut found);
+    match held
+        .into_iter()
+        .chain(found.converted)
+        .chain(found.unrecognized)
+        .next()
+    {
         Some(name) => Err(PersistedRestoreError::LegacyCreatedTokenCopyNotRestorable { name }),
         None => Ok(()),
     }
@@ -1579,6 +1682,7 @@ fn restore_waiting_abilities(
 
     // CR 603.10a: a permanent that left during this resolution or cast may still owe its
     // leaves-the-battlefield trigger, which looks back at the abilities it had then.
+    let older = OlderInstructions::of(&serialized(state), db);
     let departures = state
         .zone_changes_this_turn
         .iter()
@@ -1609,6 +1713,7 @@ fn restore_waiting_abilities(
                 .iter()
                 .flatten()
                 .any(|found| !matches!(found, SavedInstruction::Other))
+                || older.held_by(&serialized(&entry.definition)).is_some()
             {
                 return Err(
                     PersistedRestoreError::LegacyCreatedTokenAbilityNotRestorable {
@@ -1659,7 +1764,7 @@ pub(crate) fn settle_created_token_readers(
             restore_saved_triggers(state, db)?;
             let waiting = restore_waiting_abilities(state, db)?;
             restore_departed_triggers(state, db);
-            refuse_older_stored_triggers(state, db)?;
+            refuse_older_instructions(state, db)?;
             waiting
         }
         None => Vec::new(),

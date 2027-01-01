@@ -1897,7 +1897,9 @@ pub fn populate_back_face_if_dfc(obj: &mut GameObject, db: &CardDatabase, card_f
 /// database-face-order `(front, back)` pair for `card_face` against `db`.
 /// Always places face index 0 (left half of a split/Fuse card, front face of
 /// a DFC/MDFC/Adventure/Flip/Omen/Meld/Prepare) in `front` and face index 1
-/// in `back`, regardless of which face `card_face` represents.
+/// in `back`, regardless of which face `card_face` represents. A card without a
+/// recorded face order is read from `db` too: the deck of a saved game keeps the faces
+/// of the version that wrote it.
 fn canonical_printed_faces<'a>(
     db: &'a CardDatabase,
     card_face: &'a CardFace,
@@ -1907,6 +1909,7 @@ fn canonical_printed_faces<'a>(
         .off_stack_face
         .as_deref()
         .or_else(|| db.canonical_front_face_of(card_face))
+        .or_else(|| db.get_face_by_printed_ref(&printed_ref_from_face(card_face)?))
         .unwrap_or(card_face);
     let front_ref = printed_ref_from_face(front);
     let back = back_face_for_card_face_with_printed_ref(db, front, front_ref.as_ref());
