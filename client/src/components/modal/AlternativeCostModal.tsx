@@ -6,6 +6,7 @@ import type {
   EmergeSacrificeQuality,
   GameAction,
   ManaCost,
+  ResolutionCastCost,
   SerializedAbilityCost,
   WaitingFor,
 } from "../../adapter/types.ts";
@@ -15,7 +16,7 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { assertNever } from "../../utils/assertNever.ts";
 import { ManaCostSymbols } from "../mana/ManaCostSymbols.tsx";
 import { CardTextboxPreview } from "./CardTextboxPreview.tsx";
-import { describeAdditionalCost } from "./describeAdditionalCost.ts";
+import { describeAdditionalCost, describeResolutionCastCost } from "./describeAdditionalCost.ts";
 import { DialogShell } from "./DialogShell.tsx";
 
 type AlternativeCastChoice = Extract<
@@ -23,6 +24,7 @@ type AlternativeCastChoice = Extract<
   { type: "AlternativeCastChoice" }
 >;
 type Keyword = AlternativeCastChoice["data"]["keyword"]["type"];
+type CancelCastAction = Extract<GameAction, { type: "CancelCast" }>;
 
 interface KeywordCopy {
   eyebrow: string;
@@ -156,8 +158,8 @@ function keywordCopy(
         showOracleText: true,
         subtitle: t("alternativeCost.impendingSubtitle", { name: cardName }),
       };
-    // CR 702.160a: Prototype — pay the prototype cost; the spell/permanent uses
-    // its secondary power, toughness, and mana cost while it is a creature.
+    // CR 719.3b: Prototype — the prototyped spell and the permanent it becomes
+    // have the secondary mana cost, power, and toughness, and that cost's colors.
     case "Prototype":
       return {
         eyebrow: t("alternativeCost.prototypeEyebrow"),
@@ -263,12 +265,17 @@ function describeAdditionalCostDescription(
 export function AlternativeCostModal() {
   const canActForWaitingState = useCanActForWaitingState();
   const waitingFor = useGameStore((s) => s.waitingFor);
+  const legalActions = useGameStore((s) => s.legalActions);
   const dispatch = useGameDispatch();
 
   if (waitingFor?.type !== "AlternativeCastChoice") return null;
   if (!canActForWaitingState) return null;
 
   const data = waitingFor.data;
+  // The engine issues CancelCast only for a choice that can be declined.
+  const cancelAction = legalActions.find(
+    (action): action is CancelCastAction => action.type === "CancelCast",
+  );
 
   return (
     <AlternativeCostContent
@@ -278,6 +285,8 @@ export function AlternativeCostModal() {
       alternativeCost={data.alternative_cost}
       alternativeAdditionalCost={data.alternative_additional_cost}
       alternativeAdditionalCostDescription={data.alternative_additional_cost_description}
+      resolutionCost={data.resolution_cost}
+      cancelAction={cancelAction}
       dispatch={dispatch}
     />
   );
@@ -290,6 +299,8 @@ function AlternativeCostContent({
   alternativeCost,
   alternativeAdditionalCost,
   alternativeAdditionalCostDescription,
+  resolutionCost,
+  cancelAction,
   dispatch,
 }: {
   objectId: number;
@@ -298,6 +309,11 @@ function AlternativeCostContent({
   alternativeCost: ManaCost | null;
   alternativeAdditionalCost: SerializedAbilityCost | null;
   alternativeAdditionalCostDescription: AlternativeAdditionalCostDescription | null;
+  // CR 118.9 + CR 608.2g: set for a cast made during a resolution. The two mana
+  // costs then describe the forms, and this is the effect's payment instruction.
+  // The engine works out the total while the spell is cast (CR 601.2f).
+  resolutionCost: ResolutionCastCost | undefined;
+  cancelAction: CancelCastAction | undefined;
   dispatch: (action: GameAction) => Promise<unknown>;
 }) {
   const { t } = useTranslation("game");
@@ -306,14 +322,29 @@ function AlternativeCostContent({
   if (!obj) return null;
 
   const cardName = obj.name;
+  const manaCostLabel = resolutionCost && (
+    <span className="ml-2 text-xs text-slate-400">
+      {t("alternativeCost.resolutionBaseManaCost")}
+    </span>
+  );
+  const paymentInstruction = resolutionCost && (
+    <span className="mt-1 block text-xs text-slate-400">
+      {describeResolutionCastCost(resolutionCost, t)}
+    </span>
+  );
   const copy = keywordCopy(keyword, cardName, alternativeAdditionalCostDescription, t);
 
   return (
     <DialogShell
       eyebrow={copy.eyebrow}
-      title={t("alternativeCost.title")}
+      title={
+        resolutionCost
+          ? t("cascadeChoice.title", { name: cardName })
+          : t("alternativeCost.title")
+      }
       subtitle={copy.subtitle}
       previewObjectId={objectId}
+      onClose={cancelAction ? () => dispatch(cancelAction) : undefined}
     >
       {copy.showOracleText && (
         <div className="px-3 pt-3 lg:px-5 lg:pt-4">
@@ -331,9 +362,11 @@ function AlternativeCostContent({
           className="rounded-[16px] border border-white/8 bg-white/5 px-4 py-3 text-left transition hover:bg-white/8 hover:ring-1 hover:ring-cyan-400/30"
         >
           <span className="font-semibold text-white">{copy.normalLabel}</span>
+          {manaCostLabel}
           <span className="ml-2">
             <ManaCostSymbols cost={normalCost} />
           </span>
+          {paymentInstruction}
         </button>
         <button
           onClick={() =>
@@ -346,9 +379,12 @@ function AlternativeCostContent({
         >
           <span className="font-semibold text-white">{copy.altLabel}</span>
           {alternativeCost && (
-            <span className="ml-2">
-              <ManaCostSymbols cost={alternativeCost} />
-            </span>
+            <>
+              {manaCostLabel}
+              <span className="ml-2">
+                <ManaCostSymbols cost={alternativeCost} />
+              </span>
+            </>
           )}
           {alternativeAdditionalCost && (
             <span className="ml-2 text-xs text-slate-300">
@@ -362,7 +398,13 @@ function AlternativeCostContent({
               {copy.altSuffix}
             </span>
           )}
+          {paymentInstruction}
         </button>
+        {resolutionCost && (
+          <p className="px-1 text-xs text-slate-400">
+            {t("alternativeCost.resolutionTotalNote")}
+          </p>
+        )}
       </div>
     </DialogShell>
   );
