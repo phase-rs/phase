@@ -31397,8 +31397,49 @@ fn static_tardis_bay_reads_the_mana_value_after_the_timing_phrase() {
     assert_eq!(counted.properties, [mana_value]);
 }
 
-/// The cast history holds neither the source of a spell's mana nor its targets, so
-/// these printed lines are unparsed. Yume's second sentence has no reader.
+/// Rain of Riches: the source of the mana limits both the grant and the count.
+#[test]
+fn first_spell_paid_with_mana_from_a_treasure_gains_cascade() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "When this enchantment enters, create two Treasure tokens.\nThe first spell you cast each turn that mana from a Treasure was spent to cast has cascade. (When you cast the spell, exile cards from the top of your library until you exile a nonland card that costs less. You may cast it without paying its mana cost. Put the exiled cards on the bottom in a random order.)",
+        "Rain of Riches",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    assert!(parsed.abilities.is_empty(), "{:?}", parsed.abilities);
+    assert_eq!(parsed.triggers.len(), 1, "{:?}", parsed.triggers);
+    let [grant] = parsed.statics.as_slice() else {
+        panic!("one grant, got {:?}", parsed.statics);
+    };
+    let paid_with_treasure = FilterProp::CastWithManaFrom {
+        filter: Box::new(TargetFilter::Typed(
+            TypedFilter::default().subtype("Treasure".to_string()),
+        )),
+    };
+    assert_eq!(
+        grant.mode,
+        StaticMode::CastWithKeyword {
+            keyword: Keyword::Cascade
+        }
+    );
+    assert_eq!(
+        grant.affected,
+        Some(TargetFilter::Typed(
+            TypedFilter::default()
+                .controller(ControllerRef::You)
+                .properties(vec![paid_with_treasure.clone()])
+        ))
+    );
+    let counted = assert_first_spell_gate(grant.condition.as_ref().unwrap(), false);
+    assert_eq!(
+        counted,
+        TargetFilter::Typed(TypedFilter::default().properties(vec![paid_with_treasure]))
+    );
+}
+
+/// The cast history doesn't hold a spell's targets, and Yume's second sentence has no
+/// reader, so these printed lines are unparsed.
 #[test]
 fn unreadable_first_spell_lines_are_visible_gaps() {
     let parse = |name: &str, types: &[&str], text: &str| {
@@ -31423,17 +31464,6 @@ fn unreadable_first_spell_lines_are_visible_gaps() {
         );
     };
 
-    let rain = parse(
-        "Rain of Riches",
-        &["Enchantment"],
-        "When this enchantment enters, create two Treasure tokens.\nThe first spell you cast each turn that mana from a Treasure was spent to cast has cascade.",
-    );
-    assert_gap(
-        &rain,
-        "The first spell you cast each turn that mana from a Treasure was spent to cast has cascade",
-    );
-    assert_eq!(rain.triggers.len(), 1, "{:?}", rain.triggers);
-
     let class = parse(
         "Head of the Class",
         &["Creature"],
@@ -31457,13 +31487,15 @@ fn unreadable_first_spell_lines_are_visible_gaps() {
 }
 
 /// Qualifiers that no reader knows, or that the cast history cannot answer.
-const REFUSED_NTH_SPELL_QUALIFIERS: [&str; 6] = [
+const REFUSED_NTH_SPELL_QUALIFIERS: [&str; 8] = [
     "with frob",
     "that targets a creature",
     "with a single target",
     "of the chosen type",
     "of the chosen color",
     "with mana value x or less",
+    "that mana from a creature you control was spent to cast",
+    "that mana from a creature with power 4 or greater was spent to cast",
 ];
 
 /// The qualifier on each side of the timing phrase.
@@ -31504,7 +31536,6 @@ fn nth_qualified_spell_reader_reads_the_whole_subject() {
         [
             "the first creature spell of the chosen type you cast each turn",
             "the first spell of the chosen color you cast each turn",
-            "the first spell you cast each turn that mana from a treasure was spent to cast",
             "the first spell you cast during each of your turns that targets a creature",
             "the first spell you cast this game",
             "the first spell you cast",
@@ -31684,6 +31715,14 @@ fn nth_spell_statics_refuse_unread_qualifiers_in_every_form() {
             },
         ),
         ("from exile", FilterProp::InZone { zone: Zone::Exile }),
+        (
+            "that mana from a treasure was spent to cast",
+            FilterProp::CastWithManaFrom {
+                filter: Box::new(TargetFilter::Typed(
+                    TypedFilter::default().subtype("Treasure".to_string()),
+                )),
+            },
+        ),
     ];
     for (form, parse, modes, leading) in &forms {
         let statics = |subject: &str| spell_statics(parse(&form.replace("{S}", subject)));
