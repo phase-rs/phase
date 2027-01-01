@@ -1517,7 +1517,9 @@ describe("WasmAdapter", () => {
       const refusal = "restore_game_state refused: undo is disabled in multiplayer sessions";
       const observer = { admitted: vi.fn(() => { trace.push("admitted"); }), settled: vi.fn() };
       // The engine refuses this way only while it hosts, and a hosted game is never cleared.
-      isMultiplayerModeJs.mockReturnValueOnce(true);
+      isMultiplayerModeJs.mockReturnValue(true);
+      // Reset even if nothing read it, or the answer reaches the next test.
+      onTestFinished(() => { isMultiplayerModeJs.mockReset(); });
       restoreGameStateJs.mockImplementationOnce(() => {
         trace.push("restore");
         owns = !cancelled;
