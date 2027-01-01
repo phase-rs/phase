@@ -467,7 +467,7 @@ function GameSetupForm() {
             <MenuPanel className="flex flex-col gap-4 px-4 py-4">
               {setupError && (
                 <div
-                                    role="alert"
+                  role="alert"
                   className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 [overflow-wrap:anywhere]"
                 >
                   {setupError}
