@@ -33595,8 +33595,12 @@ mod full_create_guard_tests {
         assert!(err.contains("player_count"));
     }
 
+    /// Limited-range rules (CR 801) are implemented on this branch, so
+    /// `reject_unimplemented_range_of_influence` is a no-op and the guard
+    /// admits a range config. (Upstream this test pinned the rejection with
+    /// a `_until_supported` name; support is what this branch adds.)
     #[test]
-    fn full_create_guard_rejects_limited_range_until_supported() {
+    fn full_create_guard_accepts_limited_range_now_supported() {
         let deck = deck();
         let mut fields = fields(&deck, None, None);
         let mut format_config = engine::types::format::FormatConfig::standard();
@@ -33607,9 +33611,7 @@ mod full_create_guard_tests {
             }));
         fields.format_config = Some(&format_config);
 
-        let err = guard_full_create_game_settings_inbound(fields, &[]).unwrap_err();
-
-        assert!(err.contains("range_of_influence"));
+        assert_eq!(guard_full_create_game_settings_inbound(fields, &[]).unwrap(), 2);
     }
 
     #[test]
