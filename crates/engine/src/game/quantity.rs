@@ -22754,6 +22754,7 @@ mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
+                    mana_source_types: None,
                 },
                 SpellCastRecord {
                     linked_exile: Vec::new(),
@@ -22773,6 +22774,7 @@ mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
+                    mana_source_types: None,
                 },
             ]),
         );
@@ -22893,6 +22895,7 @@ mod tests {
                 spell_object_id: None,
                 from_outside_game: false,
                 prepared_copy_source: None,
+                mana_source_types: None,
             }
         }
 

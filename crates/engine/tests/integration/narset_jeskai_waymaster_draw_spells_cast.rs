@@ -54,6 +54,7 @@ fn spell_record(name: &str) -> SpellCastRecord {
         spell_object_id: None,
         from_outside_game: false,
         prepared_copy_source: None,
+        mana_source_types: None,
     }
 }
 
