@@ -1,7 +1,8 @@
 //! CR 609.4 + CR 702.11: a hexproof bypass whose subject names players as well as
 //! permanents, printed as a static (Kaya, Bane of the Dead) or held until end of turn
-//! (Detection Tower). Every row reads target legality from the production
-//! `TargetSelection` slots or drives the spell to resolution.
+//! (Detection Tower). Every row reads target legality from the
+//! production `TargetSelection` slots, drives the spell to resolution, or, for
+//! ward, inspects the stack after the spell is cast.
 //!
 //! REVERT-FAIL: without the held branch of the bypass collector no Detection Tower row
 //! offers a hexproof target; without the player half no row offers a hexproof opponent;
@@ -388,7 +389,7 @@ fn bypass_ends_with_the_turn() {
     assert_offered(&next_turn, &[player(P0)], &[player(P1), object(bogle)]);
 }
 
-/// CR 109.5 + CR 102.3: "your opponents" is every opponent of the player who activated
+/// CR 109.5 + CR 806.1: "your opponents" is every opponent of the player who activated
 /// the ability, and only that player's spells benefit.
 #[test]
 fn every_opponent_is_covered_and_only_the_activator_benefits() {
