@@ -12,14 +12,13 @@
 //! the real decision boundary would refuse at that point (the per-card cast
 //! cap after earlier steps, say) is never certified.
 
-use engine::ai_support::flat_priority_actions;
 use engine::game::casting::same_cast_option_but_instance;
-use engine::game::engine::apply_as_current_for_simulation;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastingVariantChoiceOption, GameState, WaitingFor};
 use engine::types::player::PlayerId;
 
+use super::work::Work;
 use super::{issued_counterpart, ActionAdmission, LineStep};
 
 /// Hard bound on reducer applies per drive. A line of a dozen spells with
@@ -45,8 +44,8 @@ pub(super) enum DriveOutcome {
     /// Every step was played and the AI holds priority where the drive was
     /// asked to stop; the game goes on from this state.
     AtPriority(Box<GameState>),
-    /// The drive could not continue without a decision it does not make, or a
-    /// step was no longer available.
+    /// The drive could not continue without a decision it does not make, a
+    /// step was no longer available, or the work ran out.
     Stuck,
 }
 
@@ -60,6 +59,7 @@ pub(super) fn drive(
     steps: &[LineStep],
     stop: DriveStop,
     admission: ActionAdmission<'_>,
+    work: &Work,
 ) -> DriveOutcome {
     let mut next = 0;
     let mut mode = None;
@@ -77,10 +77,7 @@ pub(super) fn drive(
             }
             WaitingFor::Priority { player } if *player == ai_player => match steps.get(next) {
                 Some(step) => {
-                    let admitted: Vec<GameAction> = flat_priority_actions(&sim)
-                        .into_iter()
-                        .filter(|action| admission(&sim, action))
-                        .collect();
+                    let admitted = work.admitted_plays(&sim, admission);
                     match issued_counterpart(&admitted, &step.action) {
                         Some(issued) => {
                             next += 1;
@@ -154,7 +151,7 @@ pub(super) fn drive(
             }
             _ => return DriveOutcome::Stuck,
         };
-        if apply_as_current_for_simulation(&mut sim, action).is_err() {
+        if !work.act(&mut sim, action) {
             return DriveOutcome::Stuck;
         }
     }

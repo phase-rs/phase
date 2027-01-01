@@ -458,7 +458,34 @@ pub fn targeted_exchange_verdict(
     state: &GameState,
     root: &CandidateAction,
 ) -> TargetedExchangeVerdict {
-    targeted_exchange_verdict_inner(state, root).0
+    targeted_exchange_verdict_while(state, root, &|_, _| true)
+}
+
+/// Whether a limited search may go on, asked with the number of plays of the state it tries: before
+/// a listing of its plays with none, after it with those listed, and before one is made on a copy.
+/// A "no" makes the verdict [`TargetedExchangeVerdict::Indeterminate`].
+pub type MayGoOn<'a> = &'a dyn Fn(&GameState, usize) -> bool;
+
+/// [`targeted_exchange_verdict`] for a caller that limits its work.
+pub fn targeted_exchange_verdict_while(
+    state: &GameState,
+    root: &CandidateAction,
+    may_go_on: MayGoOn<'_>,
+) -> TargetedExchangeVerdict {
+    targeted_exchange_verdict_inner(state, root, may_go_on).0
+}
+
+/// [`validated_candidate_actions_for_semantic_owner`] for a caller that limits its work.
+pub fn validated_candidate_actions_while(
+    state: &GameState,
+    semantic_owner: PlayerId,
+    may_go_on: MayGoOn<'_>,
+) -> Option<Vec<CandidateAction>> {
+    if !may_go_on(state, 0) {
+        return None;
+    }
+    let candidates = validated_candidate_actions_for_semantic_owner(state, semantic_owner);
+    may_go_on(state, candidates.len()).then_some(candidates)
 }
 
 /// Test-support view of the same computation: the bounded-witness budget records
@@ -469,12 +496,13 @@ pub fn targeted_exchange_verdict_with_budget(
     state: &GameState,
     root: &CandidateAction,
 ) -> (TargetedExchangeVerdict, TargetedExchangeBudget) {
-    targeted_exchange_verdict_inner(state, root)
+    targeted_exchange_verdict_inner(state, root, &|_, _| true)
 }
 
 fn targeted_exchange_verdict_inner(
     state: &GameState,
     root: &CandidateAction,
+    may_go_on: MayGoOn<'_>,
 ) -> (TargetedExchangeVerdict, TargetedExchangeBudget) {
     let mut budget = TargetedExchangeBudget::default();
     let Some(root_binding) = RootBinding::from_action(&root.action) else {
@@ -488,10 +516,16 @@ fn targeted_exchange_verdict_inner(
     if !root_may_yield_adverse_exchange(state, &root.action) {
         return (TargetedExchangeVerdict::Indeterminate, budget);
     }
-    let Some(mut next) = replay_exact_candidate(state, root, &mut budget) else {
+    let Some(mut next) = replay_exact_candidate(state, root, may_go_on, &mut budget) else {
         return (TargetedExchangeVerdict::Indeterminate, budget);
     };
-    let verdict = inspect_successor(&mut next, root_binding, semantic_owner, &mut budget);
+    let verdict = inspect_successor(
+        &mut next,
+        root_binding,
+        semantic_owner,
+        may_go_on,
+        &mut budget,
+    );
     (verdict, budget)
 }
 
@@ -516,6 +550,7 @@ fn inspect_successor(
     state: &mut GameState,
     root: RootBinding,
     semantic_owner: PlayerId,
+    may_go_on: MayGoOn<'_>,
     budget: &mut TargetedExchangeBudget,
 ) -> TargetedExchangeVerdict {
     if budget.nodes >= MAX_WITNESS_NODES {
@@ -528,14 +563,16 @@ fn inspect_successor(
     // either the matching PendingCast (manual payment) or the exact announced
     // Spell stack entry (automatic payment), before prompt classification.
     if let Some(ability) = bound_root_ability(state, root) {
-        if let Some(verdict) = preview_bound_exchange(state, ability, semantic_owner, budget) {
+        if let Some(verdict) =
+            preview_bound_exchange(state, ability, semantic_owner, may_go_on, budget)
+        {
             return verdict;
         }
     }
 
     match &state.waiting_for {
         WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
-            explore_target_children(state, root, semantic_owner, budget)
+            explore_target_children(state, root, semantic_owner, may_go_on, budget)
         }
         // legal_actions intentionally represents only all-targets (and possibly
         // empty) here; it is not an exhaustive subset enumerator.
@@ -589,6 +626,7 @@ fn explore_target_children(
     state: &GameState,
     root: RootBinding,
     semantic_owner: PlayerId,
+    may_go_on: MayGoOn<'_>,
     budget: &mut TargetedExchangeBudget,
 ) -> TargetedExchangeVerdict {
     let owner = target_selection_owner(&state.waiting_for);
@@ -596,7 +634,9 @@ fn explore_target_children(
         return TargetedExchangeVerdict::Indeterminate;
     };
     budget.candidate_enumerations += 1;
-    let candidates = validated_candidate_actions_for_semantic_owner(state, owner);
+    let Some(candidates) = validated_candidate_actions_while(state, owner, may_go_on) else {
+        return TargetedExchangeVerdict::Indeterminate;
+    };
     if candidates
         .iter()
         .any(|candidate| matches!(candidate.action, GameAction::ChooseTarget { target: None }))
@@ -623,10 +663,10 @@ fn explore_target_children(
             return TargetedExchangeVerdict::Indeterminate;
         }
         budget.branches += 1;
-        let Some(mut next) = replay_exact_candidate(state, &child, budget) else {
+        let Some(mut next) = replay_exact_candidate(state, &child, may_go_on, budget) else {
             return TargetedExchangeVerdict::Indeterminate;
         };
-        match inspect_successor(&mut next, root, semantic_owner, budget) {
+        match inspect_successor(&mut next, root, semantic_owner, may_go_on, budget) {
             TargetedExchangeVerdict::Reject => saw_reject = true,
             TargetedExchangeVerdict::Allow => return TargetedExchangeVerdict::Allow,
             TargetedExchangeVerdict::Indeterminate => saw_indeterminate = true,
@@ -652,12 +692,13 @@ fn target_selection_owner(waiting_for: &WaitingFor) -> Option<PlayerId> {
 fn replay_exact_candidate(
     state: &GameState,
     wanted: &CandidateAction,
+    may_go_on: MayGoOn<'_>,
     budget: &mut TargetedExchangeBudget,
 ) -> Option<GameState> {
     let semantic_owner = wanted.metadata.semantic_owner?;
     let actor = wanted.metadata.actor?;
     budget.candidate_enumerations += 1;
-    let current = validated_candidate_actions_for_semantic_owner(state, semantic_owner);
+    let current = validated_candidate_actions_while(state, semantic_owner, may_go_on)?;
     current
         .iter()
         .any(|candidate| {
@@ -666,6 +707,7 @@ fn replay_exact_candidate(
                 && candidate.metadata.actor == Some(actor)
                 && candidate.metadata.tactical_class == wanted.metadata.tactical_class
         })
+        .then(|| may_go_on(state, 1))?
         .then(|| {
             budget.replay_clone_applies += 1;
             let mut next = state.clone();
@@ -684,22 +726,33 @@ fn preview_bound_exchange(
     state: &GameState,
     ability: &ResolvedAbility,
     semantic_owner: PlayerId,
+    may_go_on: MayGoOn<'_>,
     budget: &mut TargetedExchangeBudget,
 ) -> Option<TargetedExchangeVerdict> {
     if is_target_sourced_self_damage(ability) {
-        return preview_target_sourced_self_damage(state, ability, semantic_owner, budget);
+        return preview_target_sourced_self_damage(
+            state,
+            ability,
+            semantic_owner,
+            may_go_on,
+            budget,
+        );
     }
     let fight = find_fight_leaf(ability)?;
-    preview_fight_exchange(state, ability, fight, semantic_owner, budget)
+    preview_fight_exchange(state, ability, fight, semantic_owner, may_go_on, budget)
 }
 
 fn preview_target_sourced_self_damage(
     state: &GameState,
     ability: &ResolvedAbility,
     semantic_owner: PlayerId,
+    may_go_on: MayGoOn<'_>,
     budget: &mut TargetedExchangeBudget,
 ) -> Option<TargetedExchangeVerdict> {
     let (source, recipient) = exchange_participants(state, ability, semantic_owner)?;
+    if !may_go_on(state, 1) {
+        return Some(TargetedExchangeVerdict::Indeterminate);
+    }
     budget.preview_clone_resolves += 1;
     let mut preview = state.clone();
     flush_layers(&mut preview);
@@ -743,6 +796,7 @@ fn preview_fight_exchange(
     ability: &ResolvedAbility,
     fight: &ResolvedAbility,
     semantic_owner: PlayerId,
+    may_go_on: MayGoOn<'_>,
     budget: &mut TargetedExchangeBudget,
 ) -> Option<TargetedExchangeVerdict> {
     let (first, second) =
@@ -764,6 +818,9 @@ fn preview_fight_exchange(
         return None;
     }
 
+    if !may_go_on(state, 1) {
+        return Some(TargetedExchangeVerdict::Indeterminate);
+    }
     budget.preview_clone_resolves += 1;
     let mut preview = state.clone();
     flush_layers(&mut preview);

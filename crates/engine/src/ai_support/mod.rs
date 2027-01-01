@@ -248,6 +248,7 @@ pub use swarm::{
 pub use swarm::{adversarial_swarm_witness_with_counters, SwarmWitnessCounters};
 pub use targeted_exchange::{
     is_targeted_exchange_root, root_may_yield_adverse_exchange, targeted_exchange_verdict,
+    targeted_exchange_verdict_while, validated_candidate_actions_while, MayGoOn,
     TargetedExchangeVerdict,
 };
 #[cfg(feature = "test-support")]

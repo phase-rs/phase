@@ -8,6 +8,7 @@ use engine::game::casting::{
     effective_spell_cost,
 };
 use engine::game::deck_loading::DeckEntry;
+use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -19,10 +20,12 @@ use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{FlashbackCost, Keyword};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use rand::rngs::SmallRng;
 use rand::SeedableRng;
 
-use super::{find_lethal_line, lethal_priority_action, lethal_prompt_action, LineStep};
+use super::work::Work;
+use super::{ActionAdmission, LethalLine, LineStep};
 use crate::config::{create_config, AiDifficulty, Platform};
 
 const SEAL_OF_FIRE: &str = "Sacrifice this enchantment: It deals 2 damage to any target.";
@@ -95,6 +98,34 @@ fn lava_spike(scenario: &mut GameScenario) -> ObjectId {
         .add_spell_to_hand_from_oracle(P0, "Lava Spike", false, LAVA_SPIKE)
         .with_mana_cost(red(0, 1))
         .id()
+}
+
+/// The searches as a decision outside a loop makes them, with no limit to their work.
+fn find_lethal_line(
+    state: &GameState,
+    ai_player: PlayerId,
+    issued: &[GameAction],
+    admission: ActionAdmission<'_>,
+) -> Option<LethalLine> {
+    super::find_lethal_line(state, ai_player, issued, admission, &Work::unlimited())
+}
+
+fn lethal_priority_action(
+    state: &GameState,
+    ai_player: PlayerId,
+    issued: &[GameAction],
+    admission: ActionAdmission<'_>,
+) -> Option<GameAction> {
+    super::lethal_priority_action(state, ai_player, issued, admission, &Work::unlimited())
+}
+
+fn lethal_prompt_action(
+    state: &GameState,
+    ai_player: PlayerId,
+    issued: &[GameAction],
+    admission: ActionAdmission<'_>,
+) -> Option<GameAction> {
+    super::lethal_prompt_action(state, ai_player, issued, admission, &Work::unlimited())
 }
 
 /// The admission rule the real decision boundary applies (targeted-exchange
@@ -219,6 +250,33 @@ fn seal_seal_rift_takes_the_lethal_pair_not_the_cheap_pair() {
         !(cast.contains(&seal_a) && cast.contains(&seal_b)),
         "two Seals deal 4 and cost the mana Flame Rift needs: {steps:?}"
     );
+}
+
+/// Wherever in the search the work runs out, the engine lists and plays nothing more.
+#[test]
+fn the_search_stops_where_its_work_runs_out() {
+    let mut scenario = scenario(3, 6);
+    seal_in_hand(&mut scenario);
+    seal_in_hand(&mut scenario);
+    flame_rift(&mut scenario);
+    let runner = scenario.build();
+    let issued = flat_priority_actions(runner.state());
+
+    let mut ran_out = 0;
+    let found = (0..).step_by(10).find_map(|most| {
+        let work = Work::new(most);
+        perf_counters::reset();
+        let line =
+            super::find_lethal_line(runner.state(), P0, &issued, &production_admission, &work);
+        let Some(made) = work.made_when_out() else {
+            return line;
+        };
+        assert_eq!(perf_counters::snapshot(), made, "with {most} of work");
+        ran_out += 1;
+        None
+    });
+    assert!(found.is_some());
+    assert!(ran_out > 10, "{ran_out}");
 }
 
 #[test]

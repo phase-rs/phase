@@ -11,8 +11,9 @@ use engine::ai_support::{
     ai_decision_state, build_decision_context, build_decision_context_for_semantic_owner,
     certify_fetch_then_cast, certify_pact_plan, controls_exact_fetchland, is_pact_payment_cast,
     is_targeted_exchange_root, retarget_actions, root_may_yield_adverse_exchange,
-    targeted_exchange_verdict, validated_candidate_actions_for_semantic_owner, AiDecisionContract,
-    TargetedExchangeVerdict, MAX_DIVISION_OFFERS, MAX_DIVISION_SHARES,
+    targeted_exchange_verdict_while, validated_candidate_actions_for_semantic_owner,
+    validated_candidate_actions_while, AiDecisionContract, MayGoOn, TargetedExchangeVerdict,
+    MAX_DIVISION_OFFERS, MAX_DIVISION_SHARES,
 };
 use engine::analysis::decision_template::IterationCount;
 use engine::game::game_object::ObjectIncarnationRefExt;
@@ -60,6 +61,7 @@ use crate::policies::strategy_helpers::{cmp_sacrifice, sacrifice_key};
 use crate::policies::tutor::score_search_choice_selection;
 use crate::policies::{x_payment, PolicyId, PolicyRegistry, PolicyVerdict, XPayment};
 use crate::reach::loop_price::priced_count;
+use crate::reach::work::Work;
 use crate::session::{AiSession, OwedSteps};
 use crate::tactical_gate::{gate_candidates_in_sweep, gate_prepared_candidates};
 use crate::threat_profile::{
@@ -1433,7 +1435,13 @@ pub(crate) fn certified_lethal_priority_action(
         let admission = |state: &GameState, action: &GameAction| {
             root_action_is_admitted(state, ai_player, action)
         };
-        crate::reach::lethal_priority_action(world, ai_player, &issued, &admission)
+        crate::reach::lethal_priority_action(
+            world,
+            ai_player,
+            &issued,
+            &admission,
+            &Work::unlimited(),
+        )
     };
     let k = config.search.determinization_samples;
     if k == 0 {
@@ -1478,7 +1486,13 @@ fn certified_lethal_prompt_action(
         let admission = |state: &GameState, action: &GameAction| {
             root_action_is_admitted(state, ai_player, action)
         };
-        crate::reach::lethal_prompt_action(world, ai_player, &issued, &admission)
+        crate::reach::lethal_prompt_action(
+            world,
+            ai_player,
+            &issued,
+            &admission,
+            &Work::unlimited(),
+        )
     };
     match config.search.determinization_samples {
         0 => answer_in(state),
@@ -1572,18 +1586,29 @@ fn determinized_samples(
 /// `targeted_exchange_verdict`, the old path returned `true` on every root this
 /// one short-circuits.
 fn root_action_is_allowed(state: &GameState, ai_player: PlayerId, action: &GameAction) -> bool {
+    root_action_is_allowed_while(state, ai_player, action, &|_, _| true)
+}
+
+/// [`root_action_is_allowed`] for a caller that limits its work.
+fn root_action_is_allowed_while(
+    state: &GameState,
+    ai_player: PlayerId,
+    action: &GameAction,
+    may_go_on: MayGoOn<'_>,
+) -> bool {
     if !is_targeted_exchange_root(action) {
         return true;
     }
     if !root_may_yield_adverse_exchange(state, action) {
         return true;
     }
-    validated_candidate_actions_for_semantic_owner(state, ai_player)
+    validated_candidate_actions_while(state, ai_player, may_go_on)
         .into_iter()
+        .flatten()
         .find(|candidate| candidate.action.cmp_stable(action).is_eq())
         .map(|candidate| {
             !matches!(
-                targeted_exchange_verdict(state, &candidate),
+                targeted_exchange_verdict_while(state, &candidate, may_go_on),
                 TargetedExchangeVerdict::Reject
             )
         })
@@ -1601,7 +1626,17 @@ pub(crate) fn root_action_is_admitted(
     ai_player: PlayerId,
     action: &GameAction,
 ) -> bool {
-    root_action_is_allowed(state, ai_player, action)
+    root_action_is_admitted_while(state, ai_player, action, &|_, _| true)
+}
+
+/// [`root_action_is_admitted`] for a caller that limits its work.
+pub(crate) fn root_action_is_admitted_while(
+    state: &GameState,
+    ai_player: PlayerId,
+    action: &GameAction,
+    may_go_on: MayGoOn<'_>,
+) -> bool {
+    root_action_is_allowed_while(state, ai_player, action, may_go_on)
         && priority_action_is_allowed_by_loop_guards(state, ai_player, action)
 }
 
@@ -7488,7 +7523,8 @@ mod tests {
     use crate::policies::tests::activation_patience_repro::add_instant_face;
     use crate::session::SubmissionOutcome;
     use engine::ai_support::{
-        ActionMetadata, AiDecisionContext, CandidateAction, CertifiedPactPlan, TacticalClass,
+        targeted_exchange_verdict, ActionMetadata, AiDecisionContext, CandidateAction,
+        CertifiedPactPlan, TacticalClass,
     };
     use engine::database::card_db::CardDatabase;
     use engine::game::deck_loading::{

@@ -8,18 +8,15 @@
 //! that earns an extra turn or a transformation. A play that a line leaves out starts a line of its
 //! own, and the line that needs the most repetitions counts.
 
-use std::cell::Cell;
 use std::collections::{HashSet, VecDeque};
 use std::iter::{zip, Peekable};
 use std::rc::Rc;
 
 use engine::ai_support::{
-    as_if_sized_like, candidate_actions, effect_reads_players, flat_priority_actions,
-    mana_offer_frames, play_changes_something, reaches_others, reads_life, same_but_for_objects,
-    same_objects, trigger_reads_players,
+    as_if_sized_like, effect_reads_players, mana_offer_frames, play_changes_something,
+    reaches_others, reads_life, same_but_for_objects, same_objects, trigger_reads_players,
 };
 use engine::game::casting::{can_activate_ability_now, can_pay_cost_after_auto_tap};
-use engine::game::engine::apply_as_current_for_simulation;
 use engine::game::game_object::GameObject;
 use engine::game::layers::{flush_layers, mark_layers_full};
 use engine::game::mana_abilities::{can_activate_mana_ability_now_gated, ManaActivationGates};
@@ -46,6 +43,7 @@ use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
 use super::sources::x_shard_count;
+use super::work::Work;
 
 /// The most repetitions performed. The largest generic mana cost printed on a tournament-legal
 /// card is {20} (Spawnsire of Ulamog, Avatar Kuruk).
@@ -54,8 +52,9 @@ const MOST_WALKED: usize = 64;
 /// The greatest X tried for an exact match, such as with a mana value.
 const MOST_MATCHED: u32 = 20;
 
-/// The work one offer may cost. An action on a copy of a small game costs about twenty.
-const MOST_WORK: u32 = 76_000;
+/// The work one offer may cost. An action on a copy of a small game costs about fifteen, and a
+/// list of its plays about thirty for each.
+const MOST_WORK: u64 = 80_000;
 
 /// How many frames before the last one walked are kept.
 const KEPT: usize = 8;
@@ -70,50 +69,21 @@ const FIRST_MADE: u64 = 1 << 32;
 /// An offer has something that can't be tried in full; [`priced_count`] says what it gets.
 struct NotInFull;
 
-/// What is left of the work one offer may cost; `None` once something cost more than was left.
-struct Work(Cell<Option<u32>>);
-
-impl Work {
-    fn new() -> Self {
-        Work(Cell::new(Some(MOST_WORK)))
-    }
-
-    fn is_out(&self) -> bool {
-        self.0.get().is_none()
-    }
-
-    fn spend(&self, cost: usize) {
-        let left = self.0.get();
-        self.0
-            .set(left.and_then(|left| left.checked_sub(cost as u32)));
-    }
-
-    /// Makes `action` in `state`. Each object it moves costs more: a player who leaves the game
-    /// takes a hundred along.
-    fn act(&self, state: &mut GameState, action: GameAction) -> Result<(), Stop> {
-        let mana: usize = (state.players.iter().map(|seat| seat.mana_pool.total())).sum();
-        self.spend(16 + state.objects.len() / 50 + state.battlefield.len() / 4 + mana / 50);
-        if self.is_out() {
-            return Err(Stop::Unknown);
-        }
-        let moved = state.zone_changes_this_turn.len();
-        apply_as_current_for_simulation(state, action).map_err(|_| Stop::Refused)?;
-        self.spend(8 * state.zone_changes_this_turn.len().saturating_sub(moved));
-        Ok(())
-    }
-
-    /// Takes what a listing of `state`'s plays or a comparison with it costs.
-    fn look_over(&self, state: &GameState) {
-        self.spend(state.objects.len() / 4 + state.battlefield.len() / 4);
-    }
-}
-
 /// The count at which `player` declares its offer of `most` repetitions, or `None` when it has no
 /// use for one.
 pub(crate) fn priced_count(offer: &GameState, player: PlayerId, most: u32) -> Option<u32> {
-    let work = Work::new();
+    priced_within(&Work::new(MOST_WORK), offer, player, most)
+}
+
+/// [`priced_count`] at no more than `work`.
+pub(crate) fn priced_within(
+    work: &Work,
+    offer: &GameState,
+    player: PlayerId,
+    most: u32,
+) -> Option<u32> {
     let mut goals = Goals::default();
-    let table = Table::of(offer, player, most as usize, &work, &mut goals);
+    let table = Table::of(offer, player, most as usize, work, &mut goals);
     let count = match table.and_then(|table| table.count()) {
         Ok(count) if !work.is_out() => count,
         // The one place that says what an offer not tried in full gets. The goals of a walk that
@@ -129,6 +99,16 @@ pub(crate) fn priced_count(offer: &GameState, player: PlayerId, most: u32) -> Op
 struct Goals(Vec<Vec<LifeGoal>>);
 
 impl Goals {
+    /// Adds those at `frame`, when `work` is enough to judge them all.
+    fn note(&mut self, frame: &GameState, player: PlayerId, work: &Work) -> Result<(), NotInFull> {
+        let goals = life_goals(frame, player, work);
+        if work.is_out() {
+            return Err(NotInFull);
+        }
+        self.0.push(goals);
+        Ok(())
+    }
+
     /// Whether every goal that some count reaches holds after `n` repetitions.
     fn all_hold(&self, n: usize, can_win: bool) -> bool {
         let is_reached =
@@ -144,23 +124,24 @@ impl Goals {
     }
 }
 
-/// `offer` after none and each of `walked` repetitions, performed as they are asked for, each a
-/// start for plays.
+/// `offer` after none and each of `walked` repetitions of `plays` plays of the proposer's, performed
+/// as they are asked for, each a start for plays.
 fn frames<'a>(
     offer: &'a GameState,
     walked: usize,
+    plays: usize,
     work: &'a Work,
 ) -> impl Iterator<Item = GameState> + 'a {
-    (mana_offer_frames(offer).into_iter().flatten())
-        .take(walked + 1)
-        .map(|mut frame| {
-            work.spend(50 + frame.battlefield.len() / 4);
-            work.look_over(&frame);
-            frame.loop_detection = LoopDetectionMode::Off;
-            frame.next_object_id = FIRST_MADE;
-            frame
-        })
-        .take_while(|_| !work.is_out())
+    let mut made = (mana_offer_frames(offer).into_iter().flatten()).take(walked + 1);
+    std::iter::from_fn(move || {
+        work.spend(25 * plays);
+        work.looks_over(offer).then(|| made.next()).flatten()
+    })
+    .map(|mut frame| {
+        frame.loop_detection = LoopDetectionMode::Off;
+        frame.next_object_id = FIRST_MADE;
+        frame
+    })
 }
 
 /// `state` with the mana `player` lacks of `times` what it has at `full`.
@@ -236,6 +217,8 @@ struct Table<'a> {
     /// How many repetitions were walked, and how many the offer has past them.
     walked: usize,
     past: usize,
+    /// How many plays of the proposer's each has.
+    plays: usize,
     /// What each repetition past them changes in each player's life and life lost.
     change: Vec<(i32, u32)>,
     /// The loop's own permanents.
@@ -255,12 +238,13 @@ impl<'a> Table<'a> {
             return Err(NotInFull);
         };
         let walked = most.clamp(1, MOST_WALKED);
-        let mut walk = frames(offer, walked, work);
+        let plays = period.proposer_plays(player, offer).count();
+        let mut walk = frames(offer, walked, plays, work);
         let start = walk.next().ok_or(NotInFull)?;
-        goals.0.push(life_goals(&start, player));
+        goals.note(&start, player, work)?;
         let (mut last, mut kept, mut change) = (start.clone(), VecDeque::new(), Vec::new());
         for frame in walk {
-            goals.0.push(life_goals(&frame, player));
+            goals.note(&frame, player, work)?;
             change = zip(&frame.players, &last.players)
                 .map(|(is, was)| {
                     let lost = is.life_lost_this_turn - was.life_lost_this_turn;
@@ -277,7 +261,7 @@ impl<'a> Table<'a> {
         let mut after = last.clone();
         for _ in walked..most {
             move_life(&mut after, &change, 1);
-            goals.0.push(life_goals(&after, player));
+            goals.note(&after, player, work)?;
         }
         let own = (period.proposer_plays(player, offer)).filter_map(|play| match play {
             GameAction::ActivateAbility { source_id, .. } => Some(source_id),
@@ -295,6 +279,7 @@ impl<'a> Table<'a> {
             kept,
             walked,
             past: most.saturating_sub(walked),
+            plays,
             change,
             own: own.collect(),
         })
@@ -302,7 +287,7 @@ impl<'a> Table<'a> {
 
     /// The frames walked, as they are asked for.
     fn frames(&self) -> impl Iterator<Item = GameState> + '_ {
-        frames(self.offer, self.walked, self.work)
+        frames(self.offer, self.walked, self.plays, self.work)
     }
 
     /// The count that pays for all the proposer has to do with the loop's mana.
@@ -328,19 +313,14 @@ impl<'a> Table<'a> {
     /// `lands`.
     fn has_winning_line(&self, frame: &GameState, lands: &[GameAction]) -> bool {
         let wins = |frame: &GameState| {
-            self.work.look_over(frame);
             let admission = |state: &GameState, action: &GameAction| {
-                crate::search::root_action_is_admitted(state, self.player, action)
+                let may_go_on = |state: &GameState, plays| {
+                    self.work.looks_over(state) && self.work.tries(state, plays)
+                };
+                crate::search::root_action_is_admitted_while(state, self.player, action, &may_go_on)
             };
-            let issued = super::admitted_priority_actions(frame, &admission);
-            let is_tried = |play: &&GameAction| {
-                !matches!(play, GameAction::PlayLand { .. } | GameAction::PassPriority)
-            };
-            let tried = issued.iter().filter(is_tried).count();
-            // For the list above and the search below.
-            self.work.spend(tried * (75 + frame.objects.len() / 6));
-            !self.work.is_out()
-                && super::find_lethal_line(frame, self.player, &issued, &admission).is_some()
+            let issued = self.work.admitted_plays(frame, &admission);
+            super::find_lethal_line(frame, self.player, &issued, &admission, self.work).is_some()
         };
         wins(frame)
             || (lands.iter()).any(|land| (self.replay(frame, [land])).is_some_and(|at| wins(&at)))
@@ -422,10 +402,9 @@ impl<'a> Table<'a> {
     ) -> Option<GameState> {
         let mut at = frame.clone();
         for action in actions {
-            if !can_pay_what_is_asked(&at) {
+            if !can_pay_what_is_asked(&at) || !self.work.act(&mut at, action.clone()) {
                 return None;
             }
-            self.work.act(&mut at, action.clone()).ok()?;
         }
         is_alive(&at, self.player).then_some(at)
     }
@@ -439,8 +418,8 @@ impl<'a> Table<'a> {
     ) -> Result<(), NotInFull> {
         let player = self.player;
         // A goal the line itself brings has no count yet.
-        let goals = |state: &GameState| life_goals(state, player).len();
-        if awaits_life(line, player) || goals(end(line)) > goals(&line[0].state) {
+        let goals = |state: &GameState| life_goals(state, player, self.work).len();
+        if awaits_life(line, player, self.work) || goals(end(line)) > goals(&line[0].state) {
             return Err(NotInFull);
         }
         let actions = || line.iter().flat_map(|played| &played.actions);
@@ -480,12 +459,13 @@ impl<'a> Table<'a> {
             return Err(NotInFull);
         }
         let does_as_later = |frame: &GameState| {
-            self.work.look_over(frame);
-            at(frame).is_some_and(|now| {
-                same_objects(&now, &later, player)
-                    && same_but_for_objects(&now, &later, player)
-                    && zip(due(&now, player), due(&later, player)).all(|(now, later)| now || !later)
-            })
+            self.work.looks_over(frame)
+                && at(frame).is_some_and(|now| {
+                    same_objects(&now, &later, player)
+                        && same_but_for_objects(&now, &later, player)
+                        && zip(due(&now, player), due(&later, player))
+                            .all(|(now, later)| now || !later)
+                })
         };
         if !does_as_later(frame) {
             // What the last frame walked doesn't do yet, only one past it does.
@@ -502,8 +482,7 @@ impl<'a> Table<'a> {
     /// The last frame walked, with `past` more repetitions' change of life.
     fn last_and(&self, past: usize) -> GameState {
         let mut state = self.last.clone();
-        if past > 0 {
-            self.work.look_over(&state);
+        if past > 0 && self.work.looks_over(&state) {
             move_life(&mut state, &self.change, past);
             mark_layers_full(&mut state);
             flush_layers(&mut state);
@@ -563,7 +542,9 @@ impl<'a> Table<'a> {
         let mut answers = Answers::default();
         loop {
             match finish(state, self.player, play.clone(), &mut answers, self.work) {
-                Err(Stop::Unknown) if !pays_for_nothing(state, play) => return Err(NotInFull),
+                Err(Stop::Unknown) if !pays_for_nothing(state, play, self.work) => {
+                    return Err(NotInFull)
+                }
                 Err(Stop::Unpaid) => return Err(NotInFull),
                 Err(_) => {}
                 Ok(made)
@@ -575,7 +556,9 @@ impl<'a> Table<'a> {
                 Ok(mut made) => {
                     made.left = made.state.players[self.player.0 as usize].mana_pool.total();
                     made.state = self.renewed(made.state);
-                    self.work.look_over(&made.state);
+                    if !self.work.looks_over(&made.state) {
+                        return Err(NotInFull);
+                    }
                     // Whose life total to move, of two that cost the same, can't be told.
                     if dearest.as_ref().is_some_and(|other| {
                         made.left == other.left
@@ -644,9 +627,8 @@ impl<'a> Table<'a> {
 
 /// The plays `frame`'s priority offers, with one land of each name.
 fn plays_at(frame: &GameState, work: &Work) -> Vec<GameAction> {
-    work.look_over(frame);
     let mut names = HashSet::new();
-    let mut plays = flat_priority_actions(frame);
+    let mut plays = work.plays(frame);
     plays.retain(|play| match play {
         GameAction::PlayLand { object_id, .. } => names.insert(&frame.objects[object_id].name),
         play => !matches!(play, GameAction::PassPriority),
@@ -671,12 +653,12 @@ fn turn_to_play(state: &GameState, play: &GameAction) -> u8 {
 
 /// CR 116.2a: whether `play` is a land that comes in tapped, so that it pays for nothing, and
 /// nothing else acts on that.
-fn pays_for_nothing(state: &GameState, play: &GameAction) -> bool {
+fn pays_for_nothing(state: &GameState, play: &GameAction, work: &Work) -> bool {
     let GameAction::PlayLand { object_id, .. } = play else {
         return false;
     };
     let mut after = state.clone();
-    if apply_as_current_for_simulation(&mut after, play.clone()).is_err() {
+    if !work.act(&mut after, play.clone()) {
         return false;
     }
     let ordered = match &after.waiting_for {
@@ -812,7 +794,13 @@ fn finish(
     for _ in 0..MOST_ACTIONS {
         made.actions.push(next.clone());
         let (resolves, before) = (next == GameAction::PassPriority, tapped(&made.state));
-        work.act(&mut made.state, next)?;
+        if !work.act(&mut made.state, next) {
+            return Err(if work.is_out() {
+                Stop::Unknown
+            } else {
+                Stop::Refused
+            });
+        }
         // CR 601.2h: costs are paid before anyone passes.
         made.taps |= resolves && tapped(&made.state) > before;
         next = match answer(&made, player, answers, work)? {
@@ -849,7 +837,7 @@ fn answer(
             return is_known.then_some(None).ok_or(Stop::Unknown);
         }
         WaitingFor::Priority { player: seat }
-            if *seat == player || !can_be_answered(state, player) =>
+            if *seat == player || !can_be_answered(state, player, work) =>
         {
             Some(GameAction::PassPriority)
         }
@@ -910,22 +898,20 @@ fn answer(
         WaitingFor::DistributeAmong { .. } | WaitingFor::SearchChoice { .. }
             if !matches!(made.actions[0], GameAction::ChooseX { .. }) =>
         {
-            given(state).next()
+            given(state, work).next()
         }
         WaitingFor::DistributeAmong { .. }
         | WaitingFor::SearchChoice { .. }
         | WaitingFor::ReplacementChoice { .. }
-        | WaitingFor::PhyrexianPayment { .. } => answers.take(given(state).collect()),
+        | WaitingFor::PhyrexianPayment { .. } => answers.take(given(state, work).collect()),
         _ => None,
     };
     answer.map(Some).ok_or(Stop::Unknown)
 }
 
 /// The answers the engine gives to `state`'s prompt, but for taking the play back.
-fn given(state: &GameState) -> impl Iterator<Item = GameAction> {
-    (candidate_actions(state).into_iter())
-        .map(|candidate| candidate.action)
-        .filter(|action| *action != GameAction::CancelCast)
+fn given(state: &GameState, work: &Work) -> impl Iterator<Item = GameAction> {
+    (work.answers(state).into_iter()).filter(|action| *action != GameAction::CancelCast)
 }
 
 /// The target `player` chooses next at `state`, its opponents' first; `None` when an X spell for
@@ -990,7 +976,7 @@ fn can_pay_what_is_asked(state: &GameState) -> bool {
 
 /// CR 117.7: whether an opponent of `player`'s has a permanent whose ability can aim at the top of
 /// the stack.
-fn can_be_answered(state: &GameState, player: PlayerId) -> bool {
+fn can_be_answered(state: &GameState, player: PlayerId, work: &Work) -> bool {
     let Some(top) = state.stack.back() else {
         return false;
     };
@@ -1001,8 +987,9 @@ fn can_be_answered(state: &GameState, player: PlayerId) -> bool {
                 .filter(|ability| ability.kind == AbilityKind::Activated)
                 .filter_map(|ability| ability.effect.target_filter())
                 .any(|aim| {
-                    find_legal_targets(state, aim, object.controller, object.id)
-                        .contains(&TargetRef::Object(top.id))
+                    work.looks_over(state)
+                        && find_legal_targets(state, aim, object.controller, object.id)
+                            .contains(&TargetRef::Object(top.id))
                 })
         })
 }
@@ -1050,7 +1037,7 @@ impl LifeGoal {
 }
 
 /// The life totals that earn `player` the game, an extra turn or a transformation from `frame`.
-fn life_goals(frame: &GameState, player: PlayerId) -> Vec<LifeGoal> {
+fn life_goals(frame: &GameState, player: PlayerId, work: &Work) -> Vec<LifeGoal> {
     let earns = |effect: &Effect| match effect {
         Effect::WinTheGame { .. } => Some(true),
         Effect::ExtraTurn { .. } | Effect::Transform { .. } => Some(false),
@@ -1060,7 +1047,7 @@ fn life_goals(frame: &GameState, player: PlayerId) -> Vec<LifeGoal> {
         .filter_map(|(object, trigger)| {
             let ability = trigger.execute.as_deref()?;
             let wins = (chain(ability).filter_map(|step| earns(&step.effect))).max()?;
-            let holds = due_life_total(frame, object, trigger)?;
+            let holds = due_life_total(frame, object, trigger, work)?;
             Some(LifeGoal { wins, holds })
         })
         .collect()
@@ -1084,10 +1071,12 @@ fn due_life_total(
     frame: &GameState,
     object: &GameObject,
     trigger: &TriggerDefinition,
+    work: &Work,
 ) -> Option<bool> {
     let condition = (trigger.condition.as_ref()).filter(|asked| is_of_life(asked))?;
     let player = object.controller;
-    if !comes_first(frame, player, trigger) {
+    // To judge one may take paying for it on a copy.
+    if !comes_first(frame, player, trigger) || !work.pays(20) {
         return None;
     }
     let payable = match &*trigger.execute.as_deref()?.effect {
@@ -1152,7 +1141,7 @@ fn due(state: &GameState, player: PlayerId) -> Vec<bool> {
 
 /// Whether something of `player`'s that none of `line` could do, but a later step before an
 /// opponent's turn lets it, does something by a life total or life lost.
-fn awaits_life(line: &[Rc<Played>], player: PlayerId) -> bool {
+fn awaits_life(line: &[Rc<Played>], player: PlayerId, work: &Work) -> bool {
     let state = end(line);
     let is_next = comes_next(state, player);
     let own_turn = is_next || state.active_player == player;
@@ -1167,7 +1156,7 @@ fn awaits_life(line: &[Rc<Played>], player: PlayerId) -> bool {
         functions
             && if trigger.mode == TriggerMode::Phase {
                 comes_first(state, player, trigger)
-                    && due_life_total(state, object, trigger).is_none()
+                    && due_life_total(state, object, trigger, work).is_none()
                     && trigger_reads_players(object, trigger)
             } else {
                 attacks && !enters && reads_life(trigger)
@@ -1241,7 +1230,9 @@ fn x_end(state: &GameState, player: PlayerId, most: u32, work: &Work) -> Result<
     // Whether each of `some` is, but for its size, one of `ends`.
     let has_all = |ends: &[End], some: &[End], same_rest: Comparison| {
         let is_same = |a: &GameState, b: &GameState| {
-            work.look_over(a);
+            if !work.looks_over(a) {
+                return false;
+            }
             let sized = as_if_sized_like(b, a);
             lives(a) == lives(b)
                 && same_objects(a, &sized, player)

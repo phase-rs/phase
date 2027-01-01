@@ -2979,6 +2979,8 @@ mod tests {
     /// How often the AI declares the Monolith loop, by the cards it has a use for the mana for.
     mod mana_loop_counts {
         use super::*;
+        use crate::reach::loop_price::priced_within;
+        use crate::reach::work::Work;
         use crate::test_support::shared_integration_card_db;
         use engine::game::effects::attach::attach_to;
         use engine::game::layers::flush_layers;
@@ -3767,6 +3769,60 @@ mod tests {
                 .life(130)
                 .foes(&[126]),
             ]);
+        }
+
+        /// Wherever the work runs out, the search for a win included, the engine lists and plays
+        /// nothing more, and the offer gets its maximum.
+        #[test]
+        fn nothing_is_listed_or_played_once_the_work_is_out() {
+            // Gisela halves P0's damage, so what seems to win is played out at many counts, and
+            // doubles the Shaman's.
+            let hand = &["Blaze", "Fireball", "Devil's Play"];
+            let row = takes(8, &["Mountain"], hand).life(40).foes(&[10]);
+            let offer = row.against(&["Gisela, Blade of Goldnight"]).offer();
+            let mut ran_out = 0;
+            let found = (0..).step_by(300).find_map(|most| {
+                let work = Work::new(most);
+                perf_counters::reset();
+                let count = priced_within(&work, &offer, P0, 18);
+                match work.made_when_out() {
+                    Some(made) => {
+                        assert_eq!(perf_counters::snapshot(), made, "with {most} of work");
+                        assert_eq!(count, Some(18), "with {most} of work");
+                        ran_out += 1;
+                        None
+                    }
+                    None => count,
+                }
+            });
+            assert_eq!(found, Some(8));
+            // Without the plays of the search for a win, it would be half as often.
+            assert!(ran_out > 15, "{ran_out}");
+        }
+
+        /// Whether a fight is a bad one is found by playing it out on copies for each pair of
+        /// creatures, and the work can run out between any two of them.
+        #[test]
+        fn the_work_can_run_out_while_a_fight_is_judged() {
+            // The Shaman and the Wurm survive a fight with each of P0's, and kill it.
+            let row = takes(
+                4,
+                &["Forest", "Grizzly Bears", "Glory Seeker"],
+                &["Prey Upon"],
+            );
+            let offer = row.life(6).against(&["Craw Wurm"]).offer();
+            let copies = |most: u64| {
+                let work = Work::new(most);
+                perf_counters::reset();
+                assert_eq!(priced_within(&work, &offer, P0, 4), Some(4), "{most}");
+                let made = work.made_when_out()?;
+                assert_eq!(perf_counters::snapshot(), made, "with {most} of work");
+                Some(made.state_clone_for_legality)
+            };
+            let made: Vec<_> = (0..1500).step_by(30).map_while(copies).collect();
+            let most_at_once = made.windows(2).map(|two| two[1] - two[0]).max();
+            assert!(made.last() > Some(&20), "{made:?}");
+            assert!(most_at_once < Some(8), "{made:?}");
         }
 
         #[test]
