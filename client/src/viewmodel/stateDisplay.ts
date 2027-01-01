@@ -195,6 +195,7 @@ export const DECISION_BY_VARIANT: Record<WaitingFor["type"], DecisionId> = {
   ChooseGiftRecipient: "choosePlayers",
   ClashCardPlacement: "order",
   PhysicalContest: "contest",
+  AuctionBid: "decide",
   VoteChoice: "voteOrPiles",
   ChooseDungeon: "decide",
   ChooseDungeonRoom: "decide",
