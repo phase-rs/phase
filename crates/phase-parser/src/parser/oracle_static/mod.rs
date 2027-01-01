@@ -156,8 +156,7 @@ mod support {
     pub(super) use super::shared::*;
     pub(super) use super::static_helpers::*;
     pub(super) use super::type_change::{
-        parse_additive_type_clause_modifications,
-        parse_bare_becomes_type_replacement_modifications,
+        parse_additive_type_clause_modifications, parse_bare_type_change_replacement_modifications,
         parse_becomes_type_addition_modifications, parse_enchanted_is_type,
     };
     pub(super) use super::{lower_static_ir, parse_static_line};

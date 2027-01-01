@@ -6668,6 +6668,37 @@ pub(crate) struct CostSelection<'a> {
     pub(crate) chosen: &'a [ObjectId],
 }
 
+/// CR 107.3a + CR 601.2b: payment-time sacrifice listing. Once X is
+/// announced, an X-MV-constrained filter ("Sacrifice an artifact with mana
+/// value X" — Scrap Welder) reads it from the pending ability, so only
+/// matching permanents are offered or accepted; every other filter keeps the
+/// ability-free listing, so payment behavior is otherwise unchanged.
+fn payment_time_sacrifice_candidates(
+    state: &GameState,
+    player: PlayerId,
+    pending: &PendingCast,
+    filter: &TargetFilter,
+) -> Vec<ObjectId> {
+    if pending.ability.chosen_x.is_some()
+        && super::cost_payability::target_filter_has_x_mana_value_constraint(filter)
+    {
+        super::casting::find_eligible_sacrifice_targets_for_ability(
+            state,
+            player,
+            filter,
+            &pending.ability,
+        )
+    } else {
+        super::casting::find_eligible_sacrifice_targets(
+            state,
+            player,
+            pending.object_id,
+            pending.ability.context.granting_object,
+            filter,
+        )
+    }
+}
+
 /// CR 601.2h: Each selected member can satisfy one sacrifice of the total cost.
 fn unreserved_spell_sacrifice_candidates(
     state: &GameState,
@@ -6675,13 +6706,7 @@ fn unreserved_spell_sacrifice_candidates(
     pending: &PendingCast,
     target: &TargetFilter,
 ) -> Vec<ObjectId> {
-    let mut eligible = super::casting::find_eligible_sacrifice_targets(
-        state,
-        player,
-        pending.object_id,
-        pending.ability.context.granting_object,
-        target,
-    );
+    let mut eligible = payment_time_sacrifice_candidates(state, player, pending, target);
     eligible.retain(|id| {
         !pending
             .deferred_sacrificed_permanents
@@ -7010,14 +7035,31 @@ fn validate_deferred_spell_sacrifices_at_commit(
                 "Deferred sacrifice permanent cannot be sacrificed as a cost".to_string(),
             ));
         }
-        if !super::filter::matches_target_filter(
-            state,
-            id,
-            filter,
+        // CR 107.3a: the payment offering reads the announced X
+        // (Nahiri's Sacrifice), so the commit gate must too — otherwise
+        // every offered permanent fails validation. The controller
+        // override keeps "you" reading as the payer, exactly as
+        // `from_source_with_controller` below.
+        let bound_ctx;
+        let unbound_ctx;
+        let ctx = if pending.ability.chosen_x.is_some()
+            && super::cost_payability::target_filter_has_x_mana_value_constraint(filter)
+        {
+            bound_ctx = super::filter::FilterContext::from_ability_with_controller(
+                &pending.ability,
+                player,
+            );
+            &bound_ctx
+        } else {
             // "You" in a cost is the cost's payer (CR 109.5 when paying for a spell or an
             // activated ability).
-            &super::filter::FilterContext::from_source_with_controller(pending.object_id, player),
-        ) {
+            unbound_ctx = super::filter::FilterContext::from_source_with_controller(
+                pending.object_id,
+                player,
+            );
+            &unbound_ctx
+        };
+        if !super::filter::matches_target_filter(state, id, filter, ctx) {
             return Err(EngineError::ActionNotAllowed(
                 "Deferred sacrifice permanent no longer matches the sacrifice cost".to_string(),
             ));
@@ -8189,13 +8231,7 @@ pub(crate) fn handle_sacrifice_for_cost(
             super::casting::arrange_determined_sacrifice_set(state, player, set, chosen)?;
         &arranged_set[..]
     } else {
-        let live = super::casting::find_eligible_sacrifice_targets(
-            state,
-            player,
-            pending.object_id,
-            pending.ability.context.granting_object,
-            &sacrifice.target,
-        );
+        let live = payment_time_sacrifice_candidates(state, player, &pending, &sacrifice.target);
         if chosen.iter().any(|id| !live.contains(id)) {
             return Err(EngineError::ActionNotAllowed(
                 "Selected permanent no longer eligible for sacrifice".into(),
@@ -10527,13 +10563,7 @@ fn surface_next_interactive_activation_cost_leg(
                 ));
             }
         };
-        let eligible = super::casting::find_eligible_sacrifice_targets(
-            state,
-            player,
-            source_id,
-            granting_object,
-            &sacrifice.target,
-        );
+        let eligible = payment_time_sacrifice_candidates(state, player, pending, &sacrifice.target);
         let (min_count, max_count) =
             sacrifice_cost_bounds(&sacrifice.requirement, eligible.len(), None)
                 .expect("exact and variable sacrifices have selection bounds");
@@ -16276,6 +16306,37 @@ fn additional_cost_x_max(
             };
             Some(max.try_into().unwrap_or(u32::MAX))
         }
+        // CR 107.3a + CR 601.2b: X in a sacrifice filter's mana-value bound
+        // ("Sacrifice an artifact with mana value X" — Scrap Welder) is
+        // capped by the greatest mana value among the permanents that can
+        // pay it, mirroring the discard-with-X arm above. The filter is
+        // X-relaxed: before announcement every type-matching permanent is a
+        // candidate, since the payment choice defines X. A variable-count
+        // requirement keeps the count-based cap below (no printed card
+        // combines both X axes).
+        #[expect(clippy::disallowed_methods, reason = "bounds an announced X")]
+        AbilityCost::Sacrifice(cost)
+            if !matches!(cost.requirement, SacrificeRequirement::Variable)
+                && super::cost_payability::target_filter_has_x_mana_value_constraint(
+                    &cost.target,
+                ) =>
+        {
+            let relaxed = super::cost_payability::relax_x_mana_value_constraint(&cost.target);
+            Some(
+                super::casting::find_eligible_sacrifice_targets(
+                    state,
+                    player,
+                    source_id,
+                    granting_object,
+                    &relaxed,
+                )
+                .into_iter()
+                .filter_map(|object_id| state.objects.get(&object_id))
+                .map(|object| object.effective_mana_value())
+                .max()
+                .unwrap_or(0),
+            )
+        }
         AbilityCost::Sacrifice(cost) => match cost.requirement {
             SacrificeRequirement::Variable => {
                 // CR 601.2b: X in an additional sacrifice cost is announced before later target choices.
@@ -16535,7 +16596,9 @@ pub(super) fn activation_cost_needs_x_choice(
 /// announced before payment: a variable counter-removal count (CR 601.2b), a
 /// variable `{E}` amount (CR 107.3a + CR 601.2b, e.g. "Pay X {E}" — Chthonian
 /// Nightmare, issue #1092), or a discard whose count or mana-value filter reads
-/// X (CR 107.3a, e.g. "Discard X cards" — Gix, Yawgmoth Praetor), or a reveal
+/// X (CR 107.3a, e.g. "Discard X cards" — Gix, Yawgmoth Praetor), a sacrifice
+/// whose mana-value filter reads X (CR 107.3a, e.g. "Sacrifice an artifact
+/// with mana value X" — Scrap Welder), or a reveal
 /// whose count is X (CR 107.3a, e.g. "Reveal X red cards from your hand" —
 /// Martyr cycle). `AbilityCost::PayLife`/`PaySpeed` variable amounts
 /// are handled by a separate, older path (`additional_cost_x_max`'s `PayLife`
@@ -16555,6 +16618,12 @@ fn cost_needs_activation_x_announcement(cost: &AbilityCost) -> bool {
                 || filter
                     .as_ref()
                     .is_some_and(super::cost_payability::target_filter_has_x_mana_value_constraint)
+        }
+        // CR 107.3a + CR 601.2b: a sacrifice whose filter bounds mana value
+        // by X ("Sacrifice an artifact with mana value X" — Scrap Welder)
+        // announces X before later target choices, mirroring discard-with-X.
+        AbilityCost::Sacrifice(cost) => {
+            super::cost_payability::target_filter_has_x_mana_value_constraint(&cost.target)
         }
         AbilityCost::Reveal {
             count,
@@ -16595,6 +16664,28 @@ pub(crate) fn activation_cost_is_payable_after_x_choice(
             )
             .len()
                 >= count
+        }
+        // CR 107.3a + CR 601.2b: once X is announced, a sacrifice cost whose
+        // filter bounds mana value by X ("Sacrifice an artifact with mana
+        // value X" — Scrap Welder) must have enough matching permanents
+        // before target selection can proceed, mirroring the discard arm.
+        // Aggregate/All requirements keep the legacy permissive answer (no
+        // printed card combines them with an X filter).
+        AbilityCost::Sacrifice(cost)
+            if super::cost_payability::target_filter_has_x_mana_value_constraint(&cost.target) =>
+        {
+            let eligible = super::casting::find_eligible_sacrifice_targets_for_ability(
+                state,
+                player,
+                &cost.target,
+                ability,
+            );
+            super::casting::sacrifice_cost_bounds(
+                &cost.requirement,
+                eligible.len(),
+                ability.chosen_x,
+            )
+            .is_none_or(|(min_count, _)| eligible.len() >= min_count)
         }
         AbilityCost::Composite { costs } => costs.iter().all(|cost| {
             activation_cost_is_payable_after_x_choice(state, player, source_id, cost, ability)

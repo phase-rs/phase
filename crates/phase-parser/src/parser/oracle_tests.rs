@@ -43456,6 +43456,104 @@ fn parapet_thrasher_destroy_mode_targets_one_artifact_of_the_damaged_opponent() 
     assert!(crate::types::ability::effect_target_slot_filter(&destroy.effect).is_none());
 }
 
+/// CR 608.2c: a same-sentence opposite mass tap-pair under the simultaneity
+/// adverb synthesizes the first leg's exclusion on the second leg (Sands of
+/// Time toggles); the adverb-less pairs (Nature's Will, Thoughtweft Gambit)
+/// stay untouched.
+#[test]
+fn simultaneous_tap_pair_excludes_head_set_only_under_the_adverb() {
+    let sands = parse_oracle_text(
+        "At the beginning of each player's upkeep, that player simultaneously untaps each tapped artifact, creature, and land they control and taps each untapped artifact, creature, and land they control.",
+        "Sands of Time",
+        &[],
+        &["Artifact".into()],
+        &[],
+    );
+    let [trigger] = sands.triggers.as_slice() else {
+        panic!("expected one trigger, got {:?}", sands.triggers);
+    };
+    let head = trigger.execute.as_deref().expect("trigger body");
+    let Effect::SetTapState {
+        scope: EffectScope::All,
+        state: TapStateChange::Untap,
+        ..
+    } = head.effect.as_ref()
+    else {
+        panic!("expected the untap leg, got {:?}", head.effect);
+    };
+    let sub = head.sub_ability.as_deref().expect("second leg");
+    assert_eq!(sub.sub_link, SubAbilityLink::ContinuationStep);
+    let Effect::SetTapState {
+        target,
+        scope,
+        state,
+    } = sub.effect.as_ref()
+    else {
+        panic!("expected the tap leg, got {:?}", sub.effect);
+    };
+    assert_eq!((*scope, *state), (EffectScope::All, TapStateChange::Tap));
+    let TargetFilter::And { filters } = target else {
+        panic!("expected the exclusion wrap, got {target:?}");
+    };
+    assert_eq!(filters.len(), 2);
+    assert!(
+        matches!(&filters[0], TargetFilter::Or { .. }),
+        "the original population is preserved, got {:?}",
+        filters[0]
+    );
+    assert!(
+        matches!(
+            &filters[1],
+            TargetFilter::Not { filter } if matches!(
+                filter.as_ref(),
+                TargetFilter::TrackedSet { id } if id.0 == 0
+            )
+        ),
+        "the second leg excludes the head set, got {:?}",
+        filters[1]
+    );
+
+    // No adverb, no exclusion — sequential execution is already correct.
+    for (name, text, types) in [
+        (
+            "Nature's Will",
+            "Whenever one or more creatures you control deal combat damage to a player, tap all lands that player controls and untap all lands you control.",
+            &["Enchantment".into()] as &[_],
+        ),
+        (
+            "Thoughtweft Gambit",
+            "Tap all creatures your opponents control and untap all creatures you control.",
+            &["Sorcery".into()] as &[_],
+        ),
+    ] {
+        let card = parse_oracle_text(text, name, &[], types, &[]);
+        let head = if name == "Thoughtweft Gambit" {
+            let [ability] = card.abilities.as_slice() else {
+                panic!("expected one ability, got {:?}", card.abilities);
+            };
+            ability
+        } else {
+            let [trigger] = card.triggers.as_slice() else {
+                panic!("expected one trigger, got {:?}", card.triggers);
+            };
+            trigger.execute.as_deref().expect("trigger body")
+        };
+        let sub = head.sub_ability.as_deref().expect("second leg");
+        let Effect::SetTapState { target, .. } = sub.effect.as_ref() else {
+            panic!("expected the second tap leg, got {:?}", sub.effect);
+        };
+        assert!(
+            !crate::types::ability::filter_contains(target, &|filter| {
+                matches!(
+                    filter,
+                    TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. }
+                )
+            }),
+            "{name} carries no adverb, so its second leg must stay untouched: {target:?}"
+        );
+    }
+}
+
 #[test]
 fn mass_reanimation_riders_printed_returns_keep_history_without_duration() {
     use crate::types::ability::{filter_grammar_any, FilterGrammarNode};

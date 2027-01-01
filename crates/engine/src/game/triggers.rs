@@ -21014,7 +21014,10 @@ pub(crate) fn gate_binding_diverges(condition: &AbilityCondition, reader: Bindin
         // reads, and declining costs only the fire-time half.
         | AbilityCondition::TriggerEventTargetDamagedBySourceThisTurn
         | AbilityCondition::TriggerEventTargetExploitedBySource
-        | AbilityCondition::TriggeringSpellTargetsFilter { .. } => true,
+        | AbilityCondition::TriggeringSpellTargetsFilter { .. }
+        // CR 608.2b: reads the resolving ability's frozen legality stamp,
+        // recorded only while that ability resolves — absent at fire time.
+        | AbilityCondition::AllTargetsLegal => true,
 
         // ---- Binds IDENTICALLY on both legs: global, turn-structure, or
         // ---- controller-/source-keyed game state.

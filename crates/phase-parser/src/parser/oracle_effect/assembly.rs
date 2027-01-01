@@ -1754,6 +1754,89 @@ fn bind_chosen_number_anaphor(def: &mut AbilityDefinition, prior: &[AbilityDefin
     }
 }
 
+/// CR 608.2c + CR 701.26a/b: a mass tap/untap leg's direction plus whether its
+/// filter already names a tracked set. `None` for every other instruction,
+/// including pinned/single tap legs (which never re-read a population).
+fn mass_tap_pair_leg(effect: &Effect) -> Option<(TapStateChange, bool)> {
+    let Effect::SetTapState {
+        target,
+        scope: EffectScope::All,
+        state,
+    } = effect
+    else {
+        return None;
+    };
+    let references_tracked_set = crate::types::ability::filter_contains(target, &|filter| {
+        matches!(
+            filter,
+            TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. }
+        )
+    });
+    Some((*state, references_tracked_set))
+}
+
+/// CR 608.2c: exclude a simultaneous tap-pair's first leg from its second.
+///
+/// A same-sentence opposite mass tap-pair under the simultaneity adverb (Sands
+/// of Time: "that player simultaneously untaps each tapped ... and taps each
+/// untapped ...") reads ONE pre-state, but the engine resolves siblings live:
+/// without the exclusion the second leg re-reads the first leg's output and
+/// Sands taps everything instead of toggling. So the second leg's filter gains
+/// `Not(TrackedSet(0))`, naming the first leg's population.
+///
+/// The engine side is entirely existing machinery: a mass tap/untap instruction
+/// snapshots its pre-act population and publishes it when the next instruction
+/// references a tracked set (which the exclusion is — the reference walk
+/// recurses into `Not`), and the sentinel binds the chain set first, so an
+/// empty first leg publishes an empty set and the exclusion removes nothing.
+///
+/// Correct in both orders and for any filter pair, disjoint or overlapping:
+/// the exclusion removes exactly the first leg's matched set from the second
+/// leg's live population, and the first leg's pre-state set is disjoint from
+/// the second leg's pre-state set (tapped vs untapped), so what remains is
+/// exactly the second leg's pre-state population.
+///
+/// The adverb stamp is load-bearing: Nature's Will's and Thoughtweft Gambit's
+/// same-sentence opposite pairs carry no adverb, sequential execution is
+/// already correct for them (disjoint populations), and they stay untouched.
+/// Same-direction pairs never interact (the second leg's tappedness gate cannot
+/// match the first leg's output) and single-scope legs never re-read, so both
+/// decline. Runs longer than two legs keep today's sequential behaviour past
+/// the second leg (the head-unwrapped guard): pairwise exclusion is exact only
+/// for the first pair, and no longer run exists in the corpus.
+fn exclude_simultaneous_pair_head_set(
+    prev: &AbilityDefinition,
+    def: &mut AbilityDefinition,
+    prev_stamped: bool,
+    cur_stamped: bool,
+) {
+    if def.sub_link != SubAbilityLink::ContinuationStep || !(prev_stamped || cur_stamped) {
+        return;
+    }
+    let (Some((prev_state, prev_refs)), Some((state, refs))) = (
+        mass_tap_pair_leg(&prev.effect),
+        mass_tap_pair_leg(&def.effect),
+    ) else {
+        return;
+    };
+    if prev_state == state || prev_refs || refs {
+        return;
+    }
+    if let Effect::SetTapState { target, .. } = def.effect.as_mut() {
+        let current = target.clone();
+        *target = TargetFilter::And {
+            filters: vec![
+                current,
+                TargetFilter::Not {
+                    filter: Box::new(TargetFilter::TrackedSet {
+                        id: crate::types::identifiers::TrackedSetId(0),
+                    }),
+                },
+            ],
+        };
+    }
+}
+
 /// CR 608.2d + CR 603.7b/d/e: WHEN a stamped announcer anaphor will be resolved.
 ///
 /// CR 608.2c binds the clause's anaphor by the rules of English; CR 608.2d then
@@ -3811,6 +3894,20 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 }
             }
         }
+        // CR 608.2c: a simultaneous opposite mass tap-pair's second leg excludes
+        // the first leg's population (Sands of Time toggles instead of tapping
+        // everything). The adverb stamp rides the clause: both grammatical
+        // positions (trailing-subject, sentence-initial) land in the pair's head
+        // chunk, so either half's stamp marks the pair.
+        if let Some(prev) = defs.last() {
+            let prev_stamped = clause_index > 0 && ir.clauses[clause_index - 1].simultaneous_adverb;
+            exclude_simultaneous_pair_head_set(
+                prev,
+                &mut def,
+                prev_stamped,
+                clause_ir.simultaneous_adverb,
+            );
+        }
         // CR 615.5: A "(When|Whenever|If) damage [from a <type> source] is
         // prevented this way, …" rider is printed as its own sentence but is not
         // an independent instruction — its "this way" back-reference binds to the
@@ -5711,6 +5808,11 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // CR 608.2d: gate the whole "if they guessed wrong/right" branch, including
     // any "and ..." continuation steps.
     super::propagate_guess_branch_condition_to_continuations(&mut result);
+    // CR 608.2b: carry a sentence-head "both/all targets are still legal"
+    // gate onto its same-sentence continuation steps (Goblin Welder's
+    // return). Runs on the final tree: only here are the head and its
+    // continuations linked.
+    super::propagate_all_targets_legal_to_continuations(&mut result);
     // CR 110.2 + CR 608.2c: "an opponent gains control of them" — fail closed
     // where the runtime cannot hand control to the chosen player.
     super::fail_closed_chosen_recipient_gain_control(&mut result);

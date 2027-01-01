@@ -2410,10 +2410,10 @@ pub(crate) fn resolve_parent_slot_from_root(
 /// recipients, required defenders, prevention sources, attach operands and
 /// token hosts, gained-control objects, fighters, player slots (including
 /// `effects::resolve_player_for_context_ref`), slot conditions, filter
-/// matching, and every effect subject resolved by
+/// matching, counted sacrifices, and every effect subject resolved by
 /// `effects::resolved_effect_object_ids`. Callers that still read
 /// `resolved_targets`' return for a `ParentTargetSlot` filter
-/// (first object or whole list) bypass it: destroy, bounce, sacrifice, counter,
+/// (first object or whole list) bypass it: destroy, bounce, counter,
 /// put-on-top-or-bottom, exchange control, pair with, change targets, the
 /// damage-replacement filters, gain control's give, and the
 /// `ObjectsShareQuality` / `TargetSharesNameWithOtherExiledThisWay`
@@ -3068,9 +3068,9 @@ pub(crate) fn resolved_object_ids_for_filter_with_context(
         //
         // THE STANDING CONSTRAINT FOR ALL 22 CALL SITES: never hand
         // `effect_object_targets` a pin-filtered slice when the filter may be
-        // `ParentTargetSlot`. `sacrifice.rs` is the one guarded read that can
-        // see one, and it passes the raw `ability.targets` for exactly that
-        // reason.
+        // `ParentTargetSlot`. Counted sacrifices route through this authority
+        // instead of indexing the direct parent's targets, which in a deep
+        // `TargetOnly` chain hold only that link's own announced target.
         TargetFilter::ParentTargetSlot { index } => {
             resolve_live_parent_slot_from_root(state, ability, *index)
                 .and_then(|target| target_ref_object(&target))

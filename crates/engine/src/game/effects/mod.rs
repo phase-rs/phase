@@ -362,6 +362,19 @@ pub(crate) fn resolved_effect_object_ids_with(
     target_filter: &TargetFilter,
     read: crate::game::targeting::ReferentRead,
 ) -> Vec<ObjectId> {
+    // CR 608.2b: a resolve-empty gate (`AllTargetsLegal`) that fails drops
+    // every affecting referent — the instruction still dispatches (its event
+    // fires) but its executors take their existing dropped-referent no-op
+    // paths. `Inform` (CR 608.2h) reads flow through: naming information is
+    // not affecting. Pre-resolution the stamp is empty so the gate reads
+    // true (fail-open, mirroring the live slot authority).
+    if read == crate::game::targeting::ReferentRead::Affect
+        && ability.condition.as_ref().is_some_and(|condition| {
+            condition.resolves_empty_when_false() && !evaluate_condition(condition, state, ability)
+        })
+    {
+        return Vec::new();
+    }
     match target_filter {
         TargetFilter::ParentTargetSlot { .. } => {
             crate::game::targeting::resolved_object_ids_for_filter(state, ability, target_filter)
@@ -12865,6 +12878,7 @@ fn condition_reads_filter_population(
         | AbilityCondition::CompletedDungeon { .. }
         | AbilityCondition::TargetHasKeywordInstead { .. }
         | AbilityCondition::HasObjectTarget
+        | AbilityCondition::AllTargetsLegal
         | AbilityCondition::IsYourTurn
         | AbilityCondition::WasStartingPlayer { .. }
         | AbilityCondition::PlayerAttackedPlayer { .. }
@@ -15952,6 +15966,9 @@ fn should_resolve_subability_on_optional_decline(ability: &ResolvedAbility) -> b
             // CR 601.2c: a presence guard, not a decline-alternative selector —
             // declining the optional effect does not pick a `HasObjectTarget` branch.
             | AbilityCondition::HasObjectTarget
+            // CR 608.2b: a legality gate, not a decline-alternative selector —
+            // declining the optional effect does not pick an `AllTargetsLegal` branch.
+            | AbilityCondition::AllTargetsLegal
             | AbilityCondition::TriggeringSpellTargetsFilter { .. }
             | AbilityCondition::SourceMatchesFilter { .. }
             | AbilityCondition::PostReplacementDamageSourceMatchesFilter { .. }
@@ -33383,7 +33400,11 @@ fn resolve_chain_body(
         _ => {}
     }
     if let Some(ref condition) = ability.condition {
-        if !evaluate_condition(condition, state, ability) {
+        // CR 608.2b: a resolve-empty gate (`AllTargetsLegal`) never skips —
+        // the node resolves and its executors no-op through the referent
+        // authority, so the instruction's event still fires.
+        if !evaluate_condition(condition, state, ability) && !condition.resolves_empty_when_false()
+        {
             // CR 608.2c: A skipped return instruction has a settled empty
             // result. Publish before an independent following instruction can
             // read it. An alternative branch declaring this SAME instruction
@@ -33533,7 +33554,10 @@ fn resolve_chain_body(
                                 .condition
                                 .as_ref()
                                 .is_some_and(|condition| {
-                                    !evaluate_condition(condition, state, &sibling_resolved)
+                                    // CR 608.2b: resolve-empty gates never skip
+                                    // dispatch, here or at the parent-side gate.
+                                    !condition.resolves_empty_when_false()
+                                        && !evaluate_condition(condition, state, &sibling_resolved)
                                         && sibling_resolved.else_ability.is_none()
                                 })
                             {
@@ -37079,7 +37103,10 @@ fn resolve_chain_body(
                         condition,
                         state.last_parent_target_missing_reason,
                     );
-            if !condition_met {
+            // CR 608.2b: a resolve-empty gate (`AllTargetsLegal`) never skips
+            // dispatch — the sub resolves and its executors no-op through the
+            // referent authority, so the instruction's event still fires.
+            if !condition_met && !condition.resolves_empty_when_false() {
                 // CR 608.2c: This parent-side gate skips dispatching the sub
                 // entirely, so its own false-condition path cannot publish the
                 // empty result. Settle it before a later independent sibling
@@ -37189,7 +37216,10 @@ fn resolve_chain_body(
                                 .condition
                                 .as_ref()
                                 .is_some_and(|condition| {
-                                    !evaluate_condition(condition, state, &sibling_resolved)
+                                    // CR 608.2b: resolve-empty gates never skip
+                                    // dispatch, here or at the parent-side gate.
+                                    !condition.resolves_empty_when_false()
+                                        && !evaluate_condition(condition, state, &sibling_resolved)
                                         && sibling_resolved.else_ability.is_none()
                                 })
                             {
@@ -40845,6 +40875,16 @@ fn evaluate_condition_for_reader(
                 .targets
                 .iter()
                 .any(|t| matches!(t, TargetRef::Object(_)))
+        }
+        // CR 608.2b: True iff every declared target is still legal — read from
+        // the carrier's frozen legality stamp, recorded before any instruction
+        // runs. Never live state: an instruction's own zone changes (Goblin
+        // Welder's sacrifice) must not invalidate the siblings the same
+        // sentence gates. An unjudged slot (PassThrough — no binding to be
+        // legal) fails the strict "still legal" reading.
+        AbilityCondition::AllTargetsLegal => {
+            let root = super::targeting::resolving_root_ability(state, ability);
+            root.illegal_target_slots.is_empty() && root.unjudged_target_slots.is_empty()
         }
         // CR 608.2c: Compound condition — all inner conditions must be true.
         AbilityCondition::And { conditions } => conditions

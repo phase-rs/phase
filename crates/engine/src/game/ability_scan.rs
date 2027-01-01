@@ -4818,6 +4818,10 @@ fn scan_ability_condition(x: &AbilityCondition, mode: ScanMode) -> Axes<'_> {
             acc
         }
         AbilityCondition::HasObjectTarget => Axes::NONE,
+        // CR 608.2b: reads only the carrier's frozen legality stamp
+        // (`illegal_target_slots` / `unjudged_target_slots`) — declared-chain
+        // state, no dynamic game-state read.
+        AbilityCondition::AllTargetsLegal => Axes::NONE,
         AbilityCondition::TriggeringSpellTargetsFilter { filter } => {
             let mut acc = Axes {
                 event: true,
@@ -12205,6 +12209,7 @@ fn ability_condition_comparators(condition: &AbilityCondition, out: &mut Vec<Com
         | AbilityCondition::TargetHasKeywordInstead { .. }
         | AbilityCondition::TargetMatchesFilter { .. }
         | AbilityCondition::HasObjectTarget
+        | AbilityCondition::AllTargetsLegal
         | AbilityCondition::TriggeringSpellTargetsFilter { .. }
         | AbilityCondition::SourceMatchesFilter { .. }
         | AbilityCondition::PostReplacementDamageSourceMatchesFilter { .. }

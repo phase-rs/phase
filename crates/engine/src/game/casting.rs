@@ -33842,6 +33842,33 @@ pub fn find_eligible_sacrifice_targets(
     )
 }
 
+/// CR 107.3a + CR 601.2b: post-announcement twin of
+/// [`find_eligible_sacrifice_targets`] — the cost filter reads the announced
+/// X from the pending ability ("Sacrifice an artifact with mana value X" —
+/// Scrap Welder), so only mana-value-X permanents are offered at payment.
+/// Mirrors [`find_eligible_discard_targets_for_ability`].
+pub(crate) fn find_eligible_sacrifice_targets_for_ability(
+    state: &GameState,
+    player: PlayerId,
+    filter: &TargetFilter,
+    ability: &ResolvedAbility,
+) -> Vec<ObjectId> {
+    let ctx = super::filter::FilterContext::from_ability(ability);
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|&id| {
+            state
+                .objects
+                .get(&id)
+                .is_some_and(|obj| obj.controller == player)
+                && super::filter::matches_target_filter(state, id, filter, &ctx)
+                && may_sacrifice_for_cost(state, player, id, None)
+        })
+        .collect()
+}
+
 /// CR 118.3 + CR 601.2h: Activation-time affordability pre-gate. Delegates to
 /// the single affordability authority [`super::costs::can_pay`], which composes
 /// `AbilityCost::is_payable` (the CR 118.3 resource/choice-eligibility gate,

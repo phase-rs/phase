@@ -791,6 +791,29 @@ pub(crate) fn classify_chosen_color_grant(clause_text: &str) -> Option<ChosenCol
     }
 }
 
+/// CR 608.2c: the simultaneity adverb as a whole word. The trailing word
+/// boundary rejects a longer word while leaving any real tail for the caller
+/// (same idiom as [`parse_has_abilities`]).
+fn parse_simultaneity_adverb(input: &str) -> OracleResult<'_, ()> {
+    value((), terminated(tag("simultaneously"), not(alphanumeric1))).parse(input)
+}
+
+/// SINGLE AUTHORITY for whether a clause's printed text carries the
+/// simultaneity adverb — trailing-subject ("that player simultaneously untaps
+/// ..." — Sands of Time, Goblin Welder) or sentence-initial ("Simultaneously
+/// untap ..." — Breaking Wave). Scanned over an explicitly lowercased copy
+/// because clause `source_text` is original-cased and `tag()` is
+/// case-sensitive (same shape as [`classify_chosen_color_grant`]).
+///
+/// This is the same adverb the subject parser strips in
+/// `oracle_effect/subject.rs`; the strip keeps the subject anaphor resolving
+/// identically, while this stamp preserves the chain-level timing signal the
+/// strip erases, for assembly's simultaneous-pair synthesis.
+pub(crate) fn clause_carries_simultaneity_adverb(clause_text: &str) -> bool {
+    let lower = clause_text.to_ascii_lowercase();
+    super::primitives::scan_at_word_boundaries(&lower, parse_simultaneity_adverb).is_some()
+}
+
 /// CR 614.1a + CR 109.1: the parsed "\[other\] `<plural-type>` you control" tail
 /// of a compound damage recipient. A named struct rather than a tuple so both
 /// axes are explicit at every call site.
@@ -1830,6 +1853,34 @@ mod tests {
                 got,
                 *want,
                 "case {} ({input:?}): got {got:?}, want {want:?}",
+                i + 1
+            );
+        }
+    }
+
+    #[test]
+    fn simultaneity_adverb_matches_both_grammatical_positions_as_a_whole_word() {
+        let cases: &[(&str, bool)] = &[
+            (
+                "that player simultaneously untaps each tapped artifact",
+                true,
+            ),
+            ("Simultaneously untap all tapped creatures", true),
+            ("that player simultaneously sacrifices an artifact", true),
+            (
+                "tap all lands that player controls and untap all lands",
+                false,
+            ),
+            ("draw a card", false),
+            // Trailing word boundary: a longer word is not the adverb.
+            ("they act nonsimultaneously", false),
+            ("simultaneouslyx untap all lands", false),
+        ];
+        for (i, (input, want)) in cases.iter().enumerate() {
+            assert_eq!(
+                clause_carries_simultaneity_adverb(input),
+                *want,
+                "case {} ({input:?})",
                 i + 1
             );
         }

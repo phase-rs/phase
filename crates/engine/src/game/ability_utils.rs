@@ -33113,9 +33113,10 @@ mod tests {
 
     /// T13: the narrowed predicate does NOT fire on the object-identity arm
     /// (deferral D1), a bare `DifferentNameFrom{ParentTarget}`, or any player
-    /// reference other than a `ParentTargetController` controller, and DOES
-    /// fire on the three admitted encodings (quantity-Target, SharesQuality{
-    /// ParentTarget}, a `ParentTargetController` controller).
+    /// reference other than the two `ParentTargetController` encodings, and
+    /// DOES fire on the four admitted encodings (quantity-Target,
+    /// SharesQuality{ParentTarget}, a `ParentTargetController` controller,
+    /// `Owned{ParentTargetController}`).
     #[test]
     fn target_filter_binds_prior_target_is_narrow() {
         let identity_and = TargetFilter::And {
@@ -33202,11 +33203,25 @@ mod tests {
             controller: Some(ControllerRef::ParentTargetOwner),
             properties: vec![],
         });
+        // CR 115.1 + CR 601.2c: Goblin Welder's slot B, "target artifact
+        // card in that player's graveyard" — owned by slot A's controller,
+        // resolved through the same `.targets` read as the Mutiny encoding.
         let owned_by_parent_target_controller = TargetFilter::Typed(TypedFilter {
             type_filters: vec![TypeFilter::Card],
             controller: None,
             properties: vec![FilterProp::Owned {
                 controller: ControllerRef::ParentTargetController,
+            }],
+        });
+        assert!(
+            target_filter_binds_prior_target(&owned_by_parent_target_controller),
+            "Owned{{ParentTargetController}} must bind"
+        );
+        let owned_by_opponent = TargetFilter::Typed(TypedFilter {
+            type_filters: vec![TypeFilter::Card],
+            controller: None,
+            properties: vec![FilterProp::Owned {
+                controller: ControllerRef::Opponent,
             }],
         });
         let prior_player = TargetFilter::Typed(TypedFilter {
@@ -33216,10 +33231,7 @@ mod tests {
         });
         for (label, filter) in [
             ("Typed{controller: ParentTargetOwner}", &parent_target_owner),
-            (
-                "Typed{Owned{ParentTargetController}}",
-                &owned_by_parent_target_controller,
-            ),
+            ("Typed{Owned{Opponent}}", &owned_by_opponent),
             (
                 "TargetFilter::ParentTargetController",
                 &TargetFilter::ParentTargetController,
@@ -33228,7 +33240,7 @@ mod tests {
         ] {
             assert!(
                 !target_filter_binds_prior_target(filter),
-                "[{label}] only a ParentTargetController controller binds a prior object slot"
+                "[{label}] only the ParentTargetController encodings bind a prior object slot"
             );
         }
     }

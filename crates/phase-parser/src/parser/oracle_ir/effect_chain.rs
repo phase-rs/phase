@@ -1109,6 +1109,30 @@ pub(crate) struct ClauseIr {
     /// nothing to distribute, including for a clause whose window is trailing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) head_window: Option<Duration>,
+    /// CR 608.2c: this clause's printed text carries the simultaneity adverb
+    /// ("that player simultaneously untaps ..." / "Simultaneously untap ..."),
+    /// DERIVED ONCE from this clause's own verbatim `source_text` at
+    /// `ClauseDraft::push` — the sealed single construction gate, the same
+    /// derivation shape as [`ClauseIr::chosen_color_grant`]. Because EVERY
+    /// `ClauseIr` is minted here, no `.push()` site can forget it, and
+    /// `absorb_clause` RE-DERIVES it from the re-located fragment rather than
+    /// copying it.
+    ///
+    /// The subject parser strips the adverb off the subject anaphor (where it
+    /// has no semantic weight), which erases the chain-level timing signal a
+    /// simultaneous instruction pair needs. This stamp preserves it: assembly's
+    /// simultaneous-pair synthesis reads it to tell Sands of Time's pair
+    /// (adverb present — the second leg must exclude the first leg's
+    /// population) from Nature's Will's and Thoughtweft Gambit's
+    /// same-sentence opposite pairs (no adverb — sequential execution is
+    /// already correct and the parse stays untouched).
+    ///
+    /// FAILURE POLARITY, stated once: `false` means "no adverb found", which
+    /// the consumer treats as sequential, so today's behaviour is preserved
+    /// byte-for-byte. The exclusion is synthesized ONLY on an affirmative
+    /// `true` stamp. A missed clause therefore cannot mis-toggle a pair.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) simultaneous_adverb: bool,
     /// Construction seal: a private field forces all construction through
     /// [`ClauseIrBuilder`], so no call site can mint a clause without identity,
     /// source, disposition, and provenance (Plan 01 §5 construction gate).
@@ -1222,6 +1246,7 @@ impl ClauseIr {
             chosen_color_grant,
             placement,
             head_window,
+            simultaneous_adverb,
             _sealed: _,
         } = self;
         *declares_chosen_clause = None;
@@ -1263,6 +1288,10 @@ impl ClauseIr {
         *chosen_color_grant = None;
         *placement = ClausePlacement::Sibling;
         *head_window = None;
+        // A gap half can never join a simultaneous tap-pair (the synthesis
+        // requires two parsed mass tap/untap instructions), so the stamp resets
+        // with the executable metadata rather than surviving as text trivia.
+        *simultaneous_adverb = false;
     }
 }
 
@@ -2217,6 +2246,10 @@ impl ClauseDraft<'_> {
             chosen_color_grant: crate::parser::oracle_nom::filter::classify_chosen_color_grant(
                 &self.source_text,
             ),
+            simultaneous_adverb:
+                crate::parser::oracle_nom::filter::clause_carries_simultaneity_adverb(
+                    &self.source_text,
+                ),
             declared_player_group: self.declared_player_group,
             placement: self.placement,
             head_window: self.head_window,

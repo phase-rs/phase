@@ -1695,28 +1695,79 @@ pub(crate) fn parse_becomes_type_addition_modifications(
     super::oracle_effect::animation::parse_becomes_type_modifications(descriptor_original)
 }
 
-/// CR 205.1a-b + CR 613.1d: bare "becomes a/an <descriptor>" type-changing
+/// CR 613.1d: the bare replacement-form type-change copula, shared by the
+/// scan and the re-parse in
+/// [`parse_bare_type_change_replacement_modifications`]. "becomes a/an" and
+/// "is a/an" are twin verbs for the same Layer-4 replacement effect, in static
+/// position (Nim Deathmantle: "Equipped creature gets +2/+2, has intimidate,
+/// and is a black Zombie") and in one-shot position (Werewolf Pack Leader:
+/// "Until end of turn, ... and is a Werewolf"), so they share one descriptor
+/// grammar; the additive "in addition to" marker is declined downstream
+/// (owned by the additive path). Returns whether the "is" twin matched, so
+/// the caller can decline the basic-land descriptors the CR 305.7 paths own.
+fn parse_bare_type_change_copula(input: &str) -> OracleResult<'_, bool> {
+    alt((
+        value(false, alt((tag("becomes a "), tag("becomes an ")))),
+        value(true, alt((tag("is a "), tag("is an ")))),
+    ))
+    .parse(input)
+}
+
+/// CR 608.2c + CR 613.1d: whether an "is" copula match sits inside a
+/// condition rather than the instruction payload — "as long as X is a
+/// Goblin card" (Conspicuous Snoop), "if that creature is a Dwarf"
+/// (Tarelily), "that target is a creature" (Meddle). Such copulas test
+/// characteristics; they never issue type changes. The last clause-head
+/// ("as long as", word-boundary "if") wins; the copula is
+/// condition-internal when no clause terminator (comma or period) follows
+/// the head. "becomes" needs no twin guard: static conditions never use it.
+fn parse_condition_clause_head(input: &str) -> OracleResult<'_, ()> {
+    value((), alt((tag("as long as "), tag("if ")))).parse(input)
+}
+
+fn bare_is_copula_in_condition(before_lower: &str) -> bool {
+    let Some((_, _, after_head)) = nom_primitives::scan_last_at_word_boundaries_with_offset(
+        before_lower,
+        parse_condition_clause_head,
+    ) else {
+        return false;
+    };
+    !after_head.contains([',', '.'])
+}
+
+/// CR 205.1a-b + CR 613.1d: bare "becomes/is a/an <descriptor>" type-changing
 /// effects are replacement-form changes. Setting core card types replaces the
 /// previous card-type set except for CR 205.1b's artifact-creature exception;
 /// setting creature subtypes replaces the object's previous creature types.
-pub(crate) fn parse_bare_becomes_type_replacement_modifications(
+pub(crate) fn parse_bare_type_change_replacement_modifications(
     tp: &TextPair<'_>,
 ) -> Vec<ContinuousModification> {
     type VE<'a> = OracleError<'a>;
 
-    let Some((_, tail_lower)) = nom_primitives::scan_split_at_phrase(tp.lower, |i| {
-        alt((
-            tag::<_, _, VE>("becomes a "),
-            tag::<_, _, VE>("becomes an "),
-        ))
-        .parse(i)
-    }) else {
-        return Vec::new();
-    };
-    let Ok::<_, nom::Err<VE<'_>>>((after_article_lower, _)) =
-        alt((tag("becomes a "), tag("becomes an "))).parse(tail_lower)
-    else {
-        return Vec::new();
+    // An "is" copula inside a condition is declined and the scan continues
+    // past it, so a payload copula later in the line still matches. The
+    // "becomes" twin breaks on its first match, preserving its established
+    // single-shot behavior exactly.
+    let mut search_lower = tp.lower;
+    let (after_article_lower, is_copula) = loop {
+        let Some((_, tail_lower)) =
+            nom_primitives::scan_split_at_phrase(search_lower, parse_bare_type_change_copula)
+        else {
+            return Vec::new();
+        };
+        let Ok::<_, nom::Err<VE<'_>>>((after_article_lower, is_copula)) =
+            parse_bare_type_change_copula(tail_lower)
+        else {
+            return Vec::new();
+        };
+        if is_copula {
+            let before_end = tp.lower.len() - tail_lower.len();
+            if bare_is_copula_in_condition(&tp.lower[..before_end]) {
+                search_lower = after_article_lower;
+                continue;
+            }
+        }
+        break (after_article_lower, is_copula);
     };
     let (descriptor_lower, retained_core_type) =
         if let Some((descriptor_lower, retained_core_type)) =
@@ -1744,6 +1795,32 @@ pub(crate) fn parse_bare_becomes_type_replacement_modifications(
     if descriptor_lower.is_empty() {
         return Vec::new();
     }
+    // CR 613.1d: a bare replacement copula clause runs to the sentence end
+    // ("and is a black Zombie." — Nim Deathmantle). A comma inside an `is`
+    // descriptor means the copula sits in a condition ("as long as X is a
+    // Goblin card, ..." — Snoop) or a stripped-condition slice ("...and
+    // that target is a creature, change ..." — Meddle via subject-split
+    // dispatch, whose slice lost the "If" head), never a type-change
+    // payload. `is`-only: static conditions never use "becomes", so the
+    // twin keeps its established single-shot behavior exactly. No
+    // non-additive, non-basic-land, non-reminder payload copula in the
+    // corpus carries a comma descriptor (full-DB diff, 36,406 faces).
+    if is_copula && descriptor_lower.contains(',') {
+        return Vec::new();
+    }
+    // CR 305.7: an "is a/an <basic land type>" descriptor is owned by the
+    // dedicated land-type-change paths (`parse_land_type_change`, the
+    // "enchanted land is a" arm), which emit `SetBasicLandType` (the subtype
+    // + ability swap) rather than the generic subtype replacement. Decline
+    // — using the same list predicate the dedicated path uses. Single-type
+    // forms ("is an Island") defer here; multi-type forms ("is a Mountain,
+    // Forest, and Plains") never reach the predicate because the comma
+    // guard above declines them first. "becomes" keeps its established
+    // behavior: no path splits that copula for basic lands, so declining
+    // it would strand the line as a gap.
+    if is_copula && parse_basic_land_type_list(descriptor_lower).is_some() {
+        return Vec::new();
+    }
 
     let start = tp.lower.len() - after_article_lower.len();
     let end = start + descriptor_lower.len();
@@ -1755,6 +1832,21 @@ pub(crate) fn parse_bare_becomes_type_replacement_modifications(
         return Vec::new();
     };
     let animation_modifications = super::oracle_effect::animation::animation_modifications(&spec);
+    // CR 205.3: the "is" twin must not mint subtypes from card names —
+    // "Enchanted permanent is a Sol Ring" (Ensoul Ring) names a card, not
+    // types, and the animation grammar accepts any capitalized word as a
+    // subtype. Every emitted subtype must be registered; otherwise decline
+    // so the line keeps its honest gap marker. ("becomes" keeps its
+    // established unvalidated behavior.)
+    if is_copula
+        && animation_modifications.iter().any(|modification| {
+            matches!(modification, ContinuousModification::AddSubtype { subtype }
+                if !super::super::oracle_util::parse_subtype(subtype)
+                    .is_some_and(|(_, consumed)| consumed == subtype.len()))
+        })
+    {
+        return Vec::new();
+    }
     if let Some(core_type) = retained_core_type {
         let mut modifications = animation_modifications;
         if !modifications.contains(&ContinuousModification::AddType { core_type }) {

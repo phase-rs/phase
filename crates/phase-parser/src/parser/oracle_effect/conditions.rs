@@ -6714,6 +6714,7 @@ pub(super) fn reads_cast_time_snapshot(condition: &AbilityCondition) -> bool {
         | AbilityCondition::DiscardedCardMatchesFilter { .. }
         | AbilityCondition::IsRingBearer
         | AbilityCondition::HasObjectTarget
+        | AbilityCondition::AllTargetsLegal
         | AbilityCondition::IsYourTurn
         | AbilityCondition::FirstCombatPhaseOfTurn
         | AbilityCondition::FirstEndStepOfTurn
@@ -6757,8 +6758,35 @@ pub(super) fn reads_cast_time_snapshot(condition: &AbilityCondition) -> bool {
     }
 }
 
+/// CR 608.2b: "both/all targets are still legal", with an optional "as this
+/// ability/spell resolves" tail (Goblin Welder). The strict all-legal gate:
+/// unlike the fizzle rule (which counters only when every target is illegal),
+/// a single illegal target blocks the gated instruction. Evaluated against
+/// the carrier's frozen legality stamp, never live state. The singular
+/// "target is still legal" is 608.2b-redundant (all == one) and stays
+/// unmodeled — only the plural subject reaches this production.
+fn parse_all_targets_legal_condition(input: &str) -> OracleResult<'_, AbilityCondition> {
+    let (input, _) = alt((
+        tag("both targets are still legal"),
+        tag("all targets are still legal"),
+    ))
+    .parse(input)?;
+    let (input, _) = opt(alt((
+        tag(" as this ability resolves"),
+        tag(" as this spell resolves"),
+    )))
+    .parse(input)?;
+    Ok((input, AbilityCondition::AllTargetsLegal))
+}
+
 pub(super) fn parse_condition_text(text: &str) -> Option<AbilityCondition> {
     let text = text.trim().trim_end_matches('.');
+
+    if let Some(condition) = nom_parse_lower(&text.to_lowercase(), |input| {
+        all_consuming(parse_all_targets_legal_condition).parse(input)
+    }) {
+        return Some(condition);
+    }
 
     if let Some(condition) = nom_parse_lower(&text.to_lowercase(), |input| {
         all_consuming(parse_target_entered_under_control_condition).parse(input)
@@ -8971,6 +8999,9 @@ pub fn ability_condition_to_static_condition(ac: &AbilityCondition) -> Option<St
         // CR 601.2c + CR 115.1: reads the resolved ability's declared targets;
         // a resolution-flow guard with no continuous-effect (StaticCondition) form.
         | AbilityCondition::HasObjectTarget
+        // CR 608.2b: reads the resolution legality stamp; a resolution-flow
+        // guard with no continuous-effect (StaticCondition) form.
+        | AbilityCondition::AllTargetsLegal
         | AbilityCondition::TriggeringSpellTargetsFilter { .. }
         | AbilityCondition::ZoneChangeObjectMatchesFilter { .. }
         | AbilityCondition::ZoneChangedThisWay { .. }
@@ -17074,6 +17105,31 @@ mod tests {
                 },
                 minimum: 1,
             })
+        );
+    }
+
+    /// CR 608.2b: "both/all targets are still legal" (Goblin Welder) parses
+    /// to the strict all-legal gate, with or without the "as this
+    /// ability/spell resolves" tail. The singular "target is still legal" is
+    /// 608.2b-redundant and stays unmodeled.
+    #[test]
+    fn all_targets_legal_condition_parses_plural_subjects() {
+        for text in [
+            "both targets are still legal as this ability resolves",
+            "both targets are still legal",
+            "all targets are still legal as this spell resolves",
+            "all targets are still legal.",
+        ] {
+            assert_eq!(
+                parse_condition_text(text),
+                Some(AbilityCondition::AllTargetsLegal),
+                "{text} should parse"
+            );
+        }
+        assert_eq!(
+            parse_condition_text("that target is still legal as this spell resolves"),
+            None,
+            "singular target legality is 608.2b-redundant and stays unmodeled"
         );
     }
 

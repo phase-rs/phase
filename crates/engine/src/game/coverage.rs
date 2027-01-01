@@ -5473,6 +5473,7 @@ fn fmt_ability_condition(cond: &AbilityCondition) -> String {
             format!("target has {} (instead)", keyword_label(keyword))
         }
         AbilityCondition::HasObjectTarget => "has an object target".into(),
+        AbilityCondition::AllTargetsLegal => "all targets are still legal".into(),
         AbilityCondition::TargetMatchesFilter {
             filter,
             use_lki: _,
@@ -12484,6 +12485,7 @@ fn extract_ability_condition_features(
         | AbilityCondition::TargetHasKeywordInstead { .. }
         | AbilityCondition::TargetMatchesFilter { .. }
         | AbilityCondition::HasObjectTarget
+        | AbilityCondition::AllTargetsLegal
         | AbilityCondition::TriggeringSpellTargetsFilter { .. }
         | AbilityCondition::SourceMatchesFilter { .. }
         | AbilityCondition::PostReplacementDamageSourceMatchesFilter { .. }
@@ -12965,6 +12967,10 @@ fn condition_feature(cond: &AbilityCondition) -> (&'static str, FeatureSupport) 
         // CR 601.2c + CR 115.1: object-target presence guard — resolved by
         // `evaluate_condition` (effects/mod.rs) against the ability's declared targets.
         AbilityCondition::HasObjectTarget => ("HasObjectTarget", Handled),
+        // CR 608.2b: all-targets legality gate — resolved by
+        // `evaluate_condition` (effects/mod.rs) against the carrier's frozen
+        // legality stamp.
+        AbilityCondition::AllTargetsLegal => ("AllTargetsLegal", Handled),
         AbilityCondition::TargetMatchesFilter { .. } => ("TargetMatchesFilter", Handled),
         AbilityCondition::TriggeringSpellTargetsFilter { .. } => {
             ("TriggeringSpellTargetsFilter", Handled)

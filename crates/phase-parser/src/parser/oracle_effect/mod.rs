@@ -958,6 +958,7 @@ fn condition_compares_only_event_amount(condition: &AbilityCondition) -> bool {
         | AbilityCondition::And { .. }
         | AbilityCondition::Or { .. }
         | AbilityCondition::Not { .. }
+        | AbilityCondition::AllTargetsLegal
         | AbilityCondition::DayNightIsNeither
         | AbilityCondition::DayNightIs { .. }
         | AbilityCondition::AbilityUseCountThisTurn { .. }
@@ -1025,6 +1026,7 @@ fn condition_refs_source_object(condition: &AbilityCondition) -> bool {
         | AbilityCondition::TargetHasKeywordInstead { .. }
         | AbilityCondition::TargetMatchesFilter { .. }
         | AbilityCondition::HasObjectTarget
+        | AbilityCondition::AllTargetsLegal
         | AbilityCondition::TriggeringSpellTargetsFilter { .. }
         | AbilityCondition::PostReplacementDamageSourceMatchesFilter { .. }
         | AbilityCondition::ZoneChangeObjectMatchesFilter { .. }
@@ -1126,6 +1128,7 @@ fn rebind_source_counter_condition(condition: &mut AbilityCondition, to: ObjectS
         | AbilityCondition::SourceLacksKeyword { .. }
         | AbilityCondition::ChosenLabelIs { .. }
         | AbilityCondition::ScopedPlayerMatches { .. }
+        | AbilityCondition::AllTargetsLegal
         | AbilityCondition::PlayerAttackedPlayer { .. } => {}
     }
 }
@@ -3185,6 +3188,38 @@ pub(super) fn propagate_guess_branch_condition_to_continuations(ability: &mut Ab
     }
 }
 
+/// CR 608.2b: a sentence-head "both/all targets are still legal" gate
+/// (Goblin Welder's "If both targets are still legal as this ability
+/// resolves, ... sacrifices ... and returns ...") governs every instruction
+/// of its sentence, but the chunk parser stamps it only on the head clause.
+/// Propagate it down consecutive unconditioned continuation steps so each
+/// instruction resolves empty through the referent authority when any target
+/// is illegal, stopping at the next explicitly-conditioned node and at every
+/// `SequentialSibling` link — a new printed sentence is outside the `If`'s
+/// English scope. Mirrors
+/// `propagate_guess_branch_condition_to_continuations`, with the sentence
+/// stop the guess shape never needs.
+pub(super) fn propagate_all_targets_legal_to_continuations(ability: &mut AbilityDefinition) {
+    if matches!(ability.condition, Some(AbilityCondition::AllTargetsLegal)) {
+        let mut node = ability.sub_ability.as_deref_mut();
+        while let Some(n) = node {
+            if n.condition.is_some()
+                || n.sub_link == crate::types::ability::SubAbilityLink::SequentialSibling
+            {
+                break;
+            }
+            n.condition = Some(AbilityCondition::AllTargetsLegal);
+            node = n.sub_ability.as_deref_mut();
+        }
+    }
+    if let Some(sub) = ability.sub_ability.as_mut() {
+        propagate_all_targets_legal_to_continuations(sub);
+    }
+    if let Some(els) = ability.else_ability.as_mut() {
+        propagate_all_targets_legal_to_continuations(els);
+    }
+}
+
 pub(super) fn rewrite_cost_paid_object_quantities_in_definition(ability: &mut AbilityDefinition) {
     rewrite_cost_paid_object_quantities(&mut ability.effect);
     if let Some(sub_ability) = ability.sub_ability.as_mut() {
@@ -3732,6 +3767,7 @@ fn condition_reads_the_event_subject(condition: &AbilityCondition) -> bool {
         | AbilityCondition::CompletedDungeon { .. }
         | AbilityCondition::TargetHasKeywordInstead { .. }
         | AbilityCondition::HasObjectTarget
+        | AbilityCondition::AllTargetsLegal
         | AbilityCondition::TriggeringSpellTargetsFilter { .. }
         | AbilityCondition::SourceMatchesFilter { .. }
         | AbilityCondition::PostReplacementDamageSourceMatchesFilter { .. }

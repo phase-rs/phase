@@ -84,12 +84,12 @@ use crate::types::zones::Zone;
 use super::super::oracle_target::{
     fold_article_led_type_union, is_object_host_filter, linked_exile_return_mark,
     match_mass_union_separator, parse_anaphoric_target_ref, parse_cards_zone_phrase_head,
-    parse_declared_damage_source_target, parse_definite_parent_reference, parse_event_context_ref,
-    parse_exiled_card_anaphor, parse_fight_target, parse_mass_type_union,
-    parse_return_target_with_syntax, parse_target, parse_target_with_ctx, parse_target_with_syntax,
-    parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, parse_word_bounded,
-    resolve_pronoun_target, resolve_singular_exiled_card_target, starts_with_type_word,
-    TargetSyntax,
+    parse_declared_damage_source_target, parse_definite_parent_reference,
+    parse_demonstrative_player_possessive, parse_event_context_ref, parse_exiled_card_anaphor,
+    parse_fight_target, parse_mass_type_union, parse_return_target_with_syntax, parse_target,
+    parse_target_with_ctx, parse_target_with_syntax, parse_type_phrase_folding,
+    parse_type_phrase_folding_with_ctx, parse_word_bounded, resolve_pronoun_target,
+    resolve_singular_exiled_card_target, starts_with_type_word, TargetSyntax,
 };
 use super::super::oracle_util::{
     contains_possessive, contains_self_or_object_pronoun, merge_or_filters,
@@ -8488,6 +8488,67 @@ fn try_parse_two_targets(rest: &str, ctx: &mut ParseContext) -> Option<ChooseImp
     // duplicated Equipment slot would make "that Equipment" ambiguously match
     // two slots. (No current card declares two separate "target … and target …"
     // heads in one chain; the single-declaration form is the whole class.)
+    //
+    // CR 108.3 + CR 400.3 + CR 608.2c: bind a slot-B "that player's <zone>"
+    // owner anaphor to slot A's controller (Goblin Welder's "target artifact
+    // card in that player's graveyard", where "that player" is the controller
+    // of slot A's "target artifact a player controls"). The zone grammar
+    // deliberately leaves demonstrative possessives unowned
+    // (`ZoneQual::OtherPoss`: "referent is resolved by context upstream") —
+    // this is that upstream site: the only point where both slots AND the
+    // parse context are visible together. Narrowly guarded so every other
+    // "that player" reading keeps its established binding: trigger context
+    // (the event's player), for-each scope (the iterated player — Afterlife
+    // from the Loam / Breach the Multiverse, whose iteration scoping must
+    // stay unowned), a player-typed slot A (the anaphor would name the
+    // player, not a controller), and an already-owned slot B all decline.
+    // Mirrors the subject-path "that player" default (`ParentTargetController`
+    // outside trigger context). Inserted before the zone prop to match the
+    // `[Owned, InZone]` order `owned_zone_props` emits.
+    let mut target_b = target_b;
+    // Anaphor-presence probe on the already-isolated slot-B phrase (not
+    // grammar dispatch — the zone grammar already parsed the suffix; this
+    // binds its owner from cross-target context), reusing the zone
+    // grammar's own demonstrative-possessive combinator as the single
+    // authority for both apostrophe forms.
+    let slot_b_names_that_player = nom_primitives::scan_at_word_boundaries(
+        &target_b_text.to_lowercase(),
+        parse_demonstrative_player_possessive,
+    )
+    .is_some();
+    if ctx.subject.is_none()
+        && !matches!(
+            ctx.relative_player_scope,
+            Some(crate::types::ability::ControllerRef::ScopedPlayer)
+        )
+        && !super::target_filter_can_target_player(&target_a)
+        && slot_b_names_that_player
+    {
+        if let TargetFilter::Typed(tf) = &mut target_b {
+            let has_zone = tf
+                .properties
+                .iter()
+                .any(|p| matches!(p, FilterProp::InZone { .. }));
+            let has_owner = tf.controller.is_some()
+                || tf
+                    .properties
+                    .iter()
+                    .any(|p| matches!(p, FilterProp::Owned { .. }));
+            if has_zone && !has_owner {
+                let owned = FilterProp::Owned {
+                    controller: crate::types::ability::ControllerRef::ParentTargetController,
+                };
+                match tf
+                    .properties
+                    .iter()
+                    .position(|p| matches!(p, FilterProp::InZone { .. }))
+                {
+                    Some(idx) => tf.properties.insert(idx, owned),
+                    None => tf.properties.push(owned),
+                }
+            }
+        }
+    }
     ctx.declared_target_slots = vec![target_a.clone(), target_b.clone()];
 
     let target_a_multi_target = explicit_target_a_multi_target.or_else(|| {
@@ -30380,7 +30441,7 @@ mod tests {
     /// that player's graveyard." must yield two distinct target slots.
     #[test]
     fn parse_choose_two_targets_goblin_welder() {
-        use crate::types::ability::{FilterProp, TypeFilter};
+        use crate::types::ability::{ControllerRef, FilterProp, TypeFilter};
         let text = "choose target artifact a player controls and target artifact card in that player's graveyard";
         let lower = text.to_lowercase();
         let result = parse_choose_ast(text, &lower, &mut ParseContext::default());
@@ -30423,9 +30484,110 @@ mod tests {
                     "target_b should carry FilterProp::InZone(Graveyard); got properties={:?}",
                     tf_b.properties
                 );
+                // CR 108.3 + CR 400.3 + CR 608.2c: "that player's" is the
+                // controller of slot A's artifact — the cross-target owner
+                // anaphor binds `Owned{ParentTargetController}` ahead of the
+                // zone prop (the `[Owned, InZone]` order `owned_zone_props`
+                // emits), so only that player's graveyard offers candidates.
+                let owned_idx = tf_b.properties.iter().position(|p| {
+                    matches!(
+                        p,
+                        FilterProp::Owned {
+                            controller: ControllerRef::ParentTargetController
+                        }
+                    )
+                });
+                let zone_idx = tf_b.properties.iter().position(|p| {
+                    matches!(
+                        p,
+                        FilterProp::InZone {
+                            zone: Zone::Graveyard
+                        }
+                    )
+                });
+                match (owned_idx, zone_idx) {
+                    (Some(owned), Some(zone)) => assert!(
+                        owned < zone,
+                        "Owned should precede InZone; got properties={:?}",
+                        tf_b.properties
+                    ),
+                    _ => panic!(
+                        "target_b should carry Owned{{ParentTargetController}} + InZone(Graveyard); got properties={:?}",
+                        tf_b.properties
+                    ),
+                }
             }
             other => panic!("Expected TwoTargets, got {other:?}"),
         }
+    }
+
+    /// CR 608.2c: the slot-B "that player's <zone>" owner binding declines
+    /// when the anaphor names any other player — trigger context (the event's
+    /// player), for-each scope (the iterated player), or a player-typed slot
+    /// A (the player themselves). Each decliner leaves slot B exactly as the
+    /// zone grammar emitted it: zoned but unowned.
+    #[test]
+    fn parse_choose_two_targets_that_player_zone_declines_other_readings() {
+        use crate::types::ability::{ControllerRef, FilterProp};
+        let text = "choose target artifact a player controls and target artifact card in that player's graveyard";
+        let lower = text.to_lowercase();
+        // Trigger context: `subject` is Some (set exclusively by the trigger
+        // line parser).
+        let mut trigger_ctx = ParseContext {
+            subject: Some(TargetFilter::TriggeringSource),
+            ..ParseContext::default()
+        };
+        // For-each-player scope: the iterated player (Afterlife from the Loam).
+        let mut foreach_ctx = ParseContext {
+            relative_player_scope: Some(ControllerRef::ScopedPlayer),
+            ..ParseContext::default()
+        };
+        for (name, ctx) in [
+            ("trigger", &mut trigger_ctx),
+            ("for-each", &mut foreach_ctx),
+        ] {
+            let result = parse_choose_ast(text, &lower, ctx);
+            let Some(ChooseImperativeAst::TwoTargets { target_b, .. }) = result else {
+                panic!("{name}: expected TwoTargets, got {result:?}");
+            };
+            let TargetFilter::Typed(tf) = target_b.as_ref() else {
+                panic!("{name}: target_b should be Typed, got {target_b:?}");
+            };
+            assert!(
+                tf.properties
+                    .iter()
+                    .any(|p| matches!(p, FilterProp::InZone { .. })),
+                "{name}: slot B should stay zoned; got properties={:?}",
+                tf.properties
+            );
+            assert!(
+                !tf.properties
+                    .iter()
+                    .any(|p| matches!(p, FilterProp::Owned { .. })),
+                "{name}: slot B should stay unowned; got properties={:?}",
+                tf.properties
+            );
+        }
+        // Player-typed slot A: "that player" would name the player, not a
+        // controller, so no controller binding is emitted (shape-only input;
+        // no printed card pairs a player slot with a zone-owner anaphor).
+        let player_text =
+            "choose target player and target artifact card in that player's graveyard";
+        let player_lower = player_text.to_lowercase();
+        let result = parse_choose_ast(player_text, &player_lower, &mut ParseContext::default());
+        let Some(ChooseImperativeAst::TwoTargets { target_b, .. }) = result else {
+            panic!("player-slot-A: expected TwoTargets, got {result:?}");
+        };
+        let TargetFilter::Typed(tf) = target_b.as_ref() else {
+            panic!("player-slot-A: target_b should be Typed, got {target_b:?}");
+        };
+        assert!(
+            !tf.properties
+                .iter()
+                .any(|p| matches!(p, FilterProp::Owned { .. })),
+            "player-slot-A: slot B should stay unowned; got properties={:?}",
+            tf.properties
+        );
     }
 
     /// CR 115.1d + CR 601.2c: cardinality is per printed instance of

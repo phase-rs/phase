@@ -1823,9 +1823,10 @@ pub(super) fn parse_continuous_modifications_for(
     // [core-type]+ in addition to its other types" — delegates to the shared
     // animation type-sequence combinator so one CR-205 type-line decomposes
     // into one AddType/AddSubtype modification per token (not a single
-    // whole-phrase AddSubtype string).
+    // whole-phrase AddSubtype string). The bare-replacement sibling below also
+    // accepts the twin "is a/an" copula (Nim Deathmantle, Werewolf Pack Leader).
     modifications.extend(parse_becomes_type_addition_modifications(&unquoted_tp));
-    modifications.extend(parse_bare_becomes_type_replacement_modifications(
+    modifications.extend(parse_bare_type_change_replacement_modifications(
         &unquoted_tp,
     ));
 
