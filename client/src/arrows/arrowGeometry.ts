@@ -376,8 +376,11 @@ function cross(one: readonly Point[], other: readonly Point[]): boolean {
 function reachesEdge(p: Point, q: Point, { from, bend, tip }: Curve): boolean {
   const [dx, dy] = [q.x - p.x, q.y - p.y];
   // Each of the curve's points, across the edge's line and along it from `p`.
-  const [a0, a1, a2] = [from, bend, tip].map((r) => dx * (r.y - p.y) - dy * (r.x - p.x));
-  const [b0, b1, b2] = [from, bend, tip].map((r) => dx * (r.x - p.x) + dy * (r.y - p.y));
+  const across = (r: Point) => dx * (r.y - p.y) - dy * (r.x - p.x);
+  const along = (r: Point) => dx * (r.x - p.x) + dy * (r.y - p.y);
+  const [a0, a1, a2] = [across(from), across(bend), across(tip)];
+  // A curve stays between its three points: all on one side, it never reaches the line.
+  if ((a0 > 0 && a1 > 0 && a2 > 0) || (a0 < 0 && a1 < 0 && a2 < 0)) return false;
   const square = a0 - 2 * a1 + a2;
   const linear = 2 * (a1 - a0);
   const discriminant = linear * linear - 4 * square * a0;
@@ -388,8 +391,8 @@ function reachesEdge(p: Point, q: Point, { from, bend, tip }: Curve): boolean {
   const length = Math.hypot(dx, dy);
   return [root / square, a0 / root].some((t) => {
     if (!(t >= 0 && t <= 1)) return false;
-    const along = (1 - t) * (1 - t) * b0 + 2 * (1 - t) * t * b1 + t * t * b2;
-    return along >= -ROUNDING * length && along <= (length + ROUNDING) * length;
+    const at = (1 - t) * (1 - t) * along(from) + 2 * (1 - t) * t * along(bend) + t * t * along(tip);
+    return at >= -ROUNDING * length && at <= (length + ROUNDING) * length;
   });
 }
 
