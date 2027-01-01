@@ -30614,7 +30614,8 @@ mod resolving_carrier_settle_tests {
                         crate::game::topology::next_team_passer(state, *player),
                         GameAction::PassPriority,
                     ),
-                    // CR 805.6a: each team draws in seat order.
+                    // CR 805.6a: each team chooses its draw order. Pick the first
+                    // offered seat to keep this test deterministic.
                     WaitingFor::NamedChoice {
                         player, options, ..
                     } => (
