@@ -1187,6 +1187,19 @@ describe("presses and pointers that never drag", () => {
     expect(useUiStore.getState().pendingBlocker).toBeNull();
   });
 
+  it("a finger's lost capture under the mouse's pointer id leaves the press to become a drag", () => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+
+    press(blocker);
+    // Firefox can give the first finger the mouse's id: its lift is not the mouse's.
+    fireEvent.lostPointerCapture(blocker, { pointerId: 1, pointerType: "touch" });
+    act(() => { move(blocker, 40); });
+    expect(mainLine()).not.toBeNull();
+  });
+
   it("a left lift under a held right button ends the press, also when the left goes down again", () => {
     setupBoard();
     renderCards();

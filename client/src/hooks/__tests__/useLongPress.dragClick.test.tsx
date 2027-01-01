@@ -135,10 +135,10 @@ function orders(): Step[][] {
                 const order = blocks.flat();
                 const at = (name: string) => order.findIndex((step) => step.name === name);
                 // What cannot be told apart, and the PR text says so: the lift sent no click, and a finger or pen that
-                // was already down at the lift sends one equal to the drag's own in pointer type and id (as far as it
+                // had lifted before it sends one after it, equal to the drag's own in pointer type and id (as far as it
                 // names them), detail and point, with no new mouse press between.
                 const tapped = at("tap click");
-                if (asTheDrags && own === "none" && at(`${tapType} down`) < at("lift") && tapped > at("lift")) {
+                if (asTheDrags && own === "none" && at(`${tapType} up`) < at("lift") && tapped > at("lift")) {
                   const pressed = order.findIndex((step) => step.name === "second press" || step.name === "right press");
                   if (pressed < 0 || tapped < pressed) continue;
                 }

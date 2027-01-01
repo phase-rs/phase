@@ -110,7 +110,7 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
     };
     const escape = (key: KeyboardEvent) => { if (key.key === "Escape") end(); };
     const press = event.pointerId;
-    const lost = (e: PointerEvent) => { if (e.pointerId === press) end(); };
+    const lost = (e: PointerEvent) => { if (e.pointerId === press && e.pointerType === "mouse") end(); };
     const unsubscribe = useUiStore.subscribe((ui) => { if (!boardOpen(ui, offer)) end(); });
     waiting.current = end;
     window.addEventListener("keydown", escape, true);
