@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject, GameState, SubmitResult, WaitingFor } from "../../../adapter/types.ts";
+import * as choiceDraft from "../../../game/choiceDraft.ts";
 import { toggleBlock, type BlockRooms } from "../../../game/choiceDraft.ts";
 import { abandonPendingDispatches } from "../../../game/dispatch.ts";
 import { ATTACHMENT_CONTROL_ATTRIBUTE } from "../../../game/unTouch.ts";
@@ -1198,6 +1199,41 @@ describe("presses and pointers that never drag", () => {
     fireEvent.lostPointerCapture(blocker, { pointerId: 1, pointerType: "touch" });
     act(() => { move(blocker, 40); });
     expect(mainLine()).not.toBeNull();
+  });
+
+  it("a drag does not ask the offer again on a move, and a changed offer still ends it", () => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+    press(blocker);
+    act(() => { move(blocker, 40); });
+    const asked = vi.spyOn(choiceDraft, "isLiveBlockOffer");
+
+    act(() => { move(blocker, 60); });
+    expect(asked).not.toHaveBeenCalled();
+
+    act(() => { useGameStore.setState({ rewindCount: 1 }); });
+    expect(mainLine()).toBeNull();
+    asked.mockRestore();
+  });
+
+  it.each([
+    { name: "what holds the blocker ends the drag", holds: true },
+    { name: "something else leaves the drag", holds: false },
+  ])("scrolling $name", ({ holds }) => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+    press(blocker);
+    act(() => { move(blocker, 40); });
+    expect(mainLine()).not.toBeNull();
+
+    act(() => { fireEvent.scroll(holds ? blocker.parentElement! : cardEl(ATTACKER_A)); });
+
+    expect(mainLine() === null).toBe(holds);
+    expect(useUiStore.getState().pendingBlocker).toBe(holds ? null : BLOCKER);
   });
 
   it("a left lift under a held right button ends the press, also when the left goes down again", () => {

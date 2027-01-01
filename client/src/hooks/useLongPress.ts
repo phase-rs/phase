@@ -79,15 +79,18 @@ export function useLongPress(
   const stopDragClick = useRef<(() => void) | null>(null);
 
   /** Follows this mouse until its primary button lifts (the last lift is a `pointerup`, one under another held button
-   *  only a `pointermove`), then until any pointer goes down or a finger or pen lifts: the drag's click came with its
-   *  lift, so a later contact is not it. A mouse press before the lift was seen means the lift was missed. */
+   *  only a `pointermove`), then until a pointer or a mouse button goes down or a finger or pen lifts: the drag's
+   *  click came with its lift, so a later contact is not it. A mouse press before the lift was seen means the lift was
+   *  missed. */
   const watchDragLift = useCallback((pointerId: number, card: Element) => {
-    const types = ["pointerdown", "pointermove", "pointerup", "click"] as const;
+    const types = ["pointerdown", "pointermove", "pointerup", "mousedown", "click"] as const;
     const stop = () => {
       for (const type of types) window.removeEventListener(type, follow, true);
       dragClick.current = null;
     };
     const follow = (event: PointerEvent | MouseEvent) => {
+      // A tap can send its compatibility mousedown after the lift, although its own pointer events came before it.
+      if (dragClick.current && event.type === "mousedown") return stop();
       if (!(event instanceof PointerEvent) || event.type === "click") {
         // A lift off the card can send the drag's click to what holds both ends of the press: it has come then.
         if (dragClick.current && event.type === "click" && isDragClick(event, dragClick.current)

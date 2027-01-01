@@ -41,6 +41,7 @@ export function useAimDrag(options: AimOptions) {
     initialPointer: AimPoint,
     scroll: HTMLElement | null,
     alreadyPast: boolean,
+    source: Element | null = null,
   ): boolean => {
     const identity = latest.current.identity;
     const { gameSessionGeneration, waitingFor, viewerInteraction } = useGameStore.getState();
@@ -92,6 +93,7 @@ export function useAimDrag(options: AimOptions) {
       window.removeEventListener("pointercancel", pointerCancel, true);
       window.removeEventListener("pointerdown", secondPointer, true);
       window.removeEventListener("blur", cancel);
+      window.removeEventListener("scroll", scrolled, true);
       if (endsOnLostCapture) window.removeEventListener("lostpointercapture", lostCapture, true);
       if (claimed === null) window.removeEventListener("keydown", key, true);
       document.removeEventListener("visibilitychange", visibility);
@@ -128,7 +130,8 @@ export function useAimDrag(options: AimOptions) {
     const move = (e: PointerEvent) => {
       if (!mine(e)) return;
       // A begun arrow is the primary button's: another button left down does not hold it.
-      if (!fresh() || (alreadyPast && !(e.buttons & 1))) { cancel(); return; }
+      // A begun arrow does not ask `fresh` here: each store change already does, and so does the release.
+      if (alreadyPast ? !(e.buttons & 1) : !fresh()) { cancel(); return; }
       // Another button going down or up is a move without movement: it must not show a card that slid under.
       if (sameAsShown && e.clientX === pointer.x && e.clientY === pointer.y) return;
       pointer = { x: e.clientX, y: e.clientY };
@@ -184,6 +187,8 @@ export function useAimDrag(options: AimOptions) {
       window.removeEventListener("keyup", keyUp, true);
     };
     const visibility = () => { if (document.hidden) cancel(); };
+    // A begun arrow starts at its card: once what holds the card scrolls, that is somewhere else.
+    const scrolled = (e: Event) => { if (source && e.target instanceof Node && e.target.contains(source)) cancel(); };
     const lostCapture = (e: PointerEvent) => { if (mine(e)) cancel(); };
     const unsubscribeGame = useGameStore.subscribe(() => { if (!fresh()) cancel(); });
     const unsubscribeUi = useUiStore.subscribe(() => { if (!fresh()) cancel(); });
@@ -202,6 +207,7 @@ export function useAimDrag(options: AimOptions) {
     window.addEventListener("pointercancel", pointerCancel, true);
     window.addEventListener("pointerdown", secondPointer, true);
     window.addEventListener("blur", cancel);
+    window.addEventListener("scroll", scrolled, true);
     if (endsOnLostCapture) window.addEventListener("lostpointercapture", lostCapture, true);
     window.addEventListener("keydown", key, true);
     document.addEventListener("visibilitychange", visibility);
@@ -222,7 +228,7 @@ export function useAimDrag(options: AimOptions) {
    *  the card gesture hold is taken now, without stopping propagation. */
   const begin = useCallback((origin: AimPoint, event: PointerEvent, card: Element | null): boolean => {
     const pointer = { x: event.clientX, y: event.clientY };
-    return startGesture(origin, event.pointerId, pointer, card?.closest<HTMLElement>("[data-aim-scroll]") ?? null, true);
+    return startGesture(origin, event.pointerId, pointer, card?.closest<HTMLElement>("[data-aim-scroll]") ?? null, true, card);
   }, [startGesture]);
 
   useEffect(() => {

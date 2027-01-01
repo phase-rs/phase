@@ -112,7 +112,8 @@ function orders(): Step[][] {
 
             const tapType = nth++ % 2 ? "touch" : "pen";
             // The mouse's own pointer id, which Firefox can give the first finger, and one of the finger's own.
-            const taps = [MOUSE.pointerId, 7].map((pointerId) => {
+            // A tap sends its compatibility mousedown in the click's own step, unless its press was default-prevented.
+            const taps = [MOUSE.pointerId, 7].flatMap((pointerId) => [true, false].map((down) => {
               const finger = { ...MOUSE, pointerId, pointerType: tapType };
               const tap: Step[] = [
               { name: `${tapType} down`, run: (card) => { fireEvent.pointerDown(card, { ...finger, button: 0, buttons: 1 }); } },
@@ -123,20 +124,23 @@ function orders(): Step[][] {
                 reaches: true,
               },
               ];
+              const blocks = tap.map((step) => [step]);
+              if (down) blocks[2].unshift({ name: "tap mousedown", run: (card) => { fireEvent.mouseDown(card, AT); } });
               // Only a click that says nothing of its own, or only what the mouse's says, can be taken for the drag's.
-              return { tap, asTheDrags: mode === "unnamed" || (mode === "called mouse" && pointerId === MOUSE.pointerId) };
-            });
-            const keyboard: Step[] =
-              [{ name: "keyboard click", run: (card) => click(card, named ? "" : null, -1, 0), reaches: true }];
+              const equal = mode === "unnamed" || (mode === "called mouse" && pointerId === MOUSE.pointerId);
+              return { tap: blocks, asTheDrags: equal && !down };
+            }));
+            const keyboard: Step[][] =
+              [[{ name: "keyboard click", run: (card) => click(card, named ? "" : null, -1, 0), reaches: true }]];
             for (const { tap: other, asTheDrags } of [
               { tap: [], asTheDrags: false }, { tap: keyboard, asTheDrags: false }, ...taps,
             ]) {
-              for (const blocks of interleave(mouse, other.map((step) => [step]))) {
+              for (const blocks of interleave(mouse, other)) {
                 const order = blocks.flat();
                 const at = (name: string) => order.findIndex((step) => step.name === name);
                 // What cannot be told apart, and the PR text says so: the lift sent no click, and a finger or pen that
-                // had lifted before it sends one after it, equal to the drag's own in pointer type and id (as far as it
-                // names them), detail and point, with no new mouse press between.
+                // had lifted before it, and sends no mousedown, sends one after it, equal to the drag's own in pointer
+                // type and id (as far as it names them), detail and point, with no new mouse press between.
                 const tapped = at("tap click");
                 if (asTheDrags && own === "none" && at(`${tapType} up`) < at("lift") && tapped > at("lift")) {
                   const pressed = order.findIndex((step) => step.name === "second press" || step.name === "right press");
