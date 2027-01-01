@@ -1155,11 +1155,12 @@ fn effect_projection(effect: &Effect, scope: &NodeScope) -> Projection {
         | Effect::Cascade
         | Effect::Ripple { .. }
         | Effect::MiracleCast { .. }
-        | Effect::MadnessCast { .. }
-        | Effect::Encore
-        | Effect::Myriad => {
+        | Effect::MadnessCast { .. } => {
             b.vector.casts_this_step += 1;
         }
+        // CR 702.141a + CR 702.116a: encore and myriad create token copies; nothing is cast.
+        // Their tokens are not a mint `resolution_token_mint` models, so they have no axis.
+        Effect::Encore | Effect::Myriad => return Projection::Unmodeled,
         // ----- DRAW family (CR 121.1) -----
         Effect::Draw { count, .. } => {
             let (a, mag) = count_seed(count);
@@ -1634,13 +1635,12 @@ fn trigger_halves(trig: &TriggerDefinition) -> Vec<(AxisKey, Option<&TargetFilte
 fn trigger_axis(trig: &TriggerDefinition) -> Option<AxisKey> {
     match &trig.mode {
         // CR 601.2a: cast triggers (storm, magecraft) consume the cast axis.
-        TriggerMode::SpellCast
-        | TriggerMode::SpellCastOrCopy
-        | TriggerMode::SpellAbilityCast
-        | TriggerMode::SpellAbilityCopy => Some(AxisKey::Casts),
+        TriggerMode::SpellCast | TriggerMode::SpellCastOrCopy | TriggerMode::SpellAbilityCast => {
+            Some(AxisKey::Casts)
+        }
         // CR 707.10: "Whenever you copy a spell" fires only on copies, which are not cast, so a
         // copy trigger consumes the copy axis.
-        TriggerMode::SpellCopy => Some(AxisKey::SpellCopies),
+        TriggerMode::SpellCopy | TriggerMode::SpellAbilityCopy => Some(AxisKey::SpellCopies),
         // CR 601.1a: "playing a card" includes casting it as a spell, so an unqualified play-card
         // trigger consumes the cast axis (its land-play half has no modeled producer axis).
         // CR 601.2a: one limited to a cast origin ("from exile": Klaw, Master of Sound, Prosper,
@@ -6020,6 +6020,10 @@ mod tests {
             BTreeSet::from([AxisKey::SpellCopies])
         );
         assert_eq!(
+            trigger_requirements(&TriggerDefinition::new(TriggerMode::SpellAbilityCopy)),
+            BTreeSet::from([AxisKey::SpellCopies])
+        );
+        assert_eq!(
             trigger_requirements(&TriggerDefinition::new(TriggerMode::SpellCastOrCopy)),
             BTreeSet::from([AxisKey::Casts, AxisKey::SpellCopies])
         );
@@ -6131,6 +6135,121 @@ mod tests {
             assert!(
                 !edge_via(&graph, twincast, consumer, AxisKey::Casts),
                 "Twincast -> {consumer:?}"
+            );
+        }
+    }
+
+    /// A face built from its MTGJSON fields through the full Oracle pipeline, keyword synthesis
+    /// (Encore, Myriad) included.
+    fn oracle_face(card: serde_json::Value) -> CardFace {
+        let atomic: crate::database::mtgjson::AtomicCard =
+            serde_json::from_value(card).expect("an MTGJSON atomic card");
+        crate::database::synthesis::build_oracle_face(&atomic, None)
+    }
+
+    /// CR 702.141a + CR 702.116a + CR 601.1a: encore and myriad create token copies, and
+    /// nothing is cast, so Angel of Indemnity's encore ability and Battle Angels of Tyr's
+    /// myriad trigger give no cast edge into Recycle's "Whenever you play a card" or The
+    /// Endstone's "Whenever you play a land or cast a spell". Memory Plunder's real cast
+    /// (CR 601.2a) edges into both.
+    #[test]
+    fn encore_and_myriad_token_copies_take_no_cast_or_play_edge() {
+        let faces = [
+            parsed_face(MEMORY_PLUNDER, "Memory Plunder", "Instant"),
+            parsed_face(RECYCLE, "Recycle", "Enchantment"),
+            parsed_face(THE_ENDSTONE, "The Endstone", "Artifact"),
+            oracle_face(serde_json::json!({
+                "name": "Angel of Indemnity",
+                "manaCost": "{5}{W}",
+                "colors": ["W"],
+                "colorIdentity": ["W"],
+                "power": "5",
+                "toughness": "5",
+                "text": "Flying, lifelink\nWhen this creature enters, return target permanent card with mana value 4 or less from your graveyard to the battlefield.\nEncore {6}{W}{W} ({6}{W}{W}, Exile this card from your graveyard: For each opponent, create a token copy that attacks that opponent this turn if able. They gain haste. Sacrifice them at the beginning of the next end step. Activate only as a sorcery.)",
+                "layout": "normal",
+                "type": "Creature — Angel Warrior",
+                "types": ["Creature"],
+                "subtypes": ["Angel", "Warrior"],
+                "keywords": ["Encore", "Flying", "Lifelink"],
+                "manaValue": 6.0,
+                "identifiers": {},
+            })),
+            oracle_face(serde_json::json!({
+                "name": "Battle Angels of Tyr",
+                "manaCost": "{2}{W}{W}",
+                "colors": ["W"],
+                "colorIdentity": ["W"],
+                "power": "4",
+                "toughness": "4",
+                "text": "Flying, myriad\nWhenever this creature deals combat damage to a player, draw a card if that player has more cards in hand than each other player. Then you create a Treasure token if that player controls more lands than each other player. Then you gain 3 life if that player has more life than each other player.",
+                "layout": "normal",
+                "type": "Creature — Angel Knight",
+                "types": ["Creature"],
+                "subtypes": ["Angel", "Knight"],
+                "keywords": ["Flying", "Myriad", "Treasure"],
+                "manaValue": 4.0,
+                "identifiers": {},
+            })),
+        ];
+
+        // Reach guards.
+        assert!(
+            matches!(&*faces[0].abilities[0].effect, Effect::CastFromZone { .. }),
+            "got {:?}",
+            faces[0].abilities
+        );
+        let (recycle_i, recycle) = sole_trigger(&faces[1], TriggerMode::PlayCard);
+        assert_eq!(
+            trigger_requirements(recycle),
+            BTreeSet::from([AxisKey::Casts])
+        );
+        let (endstone_i, endstone) = sole_trigger(&faces[2], TriggerMode::PlayCard);
+        assert_eq!(
+            trigger_requirements(endstone),
+            BTreeSet::from([AxisKey::Casts])
+        );
+        let encore_i = faces[3]
+            .abilities
+            .iter()
+            .position(|a| matches!(&*a.effect, Effect::Encore))
+            .unwrap_or_else(|| panic!("got {:?}", faces[3].abilities));
+        let myriad_i = faces[4]
+            .triggers
+            .iter()
+            .position(|t| {
+                t.mode == TriggerMode::Attacks
+                    && t.execute
+                        .as_deref()
+                        .is_some_and(|e| matches!(&*e.effect, Effect::Myriad))
+            })
+            .unwrap_or_else(|| panic!("got {:?}", faces[4].triggers));
+
+        let sources: Vec<AbilitySource> = faces.iter().map(AbilitySource::from).collect();
+        let graph = ability_graph_from_sources(&sources);
+        let at = |source: usize, slot: AbilitySlot| NodeOrigin { source, slot };
+        let plunder = at(0, AbilitySlot::Ability(0));
+        let recycle_node = at(1, AbilitySlot::Trigger(recycle_i));
+        let endstone_node = at(2, AbilitySlot::Trigger(endstone_i));
+        let encore = at(3, AbilitySlot::Ability(encore_i));
+        let myriad = at(4, AbilitySlot::Trigger(myriad_i));
+        node_at(&graph, encore);
+        node_at(&graph, myriad);
+
+        // Positives: a real cast feeds both play-card triggers.
+        assert!(edge_via(&graph, plunder, recycle_node, AxisKey::Casts));
+        assert!(edge_via(&graph, plunder, endstone_node, AxisKey::Casts));
+
+        // Negatives: the token copies are not cast.
+        for (producer, name) in [(encore, "encore"), (myriad, "myriad")] {
+            for consumer in [recycle_node, endstone_node] {
+                assert!(
+                    !edge_via(&graph, producer, consumer, AxisKey::Casts),
+                    "{name} -> {consumer:?}"
+                );
+            }
+            assert!(
+                !node_at(&graph, producer).produces.contains(&AxisKey::Casts),
+                "{name}"
             );
         }
     }
