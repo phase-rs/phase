@@ -234,6 +234,16 @@ describe("chooseBow", () => {
     expect(chooseBow(from, tip, [], [], [])).toBe(0);
   });
 
+  it("gives an arrow that fans out from a shared source the full bend", () => {
+    expect(chooseBow(from, tip, [], [], [], null, true)).toBeCloseTo(fullBow(600));
+  });
+
+  it("counts nothing for a box without an area", () => {
+    const labels: Label[] = [[200, 250, 10, 10], [218, 250, 24, 10], [188, 250, 0, 0]]
+      .map(([x, y, width, height], index) => ({ x, y, width, height, turn: 0, ids: [String(index)] }));
+    expect(chooseBow({ x: 200, y: 400 }, { x: 200, y: 100 }, labels, [], [])).toBeCloseTo(0.3 * fullBow(300));
+  });
+
   it("takes the smallest step round a narrow name on its straight line", () => {
     const label: Label = { x: 200, y: 400, width: 10, height: 10, turn: 0, ids: ["7"] };
     const chosen = chooseBow(from, tip, [label], [], []);
@@ -262,7 +272,7 @@ describe("chooseBow", () => {
     expect(crossed(chosen, [label])).toHaveLength(0);
   });
 
-  it("takes the 80% bend where only that one is clear", () => {
+  it("takes an 80% bend where the smaller ones are not clear", () => {
     const labels: Label[] = [[200, 400, 56], [166, 250, 12], [234, 550, 12]]
       .map(([x, y, width], index) => ({ x, y, width, height: 10, turn: 0, ids: [String(index)] }));
     const chosen = chooseBow(from, tip, labels, [], []);
@@ -280,7 +290,7 @@ describe("chooseBow", () => {
     expect(chooseBow({ x: 200, y: 300 }, { x: 200, y: 400 }, [label], [], [])).toBeCloseTo(-0.3 * fullBow(100));
   });
 
-  it("keeps a clear bend that only comes near the screen's edge between two of its points", () => {
+  it("looks for the screen's edge at the same points of a curve as before", () => {
     // The 60% bend dips 0.004 px into the edge's margin halfway between the points looked at.
     const [start, end] = [{ x: 24.937645, y: 700 }, { x: 26.35698926229508, y: 219 }];
     const label: Label = { x: 105, y: 400, width: 190, height: 10, turn: 0, ids: ["7"] };

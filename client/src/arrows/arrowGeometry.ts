@@ -48,8 +48,9 @@ const LONGEST_BOW = 80;
 const BOW_CHOICES = [0, 0.3, -0.3, 0.6, -0.6, 0.8, -0.8, 1, -1, 1.2, -1.2];
 const BOW_SAMPLES = 60;
 const CROSSING_SAMPLES = 10;
-/** What a bow costs, next to crossing one name: leaving the screen and crossing another arrow. */
-const COST = { edge: 100, arrow: 1.5 };
+/** What a bow costs, next to crossing one name: leaving the screen and crossing another arrow;
+ *  for arrows fanned out from one source, the side and depth of the bend too. */
+const COST = { edge: 100, arrow: 1.5, side: 0.5, depth: 6 };
 const SCREEN_MARGIN = 4;
 /** What rounding may move a point by: an arrow lying along a box's side still meets the box. */
 const ROUNDING = 1e-9;
@@ -401,7 +402,7 @@ function reachesEdge(p: Point, q: Point, { from, bend, tip }: Curve): boolean {
 function meets(shape: readonly Point[], curve: Curve): boolean {
   const next = (i: number) => shape[(i + 1) % shape.length];
   const inside = shape.every((p, i) =>
-    (next(i).x - p.x) * (curve.from.y - p.y) - (next(i).y - p.y) * (curve.from.x - p.x) >= 0);
+    (next(i).x - p.x) * (curve.from.y - p.y) - (next(i).y - p.y) * (curve.from.x - p.x) > 0);
   return inside || shape.some((p, i) => reachesEdge(p, next(i), curve));
 }
 
@@ -430,6 +431,7 @@ export function chooseBow(
   ownIds: readonly string[],
   drawn: readonly Curve[],
   cover: LiveRect | null = null,
+  fanned = false,
 ): number {
   const length = Math.hypot(tip.x - from.x, tip.y - from.y);
   const full = fullBow(length);
@@ -463,7 +465,9 @@ export function chooseBow(
     const middle = middleOf(curve);
     const cost = crossed
       + (leaves ? COST.edge : 0)
-      + drawnMiddles.filter((other) => cross(middle, other)).length * COST.arrow;
+      + drawnMiddles.filter((other) => cross(middle, other)).length * COST.arrow
+      // Arrows from one source run side by side when straight: they fan out as full bends.
+      + (fanned ? (choice < 0 ? COST.side : 0) + Math.abs(Math.abs(choice) - 1) * full * COST.depth : 0);
     if (cost < best.cost) best = { bow, cost };
   }
   return best.bow;

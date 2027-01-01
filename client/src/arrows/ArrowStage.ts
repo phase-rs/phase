@@ -586,7 +586,8 @@ export class ArrowStage {
   private bowFor(relation: ArrowRelation, start: Point, end: Point, labels: readonly Label[]): number {
     const drawn = [...this.arrows.values()].flatMap(({ leaving, born, bow, from, to }) =>
       (!leaving && born !== null && from.point && to.point ? [curveOf(from.point, to.point, bow)] : []));
-    return chooseBow(start, end, labels, (relation.objectIds ?? []).map(String), drawn, this.cover?.rect);
+    const fanned = [...this.arrows.values()].filter((other) => !other.leaving && other.relation.from[0] === relation.from[0]).length > 1;
+    return chooseBow(start, end, labels, (relation.objectIds ?? []).map(String), drawn, this.cover?.rect, fanned);
   }
 
   private strengthOf(arrow: Arrow, { focus, damageDone }: StageInput, now: number): number {

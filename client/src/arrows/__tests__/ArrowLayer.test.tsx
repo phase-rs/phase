@@ -883,21 +883,36 @@ describe("ArrowLayer", () => {
     const SPELL = 7;
     const TARGET = 101;
 
-    function spell(targetX = 500) {
+    function spell(targetX = 500, ...others: number[]) {
       const panel = document.body.appendChild(document.createElement("div"));
       panel.dataset.stackPanel = "";
       boxes.set(panel, new DOMRect(500, 80, 160, 220));
       const row = panel.appendChild(document.createElement("div"));
       row.dataset.stackEntry = String(SPELL);
       boxes.set(row, new DOMRect(500, 100, 160, 40));
-      place("objectId", TARGET, targetX, 500);
+      const targets = [targetX, ...others].map((x, index) => {
+        place("objectId", TARGET + index, x, 500);
+        return { target: { Object: TARGET + index }, label: "Test Target" };
+      });
       const relations = targetRelations([buildStackEntry({ id: SPELL, source_id: SPELL })], {
-        details: { [SPELL]: { source_name: "Test Spell", kind_label: "Spell", targets: [{ target: { Object: TARGET }, label: "Test Target" }] } },
+        details: { [SPELL]: { source_name: "Test Spell", kind_label: "Spell", targets } },
         objects: buildObjectMap(buildGameObject({ name: "Test Target", id: TARGET, controller: 0, zone: "Battlefield" })),
         activeEntryId: SPELL, held: new Set(), representatives: new Map(),
       });
       render(<ArrowPlane level="z-10" cover="[data-stack-panel]" relations={relations} focus={null} striking={false} run={null} damageDone={false} />);
     }
+
+    it("fans out when one spell has two targets in a row", () => {
+      spell(300, 100);
+      settle();
+      const halfway = (key: string) => {
+        const line = arrow(key)!.querySelector("[data-arrow-line]")!.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
+        return { x: 0.25 * line[0] + 0.5 * line[2] + 0.25 * line[4], y: 0.25 * line[1] + 0.5 * line[3] + 0.25 * line[5] };
+      };
+      for (const key of ["7-0", "7-1"]) expect(Math.abs(bend(key))).toBeGreaterThan(0.02);
+      const [near, far] = [halfway("7-0"), halfway("7-1")];
+      expect(Math.hypot(near.x - far.x, near.y - far.y)).toBeGreaterThan(30);
+    });
 
     it("is straight when nothing is in its way", () => {
       spell();
