@@ -4,14 +4,13 @@ import { getSeatColor } from "../hooks/useSeatColor.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { skipsDrawMotion, subscribeDrawMotion } from "./cardFlightTiming.ts";
-import { liftTileParts } from "./cardTurn.ts";
 
 const MUTATE_GOLD = "#ffd66e";
 
 const glows = new Map<ObjectId, {
   key: number; controller: number; incarnation: number | undefined;
   style: { color: string; animationDuration: string };
-  start: (node: HTMLSpanElement | null) => void | (() => void);
+  start: (node: HTMLSpanElement | null) => void;
   stopCopies: () => void;
 }>();
 const copyGlow = new WeakMap<Element, (copy: HTMLElement) => void>();
@@ -53,7 +52,7 @@ useGameStore.subscribe((next, previous) => {
     const multiplier = pace();
     if (multiplier) for (const event of reports) {
       if (event.type !== "ControllerChanged" && event.type !== "Mutated") continue;
-      // A mutate merge (CR 702.140c): the surviving creature glows gold and pulses once.
+      // A mutate merge (CR 702.140c): the surviving creature glows gold.
       const mutated = event.type === "Mutated";
       const id = event.type === "Mutated" ? event.data.merged_id : event.data.object_id;
       // A later merge takes over from a running glow; a control report does not.
@@ -79,12 +78,7 @@ useGameStore.subscribe((next, previous) => {
         key: ++glowSequence, controller: after.controller, incarnation: after.incarnation,
         style: { color: mutated ? MUTATE_GOLD : getSeatColor(after.controller, next.gameState?.seat_order), animationDuration: `${duration}ms` },
         start(node: HTMLSpanElement | null) {
-          if (!node) return;
-          setPhase(node);
-          copyGlow.set(node, carry);
-          const lift = mutated && node.parentElement ? liftTileParts(node.parentElement, duration) : [];
-          if (typeof startTime === "number") for (const animation of lift) animation.startTime = startTime;
-          return () => lift.forEach((animation) => animation.cancel());
+          if (node) { setPhase(node); copyGlow.set(node, carry); }
         },
         stopCopies() { copies?.forEach((copy) => copy.remove()); copies = undefined; },
       };
