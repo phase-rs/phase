@@ -48082,6 +48082,116 @@ mod issue_4548_full_create_tests {
         .expect("the budget task");
     }
 
+    /// A return parked before its identity read keeps its place: a released game goes to it and the sweep defers.
+    #[tokio::test]
+    async fn a_contended_return_keeps_its_place_across_the_identity_read() {
+        let (url, server, _dir, app) = spawn_full_mode_server().await;
+        timed(server, async {
+            let mut room = host_room(&url, 2, true, None).await;
+            let mut guest = connect_and_hello(url.clone()).await;
+            let ServerMessage::GameStarted { .. } =
+                send_and_reply(&mut guest, &password_join(&room.code, None, None)).await
+            else {
+                panic!("expected the guest's GameStarted");
+            };
+            app.sessions.lock().await.reconnect.grace_period = UNLAPSING_FULL_GRACE;
+            drop(guest);
+            await_seat_departed(&app, &room.code, 1).await;
+            lapse_full_seat(&app, &room.code, PlayerId(1)).await;
+            drop(room.host.take().expect("host socket"));
+            await_seat_departed(&app, &room.code, 0).await;
+
+            let handle = app
+                .sessions
+                .lock()
+                .await
+                .session(&room.code)
+                .expect("session");
+            let holder = handle.clone().lock_owned().await;
+            let identity = app.context.socket_hooks.arm_identity_read();
+            let mut returning = connect_and_hello(url.clone()).await;
+            send_test_message(&mut returning, &room.reconnect(), false).await;
+            tokio::time::timeout(Duration::from_secs(20), identity.entered.notified())
+                .await
+                .expect("the identity read, reached while the game is held");
+            drop(holder);
+            assert!(
+                handle.try_lock().is_err(),
+                "the released game goes to the queued return"
+            );
+
+            full_grace_sweep(&app).await;
+            assert!(app.sessions.lock().await.contains_game(&room.code));
+            assert!(app
+                .game_db
+                .full_terminal_display(&room.code, None)
+                .unwrap()
+                .is_none());
+
+            identity.release.notify_one();
+            let ServerMessage::GameStarted { your_player, .. } =
+                settled_reply(&mut returning).await
+            else {
+                panic!("expected the reconnect's GameStarted");
+            };
+            assert_eq!(your_player, PlayerId(0));
+        })
+        .await;
+    }
+
+    /// While one ordinary game's result is being written, another expired game's lease is free.
+    #[tokio::test]
+    async fn the_sweep_holds_one_ordinary_game_at_a_time() {
+        let (url, server, _dir, app) = spawn_full_mode_server().await;
+        timed(server, async {
+            let room_a = host_room(&url, 2, true, None).await;
+            let room_b = host_room(&url, 2, true, None).await;
+            let mut guests = Vec::new();
+            for code in [&room_a.code, &room_b.code] {
+                let mut guest = connect_and_hello(url.clone()).await;
+                let ServerMessage::GameStarted { .. } =
+                    send_and_reply(&mut guest, &password_join(code, None, None)).await
+                else {
+                    panic!("expected the guest's GameStarted");
+                };
+                guests.push(guest);
+            }
+            app.sessions.lock().await.reconnect.grace_period = UNLAPSING_FULL_GRACE;
+            drop(guests);
+            for code in [&room_a.code, &room_b.code] {
+                await_seat_departed(&app, code, 1).await;
+                lapse_full_seat(&app, code, PlayerId(1)).await;
+            }
+
+            let mut parked = park_first_terminal_commit(&app);
+            let sweep = tokio::spawn({
+                let app = app.clone();
+                async move { full_grace_sweep(&app).await }
+            });
+            tokio::time::timeout(Duration::from_secs(20), parked.entered.notified())
+                .await
+                .expect("the sweep's parked commit");
+            let other = if parked.parked_key() == room_a.full_key {
+                &room_b.code
+            } else {
+                &room_a.code
+            };
+            {
+                let handle = app.sessions.lock().await.session(other).expect("session");
+                assert!(
+                    handle.try_lock().is_ok(),
+                    "the other expired game's lease is free while one commit is parked"
+                );
+            }
+            parked.release();
+            sweep.await.expect("sweep");
+            for code in [&room_a.code, &room_b.code] {
+                assert!(!app.sessions.lock().await.contains_game(code));
+            }
+        })
+        .await;
+    }
+
     /// A draft-bound game releases its lease before its terminal commit, so the handle is lockable while parked.
     #[tokio::test]
     async fn a_draft_bound_games_terminal_commit_releases_its_lease() {
