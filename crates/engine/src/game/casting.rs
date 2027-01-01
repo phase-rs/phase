@@ -28702,7 +28702,7 @@ fn can_cast_prepared_now(
                     prepared.object_id,
                     &residual,
                     &prepared.mana_cost,
-                    search,
+                    &copies,
                     beside_residual_payable,
                 ) {
                     None => return false,
@@ -29007,6 +29007,7 @@ fn can_cast_prepared_now(
             player,
             prepared.object_id,
             owed,
+            &copies,
             |held| beside_residual_payable(held, search),
         ),
         None => prepared_mana_is_payable(state, player, prepared, probe, unheld_use),

@@ -1370,7 +1370,14 @@ fn declaration_offerable_with_payment_root(
     };
     let payable = |probe: &GameState| {
         if owes_permanent {
-            mana_payable_beside_residual(probe, player, pending.object_id, &owed, mana_payable)
+            mana_payable_beside_residual(
+                probe,
+                player,
+                pending.object_id,
+                &owed,
+                &copies,
+                mana_payable,
+            )
         } else {
             mana_payable(probe)
         }
@@ -4097,6 +4104,7 @@ fn reserved_alternative_verdict_with_budget(
         return ReservationVerdict::Witness;
     }
     let mana_sources = permanents_that_can_fund_mana(state, player, object_id);
+    let unheld = std::cell::OnceCell::new();
     let mut held = Vec::new();
     let mut explored = 0;
     match assign_reserved_legs(
@@ -4105,7 +4113,10 @@ fn reserved_alternative_verdict_with_budget(
         &mut held,
         &mut explored,
         budget,
-        &payable,
+        &|objects| {
+            // Without copies left, a "no" with nothing held settles every assignment left.
+            (copies.get() > 0 || *unheld.get_or_init(|| payable(&[]))) && payable(objects)
+        },
     ) {
         Some(true) => ReservationVerdict::Witness,
         Some(false) => ReservationVerdict::Rejected,
@@ -4133,12 +4144,14 @@ pub(super) fn residual_battlefield_legs(
 /// part, is held.
 ///
 /// Holding a permanent never adds mana, so a search past [`CARD_HOLD_PROBE_BUDGET`]
-/// answers as with nothing held; the real payment decides.
+/// answers as with nothing held; the real payment decides. Once `copies`, the payment
+/// search's, are gone, a "no" with nothing held settles every choice left.
 pub(super) fn mana_payable_beside_residual(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
     residual: &AbilityCost,
+    copies: &std::cell::Cell<u32>,
     mana_payable: impl Fn(&GameState) -> bool,
 ) -> bool {
     let mut legs = residual_battlefield_legs(state, player, object_id, residual);
@@ -4147,6 +4160,8 @@ pub(super) fn mana_payable_beside_residual(
         leg.candidates = super::casting::distinct_choices(state, &leg.candidates, needed);
     }
     let mana_sources = permanents_that_can_fund_mana(state, player, object_id);
+    let unheld = std::cell::OnceCell::new();
+    let payable_unheld = || *unheld.get_or_init(|| mana_payable(state));
     assign_reserved_legs(
         &legs,
         &|id| !mana_sources.contains(&id),
@@ -4155,7 +4170,10 @@ pub(super) fn mana_payable_beside_residual(
         CARD_HOLD_PROBE_BUDGET,
         &|objects| {
             if objects.iter().all(|(id, _)| !mana_sources.contains(id)) {
-                return mana_payable(state);
+                return payable_unheld();
+            }
+            if copies.get() == 0 && !payable_unheld() {
+                return false;
             }
             let reserved = super::casting::PaymentReservation {
                 objects,
@@ -4165,7 +4183,7 @@ pub(super) fn mana_payable_beside_residual(
                 .is_some_and(|held| mana_payable(&held))
         },
     )
-    .unwrap_or_else(|| mana_payable(state))
+    .unwrap_or_else(payable_unheld)
 }
 
 /// CR 601.2g + CR 601.2h: whether mana abilities used before costs are paid can make
@@ -4181,7 +4199,7 @@ pub(super) fn mana_window_frees_residual<'a>(
     object_id: ObjectId,
     residual: &AbilityCost,
     mana_cost: &ManaCost,
-    search_use: CapacityUse<'a>,
+    copies: &'a std::cell::Cell<u32>,
     mana_payable: impl Fn(&GameState, CapacityUse) -> bool,
 ) -> Option<CapacityUse<'a>> {
     let legs = match residual {
@@ -4245,11 +4263,11 @@ pub(super) fn mana_window_frees_residual<'a>(
             let capacity_use =
                 match residual_battlefield_legs(&next, player, object_id, residual).len() {
                     0 => CapacityUse::RepeatedSum,
-                    _ => search_use,
+                    _ => CapacityUse::PaymentSearch(copies),
                 };
             let payable = |board: &GameState| mana_payable(board, capacity_use);
             if residual.is_payable_for_spell(&next, player, object_id)
-                && mana_payable_beside_residual(&next, player, object_id, residual, payable)
+                && mana_payable_beside_residual(&next, player, object_id, residual, copies, payable)
             {
                 return Some(capacity_use);
             }

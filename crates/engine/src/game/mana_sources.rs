@@ -5721,14 +5721,21 @@ impl CountableMana {
             if !options.iter().any(|color| colors.contains(color)) {
                 return 0;
             }
+            let of_them = |made: &[ManaColor]| -> u32 {
+                let made = made.iter().map(|color| ManaType::from(*color));
+                made.filter(|color| colors.contains(color)).count() as u32
+            };
             let made = match produced {
-                ManaProduction::Fixed { colors, .. } => colors.len() as u32,
+                ManaProduction::Fixed { colors: made, .. } => of_them(made),
                 ManaProduction::Mixed {
                     colorless_count,
-                    colors,
-                } => colors.len() as u32 + colorless_count,
+                    colors: made,
+                } => {
+                    let colorless = colors.contains(&ManaType::Colorless);
+                    of_them(made) + if colorless { *colorless_count } else { 0 }
+                }
                 ManaProduction::ChoiceAmongCombinations { options } => {
-                    options.iter().map(Vec::len).max().unwrap_or(0) as u32
+                    options.iter().map(|made| of_them(made)).max().unwrap_or(0)
                 }
                 ManaProduction::Colorless { count }
                 | ManaProduction::AnyOneColor { count, .. }
@@ -5887,6 +5894,10 @@ pub(super) fn abilities_for_payment_search(
             });
         }
     }
+    let mut seen = std::collections::HashSet::new();
+    let has_several: std::collections::HashSet<_> = (ready.iter())
+        .filter_map(|(id, ..)| (!seen.insert(*id)).then_some(*id))
+        .collect();
     ready.retain(|(id, _, ability)| {
         let makes = match &*ability.effect {
             Effect::Mana { produced, .. } if adds_fixed_amount(produced) => {
@@ -5901,7 +5912,9 @@ pub(super) fn abilities_for_payment_search(
             || ability.sub_ability.is_some()
             || makes.is_empty()
             || (consumable.contains(id)
-                && (makes.len() > 1 || ability.cost != Some(AbilityCost::Tap)))
+                && (makes.len() > 1
+                    || has_several.contains(id)
+                    || ability.cost != Some(AbilityCost::Tap)))
     });
     // An ability that costs mana needs some to float, and one that gives something up for
     // good leaves less for the others.

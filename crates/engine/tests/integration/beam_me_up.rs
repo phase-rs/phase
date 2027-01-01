@@ -14,8 +14,8 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, ControllerRef, Effect, FilterProp, StaticDefinition,
-    TargetFilter, TargetRef, TypedFilter,
+    AbilityCost, AbilityDefinition, ChosenAttribute, ControllerRef, Effect, FilterProp,
+    StaticDefinition, TargetFilter, TargetRef, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -28,7 +28,7 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::statics::{CostPaymentProhibition, ProhibitionScope, StaticMode};
 use engine::types::zones::Zone;
@@ -3346,4 +3346,106 @@ fn another_creature_to_return_adds_no_copies_to_a_long_search() {
     let nine = copies(&DIFFERENT_CREATURES[..9]);
     let eighteen = copies(&DIFFERENT_CREATURES);
     assert!(eighteen < nine + nine / 2, "{eighteen} copies after {nine}");
+}
+
+/// How many copies of the game it takes to refuse Transporter Malfunction for `own` and
+/// `creatures` beside eight lands without {R}, two Signets and Birds of Paradise.
+fn copies_to_refuse_red_short(own: &[&str], creatures: &[&str]) -> u64 {
+    let lands = [&["Island"; 3][..], &["Swamp"; 4], &["Underground Sea"]].concat();
+    let rocks = ["Izzet Signet", "Dimir Signet", "Birds of Paradise"];
+    let own = [&lands, &rocks[..], own, creatures].concat();
+    let board = FuelBoard::new("Transporter Malfunction", &own);
+    let before = perf_counters::take_cost_snapshot();
+    assert!(!board.offered(), "{own:?}");
+    (perf_counters::take_cost_snapshot().since(before)).state_copies
+}
+
+/// Izzet Signet ("{1}, {T}: Add {U}{R}.") and Birds of Paradise make two {R} between them,
+/// which a count of the mana beforehand sees.
+#[test]
+fn a_signet_counts_once_toward_each_of_its_colors() {
+    let copies = copies_to_refuse_red_short(&["Phyrexian Tower"], &DIFFERENT_CREATURES[..5]);
+    assert!(copies < 100, "{copies} copies");
+}
+
+/// Lightning Greaves keeps the mana from being counted beforehand, and Phyrexian Tower
+/// ("{T}, Sacrifice a creature: Add {B}{B}.") makes each creature a choice of its own. Once the
+/// search has no copies left, one estimate settles them all.
+#[test]
+fn another_creature_to_return_adds_no_estimate_after_a_long_search() {
+    let own = ["Phyrexian Tower", "Lightning Greaves"];
+    let one = copies_to_refuse_red_short(&own, &DIFFERENT_CREATURES[..1]);
+    let six = copies_to_refuse_red_short(&own, &DIFFERENT_CREATURES[..6]);
+    assert!(six < one + one / 2, "{six} copies after {one}");
+}
+
+/// Izzet Signet's {U} and {R} pay one symbol each beside Ashnod's Altar's {C}{C}.
+#[test]
+fn one_signet_pays_two_different_colors() {
+    let mut scenario = main_phase();
+    for name in [
+        "Izzet Signet",
+        "Plains",
+        "Ashnod's Altar",
+        "Grizzly Bears",
+        "Grizzly Bears",
+    ] {
+        add(&mut scenario, P0, name, Zone::Battlefield);
+    }
+    let colors = [ManaCostShard::Blue, ManaCostShard::Red];
+    let spell = scenario
+        .add_spell_to_graveyard(P0, "Generic Beam", false)
+        .with_keyword(Keyword::BeamMeUp(cost(2, &colors)))
+        .id();
+    assert!(offered(&scenario.build(), spell));
+}
+
+/// Each dual land makes {R} by its own ability, then {R} again for Squandered Resources.
+#[test]
+fn a_dual_land_makes_red_twice_with_squandered_resources() {
+    let board = |dual: &str| {
+        let own = [
+            "Squandered Resources",
+            "Grizzly Bears",
+            dual,
+            dual,
+            "Plains",
+        ];
+        FuelBoard::new("Transporter Malfunction", &own)
+    };
+    assert!(board("Volcanic Island").offered());
+
+    let mut board = board("Badlands");
+    let (ids, spell) = (board.permanents.clone(), board.spell);
+    cast_as_offered(&mut board.runner, spell);
+    choose_target(&mut board.runner, TargetRef::Player(P1));
+    for land in &ids[2..] {
+        sacrifice_to(&mut board.runner, ids[0], *land);
+        let prompt = &board.runner.state().waiting_for;
+        if matches!(prompt, WaitingFor::ChooseManaColor { .. }) {
+            choose_color(&mut board.runner, ManaType::Red);
+        }
+    }
+    board.finish(&[], ids[1]);
+    board.resolve_into_exile();
+}
+
+/// Quirion Elves ("{T}: Add one mana of the chosen color.") make {U}{U}, then Ashnod's Altar
+/// takes them for {C}{C}{C}{C}. The Bears are sacrificed for the emerge cost.
+#[test]
+fn creatures_that_make_the_chosen_color_pay_for_emerge_before_their_sacrifice() {
+    let mut scenario = main_phase();
+    for name in ["Ashnod's Altar", "Grizzly Bears"] {
+        add(&mut scenario, P0, name, Zone::Battlefield);
+    }
+    let elves = add_n(&mut scenario, P0, "Quirion Elves", 2);
+    let fiend = add(&mut scenario, P0, "Elder Deep-Fiend", Zone::Hand);
+    let mut runner = scenario.build();
+    for elf in elves {
+        let elf = runner.state_mut().objects.get_mut(&elf).unwrap();
+        elf.chosen_attributes
+            .push(ChosenAttribute::Color(ManaColor::Blue));
+    }
+    runner.state_mut().layers_dirty.mark_full();
+    assert!(offered(&runner, fiend));
 }
