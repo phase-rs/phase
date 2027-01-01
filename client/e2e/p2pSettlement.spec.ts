@@ -122,8 +122,11 @@ test("a repeated resume refusal lets the second Back leave the game", async ({ p
     boardPublished: false, historyLength: 0, turnCheckpoints: 0,
   });
 
+  // The URL and the reason look the same after the retry; the history entry is a new one.
+  const refusedEntry = await page.evaluate(() => history.state.key as string);
   await page.goBack();
-  await expect(page).toHaveURL("http://127.0.0.1:4174/setup");
+  await expect.poll(() => page.evaluate((key) =>
+    location.pathname === "/setup" && history.state.key !== key, refusedEntry)).toBe(true);
   await expect(refusal).toBeVisible();
 
   await page.goBack();
@@ -168,13 +171,14 @@ test("each setup history entry shows and clears its own resume refusal", async (
   await expect(startingLife).toHaveValue("33");
 
   // An open picker stays open across them, as it does on main.
-  await page.getByRole("button", { name: /^Format:/ }).click();
+  const format = page.getByRole("button", { name: /^Format:/, includeHidden: true });
+  await format.click();
+  await expect(format).toHaveAttribute("aria-expanded", "true");
   await page.goForward();
   await expect(first).toBeVisible();
-  // A closing dialog stays on screen while it animates out, so give it that long.
-  await page.waitForTimeout(1_000);
-  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await expect(format).toHaveAttribute("aria-expanded", "true");
   await page.keyboard.press("Escape");
+  await expect(format).toHaveAttribute("aria-expanded", "false");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(first).toBeVisible();
 
@@ -244,9 +248,13 @@ test("local continuation refusal shows on setup, keeps the save, and the same de
   await page.getByRole("dialog").getByRole("button", { name: /^Standard/ }).click();
   await page.getByRole("button", { name: /^Start Match/ }).click();
   await expect(page).toHaveURL(/\/game\/[0-9a-f-]{36}\?/);
+  const startedGameId = new URL(page.url()).pathname.split("/").pop();
+  await expect.poll(() => page.evaluate(() => Reflect.get(globalThis, "inspectLocalResumeProof")())).toMatchObject({
+    gameId: startedGameId, boardPublished: true, newGames: 1,
+  });
   await expect(page.getByRole("button", { name: "Game menu" })).toBeVisible();
   expect(await page.evaluate(() => Reflect.get(globalThis, "retainedLocalResumeProof")())).toMatchObject({
-    save: true, checkpoints: true, otherSave: true, newGames: 1,
+    save: true, checkpoints: true, otherSave: true,
   });
 });
 
