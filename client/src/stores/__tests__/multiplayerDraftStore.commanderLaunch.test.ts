@@ -51,7 +51,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useMultiplayerDraftStore } from "../multiplayerDraftStore";
+import { DRAFT_ENDING_ERROR, currentOwnerResumeOutcome, useMultiplayerDraftStore } from "../multiplayerDraftStore";
 import { useConnectivityStore } from "../connectivityStore";
 import { useGameStore } from "../gameStore";
 import { processRemoteUpdate } from "../../game/dispatch";
@@ -2417,43 +2417,107 @@ describe("multiplayerDraftStore Commander launch", () => {
       expect(transport.joinRoomCalls).toHaveLength(dialed);
     });
 
-    it("a Join pressed while leave waits on the guest leave ack ends with the pod", async () => {
+    it("a Join pressed while leave waits on the guest leave ack dials nothing and says the pod is being closed", async () => {
       await installJoinedPod(commanderView(4, { humanSeats: [2] }));
-      useMultiplayerDraftStore.setState({ commanderLaunch: commanderLaunchFor(2, "game-1") });
-      useGameStore.setState({ gameId: null });
-      let reply!: () => void;
-      const guest = parkNextGuest({ initializeGame: new Promise<void>((resolve) => { reply = hold(resolve); }) });
-      let ack!: () => void;
-      transport.control.guestLeaveGate = new Promise<void>((resolve) => { ack = hold(resolve); });
+      const ack = held<void>();
+      transport.control.guestLeaveGate = ack.promise;
       const leaving = useMultiplayerDraftStore.getState().leave(false);
       await vi.waitFor(() => expect(capturedDraftGuestLeave).toHaveBeenCalledOnce());
-      const joining = useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
-      await vi.waitFor(() => expect(guest.initializeGame).toHaveBeenCalledOnce());
-      ack();
-      await leaving;
-      reply();
-      await joining;
-      expect((transport.joinRoomCalls[0].signal as AbortSignal).aborted).toBe(true);
+      // The invitation reaches the seat while it is being left.
+      capturedDraftGuestListener!({ type: "commanderLaunch", launch: commanderLaunchFor(2) });
+
+      await useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
+
+      expect(transport.joinRoomCalls).toHaveLength(0);
       expect(navigate).not.toHaveBeenCalled();
-      expect(useMultiplayerDraftStore.getState().matchAdapter).toBeNull();
-      expect(useGameStore.getState().gameId).not.toBe("game-1");
+      expect(useMultiplayerDraftStore.getState().error).toBe(DRAFT_ENDING_ERROR);
+      ack.resolve();
+      await leaving;
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle", error: null });
     });
 
-    it("a Launch pressed while leave waits on the pod teardown ends with the pod", async () => {
-      let openTeardown!: () => void;
-      const teardown = new Promise<void>((resolve) => { openTeardown = hold(resolve); });
-      const pod = freshHostAdapter({ dispose: () => teardown });
+    it("a Join is dialed again once the guest's Leave has failed", async () => {
+      await installJoinedPod(commanderView(4, { humanSeats: [2] }));
+      useMultiplayerDraftStore.setState({ commanderLaunch: commanderLaunchFor(2) });
+      let refuse!: (reason: Error) => void;
+      transport.control.guestLeaveGate = new Promise<void>((_resolve, reject) => { refuse = hold(reject); });
+      const leaving = useMultiplayerDraftStore.getState().leave(false);
+      const during = currentOwnerResumeOutcome();
+      await useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
+      const refused = useMultiplayerDraftStore.getState().error;
+      refuse(new Error("Draft host did not acknowledge leave"));
+      await expect(leaving).rejects.toThrow("Draft host did not acknowledge leave");
+
+      expect(during).toBe("ending");
+      expect(refused).toBe(DRAFT_ENDING_ERROR);
+      expect(currentOwnerResumeOutcome()).toBe("resumed");
+      // The seat is held again, so the message that it is being closed is gone.
+      expect(useMultiplayerDraftStore.getState().error).toBeNull();
+      await useMultiplayerDraftStore.getState().joinCommanderGame(navigate);
+      expect(transport.joinRoomCalls).toHaveLength(1);
+      expect(navigate).toHaveBeenCalledOnce();
+    });
+
+    it("a refused Leave keeps an error that is not about the closing", async () => {
+      await installJoinedPod(commanderView(4, { humanSeats: [2] }));
+      transport.control.guestLeaveGate = Promise.reject(new Error("Draft host did not acknowledge leave"));
+      useMultiplayerDraftStore.setState({ error: "Card database is not loaded" });
+
+      await expect(useMultiplayerDraftStore.getState().leave(false)).rejects.toThrow("Draft host did not acknowledge leave");
+
+      expect(useMultiplayerDraftStore.getState().error).toBe("Card database is not loaded");
+    });
+
+    it.each([false, true])("a Launch pressed while one of two Leaves still waits on the pod teardown opens no room (recovery kept: %s)", async (keeps) => {
+      const teardown = held<void>();
+      const pod = freshHostAdapter({ dispose: () => teardown.promise });
       mockHostAdapterQueue.push(pod);
       await installCompletedPod(commanderView(2, { humanSeats: [1] }));
-      const leaving = useMultiplayerDraftStore.getState().leave(false);
+      const overtaken = useMultiplayerDraftStore.getState().leave(keeps);
+      const leaving = useMultiplayerDraftStore.getState().leave(keeps);
+      await overtaken;
       await vi.waitFor(() => expect(pod.dispose).toHaveBeenCalled());
-      transport.control.parkHostRoom = true;
-      const launching = useMultiplayerDraftStore.getState().launchCommanderGame(navigate);
-      await vi.waitFor(() => expect(transport.hostRoomSignals).toHaveLength(1));
-      openTeardown();
+
+      await Promise.race([
+        useMultiplayerDraftStore.getState().launchCommanderGame(navigate),
+        vi.waitFor(() => expect(transport.hostRoomSignals).toHaveLength(1)).catch(() => undefined),
+      ]);
+
+      expect(transport.hostRoomSignals).toHaveLength(0);
+      expect(useMultiplayerDraftStore.getState().error).toBe(DRAFT_ENDING_ERROR);
+      teardown.resolve();
       await leaving;
-      expect((transport.hostRoomSignals[0] as AbortSignal).aborted).toBe(true);
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle", error: null });
+    });
+
+    it.each([
+      ["resolves", "while the Leave is under way"], ["rejects", "while the Leave is under way"],
+      ["resolves", "after the Leave"], ["rejects", "after the Leave"],
+    ] as const)("a large pod's local game is not opened when its deck payload %s %s", async (settles, moment) => {
+      const teardown = held<void>();
+      mockHostAdapterQueue.push(freshHostAdapter({ dispose: () => teardown.promise }));
+      await installCompletedPod(commanderView(7));
+      useGameStore.setState({ gameId: null });
+      const payload = held<void>();
+      podCommanderDeckPayload.mockImplementationOnce(async (view) => {
+        await payload.promise;
+        if (settles === "rejects") throw new Error("Card database is not loaded");
+        return podCommanderDeckPayload.getMockImplementation()!(view);
+      });
+      const launching = useMultiplayerDraftStore.getState().launchCommanderGame(navigate);
+      const leaving = useMultiplayerDraftStore.getState().leave(false);
+      if (moment === "after the Leave") {
+        teardown.resolve();
+        await leaving;
+      }
+      payload.resolve();
       await launching;
+
+      expect(navigate).not.toHaveBeenCalled();
+      expect(useGameStore.getState().gameId).toBeNull();
+      expect(useMultiplayerDraftStore.getState().error).toBe(moment === "after the Leave" ? null : DRAFT_ENDING_ERROR);
+      teardown.resolve();
+      await leaving;
     });
 
     it.each(["reset", "leave", "its failure then leave"] as const)("a launch parked in startPregameGame terminates its game once when %s ends the pod", async (end) => {
@@ -2754,7 +2818,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       expect(await first).toBe("draft-match-m1");
     });
 
-    it("leave() parked on its pod's teardown ends a start parked before it and one pressed during it", async () => {
+    it("leave() parked on its pod's teardown ends a start parked before it and refuses one pressed during it", async () => {
       let openTeardown!: () => void;
       const teardown = new Promise<void>((resolve) => { openTeardown = hold(resolve); });
       const pod = freshHostAdapter({ dispose: () => teardown });
@@ -2768,19 +2832,75 @@ describe("multiplayerDraftStore Commander launch", () => {
         await vi.waitFor(() => expect(pod.dispose).toHaveBeenCalled());
         transport.instances[0].finish();
         expect(await settle(before)).toBe("resolved:null");
-        const during = useMultiplayerDraftStore.getState().startMatch();
-        await vi.waitFor(() => expect(transport.instances).toHaveLength(2));
-        openTeardown();
-        await leaving;
-        expect((transport.hostRoomSignals[1] as AbortSignal).aborted).toBe(true);
-        transport.instances[1].finish();
-        expect(await settle(during)).toBe("resolved:null");
+        expect(await settle(useMultiplayerDraftStore.getState().startMatch())).toBe("resolved:null");
+        expect(transport.hostRoomSignals).toHaveLength(1);
+        expect(useMultiplayerDraftStore.getState().error).toBe(DRAFT_ENDING_ERROR);
       } finally {
         openTeardown();
         await leaving;
       }
-      expect(useMultiplayerDraftStore.getState()).toMatchObject({ matchAdapter: null, phase: "idle" });
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ matchAdapter: null, phase: "idle", error: null });
       expect(useGameStore.getState().gameId).toBeNull();
+    });
+
+    /** The games a pod can still be asked for while a Leave waits for its earlier launch to end. Each returns its answer. */
+    const LATE_GAMES = [
+      ["another launch", () => useMultiplayerDraftStore.getState().launchCommanderGame(navigate), undefined],
+      ["a large pod's local launch", () => {
+        useMultiplayerDraftStore.setState({ view: commanderView(7) });
+        return useMultiplayerDraftStore.getState().launchCommanderGame(navigate);
+      }, undefined],
+      ["a match start", () => {
+        useMultiplayerDraftStore.setState({ matchPairing: launch, phase: "matchInProgress" });
+        return useMultiplayerDraftStore.getState().startMatch();
+      }, null],
+      ["the start of a match that already runs", () => {
+        useMultiplayerDraftStore.setState({ matchPairing: launch, phase: "matchInProgress", matchAdapter: { dispose: vi.fn() } as never });
+        return useMultiplayerDraftStore.getState().startMatch();
+      }, null],
+    ] as const;
+
+    it.each(LATE_GAMES.flatMap(([game, ask, refused]) => [false, true].map((keeps) => ({ game, ask, refused, keeps }))))(
+      "$game is refused while a Leave waits for the pod's earlier launch to end (recovery kept: $keeps)",
+      async ({ ask, refused, keeps }) => {
+        const pod = freshHostAdapter();
+        mockHostAdapterQueue.push(pod);
+        await installCompletedPod(commanderView(2, { humanSeats: [1] }));
+        const earlier = useMultiplayerDraftStore.getState().launchCommanderGame(navigate);
+        await vi.waitFor(() => expect(transport.instances).toHaveLength(1));
+        const ended = held<void>();
+        transport.terminateGame.mockImplementationOnce(() => ended.promise);
+        const leaving = useMultiplayerDraftStore.getState().leave(keeps);
+        await earlier;
+        // Reach: the Leave waits for the earlier game, so the pod's own end has not begun.
+        expect(transport.terminateGame).toHaveBeenCalledOnce();
+        expect(pod.dispose).not.toHaveBeenCalled();
+
+        const answer = await Promise.race([
+          Promise.resolve(ask()), new Promise((resolve) => setTimeout(() => resolve("pending"), 50)),
+        ]);
+        const { error } = useMultiplayerDraftStore.getState();
+        ended.resolve();
+        await leaving;
+
+        expect(transport.hostRoomSignals).toHaveLength(1);
+        expect(navigate).not.toHaveBeenCalled();
+        expect(answer).toBe(refused);
+        expect(error).toBe(DRAFT_ENDING_ERROR);
+        expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle", error: null });
+      },
+    );
+
+    it("guest arm: a start pressed while leave waits on the guest leave ack dials nothing", async () => {
+      await guestPodInMatch();
+      const ack = held<void>();
+      transport.control.guestLeaveGate = ack.promise;
+      const leaving = useMultiplayerDraftStore.getState().leave(false);
+      expect(await settle(useMultiplayerDraftStore.getState().startMatch())).toBe("resolved:null");
+      expect(transport.joinRoomCalls).toHaveLength(0);
+      expect(useMultiplayerDraftStore.getState().error).toBe(DRAFT_ENDING_ERROR);
+      ack.resolve();
+      await leaving;
     });
 
     it("a new pod whose pairing reuses the match id supersedes the replaced pod's parked start", async () => {
