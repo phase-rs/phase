@@ -71,17 +71,20 @@ pub fn resolve_log_entries(
         .filter_map(|(index, event)| {
             cursor.apply(event);
             if let GameEvent::LifeChanged {
-                player_id, amount, ..
+                player_id,
+                amount,
+                new_total,
+                ..
             } = event
             {
                 if let Some(damage_index) =
                     matching_player_damage(events, index, *player_id, *amount)
                 {
-                    pending_loss = Some((damage_index, event));
+                    pending_loss = Some((damage_index, *player_id, *amount, *new_total));
                     return None;
                 }
             }
-            let inherited_loss = pending_loss.take_if(|(damage_index, _)| *damage_index == index);
+            let inherited_loss = pending_loss.take_if(|(damage_index, ..)| *damage_index == index);
             (!should_exclude_event(event)
                 && !is_redundant_log_event(events, index)
                 && batch.redundant_losses.binary_search(&index).is_err()
@@ -98,18 +101,10 @@ pub fn resolve_log_entries(
                     } if departed_face_up(*from, record)
                         && arrived_face_down(&batch, *object_id, index, after)
                 );
-                let damage_life_suffix = match inherited_loss {
-                    Some((
-                        _,
-                        GameEvent::LifeChanged {
-                            player_id,
-                            amount,
-                            new_total,
-                            ..
-                        },
-                    )) => life_total_suffix(after, *player_id, *amount, *new_total),
-                    _ => None,
-                };
+                let damage_life_suffix =
+                    inherited_loss.and_then(|(_, player_id, amount, new_total)| {
+                        life_total_suffix(after, player_id, amount, new_total)
+                    });
                 let mut segments = format_segments_inner(
                     event,
                     before,

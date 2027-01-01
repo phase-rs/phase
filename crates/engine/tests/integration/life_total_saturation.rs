@@ -1881,7 +1881,7 @@ fn fling_under_bloodletter_logs_the_damage_and_the_doubled_loss() {
 /// both rows are logged (CR 120.3a: the loss differs from the damage).
 #[test]
 fn furnace_and_bloodletter_log_both_rows() {
-    let (runner, result, shock) = furnace_shock(20, true);
+    let (runner, result, shock) = furnace_shock(20, Some("Bloodletter of Aclazotz"));
     assert_eq!(runner.life(P1), 12);
     assert_eq!(life_changes(&result.events), [(P1, -8, Some(12))]);
     assert_life_and_damage_rows(
@@ -1897,7 +1897,7 @@ fn furnace_and_bloodletter_log_both_rows() {
 /// loss repeats the damage (CR 120.3a), so the log shows only the damage row.
 #[test]
 fn furnace_alone_hides_the_equal_loss_row() {
-    let (runner, result, shock) = furnace_shock(20, false);
+    let (runner, result, shock) = furnace_shock(20, None);
     assert_eq!(runner.life(P1), 16);
     assert_eq!(life_changes(&result.events), [(P1, -4, Some(16))]);
     assert_life_and_damage_rows(
@@ -1915,7 +1915,7 @@ fn furnace_alone_hides_the_equal_loss_row() {
 /// CR 120.3a + CR 614.6: the doubled hit causes life loss even when storage caps it.
 #[test]
 fn furnace_shock_logs_the_destination_limit_without_a_separate_loss() {
-    let (runner, result, shock) = furnace_shock(i32::MIN + 1, false);
+    let (runner, result, shock) = furnace_shock(i32::MIN + 1, None);
     assert_eq!(life_changes(&result.events), [(P1, -4, Some(i32::MIN))]);
     assert_eq!(runner.life(P1), i32::MIN);
     assert_eq!(runner.state().players[1].life_lost_this_turn, 4);
@@ -1932,14 +1932,17 @@ fn furnace_shock_logs_the_destination_limit_without_a_separate_loss() {
     );
 }
 
-fn furnace_shock(p1_start: i32, bloodletter: bool) -> (GameRunner, ActionResult, ObjectId) {
+fn furnace_shock(
+    p1_start: i32,
+    additional_permanent: Option<&str>,
+) -> (GameRunner, ActionResult, ObjectId) {
     let db = crate::support::shared_card_db().expect("required integration fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_life(P1, p1_start);
     scenario.add_real_card(P0, "Furnace of Rath", Zone::Battlefield, db);
-    if bloodletter {
-        scenario.add_real_card(P0, "Bloodletter of Aclazotz", Zone::Battlefield, db);
+    if let Some(name) = additional_permanent {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db);
     }
     if p1_start < 0 {
         scenario.add_real_card(P1, "Platinum Angel", Zone::Battlefield, db);
