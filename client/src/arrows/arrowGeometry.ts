@@ -52,8 +52,9 @@ const CROSSING_SAMPLES = 10;
  *  for arrows fanned out from one source, the side and depth of the bend too. */
 const COST = { edge: 100, arrow: 1.5, side: 0.5, depth: 6 };
 const SCREEN_MARGIN = 4;
-/** The stack panel's corners are round, as StackDisplay's `rounded-[10px]` draws them. */
-const PANEL_CORNER = 10;
+/** The side of the square that shows at each corner of the stack panel: how far its round
+ *  corner, StackDisplay's `rounded-[10px]`, leaves the corner of its box uncovered. */
+const CORNER_SHOWS = 10 * (1 - Math.SQRT1_2);
 /** What rounding may move a point by: an arrow lying along a box's side still meets the box. */
 const ROUNDING = 1e-9;
 
@@ -412,19 +413,20 @@ function meets(shape: readonly Point[], curve: Curve): boolean {
 function shownParts(label: Box, cover: LiveRect | null): Point[][] {
   const shape = cornersOf(label);
   const [xs, ys] = [shape.map(({ x }) => x), shape.map(({ y }) => y)];
-  // A name that reaches one of the panel's corners may show there: it counts whole.
-  const reaches = (ends: number[], start: number, size: number) => [start, start + size - PANEL_CORNER]
-    .some((corner) => Math.min(...ends) < corner + PANEL_CORNER && Math.max(...ends) > corner);
-  if (!cover || (reaches(xs, cover.left, cover.width) && reaches(ys, cover.top, cover.height))
-    || Math.max(...xs) <= cover.left || Math.min(...xs) >= cover.left + cover.width
+  if (!cover || Math.max(...xs) <= cover.left || Math.min(...xs) >= cover.left + cover.width
     || Math.max(...ys) <= cover.top || Math.min(...ys) >= cover.top + cover.height) return [shape];
-  return [
+  const corners = [cover.left, cover.left + cover.width - CORNER_SHOWS].flatMap((x) =>
+    [cover.top, cover.top + cover.height - CORNER_SHOWS].map((y) =>
+      cut(cut(cut(cut(shape, "x", x, "above"), "x", x + CORNER_SHOWS, "below"), "y", y, "above"), "y", y + CORNER_SHOWS, "below")));
+  const beside = [
     cut(shape, "x", cover.left, "below"),
     cut(shape, "x", cover.left + cover.width, "above"),
     cut(shape, "y", cover.top, "below"),
     cut(shape, "y", cover.top + cover.height, "above"),
   // A part that lies all along a side of the cover has nothing showing.
   ].filter((part) => part.some((corner) => !covers(cover, corner)));
+  // A piece in a corner square with no width or no height shows nothing.
+  return [...beside, ...corners.filter((part) => new Set(part.map(({ x }) => x)).size > 1 && new Set(part.map(({ y }) => y)).size > 1)];
 }
 
 /** How a new arrow bends: the choice in BOW_CHOICES with the least cost for the names, the

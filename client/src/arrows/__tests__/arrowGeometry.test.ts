@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   boxOf, cardTipPoint, chooseBow, contains, curveOf, drawnPart, fullBow, leanToward, cornersBetween, plateTipPoint, pointAlong, pointOn, reachToward,
-  covers, tailPoint, uncovered, type Box, type Label, type Point,
+  covers, tailPoint, uncovered, type Box, type Curve, type Label, type Point,
 } from "../arrowGeometry.ts";
 import type { LiveRect } from "../../hooks/useLiveElementRects.ts";
 
@@ -312,7 +312,12 @@ describe("chooseBow", () => {
     const panel = { left: 500, top: 80, width: 160, height: 170 };
     const [start, end] = [{ x: 580, y: 210 }, { x: 220, y: 390 }];
     const curve = curveOf(start, end, chooseBow(start, end, [label], [], [], panel));
-    for (let i = 0; i <= 500; i++) expect(contains(label, pointOn(curve, i / 500)), `sample ${i}`).toBe(false);
+    // What the round outline leaves to see: outside the box, or past the 10 px arc of a corner.
+    const shows = ({ x, y }: Point) => Math.hypot(Math.max(510 - x, 0, x - 650), Math.max(90 - y, 0, y - 240)) >= 10;
+    const seen = (bow: Curve) => Array.from({ length: 2001 }, (_, i) => pointOn(bow, i / 2000))
+      .some((point) => contains(label, point) && shows(point));
+    expect(seen(curveOf(start, end, 0))).toBe(true);
+    expect(seen(curve)).toBe(false);
   });
 
   it("takes a bend that only just clears a name", () => {
