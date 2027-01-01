@@ -1,4 +1,97 @@
 {
+  "triggerContext": {
+    "Hidden": "A hidden card",
+    "Unknown": "An object",
+    "source": "A source",
+    "object": "an object",
+    "zone": {
+      "Battlefield": "{{card}} entered the battlefield",
+      "Graveyard": "{{card}} went to the graveyard",
+      "Exile": "{{card}} was exiled",
+      "Hand": "{{card}} went to its owner's hand",
+      "Library": "{{card}} went to the library",
+      "Command": "{{card}} went to the command zone",
+      "Stack": "{{card}} was put on the stack"
+    },
+    "activatedSource": "An ability of {{source}} was activated",
+    "activated": "An ability was activated",
+    "other": {
+      "cast": "{{player}} cast {{spell}}",
+      "castSpell": "{{player}} cast a spell",
+      "reveal": "{{player}} revealed {{card}}",
+      "mill": {
+        "Battlefield": "{{player}} milled a card onto the battlefield",
+        "Graveyard": "{{player}} milled a card",
+        "Exile": "{{player}} milled a card into exile",
+        "Hand": "{{player}} milled a card into its owner's hand",
+        "Library": "{{player}} milled a card into the library",
+        "Command": "{{player}} milled a card into the command zone",
+        "Stack": "{{player}} milled a card onto the stack"
+      },
+      "Combat_one": "{{source}} dealt {{amount}} combat damage to {{recipient}}",
+      "Combat_few": "{{source}} dealt {{amount}} combat damage to {{recipient}}",
+      "Combat_many": "{{source}} dealt {{amount}} combat damage to {{recipient}}",
+      "Combat_other": "{{source}} dealt {{amount}} combat damage to {{recipient}}",
+      "Noncombat_one": "{{source}} dealt {{amount}} damage to {{recipient}}",
+      "Noncombat_few": "{{source}} dealt {{amount}} damage to {{recipient}}",
+      "Noncombat_many": "{{source}} dealt {{amount}} damage to {{recipient}}",
+      "Noncombat_other": "{{source}} dealt {{amount}} damage to {{recipient}}",
+      "revealCards_one": "{{player}} revealed {{count}} card",
+      "revealCards_few": "{{player}} revealed {{count}} cards",
+      "revealCards_many": "{{player}} revealed {{count}} cards",
+      "revealCards_other": "{{player}} revealed {{count}} cards"
+    },
+    "self": {
+      "cast": "You cast {{spell}}",
+      "castSpell": "You cast a spell",
+      "reveal": "You revealed {{card}}",
+      "mill": {
+        "Battlefield": "You milled a card onto the battlefield",
+        "Graveyard": "You milled a card",
+        "Exile": "You milled a card into exile",
+        "Hand": "You milled a card into its owner's hand",
+        "Library": "You milled a card into the library",
+        "Command": "You milled a card into the command zone",
+        "Stack": "You milled a card onto the stack"
+      },
+      "Combat_one": "{{source}} dealt {{amount}} combat damage to you",
+      "Combat_few": "{{source}} dealt {{amount}} combat damage to you",
+      "Combat_many": "{{source}} dealt {{amount}} combat damage to you",
+      "Combat_other": "{{source}} dealt {{amount}} combat damage to you",
+      "Noncombat_one": "{{source}} dealt {{amount}} damage to you",
+      "Noncombat_few": "{{source}} dealt {{amount}} damage to you",
+      "Noncombat_many": "{{source}} dealt {{amount}} damage to you",
+      "Noncombat_other": "{{source}} dealt {{amount}} damage to you",
+      "revealCards_one": "You revealed {{count}} card",
+      "revealCards_few": "You revealed {{count}} cards",
+      "revealCards_many": "You revealed {{count}} cards",
+      "revealCards_other": "You revealed {{count}} cards"
+    },
+    "VehicleCrewed": {
+      "Permanent": "A vehicle was crewed",
+      "CostOnly": "The crew cost was paid",
+      "PermanentBy_one": "A vehicle was crewed by {{count}} creature",
+      "PermanentBy_few": "A vehicle was crewed by {{count}} creatures",
+      "PermanentBy_many": "A vehicle was crewed by {{count}} creatures",
+      "PermanentBy_other": "A vehicle was crewed by {{count}} creatures",
+      "CostOnlyBy_one": "The crew cost was paid by {{count}} creature",
+      "CostOnlyBy_few": "The crew cost was paid by {{count}} creatures",
+      "CostOnlyBy_many": "The crew cost was paid by {{count}} creatures",
+      "CostOnlyBy_other": "The crew cost was paid by {{count}} creatures"
+    },
+    "Saddled": {
+      "Permanent": "A permanent was saddled",
+      "CostOnly": "The saddle cost was paid",
+      "PermanentBy_one": "A permanent was saddled by {{count}} creature",
+      "PermanentBy_few": "A permanent was saddled by {{count}} creatures",
+      "PermanentBy_many": "A permanent was saddled by {{count}} creatures",
+      "PermanentBy_other": "A permanent was saddled by {{count}} creatures",
+      "CostOnlyBy_one": "The saddle cost was paid by {{count}} creature",
+      "CostOnlyBy_few": "The saddle cost was paid by {{count}} creatures",
+      "CostOnlyBy_many": "The saddle cost was paid by {{count}} creatures",
+      "CostOnlyBy_other": "The saddle cost was paid by {{count}} creatures"
+    }
+  },
   "placementOrder": {
     "title": "Placement order",
     "top": "Position 1 ends up on top of the library.",
@@ -516,6 +609,8 @@
     "splitAttacks": "Split Attacks",
     "confirmSplitAttacks": "Confirm Split Attacks",
     "attackWith_one": "Attack <name/> with {{count}} creature",
+    "attackWith_few": "Attack <name/> with {{count}} creatures",
+    "attackWith_many": "Attack <name/> with {{count}} creatures",
     "attackWith_other": "Attack <name/> with {{count}} creatures",
     "allTo": "All → <name>{{label}}</name>",
     "creatureFallback": "Creature #{{id}}",
@@ -659,8 +754,12 @@
   "badges": {
     "hordeRulesAriaLabel": "Horde deck rules",
     "monarch": "Monarch",
+    "monarchAnnouncement": "{{name}} is now the monarch.",
+    "monarchAnnouncementSelf": "You are now the monarch.",
     "monarchTooltip": "The Monarch — draws an extra card at end of turn",
     "initiative": "Initiative",
+    "initiativeAnnouncement": "{{name}} has the initiative.",
+    "initiativeAnnouncementSelf": "You have the initiative.",
     "initiativeTooltip": "Has the Initiative — ventures into Undercity at start of upkeep",
     "cityBlessing": "City's Blessing",
     "cityBlessingTooltip": "City's Blessing — controls ten or more permanents (Ascend)",
@@ -1727,6 +1826,10 @@
       "titleOpponentHand": "Opponent's Hand",
       "subtitleReveal": "Choose a card to reveal, or decline",
       "subtitleRevealAnyNumber": "Choose any number of cards to reveal",
+      "subtitleRevealCount_one": "Choose {{count}} card to reveal",
+      "subtitleRevealCount_few": "Choose {{count}} cards to reveal",
+      "subtitleRevealCount_many": "Choose {{count}} cards to reveal",
+      "subtitleRevealCount_other": "Choose {{count}} cards to reveal",
       "subtitleChoose": "Choose a card",
       "subtitleChooseCount": "Choose {{count}} cards"
     },
@@ -2278,7 +2381,9 @@
     "prototypeEyebrow": "Prototype",
     "prototypeNormalLabel": "Cast Normally",
     "prototypeAltLabel": "Cast with Prototype",
-    "prototypeSubtitle": "Cast {{name}} normally, or pay its Prototype cost to cast it with its smaller power, toughness, and color.",
+    "prototypeSubtitle": "Cast {{name}} normally, or cast it as a prototyped spell with its smaller mana cost, power, and toughness, and its color.",
+    "resolutionBaseManaCost": "Base mana cost:",
+    "resolutionTotalNote": "Cost increases and reductions can change the total you pay.",
     "spectacleEyebrow": "Spectacle",
     "spectacleNormalLabel": "Cast Normally",
     "spectacleAltLabel": "Cast with Spectacle",
@@ -2694,6 +2799,7 @@
     "unitCounter": "{{counter}} counter",
     "unitDamage": "damage",
     "unitLife": "life",
+    "unitPrevention": "damage prevention",
     "title": "Distribute {{total}} {{unit}}",
     "subtitle": "Assign at least 1 {{unit}} to each target. Remaining: {{remaining}}",
     "subtitleAnyNumber": "Assign at least 1 {{unit}} to each one you choose, among any number of them. Remaining: {{remaining}}"
@@ -2759,7 +2865,9 @@
     "confirm": "Confirm ({{selected}}/{{count}})",
     "confirmBudget": "Confirm ({{spent}}/{{budget}} {P})",
     "clear": "Clear",
-    "alreadyChosen": "(already chosen)"
+    "alreadyChosen": "(already chosen)",
+    "noLegalTargets": "(no legal targets)",
+    "unavailable": "(unavailable)"
   },
   "namedChoice": {
     "title": {
@@ -2918,6 +3026,13 @@
       "lookAtTopPlayer_many": "Look at the top {{count}} of {{player}}'s library",
       "lookAtTopPlayer_other": "Look at the top {{count}} of {{player}}'s library"
     },
+    "searchQuestion": "Search your library?",
+    "searchPlayerQuestion": "Search {{player}}'s library?",
+    "searchBasicQuestion": "Search your library for a basic land?",
+    "searchBasicPlayerQuestion": "Search {{player}}'s library for a basic land?",
+    "search": "Search your library",
+    "searchPlayer": "Search {{player}}'s library",
+    "dontSearch": "Don't search",
     "shuffleQuestion": "Shuffle your library?",
     "shufflePlayerQuestion": "Shuffle {{player}}'s library?",
     "keepOrder": "Keep this order",
@@ -3176,6 +3291,17 @@
     "reportTitle": "Unhandled WaitingFor: {{type}}",
     "reportWhatHappened": "**What happened**\n_briefly describe what you were doing_\n\n**Diagnostic**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Life auction",
+    "opening": "Choose your opening bid",
+    "substitute": "Choose the opening bid for {{player}}",
+    "high": "High bid: {{amount}} by {{player}}",
+    "outstanding": "Still to respond: {{players}}",
+    "minimum": "Bid at least {{min}}",
+    "cannotRaise": "This bid cannot be topped.",
+    "bid": "Bid",
+    "decline": "Decline"
+  },
   "voteChoice": {
     "subjectName": "Player {{number}}",
     "titleLabel": "Label Player",
@@ -3332,6 +3458,8 @@
     "waitingFor": "Waiting for <player/>",
     "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
+      "openingBid": "choosing the opening bid",
+      "bidding": "bidding (high bid: {{amount}})",
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",
       "assigningDamage": "assigning combat damage",
@@ -3348,6 +3476,8 @@
       "thinking": "deciding"
     },
     "seat": {
+      "openingBid": "Choosing the opening bid",
+      "bidding": "Bidding (high bid: {{amount}})",
       "declareAttackers": "Declaring attackers",
       "declareBlockers": "Declaring blockers",
       "assigningDamage": "Assigning damage",

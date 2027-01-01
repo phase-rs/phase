@@ -2829,6 +2829,60 @@ fn extra_blockers_static_gated_on_trailing_as_long_as_condition() {
     );
 }
 
+/// CR 509.1c + CR 611.3a: a leading or trailing gate stays on the forced block.
+#[test]
+fn forced_block_static_keeps_its_gate() {
+    let gate = parse_static_condition("there are seven or more cards in your graveyard")
+        .expect("the threshold condition is readable");
+    let ungated = |text: &str| {
+        let def = parse_static_line(text).unwrap_or_else(|| panic!("should parse: {text}"));
+        assert_eq!(def.condition, None, "{text}");
+        def
+    };
+    let self_lure = ungated("All creatures able to block ~ do so.");
+    let host_lure = ungated("All creatures able to block enchanted creature do so.");
+    // Talruum Piper
+    let flying_lure = ungated("All creatures with flying able to block ~ do so.");
+    for (text, expected) in [
+        // Stone-Tongue Basilisk
+        (
+            "As long as there are seven or more cards in your graveyard, all creatures able to block ~ do so.",
+            &self_lure,
+        ),
+        // Seton's Desire
+        (
+            "As long as there are seven or more cards in your graveyard, all creatures able to block enchanted creature do so.",
+            &host_lure,
+        ),
+        // Synthetic word order; nearest printed: Stone-Tongue Basilisk.
+        (
+            "All creatures able to block ~ do so as long as there are seven or more cards in your graveyard.",
+            &self_lure,
+        ),
+        // Synthetic; nearest printed: Talruum Piper, which has no gate.
+        (
+            "As long as there are seven or more cards in your graveyard, all creatures with flying able to block ~ do so.",
+            &flying_lure,
+        ),
+    ] {
+        let def = parse_static_line(text).unwrap_or_else(|| panic!("should parse: {text}"));
+        assert_eq!(def.mode, expected.mode, "{text}");
+        assert_eq!(def.affected, expected.affected, "{text}");
+        assert_eq!(def.condition.as_ref(), Some(&gate), "{text}");
+    }
+
+    // Synthetic; nearest printed: Stone-Tongue Basilisk. An unreadable gate never leaves a forced
+    // block behind.
+    assert_eq!(
+        parse_static_line("All creatures able to block ~ do so as long as the omens are dire."),
+        None
+    );
+    assert!(!parse_static_line(
+        "As long as the omens are dire, all creatures able to block ~ do so."
+    )
+    .is_some_and(|def| matches!(def.mode, StaticMode::MustBeBlockedByAll { .. })));
+}
+
 #[test]
 fn extra_blockers_count_phrase_handles_hyphenated_and_any() {
     assert_eq!(
@@ -24301,27 +24355,22 @@ fn creatures_you_control_every_creature_type_maskwood_nexus() {
 
 #[test]
 fn conjunctive_every_creature_type_arachnoform() {
-    // CR 702.73a + CR 613.1d: Aura compound static — Arachnoform.
-    // "is every creature type" must not be silently dropped from the
-    // modification chain. The +2/+2 and reach modifications are also
-    // preserved.
+    // SHAPE: Preserve the serialized order of the Aura's modifications.
     let def =
         parse_static_line("Enchanted creature gets +2/+2, has reach, and is every creature type.")
             .unwrap();
     assert_eq!(def.mode, StaticMode::Continuous);
-    assert!(def
-        .modifications
-        .contains(&ContinuousModification::AddPower { value: 2 }));
-    assert!(def
-        .modifications
-        .contains(&ContinuousModification::AddToughness { value: 2 }));
-    assert!(def
-        .modifications
-        .iter()
-        .any(|m| matches!(m, ContinuousModification::AddKeyword { .. })));
-    assert!(def
-        .modifications
-        .contains(&ContinuousModification::AddAllCreatureTypes));
+    assert_eq!(
+        def.modifications,
+        [
+            ContinuousModification::AddPower { value: 2 },
+            ContinuousModification::AddToughness { value: 2 },
+            ContinuousModification::AddAllCreatureTypes,
+            ContinuousModification::AddKeyword {
+                keyword: Keyword::Reach,
+            },
+        ]
+    );
 }
 
 #[test]
@@ -24338,6 +24387,121 @@ fn conjunctive_every_creature_type_runed_stalactite() {
     assert!(def
         .modifications
         .contains(&ContinuousModification::AddAllCreatureTypes));
+}
+
+#[test]
+fn conjunctive_all_creature_types_keeps_the_pump_subject_and_condition() {
+    use crate::parser::oracle::parse_oracle_text;
+    use crate::types::ability::{AbilityCost, AbilityTag};
+
+    let runed = parse_oracle_text(
+        "Equipped creature gets +1/+1 and is every creature type.\nEquip {2}",
+        "Runed Stalactite",
+        &["Equip".into()],
+        &["Artifact".into()],
+        &["Equipment".into()],
+    );
+    let dagger = parse_oracle_text(
+        "When this Equipment enters, create a 1/1 colorless Shapeshifter creature token with changeling. (It's every creature type.)\n\
+         Equipped creature gets +1/+1 and is all creature types.\n\
+         Equip {2} ({2}: Attach to target creature you control. Equip only as a sorcery.)",
+        "Stalactite Dagger",
+        &["Equip".into()],
+        &["Artifact".into()],
+        &["Equipment".into()],
+    );
+    let skrull = parse_oracle_text(
+        "As long as there are two or more creature cards in your graveyard, this creature gets +2/+2 and is all creature types.\n\
+         {T}: Add one mana of any color.",
+        "Undercover Skrull",
+        &[],
+        &["Creature".into()],
+        &["Skrull".into(), "Shapeshifter".into(), "Villain".into()],
+    );
+
+    // SHAPE: CR 604.2 + CR 604.3a: a grant to another object or a conditional
+    // self-grant is one continuous effect, with no characteristic-defining ability.
+    for (parsed, value) in [(&runed, 1), (&dagger, 1), (&skrull, 2)] {
+        assert_eq!(parsed.statics.len(), 1);
+        let def = &parsed.statics[0];
+        assert_eq!(def.mode, StaticMode::Continuous);
+        assert!(!def.characteristic_defining);
+        assert_eq!(
+            def.modifications,
+            [
+                ContinuousModification::AddPower { value },
+                ContinuousModification::AddToughness { value },
+                ContinuousModification::AddAllCreatureTypes,
+            ]
+        );
+    }
+
+    // CR 604.4: only the attached creature receives the static grant.
+    for equipment in [&runed, &dagger] {
+        assert_eq!(
+            equipment.statics[0].affected,
+            Some(equipped_creature_filter())
+        );
+        assert_eq!(equipment.statics[0].condition, None);
+    }
+    assert_eq!(dagger.triggers.len(), 1);
+    let trigger = &dagger.triggers[0];
+    assert_eq!(trigger.mode, TriggerMode::ChangesZone);
+    assert!(matches!(
+        trigger.execute.as_ref().map(|a| a.effect.as_ref()),
+        Some(Effect::Token { .. })
+    ));
+    assert_eq!(dagger.abilities.len(), 1);
+    let equip = &dagger.abilities[0];
+    assert_eq!(equip.ability_tag, Some(AbilityTag::Equip));
+    assert!(matches!(*equip.effect, Effect::Attach { .. }));
+
+    // CR 109.5: the static counts creature cards in its controller's graveyard.
+    assert_eq!(skrull.statics[0].affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        skrull.statics[0].condition,
+        Some(StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::ZoneCardCount {
+                    zone: ZoneRef::Graveyard,
+                    card_types: vec![TypeFilter::Creature],
+                    filter: None,
+                    scope: CountScope::Controller,
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 2 },
+        })
+    );
+    assert_eq!(skrull.abilities.len(), 1);
+    let mana = &skrull.abilities[0];
+    assert_eq!(mana.cost, Some(AbilityCost::Tap));
+    assert!(matches!(*mana.effect, Effect::Mana { .. }));
+}
+
+#[test]
+fn conjunctive_all_creature_types_requires_a_boundary_after_types() {
+    // SHAPE: Runed Stalactite and Stalactite Dagger print "is". Exercise
+    // plural agreement and partial words directly in the grammar.
+    for (pump, copula) in [("gets", "is"), ("get", "are")] {
+        for (phrase, suffix) in [
+            ("all creature types", "etter"),
+            ("every creature type", "setter"),
+        ] {
+            let text = format!("{pump} +1/+1 and {copula} {phrase}");
+            let mut expected = vec![
+                ContinuousModification::AddPower { value: 1 },
+                ContinuousModification::AddToughness { value: 1 },
+            ];
+            assert_eq!(
+                parse_continuous_modifications(&format!("{text}{suffix}")),
+                expected,
+                "{text}{suffix}"
+            );
+            expected.push(ContinuousModification::AddAllCreatureTypes);
+            assert_eq!(parse_continuous_modifications(&text), expected, "{text}");
+        }
+    }
 }
 
 #[test]
@@ -25220,6 +25384,83 @@ fn all_creature_types_grant_conjunct_in_every_position() {
             );
         }
     }
+}
+
+/// CR 205.1a + CR 105.3: a grant list that ends in "is a [color] <type>" with no
+/// "in addition to" replaces the creature types, and the colors if it names one.
+#[test]
+fn grant_list_ending_in_a_bare_type_replaces_the_creature_types() {
+    for (name, text, subtype, color) in [
+        (
+            "Nim Deathmantle",
+            "gets +2/+2, has intimidate, and is a black Zombie",
+            "Zombie",
+            Some(ManaColor::Black),
+        ),
+        (
+            "De-evolve",
+            "gets -4/-0, can't block, and is a Salamander.",
+            "Salamander",
+            None,
+        ),
+        (
+            "Werewolf Pack Leader",
+            "has base power and toughness 5/3, gains trample, and is a Werewolf",
+            "Werewolf",
+            None,
+        ),
+    ] {
+        let mods = parse_continuous_modifications(text);
+        let removal = mods.iter().position(|m| {
+            matches!(
+                m,
+                ContinuousModification::RemoveAllSubtypes {
+                    set: SubtypeSet::Creature
+                }
+            )
+        });
+        let addition = mods.iter().position(
+            |m| matches!(m, ContinuousModification::AddSubtype { subtype: s } if s == subtype),
+        );
+        assert!(
+            removal.is_some() && removal < addition,
+            "{name}: the old creature types go first: {mods:?}"
+        );
+        let colors: Vec<_> = mods
+            .iter()
+            .filter_map(|m| match m {
+                ContinuousModification::SetColor { colors } => Some(colors.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            colors,
+            color
+                .map(|color| vec![color])
+                .into_iter()
+                .collect::<Vec<_>>(),
+            "{name}: {mods:?}"
+        );
+    }
+    let additive = parse_continuous_modifications(
+        "gets +3/+1, has flying, and is a Demon in addition to its other types",
+    );
+    assert!(
+        !additive
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::RemoveAllSubtypes { .. })),
+        "Demonic Embrace: {additive:?}"
+    );
+    let counted = parse_continuous_modifications(
+        "loses all abilities and is a creature with power and toughness each equal to the number of loyalty counters on it.",
+    );
+    assert!(counted.contains(&ContinuousModification::RemoveAllAbilities));
+    assert!(
+        !counted
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::SetCardTypes { .. })),
+        "Spark Rupture: {counted:?}"
+    );
 }
 
 /// CR 205.1a + CR 613.1d: "loses all creature types" removes the creature

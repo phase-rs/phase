@@ -14657,12 +14657,32 @@ fn revoke_resolve_all_consent(
     restore_resolve_all_priority_snapshot(state)
 }
 
+/// The cleanup receipt of a face or prototype choice made during a resolution,
+/// checked before that choice changes anything. A forged or stale receipt must
+/// leave the prompt, object, permissions, triggers, journal, and events as they
+/// were.
+fn validated_resolution_election_cleanup(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    card_id: CardId,
+    permission_index: crate::types::game_state::CastingPermissionIndex,
+) -> Result<crate::types::ability::ResolutionCastCleanup, EngineError> {
+    casting::resolution_cast_cleanup(state, player, object_id, card_id, permission_index)?
+        .cloned()
+        .ok_or_else(|| {
+            EngineError::InvalidAction(
+                "Resolution face choice permission provenance is stale or mismatched".to_string(),
+            )
+        })
+}
+
 /// CR 702.60a + CR 701.20a: a Ripple free cast of a same-named revealed card
 /// can pause mid-announcement (targets, modes, X, payment of additional costs)
 /// before the remaining hits or the bottom-order step. The un-cast revealed
 /// cards are still revealed through those pauses, so the reveal must survive
 /// them. Retention is bound to the ACTIVE announcement only: the live
-/// `pending_cast` (or the pending `ModalFaceChoice`) must itself name the
+/// `pending_cast` (or the pending face or prototype choice) must itself name the
 /// resolution-owned permission carrying `RippleOfferRemaining` cleanup. The
 /// permission lingers on a successfully cast hit while it sits on the stack,
 /// so its mere presence is not proof the announcement is still running.
@@ -14678,23 +14698,11 @@ pub(super) fn ripple_resolution_cast_in_flight(state: &GameState) -> bool {
     // whose activation chain returns to the cast's payment. A bare
     // `state.pending_cast` outside those carriers is not an active announcement.
     let active_cast = state.active_cast_announcement();
-    let permission_index = match (active_cast, &state.waiting_for) {
-        (Some(pending), _) => pending
+    let permission_index = match active_cast {
+        Some(pending) => pending
             .casting_permission_index
             .map(|index| (pending.object_id, index)),
-        (
-            None,
-            WaitingFor::ModalFaceChoice {
-                player,
-                object_id,
-                card_id,
-                ..
-            },
-        ) => {
-            casting::current_resolution_cast_permission_index(state, *player, *object_id, *card_id)
-                .map(|index| (*object_id, index))
-        }
-        (None, _) => None,
+        None => casting::resolution_owned_election_permission(state, &state.waiting_for),
     };
     permission_index
         .and_then(|(object_id, index)| {
@@ -14725,7 +14733,8 @@ pub(super) fn ripple_resolution_cast_in_flight(state: &GameState) -> bool {
 /// The window survives while either holds:
 /// - the prompt is a `DigBottomOrder`, `OptionalEffectChoice` or `RevealChoice`
 ///   (kept unconditionally, as before: these cover the dependent "you may
-///   reveal that card" decision and a private look-at-hand); or
+///   reveal that card" decision and a private look-at-hand), or a free-cast
+///   window, which can offer a looked-at library card; or
 /// - CR 608.2c: a parked ability continuation still holds an instruction that
 ///   reads them — a `DigSource::PriorLook` Dig on any `sub_ability` /
 ///   `else_ability` link (Birthing Ritual's "from among those cards" Dig,
@@ -14741,6 +14750,10 @@ fn private_look_outlives_action_boundary(state: &GameState) -> bool {
         WaitingFor::OptionalEffectChoice { .. }
             | WaitingFor::RevealChoice { .. }
             | WaitingFor::DigBottomOrder { .. }
+            | WaitingFor::CastOffer {
+                kind: crate::types::game_state::CastOfferKind::FreeCastWindow { .. },
+                ..
+            }
     ) || state
         .resolution_stack
         .ability_continuations()
@@ -16759,10 +16772,17 @@ fn dispatch_remaining_action(
             *payment_mode,
             &mut events,
         )?,
-        // CR 712.9 (land face) / CR 712.8b (spell face): Player chooses which
-        // face of an MDFC to play (land) or cast (spell).
+        // CR 712.9 (land face) / CR 712.8b (spell face) / CR 719.3 (prototyped
+        // spell): the player declines to cast the card at its face or form
+        // choice. Only a choice made during a resolution can be declined here.
         (
             WaitingFor::ModalFaceChoice {
+                player,
+                object_id,
+                card_id,
+                ..
+            }
+            | WaitingFor::AlternativeCastChoice {
                 player,
                 object_id,
                 card_id,
@@ -16775,12 +16795,13 @@ fn dispatch_remaining_action(
             {
                 return Err(EngineError::NotYourPriority);
             }
-            let permission_index = casting::current_resolution_cast_permission_index(
-                state, *player, *object_id, *card_id,
+            let (_, permission_index) = casting::resolution_owned_election_permission(
+                state, input_wait,
             )
             .ok_or_else(|| {
                 EngineError::ActionNotAllowed(
-                    "Only a resolution-owned modal face election may be cancelled".to_string(),
+                    "Only a resolution-owned face or prototype election may be cancelled"
+                        .to_string(),
                 )
             })?;
             let cleanup = casting::take_resolution_cast_cleanup(
@@ -16842,33 +16863,16 @@ fn dispatch_remaining_action(
             // byte-for-byte untouched.
             let resolution_cleanup = match resolution_permission {
                 None => None,
-                Some(permission_index) => {
-                    let cleanup = state
-                        .objects
-                        .get(object_id)
-                        .and_then(|object| object.casting_permissions.get(permission_index.0))
-                        .and_then(|permission| match permission {
-                            crate::types::ability::CastingPermission::ExileWithAltCost {
-                                granted_to: Some(grantee),
-                                resolution_cleanup: Some(cleanup),
-                                ..
-                            } if *grantee == *player => Some(cleanup.clone()),
-                            _ => None,
-                        })
-                        .ok_or_else(|| {
-                            EngineError::InvalidAction(
-                            "Resolution face choice permission provenance is stale or mismatched"
-                                .to_string(),
-                        )
-                        })?;
-                    crate::game::engine_resolution_choices::validate_resolution_cast_cleanup_authority(
-                    *player, &cleanup,
-                )?;
-                    crate::game::engine_resolution_choices::validate_resolution_cast_delayed_trigger_receipts(
-                    state, &cleanup,
-                )?;
-                    Some((permission_index, cleanup))
-                }
+                Some(permission_index) => Some((
+                    permission_index,
+                    validated_resolution_election_cleanup(
+                        state,
+                        *player,
+                        *object_id,
+                        *card_id,
+                        permission_index,
+                    )?,
+                )),
             };
             // CR 701.18b + CR 712.9: under a Play instruction a land face of a
             // modal card — the back face of a spell//land card, or either face
@@ -17163,17 +17167,44 @@ fn dispatch_remaining_action(
                         &mut events,
                     )?
                 }
+                // CR 719.3 + CR 608.2g: the choice belongs to a cast made during a
+                // resolution, under the permission the prompt was opened with.
                 AlternativeCastKeyword::Prototype => {
-                    // CR 702.160a: Handle the prototype alternative cost choice during casting.
-                    casting::handle_prototype_cost_choice_with_payment_mode(
-                        state,
-                        *player,
-                        *object_id,
-                        *card_id,
-                        choice,
-                        *payment_mode,
-                        &mut events,
-                    )?
+                    match casting::resolution_owned_election_permission(state, input_wait) {
+                        Some((_, permission_index)) => {
+                            if state.priority_player
+                                != turn_control::authorized_submitter_for_player(state, *player)
+                            {
+                                return Err(EngineError::NotYourPriority);
+                            }
+                            validated_resolution_election_cleanup(
+                                state,
+                                *player,
+                                *object_id,
+                                *card_id,
+                                permission_index,
+                            )?;
+                            casting::handle_resolution_prototype_election(
+                                state,
+                                *player,
+                                *object_id,
+                                permission_index,
+                                choice,
+                                *payment_mode,
+                                &mut events,
+                            )?
+                        }
+                        // CR 702.160a: the same choice for a card cast from hand.
+                        None => casting::handle_prototype_cost_choice_with_payment_mode(
+                            state,
+                            *player,
+                            *object_id,
+                            *card_id,
+                            choice,
+                            *payment_mode,
+                            &mut events,
+                        )?,
+                    }
                 }
                 AlternativeCastKeyword::FaceDown => {
                     // CR 702.37c / CR 702.168b: Handle the "cast normally vs cast
@@ -21191,13 +21222,14 @@ fn apply_non_priority_pass_action(
 
     // CR 608.2g: whether this action answers a step of a spell being cast or
     // an ability being activated — see the resolution settle below the match.
-    // CR 709.3 / CR 712.8b: choosing which half or face to cast is a step of
-    // that cast, made before it is put onto the stack and before any
-    // `PendingCast` exists.
+    // CR 709.3 / CR 712.8b / CR 719.3: choosing which half, face, or prototype
+    // form to cast is a step of that cast, made before it is put onto the stack
+    // and before any `PendingCast` exists.
     // CR 601.2d: so is dividing an effect among its targets, a prompt whose `PendingCast` is
     // held by the state.
     let answers_a_cast_step = state.waiting_for.has_pending_cast()
         || matches!(state.waiting_for, WaitingFor::ModalFaceChoice { .. })
+        || casting::resolution_owned_election_permission(state, &state.waiting_for).is_some()
         || divides_among_cast_targets(state);
     // CR 805.5a: under shared team turns the Priority submitter may be any
     // living teammate, acting for themselves. Resolve the acting member once
@@ -21491,6 +21523,7 @@ fn apply_non_priority_pass_action(
                             .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
                         }
                         DistributionUnit::EvenSplitDamage
+                        | DistributionUnit::Prevention
                         | DistributionUnit::Counters(_)
                         | DistributionUnit::Life => {
                             return Err(EngineError::InvalidAction(
@@ -21503,11 +21536,12 @@ fn apply_non_priority_pass_action(
                     state.waiting_for.clone()
                 }
                 DistributionScope::AnnouncedTargets => {
-                    // Store on the pending cast's resolved ability if we're mid-casting.
-                    // The distribution will be read during effect resolution.
+                    // Store on the pending cast's dividing node if we're mid-casting.
                     if let Some(pending) = state.pending_cast.as_mut() {
-                        pending.ability.distribution =
-                            Some(distribution.iter().map(|(t, a)| (t.clone(), *a)).collect());
+                        ability_utils::record_announced_division(
+                            &mut pending.ability,
+                            distribution.clone(),
+                        );
                     }
 
                     // CR 601.2d: Resume casting pipeline after distribution.
@@ -21592,8 +21626,10 @@ fn apply_non_priority_pass_action(
                         // already on the stack (pushed at distribute-among pause time);
                         // mutate its ability with the distribution and release the
                         // construction cursors so the resolver may now fire it.
-                        pending_trigger.ability.distribution =
-                            Some(distribution.iter().map(|(t, a)| (t.clone(), *a)).collect());
+                        ability_utils::record_announced_division(
+                            &mut pending_trigger.ability,
+                            distribution.clone(),
+                        );
                         let produced = if !triggers::finalize_pending_trigger_entry(
                             state,
                             &pending_trigger.ability,
@@ -29186,6 +29222,9 @@ mod stage2_injector_tests {
     /// `game/derived_views.rs::graveyard_return` reads the filtered and the authoritative
     /// optional prompt, as `resolution_payment` does, to name the returning card. It only
     /// describes the prompt, so this adds two readers and no producer: `4 / 19 / 53`.
+    ///
+    /// `game/derived_views.rs::library_search` checks the filtered and the authoritative
+    /// prompt in one loop, adding one reader and no producer: `4 / 20 / 53`.
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_fifth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -29228,7 +29267,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            76,
+            77,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -29236,9 +29275,9 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 19, 53),
+            (4, 20, 53),
             "the partition, not just the total: four PRODUCTION producers (including scoped \
-             search's offer_acceptance), 19 PRODUCTION \
+             search's offer_acceptance), 20 PRODUCTION \
              readers (including choice_presentation and acceptance_offer, resolution_payment's \
              and graveyard_return's filtered and authoritative reads, the two optional-subject \
              projection reads, the two \

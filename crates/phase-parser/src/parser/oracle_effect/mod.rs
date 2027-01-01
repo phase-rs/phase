@@ -1,5 +1,6 @@
 pub(crate) mod animation;
 pub(super) mod assembly;
+pub(super) mod auction;
 pub mod become_copy_except;
 pub mod conditions;
 pub mod counter;
@@ -225,8 +226,8 @@ use crate::parser::oracle_ir::ast::*;
 use crate::parser::oracle_ir::context::{
     bind_controller_phrase, BlockItSubject, BodyScope, ChainPriorPublishers, ClauseChooser,
     ConditionObjectAntecedent, DamageRecipientBinding, DemonstrativeObjectPin, PendingTrackedSet,
-    PrintedActivationBody, PriorTriggerBodyTargets, ResolvedChainRoot, TrackedSetProducer,
-    TriggerConditionObjects,
+    PluralDamageSourceAntecedent, PrintedActivationBody, PriorTriggerBodyTargets,
+    ResolvedChainRoot, TrackedSetProducer, TriggerConditionObjects,
 };
 pub(crate) use crate::parser::oracle_ir::context::{
     BareCardAggregateBinding, ChosenColorQualifierScope, DeclaredSlotEntry, DeclaredSlotRegistry,
@@ -3097,7 +3098,7 @@ fn player_filter_reads_player_chosen_number(filter: &PlayerFilter) -> bool {
         PlayerFilter::AllExcept { exclude, .. } => {
             player_filter_reads_player_chosen_number(exclude)
         }
-        PlayerFilter::AnyOf { filters } => {
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
             filters.iter().any(player_filter_reads_player_chosen_number)
         }
         // Every other player filter selects on board/turn/event facts and
@@ -19256,7 +19257,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::CountersOn { .. }
         | QuantityRef::CountersOnObjects { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -19353,7 +19354,7 @@ fn player_filter_reads_chain_local_result(filter: &PlayerFilter) -> bool {
         | PlayerFilter::TrackedSetPossessor { .. }
         | PlayerFilter::VotedFor { .. } => true,
         PlayerFilter::AllExcept { exclude, .. } => player_filter_reads_chain_local_result(exclude),
-        PlayerFilter::AnyOf { filters } => {
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
             filters.iter().any(player_filter_reads_chain_local_result)
         }
         PlayerFilter::ControlsCount { count, .. } => quantity_reads_chain_local_result(count),
@@ -19369,6 +19370,7 @@ fn player_filter_reads_chain_local_result(filter: &PlayerFilter) -> bool {
         | PlayerFilter::OpponentDealtDamage { .. }
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::OwnersOfCardsExiledBySource
@@ -29033,7 +29035,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::CountersOn { .. }
             | QuantityRef::CountersOnObjects { .. }
             | QuantityRef::PlayerCounter { .. }
-            | QuantityRef::TargetControllerCounter { .. }
+            | QuantityRef::SinglePlayerCounter { .. }
             | QuantityRef::Power { .. }
             | QuantityRef::BasePower { .. }
             | QuantityRef::Intensity { .. }
@@ -34612,6 +34614,39 @@ fn chain_nearest_recorded_set(clauses: &[ClauseIr]) -> Option<TrackedSetId> {
             !population.is_tracked_set_population() && is_broadcast_population_filter(population)
         })
         .map(|_| TrackedSetId(0))
+}
+
+/// Walk a clause's internal `sub_ability` chain to its terminal effect
+/// (handles both direct `DamageAll` and `TargetOnly -> DamageAll` produced by
+/// `wrap_target_subject_damage`).
+fn clause_terminal_effect(clause: &ClauseIr) -> &Effect {
+    let Some(mut node) = clause.parsed.sub_ability.as_deref() else {
+        return &clause.parsed.effect;
+    };
+    while let Some(sub) = node.sub_ability.as_deref() {
+        node = sub;
+    }
+    &node.effect
+}
+
+/// CR 608.2c: the plural object-group antecedent for a following
+/// `"each of those <objects> deals damage ..."` clause.
+fn chain_plural_damage_source_antecedent(
+    clauses: &[ClauseIr],
+) -> Option<PluralDamageSourceAntecedent> {
+    let prev = nearest_ungated_clause(clauses)?;
+    if let Effect::DamageAll { target, .. } = clause_terminal_effect(prev) {
+        if !target.is_tracked_set_population() && is_broadcast_population_filter(target) {
+            return Some(PluralDamageSourceAntecedent::MassDamageTrackedSet);
+        }
+    }
+    if prev.parsed.sub_ability.is_none()
+        && (prev.multi_target.is_some() || prev.parsed.multi_target.is_some())
+        && clause_announces_creature_targets(prev)
+    {
+        return Some(PluralDamageSourceAntecedent::AnnouncedObjectTargets);
+    }
+    None
 }
 
 /// CR 608.2c + CR 608.2d: what "the chosen number" names in the next instruction of this chain:
@@ -51714,6 +51749,7 @@ fn rebind_event_context_amount_counts(effect: &mut Effect, gate_qty: &QuantityRe
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Cascade
         | Effect::Ripple { .. }
@@ -54134,7 +54170,9 @@ fn parse_ability_ir_with_damage_context(
     // commas would otherwise split it into a head the parser cannot model and
     // two orphaned steps. Recognized in BOTH lowering modes: the sentence is a
     // whole printed spell ability, so it must win wherever a card body enters.
-    if let Some(body) = parse_open_booster_pack_ir(text, kind, ctx) {
+    if let Some(body) =
+        auction::parse(text, kind, ctx).or_else(|| parse_open_booster_pack_ir(text, kind, ctx))
+    {
         return AbilityIr {
             source_text: text.to_string(),
             body,
@@ -55539,6 +55577,105 @@ fn meld_clause(b: &mut ClauseIrBuilder, effect: Effect, source_text: &str) {
         },
     )
     .push();
+}
+
+/// CR 608.2c: a clause opening "if it's greater, " following a "less than or
+/// equal to" comparison. `Some(None)` means the head has no such antecedent.
+fn complement_greater_gate(
+    text: &str,
+    clauses: &[ClauseIr],
+) -> Option<Option<(AbilityCondition, String)>> {
+    let lower = text.to_lowercase();
+    let (_, body) = nom_on_lower(text, &lower, |input| {
+        value((), tag("if it's greater, ")).parse(input)
+    })?;
+    let gate = match clauses
+        .last()
+        .and_then(|prev| prev.condition.as_ref().or(prev.parsed.condition.as_ref()))
+    {
+        Some(AbilityCondition::QuantityCheck {
+            lhs,
+            comparator: comparator @ Comparator::LE,
+            rhs,
+        }) => Some((
+            AbilityCondition::QuantityCheck {
+                lhs: lhs.clone(),
+                comparator: comparator.negate(),
+                rhs: rhs.clone(),
+            },
+            body.to_string(),
+        )),
+        _ => None,
+    };
+    Some(gate)
+}
+
+/// CR 608.2c + CR 118.12: "If you do" / "If you don't" after a difference
+/// payment stay inside that payment's own gate. A bare outcome signal would
+/// also read the earlier sacrifice when the payment was never offered.
+fn gate_difference_payment_rider(
+    condition: Option<AbilityCondition>,
+    clauses: &[ClauseIr],
+) -> Option<AbilityCondition> {
+    let is_rider = match &condition {
+        Some(AbilityCondition::Not { condition }) => condition.is_optional_effect_performed(),
+        Some(other) => other.is_optional_effect_performed(),
+        None => false,
+    };
+    let gate = clauses
+        .iter()
+        .rev()
+        .find(|clause| clause.is_optional)
+        .filter(|clause| {
+            matches!(
+                clause.parsed.effect,
+                Effect::PayCost {
+                    scale: Some(QuantityExpr::Difference { .. }),
+                    ..
+                }
+            )
+        })
+        .and_then(|clause| clause.condition.clone());
+    match (condition, gate) {
+        (Some(rider), Some(gate)) if is_rider => Some(AbilityCondition::And {
+            conditions: vec![rider, gate],
+        }),
+        (condition, _) => condition,
+    }
+}
+
+fn is_bare_difference(expression: &str) -> bool {
+    let lower = expression.trim().trim_end_matches('.').to_lowercase();
+    nom_on_lower(&lower, &lower, |input| {
+        value((), all_consuming(tag("the difference"))).parse(input)
+    })
+    .is_some()
+}
+
+/// CR 608.2g + CR 118.12: rewrite a bare `{X}` mana payment into `{1}` scaled
+/// by the difference. Returns false, leaving the effect unchanged, when there
+/// is no difference to bind or the cost has another shape.
+fn bind_difference_payment(effect: &mut Effect, difference: Option<QuantityExpr>) -> bool {
+    let (
+        Effect::PayCost {
+            cost: AbilityCost::Mana { cost },
+            scale: scale @ None,
+            ..
+        },
+        Some(difference),
+    ) = (effect, difference)
+    else {
+        return false;
+    };
+    let ManaCost::Cost { shards, generic: 0 } = cost else {
+        return false;
+    };
+    if shards.as_slice() != [crate::types::mana::ManaCostShard::X] {
+        return false;
+    }
+    *cost = ManaCost::generic(1);
+    *scale = Some(difference);
+    true
 }
 
 fn unimplemented_clause(
@@ -57297,9 +57434,7 @@ fn parse_effect_chain_ir_body(
             };
         }
     }
-    let (chain_zada_distinct_copy_targets, text) =
-        lower::strip_each_copy_targets_distinct_member_suffix(text);
-    let text = text.as_str();
+    let text = lower::strip_each_copy_targets_distinct_member_suffix(text);
     let chunks = merge_counter_unless_cost_riders(
         text,
         sequence::split_subject_elided_control_continuations(split_clause_sequence(text), |head| {
@@ -57729,7 +57864,10 @@ fn parse_effect_chain_ir_body(
             crate::parser::oracle_nom::condition::is_leading_if_bare_recipient_counter_condition(
                 normalized_text,
             );
-        if lower::recognize_zada_copy_distinct_target_rider(&normalized_text.to_ascii_lowercase()) {
+        if lower::copy_rider_matches_previous(
+            &normalized_text.to_ascii_lowercase(),
+            builder.clauses().last(),
+        ) {
             continue;
         }
 
@@ -57912,8 +58050,8 @@ fn parse_effect_chain_ir_body(
         // effect always resolves and the `ClampMin { minimum: 0 }` makes the
         // already-at-or-above-`N` case a zero no-op (CR 107.1b; the resolver
         // no-ops at amount 0). The count reads the chosen TARGET player's
-        // counters via `QuantityRef::TargetControllerCounter`, bound at
-        // resolution by `parent_target_controller`.
+        // counters via `QuantityRef::SinglePlayerCounter` scoped to the parent
+        // target, bound at resolution by `parent_target_controller`.
         {
             let chunk_lower = normalized_text.to_ascii_lowercase();
             if let Some((kind, threshold, target)) =
@@ -57924,7 +58062,13 @@ fn parse_effect_chain_ir_body(
                         inner: Box::new(QuantityExpr::Multiply {
                             factor: -1,
                             inner: Box::new(QuantityExpr::Ref {
-                                qty: QuantityRef::TargetControllerCounter { kind },
+                                qty: QuantityRef::SinglePlayerCounter {
+                                    kind,
+                                    player: PlayerScope::ParentObjectTarget {
+                                        possession:
+                                            crate::types::ability::PossessionAxis::Controller,
+                                    },
+                                },
                             }),
                         }),
                         offset: threshold,
@@ -60123,6 +60267,22 @@ fn parse_effect_chain_ir_body(
         // target opponent controls more lands than you, you may search …"). The
         // condition is intentionally dropped — the Condition_If swallow detector
         // still flags it as unsupported. Issue #2277.
+        // CR 608.2c: "If it's greater, …" is the complement of the preceding
+        // comparison. It is bound before the fallback below can drop the head.
+        let (condition, text) = match complement_greater_gate(&text, builder.clauses()) {
+            Some(Some((gate, body))) if condition.is_none() => (Some(gate), body),
+            Some(None) if condition.is_none() => {
+                unimplemented_clause(
+                    &mut builder,
+                    "greater_without_comparison",
+                    normalized_text,
+                    chunk.boundary_after,
+                );
+                continue;
+            }
+            _ => (condition, text),
+        };
+        let condition = gate_difference_payment_rider(condition, builder.clauses());
         let text = if condition.is_none() {
             strip_unrecognized_conditional_head_when_body_optional(&text)
         } else {
@@ -61257,6 +61417,9 @@ fn parse_effect_chain_ir_body(
                 }),
             relative_opponent_scope: ctx.relative_opponent_scope,
             plural_opponent_antecedent: ctx.plural_opponent_antecedent,
+            // CR 506.2 + CR 508.3d: the attack head's "the attacking player"
+            // referent is a property of the whole trigger body.
+            attacking_player_ref: ctx.attacking_player_ref.clone(),
             // CR 603.7a + CR 109.4 (Matt R7-F5): a chunk parsed as part of a
             // stamped delayed-trigger body inherits the stamp index, so a
             // leading "if" inside the body resolves against the same stamp
@@ -61402,6 +61565,7 @@ fn parse_effect_chain_ir_body(
             // population names, for a distributive "each of them" counter
             // recipient.
             chain_nearest_recorded_set: chain_nearest_recorded_set(builder.clauses()),
+            chain_plural_damage_source: chain_plural_damage_source_antecedent(builder.clauses()),
             // CR 608.2c: bind a bare "it" in this chunk's counter/anaphor to the
             // token created by an earlier clause when that token is the chain's
             // most-recent object referent (Esper Terra's "put up to three lore
@@ -61881,7 +62045,10 @@ fn parse_effect_chain_ir_body(
         // player loses X life" and "you gain X life" in the same sentence share
         // the same X expression (Essence Harvest, Debt to the Deathless, etc.).
         let has_local_where_x = local_where_x_expression.is_some();
-        let where_x_expression = local_where_x_expression.or_else(|| {
+        let where_x_is_difference = local_where_x_expression
+            .as_deref()
+            .is_some_and(is_bare_difference);
+        let mut where_x_expression = local_where_x_expression.or_else(|| {
             sentence_where_x
                 .get(chunk_idx)
                 .and_then(|expr| expr.clone())
@@ -62318,10 +62485,9 @@ fn parse_effect_chain_ir_body(
             if suffix_repeat_for.is_some()
                 && matches!(stripped_clause.effect, Effect::CopySpell { .. })
             {
-                let zada_distinct_copy_targets = chain_zada_distinct_copy_targets
-                    || suffix_repeat_for
-                        .as_ref()
-                        .is_some_and(lower::zada_repeat_for_implies_distinct_copy_targets);
+                let zada_distinct_copy_targets = suffix_repeat_for
+                    .as_ref()
+                    .is_some_and(lower::zada_repeat_for_implies_distinct_copy_targets);
                 if let Effect::CopySpell {
                     target, retarget, ..
                 } = &mut stripped_clause.effect
@@ -62520,6 +62686,21 @@ fn parse_effect_chain_ir_body(
                 if let Some(sub) = clause.sub_ability.as_deref_mut() {
                     rebind_event_context_amount_counts_in_ability(sub, gate_qty);
                 }
+            }
+        }
+        // CR 608.2c + CR 608.2g + CR 118.12: "pay {X}, where X is the
+        // difference" is a fixed payment of the gap between the compared mana
+        // values (CR 202.3), not an amount the payer chooses.
+        if where_x_is_difference {
+            let difference = condition
+                .as_ref()
+                .or(clause.condition.as_ref())
+                .and_then(conditions::difference_expr);
+            if bind_difference_payment(&mut clause.effect, difference) {
+                where_x_expression = None;
+            } else {
+                clause =
+                    parsed_clause(Effect::unimplemented("where_x_difference", normalized_text));
             }
         }
         // CR 508.4 + CR 701.42: the shared leading-condition pass owns the live
@@ -63004,6 +63185,30 @@ fn parse_effect_chain_ir_body(
                 clause.distribute = None;
             } else {
                 replace_target_with_parent(&mut clause.effect);
+            }
+        }
+        // CR 608.2c: "The creature gets …" names the creature an earlier
+        // instruction chose, across intervening targetless instructions ("You
+        // get {E}{E}, then you may pay …" — Die Young) that stop the typed
+        // referent walk above. Gated clauses are not bound here; in
+        // fight chains (Joust: "… if it's a Knight") the rekey in `lower` binds
+        // the recipient and its condition.
+        if let (
+            None,
+            Effect::Pump {
+                target: target @ TargetFilter::Any,
+                ..
+            },
+        ) = (&condition, &mut clause.effect)
+        {
+            let names_creature = parse_definite_anaphor(&text_lower)
+                .is_ok_and(|(_, anaphor)| anaphor.noun == AnaphorNoun::Type(TypeFilter::Creature));
+            if names_creature
+                && ctx.effective_spell_anaphor_binding() == SpellAnaphorBinding::ParentTarget
+            {
+                if let Some((index, _)) = resolve_declared_slot_anaphor(&text_lower, ctx) {
+                    *target = TargetFilter::ParentTargetSlot { index };
+                }
             }
         }
         // CR 608.2c: outside a triggered or delayed body there is no triggering
@@ -64251,7 +64456,12 @@ fn parse_effect_chain_ir_body(
             }
             // CR 608.2c + CR 109.5: a reveal choice is the controller's only when the
             // consuming instruction addresses the controller ("you" / imperative).
-            if let Some(ContinuationAst::RevealHandFilter { binding, .. }) = &followup_continuation
+            if let Some(ContinuationAst::RevealHandFilter {
+                binding,
+                card_filter,
+                choice_optional,
+                ..
+            }) = &followup_continuation
             {
                 let binding = *binding;
                 let reveal_is_player_scoped = non_absorbed
@@ -64261,6 +64471,25 @@ fn parse_effect_chain_ir_body(
                     RevealChoiceBinding::RevealedThisWay => true,
                     RevealChoiceBinding::FromIt => reveal_is_player_scoped,
                 };
+                // CR 701.20a + CR 608.2c: "you choose one of them/those" after one
+                // player's hand reveal names exactly the cards that reveal showed,
+                // still in the hand. An optional choice is made by the reveal
+                // itself, which publishes no set for this step to read.
+                if card_filter.is_none()
+                    && !*choice_optional
+                    && !reveal_is_player_scoped
+                    && is_tracked_pool_choice(&clause.effect)
+                {
+                    if let Effect::ChooseFromZone {
+                        zone,
+                        candidate_source,
+                        ..
+                    } = &mut clause.effect
+                    {
+                        *zone = Zone::Hand;
+                        *candidate_source = ZoneChoiceCandidateSource::Tracked;
+                    }
+                }
                 if gated
                     && reveal_choice_consumer_actor(
                         &text,
