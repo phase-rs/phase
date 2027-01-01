@@ -45,6 +45,7 @@ mod restricted_mana_mv_or_x;
 mod restricted_mana_not_from_zone;
 mod restricted_mana_spell_properties;
 mod restricted_mana_x_cost_only;
+mod retained_mana_cancel_cast_journal;
 mod retained_type_binds_animated_lands;
 mod retarget_group_restriction_kept_illegal_target;
 mod retarget_prompt_softlock;
