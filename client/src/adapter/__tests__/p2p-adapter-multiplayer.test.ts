@@ -295,6 +295,7 @@ const mocks = vi.hoisted(() => {
      * Shared by every mock instance: assertions read the `claimed` argument.
      */
     releaseHostSession: vi.fn(async (_claimed: boolean) => undefined),
+    clearHostedGame: vi.fn(async () => undefined),
     setAiDecisionDiagnosticsEnabled: vi.fn(),
     subscribeAiDecisionDiagnostics: vi.fn(() => () => {}),
     requestTakeback: vi.fn(async (_actor: number, _aiPlayers: number[]): Promise<TakebackReply> => ({ status: "recorded" })),
@@ -536,6 +537,7 @@ vi.mock("../wasm-adapter", () => {
     projectSeatView: mocks.projectSeatView,
     setMultiplayerMode: mocks.setMultiplayerMode,
     releaseHostSession: mocks.releaseHostSession,
+    clearHostedGame: mocks.clearHostedGame,
     setAiDecisionDiagnosticsEnabled: mocks.setAiDecisionDiagnosticsEnabled,
     subscribeAiDecisionDiagnostics: mocks.subscribeAiDecisionDiagnostics,
     requestTakeback: mocks.requestTakeback,
@@ -9170,26 +9172,42 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       adapter.dispose();
     });
 
-    it("pauses for a guest who drops while the engine installs the game", async () => {
+    it.each(["installs the game", "reads the guests' first views"])("frees a guest's seat when they drop while the engine %s, and starts again with a new guest", async (step) => {
       const { adapter, emitConnection } = makeHost(3);
+      const events = vi.fn();
+      adapter.onEvent(events);
       await adapter.initialize();
       const leaver = await joinGuest(emitConnection, EMPTY_DECK);
       const stayer = await joinGuest(emitConnection, EMPTY_DECK);
-      const installed = mockInitializeHostGame.getMockImplementation()!;
-      let install!: () => void;
-      const held = new Promise<void>((resolve) => { install = resolve; });
-      mockInitializeHostGame.mockImplementationOnce(async (...args) => { await held; return installed(...args); });
+      const released = deferred<void>();
+      const held = step === "installs the game" ? mockInitializeHostGame : mocks.getViewerTransitionSnapshot;
+      const answer = held.getMockImplementation() as (...args: unknown[]) => Promise<never>;
+      held.mockClear();
+      held.mockImplementationOnce(async (...args: unknown[]) => { await released.promise; return answer(...args); });
+      mocks.clearHostedGame.mockClear();
 
-      const start = pressStart(adapter);
-      await vi.waitFor(() => expect(mockInitializeHostGame).toHaveBeenCalledOnce());
+      const start = expect(pressStart(adapter)).rejects.toThrow("A player left while the game was starting");
+      await vi.waitFor(() => expect(held).toHaveBeenCalledOnce());
       leaver.simulateClose();
-      install();
+      released.resolve();
       await start;
 
-      await vi.waitFor(async () => expect(await stayer.getSentMessages()).toContainEqual(
-        expect.objectContaining({ type: "player_disconnected", playerId: 1 }),
-      ));
-      expect((adapter as unknown as { gameRunState: string }).gameRunState).toBe("paused-disconnect");
+      expect(mocks.clearHostedGame).toHaveBeenCalledOnce();
+      const kinds = () => adapter.getPlayerSlots().map((slot) => slot.kind.type);
+      await vi.waitFor(() => expect(kinds()).toEqual(["HostHuman", "WaitingHuman", "JoinedHuman"]));
+      const typesSentTo = async (guest: FakeOpenableConnection) =>
+        (await guest.getSentMessages()).map((message) => (message as P2PMessage).type);
+      expect(await typesSentTo(stayer)).not.toContain("game_setup");
+
+      const replacement = await joinGuest(emitConnection, EMPTY_DECK);
+      await vi.waitFor(() => expect(kinds()).toEqual(["HostHuman", "JoinedHuman", "JoinedHuman"]));
+      await pressStart(adapter);
+      for (const guest of [replacement, stayer]) {
+        const types = await typesSentTo(guest);
+        expect(types.filter((type) => type === "game_setup")).toHaveLength(1);
+        expect(types).not.toContain("game_paused");
+      }
+      expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "opponentDisconnectedWithChoice" }));
       adapter.dispose();
     });
 

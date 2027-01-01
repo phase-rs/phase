@@ -1387,6 +1387,12 @@ interface ProjectedBrowserTransition {
   fresh: boolean;
 }
 
+/** What a browser start publishes, read before the start is committed. */
+interface PreparedStart {
+  seatView: SeatView;
+  setups: Map<PlayerId, { projected: ProjectedBrowserTransition } | { error: unknown }>;
+}
+
 /** Default grace window for guest auto-reconnect, in milliseconds. */
 const DEFAULT_GRACE_PERIOD_MS = 30_000;
 
@@ -3844,6 +3850,35 @@ export class P2PHostAdapter implements EngineAdapter {
     }
   }
 
+  /**
+   * Reads what the started game sends, so nothing yields between the last check for dropped
+   * guests and the commit. A failed view is kept for its seat: it must not cost the others theirs.
+   */
+  private async prepareStart(transition: BrowserTransition): Promise<PreparedStart> {
+    const seatView = await this.wasm.projectSeatView(
+      JSON.stringify({ ...this.pregameSeatState, gameStarted: true }),
+    ) as SeatView;
+    const setups: PreparedStart["setups"] = new Map();
+    for (const pid of [...this.guestSessions.keys()]) {
+      try {
+        const projected = await this.projectTransitionForViewer(
+          pid, transition.result.events, transition.generation,
+        );
+        setups.set(pid, { projected });
+      } catch (error) {
+        setups.set(pid, { error });
+      }
+    }
+    return { seatView, setups };
+  }
+
+  /** Takes an installed game back before any guest heard of it. The lobby can start again. */
+  private async withdrawInstalledGame(owner: HostSessionOwner): Promise<void> {
+    this.pendingBrowserTerminalTransition = null;
+    await this.wasm.clearHostedGame(owner);
+    if (this.wasmHostOwner === owner) this.wasmHostOwner = null;
+  }
+
   private async startPregameGameInner(): Promise<SubmitResult> {
       this.assertNotDisposed();
       if (!this.ownsAuthority()) {
@@ -4035,6 +4070,15 @@ export class P2PHostAdapter implements EngineAdapter {
         if (this.wasmHostOwner === owner) this.wasmHostOwner = null;
         throw err;
       }
+      let prepared: PreparedStart | null = null;
+      let prepareFailure: unknown = null;
+      if (!this.draftRoom) {
+        try {
+          prepared = await this.prepareStart(transition);
+        } catch (err) {
+          prepareFailure = err;
+        }
+      }
       // The engine now holds this game. Record the claim only now: claiming
       // before the engine accepted would let a refused call's teardown clear
       // state this session never owned.
@@ -4047,6 +4091,15 @@ export class P2PHostAdapter implements EngineAdapter {
         await this.wasm.releaseHostSession(true, owner);
         if (this.wasmHostOwner === owner) this.wasmHostOwner = null;
         throw new AdapterError("P2P_ERROR", "Host session superseded", true);
+      }
+      // A guest without `game_setup` has no token to come back with, so one who dropped by
+      // now must be let out of the lobby, not held as away in a started game.
+      try {
+        if (prepareFailure !== null) throw prepareFailure;
+        this.assertSeatedGuestsConnected();
+      } catch (err) {
+        await this.withdrawInstalledGame(owner);
+        throw err;
       }
       sharedEngineHost = this.engineClaim;
       if (this.draftRoom) {
@@ -4065,7 +4118,8 @@ export class P2PHostAdapter implements EngineAdapter {
         this.gameRunState = "paused-disconnect";
         this.announceSeatAway(1);
       }
-      await this.refreshPregameSeatView();
+      if (prepared) this.pregameSeatView = prepared.seatView;
+      else await this.refreshPregameSeatView();
       this.saveSession();
 
       const allNames = this.playerNamesForSeats();
@@ -4080,10 +4134,13 @@ export class P2PHostAdapter implements EngineAdapter {
       const revision = ++this.authoritativeRevision;
       let setupFailure: unknown = null;
       await this.enqueueDelivery(async () => {
-        for (const [pid, session] of this.guestSessions) {
+        // Every frame leaves at once, so no guest waits for another's.
+        await Promise.all([...this.guestSessions].map(async ([pid, session]) => {
           const token = this.playerTokens.get(pid)!;
           try {
-            const projected = await this.projectTransitionForViewer(
+            const setup = prepared?.setups.get(pid);
+            if (setup && "error" in setup) throw setup.error;
+            const projected = setup?.projected ?? await this.projectTransitionForViewer(
               pid,
               transition.result.events,
               transition.generation,
@@ -4098,7 +4155,7 @@ export class P2PHostAdapter implements EngineAdapter {
             if (this.draftRoom) session.close("Draft room setup could not be delivered");
             setupFailure ??= err;
           }
-        }
+        }));
       });
       // Isolation buys the LATER seats their frame; it must not also buy
       // silence. Before it, the throw reached the host. A seat that never got
@@ -7148,11 +7205,7 @@ export class P2PHostAdapter implements EngineAdapter {
         if (!this.ownsAuthority()) return;
         const seat = this.seatForToken(token);
         if (seat === undefined) return;
-        if (this.gameStarted) {
-          // The guest dropped while the engine was installing the game.
-          if (!this.guestSessions.has(seat) && !this.disconnectedSeats.has(seat)) this.holdAwaySeat(seat);
-          return;
-        }
+        if (this.gameStarted) return;
         await this.releaseNativePregameSeat(seat, "disconnect");
         if (!this.ownsAuthority()) return;
         // Pre-game disconnect: free the seat back to the lobby. Drop the token
@@ -7175,12 +7228,6 @@ export class P2PHostAdapter implements EngineAdapter {
       return;
     }
 
-    this.holdAwaySeat(pid);
-  }
-
-  /** Keeps a dropped guest's seat in the started game and pauses play until they return, or
-   * until the host continues without them. */
-  private holdAwaySeat(pid: PlayerId): void {
     if (this.gameRunState === "terminal") {
       this.disconnectedSeats.set(pid, {
         disconnectedAt: Date.now(),
