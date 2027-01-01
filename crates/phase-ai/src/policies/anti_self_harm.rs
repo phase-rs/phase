@@ -6,17 +6,13 @@ use engine::ai_support::{
 use engine::game::casting::pending_cast_cost_with_targets;
 use engine::game::combat;
 use engine::game::cost_payability::AbilityCostPayability;
-use engine::game::effects::become_copy;
 use engine::game::effects::draw::can_draw_at_least_one;
 use engine::game::filter::{matches_target_filter, FilterContext};
-use engine::game::functioning_abilities::any_functioning_static_mode;
 use engine::game::game_object::GameObject;
 use engine::game::keywords;
-use engine::game::layers::evaluate_layers;
 use engine::game::life_safety::{preview_candidate_life_safety, CandidateLifeSafety};
 use engine::game::mana_abilities;
 use engine::game::object_reads::Reader;
-use engine::game::printed_cards::intrinsic_copiable_values;
 use engine::game::quantity::resolve_quantity;
 #[cfg(test)]
 use engine::game::scenario::GameScenario;
@@ -30,9 +26,8 @@ use engine::types::ability::AbilityCondition;
 use engine::types::ability::DelayedTriggerPlayerBinding;
 use engine::types::ability::{
     become_copy_recipient_slot_filter, extract_target_filter_from_effect, AbilityCost,
-    AbilityDefinition, AbilityKind, ContinuousModification, CopiableValues,
-    DelayedTriggerCondition, Duration, Effect, EffectScope, QuantityExpr, ReplacementMode,
-    ResolvedAbility, TargetFilter, TargetRef,
+    AbilityDefinition, AbilityKind, ContinuousModification, DelayedTriggerCondition, Duration,
+    Effect, EffectScope, QuantityExpr, ReplacementMode, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -41,17 +36,15 @@ use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, WardCost};
-use engine::types::layers::Layer;
 use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
-use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 
 use crate::ability_chain::{collect_scoped_nodes, AbilityScope};
 use crate::card_value::intrinsic_value;
 use crate::cast_facts::{collect_definition_effects, collect_definition_effects_with, ModeWalk};
 use crate::damage_reflection::opponent_creature_reflection_penalty;
-use crate::eval::{evaluate_creature, evaluate_creature_intrinsic, threat_level, KeywordBonuses};
+use crate::eval::{evaluate_creature, threat_level};
 use engine::game::players;
 
 use super::activation::turn_only;
@@ -1134,6 +1127,25 @@ fn own_permanent_entry(effect: &Effect, source: &GameObject) -> Option<EntryFace
     }
 }
 
+/// Whether the candidate activates an ability whose root walk (the walk
+/// [`legend_rule_entrant`] reads) has a `BecomeCopy`, whatever its recipient: an
+/// announced one (Saheeli, Sublime Artificer's −2; Shuri, Wakandan Inventor's
+/// `{1}, {T}`; The Animus's `{T}`), the source itself (Oko, the Trickster's [0];
+/// Volrath, the Shapestealer) or untargeted ones (Niko, Light of Hope's `{2}, {T}`).
+/// Such an activation puts no permanent onto the battlefield, so it has no
+/// legend-rule entrant. It is deliberately scored as every copy activation was
+/// before `legend_rule_entrant` existed: its source, when legendary, is compared by
+/// its own name, matches itself and carries `wasted_cast_penalty`. That is not a
+/// legend-rule judgment. It is the pre-change valuation, kept until copy activations
+/// are valued by their copy result (#13300).
+fn is_copy_activation(ctx: &PolicyContext<'_>) -> bool {
+    ctx.effective_activated_ability().is_some_and(|ability| {
+        collect_definition_effects_with(&ability, ModeWalk::RootOnly)
+            .into_iter()
+            .any(|effect| matches!(effect, Effect::BecomeCopy { .. }))
+    })
+}
+
 /// Penalise casting a targeted spell when the only legal creature targets
 /// would hurt the AI.  Two cases:
 /// - Beneficial spell (pump/aura buff) but AI has no creatures → would buff opponents.
@@ -1154,13 +1166,22 @@ fn score_pre_cast(ctx: &PolicyContext<'_>, whiff: Option<BurnWhiff>) -> f64 {
     // Gravemother class). Reuse the engine's own legend-rule predicate
     // (`engine::game::sba::legend_rule_exempt`) rather than re-deriving the
     // exemption logic in the AI — the engine owns the rule.
-    // A battlefield legend's activation is no legend duplicate, but a copy
-    // activation is still judged, by `copy_commit_penalty`.
+    // A copy activation (Saheeli's −2, Oko's [0]) has no entrant. It keeps the
+    // pre-`legend_rule_entrant` comparison of its legendary source's own name,
+    // which the source matches (see `is_copy_activation`): that is not a
+    // legend-rule judgment.
     // CR 702.26b: a phased-out permanent is treated as though it does not exist, so
     // only the phased-in battlefield the legend-rule SBA reads is compared
     // (`GameState::battlefield_phased_in_ids`).
-    let legend_penalty = legend_rule_entrant(ctx)
-        .and_then(|entrant| {
+    let compared_name = if is_copy_activation(ctx) {
+        ctx.source_object()
+            .filter(|source| source.card_types.supertypes.contains(&Supertype::Legendary))
+            .map(|source| source.name.as_str())
+    } else {
+        legend_rule_entrant(ctx)
+    };
+    let legend_penalty = compared_name
+        .and_then(|name| {
             ctx.state
                 .battlefield_phased_in_ids()
                 .into_iter()
@@ -1168,13 +1189,12 @@ fn score_pre_cast(ctx: &PolicyContext<'_>, whiff: Option<BurnWhiff>) -> f64 {
                     ctx.state.objects.get(&id).is_some_and(|o| {
                         o.controller == ctx.ai_player
                             && o.card_types.supertypes.contains(&Supertype::Legendary)
-                            && o.name == entrant
+                            && o.name == name
                     }) && !engine::game::sba::legend_rule_exempt(ctx.state, id)
                 })
                 .then_some(ctx.penalties().wasted_cast_penalty)
         })
         .unwrap_or(0.0);
-    let copy_commit_penalty = copy_commit_penalty(ctx);
 
     let effects = ctx.effects();
 
@@ -1220,7 +1240,7 @@ fn score_pre_cast(ctx: &PolicyContext<'_>, whiff: Option<BurnWhiff>) -> f64 {
     };
 
     if !has_beneficial_creature_target && !has_harmful_creature_only_target && !has_harmful_bounce {
-        return legend_penalty + etb_whiff_penalty + copy_whiff_penalty + copy_commit_penalty;
+        return legend_penalty + etb_whiff_penalty + copy_whiff_penalty;
     }
 
     let has_own_creature = ai_controls_a_creature(ctx);
@@ -1288,8 +1308,6 @@ fn score_pre_cast(ctx: &PolicyContext<'_>, whiff: Option<BurnWhiff>) -> f64 {
     penalty += copy_whiff_penalty;
 
     penalty += legend_penalty;
-
-    penalty += copy_commit_penalty;
 
     // Penalize pump spells during opponent's combat that would require tapping creature
     // mana sources. auto_tap prefers pure lands (tier 0) over non-land dorks (tier 1),
@@ -2280,305 +2298,21 @@ fn own_copy_recipient<'a>(ctx: &'a PolicyContext<'_>, position: usize) -> Option
         .filter(|recipient| recipient.controller == ctx.ai_player)
 }
 
-/// CR 601.2c + CR 707.2: a copy whose recipient is announced and can only be the
-/// AI's own (Saheeli, Sublime Artificer; Shuri, Wakandan Inventor) is worth
-/// committing to only if some legal pair of a recipient and a copy source gains —
-/// judged by [`copy_gain`], the valuation the source slot uses once the recipient
-/// is chosen. With another player's permanent among the legal recipients, the
-/// copy valuation does not judge the line, so nothing is charged.
-fn copy_commit_penalty(ctx: &PolicyContext<'_>) -> f64 {
-    let Some((effect, recipient_filter, copy_filter)) =
-        ctx.effects().into_iter().find_map(|effect| {
-            let Effect::BecomeCopy { target, .. } = effect else {
-                return None;
-            };
-            Some((effect, become_copy_recipient_slot_filter(effect)?, target))
-        })
-    else {
-        return 0.0;
-    };
-    let Some(source) = ctx.source_object() else {
-        return 0.0;
-    };
-    let legal_objects = |filter: &TargetFilter| {
-        find_legal_targets(ctx.state, filter, ctx.ai_player, source.id)
-            .into_iter()
-            .filter_map(|target| match target {
-                TargetRef::Object(id) => ctx.state.objects.get(&id),
-                TargetRef::Player(_) => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    let recipients = legal_objects(recipient_filter);
-    // The copy valuation judges only an own recipient (`own_copy_recipient`);
-    // another player's recipient (True Polymorph, Shapesharer) is scored by
-    // `score_target_object`, so a hostile copy line is not judged here.
-    if recipients.is_empty()
-        || recipients
-            .iter()
-            .any(|recipient| recipient.controller != ctx.ai_player)
-    {
-        return 0.0;
-    }
-    let sources = legal_objects(copy_filter);
-    let mut results = CopyResults::new(ctx.state);
-    let gains = recipients.iter().any(|recipient| {
-        sources.iter().any(|copied| {
-            results
-                .value(ctx, effect, copied, recipient)
-                .is_some_and(|value| copy_gain_from(ctx, effect, value, copied, recipient) > 0.0)
-        })
-    });
-    if gains {
-        0.0
-    } else {
-        ctx.penalties().wasted_cast_penalty
-    }
-}
-
 /// What making the copy costs, so that turning a permanent into an equal one
 /// scores below not doing it.
 const COPY_ACTIVATION_PRICE: f64 = 2.0;
 
-/// CR 707.2: what turning `recipient` into a copy of `copied` under `effect` gains:
-/// the copy is worth what the engine's copy makes of the recipient
-/// ([`copy_result_value`]), in place of what the recipient was, less the price of
-/// making it and what the legend rule then costs. `None` when the engine does not
-/// perform the copy.
-fn copy_gain(
-    ctx: &PolicyContext<'_>,
-    effect: &Effect,
-    copied: &GameObject,
-    recipient: &GameObject,
-) -> Option<f64> {
-    let value = copy_result_value(ctx, effect, copied, recipient)?;
-    Some(copy_gain_from(ctx, effect, value, copied, recipient))
-}
-
-/// [`copy_gain`] with the copy result's worth, `value`, already known.
-fn copy_gain_from(
-    ctx: &PolicyContext<'_>,
-    effect: &Effect,
-    value: f64,
-    copied: &GameObject,
-    recipient: &GameObject,
-) -> f64 {
-    let strips = copy_effect_strips_legendary(effect);
-    value
-        - permanent_value(ctx.state, recipient)
-        - COPY_ACTIVATION_PRICE
-        - copy_target_penalties(ctx.state, ctx.ai_player, None, copied, strips)
-}
-
-/// CR 707.2: what `recipient` is worth once it has become a copy of `copied` under
-/// `effect`. `None` when the engine does not perform the copy.
-fn copy_result_value(
-    ctx: &PolicyContext<'_>,
-    effect: &Effect,
-    copied: &GameObject,
-    recipient: &GameObject,
-) -> Option<f64> {
-    CopyResults::new(ctx.state).value(ctx, effect, copied, recipient)
-}
-
-/// The copy results one decision prices: each one is read off the board when
-/// [`copy_result_is_known`] holds, and otherwise simulated once per recipient and
-/// copiable-value set ([`simulated_copy_value`]).
-struct CopyResults {
-    board_is_unmodified: bool,
-    simulated: Vec<(ObjectId, CopiableValues, Option<f64>)>,
-}
-
-impl CopyResults {
-    fn new(state: &GameState) -> Self {
-        Self {
-            board_is_unmodified: board_is_unmodified(state),
-            simulated: Vec::new(),
-        }
-    }
-
-    fn value(
-        &mut self,
-        ctx: &PolicyContext<'_>,
-        effect: &Effect,
-        copied: &GameObject,
-        recipient: &GameObject,
-    ) -> Option<f64> {
-        if self.board_is_unmodified
-            && copy_result_is_known_on_unmodified_board(effect, copied, recipient)
-        {
-            return Some(known_copy_result_value(ctx.state, copied, recipient));
-        }
-        // CR 707.2: the copy reads only the copied object's copiable values, so two
-        // copied objects with the same set make the same copy of a recipient. An
-        // object another copy effect applies to is simulated on its own.
-        let Some(values) = copiable_values_without_copy_effects(ctx.state, copied) else {
-            return simulated_copy_value(ctx, effect, copied, recipient);
-        };
-        if let Some((_, _, value)) = self
-            .simulated
-            .iter()
-            .find(|(id, known, _)| *id == recipient.id && *known == values)
-        {
-            return *value;
-        }
-        let value = simulated_copy_value(ctx, effect, copied, recipient);
-        self.simulated.push((recipient.id, values, value));
-        value
-    }
-}
-
-/// CR 707.2 + CR 613.1: whether the copy of `copied` onto `recipient` under `effect`
-/// can be priced without running it, because nothing on the board makes a live
-/// characteristic differ from a copiable one: no continuous effect exists (see
-/// [`board_is_unmodified`]), and neither object carries something of its own that
-/// the layer system folds in ([`shows_its_copiable_values`]). The copy is then
-/// `copied`'s own creature with `recipient`'s status ([`known_copy_result_value`]).
-#[cfg(test)]
-fn copy_result_is_known(
-    state: &GameState,
-    effect: &Effect,
-    copied: &GameObject,
-    recipient: &GameObject,
-) -> bool {
-    board_is_unmodified(state)
-        && copy_result_is_known_on_unmodified_board(effect, copied, recipient)
-}
-
-/// [`copy_result_is_known`] once [`board_is_unmodified`] holds. The copied object
-/// must be a creature, and the copy's exceptions (CR 707.9b) may only add types,
-/// supertypes or colors or remove a supertype, none of which a creature's worth
-/// reads. A mana-value limit is left to the engine, which may not perform the copy.
-fn copy_result_is_known_on_unmodified_board(
-    effect: &Effect,
-    copied: &GameObject,
-    recipient: &GameObject,
-) -> bool {
-    let Effect::BecomeCopy {
-        mana_value_limit: None,
-        additional_modifications,
-        ..
-    } = effect
-    else {
-        return false;
-    };
-    additional_modifications.iter().all(|modification| {
-        matches!(
-            modification,
-            ContinuousModification::AddType { .. }
-                | ContinuousModification::AddSubtype { .. }
-                | ContinuousModification::AddSupertype { .. }
-                | ContinuousModification::RemoveSupertype { .. }
-                | ContinuousModification::AddColor { .. }
-        )
-    }) && copied.card_types.core_types.contains(&CoreType::Creature)
-        && shows_its_copiable_values(copied)
-        && shows_its_copiable_values(recipient)
-}
-
-/// CR 613.1: no continuous effect exists to apply to anything, the copy included:
-/// no effect from a resolved spell or ability, no functioning continuous static
-/// ability, and none applied to any object in the last layer pass.
-fn board_is_unmodified(state: &GameState) -> bool {
-    state.transient_continuous_effects.is_empty()
-        && state.attribution.is_empty()
-        && !any_functioning_static_mode(state, |mode| matches!(mode, StaticMode::Continuous))
-}
-
-/// CR 707.2: whether `object`'s live characteristics that a creature's worth reads
-/// are its copiable values: it is face up, has no counters, attachments, perpetual
-/// changes, prototype form or suspected designation, and shows its intrinsic
-/// copiable power, toughness, keywords and types.
-fn shows_its_copiable_values(object: &GameObject) -> bool {
-    if object.face_down
-        || object.is_suspected
-        || object.prototype_form.is_some()
-        || object.attached_to.is_some()
-        || !object.attachments.is_empty()
-        || !object.perpetual_mods.is_empty()
-        || !object.counters(Reader::Outside).is_empty()
-    {
-        return false;
-    }
-    let values = intrinsic_copiable_values(object);
-    object.power(Reader::Outside) == values.power
-        && object.toughness(Reader::Outside) == values.toughness
-        && object.keywords == values.keywords
-        && object.card_types == values.card_types
-}
-
-/// CR 707.2 + CR 110.5: the copy's worth when [`copy_result_is_known`]: `copied`'s
-/// creature, with `recipient`'s tapped status, since status is not copied.
-fn known_copy_result_value(state: &GameState, copied: &GameObject, recipient: &GameObject) -> f64 {
-    let tapped = if recipient.tapped {
-        KeywordBonuses::default().tapped_penalty
-    } else {
-        0.0
-    };
-    evaluate_creature_intrinsic(state, copied.id) - tapped
-}
-
-/// CR 707.2: `copied`'s copiable values when no copy effect applies to it, so that
-/// they are its intrinsic ones.
-fn copiable_values_without_copy_effects(
-    state: &GameState,
-    copied: &GameObject,
-) -> Option<CopiableValues> {
-    let copy_applies = state
-        .attribution
-        .get(&copied.id)
-        .is_some_and(|attribution| attribution.by_layer.contains_key(&Layer::Copy));
-    (!copy_applies && !copied.face_down).then(|| intrinsic_copiable_values(copied))
-}
-
-/// CR 707.2: what `recipient` is worth once it has become a copy of `copied` under
-/// `effect`: the engine's BecomeCopy resolution, run on a throwaway state, installs
-/// the copiable values (printed values as modified by other copy effects; not
-/// counters, status or other effects on `copied`), and the recipient keeps every
-/// effect already applying to it. Token status is not a copiable value, so the
-/// result is priced by what it now is, not by the token shortcut of
-/// `permanent_value`. `None` when the engine does not perform the copy.
-fn simulated_copy_value(
-    ctx: &PolicyContext<'_>,
-    effect: &Effect,
-    copied: &GameObject,
-    recipient: &GameObject,
-) -> Option<f64> {
-    let source = ctx.source_object()?;
-    let mut simulated = ctx.state.clone();
-    // CR 601.2c: the recipient is the announced first target, so the copy source is
-    // the second (`ability_utils::become_copy_copy_source_target_index`).
-    let ability = ResolvedAbility::new(
-        effect.clone(),
-        vec![
-            TargetRef::Object(recipient.id),
-            TargetRef::Object(copied.id),
-        ],
-        source.id,
-        ctx.ai_player,
-    );
-    become_copy::resolve(&mut simulated, &ability, &mut Vec::new()).ok()?;
-    evaluate_layers(&mut simulated);
-    let result = simulated.objects.get(&recipient.id)?;
-    Some(
-        if result.card_types.core_types.contains(&CoreType::Creature) {
-            evaluate_creature(&simulated, recipient.id)
-        } else {
-            printed_permanent_value(&simulated, result)
-        },
-    )
-}
-
-/// The copy source slot's score: [`copy_gain`] of the object that fills it.
+/// CR 707.2: the copy is worth what the copied permanent is, whoever controls it,
+/// in place of what the recipient was, less what the legend rule then costs.
 fn score_copy_source(ctx: &PolicyContext<'_>, object_id: ObjectId, recipient: &GameObject) -> f64 {
     let Some(object) = ctx.state.objects.get(&object_id) else {
         return -10.0;
     };
-    ctx.effects()
-        .into_iter()
-        .find(|effect| become_copy_recipient_slot_filter(effect).is_some())
-        .and_then(|effect| copy_gain(ctx, effect, object, recipient))
-        .unwrap_or(-10.0)
+    let strips = ctx.effects().into_iter().any(copy_effect_strips_legendary);
+    permanent_value(ctx.state, object)
+        - permanent_value(ctx.state, recipient)
+        - COPY_ACTIVATION_PRICE
+        - copy_target_penalties(ctx.state, ctx.ai_player, None, object, strips)
 }
 
 /// The part of an object target's score that depends only on whose it is.
@@ -2610,20 +2344,13 @@ fn score_steal(ctx: &PolicyContext<'_>, object_id: ObjectId, rider: StealRider) 
 
 /// What a permanent is worth to whoever controls it.
 fn permanent_value(state: &GameState, object: &GameObject) -> f64 {
-    if object.card_types.core_types.contains(&CoreType::Creature) {
+    let core_types = &object.card_types.core_types;
+    if core_types.contains(&CoreType::Creature) {
         evaluate_creature(state, object.id)
     } else if object.is_token {
         // Tokens (Map, Clue, Food, Treasure) are low-value targets.
         0.5
-    } else {
-        printed_permanent_value(state, object)
-    }
-}
-
-/// What a noncreature permanent is worth by what it is, whether card or token.
-fn printed_permanent_value(state: &GameState, object: &GameObject) -> f64 {
-    let core_types = &object.card_types.core_types;
-    if core_types.contains(&CoreType::Planeswalker) {
+    } else if core_types.contains(&CoreType::Planeswalker) {
         // Planeswalkers are high-priority removal targets
         object.mana_cost.mana_value() as f64 + 2.0
     } else if core_types.contains(&CoreType::Land) {
@@ -3358,13 +3085,10 @@ mod tests {
             .quantity_modification(QuantityModification::Plus { value: 0 })
     }
 
-    /// Runs `f` on the policy context the shared registry judges `candidate` in: P0 at the
-    /// root of a default-config decision over the engine's offered actions.
-    fn with_policy_ctx<R>(
+    fn shared_registry_verdicts_for(
         state: &GameState,
         candidate: &CandidateAction,
-        f: impl FnOnce(&PolicyContext<'_>) -> R,
-    ) -> R {
+    ) -> Vec<(PolicyId, PolicyVerdict)> {
         let config = AiConfig::default();
         let decision = AiDecisionContext {
             waiting_for: state.waiting_for.clone(),
@@ -3381,16 +3105,7 @@ mod tests {
             cast_facts: None,
             search_depth: crate::policies::context::SearchDepth::Root,
         };
-        f(&ctx)
-    }
-
-    fn shared_registry_verdicts_for(
-        state: &GameState,
-        candidate: &CandidateAction,
-    ) -> Vec<(PolicyId, PolicyVerdict)> {
-        with_policy_ctx(state, candidate, |ctx| {
-            crate::policies::registry::PolicyRegistry::shared().verdicts(ctx)
-        })
+        crate::policies::registry::PolicyRegistry::shared().verdicts(&ctx)
     }
 
     fn add_creature(
@@ -10968,6 +10683,9 @@ mod tests {
         Embalm {3}{W}{U} ({3}{W}{U}, Exile this card from your graveyard: Create a token that's a copy of it, except it's a white Zombie Human Cleric with no mana cost. Embalm only as a sorcery.)";
     const SAHEELI: &str = "Whenever you cast a noncreature spell, create a 1/1 colorless Servo artifact creature token.\n\
         [−2]: Target artifact you control becomes a copy of another target artifact or creature you control until end of turn, except it's an artifact in addition to its other types.";
+    const OKO: &str = "[+1]: Put two +1/+1 counters on up to one target creature you control.\n\
+        [0]: Until end of turn, Oko becomes a copy of target creature you control. Prevent all damage that would be dealt to him this turn.\n\
+        [−7]: Until end of turn, each creature you control has base power and toughness 10/10 and gains trample.";
     const CAPTAIN_STORM: &str =
         "Whenever an artifact you control enters, put a +1/+1 counter on target Pirate you control.";
     const SEDRIS: &str = "Each creature card in your graveyard has unearth {2}{B}. ({2}{B}: Return the card to the battlefield. The creature gains haste. Exile it at the beginning of the next end step or if it would leave the battlefield. Unearth only as a sorcery.)";
@@ -12263,9 +11981,6 @@ mod tests {
     enum SaheeliBoard {
         /// Only the two equal Servos.
         EqualServos,
-        /// The second Servo pumped by a resolved Giant Growth ("Target creature gets +3/+3
-        /// until end of turn."), whose cast also made Saheeli create a third Servo.
-        PumpedDonor,
         /// A Grizzly Bears beside the two Servos.
         Bears,
     }
@@ -12274,11 +11989,7 @@ mod tests {
     /// holding priority: the state, Saheeli and the two Servos.
     fn saheeli_board(board: SaheeliBoard) -> (GameState, ObjectId, [ObjectId; 2]) {
         let db = crate::test_support::shared_integration_card_db();
-        let mana: &[ManaType] = match board {
-            SaheeliBoard::PumpedDonor => &[ManaType::Green],
-            SaheeliBoard::EqualServos | SaheeliBoard::Bears => &[],
-        };
-        let (mut state, (saheeli, servos, growth)) = legend_priority_state(mana, |scenario| {
+        let (mut state, (saheeli, servos)) = legend_priority_state(&[], |scenario| {
             let saheeli = scenario
                 .add_planeswalker_from_oracle(
                     PlayerId(0),
@@ -12298,31 +12009,10 @@ mod tests {
             if board == SaheeliBoard::Bears {
                 scenario.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, db);
             }
-            let growth = (board == SaheeliBoard::PumpedDonor)
-                .then(|| scenario.add_real_card(PlayerId(0), "Giant Growth", Zone::Hand, db));
-            (saheeli, servos, growth)
+            (saheeli, servos)
         });
         for servo in servos {
             state.objects.get_mut(&servo).unwrap().is_token = true;
-        }
-        if let Some(growth) = growth {
-            let mut runner = GameRunner::from_state(state);
-            runner.cast(growth).target_object(servos[1]).resolve();
-            runner.advance_until_stack_empty();
-            state = runner.state().clone();
-            assert!(state.stack.is_empty());
-            state.active_player = PlayerId(0);
-            state.priority_player = PlayerId(0);
-            state.waiting_for = WaitingFor::Priority {
-                player: PlayerId(0),
-            };
-            // The pump is live, but it is no copiable value (CR 707.2).
-            assert_eq!(state.objects[&servos[1]].power(Reader::Outside), Some(4));
-            assert_eq!(
-                engine::game::printed_cards::intrinsic_copiable_values(&state.objects[&servos[1]])
-                    .power,
-                Some(1)
-            );
         }
         (state, saheeli, servos)
     }
@@ -12333,189 +12023,77 @@ mod tests {
         offered_activation(state, saheeli, index)
     }
 
-    /// The candidate's BecomeCopy with an announced recipient, selected as production does.
-    fn saheeli_copy_effect<'a>(ctx: &PolicyContext<'a>) -> &'a Effect {
-        ctx.effects()
-            .into_iter()
-            .find(|effect| become_copy_recipient_slot_filter(effect).is_some())
-            .expect("Saheeli's −2 is a BecomeCopy with a recipient slot")
-    }
-
-    /// CR 707.2: a Servo that becomes a copy of the other Servo is the same Servo, so
-    /// Saheeli's −2 buys nothing but spends loyalty; committing to it is a wasted action.
+    /// Saheeli, Sublime Artificer's "[−2]: Target artifact you control becomes a copy of
+    /// another target artifact or creature you control until end of turn, except it's an
+    /// artifact in addition to its other types." puts no permanent onto the battlefield. It
+    /// keeps the pre-change valuation, the self-match `wasted_cast_penalty`, whatever the copy
+    /// gains (#13300). This is not a legend-rule judgment.
     #[test]
-    fn saheeli_does_not_spend_loyalty_copying_an_equal_servo() {
-        let (state, saheeli, servos) = saheeli_board(SaheeliBoard::EqualServos);
-        let candidate = saheeli_minus_two(&state, saheeli);
-        // No effect exists on this board, so the copy is priced without running it, and
-        // the engine's copy agrees.
-        with_policy_ctx(&state, &candidate, |ctx| {
-            let effect = saheeli_copy_effect(ctx);
-            let (copied, recipient) = (&state.objects[&servos[1]], &state.objects[&servos[0]]);
-            assert!(copy_result_is_known(&state, effect, copied, recipient));
-            assert_eq!(
-                simulated_copy_value(ctx, effect, copied, recipient),
-                Some(known_copy_result_value(&state, copied, recipient)),
+    fn saheelis_copy_activation_keeps_the_base_legend_penalty() {
+        for board in [SaheeliBoard::EqualServos, SaheeliBoard::Bears] {
+            // (a) The legendary Saheeli's −2 carries the penalty on both boards.
+            let (state, saheeli, _) = saheeli_board(board);
+            let candidate = saheeli_minus_two(&state, saheeli);
+            assert_close(
+                anti_self_harm_registry_delta(&state, &candidate),
+                scaled_legend_penalty(&state),
+                "the legendary Saheeli's −2",
             );
-        });
-        let delta = anti_self_harm_registry_delta(&state, &candidate);
-        assert!(delta < 0.0, "copying an equal Servo is penalised");
-        assert_close(
-            delta,
-            scaled_legend_penalty(&state),
-            "Saheeli copying an equal Servo",
-        );
-    }
-
-    /// A Servo that becomes a copy of Grizzly Bears is an upgrade (CR 707.2), so committing to
-    /// Saheeli's −2 is not charged.
-    #[test]
-    fn saheeli_copies_a_servo_into_a_bigger_creature_unpenalised() {
-        let (state, saheeli, servos) = saheeli_board(SaheeliBoard::Bears);
-        let candidate = saheeli_minus_two(&state, saheeli);
-        let bears = state
-            .battlefield
-            .iter()
-            .copied()
-            .find(|id| state.objects[id].name == "Grizzly Bears")
-            .unwrap();
-        // CR 707.2 + CR 110.5: no effect exists on this board, so the copy is priced without
-        // running it, as the Bears with the recipient's tapped status. The engine's copy (the
-        // Servo becomes a copy of the Bears) agrees, whichever of the two is tapped.
-        for (bears_tapped, servo_tapped) in [(false, false), (true, false), (false, true)] {
-            let mut state = state.clone();
-            state.objects.get_mut(&bears).unwrap().tapped = bears_tapped;
-            state.objects.get_mut(&servos[0]).unwrap().tapped = servo_tapped;
-            with_policy_ctx(&state, &candidate, |ctx| {
-                let effect = saheeli_copy_effect(ctx);
-                let (copied, recipient) = (&state.objects[&bears], &state.objects[&servos[0]]);
-                assert!(copy_result_is_known(&state, effect, copied, recipient));
-                let simulated = simulated_copy_value(ctx, effect, copied, recipient)
-                    .expect("the engine performs the copy");
-                assert_close(
-                    simulated,
-                    known_copy_result_value(&state, copied, recipient),
-                    "the known and the simulated copy of the Bears",
-                );
-                assert_close(
-                    simulated,
-                    evaluate_creature_intrinsic(&state, bears)
-                        - if servo_tapped {
-                            KeywordBonuses::default().tapped_penalty
-                        } else {
-                            0.0
-                        },
-                    "a Servo copying the Bears",
-                );
-            });
+            // (b) A nonlegendary Saheeli has no name to compare.
+            let mut stripped = state.clone();
+            strip_legendary(&mut stripped, saheeli);
+            let candidate = saheeli_minus_two(&stripped, saheeli);
+            assert_eq!(
+                anti_self_harm_registry_delta(&stripped, &candidate),
+                0.0,
+                "a nonlegendary Saheeli's −2"
+            );
         }
+        // (c) The comparison is of the activating source's own supertypes: a second, still
+        // legendary Saheeli does not charge the stripped one's −2.
+        let (mut state, (saheeli, second, servos)) = legend_priority_state(&[], |scenario| {
+            let [saheeli, second] = [(); 2].map(|()| {
+                scenario
+                    .add_planeswalker_from_oracle(
+                        PlayerId(0),
+                        "Saheeli, Sublime Artificer",
+                        "Saheeli",
+                        5,
+                        SAHEELI,
+                    )
+                    .as_legendary()
+                    .id()
+            });
+            let servos = [(); 2].map(|()| {
+                scenario
+                    .add_creature(PlayerId(0), "Servo", 1, 1)
+                    .as_artifact_creature()
+                    .id()
+            });
+            (saheeli, second, servos)
+        });
+        for servo in servos {
+            state.objects.get_mut(&servo).unwrap().is_token = true;
+        }
+        strip_legendary(&mut state, saheeli);
+        assert!(state.objects[&second]
+            .card_types
+            .supertypes
+            .contains(&Supertype::Legendary));
+        let candidate = saheeli_minus_two(&state, saheeli);
         assert_eq!(
             anti_self_harm_registry_delta(&state, &candidate),
             0.0,
-            "copying a Servo into the Bears is not penalised"
+            "a nonlegendary Saheeli beside a legendary one"
         );
     }
 
-    /// Saheeli's −2 ("Target artifact you control becomes a copy of another target artifact or
-    /// creature you control until end of turn, …") on a Servo, with a Giant-Growth-pumped Servo
-    /// as the only bigger-looking donor: the pump is not copied (CR 707.2; the Saheeli ruling:
-    /// "It won't copy counters on that permanent or effects that have changed its power,
-    /// toughness, …"), so every copy is an unpumped 1/1 Servo and committing to the −2 is a
-    /// wasted action.
+    /// Shuri, Wakandan Inventor's "{1}, {T}: Target artifact you control becomes a copy of a
+    /// second target artifact you control until end of turn, except it isn't legendary.
+    /// Activate only as a sorcery." on two Sol Rings keeps the pre-change self-match
+    /// `wasted_cast_penalty` (#13300); a nonlegendary Shuri has none.
     #[test]
-    fn saheeli_does_not_copy_a_giant_grown_servo_into_an_equal_servo() {
-        let (state, saheeli, servos) = saheeli_board(SaheeliBoard::PumpedDonor);
-        let candidate = saheeli_minus_two(&state, saheeli);
-        // The simulation reach guard: the pump keeps the copy off the known path, and the
-        // engine's copy runs and leaves the recipient an unpumped 1/1 Servo, worth what the
-        // live unpumped Servo is.
-        with_policy_ctx(&state, &candidate, |ctx| {
-            let effect = saheeli_copy_effect(ctx);
-            assert!(!copy_result_is_known(
-                &state,
-                effect,
-                &state.objects[&servos[1]],
-                &state.objects[&servos[0]],
-            ));
-            let value = copy_result_value(
-                ctx,
-                effect,
-                &state.objects[&servos[1]],
-                &state.objects[&servos[0]],
-            )
-            .expect("the engine performs the copy");
-            assert_close(
-                value,
-                evaluate_creature(&state, servos[0]),
-                "a Servo copying the pumped Servo",
-            );
-        });
-        let delta = anti_self_harm_registry_delta(&state, &candidate);
-        assert!(delta < 0.0, "copying a pumped Servo gains nothing");
-        assert_close(
-            delta,
-            scaled_legend_penalty(&state),
-            "Saheeli copying a Giant-Grown Servo",
-        );
-    }
-
-    /// Saheeli's copy-source slot, with the recipient Servo announced: the Giant-Grown Servo and
-    /// the unpumped third Servo copy to the same 1/1 Servo (CR 707.2), so the slot scores them
-    /// alike and does not prefer the pumped one.
-    #[test]
-    fn saheelis_copy_source_slot_does_not_prefer_a_giant_grown_servo() {
-        let (mut state, saheeli, servos) = saheeli_board(SaheeliBoard::PumpedDonor);
-        let third = state
-            .battlefield
-            .iter()
-            .copied()
-            .find(|id| state.objects[id].name == "Servo" && !servos.contains(id))
-            .expect("Saheeli created a third Servo on the Giant Growth cast");
-        let minus_two = saheeli_minus_two(&state, saheeli);
-        engine::game::apply_as_current(&mut state, minus_two.action)
-            .expect("the engine takes the −2");
-        let pick = |state: &GameState, id: ObjectId| {
-            offered_candidate(state, |action| {
-                matches!(action, GameAction::ChooseTarget { target: Some(TargetRef::Object(target)) }
-                    if *target == id)
-            })
-        };
-        let recipient = pick(&state, servos[0]);
-        engine::game::apply_as_current(&mut state, recipient.action)
-            .expect("the engine takes the recipient");
-        assert!(
-            matches!(&state.waiting_for, WaitingFor::TargetSelection { selection, .. }
-                if selection.current_slot == 1),
-            "the copy source slot is next: {:?}",
-            state.waiting_for
-        );
-        let pumped = pick(&state, servos[1]);
-        let unpumped = pick(&state, third);
-        for (donor, candidate) in [(servos[1], &pumped), (third, &unpumped)] {
-            let score = with_policy_ctx(&state, candidate, |ctx| {
-                let recipient = own_copy_recipient(ctx, 0).expect("the recipient is announced");
-                assert_eq!(recipient.id, servos[0]);
-                score_copy_source(ctx, donor, recipient)
-            });
-            // 1/1 Servo → 1/1 Servo, no legend or commander penalty: only the price.
-            assert_close(
-                score,
-                -COPY_ACTIVATION_PRICE,
-                "the copy source slot's score",
-            );
-        }
-        assert_close(
-            anti_self_harm_registry_delta(&state, &pumped),
-            anti_self_harm_registry_delta(&state, &unpumped),
-            "the pumped and unpumped Servo as copy source",
-        )
-    }
-
-    /// Shuri, Wakandan Inventor's `{1}, {T}` turns a Sol Ring into a copy of the other Sol Ring,
-    /// "except it isn't legendary" (CR 707.9b): the same Sol Ring (CR 707.2), so the activation
-    /// buys nothing.
-    #[test]
-    fn shuri_does_not_copy_an_artifact_into_an_equal_one() {
+    fn shuris_copy_activation_keeps_the_base_legend_penalty() {
         let db = crate::test_support::shared_integration_card_db();
         let (state, shuri) = legend_priority_state(&[ManaType::Colorless], |scenario| {
             for _ in 0..2 {
@@ -12533,21 +12111,25 @@ mod tests {
                 && become_copy_recipient_slot_filter(&a.effect).is_some()
         });
         let candidate = offered_activation(&state, shuri, index);
-        let delta = anti_self_harm_registry_delta(&state, &candidate);
-        assert!(delta < 0.0, "copying an equal Sol Ring is penalised");
         assert_close(
-            delta,
+            anti_self_harm_registry_delta(&state, &candidate),
             scaled_legend_penalty(&state),
-            "Shuri copying an equal Sol Ring",
+            "the legendary Shuri copying a Sol Ring",
+        );
+        let mut stripped = state.clone();
+        strip_legendary(&mut stripped, shuri);
+        let candidate = offered_activation(&stripped, shuri, index);
+        assert_eq!(
+            anti_self_harm_registry_delta(&stripped, &candidate),
+            0.0,
+            "a nonlegendary Shuri copying a Sol Ring"
         );
     }
 
     /// True Polymorph ("Target artifact or creature becomes a copy of another target artifact
-    /// or creature.") may turn the opponent's Grizzly Bears into a copy: the copy valuation
-    /// judges only an own recipient, so the cast is not charged by it. The AI's only own
-    /// recipient, Colossal Dreadmaw, has no gaining pair: judged alone it would be charged.
+    /// or creature.") is a nonlegendary spell, so it has no legend comparison, as at base.
     #[test]
-    fn true_polymorph_with_an_opposing_recipient_is_not_judged_by_the_copy_gate() {
+    fn true_polymorph_is_unchanged_by_the_legend_check() {
         let db = crate::test_support::shared_integration_card_db();
         let (state, polymorph) = legend_priority_state(
             &[
@@ -12571,7 +12153,160 @@ mod tests {
         assert_eq!(
             anti_self_harm_registry_delta(&state, &candidate),
             0.0,
-            "a copy with an opposing recipient is not judged by the copy gate"
+            "a nonlegendary copy spell has no legend comparison"
+        );
+    }
+
+    /// Oko, the Trickster's "[0]: Until end of turn, Oko becomes a copy of target creature you
+    /// control. Prevent all damage that would be dealt to him this turn." copies onto its own
+    /// source. Every copy activation keeps the pre-change valuation: the legendary Oko matches
+    /// its own name and carries `wasted_cast_penalty` (#13300). This is not a legend-rule
+    /// judgment.
+    #[test]
+    fn okos_self_copy_activation_keeps_the_base_legend_penalty() {
+        let db = crate::test_support::shared_integration_card_db();
+        let (state, oko) = legend_priority_state(&[], |scenario| {
+            scenario.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, db);
+            scenario
+                .add_planeswalker_from_oracle(PlayerId(0), "Oko, the Trickster", "Oko", 4, OKO)
+                .as_legendary()
+                .id()
+        });
+        // Parse-shape reach guard: the [0] is a BecomeCopy onto its source (no announced
+        // recipient), then the damage prevention.
+        let index = legend_activation_index(&state, oko, |a| {
+            a.kind == AbilityKind::Activated
+                && matches!(a.cost, Some(AbilityCost::Loyalty { amount: 0 }))
+        });
+        let ability = engine::game::casting::activated_ability_definitions(&state, oko)
+            .into_iter()
+            .find_map(|(i, ability)| (i == index).then_some(ability))
+            .unwrap();
+        assert!(matches!(&*ability.effect, Effect::BecomeCopy { .. }));
+        assert!(become_copy_recipient_slot_filter(&ability.effect).is_none());
+        assert!(matches!(
+            ability.sub_ability.as_deref().map(|sub| &*sub.effect),
+            Some(Effect::PreventDamage { .. })
+        ));
+        let candidate = offered_activation(&state, oko, index);
+        assert_close(
+            anti_self_harm_registry_delta(&state, &candidate),
+            scaled_legend_penalty(&state),
+            "the legendary Oko's [0]",
+        );
+        let mut stripped = state.clone();
+        strip_legendary(&mut stripped, oko);
+        let candidate = offered_activation(&stripped, oko, index);
+        assert_eq!(
+            anti_self_harm_registry_delta(&stripped, &candidate),
+            0.0,
+            "a nonlegendary Oko's [0]"
+        );
+    }
+
+    /// Niko, Light of Hope's "{2}, {T}: Exile target nonlegendary creature you control. Shards
+    /// you control become copies of it until the next end step. Return it to the battlefield
+    /// under its owner's control at the beginning of the next end step." copies onto
+    /// untargeted recipients. Its pre-cast score keeps the pre-change self-match
+    /// `wasted_cast_penalty` (#13300): the legendary Niko scores that much below a nonlegendary
+    /// one. The verdict itself is a reject either way, because the exile can reach only the
+    /// AI's own creatures, so the score is read from `score_pre_cast`.
+    #[test]
+    fn nikos_untargeted_copy_activation_keeps_the_base_legend_penalty() {
+        let db = crate::test_support::shared_integration_card_db();
+        let (state, niko) =
+            legend_priority_state(&[ManaType::Colorless, ManaType::Colorless], |scenario| {
+                scenario.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, db);
+                scenario.add_real_card(PlayerId(0), "Niko, Light of Hope", Zone::Battlefield, db)
+            });
+        assert!(state.objects[&niko]
+            .card_types
+            .supertypes
+            .contains(&Supertype::Legendary));
+        let index = legend_activation_index(&state, niko, |a| a.kind == AbilityKind::Activated);
+        let pre_cast = |state: &GameState| {
+            let candidate = offered_activation(state, niko, index);
+            let config = AiConfig::default();
+            let decision = AiDecisionContext {
+                waiting_for: state.waiting_for.clone(),
+                candidates: engine::ai_support::candidate_actions(state),
+            };
+            let context = crate::context::AiContext::empty(&config.weights);
+            let ctx = PolicyContext {
+                state,
+                decision: &decision,
+                candidate: &candidate,
+                ai_player: PlayerId(0),
+                config: &config,
+                context: &context,
+                cast_facts: None,
+                search_depth: crate::policies::context::SearchDepth::Root,
+            };
+            assert_eq!(
+                reject_kind(&AntiSelfHarmPolicy.verdict(&ctx)),
+                Some("anti_self_harm_harmful_activation_own_board_only"),
+            );
+            score_pre_cast(&ctx, None)
+        };
+        let legendary = pre_cast(&state);
+        let mut stripped = state.clone();
+        strip_legendary(&mut stripped, niko);
+        assert_close(
+            legendary - pre_cast(&stripped),
+            AiConfig::default().policy_penalties.wasted_cast_penalty,
+            "the legendary Niko's copy activation against a nonlegendary one",
+        );
+    }
+
+    /// Review 4's board: Saheeli, Sublime Artificer and two tokens that are copies of Esoteric
+    /// Duplicator ("Whenever you sacrifice this artifact or another artifact, you may pay {2}.
+    /// If you do, at the beginning of the next end step, create a token that's a copy of that
+    /// artifact.\n{2}, Sacrifice this artifact: Draw a card."). Copying one onto the other
+    /// gains nothing (CR 707.2); the −2 keeps the pre-change self-match `wasted_cast_penalty`.
+    #[test]
+    fn saheeli_copying_equal_esoteric_duplicator_tokens_keeps_the_base_penalty() {
+        let db = crate::test_support::shared_integration_card_db();
+        let (mut state, (saheeli, duplicators)) = legend_priority_state(&[], |scenario| {
+            let saheeli = scenario
+                .add_planeswalker_from_oracle(
+                    PlayerId(0),
+                    "Saheeli, Sublime Artificer",
+                    "Saheeli",
+                    5,
+                    SAHEELI,
+                )
+                .as_legendary()
+                .id();
+            let duplicators = [(); 2].map(|()| {
+                scenario.add_real_card(PlayerId(0), "Esoteric Duplicator", Zone::Battlefield, db)
+            });
+            (saheeli, duplicators)
+        });
+        for duplicator in duplicators {
+            state.objects.get_mut(&duplicator).unwrap().is_token = true;
+        }
+        let candidate = saheeli_minus_two(&state, saheeli);
+        // Reach guard: both tokens are legal recipients and legal copy sources.
+        let index = legend_activation_index(&state, saheeli, |a| a.kind == AbilityKind::Activated);
+        let ability = engine::game::casting::activated_ability_definitions(&state, saheeli)
+            .into_iter()
+            .find_map(|(i, ability)| (i == index).then_some(ability))
+            .unwrap();
+        let Effect::BecomeCopy { target, .. } = &*ability.effect else {
+            panic!("Saheeli's −2 is a BecomeCopy");
+        };
+        let recipient_filter = become_copy_recipient_slot_filter(&ability.effect)
+            .expect("Saheeli's −2 announces its recipient");
+        for filter in [recipient_filter, target] {
+            let legal = find_legal_targets(&state, filter, PlayerId(0), saheeli);
+            for duplicator in duplicators {
+                assert!(legal.contains(&TargetRef::Object(duplicator)), "{legal:?}");
+            }
+        }
+        assert_close(
+            anti_self_harm_registry_delta(&state, &candidate),
+            scaled_legend_penalty(&state),
+            "Saheeli copying an equal Esoteric Duplicator token",
         );
     }
 
