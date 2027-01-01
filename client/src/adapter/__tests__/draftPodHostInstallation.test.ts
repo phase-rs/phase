@@ -8,6 +8,8 @@ const idbState = vi.hoisted(() => {
     getHook: null as ((key: string, fallback: () => Promise<unknown>) => Promise<unknown>) | null,
     setHook: null as ((key: string, value: unknown, fallback: () => Promise<void>) => Promise<void>) | null,
     delHook: null as ((key: string, fallback: () => Promise<void>) => Promise<void>) | null,
+    /** Runs as a compare-and-write transaction opens, after everything this context read before it. */
+    transactionHook: null as (() => void) | null,
   };
 });
 
@@ -34,6 +36,7 @@ vi.mock("idb-keyval", () => {
     }
   });
   const fakeStore = (_mode: string, run: (store: unknown) => unknown) => {
+    idbState.transactionHook?.();
     const writes: Array<Promise<unknown>> = [];
     const transaction = { get done() { return Promise.all(writes).then(() => undefined); } };
     const objectStore = {
@@ -195,18 +198,23 @@ const wasmMock = vi.hoisted(() => ({
   create_multiplayer_draft: vi.fn((_pool: string, _seats: string, _kind: number, _seed: number, code: string) => {
     wasmState.pickNumber = 1;
     wasmState.sessionJson = JSON.stringify({ status: "Drafting", code, pick_number: 1, tag: "created" });
-    return parseSessionView(wasmState.sessionJson);
+    return { owner: 1, view: parseSessionView(wasmState.sessionJson) };
   }),
-  import_draft_session: vi.fn((json: string, difficulty: number) => {
+  import_multiplayer_session: vi.fn((json: string, difficulty: number) => {
     const fallback = () => {
       wasmState.sessionJson = json;
       const parsed = JSON.parse(json) as { pick_number?: number };
       wasmState.pickNumber = parsed.pick_number ?? 1;
       return parseSessionView(json);
     };
-    return wasmState.importHook ? wasmState.importHook(json, difficulty, fallback) : fallback();
+    return { owner: 1, view: wasmState.importHook ? wasmState.importHook(json, difficulty, fallback) : fallback() };
   }),
-  export_draft_session: vi.fn(() => {
+  // The legacy names read the same session, so a call routed to them reaches
+  // the assertion that names the route instead of failing at the mock.
+  import_draft_session: vi.fn((json: string, difficulty: number) =>
+    wasmMock.import_multiplayer_session.getMockImplementation()!(json, difficulty).view),
+  export_draft_session: vi.fn(() => wasmMock.export_multiplayer_session.getMockImplementation()!()),
+  export_multiplayer_session: vi.fn(() => {
     const fallback = () => {
       if (!wasmState.sessionJson) throw new Error("No active draft session");
       return wasmState.sessionJson;
@@ -243,6 +251,10 @@ const wasmMock = vi.hoisted(() => ({
       wasmState.sessionJson = JSON.stringify(parsed);
     }
   }),
+  submit_deck_for_seat: vi.fn(() => {
+    wasmState.sessionJson = JSON.stringify({ status: "Deckbuilding", pick_number: 45, tag: "deck accepted" });
+    return parseSessionView(wasmState.sessionJson);
+  }),
   load_card_database: vi.fn(() => 1),
   booster_pack_pool_for_game: vi.fn(() => null),
 }));
@@ -277,8 +289,8 @@ vi.mock("../../network/connection", async (importOriginal) => {
       });
       roomState.results.set(roomCode, { destroy, peerDestroy });
       return {
-        peer: { id: `peer-${roomCode}`, destroy: peerDestroy },
-        peerId: `peer-${roomCode}`,
+        peer: { id: actual.peerIdForRoom(roomCode), destroy: peerDestroy },
+        peerId: actual.peerIdForRoom(roomCode),
         roomCode,
         onGuestConnected: (handler: (conn: { close: () => void }) => void) => {
           roomState.guestHandlers.set(roomCode, handler);
@@ -313,6 +325,7 @@ import {
 } from "../../services/draftPersistence";
 import { ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
 import type { DraftPeerSession } from "../../network/draftPeerSession";
+import { P2PDraftGuest, type DraftGuestEvent } from "../p2p-draft-guest";
 import { P2PDraftHost } from "../p2p-draft-host";
 import { FakeDraftDataConnection } from "../../network/__tests__/fakeDraftDataConnection";
 import { decodeDraftWireMessage, encodeDraftWireMessage, DRAFT_PROTOCOL_VERSION } from "../../network/draftProtocol";
@@ -457,6 +470,25 @@ function makeInstallation(options: {
   };
 }
 
+/** Two ends of one draft connection: what one sends the other receives, and a close ends both. */
+function linkedDraftConnections(): [FakeDraftDataConnection, FakeDraftDataConnection] {
+  class LinkedDraftConnection extends FakeDraftDataConnection {
+    other?: LinkedDraftConnection;
+    override send(bytes: Uint8Array): void {
+      super.send(bytes);
+      void this.other?.receiveRaw(bytes);
+    }
+    override close(): void {
+      super.close();
+      if (this.other?.open) this.other.close();
+    }
+  }
+  const [left, right] = [new LinkedDraftConnection(), new LinkedDraftConnection()];
+  left.other = right;
+  right.other = left;
+  return [left, right];
+}
+
 function internalHost(adapter: DraftPodHostAdapter): P2PDraftHost {
   const host = (adapter as unknown as { host: P2PDraftHost | null }).host;
   if (!host) throw new Error("Expected installed internal host");
@@ -480,6 +512,7 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
     idbState.getHook = null;
     idbState.setHook = null;
     idbState.delHook = null;
+    idbState.transactionHook = null;
     wasmState.sessionJson = null;
     wasmState.pickNumber = 1;
     roomState.nextRoomSeq = 0;
@@ -726,7 +759,7 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       "publishHost",
     ]);
     // Flushed post-capture bytes imported (pick_number 5, not stale pick_number 1)
-    expect(wasmMock.import_draft_session).toHaveBeenLastCalledWith(flushedJson, 2);
+    expect(wasmMock.import_multiplayer_session).toHaveBeenLastCalledWith(flushedJson, 2);
     // Predecessor A storage owner & engine binding retired synchronously at commit
     await expect(saveOwnedDraftHostSession(ownerA, makeSavedSession())).rejects.toThrow("Stale");
     await expect(adapterA.getHostView()).rejects.toThrow("Stale");
@@ -1972,5 +2005,808 @@ describe("DraftPodHostAdapter owned installation transaction", () => {
       expect(idbState.store.get(hostKey(id))).toMatchObject({ generation: 1 });
       await retry.dispose({ preserveSession: true });
     });
+  });
+
+  /** Another draft takes the tab's engine, as a resumed Quick draft does. */
+  const takeEngine = () => withDraftEngineOperation((lease) => {
+    lease.importSession(JSON.stringify({ status: "Drafting", pick_number: 1, tag: "other" }), 2);
+  });
+  const storedPod = (key: string) =>
+    idbState.store.get(`phase-draft-host:${key}`) as PersistedDraftHostSession | undefined;
+  const openPod = async (key: string, roomCode: string) => {
+    const adapter = new DraftPodHostAdapter();
+    await adapter.initialize(
+      makeConfig({ persistenceId: key, preferredRoomCode: roomCode }),
+      makeInstallation({ persistenceId: key }).installation,
+    );
+    return adapter;
+  };
+  const failHostWrites = (key: string) => {
+    idbState.setHook = async (target, _value, fallback) => {
+      if (target === `phase-draft-host:${key}`) throw new Error("disk full");
+      await fallback();
+    };
+  };
+
+  describe("a lobby holds no engine session", () => {
+    it("keeps the lobby when another draft takes the engine after a start that could not be saved", async () => {
+      const pod = await openPod("start-unsaved", "STRT2");
+      failHostWrites("start-unsaved");
+      await expect(pod.startDraft()).rejects.toThrow("disk full");
+      idbState.setHook = null;
+      // Reach guard: the start got as far as the engine and was rolled back.
+      expect(wasmMock.create_multiplayer_draft).toHaveBeenCalledOnce();
+      expect(pod.isStarted).toBe(false);
+
+      await takeEngine();
+
+      await expect(pod.getHostView()).resolves.toMatchObject({ status: "Lobby" });
+      await pod.startDraft();
+      expect(storedPod("start-unsaved")?.draftStarted).toBe(true);
+      // The paired positive: a started pod does hold the session it created.
+      await takeEngine();
+      await expect(pod.getHostView()).rejects.toThrow("Stale draft host installation");
+      await pod.dispose({ preserveSession: true });
+    });
+
+    it.each([
+      ["closed", (pod: DraftPodHostAdapter) => { void internalHost(pod).dispose(); }],
+      ["lost the engine to another draft", () => takeEngine()],
+    ] as const)("reports a start's own failure when the host %s while the start was saving", async (_end, end) => {
+      const pod = await openPod("start-closed", "STRT3");
+      idbState.setHook = async () => {
+        await end(pod);
+        throw new Error("disk full");
+      };
+      await expect(pod.startDraft()).rejects.toThrow("disk full");
+      expect(wasmMock.create_multiplayer_draft).toHaveBeenCalledOnce();
+      idbState.setHook = null;
+      await pod.dispose({ preserveSession: true });
+    });
+
+    it.each(["before", "after"] as const)(
+      "resumes a lobby without the engine session of another draft when its replacement fails %s entering the engine",
+      async (stage) => {
+        const lobby = await openPod("lobby-a", "QBBY2");
+        await takeEngine();
+        const saved = makeSavedSession({ persistenceId: "lobby-b", roomCode: "QBBY3" });
+        idbState.store.set("phase-draft-host:lobby-b", saved);
+        if (stage === "before") failHostWrites("lobby-a");
+        else {
+          wasmState.importHook = (json, _difficulty, fallback) => {
+            if (json === saved.draftSessionJson) throw new Error("import failed");
+            return fallback();
+          };
+        }
+        const imports = wasmMock.import_multiplayer_session.mock.calls.length;
+        await expect(new DraftPodHostAdapter().initialize(
+          makeConfig({ persistenceId: "lobby-b", preferredRoomCode: "QBBY3", recovery: { session: saved } }),
+          makeInstallation({ predecessor: lobby, persistenceId: "lobby-b" }).installation,
+        )).rejects.toThrow(stage === "before" ? "disk full" : "import failed");
+        idbState.setHook = null;
+        wasmState.importHook = null;
+        expect(wasmMock.import_multiplayer_session.mock.calls.length > imports).toBe(stage === "after");
+
+        await takeEngine();
+
+        await expect(lobby.getHostView()).resolves.toMatchObject({ status: "Lobby" });
+        await lobby.dispose({ preserveSession: true });
+      },
+    );
+  });
+
+  it.each(["lobby", "drafting"] as const)("does not write a %s pod's record back when the pod ends while its replacement captures it", async (phase) => {
+    const pod = await openPod("ended-capture", "ENDC2");
+    if (phase === "drafting") await pod.startDraft();
+    failHostWrites("ended-capture");
+    if (phase === "drafting") await expect(pod.submitPick(["card-1"])).rejects.toThrow("disk full");
+    else pod.kickPlayer(1);
+    await expect(pod.getHostView()).rejects.toThrow("disk full");
+
+    // That change is still unsaved, so the replacement's capture saves it first.
+    const saveEntered = deferred();
+    const saveGate = deferred();
+    const writes: string[] = [];
+    idbState.setHook = async (key, _value, fallback) => {
+      if (writes.length === 0) {
+        writes.push(`save ${key}`);
+        saveEntered.resolve();
+        await saveGate.promise;
+      } else {
+        writes.push(`save ${key}`);
+      }
+      await fallback();
+    };
+    idbState.delHook = async (key, fallback) => {
+      writes.push(`delete ${key}`);
+      await fallback();
+    };
+    const replacement = new DraftPodHostAdapter().initialize(
+      makeConfig({ persistenceId: "ended-next", preferredRoomCode: "ENDC3" }),
+      makeInstallation({ predecessor: pod, persistenceId: "ended-next" }).installation,
+    ).then(() => "installed", (error: unknown) => String(error));
+    await saveEntered.promise;
+    const ended = pod.dispose({ preserveSession: false });
+    saveGate.resolve();
+
+    await ended;
+    const outcome = await replacement;
+    idbState.setHook = null;
+    idbState.delHook = null;
+    // Reach guard: the end deleted the record behind the capture's save.
+    expect(writes.slice(0, 2)).toEqual([
+      "save phase-draft-host:ended-capture",
+      "delete phase-draft-host:ended-capture",
+    ]);
+    expect(storedPod("ended-capture")).toBeUndefined();
+    expect(outcome).toContain("Draft host is not quiesced for capture");
+  });
+
+  it("does not write a pod's record back when the pod ends while its replacement exports it", async () => {
+    const pod = await openPod("ended-export", "ENDE2");
+    await pod.startDraft();
+    let ended: Promise<void> | undefined;
+    wasmState.exportHook = (fallback) => {
+      ended ??= pod.dispose({ preserveSession: false });
+      return fallback();
+    };
+
+    const outcome = await new DraftPodHostAdapter().initialize(
+      makeConfig({ persistenceId: "export-next", preferredRoomCode: "ENDE3" }),
+      makeInstallation({ predecessor: pod, persistenceId: "export-next" }).installation,
+    ).then(() => "installed", (error: unknown) => String(error));
+
+    wasmState.exportHook = null;
+    // Reach guard: the capture's own export ended the pod.
+    expect(ended).toBeDefined();
+    await ended;
+    expect(storedPod("ended-export")).toBeUndefined();
+    expect(outcome).toContain("Draft host is not quiesced for capture");
+  });
+
+  it("saves a pick left unsaved by a failed capture once the pod resumes", async () => {
+    const pod = await openPod("heal-a", "HEAR2");
+    await pod.startDraft();
+    failHostWrites("heal-a");
+    await expect(pod.submitPick(["card-1"])).rejects.toThrow("disk full");
+    await expect(new DraftPodHostAdapter().initialize(
+      makeConfig({ persistenceId: "heal-b", preferredRoomCode: "HEAR3" }),
+      makeInstallation({ predecessor: pod, persistenceId: "heal-b" }).installation,
+    )).rejects.toThrow("disk full");
+    expect(storedPod("heal-a")?.draftSessionJson).toContain('"pick_number":1');
+    idbState.setHook = null;
+
+    await pod.submitPick(["card-2"]);
+
+    expect(storedPod("heal-a")?.draftSessionJson).toContain('"pick_number":3');
+    await pod.dispose({ preserveSession: true });
+  });
+
+  it("installs nothing when the attempt ends while its lobby metadata waits for the engine", async () => {
+    const pod = await openPod("meta-a", "META2");
+    const engineGate = deferred();
+    const held = withDraftEngineOperation(() => engineGate.promise);
+    const controller = new AbortController();
+    const next = makeInstallation({ predecessor: pod, persistenceId: "meta-b" });
+    const enter = vi.spyOn(next.installation, "enter");
+    const prepare = vi.spyOn(P2PDraftHost.prototype, "prepareProcedure");
+    const metadataReads = wasmMock.draft_lobby_metadata.mock.calls.length;
+    const attempt = new DraftPodHostAdapter().initialize(
+      makeConfig({ persistenceId: "meta-b", preferredRoomCode: "META3", signal: controller.signal }),
+      next.installation,
+    );
+    const outcome = attempt.then(() => "installed", (error: unknown) => String(error));
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledOnce());
+    controller.abort();
+    engineGate.resolve();
+    await held;
+
+    await expect(outcome).resolves.toContain("aborted");
+    // Reach guard: the metadata settled after the attempt had ended.
+    expect(wasmMock.draft_lobby_metadata.mock.calls.length).toBe(metadataReads + 1);
+    expect(enter).not.toHaveBeenCalled();
+    expect(storedPod("meta-b")).toBeUndefined();
+    await expect(pod.getHostView()).resolves.toMatchObject({ status: "Lobby" });
+    prepare.mockRestore();
+    await pod.dispose({ preserveSession: true });
+  });
+
+  it("resumes the predecessor when a restore ends while it fetches the card database", async () => {
+    const pod = await openPod("fetch-a", "FTCH2");
+    await pod.startDraft();
+    const priorEngine = wasmState.sessionJson;
+    wasmState.procedurePatch = { distribution: { SharedStackPiles: { pile_count: 3 } } };
+    wasmState.viewPatch = {
+      shared_stack: { active_seat: 1 },
+      seats: makeView().seats.map((seat) => (seat.seat_index === 1 ? { ...seat, is_bot: true } : seat)),
+    };
+    const fetchEntered = deferred();
+    const fetchGate = deferred();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      fetchEntered.resolve();
+      await fetchGate.promise;
+      return new Response(new Uint8Array([1]));
+    });
+    const saved = makeSavedSession({
+      persistenceId: "fetch-b", roomCode: "FTCH3", seatTokens: {}, reconnectDeadlines: {},
+    });
+    idbState.store.set("phase-draft-host:fetch-b", saved);
+    const controller = new AbortController();
+    const outcome = new DraftPodHostAdapter().initialize(
+      makeConfig({
+        persistenceId: "fetch-b", preferredRoomCode: "FTCH3", recovery: { session: saved }, signal: controller.signal,
+      }),
+      makeInstallation({ predecessor: pod, persistenceId: "fetch-b" }).installation,
+    ).then(() => "installed", (error: unknown) => String(error));
+    await fetchEntered.promise;
+    controller.abort();
+    fetchGate.resolve();
+
+    await expect(outcome).resolves.toContain("Draft host is closed");
+    fetchSpy.mockRestore();
+    wasmState.viewPatch = {};
+    wasmState.procedurePatch = {};
+    expect(wasmState.sessionJson).toBe(priorEngine);
+    expect(storedPod("fetch-b")?.draftSessionJson).toBe(saved.draftSessionJson);
+    await expect(pod.getHostView()).resolves.toMatchObject({ status: "Drafting" });
+    await pod.dispose({ preserveSession: true });
+  });
+
+  describe("a host that is set down", () => {
+    /** A started pod whose first pick was applied but could not be saved. */
+    const openUnsavedPod = async (key: string, roomCode: string) => {
+      const pod = await openPod(key, roomCode);
+      await pod.startDraft();
+      failHostWrites(key);
+      await expect(pod.submitPick(["card-1"])).rejects.toThrow("disk full");
+      idbState.setHook = null;
+      expect(storedPod(key)?.draftSessionJson).toContain('"pick_number":1');
+      return pod;
+    };
+    const reopen = async (key: string, roomCode: string) => {
+      const pod = await openPod(key, roomCode);
+      await pod.dispose({ preserveSession: true });
+    };
+
+    it.each(["is closed", "loses the engine to another draft", "is blocked"] as const)(
+      "saves an unsaved pick once more when it %s, then gives up its record",
+      async (end) => {
+        const key = `last-${end}`;
+        const pod = await openUnsavedPod(key, "HASTX");
+        if (end === "is blocked") internalHost(pod).blockInstallation();
+        else if (end !== "is closed") await takeEngine();
+
+        await pod.dispose({ preserveSession: true });
+
+        expect(storedPod(key)?.draftSessionJson).toContain('"pick_number":2');
+        await reopen(key, "HASTX");
+      },
+    );
+
+    it.each([0, 1, 2])(
+      "saves an unsaved pick when it is closed %i microtasks into a replacement's capture",
+      async (turns) => {
+        const key = `last-capture-${turns}`;
+        const pod = await openUnsavedPod(key, "HASTC");
+        const capture = P2PDraftHost.prototype.captureInstallation;
+        let closed: Promise<void> | undefined;
+        const spy = vi.spyOn(P2PDraftHost.prototype, "captureInstallation")
+          .mockImplementationOnce(async function (this: P2PDraftHost, lease) {
+            const captured = capture.call(this, lease);
+            captured.catch(() => {});
+            for (let turn = 0; turn < turns; turn++) await Promise.resolve();
+            closed = pod.dispose({ preserveSession: true });
+            return captured;
+          });
+
+        await expect(new DraftPodHostAdapter().initialize(
+          makeConfig({ persistenceId: `${key}-next`, preferredRoomCode: "HASTD" }),
+          makeInstallation({ predecessor: pod, persistenceId: `${key}-next` }).installation,
+        )).rejects.toThrow("Stale draft");
+        spy.mockRestore();
+        // Reach guard: the capture ran and closed the pod.
+        expect(closed).toBeDefined();
+        await closed;
+
+        expect(storedPod(key)?.draftSessionJson).toContain('"pick_number":2');
+      },
+    );
+
+    it("writes an unsaved pick once when it is closed while a replacement's capture saves it", async () => {
+      const pod = await openUnsavedPod("last-once", "HASTE");
+      const entered = deferred();
+      const gate = deferred();
+      const writes: string[] = [];
+      idbState.setHook = async (key, _value, fallback) => {
+        writes.push(key);
+        entered.resolve();
+        await gate.promise;
+        await fallback();
+      };
+      const replacement = new DraftPodHostAdapter().initialize(
+        makeConfig({ persistenceId: "last-once-next", preferredRoomCode: "HASTG" }),
+        makeInstallation({ predecessor: pod, persistenceId: "last-once-next" }).installation,
+      ).then(() => "installed", (error: unknown) => String(error));
+      await entered.promise;
+      const closed = pod.dispose({ preserveSession: true });
+      gate.resolve();
+      await closed;
+      idbState.setHook = null;
+
+      await expect(replacement).resolves.toContain("Stale draft");
+      expect(storedPod("last-once")?.draftSessionJson).toContain('"pick_number":2');
+      expect(writes).toEqual(["phase-draft-host:last-once"]);
+    });
+
+    it("leaves its lobby saved when it is closed while a start's save fails", async () => {
+      const pod = await openPod("last-start", "HASTH");
+      let closed: Promise<void> | undefined;
+      idbState.setHook = async (_key, _value, fallback) => {
+        if (closed) return fallback();
+        closed = pod.dispose({ preserveSession: true });
+        throw new Error("disk full");
+      };
+      await expect(pod.startDraft()).rejects.toThrow("disk full");
+      await closed;
+      idbState.setHook = null;
+      // Reach guard: the start had reached the engine.
+      expect(wasmMock.create_multiplayer_draft).toHaveBeenCalledOnce();
+      expect(storedPod("last-start")?.draftStarted).toBe(false);
+    });
+
+    it("gives up its record when the last save fails too", async () => {
+      const pod = await openUnsavedPod("last-fails", "HASTF");
+      failHostWrites("last-fails");
+      await pod.dispose({ preserveSession: true });
+      idbState.setHook = null;
+      expect(storedPod("last-fails")?.draftSessionJson).toContain('"pick_number":1');
+      await reopen("last-fails", "HASTF");
+    });
+
+    it("saves an unsaved pick of a pod that was reopened and outlived a failed replacement", async () => {
+      const first = await openPod("last-reopened", "HASTR");
+      await first.startDraft();
+      await first.dispose({ preserveSession: true });
+      const pod = await openPod("last-reopened", "HASTR");
+      const refused = makeInstallation({ predecessor: pod, persistenceId: "last-refused", isPublishedCurrent: () => false });
+      await expect(new DraftPodHostAdapter().initialize(
+        makeConfig({ persistenceId: "last-refused", preferredRoomCode: "HASTS" }), refused.installation,
+      )).rejects.toThrow("superseded");
+      failHostWrites("last-reopened");
+      await expect(pod.submitPick(["card-1"])).rejects.toThrow("disk full");
+      idbState.setHook = null;
+
+      await pod.dispose({ preserveSession: true });
+
+      expect(storedPod("last-reopened")?.draftSessionJson).toContain('"pick_number":2');
+    });
+
+    it.each(["before the pod is closed", "just before the last save's own write"] as const)(
+      "leaves a record another tab takes over %s alone, so the pod can be opened again",
+      async (when) => {
+        const key = when === "before the pod is closed" ? "last-taken" : "last-raced";
+        const pod = await openUnsavedPod(key, "HASTK");
+        const saved = storedPod(key)!;
+        const taken = { ...saved, generation: saved.generation! + 1, hostDisplayName: "Other tab" };
+        const takeOver = vi.fn(() => {
+          idbState.transactionHook = null;
+          idbState.store.set(`phase-draft-host:${key}`, taken);
+        });
+        if (when === "before the pod is closed") takeOver();
+        else idbState.transactionHook = takeOver;
+
+        await pod.dispose({ preserveSession: true });
+
+        // Reach guard: the other tab's write landed during the close at the latest.
+        expect(takeOver).toHaveBeenCalledOnce();
+        expect(JSON.stringify(storedPod(key))).toBe(JSON.stringify(taken));
+        await reopen(key, "HASTK");
+      },
+    );
+
+    /** A pod whose end could not delete its record. */
+    const failedEnd = async (key: string, roomCode: string) => {
+      const pod = await openPod(key, roomCode);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await expect(pod.dispose({ preserveSession: false })).rejects.toThrow("delete failed");
+      return pod;
+    };
+
+    // The pod store sets no host down whose Leave was still open when its page ended.
+    it.each(["set down afterwards", "never set down"] as const)(
+      "deletes its record later when the end that should have deleted it failed, %s",
+      async (then) => {
+        const key = then === "never set down" ? "end-alone" : "end-later";
+        let refusals = 2;
+        idbState.delHook = async (_key, fallback) => {
+          if (refusals-- > 0) throw new Error("delete failed");
+          await fallback();
+        };
+        const pod = await failedEnd(key, "HENDA");
+        if (then !== "never set down") await pod.dispose({ preserveSession: true });
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(storedPod(key)).toBeDefined();
+        await vi.advanceTimersByTimeAsync(2_000);
+
+        expect(storedPod(key)).toBeUndefined();
+        expect(vi.getTimerCount()).toBe(0);
+      },
+    );
+
+    it("gives up a record it can never delete once it is set down, so the pod can be opened again", async () => {
+      let attempts = 0;
+      idbState.delHook = async () => {
+        attempts++;
+        throw new Error("delete failed");
+      };
+      const pod = await failedEnd("end-never", "HENDB");
+      await pod.dispose({ preserveSession: true });
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.useRealTimers();
+
+      await reopen("end-never", "HENDB");
+      expect(attempts).toBe(7);
+    });
+
+    it("gives up a record it could not delete after its last try though it is still open, and not before", async () => {
+      const pod = await openUnsavedPod("end-open", "HENDE");
+      idbState.delHook = async () => {
+        throw new Error("delete failed");
+      };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await expect(pod.dispose({ preserveSession: false })).rejects.toThrow("delete failed");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(vi.getTimerCount()).toBe(1);
+      await expect(reopen("end-open", "HENDE")).rejects.toThrow("Stale draft host reservation or installed owner");
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.useRealTimers();
+
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      expect(storedPod("end-open")).toBeDefined();
+      await reopen("end-open", "HENDE");
+      await pod.dispose({ preserveSession: true });
+      // It wrote nothing more through the owner it gave up.
+      expect(warn).not.toHaveBeenCalledWith("[P2PDraftHost] last save failed:", expect.anything());
+      warn.mockRestore();
+    });
+
+    it("still deletes its record when it is set down during its last try", async () => {
+      let refusals = 6;
+      idbState.delHook = async (_key, fallback) => {
+        if (refusals-- > 0) throw new Error("delete failed");
+        await fallback();
+      };
+      const pod = await failedEnd("end-last", "HENDF");
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(refusals).toBe(0);
+
+      // The last try begins, and the page is left before it reaches the record.
+      vi.advanceTimersByTime(30_000);
+      await pod.dispose({ preserveSession: true });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(storedPod("end-last")).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("does not try again to delete a record another tab has taken over", async () => {
+      const key = "phase-draft-host:end-lost";
+      idbState.getHook = async (target, fallback) => {
+        const stored = await fallback();
+        return target === key && stored ? { ...(stored as object), generation: 99 } : stored;
+      };
+      const pod = await openPod("end-lost", "HENDC");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await expect(internalHost(pod).terminateDraft()).rejects.toThrow();
+      await internalHost(pod).dispose();
+      expect(storedPod("end-lost")).toBeDefined();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    // PeerJS takes a peer's id away when the peer is destroyed, and a pod's end destroys it.
+    it.each(["an upload that was still open", "a first try that failed"] as const)(
+      "deletes its server backup under its own peer id after %s",
+      async (before) => {
+        const key = before === "a first try that failed" ? "backup-retried" : "backup-uploading";
+        const upload = deferred();
+        const requests: string[] = [];
+        const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+          requests.push(`${init?.method} ${new URL(String(url)).search}`);
+          if (init?.method === "POST") await upload.promise;
+          return new Response();
+        });
+        const pod = new DraftPodHostAdapter();
+        await pod.initialize(
+          makeConfig({ persistenceId: key, preferredRoomCode: "HBACK", backupEndpoint: "https://backup.example" }),
+          makeInstallation({ persistenceId: key }).installation,
+        );
+        const peer = (internalHost(pod) as unknown as { hostPeer: { id: string | null } }).hostPeer;
+        const loseId = () => { peer.id = null; };
+        roomState.results.get("HBACK")!.peerDestroy.mockImplementation(loseId);
+        roomState.destroyHook = loseId;
+        await pod.startDraft();
+        expect(requests).toEqual(["POST "]);
+
+        if (before === "a first try that failed") {
+          upload.resolve();
+          idbState.delHook = async () => {
+            idbState.delHook = null;
+            throw new Error("delete failed");
+          };
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          await expect(pod.dispose({ preserveSession: false })).rejects.toThrow("delete failed");
+          await pod.dispose({ preserveSession: true });
+          await vi.advanceTimersByTimeAsync(1_000);
+          vi.useRealTimers();
+        } else {
+          await pod.dispose({ preserveSession: false });
+          upload.resolve();
+        }
+        // Reach guard: the peer was gone before the delete was due.
+        expect(peer.id).toBeNull();
+
+        await vi.waitFor(() => expect(requests).toEqual(["POST ", "DELETE ?host_peer_id=phase2-HBACK"]));
+        fetchSpy.mockRestore();
+      },
+    );
+
+    // PeerJS takes the id away during a signaling outage too, and gives it back on reconnecting.
+    it("names its server backup by its room when signaling was down while the pod was built", async () => {
+      const signaling = Object.assign(new EventEmitter(), {
+        id: null as string | null, destroyed: false, disconnected: false,
+        destroy: vi.fn(() => { signaling.id = null; signaling.destroyed = true; signaling.emit("close"); }),
+      });
+      roomState.transportFactory = {
+        create(id: string) {
+          signaling.id = id;
+          queueMicrotask(() => signaling.emit("open"));
+          return signaling;
+        },
+      };
+      const peerIds: unknown[] = [];
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+        if (String(url).startsWith("https://backup.example")) {
+          peerIds.push(init?.method === "POST"
+            ? (JSON.parse(String(init.body)) as { host_peer_id: unknown }).host_peer_id
+            : new URL(String(url)).searchParams.get("host_peer_id"));
+        }
+        return new Response();
+      });
+      const broker = {
+        registerHost: async () => {
+          signaling.id = null;
+          return { gameCode: "LISTED" };
+        },
+        unregister: async () => {}, updateMetadata: () => {}, close: () => {},
+      };
+      const pod = new DraftPodHostAdapter();
+      await pod.initialize(
+        makeConfig({
+          persistenceId: "backup-outage", preferredRoomCode: "HBACN", backupEndpoint: "https://backup.example",
+          listing: { broker, request: {} } as unknown as DraftPodHostConfig["listing"],
+        }),
+        makeInstallation({ persistenceId: "backup-outage" }).installation,
+      );
+      // Reach guard: the host was built without a peer id, which comes back afterwards.
+      expect(signaling.id).toBeNull();
+      signaling.id = "phase2-HBACN";
+
+      await pod.startDraft();
+      await vi.waitFor(() => expect(peerIds).toHaveLength(1));
+      await pod.dispose({ preserveSession: false });
+
+      await vi.waitFor(() => expect(peerIds).toEqual(["phase2-HBACN", "phase2-HBACN"]));
+      fetchSpy.mockRestore();
+    });
+
+    it("loads no card database once it was left during the download", async () => {
+      wasmState.procedurePatch = { distribution: { SharedStackPiles: { pile_count: 3 } } };
+      const pod = await openPod("cards-left", "HCARD");
+      wasmState.viewPatch = {
+        shared_stack: { active_seat: 1 },
+        seats: makeView().seats.map((seat) => (seat.seat_index === 1 ? { ...seat, is_bot: true } : seat)),
+      };
+      const entered = deferred();
+      const gate = deferred();
+      const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+        entered.resolve();
+        await gate.promise;
+        return new Response(new Uint8Array([1]));
+      });
+      const start = pod.startDraft().then(() => "started", (error: unknown) => String(error));
+      await entered.promise;
+      await pod.dispose({ preserveSession: true });
+      gate.resolve();
+
+      await expect(start).resolves.toContain("Draft host is closed");
+      fetchSpy.mockRestore();
+      expect(wasmMock.load_card_database).not.toHaveBeenCalled();
+    });
+
+    /** A started pod with a guest in seat 1. */
+    const openPodWithGuest = async (key: string) => {
+      wasmState.viewPatch = {
+        launch_capability: "None", commanders_required: 0, addable_cards: [], draft_effects: [],
+        required_pick_count: 1, pick_selection_mode: "Direct", distribution: "PickAndPass",
+      };
+      const pod = await openPod(key, "HACKS");
+      const guest = new FakeDraftDataConnection();
+      roomState.guestHandlers.get("HACKS")!(guest);
+      const received = () => Promise.all(guest.sentRaw.map((raw) => decodeDraftWireMessage(raw)));
+      await guest.receiveRaw(await encodeDraftWireMessage({
+        type: "draft_join", displayName: "Guest", draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
+      }));
+      await vi.waitFor(async () => expect((await received()).map(({ type }) => type)).toContain("draft_welcome"));
+      const welcome = (await received()).find((message) => message.type === "draft_welcome")!;
+      await pod.startDraft();
+      return { pod, guest, received, welcome };
+    };
+
+    it("returns a seat to what is left of its outage when the guest cannot save its reconnect, until the guest's own next try saves it", async () => {
+      const key = "guest-unsaved";
+      const { pod, guest: joined, welcome } = await openPodWithGuest(key);
+      if (welcome.type !== "draft_welcome") throw new Error("expected draft_welcome");
+      const events: string[] = [];
+      internalHost(pod).onEvent(({ type }) => events.push(type));
+      const outage = () => (internalHost(pod) as unknown as {
+        disconnectedSeats: Map<number, { deadlineAt: number }>;
+      }).disconnectedSeats.get(1);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      joined.close();
+      await vi.waitFor(() => expect(events).toContain("seatDisconnected"));
+      const deadlineAt = outage()!.deadlineAt;
+
+      /** The guest's end of a connection the pod's room has just accepted. */
+      const dial = () => {
+        const [hostEnd, guestEnd] = linkedDraftConnections();
+        roomState.guestHandlers.get("HACKS")!(hostEnd);
+        queueMicrotask(() => guestEnd.simulateOpen());
+        return guestEnd;
+      };
+      const guest = new P2PDraftGuest(
+        { connect: dial } as never, "phase2-HACKS", dial() as never,
+        { kind: "reconnect", roomCode: "HACKS", displayName: "Guest", draftToken: welcome.draftToken },
+      );
+      const told: DraftGuestEvent["type"][] = [];
+      guest.onEvent(({ type }) => told.push(type));
+      let refusals = 1;
+      idbState.setHook = async (target, _value, fallback) => {
+        if (target.startsWith("phase-draft-guest:") && refusals-- > 0) throw new Error("disk full");
+        await fallback();
+      };
+      const initialized = guest.initialize();
+      await vi.waitFor(() => expect(told).toContain("reconnecting"));
+      await vi.waitFor(() => expect(events.filter((type) => type === "seatDisconnected")).toHaveLength(2));
+
+      // The host had sent its acknowledgement and ended the outage before the guest closed.
+      expect(events.filter((type) => type === "seatReconnected")).toHaveLength(1);
+      expect(told).toEqual(["error", "reconnecting"]);
+      expect(outage()?.deadlineAt).toBe(deadlineAt);
+      expect(internalHost(pod).isPaused).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.waitFor(() => expect(told).toContain("reconnected"));
+      await initialized;
+      expect(refusals).toBe(-1);
+      expect(events.filter((type) => type === "seatReconnected")).toHaveLength(2);
+      expect(outage()).toBeUndefined();
+      guest.dispose();
+      await pod.dispose({ preserveSession: true });
+    });
+
+    it("acknowledges no deck sent again when another draft takes the engine before it is saved", async () => {
+      const key = "unsaved-deck";
+      const { pod, guest, received } = await openPodWithGuest(key);
+      const saved = structuredClone(storedPod(key));
+      const answers = async () => (await received()).map(({ type }) => type)
+        .filter((type) => type === "draft_error" || type === "draft_deck_submit_ack");
+      const deck = await encodeDraftWireMessage({
+        type: "draft_submit_deck", submissionId: "deck-1", mainDeck: ["Opt"], commanders: [],
+      });
+      // The engine accepts the deck, but its save fails.
+      failHostWrites(key);
+      await guest.receiveRaw(deck);
+      await vi.waitFor(async () => expect(await answers()).toEqual(["draft_error"]));
+      expect(wasmMock.submit_deck_for_seat).toHaveBeenCalledOnce();
+      idbState.setHook = null;
+
+      // The other draft is queued behind the engine read of the guest's second try.
+      const read = wasmMock.get_view_for_seat.getMockImplementation() as () => never;
+      let taken: Promise<unknown> | undefined;
+      wasmMock.get_view_for_seat.mockImplementationOnce(() => {
+        taken = takeEngine();
+        return read();
+      });
+      await guest.receiveRaw(deck);
+      await vi.waitFor(async () => expect(await answers()).toHaveLength(2));
+      await taken;
+
+      expect(internalHost(pod).installationBlocked).toBe(true);
+      expect(storedPod(key)).toEqual(saved);
+      expect(await answers()).toEqual(["draft_error", "draft_error"]);
+      await pod.dispose({ preserveSession: true });
+    });
+
+    it.each(["leaves", "comes back"] as const)(
+      "deletes its record later when a guest %s while the pod ends and the delete fails",
+      async (guestDoes) => {
+        const key = `end-guest-${guestDoes === "leaves" ? "leaves" : "back"}`;
+        const { pod, guest, welcome } = await openPodWithGuest(key);
+        let sender = guest;
+        if (guestDoes === "comes back") {
+          guest.close();
+          await vi.waitFor(() => expect(wasmMock.set_seat_connected).toHaveBeenCalledWith(1, false));
+          await (internalHost(pod) as unknown as { mutationQueue: Promise<void> }).mutationQueue;
+          sender = new FakeDraftDataConnection();
+          roomState.guestHandlers.get("HACKS")!(sender);
+        }
+        let refusals = 2;
+        idbState.delHook = async (_key, fallback) => {
+          if (refusals-- > 0) throw new Error("delete failed");
+          await fallback();
+        };
+        // The host leaves while the engine applies the guest's command.
+        const run = wasmMock.set_seat_connected.getMockImplementation() as () => never;
+        let ended: Promise<unknown> | undefined;
+        wasmMock.set_seat_connected.mockImplementationOnce(() => {
+          ended = pod.dispose({ preserveSession: false }).then(() => "ended", (error: Error) => error.message);
+          return run();
+        });
+        const command = await encodeDraftWireMessage(guestDoes === "leaves"
+          ? { type: "draft_leave", draftProtocolVersion: DRAFT_PROTOCOL_VERSION, draftToken: welcome.draftToken }
+          : { type: "draft_reconnect", draftProtocolVersion: DRAFT_PROTOCOL_VERSION, draftToken: welcome.draftToken });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        await sender.receiveRaw(command);
+        while (!ended) await new Promise((resolve) => setImmediate(resolve));
+        expect(await ended).toBe("delete failed");
+
+        // Each try first tells a guest still seated, which takes real time.
+        for (const left of [0, -1]) {
+          await vi.advanceTimersByTimeAsync(2_000);
+          for (const limit = performance.now() + 2_000; refusals > left && performance.now() < limit;) {
+            await new Promise((resolve) => setImmediate(resolve));
+          }
+        }
+        expect(refusals).toBe(-1);
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(storedPod(key)).toBeUndefined();
+      },
+    );
+
+    it.each(["pick", "leave"] as const)(
+      "acknowledges no guest %s when another draft takes the engine before it is saved",
+      async (command) => {
+        const key = `unsaved-${command}`;
+        const { pod, guest, received, welcome } = await openPodWithGuest(key);
+        const saved = structuredClone(storedPod(key));
+
+        // The other draft is queued behind the guest's own engine operation.
+        const operation = command === "pick" ? wasmMock.submit_pick_for_seat : wasmMock.set_seat_connected;
+        const run = operation.getMockImplementation() as (...args: unknown[]) => never;
+        let taken: Promise<unknown> | undefined;
+        operation.mockImplementationOnce((...args: unknown[]) => {
+          taken = takeEngine();
+          return run(...args);
+        });
+        await guest.receiveRaw(await encodeDraftWireMessage(command === "pick"
+          ? { type: "draft_pick", cardInstanceIds: ["card-1"] }
+          : { type: "draft_leave", draftProtocolVersion: DRAFT_PROTOCOL_VERSION, draftToken: welcome.draftToken }));
+        // Reach guard: the engine applied the command, then went to the other draft.
+        await vi.waitFor(() => expect(taken).toBeDefined());
+        await taken;
+        expect(internalHost(pod).installationBlocked).toBe(true);
+        // The command's queue slot covers its acknowledgement too.
+        await (internalHost(pod) as unknown as { mutationQueue: Promise<void> }).mutationQueue;
+
+        expect(storedPod(key)).toEqual(saved);
+        expect((await received()).map(({ type }) => type))
+          .not.toContain(command === "pick" ? "draft_pick_ack" : "draft_leave_ack");
+        await pod.dispose({ preserveSession: true });
+      },
+    );
   });
 });
