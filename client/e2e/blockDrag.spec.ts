@@ -82,7 +82,9 @@ function boardObject(key: Key, id: number, owner: PlayerId, zone: Zone, override
   };
 }
 
-function blockState(seats: number, extras = false) {
+// `crowd` adds that many more of the blocker's creature, each with its own counters so that none piles with another: then
+// they do not fit their side and the board offers the creatures drawer.
+function blockState(seats: number, extras = false, crowd = 0) {
   const blocker: Key = extras ? "banisher priest" : "grizzly bears";
   const objects = [
     boardObject(blocker, BEARS, 0, "Battlefield", extras ? { attachments: [PEEK] } : {}),
@@ -90,6 +92,9 @@ function blockState(seats: number, extras = false) {
   ];
   // Every other seat holds one untapped creature that is not in combat, so the 4-seat board is a real one.
   for (let seat = 2; seat < seats; seat++) objects.push(boardObject("grizzly bears", 300 + seat, seat, "Battlefield"));
+  for (let n = 1; n <= crowd; n++) {
+    objects.push(boardObject("grizzly bears", 700 + n, 0, "Battlefield", { counters: { P1P1: n }, power: 2 + n, toughness: 2 + n }));
+  }
   if (extras) {
     objects.push(boardObject("bonesplitter", PEEK, 0, "Battlefield", { attached_to: { type: "Object", data: BEARS } }));
     objects.push(boardObject("grizzly bears", EXILED, 1, "Exile"));
@@ -125,7 +130,7 @@ const spy = (page: Page): Promise<EngineSpy> => page.evaluate(() => Reflect.get(
 const committedBlocks = async (page: Page) => (await spy(page)).blocks;
 const sortedPairs = (pairs: number[][]) => pairs.map(([blocker, attacker]) => [blocker, attacker]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 
-async function loadPrompt(page: Page, seats: number, extras = false) {
+async function loadPrompt(page: Page, seats: number, extras = false, crowd = 0) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.addInitScript(() => {
     const seen: { blocks: number[][][] } = { blocks: [] };
@@ -178,7 +183,7 @@ async function loadPrompt(page: Page, seats: number, extras = false) {
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(blockState(seats, extras)));
+  await page.getByRole("textbox").fill(JSON.stringify(blockState(seats, extras, crowd)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -442,4 +447,34 @@ test("desktop 1920x1080: the right button released first leaves the drag to the 
   await mouse.move(to);
   await mouse.up("left");
   await expect(confirm(page, 1)).toBeVisible();
+});
+
+test("desktop 1920x1080: a card in the creatures drawer is clicked, not dragged", async ({ page }) => {
+  await page.setViewportSize(VIEWPORT);
+  await loadPrompt(page, 2, false, 40);
+  const drawer = page.locator("[data-battlefield-drawer]");
+  const open = () => page.getByTestId("player-area-0").getByRole("button", { name: /^Open creatures drawer/ }).click();
+  const press = async () => {
+    const box = await drawer.locator(`[data-permanent-card="${BEARS}"]`).boundingBox();
+    if (!box) throw new Error("the blocker is not painted in the drawer");
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, box.y - 200, { steps: 12 });
+  };
+
+  await open();
+  await press();
+  // A drag would have picked the blocker and drawn its arrow by now.
+  await expect(pickPrompt(page)).toHaveCount(0);
+  await aim(page, false);
+  await page.mouse.up();
+  // The press still ends in a click on its card, as it does without a drag: the blocker is picked.
+  await expect(pickPrompt(page)).toBeVisible();
+  await noBlockStaged(page);
+
+  await press();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+  await page.mouse.up();
+  await noBlockStaged(page);
 });

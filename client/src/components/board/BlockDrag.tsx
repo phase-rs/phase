@@ -17,6 +17,8 @@ export interface BlockDragHandle {
 
 const PERMANENT_CARD = "[data-permanent-card]";
 const EXILE_GHOST = "[data-exile-ghost]";
+// The drawer covers the board: no attacker can be reached from a card in it, so that card is only clicked.
+const DRAWER = "[data-battlefield-drawer]";
 /** A face whose click opens something else (a pile's picker) stages nothing, so no drag lands on it. */
 const OWN_CLICK_ATTRIBUTE = "data-click-opens";
 /** A card's own controls take their clicks themselves, so a drag does not land on them. */
@@ -89,7 +91,7 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
     if (!offer || event.pointerType !== "mouse" || event.button !== 0 || seatReplayOf(event.nativeEvent)) return null;
     // Read the target now: once the card captures the pointer, every move is its own.
     const target = event.target instanceof Element ? event.target : null;
-    if (!target || target.closest(PERMANENT_CARD) !== event.currentTarget || target.closest(EXILE_GHOST)) return null;
+    if (!target || target.closest(PERMANENT_CARD) !== event.currentTarget || target.closest(EXILE_GHOST) || target.closest(DRAWER)) return null;
     if (!boardOpen(useUiStore.getState(), offer)) return null;
 
     // Whatever closes the board while the button is down ends this press's chance to drag, for good.

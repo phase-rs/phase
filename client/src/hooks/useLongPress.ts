@@ -32,11 +32,15 @@ interface UseLongPressOptions {
   drag?: (event: React.PointerEvent) => DragPress | null;
 }
 
-/** Whether `click` can be the one the drag's lift at `at` made: not the keyboard's, a script's, a finger's or a pen's,
- *  and at the lift's point. Less than 1 px: a lift's point can be fractional where its click's is whole. */
-function isDragClick(click: MouseEvent, at: { x: number; y: number }): boolean {
-  const type = (click as Partial<PointerEvent>).pointerType;
-  return (!type || type === "mouse") && click.detail !== 0
+/** A drag's lift: its point and the mouse that made it. */
+interface DragLift { x: number; y: number; pointerId: number }
+
+/** Whether `click` can be the one the drag's lift `at` made: not the keyboard's, a script's, a finger's or a pen's, no
+ *  other pointer's where it names one, and at the lift's point. Less than 1 px: a lift's point can be fractional where
+ *  its click's is whole. */
+function isDragClick(click: MouseEvent, at: DragLift): boolean {
+  const { pointerType: type, pointerId: id } = click as Partial<PointerEvent>;
+  return (!type || type === "mouse") && (id === undefined || id === -1 || id === at.pointerId) && click.detail !== 0
     && Math.abs(click.clientX - at.x) < 1 && Math.abs(click.clientY - at.y) < 1;
 }
 
@@ -68,10 +72,10 @@ export function useLongPress(
   const pointerTypeRef = useRef("mouse");
   const dragRef = useRef<DragPress | null>(null);
   // A drag's own lift must not click its card. A mouse click needs a primary press first, so a mouse click after that
-  // lift with no new press between is the drag's own. Its point only matters where a click does not say it is a
-  // finger's or a pen's.
-  // Holds the lift's point while that click is still to come. Apart from the hold's own bit.
-  const dragClick = useRef<{ x: number; y: number } | null>(null);
+  // lift with no new press between is the drag's own. Its point only matters where a click says neither that it is a
+  // finger's or a pen's nor that it is another pointer's.
+  // Holds the lift while that click is still to come. Apart from the hold's own bit.
+  const dragClick = useRef<DragLift | null>(null);
   const stopDragClick = useRef<(() => void) | null>(null);
 
   /** Follows this mouse until its primary button lifts (the last lift is a `pointerup`, one under another held button
@@ -95,7 +99,7 @@ export function useLongPress(
       // A move with no button held is no lift: something hid the lift from this listener.
       else if (!dragClick.current && event.pointerId === pointerId && !(event.buttons & 1)
         && (event.type === "pointerup" || event.buttons)) {
-        dragClick.current = { x: event.clientX, y: event.clientY };
+        dragClick.current = { x: event.clientX, y: event.clientY, pointerId };
       }
     };
     for (const type of types) window.addEventListener(type, follow, true);

@@ -15,8 +15,8 @@ import { useLongPress } from "../useLongPress.ts";
 // perhaps a move with no button or a right click, then perhaps a second left press, lift and click. Or the lift is
 // never seen: `seatActivation` stops a refused release on `window`, and the click after it, so such a lift has no drag
 // click. Beside the mouse a finger or pen may tap the card (down, up, click), and the keyboard may click. A tap's
-// click names its pointer type, names none, or says "mouse". Every click is at the lift's very pixel, the hardest
-// place. Losing the pointer capture is no input of the hook.
+// click names its pointer type, names none (nor an id), or says "mouse", under the mouse's pointer id or one of its
+// own. Every click is at the lift's very pixel, the hardest place. Losing the pointer capture is no input of the hook.
 //
 // The oracle: the mouse's own move starts the drag, exactly the drag's own click is swallowed, and everything else
 // reaches the card.
@@ -105,27 +105,33 @@ function orders(): Step[][] {
             }
 
             const tapType = nth++ % 2 ? "touch" : "pen";
-            // The mouse's own pointer id, which Firefox can give the first finger.
-            const finger = { ...MOUSE, pointerType: tapType };
-            const tap: Step[] = [
+            // The mouse's own pointer id, which Firefox can give the first finger, and one of the finger's own.
+            const taps = [MOUSE.pointerId, 7].map((pointerId) => {
+              const finger = { ...MOUSE, pointerId, pointerType: tapType };
+              const tap: Step[] = [
               { name: `${tapType} down`, run: (card) => { fireEvent.pointerDown(card, { ...finger, button: 0, buttons: 1 }); } },
               { name: `${tapType} up`, run: (card) => { fireEvent.pointerUp(card, { ...finger, button: 0, buttons: 0 }); } },
               {
                 name: "tap click",
-                run: (card) => click(card, mode === "named" ? tapType : mode === "unnamed" ? null : "mouse"),
+                run: (card) => click(card, mode === "named" ? tapType : mode === "unnamed" ? null : "mouse", pointerId),
                 reaches: true,
               },
-            ];
+              ];
+              // Only a click that says nothing of its own, or only what the mouse's says, can be taken for the drag's.
+              return { tap, asTheDrags: mode === "unnamed" || (mode === "called mouse" && pointerId === MOUSE.pointerId) };
+            });
             const keyboard: Step[] =
               [{ name: "keyboard click", run: (card) => click(card, named ? "" : null, -1, 0), reaches: true }];
-            for (const other of [[], keyboard, tap]) {
+            for (const { tap: other, asTheDrags } of [
+              { tap: [], asTheDrags: false }, { tap: keyboard, asTheDrags: false }, ...taps,
+            ]) {
               for (const order of interleave(mouse, other)) {
                 const at = (name: string) => order.findIndex((step) => step.name === name);
-                // What cannot be told apart, and the PR text says so: a tap's click that does not say it is a finger's
-                // or a pen's, at the drag's very pixel, after a lift that was seen and before the drag's own click,
-                // with no new mouse press between.
+                // What cannot be told apart, and the PR text says so: a tap's click equal to the drag's own in pointer
+                // type and id (as far as it names them), detail and point, after a lift that was seen and before the
+                // drag's own click, with no new mouse press between.
                 const tapped = at("tap click");
-                if (mode !== "named" && own !== "unseen" && tapped > at("lift")) {
+                if (asTheDrags && own !== "unseen" && tapped > at("lift")) {
                   const taken = at("the drag's click");
                   const pressed = order.findIndex((step) => step.name === "second press" || step.name === "right press");
                   if ((taken < 0 || tapped < taken) && (pressed < 0 || tapped < pressed)) continue;

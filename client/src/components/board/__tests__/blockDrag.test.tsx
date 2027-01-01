@@ -951,6 +951,19 @@ describe("presses and pointers that never drag", () => {
     expect(clickHandler).toHaveBeenCalledTimes(1);
   });
 
+  it("a card in the battlefield drawer is not dragged", () => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+    blocker.parentElement!.setAttribute("data-battlefield-drawer", "0");
+
+    press(blocker, mouse);
+    act(() => { move(blocker, 40, 10); });
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(mainLine()).toBeNull();
+  });
+
   it("a finger's move does not start the waiting mouse drag, and the mouse's own move does", () => {
     setupBoard();
     renderCards();
