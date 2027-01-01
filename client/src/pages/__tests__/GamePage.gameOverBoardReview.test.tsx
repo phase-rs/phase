@@ -7,10 +7,10 @@
  * the result buttons are gated on the title spring's `onAnimationComplete`,
  * which never settles under happy-dom's rAF.
  */
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, useLocation } from "react-router";
 import { MotionGlobalConfig } from "framer-motion";
 
 import { GameOverScreen } from "../GamePage";
@@ -28,6 +28,7 @@ import { useGameStore } from "../../stores/gameStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 import { useUiStore } from "../../stores/uiStore";
+import { captureParsedLaunchDeck } from "../../services/deckSubmission";
 
 // The shortcuts' Enter would toggle auto-pass through this.
 vi.mock("../../game/dispatch", async (importOriginal) => ({
@@ -295,6 +296,30 @@ describe("GameOverScreen — reviewing the board after the game", () => {
     expect(screen.queryByRole("button", { name: "View Board" })).toBeNull();
     // The pressed button unmounted, so focus moves to its counterpart.
     expect(screen.getByRole("button", { name: "Show Results" })).toHaveFocus();
+  });
+
+  it("starts an AI rematch with the decks and AI seats of the finished game", async () => {
+    const launchDeck = captureParsedLaunchDeck({ main: [{ name: "Forest", count: 60 }], sideboard: [] });
+    const aiSeats = [{ difficulty: "Hard", deckId: "Elves" }];
+    let current: ReturnType<typeof useLocation> | undefined;
+    function LocationProbe() {
+      current = useLocation();
+      return null;
+    }
+    setGameStoreForTest({ gameState: gameStateFactory.withPlayers(0, 1).gameOver(0).build() });
+    render(
+      <MemoryRouter initialEntries={[{
+        pathname: "/game/test-game", search: "?mode=ai&difficulty=Hard", state: { launchDeck, aiSeats },
+      }]}>
+        <LocationProbe />
+        <GameOverScreen winner={0} mode="ai" seatMode="ai" />
+      </MemoryRouter>,
+    );
+
+    await userEvent.click(await screen.findByRole("button", { name: "Rematch" }));
+
+    await waitFor(() => expect(current?.pathname).not.toBe("/game/test-game"));
+    expect(current?.state).toMatchObject({ launchDeck, aiSeats });
   });
 
   it("restores the results overlay and its exits from the banner", async () => {

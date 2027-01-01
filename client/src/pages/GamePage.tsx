@@ -62,6 +62,8 @@ import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { downloadGameLog } from "../services/logExport";
 import { downloadCurrentReplay, hasExportableReplay } from "../services/replayExport";
+import type { LaunchDeckSnapshot } from "../services/deckSubmission";
+import type { AiSeatMeta } from "../services/gamePersistence";
 import { isGameVictory, isOnSameSide } from "../viewmodel/gameResult";
 import { filterLogByView } from "../viewmodel/logFormatting";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
@@ -4038,6 +4040,9 @@ export function GameOverScreen({
   const { t } = useTranslation(["game", "common"]);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const launchState = useLocation().state as
+    | { launchDeck?: LaunchDeckSnapshot; aiSeats?: AiSeatMeta[] }
+    | null;
   const difficulty = searchParams.get("difficulty") ?? "Medium";
   const gameState = useGameStore((s) => s.gameState);
   const players = gameState?.players;
@@ -4231,7 +4236,14 @@ export function GameOverScreen({
     // the config the engine actually played with, on the same router-state
     // channel `GameSetupPage` uses to start a game.
     navigate(`/game/${newId}?${params.toString()}`, {
-      state: { formatConfig: gameState?.format_config, freshAiGameId: mode === "ai" ? newId : undefined },
+      state: {
+        formatConfig: gameState?.format_config,
+        freshAiGameId: mode === "ai" ? newId : undefined,
+        // The decks this game was launched with. Without them the new game reads
+        // the active deck and the AI seat preferences, which may name others.
+        ...(launchState?.launchDeck && { launchDeck: launchState.launchDeck }),
+        ...(launchState?.aiSeats && { aiSeats: launchState.aiSeats }),
+      },
     });
   };
 
