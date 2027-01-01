@@ -9589,6 +9589,9 @@ fn reap_expired_disconnects(
                 };
                 (Some(key), Some(handoff))
             } else {
+                if !a_seat_still_in_has_lapsed(&mgr.reconnect, &session, Instant::now()) {
+                    continue;
+                }
                 retire_unstarted_session_async(game_db, &session);
                 (
                     session
@@ -47379,6 +47382,193 @@ mod issue_4548_full_create_tests {
         );
         drop(drafts);
         server.abort();
+    }
+
+    /// A waiting room's retire half rechecks a fresh post-return absence and retires it once that same absence lapses.
+    #[test]
+    fn a_waiting_rooms_retire_rechecks_the_hosts_fresh_absence_before_retiring() {
+        // One blocking worker, which takes queued jobs in order: a job
+        // awaited here has every earlier one, a retirement included, behind it.
+        crate::socket_test_hooks::run_async_test_with_blocking_limit(
+            Some(1),
+            waiting_room_retire_recheck,
+        );
+    }
+
+    async fn waiting_room_retire_recheck() {
+        let (url, server, _dir, app) = spawn_full_mode_server().await;
+        timed(server, async {
+            let mut room = host_room(&url, 2, true, None).await;
+            app.sessions.lock().await.reconnect.grace_period = UNLAPSING_FULL_GRACE;
+            room.drop_host(&app).await;
+
+            let handle = app
+                .sessions
+                .lock()
+                .await
+                .session(&room.code)
+                .expect("the waiting room");
+            super::game_submission_tests::no_save_pending(&app).await;
+            let holder = handle.clone().lock_owned().await;
+            let mut returning = connect_and_hello(url.clone()).await;
+            send_test_message(&mut returning, &room.reconnect(), false).await;
+            // The socket reads in order and stamps each frame as it reads it,
+            // so a Pong shows the Reconnect's receipt time precedes the cutoff
+            // below. It does not show that the Reconnect was dispatched.
+            send_test_message(&mut returning, &ClientMessage::Ping { timestamp: 1 }, false).await;
+            let ServerMessage::Pong { timestamp } = recv_server_message(&mut returning).await
+            else {
+                panic!("expected the Pong after the queued Reconnect");
+            };
+            assert_eq!(timestamp, 1);
+
+            let cutoff = Instant::now();
+            app.sessions.lock().await.reconnect.record_disconnect(
+                &room.code,
+                PlayerId(0),
+                Duration::ZERO,
+                cutoff,
+            );
+            while Instant::now() <= cutoff {
+                tokio::task::yield_now().await;
+            }
+
+            let settlement = test_settlement(&app);
+            let (expired, terminals) = prepare_full_disconnect_expiry(
+                &app.sessions,
+                &app.game_db,
+                &app.tournament_hosting,
+                Some(&settlement),
+            )
+            .await
+            .expect("the waiting room's lapse");
+            assert_eq!(
+                expired
+                    .iter()
+                    .map(|game| game.game_code.as_str())
+                    .collect::<Vec<_>>(),
+                vec![room.code.as_str()],
+                "reach: the waiting room is the sweep's expired candidate"
+            );
+            assert!(
+                terminals.prepared.is_empty(),
+                "setup: the sweep found the game busy and prepared nothing"
+            );
+
+            drop(holder);
+            let ServerMessage::SessionAttached {
+                player_id,
+                full_key,
+                ..
+            } = settled_reply(&mut returning).await
+            else {
+                panic!("expected the host's in-time SessionAttached");
+            };
+            assert_eq!(player_id, PlayerId(0));
+            assert_eq!(full_key.as_ref(), Some(&room.full_key));
+
+            // Still unlapsing: the stale half below sees this absence before
+            // its cutoff however late the test runs.
+            drop(returning);
+            await_seat_departed(&app, &room.code, 0).await;
+            let new_absence = app
+                .sessions
+                .lock()
+                .await
+                .reconnect
+                .absence(&room.code, PlayerId(0))
+                .expect("the fresh absence");
+            assert_eq!(
+                new_absence.lapses_at.duration_since(new_absence.left_at),
+                UNLAPSING_FULL_GRACE,
+                "reach: the fresh absence cannot lapse under the stale half"
+            );
+            assert!(
+                !matches!(
+                    app.sessions.lock().await.reconnect.reconnect_verdict(
+                        &room.code,
+                        PlayerId(0),
+                        Instant::now()
+                    ),
+                    server_core::reconnect::ReconnectResult::Expired
+                ),
+                "reach: the fresh absence has not reached its cutoff"
+            );
+
+            assert!(
+                !handle
+                    .try_lock()
+                    .expect("reach: the stale half finds the game free")
+                    .game_started,
+                "reach: the stale half judges a waiting room"
+            );
+
+            retire_full_disconnect_expiry(
+                &app.sessions,
+                &app.connections,
+                &app.game_spectators,
+                &app.lobby,
+                &app.lobby_subscribers,
+                &app.game_db,
+                &app.tournament_hosting,
+                Some(&settlement),
+                expired,
+                terminals,
+            )
+            .await;
+            {
+                let mgr = app.sessions.lock().await;
+                assert!(mgr.contains_game(&room.code), "the room stays");
+                assert_eq!(
+                    mgr.reconnect.absence(&room.code, PlayerId(0)),
+                    Some(new_absence),
+                    "the fresh absence stays"
+                );
+            }
+            // A room's key is retired on the blocking pool (one worker here).
+            tokio::task::spawn_blocking(|| ())
+                .await
+                .expect("the barrier");
+            assert_eq!(
+                app.game_db.load_active_full_key(&room.code).unwrap(),
+                Some(room.full_key.clone()),
+                "the stored key stays"
+            );
+            assert!(app.connections.lock().await.contains_key(&room.code));
+            assert!(app.lobby.lock().await.lobby().has_game(&room.code));
+
+            // The same record, turned back past its cutoff; nothing else of it
+            // changes.
+            {
+                let mut mgr = app.sessions.lock().await;
+                assert_eq!(
+                    mgr.reconnect.settlement(&room.code, PlayerId(0)),
+                    Some(server_core::reconnect::LapseSettlement::Owed),
+                    "the fresh absence is still owed"
+                );
+                mgr.reconnect.restart_grace(
+                    &room.code,
+                    PlayerId(0),
+                    Instant::now() - (UNLAPSING_FULL_GRACE + Duration::from_secs(1)),
+                );
+            }
+
+            super::game_submission_tests::no_save_pending(&app).await;
+            full_grace_sweep(&app).await;
+            while app
+                .game_db
+                .load_active_full_key(&room.code)
+                .unwrap()
+                .is_some()
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(app.game_db.load_active_full_key(&room.code).unwrap(), None);
+            assert!(!app.sessions.lock().await.contains_game(&room.code));
+            assert!(!app.connections.lock().await.contains_key(&room.code));
+            assert!(!app.lobby.lock().await.lobby().has_game(&room.code));
+        })
+        .await;
     }
 }
 
