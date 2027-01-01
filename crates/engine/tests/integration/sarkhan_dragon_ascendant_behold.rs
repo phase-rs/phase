@@ -56,7 +56,7 @@ fn treasure_count(runner: &GameRunner, player: engine::types::player::PlayerId) 
                 .state()
                 .objects
                 .get(&id)
-                .is_some_and(|o| o.owner == player && o.name == "Treasure")
+                .is_some_and(|o| o.owner == player && o.name == "Treasure Token")
         })
         .count()
 }

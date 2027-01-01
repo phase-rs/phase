@@ -116,7 +116,7 @@ fn crow_storm_creates_correctly_named_tokens_for_original_and_storm_copy() {
     assert!(
         token_ids
             .iter()
-            .all(|id| runner.state().objects[id].name != "Bird"),
+            .all(|id| runner.state().objects[id].name != "Bird Token"),
         "the positive two-token assertion above prevents this default-name regression check from passing vacuously"
     );
 }
@@ -197,7 +197,7 @@ fn named_count_operand_does_not_override_goblin_token_names_when_cast() {
         .filter(|object| object.is_token)
         .map(|object| object.name.as_str())
         .collect();
-    assert_eq!(token_names, ["Goblin", "Goblin"]);
+    assert_eq!(token_names, ["Goblin Token", "Goblin Token"]);
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn mixed_token_keyword_clause_does_not_rebind_the_name_when_cast() {
     // assertion fails if late-name parsing returns to its former
     // nonempty-keyword-list predicate.
     let token = &outcome.state().objects[&token_ids[0]];
-    assert_eq!(token.name, "Goblin");
+    assert_eq!(token.name, "Goblin Token");
     assert!(token.keywords.contains(&Keyword::Flying));
 }
 
@@ -274,5 +274,5 @@ fn named_conjure_operand_does_not_override_blood_token_name_when_cast() {
         .filter(|object| object.is_token)
         .map(|object| object.name.as_str())
         .collect();
-    assert_eq!(token_names, ["Blood"]);
+    assert_eq!(token_names, ["Blood Token"]);
 }

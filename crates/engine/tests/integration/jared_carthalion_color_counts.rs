@@ -348,7 +348,7 @@ fn p0_treasures(state: &GameState) -> usize {
         .iter()
         .filter(|id| {
             let object = &state.objects[*id];
-            object.is_token && object.name == "Treasure" && object.controller == P0
+            object.is_token && object.name == "Treasure Token" && object.controller == P0
         })
         .count()
 }

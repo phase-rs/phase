@@ -3380,6 +3380,53 @@ describe("fetchTokenImageUrl - printed-shape art selection", () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
+  it("finds an unnamed token's local art without the word Token (CR 111.4)", async () => {
+    global.fetch = vi.fn().mockResolvedValueOnce(makeTokenLocalMap({}));
+
+    const { fetchTokenImageUrl } = await loadScryfallModule();
+
+    expect(await fetchTokenImageUrl("Goblin Token", "normal")).toBe(LOCAL_ART);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("prefers a local entry under the token's exact name", async () => {
+    const exact = "https://img.example/exact.jpg";
+    const entries: Record<string, { faces: unknown }> = await makeTokenLocalMap({}).json();
+    entries["token:goblin token"] = { ...entries["token:goblin"], faces: [{ normal: exact, art_crop: exact }] };
+    global.fetch = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify(entries), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+
+    const { fetchTokenImageUrl } = await loadScryfallModule();
+
+    expect(await fetchTokenImageUrl("Goblin Token", "normal")).toBe(exact);
+  });
+
+  it("searches without the word Token first, then under the exact name", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(make404())
+      .mockResolvedValueOnce(makeRemoteTokenHit());
+    global.fetch = fetchMock;
+
+    const { fetchTokenImageUrl } = await loadScryfallModule();
+
+    expect(await fetchTokenImageUrl("Goblin Token", "normal")).toBe(REMOTE_ART);
+    expect(capturedQueries(fetchMock)).toEqual(['t:token !"Goblin"', 't:token !"Goblin Token"']);
+  });
+
+  it("asks for a token named only Token by that name, once", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }))
+      .mockResolvedValueOnce(make404());
+    global.fetch = fetchMock;
+
+    const { fetchTokenImageUrl } = await loadScryfallModule();
+
+    await expect(fetchTokenImageUrl("Token", "normal")).rejects.toThrow("No token image found");
+    expect(capturedQueries(fetchMock)).toEqual(['t:token !"Token"']);
+  });
+
   it.each([
     {
       label: "P/T mismatch (stored 2/1 haste Goblin vs requested 1/1)",

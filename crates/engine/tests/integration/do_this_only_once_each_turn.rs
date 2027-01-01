@@ -684,7 +684,7 @@ fn heroes(runner: &GameRunner) -> Vec<ObjectId> {
         .battlefield
         .iter()
         .copied()
-        .filter(|id| state.objects[id].name == "Hero")
+        .filter(|id| state.objects[id].name == "Hero Token")
         .collect()
 }
 

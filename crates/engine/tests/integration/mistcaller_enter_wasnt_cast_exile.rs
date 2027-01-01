@@ -482,7 +482,10 @@ fn mistcaller_does_not_affect_tokens() {
     let outcome = runner.cast(soldier).resolve();
     assert_settled(outcome.state(), "R4 soldier");
     assert_eq!(runner.battlefield_count(P0), before + 1, "the token enters");
-    assert_eq!(battlefield_tokens_named(runner.state(), "Soldier").len(), 1);
+    assert_eq!(
+        battlefield_tokens_named(runner.state(), "Soldier Token").len(),
+        1
+    );
 
     let outcome = runner.cast(reanimate).target_object(bear).resolve();
     assert_eq!(
@@ -651,7 +654,7 @@ fn hallowed_moonlight_exiles_creature_tokens() {
 
     let outcome = runner.cast(soldier).resolve();
     assert_settled(outcome.state(), "R5 soldier");
-    assert!(battlefield_tokens_named(runner.state(), "Soldier").is_empty());
+    assert!(battlefield_tokens_named(runner.state(), "Soldier Token").is_empty());
     assert_eq!(runner.battlefield_count(P0), before, "no Soldier entered");
 
     let outcome = runner.cast(copy).target_object(original).resolve();
@@ -666,7 +669,7 @@ fn hallowed_moonlight_exiles_creature_tokens() {
     let outcome = runner.cast(treasure).resolve();
     assert_settled(outcome.state(), "R5 treasure");
     assert_eq!(
-        battlefield_tokens_named(runner.state(), "Treasure").len(),
+        battlefield_tokens_named(runner.state(), "Treasure Token").len(),
         1,
         "a noncreature token is created normally"
     );
@@ -719,7 +722,7 @@ fn three_hallowed_moonlights_prompt_once_for_a_token_batch() {
         "no second prompt once the batch is redirected, got {:?}",
         runner.state().waiting_for
     );
-    assert!(battlefield_tokens_named(runner.state(), "Soldier").is_empty());
+    assert!(battlefield_tokens_named(runner.state(), "Soldier Token").is_empty());
     assert_settled(runner.state(), "R5b");
 }
 
@@ -776,17 +779,21 @@ fn jinnie_fay_is_offered_before_hallowed_moonlight_and_the_cat_is_exiled() {
     let result = runner
         .act(GameAction::ChooseBranch { index: 0 })
         .expect("the Cat branch is accepted");
-    let cats = created_tokens_named(&result.events, "Cat");
+    let cats = created_tokens_named(&result.events, "Cat Token");
     assert_eq!(cats.len(), 1, "the substituted Cat is created once");
     assert_eq!(
         zone_moves_of(&result.events, cats[0]),
         vec![(None, Zone::Exile)],
         "Hallowed Moonlight applies to the substituted batch: the Cat goes to exile"
     );
-    for name in ["Soldier", "Cat", "Dog"] {
+    for subtype in ["Soldier", "Cat", "Dog"] {
+        let state = runner.state();
         assert!(
-            battlefield_tokens_named(runner.state(), name).is_empty(),
-            "no {name} token enters the battlefield"
+            !state.battlefield.iter().any(|id| {
+                let object = &state.objects[id];
+                object.is_token && object.card_types.subtypes.iter().any(|s| s == subtype)
+            }),
+            "no {subtype} token enters the battlefield"
         );
     }
     assert_settled(runner.state(), "R5j");
@@ -1140,7 +1147,7 @@ fn hallowed_moonlight_token_creation_is_observed_then_exiled() {
 
     let outcome = runner.cast(soldier).resolve();
     assert_settled(outcome.state(), "F1 soldier");
-    let created = created_tokens_named(outcome.events(), "Soldier");
+    let created = created_tokens_named(outcome.events(), "Soldier Token");
     assert_eq!(created.len(), 1, "the creation is published once");
     assert_eq!(
         zone_moves_of(outcome.events(), created[0]),
@@ -1172,7 +1179,7 @@ fn hallowed_moonlight_token_creation_is_observed_then_exiled() {
     // Negative control: a noncreature token is not redirected, still observed.
     let outcome = runner.cast(treasure).resolve();
     assert_settled(outcome.state(), "F1 treasure");
-    let created = created_tokens_named(outcome.events(), "Treasure");
+    let created = created_tokens_named(outcome.events(), "Treasure Token");
     assert_eq!(
         zone_moves_of(outcome.events(), created[0]),
         vec![(None, Zone::Battlefield)],
@@ -1271,7 +1278,7 @@ fn redirected_token_creation_replays_and_survives_save_reopen() {
     let window = pre_state.resolved_rules_journal.entries().len();
     let outcome = committed.resolve();
     let state = outcome.state().clone();
-    let token_id = created_tokens_named(outcome.events(), "Soldier")[0];
+    let token_id = created_tokens_named(outcome.events(), "Soldier Token")[0];
 
     let commands: Vec<ResolvedRulesCommand> = state
         .resolved_rules_journal
@@ -1350,7 +1357,7 @@ fn redirected_token_creation_replays_and_survives_save_reopen() {
     let outcome = reopened.cast(treasure).resolve();
     assert_settled(outcome.state(), "after save/reopen");
     assert_eq!(
-        battlefield_tokens_named(outcome.state(), "Treasure").len(),
+        battlefield_tokens_named(outcome.state(), "Treasure Token").len(),
         1,
         "the reopened game keeps resolving token creations"
     );
@@ -1643,7 +1650,7 @@ fn divine_visitation_substitutes_urza_copy_of_a_noncreature_artifact() {
         battlefield_tokens_named(outcome.state(), TRINKET).is_empty(),
         "the replaced copy body is not delivered"
     );
-    let angels = battlefield_tokens_named(outcome.state(), "Angel");
+    let angels = battlefield_tokens_named(outcome.state(), "Angel Token");
     assert_eq!(angels.len(), 1, "exactly one Angel is created instead");
     let angel = &outcome.state().objects[&angels[0]];
     assert_eq!(
@@ -1667,7 +1674,7 @@ fn divine_visitation_substitute_keeps_a_plain_batchs_tapped_state() {
 
     let outcome = runner.cast(soldier).resolve();
     assert_settled(outcome.state(), "F4 bone offering");
-    let angels = battlefield_tokens_named(outcome.state(), "Angel");
+    let angels = battlefield_tokens_named(outcome.state(), "Angel Token");
     assert_eq!(angels.len(), 1, "one Angel");
     assert!(outcome.state().objects[&angels[0]].tapped, "tapped");
 }
@@ -1689,7 +1696,7 @@ fn divine_visitation_substitute_keeps_a_copy_batchs_tapped_state() {
         0,
         "the replaced copy is not delivered"
     );
-    let angels = battlefield_tokens_named(outcome.state(), "Angel");
+    let angels = battlefield_tokens_named(outcome.state(), "Angel Token");
     assert_eq!(angels.len(), 1, "one Angel");
     assert!(outcome.state().objects[&angels[0]].tapped, "tapped");
 }

@@ -682,7 +682,7 @@ fn blood_tokens(runner: &engine::game::scenario::GameRunner, controller: PlayerI
         .battlefield
         .iter()
         .map(|id| &runner.state().objects[id])
-        .filter(|obj| obj.is_token && obj.name == "Blood" && obj.controller == controller)
+        .filter(|obj| obj.is_token && obj.name == "Blood Token" && obj.controller == controller)
         .count()
 }
 

@@ -8488,7 +8488,7 @@ mod tests {
         state
             .objects
             .values()
-            .filter(|obj| obj.zone == Zone::Battlefield && obj.name == "Inkling")
+            .filter(|obj| obj.zone == Zone::Battlefield && obj.name == "Inkling Token")
             .count()
     }
 
@@ -10819,7 +10819,7 @@ mod tests {
             assert!(state
                 .objects
                 .values()
-                .filter(|object| object.zone == Zone::Battlefield && object.name == "Inkling")
+                .filter(|object| object.zone == Zone::Battlefield && object.name == "Inkling Token")
                 .all(|object| object.controller == P0));
             assert_eq!(
                 events

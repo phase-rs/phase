@@ -80,7 +80,7 @@ fn soul_tether_creates_a_heartwood_token_with_a_two_color_mana_ability() {
 
     assert!(token.is_token, "the created object is a token");
     assert_eq!(token.zone, Zone::Battlefield);
-    assert_eq!(token.name, "Heartwood");
+    assert_eq!(token.name, "Heartwood Token");
     assert_eq!(
         token.card_types.core_types,
         vec![CoreType::Artifact],

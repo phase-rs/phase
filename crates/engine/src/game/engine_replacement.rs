@@ -12938,7 +12938,7 @@ mod tests {
             "the replacement must create exactly the chosen substitute token"
         );
         let token = &state.objects[&new_ids[0]];
-        assert_eq!(token.name, "Dog");
+        assert_eq!(token.name, "Dog Token");
         assert!(
             token.card_types.subtypes.iter().any(|s| s == "Dog"),
             "chosen branch token must be the Dog substitute"

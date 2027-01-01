@@ -793,7 +793,7 @@ fn k1_creature_you_control_dies_still_fires_for_a_stolen_creature() {
     let mut runner = s.build();
 
     let treasures = |runner: &GameRunner| {
-        pieces(runner.state(), "Treasure")
+        pieces(runner.state(), "Treasure Token")
             .iter()
             .filter(|(zone, _, controller)| *zone == Zone::Battlefield && *controller == P0)
             .count()

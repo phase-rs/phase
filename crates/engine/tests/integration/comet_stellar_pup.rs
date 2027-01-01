@@ -366,7 +366,7 @@ fn squirrels(runner: &GameRunner) -> Vec<ObjectId> {
         .copied()
         .filter(|id| {
             let object = &state.objects[id];
-            object.is_token && object.name == "Squirrel" && object.controller == P0
+            object.is_token && object.name == "Squirrel Token" && object.controller == P0
         })
         .collect()
 }

@@ -49,6 +49,7 @@ import { usePreferencesStore, registerStrategyCacheClearFn } from "../stores/pre
 import type { ArtChainEntry } from "../stores/preferencesStore.ts";
 import { useFixedVisualImage } from "./useFixedVisualImage.ts";
 import { nextImageSourceIndex } from "./imageSourceLadder.ts";
+import { tokenArtName } from "../utils/tokenName.ts";
 
 export interface SourcePrinting {
   setCode: string;
@@ -381,7 +382,7 @@ function localCandidateGroups(
           rung: rung === "art_crop" ? "normal" : rung,
         }).slice(-1))
       : [];
-    const tokenFaceName = tokenImageRef?.face_name || faceName || cardName;
+    const tokenFaceName = tokenImageRef?.face_name || tokenArtName(faceName || cardName);
     const tokenOracleId = tokenImageRef?.scryfall_oracle_id;
     const oracle = tokenOracleId
       ? groupsWithRungs((rung) => semanticCardCandidateGroups({

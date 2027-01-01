@@ -239,13 +239,13 @@ fn oversimplify_per_player_fractal_counters_match_exiled_power() {
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .find(|obj| obj.is_token && obj.controller == PlayerId(0) && obj.name == "Fractal")
+        .find(|obj| obj.is_token && obj.controller == PlayerId(0) && obj.name == "Fractal Token")
         .expect("P0 must have a Fractal token on the battlefield");
     let p1_token = state
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .find(|obj| obj.is_token && obj.controller == PlayerId(1) && obj.name == "Fractal")
+        .find(|obj| obj.is_token && obj.controller == PlayerId(1) && obj.name == "Fractal Token")
         .expect("P1 must have a Fractal token on the battlefield");
 
     // P0 controlled 4+1 = 5 power. P1 controlled 3 (P1 Mid) + 2 (the stolen
@@ -310,7 +310,7 @@ fn tokens_named(runner: &GameRunner, name: &str) -> Vec<TokenView> {
 }
 
 fn fractals(runner: &GameRunner) -> Vec<TokenView> {
-    tokens_named(runner, "Fractal")
+    tokens_named(runner, "Fractal Token")
 }
 
 /// The board at one `ReplacementChoice` prompt, recorded before it is answered.
@@ -618,7 +618,7 @@ fn p0_fractal(runner: &GameRunner) -> ObjectId {
         .iter()
         .find(|id| {
             let object = &state.objects[*id];
-            object.is_token && object.name == "Fractal" && object.owner == P0
+            object.is_token && object.name == "Fractal Token" && object.owner == P0
         })
         .expect("P0's Fractal is on the battlefield")
 }
@@ -678,7 +678,11 @@ fn oversimplify_player_without_a_fractal_places_nothing() {
         })
         .map(|object| object.name.as_str())
         .collect();
-    assert_eq!(countered, ["Fractal"], "no other permanent has counters");
+    assert_eq!(
+        countered,
+        ["Fractal Token"],
+        "no other permanent has counters"
+    );
     assert_settled(&runner);
 }
 
@@ -724,7 +728,7 @@ fn oversimplify_substituted_tokens_are_it() {
 
     assert!(prompts.is_empty(), "{prompts:?}");
     assert_eq!(
-        tokens_named(&runner, "Angel"),
+        tokens_named(&runner, "Angel Token"),
         vec![(P0, P0, 2), (P0, P0, 2)],
         "two Angels under P0, each with P0's count"
     );
@@ -785,7 +789,11 @@ fn oversimplify_remaining_player_without_a_fractal_places_nothing_after_a_pause(
         })
         .map(|object| object.name.as_str())
         .collect();
-    assert_eq!(countered, ["Fractal"], "no other permanent has counters");
+    assert_eq!(
+        countered,
+        ["Fractal Token"],
+        "no other permanent has counters"
+    );
     assert_settled(&runner);
 }
 
@@ -1055,7 +1063,7 @@ mod constructed {
             .battlefield
             .iter()
             .filter_map(|id| state.objects.get(id))
-            .filter(|object| object.is_token && object.name == "Fractal")
+            .filter(|object| object.is_token && object.name == "Fractal Token")
             .map(|object| {
                 (
                     object.owner,

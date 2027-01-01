@@ -55,7 +55,7 @@ use engine::types::{Supertype, TargetRef};
 use crate::support::shared_card_db;
 
 const LIVING_LASER: &str = "Living Laser";
-const SOLDIER: &str = "Soldier";
+const SOLDIER: &str = "Soldier Token";
 
 fn pool(scenario: &mut GameScenario, player: PlayerId, mana: ManaType, count: usize) {
     scenario.with_mana_pool(
@@ -467,7 +467,7 @@ fn every_token_of_a_per_opponent_repetition_gains_haste() {
     let mut runner = scenario.build();
 
     runner.cast(flocking).resolve();
-    let elementals = tokens_named(&runner, "Elemental");
+    let elementals = tokens_named(&runner, "Elemental Token");
     assert_eq!(
         elementals.len(),
         4,

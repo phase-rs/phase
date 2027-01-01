@@ -2436,7 +2436,12 @@ fn format_segments_inner(
                 name: name.clone(),
                 object_id: *object_id,
             },
-            text(" token is created"),
+            // CR 111.4: an unnamed token's name already ends in the word "Token".
+            text(if name.rsplit(' ').next() == Some("Token") {
+                " is created"
+            } else {
+                " token is created"
+            }),
         ],
 
         // CR 400.2: every player reads this log. A card conjured into a hidden zone
@@ -3091,6 +3096,31 @@ mod tests {
     use crate::types::identifiers::CardId;
     use crate::types::match_config::{MatchConfig, MatchPhase, MatchType};
     use crate::types::resolved_commands::RulesExecutionNodeRef;
+
+    /// CR 111.4: an unnamed token's name ends in the word "Token", which the line doesn't repeat.
+    #[test]
+    fn a_created_token_line_says_token_once() {
+        let state = GameState::new_two_player(42);
+        for (name, line) in [
+            ("Octopus Token", "Octopus Token is created"),
+            ("Grizzly Bears", "Grizzly Bears token is created"),
+            ("Token", "Token is created"),
+        ] {
+            let segments = format_segments(
+                &GameEvent::TokenCreated {
+                    object_id: ObjectId(1),
+                    name: name.to_string(),
+                    source_id: ObjectId(2),
+                },
+                &state,
+            );
+            let [LogSegment::CardName { name, .. }, LogSegment::Text(rest)] = segments.as_slice()
+            else {
+                panic!("a card name and text, got {segments:?}");
+            };
+            assert_eq!(format!("{name}{rest}"), line);
+        }
+    }
 
     /// CR 107.14 + CR 122.1: an energy decrease is narrated as a loss, since the same event
     /// records both a payment of {E} and Final Act's "Each opponent loses all counters"; an
@@ -5664,7 +5694,7 @@ mod tests {
             Some(goblin_picture()),
             PlayerId(0),
         );
-        let row = [card(token, "Goblin")];
+        let row = [card(token, "Goblin Token")];
         assert_eq!(state.objects[&token].zone, Zone::Library);
         assert_eq!(row_picture(&state, &row), None);
 

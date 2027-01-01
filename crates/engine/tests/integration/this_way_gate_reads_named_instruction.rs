@@ -186,9 +186,9 @@ fn old_rutstein_upkeep(milled: Milled) -> (usize, usize, usize) {
         "reach: milled"
     );
     (
-        tokens_named(&runner, "Treasure").len(),
-        tokens_named(&runner, "Insect").len(),
-        tokens_named(&runner, "Blood").len(),
+        tokens_named(&runner, "Treasure Token").len(),
+        tokens_named(&runner, "Insect Token").len(),
+        tokens_named(&runner, "Blood Token").len(),
     )
 }
 

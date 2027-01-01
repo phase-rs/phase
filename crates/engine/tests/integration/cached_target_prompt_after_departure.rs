@@ -581,7 +581,9 @@ fn a_conceding_optional_only_target_completes_the_spell() {
     );
     assert!(
         runner.state().objects.values().any(|object| {
-            object.zone == Zone::Battlefield && object.controller == P0 && object.name == "Spirit"
+            object.zone == Zone::Battlefield
+                && object.controller == P0
+                && object.name == "Spirit Token"
         }),
         "the token rider still applies after the target left the game"
     );

@@ -115,7 +115,7 @@ fn saprolings(state: &GameState) -> usize {
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .filter(|o| o.controller == P0 && o.name == "Saproling")
+        .filter(|o| o.controller == P0 && o.name == "Saproling Token")
         .count()
 }
 

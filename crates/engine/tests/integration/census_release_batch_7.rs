@@ -449,7 +449,10 @@ fn foods(r: &GameRunner) -> usize {
         .objects
         .values()
         .filter(|o| {
-            o.is_token && o.name == "Food" && o.zone == Zone::Battlefield && o.controller == P0
+            o.is_token
+                && o.name == "Food Token"
+                && o.zone == Zone::Battlefield
+                && o.controller == P0
         })
         .count()
 }
@@ -801,7 +804,10 @@ fn soldiers(r: &GameRunner, p: PlayerId) -> Vec<(i32, i32)> {
         .objects
         .values()
         .filter(|o| {
-            o.is_token && o.name == "Soldier" && o.zone == Zone::Battlefield && o.controller == p
+            o.is_token
+                && o.name == "Soldier Token"
+                && o.zone == Zone::Battlefield
+                && o.controller == p
         })
         .map(|o| {
             assert_eq!(o.color, vec![ManaColor::White]);

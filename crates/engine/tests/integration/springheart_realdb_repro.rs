@@ -847,7 +847,7 @@ fn springheart_realdb_restores_gated_landfall_after_both_departures() {
     assert_priority(&runner, P0);
     assert!(runner.state().stack.is_empty());
     assert_eq!(runner.state().players[0].mana_pool.total(), 2);
-    assert_eq!(only_battlefield_token(&runner).name, "Insect");
+    assert_eq!(only_battlefield_token(&runner).name, "Insect Token");
     assert_eq!(insect_tokens(&runner), 1);
 }
 

@@ -1699,18 +1699,17 @@ fn setup_yurlok_chirography_board(
     pass_both(&mut runner);
     assert!(runner.state().stack.is_empty());
 
-    let inkling =
-        runner
-            .state()
-            .battlefield
-            .iter()
-            .copied()
-            .find(|id| {
-                runner.state().objects.get(id).is_some_and(|obj| {
-                    obj.controller == P0 && obj.is_token && obj.name == "Inkling"
-                })
+    let inkling = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| {
+            runner.state().objects.get(id).is_some_and(|obj| {
+                obj.controller == P0 && obj.is_token && obj.name == "Inkling Token"
             })
-            .expect("Intermediate Chirography ETB must create a 2/1 Inkling token");
+        })
+        .expect("Intermediate Chirography ETB must create a 2/1 Inkling token");
 
     // Tap the other two Swamps and level Intermediate Chirography to Level 2.
     tap_land_for_mana(&mut runner, P0, swamp3);
@@ -2416,18 +2415,17 @@ fn setup_p1_yurlok_chirography_on_p0_turn() -> (GameRunner, ObjectId, ObjectId, 
     pass_both(&mut runner);
     assert!(runner.state().stack.is_empty());
 
-    let inkling =
-        runner
-            .state()
-            .battlefield
-            .iter()
-            .copied()
-            .find(|id| {
-                runner.state().objects.get(id).is_some_and(|obj| {
-                    obj.controller == P1 && obj.is_token && obj.name == "Inkling"
-                })
+    let inkling = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| {
+            runner.state().objects.get(id).is_some_and(|obj| {
+                obj.controller == P1 && obj.is_token && obj.name == "Inkling Token"
             })
-            .expect("Intermediate Chirography ETB must create a 2/1 Inkling token for P1");
+        })
+        .expect("Intermediate Chirography ETB must create a 2/1 Inkling token for P1");
 
     tap_land_for_mana(&mut runner, P1, p1_swamp3);
     tap_land_for_mana(&mut runner, P1, p1_swamp4);
@@ -2968,18 +2966,17 @@ fn non_active_yurlok_mana_loss_behind_cleanup_commander_sba_returns_priority_to_
         .expect("P1 casts Intermediate Chirography");
     pass_both(&mut runner);
     pass_both(&mut runner);
-    let inkling =
-        runner
-            .state()
-            .battlefield
-            .iter()
-            .copied()
-            .find(|id| {
-                runner.state().objects.get(id).is_some_and(|obj| {
-                    obj.controller == P1 && obj.is_token && obj.name == "Inkling"
-                })
+    let inkling = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| {
+            runner.state().objects.get(id).is_some_and(|obj| {
+                obj.controller == P1 && obj.is_token && obj.name == "Inkling Token"
             })
-            .expect("Intermediate Chirography ETB must create P1's Inkling token");
+        })
+        .expect("Intermediate Chirography ETB must create P1's Inkling token");
     tap_land_for_mana(&mut runner, P1, p1_swamp3);
     tap_land_for_mana(&mut runner, P1, p1_swamp4);
     runner

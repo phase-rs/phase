@@ -70,7 +70,7 @@ fn board() -> Board {
         .battlefield
         .iter()
         .copied()
-        .filter(|id| runner.state().objects[id].name == "Vibranium")
+        .filter(|id| runner.state().objects[id].name == "Vibranium Token")
         .collect();
     assert_eq!(tokens.len(), 1, "T'Challa must create a Vibranium token");
     let token = tokens[0];
@@ -111,7 +111,7 @@ fn vibranium_tokens(runner: &GameRunner) -> Vec<ObjectId> {
         .battlefield
         .iter()
         .copied()
-        .filter(|id| runner.state().objects[id].name == "Vibranium")
+        .filter(|id| runner.state().objects[id].name == "Vibranium Token")
         .collect()
 }
 
@@ -143,7 +143,7 @@ fn assert_printed_vibranium_token(runner: &GameRunner, token: ObjectId) {
         .expect("the Vibranium token exists");
     assert!(obj.is_token, "the created object is a token");
     assert_eq!(obj.zone, Zone::Battlefield);
-    assert_eq!(obj.name, "Vibranium");
+    assert_eq!(obj.name, "Vibranium Token");
     assert_eq!(
         obj.card_types.core_types,
         vec![CoreType::Artifact],

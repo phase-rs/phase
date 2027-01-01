@@ -163,7 +163,7 @@ fn abdel_adrians_soldier_entry_is_observed_after_the_exile_answer() {
     assert_eq!(libraries(state, &OPPONENTS), [7, 7, 7]);
     let p0 = &state.players[0];
     assert_eq!((p0.life, p0.energy), (23, 3));
-    assert_eq!(tokens_named(state, "Soldier"), 1);
+    assert_eq!(tokens_named(state, "Soldier Token"), 1);
 }
 
 /// Control: two Soldiers entering through ordinary resolution are each observed by both cards.
@@ -180,7 +180,7 @@ fn raise_the_alarm_soldiers_are_observed_through_ordinary_resolution() {
 
     let state = runner.state();
     assert_settled(state);
-    assert_eq!(tokens_named(state, "Soldier"), 2);
+    assert_eq!(tokens_named(state, "Soldier Token"), 2);
     assert_eq!(libraries(state, &OPPONENTS), [10, 10, 10]);
     let p0 = &state.players[0];
     assert_eq!((p0.life, p0.energy), (22, 2));
@@ -253,7 +253,7 @@ fn syphon_flesh_zombies_after_the_last_sacrifice_answer_are_observed() {
 
     let state = runner.state();
     assert_settled(state);
-    assert_eq!(tokens_named(state, "Zombie"), 3);
+    assert_eq!(tokens_named(state, "Zombie Token"), 3);
     // CR 603.6a + CR 701.17a: three entries, three mills each.
     assert_eq!(libraries(state, &OPPONENTS), [9, 9, 9]);
 }
@@ -400,7 +400,7 @@ fn syphon_flesh_completion_after_a_concession_observes_its_zombies_and_not_the_l
             .get(&CounterType::Plus1Plus1),
         Some(&5)
     );
-    assert_eq!(tokens_named(state, "Zombie"), 2);
+    assert_eq!(tokens_named(state, "Zombie Token"), 2);
     assert_eq!(libraries(state, &[P1, P2]), [10, 10]);
 }
 
@@ -491,5 +491,9 @@ fn open_the_vaults_staged_entry_observes_the_discard_and_the_counter_once() {
             .get(&CounterType::Generic("growth".to_string())),
         Some(&1)
     );
-    assert_eq!(tokens_named(state, "Drake"), 0);
+    assert!(!state.objects.values().any(|object| object
+        .card_types
+        .subtypes
+        .iter()
+        .any(|s| s == "Drake")));
 }

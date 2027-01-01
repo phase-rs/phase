@@ -115,7 +115,7 @@ fn wall_tokens_of(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
             state.objects.get(id).is_some_and(|obj| {
                 obj.is_token
                     && obj.controller == player
-                    && obj.name == "Wall"
+                    && obj.name == "Wall Token"
                     && obj.power(Reader::Outside) == Some(0)
                     && obj.toughness(Reader::Outside) == Some(2)
                     && obj.has_keyword(&Keyword::Defender)
@@ -1737,7 +1737,10 @@ fn implant_triggered(
 }
 
 fn assert_one_myr_for_p0(runner: &GameRunner) {
-    assert_eq!(tokens_of(runner, P0), vec!["Phyrexian Myr".to_string()]);
+    assert_eq!(
+        tokens_of(runner, P0),
+        vec!["Phyrexian Myr Token".to_string()]
+    );
     assert_eq!(tokens_of(runner, P1), Vec::<String>::new());
     assert_eq!(tokens_of(runner, P2), Vec::<String>::new());
 }

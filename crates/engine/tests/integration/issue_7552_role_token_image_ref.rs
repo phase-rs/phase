@@ -132,7 +132,7 @@ fn an_ambiguous_body_from_an_unlisted_source_resolves_no_image_ref() {
         .state()
         .battlefield
         .iter()
-        .find(|id| runner.state().objects[id].name == "Goblin")
+        .find(|id| runner.state().objects[id].name == "Goblin Token")
         .copied()
         .expect("the Goblin token exists — the ambiguous body WAS created");
     assert!(
@@ -172,7 +172,7 @@ fn the_same_body_resolves_two_distinct_presets_from_their_listed_sources() {
             .state()
             .battlefield
             .iter()
-            .find(|id| runner.state().objects[id].name == "Goblin")
+            .find(|id| runner.state().objects[id].name == "Goblin Token")
             .copied()
             .expect("the Goblin token exists");
         runner.state().objects[&goblin]

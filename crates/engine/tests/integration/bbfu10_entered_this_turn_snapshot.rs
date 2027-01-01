@@ -516,7 +516,7 @@ fn bbfu10_kinbinding_token_entry_updates_existing_creatures() {
         .battlefield
         .iter()
         .copied()
-        .filter(|id| runner.state().objects[id].name == "Kithkin")
+        .filter(|id| runner.state().objects[id].name == "Kithkin Token")
         .collect();
     assert_eq!(
         kithkin.len(),

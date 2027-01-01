@@ -222,7 +222,7 @@ fn snarl_song_counters_land_on_each_created_fractal() {
         "reach-guard: the compound life-gain tail ran with X = 2"
     );
     assert_eq!(
-        token_counters(out.state(), "Fractal"),
+        token_counters(out.state(), "Fractal Token"),
         vec![2, 2],
         "each Fractal gets X = 2 counters and survives"
     );

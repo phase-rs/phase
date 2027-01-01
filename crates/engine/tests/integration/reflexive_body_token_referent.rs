@@ -347,7 +347,7 @@ fn iroh_reflexive_body_counter_binds_created_token() {
     assert!(decide(&mut runner, true), "the reflexive gate was accepted");
     settle_reflexive_body(&mut runner);
 
-    let ally = token_named(&runner, decoy, "Ally");
+    let ally = token_named(&runner, decoy, "Ally Token");
     assert_eq!(
         p1p1(&runner, ally),
         1,
@@ -373,7 +373,7 @@ fn iroh_reflexive_body_counter_binds_created_token() {
 #[test]
 fn summoners_sending_counter_binds_created_token() {
     let (runner, decoy, card) = drive_sending(4);
-    let spirit = token_named(&runner, decoy, "Spirit");
+    let spirit = token_named(&runner, decoy, "Spirit Token");
 
     assert_eq!(
         p1p1(&runner, spirit),
@@ -394,7 +394,7 @@ fn summoners_sending_counter_binds_created_token() {
 #[test]
 fn summoners_sending_low_mv_places_no_counter() {
     let (runner, decoy, card) = drive_sending(1);
-    let spirit = token_named(&runner, decoy, "Spirit");
+    let spirit = token_named(&runner, decoy, "Spirit Token");
 
     // Reach-guards.
     assert!(
@@ -464,7 +464,7 @@ fn ungated_chain_still_binds_created_token() {
     let def = parse_effect_chain(IROH_BODY, AbilityKind::Spell);
     resolve_def(&mut runner, &def, source, vec![]);
 
-    let ally = token_named(&runner, decoy, "Ally");
+    let ally = token_named(&runner, decoy, "Ally Token");
     // Reach-guard: the dynamic count really has a member, so `== 1` below is a
     // measured count rather than an accidental zero.
     assert_eq!(
@@ -500,7 +500,7 @@ fn north_pole_stun_counter_stays_on_tapped_creature() {
     resolve_def(&mut runner, &def, source, vec![]);
     select_targets_and_resolve(&mut runner, vec![TargetRef::Object(victim)]);
 
-    let alien = token_named(&runner, decoy, "Alien");
+    let alien = token_named(&runner, decoy, "Alien Token");
     // Reach-guards: the token publisher DID run and the reflexive body DID tap.
     assert!(
         runner.state().objects[&alien].is_token,
@@ -549,7 +549,7 @@ fn ratonhnhaketon_attach_still_binds_created_token() {
     resolve_def(&mut runner, &def, source, vec![]);
     select_targets_and_resolve(&mut runner, vec![TargetRef::Object(equipment)]);
 
-    let assassin = token_named(&runner, decoy, "Assassin");
+    let assassin = token_named(&runner, decoy, "Assassin Token");
     // Reach-guard: the antecedent return really happened, so the attach clause
     // had something to attach.
     assert_eq!(
@@ -734,7 +734,7 @@ fn akoum_and_cadric_and_rebellion_gate_true_are_unchanged() {
     for revert in [false, true] {
         // Akoum: the delayed ChangeZone names the new Elemental.
         let d = drive_ship(AKOUM, 0, true, revert, false);
-        let elemental = token_named(&d.runner, d.decoy, "Elemental");
+        let elemental = token_named(&d.runner, d.decoy, "Elemental Token");
         assert!(
             delayed_targets(&d.runner, elemental),
             "[revert={revert}] Akoum's delayed exile names the NEW token"
@@ -763,7 +763,7 @@ fn akoum_and_cadric_and_rebellion_gate_true_are_unchanged() {
         // Rebellion: the Elemental Shaman is created (its own EventOutcomeWon
         // tail is still evaluated).
         let d = drive_ship(REBELLION, 0, true, revert, false);
-        token_named(&d.runner, d.decoy, "Elemental Shaman");
+        token_named(&d.runner, d.decoy, "Elemental Shaman Token");
     }
 }
 
@@ -779,7 +779,7 @@ fn reflexive_complement_branch_still_resolves_on_failed_payment() {
         d.runner.state().cost_payment_failed_flag,
         "reach-guard: the payment failed, so the complement branch is the live one"
     );
-    let insect = token_named(&d.runner, d.decoy, "Insect");
+    let insect = token_named(&d.runner, d.decoy, "Insect Token");
     assert!(
         d.runner.state().objects[&insect].is_token,
         "the 'If you didn't create a token this way' branch still resolves"
@@ -796,7 +796,7 @@ fn reflexive_complement_branch_still_resolves_on_failed_payment() {
 #[test]
 fn ungated_token_keeps_live_referent_across_a_false_gate() {
     let d = drive_synth(INTERVENING_UNGATED, false, false);
-    let ally = token_named(&d.runner, d.decoy, "Ally");
+    let ally = token_named(&d.runner, d.decoy, "Ally Token");
     assert!(
         d.runner.state().cost_payment_failed_flag,
         "reach-guard: the intervening {{2}} really failed, so a false gate is on the path"
@@ -827,7 +827,7 @@ fn ungated_token_keeps_live_referent_across_a_false_gate() {
 #[test]
 fn nearest_publisher_decides_the_relink() {
     let gated = drive_synth(TWOPUB_GATED_LAST, false, false);
-    let ally = token_named(&gated.runner, gated.decoy, "Ally");
+    let ally = token_named(&gated.runner, gated.decoy, "Ally Token");
     assert!(
         gated.runner.state().cost_payment_failed_flag,
         "reach-guard: the {{2}} failed, so the nearest (Insect) publisher is gate-FALSE"
@@ -844,7 +844,7 @@ fn nearest_publisher_decides_the_relink() {
     );
 
     let ungated = drive_synth(TWOPUB_UNGATED_LAST, false, false);
-    let ally = token_named(&ungated.runner, ungated.decoy, "Ally");
+    let ally = token_named(&ungated.runner, ungated.decoy, "Ally Token");
     assert_eq!(
         p1p1(&ungated.runner, ally),
         1,
@@ -1514,7 +1514,7 @@ fn repeat_process_clone_does_not_transplant_a_gated_referent() {
     {
         let (text, types) = case_text("ungated_gap");
         let r = drive_clone(text, types, false);
-        let ally = token_named(&r.runner, r.decoy, "Ally");
+        let ally = token_named(&r.runner, r.decoy, "Ally Token");
         assert_eq!(
             (
                 kw_counter(&r.runner, ally, KeywordKind::Flying),
@@ -1602,7 +1602,7 @@ fn repeat_process_clone_does_not_transplant_a_gated_referent() {
     ] {
         let (text, types) = case_text(label);
         let r = drive_clone(text, types, true);
-        let ally = token_named(&r.runner, r.decoy, "Ally");
+        let ally = token_named(&r.runner, r.decoy, "Ally Token");
         assert_eq!(
             (
                 kw_counter(&r.runner, ally, KeywordKind::Flying),
@@ -1626,7 +1626,7 @@ fn repeat_process_clone_does_not_transplant_a_gated_referent() {
     {
         let (text, types) = case_text("comma_gap_whenyoudo");
         let r = drive_clone(text, types, true);
-        let ally = token_named(&r.runner, r.decoy, "Ally");
+        let ally = token_named(&r.runner, r.decoy, "Ally Token");
         assert_eq!(
             kw_counter(&r.runner, ally, KeywordKind::Flying),
             1,

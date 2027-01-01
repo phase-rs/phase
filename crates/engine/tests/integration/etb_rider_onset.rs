@@ -1268,7 +1268,7 @@ fn chandra_elementals_keep_haste_and_cleanup_but_the_copy_does_not() {
     assert_eq!(originals.len(), 2);
     for id in &originals {
         let elemental = &outcome.state().objects[id];
-        assert_eq!(elemental.name, "Elemental");
+        assert_eq!(elemental.name, "Elemental Token");
         assert!(elemental.has_keyword(&Keyword::Haste));
     }
     let outcome = runner
@@ -1282,7 +1282,7 @@ fn chandra_elementals_keep_haste_and_cleanup_but_the_copy_does_not() {
     assert_eq!(copies.len(), 1);
     let copy = copies[0];
     let elemental = &outcome.state().objects[&copy];
-    assert_eq!(elemental.name, "Elemental");
+    assert_eq!(elemental.name, "Elemental Token");
     assert_eq!(
         (
             elemental.power(Reader::Outside),
@@ -1334,7 +1334,7 @@ fn vviza_lander_is_observed_before_it_becomes_a_creature() {
         .any(|entry| entry.source_id == overseer));
     runner.advance_until_stack_empty();
     let lander = battlefield_tokens(runner.state())
-        .find(|id| runner.state().objects[id].name == "Lander")
+        .find(|id| runner.state().objects[id].name == "Lander Token")
         .expect("Lander entered");
     assert_eq!(
         p1_life - runner.life(P1),
@@ -1528,7 +1528,7 @@ fn iron_man_treasure_is_observed_before_the_optional_sacrifice() {
             matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == iron_man)
         );
         let treasure = battlefield_tokens(state)
-            .find(|id| state.objects[id].name == "Treasure")
+            .find(|id| state.objects[id].name == "Treasure Token")
             .expect("new Treasure");
         assert_eq!(
             (
@@ -1646,7 +1646,7 @@ fn duodrone_rebinds_each_seat_without_observing_partial_entries() {
     let mut treasures = [0; 3];
     for id in battlefield_tokens(runner.state()) {
         let token = &runner.state().objects[&id];
-        assert_eq!(token.name, "Treasure");
+        assert_eq!(token.name, "Treasure Token");
         treasures[token.controller.0 as usize] += 1;
     }
     assert_eq!(treasures, [1, 1, 1]);

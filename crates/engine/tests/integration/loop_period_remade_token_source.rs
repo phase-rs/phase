@@ -195,6 +195,26 @@ fn tokens(state: &GameState, name: &str) -> Vec<ObjectId> {
 }
 
 /// Makes `count` Treasures under `owner` with the debug action a live game makes them with.
+/// P0's untapped Treasures, oldest first. A capture's own are named "Treasure" as they were made, and
+/// new ones "Treasure Token" (CR 111.4).
+fn treasures(state: &GameState) -> Vec<ObjectId> {
+    let mut ids: Vec<ObjectId> = state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            let object = &state.objects[id];
+            let subtypes = &object.card_types.subtypes;
+            object.is_token
+                && subtypes.iter().any(|s| s == "Treasure")
+                && object.controller == P0
+                && !object.tapped
+        })
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
 pub(crate) fn make_treasures(state: &mut GameState, owner: PlayerId, count: u32) {
     let preset_id = engine::game::token_presets::known_token_presets()
         .iter()
@@ -696,7 +716,7 @@ fn built(scenario: GameScenario, treasures: u32) -> GameState {
 
 /// One cycle of a Treasure engine: P0's oldest Treasure sacrificed for mana, then the stack.
 fn treasure_cycle(state: &mut GameState, answers: &Answers) {
-    let treasure = tokens(state, "Treasure")[0];
+    let treasure = treasures(state)[0];
     tap_for_mana(state, treasure);
     settle(state, answers);
 }
@@ -837,7 +857,7 @@ fn the_smaug_offer_states_what_one_repetition_does() {
         .find(|id| live.objects[id].name == "Mayhem Devil")
         .expect("Mayhem Devil");
     treasure_cycle(&mut live, &answers);
-    let [treasure] = tokens(&live, "Treasure")[..] else {
+    let [treasure] = tokens(&live, "Treasure Token")[..] else {
         panic!("one Treasure at the offer")
     };
     let (certificate, schema) = offer(&live);
@@ -900,7 +920,7 @@ fn the_smaug_offer_states_what_one_repetition_does() {
     );
     assert_eq!(
         names(&period.sources),
-        ["Smaug the Impenetrable", "Mayhem Devil", "Treasure"]
+        ["Smaug the Impenetrable", "Mayhem Devil", "Treasure Token"]
     );
     let surface = |surface: &InteractionPresentationSurface| {
         let InteractionPresentationSurface::Object {
@@ -1059,7 +1079,7 @@ fn a_take_of_the_smaug_loop_keeps_its_first_and_last_repetition() {
                 .filter_map(|event| match event {
                     GameEvent::TokenCreated {
                         object_id, name, ..
-                    } if name == "Treasure" => Some(*object_id),
+                    } if name == "Treasure Token" => Some(*object_id),
                     _ => None,
                 })
                 .collect();
@@ -1089,7 +1109,7 @@ fn a_take_of_the_smaug_loop_keeps_its_first_and_last_repetition() {
                     vec![
                         seat(P0),
                         said(" sacrifices "),
-                        card("Treasure", sacrificed[0]),
+                        card("Treasure Token", sacrificed[0]),
                     ],
                 ),
                 (
@@ -1112,7 +1132,7 @@ fn a_take_of_the_smaug_loop_keeps_its_first_and_last_repetition() {
                 ),
                 (
                     LogImportance::Essential,
-                    vec![card("Treasure", created[0]), said(" token is created")],
+                    vec![card("Treasure Token", created[0]), said(" is created")],
                 ),
             ]);
         }
@@ -1189,7 +1209,7 @@ fn a_treasure_spent_earlier_in_the_step_does_not_delay_another_plays_offer() {
     };
     let mode = LoopDetectionMode::Interactive;
     let mut live = in_mode(&board, mode);
-    let treasure = tokens(&live, "Treasure")[0];
+    let treasure = tokens(&live, "Treasure Token")[0];
     treasure_cycle(&mut live, &answers);
     assert!(!live.objects.contains_key(&treasure), "{mode:?}");
     assert_eq!(live.players[0].mana_pool.total(), 1, "{mode:?}");
@@ -1241,7 +1261,7 @@ fn bats_capture_offered_and_taken(pick: fn(&[ObjectId]) -> Option<&ObjectId>) {
         accept: true,
     };
     let cycle = |state: &mut GameState| {
-        let stock = tokens(state, "Treasure");
+        let stock = treasures(state);
         tap_for_mana(state, *pick(&stock).expect("a Treasure"));
         settle(state, &answers);
     };
@@ -1258,7 +1278,7 @@ fn bats_capture_offered_and_taken(pick: fn(&[ObjectId]) -> Option<&ObjectId>) {
     }
     let mode = LoopDetectionMode::Interactive;
     let mut live = in_mode(&board, mode);
-    assert!(tokens(&live, "Treasure").len() > 1, "{mode:?}");
+    assert!(treasures(&live).len() > 1, "{mode:?}");
     cycle(&mut live);
     let (certificate, schema) = offer(&live);
     assert_eq!(
@@ -1317,10 +1337,10 @@ fn bats_capture_offered_and_taken(pick: fn(&[ObjectId]) -> Option<&ObjectId>) {
             "Mayhem Devil",
             "Mirkwood Bats",
             "Smaug the Impenetrable",
-            "Treasure"
+            "Treasure Token"
         ]
     );
-    let made: Vec<ObjectId> = tokens(&live, "Treasure")
+    let made: Vec<ObjectId> = treasures(&live)
         .into_iter()
         .filter(|id| !board.objects.contains_key(id))
         .collect();
@@ -1509,10 +1529,10 @@ fn a_treasure_stock_spent_without_remaking_is_not_offered() {
     let mode = LoopDetectionMode::Interactive;
     let mut live = in_mode(&board, mode);
     for cycle in 0..6 {
-        let (stock, before) = (tokens(&live, "Treasure").len(), lives(&live));
+        let (stock, before) = (treasures(&live).len(), lives(&live));
         treasure_cycle(&mut live, &answers);
         assert!(!is_offer(&live), "{mode:?}, cycle {cycle}");
-        assert_eq!(tokens(&live, "Treasure").len(), stock - 1, "{mode:?}");
+        assert_eq!(treasures(&live).len(), stock - 1, "{mode:?}");
         let after = lives(&live);
         assert_eq!(after.len(), before.len(), "{mode:?}");
         assert!(
@@ -1559,13 +1579,13 @@ fn start_spawn_engine(
         settle(state, answers);
     }
     assert_eq!(state.objects[&blade].attached_to, Some(broodscale.into()));
-    assert_eq!(tokens(state, "Eldrazi Spawn").len(), 1);
+    assert_eq!(tokens(state, "Eldrazi Spawn Token").len(), 1);
     assert!(state.stack.is_empty());
 }
 
 /// One cycle of the Spawn engine: the Spawn sacrificed for mana, then the stack.
 fn spawn_cycle(state: &mut GameState, answers: &Answers) {
-    let spawn = tokens(state, "Eldrazi Spawn")[0];
+    let spawn = tokens(state, "Eldrazi Spawn Token")[0];
     tap_for_mana(state, spawn);
     settle(state, answers);
 }
@@ -1610,9 +1630,11 @@ fn spawn_period_under_the_may(
 ) -> ObjectId {
     let counters = reading(state, broodscale).counters;
     pass_until(state, answers, |state| {
-        has_priority(state) && state.stack.is_empty() && !tokens(state, "Eldrazi Spawn").is_empty()
+        has_priority(state)
+            && state.stack.is_empty()
+            && !tokens(state, "Eldrazi Spawn Token").is_empty()
     });
-    let spawn = tokens(state, "Eldrazi Spawn")[0];
+    let spawn = tokens(state, "Eldrazi Spawn Token")[0];
     if let Some(reflection) = reflection {
         cast_reflection(state, reflection, spawn);
     }
@@ -1621,7 +1643,7 @@ fn spawn_period_under_the_may(
     pass_until(state, answers, |state| {
         has_priority(state)
             && state.stack.len() == 1
-            && tokens(state, "Eldrazi Spawn").is_empty()
+            && tokens(state, "Eldrazi Spawn Token").is_empty()
             && reading(state, broodscale).counters == counters + 1
     });
     spawn
@@ -1664,7 +1686,7 @@ fn a_spawn_remade_by_broodscale_is_offered_and_taken() {
     );
     assert_eq!(schema.points.len(), 1, "{mode:?}");
     assert_eq!(live.stack.len(), 1, "{mode:?}");
-    assert!(tokens(&live, "Eldrazi Spawn").is_empty(), "{mode:?}");
+    assert!(tokens(&live, "Eldrazi Spawn Token").is_empty(), "{mode:?}");
     let offered = play_trace_view(&live)
         .and_then(|view| view.offered)
         .expect("the offered span");
@@ -1694,7 +1716,7 @@ fn a_spawn_remade_by_broodscale_is_offered_and_taken() {
             settle(&mut taken, may);
             settle(&mut reference, may);
             assert_eq!(
-                tokens(&taken, "Eldrazi Spawn").len(),
+                tokens(&taken, "Eldrazi Spawn Token").len(),
                 usize::from(may.accept),
                 "{mode:?}, {count} cycles"
             );
@@ -1745,7 +1767,7 @@ fn two_treasures_sacrificed_before_the_stack_empties_are_offered_and_taken() {
     };
     let cycle = |state: &mut GameState| {
         for _ in 0..2 {
-            let treasure = tokens(state, "Treasure")[0];
+            let treasure = tokens(state, "Treasure Token")[0];
             tap_for_mana(state, treasure);
             answer_prompts(state, &answers);
             assert!(!state.stack.is_empty());
@@ -1812,7 +1834,7 @@ fn a_treasure_remade_after_paying_for_a_cast_is_offered_and_taken(payment: CastP
         accept: true,
     };
     let cycle = |state: &mut GameState| {
-        let treasure = tokens(state, "Treasure")[0];
+        let treasure = tokens(state, "Treasure Token")[0];
         let card_id = state.objects[&crawler].card_id;
         act(
             state,
@@ -1973,7 +1995,7 @@ fn chained_board(db: &CardDatabase) -> (GameState, ObjectId) {
 
 /// P0's Treasure sacrificed for mana and the prompts answered, the stack left standing.
 fn sacrifice_treasure(state: &mut GameState, answers: &Answers) {
-    let treasure = tokens(state, "Treasure")[0];
+    let treasure = tokens(state, "Treasure Token")[0];
     tap_for_mana(state, treasure);
     answer_prompts(state, answers);
 }
@@ -1992,7 +2014,7 @@ fn the_chained_smaug_play_is_offered_under_its_triggers_and_taken() {
         cost: None,
         accept: true,
     };
-    let treasured = |state: &GameState| !tokens(state, "Treasure").is_empty();
+    let treasured = |state: &GameState| !tokens(state, "Treasure Token").is_empty();
     let moved = |state: &GameState| {
         (
             state.players[0].mana_pool.count_color(ManaType::Red) as i32,
@@ -2177,14 +2199,14 @@ fn copy_effects_used_up_inside_each_spawn_period_leave_the_periods_covered() {
     let periods = |cast: bool| {
         let mut state = board.clone();
         reflections.map(|reflection| {
-            let spawn = tokens(&state, "Eldrazi Spawn")[0];
+            let spawn = tokens(&state, "Eldrazi Spawn Token")[0];
             if cast {
                 cast_reflection(&mut state, reflection, spawn);
             }
             spawn_cycle(&mut state, &answers);
             assert!(has_priority(&state) && state.stack.is_empty());
             assert!(!state.objects.contains_key(&spawn));
-            assert_eq!(tokens(&state, "Eldrazi Spawn").len(), 1);
+            assert_eq!(tokens(&state, "Eldrazi Spawn Token").len(), 1);
             state.clone()
         })
     };
@@ -2215,7 +2237,7 @@ fn make_sliver(state: &mut GameState, queen: ObjectId, answers: &Answers) {
 
 /// P0's newest Sliver sacrificed to `altar` for mana, then the stack.
 fn sacrifice_newest_sliver(state: &mut GameState, altar: ObjectId, answers: &Answers) {
-    let sliver = *tokens(state, "Sliver").last().expect("a Sliver");
+    let sliver = *tokens(state, "Sliver Token").last().expect("a Sliver");
     tap_for_mana(state, altar);
     let answers = Answers {
         cost: Some(sliver),
@@ -2252,7 +2274,7 @@ fn food_periods(db: &CardDatabase, forests: usize, outlet: bool) -> [Vec<GameSta
         if let Some(altar) = altar {
             sacrifice_newest_sliver(&mut state, altar, &answers);
         }
-        let food = tokens(&state, "Food")[0];
+        let food = tokens(&state, "Food Token")[0];
         activate_ability(&mut state, food);
         answer_prompts(&mut state, &answers);
         let sources: Vec<ObjectId> = state.stack.iter().map(|entry| entry.source_id).collect();
@@ -2289,7 +2311,7 @@ fn a_departed_foods_ability_on_the_stack_keeps_the_sliver_period_refused() {
     for frames in [&on_stack, &resolved] {
         let slivers: Vec<usize> = frames
             .iter()
-            .map(|frame| tokens(frame, "Sliver").len())
+            .map(|frame| tokens(frame, "Sliver Token").len())
             .collect();
         assert_eq!(slivers, [1, 2, 3]);
     }
@@ -2343,7 +2365,7 @@ fn slivers_netted_while_one_is_sacrificed_are_offered_and_taken() {
         [ResourceAxis::TokensCreated],
         "{context}"
     );
-    assert_eq!(tokens(&live, "Sliver").len(), 1, "{context}");
+    assert_eq!(tokens(&live, "Sliver Token").len(), 1, "{context}");
     for (count, taken, _) in taken_and_hand_driven(&live, &[1, 3, TAKEN], hand_period, &context) {
         assert_eq!(
             taken.unbounded_resources.get(&P0),
@@ -2358,7 +2380,7 @@ fn slivers_netted_while_one_is_sacrificed_are_offered_and_taken() {
         );
         assert_eq!(
             (
-                tokens(&taken, "Sliver").len(),
+                tokens(&taken, "Sliver Token").len(),
                 taken.players[0].mana_pool.total()
             ),
             (1 + count as usize, 2),
@@ -2399,7 +2421,7 @@ fn a_sliver_made_and_sacrificed_for_more_mana_than_it_costs_is_offered_and_taken
         [ResourceAxis::Mana(P0, ManaType::Colorless)],
         "{context}"
     );
-    assert!(tokens(&live, "Sliver").is_empty(), "{context}");
+    assert!(tokens(&live, "Sliver Token").is_empty(), "{context}");
     for (count, taken, _) in taken_and_hand_driven(&live, &[1, 3], hand_period, &context) {
         assert_eq!(
             taken.unbounded_resources.get(&P0),
@@ -2414,7 +2436,7 @@ fn a_sliver_made_and_sacrificed_for_more_mana_than_it_costs_is_offered_and_taken
         );
         assert_eq!(
             (
-                tokens(&taken, "Sliver").len(),
+                tokens(&taken, "Sliver Token").len(),
                 taken.players[0].mana_pool.total()
             ),
             (0, 2 + count as usize),
@@ -2447,7 +2469,7 @@ fn a_copy_effect_naming_a_departed_sliver_keeps_the_period_refused() {
                     tap_for_mana(&mut state, island);
                     settle(&mut state, &answers);
                 }
-                let sliver = *tokens(&state, "Sliver").last().expect("a Sliver");
+                let sliver = *tokens(&state, "Sliver Token").last().expect("a Sliver");
                 cast_reflection(&mut state, reflection, sliver);
             }
             sacrifice_newest_sliver(&mut state, altar, &answers);
@@ -2485,7 +2507,7 @@ fn newest_sliver_fights(
 ) {
     tap_for_mana(state, elves);
     activate_ability(state, tracker);
-    let sliver = *tokens(state, "Sliver").last().expect("a Sliver");
+    let sliver = *tokens(state, "Sliver Token").last().expect("a Sliver");
     for target in [sliver, other] {
         act(
             state,
@@ -2531,7 +2553,7 @@ fn a_sliver_that_fought_before_it_was_sacrificed_is_offered_and_taken() {
         certificate.unbounded,
         [ResourceAxis::Mana(P0, ManaType::Colorless)]
     );
-    assert_eq!(tokens(&live, "Sliver").len(), 1);
+    assert_eq!(tokens(&live, "Sliver Token").len(), 1);
     for (count, taken, _) in taken_and_hand_driven(&live, &[1, 3], hand_period, &context) {
         assert_eq!(
             taken.unbounded_resources.get(&P0),
@@ -2546,7 +2568,7 @@ fn a_sliver_that_fought_before_it_was_sacrificed_is_offered_and_taken() {
         );
         assert_eq!(
             (
-                tokens(&taken, "Sliver").len(),
+                tokens(&taken, "Sliver Token").len(),
                 taken.players[0].mana_pool.total()
             ),
             (1, 1 + count as usize),
@@ -2983,7 +3005,7 @@ fn a_sliver_period_beside_floating_effects_is_offered_and_taken(
     let mut live = board.started(mode);
     offered_after_one_period(&mut live, &steps, &context);
     let (certificate, schema) = offer(&live);
-    assert!(tokens(&live, "Sliver").is_empty(), "{context}");
+    assert!(tokens(&live, "Sliver Token").is_empty(), "{context}");
     assert_eq!(
         certificate.unbounded,
         [ResourceAxis::Life(PlayerId(1))],
@@ -3092,7 +3114,7 @@ fn a_chosen_source_effect_naming_a_departed_dragon_keeps_the_period_refused() {
         let frames = [false, activated, false, false].map(|activated| {
             activate_ability(&mut state, roku);
             settle(&mut state, &answers);
-            let dragon = *tokens(&state, "Dragon").last().expect("a Dragon");
+            let dragon = *tokens(&state, "Dragon Token").last().expect("a Dragon");
             if activated {
                 activate_ability(&mut state, circle);
                 let source = Answers {

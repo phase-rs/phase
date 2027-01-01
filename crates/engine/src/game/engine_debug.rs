@@ -647,7 +647,8 @@ pub fn apply_debug_action(
             count,
             run_etb,
         } => {
-            let (owner, characteristics, enter_with_counters, preset_image_ref) = match request {
+            let (owner, mut characteristics, enter_with_counters, preset_image_ref) = match request
+            {
                 DebugTokenRequest::Preset {
                     preset_id,
                     owner,
@@ -704,9 +705,14 @@ pub fn apply_debug_action(
             // `TokenSpec` and travels the same replacement pipeline as
             // engine-driven token creation — debug spawns can give bodies the
             // counters they need to survive SBA without bypassing CR 614.
+            let script_name = characteristics.display_name.clone();
+            // CR 111.4: a body named only after its subtypes is an unnamed token's.
+            characteristics.display_name = state
+                .token_name_rules
+                .name(&characteristics.display_name, &characteristics.subtypes);
             let spec = crate::types::proposed_event::TokenSpec {
                 required_attack: None,
-                script_name: characteristics.display_name.clone(),
+                script_name,
                 characteristics,
                 static_abilities: Vec::new(),
                 enter_with_counters,
@@ -2454,6 +2460,46 @@ mod tests {
             Some(2),
             "token should carry the 2 +1/+1 counters supplied at create-time",
         );
+    }
+
+    /// CR 111.4: a custom body named only after its subtypes is an unnamed token's.
+    #[test]
+    fn a_debug_token_named_after_its_subtypes_is_an_unnamed_token() {
+        for (given, name) in [("Octopus", "Octopus Token"), ("Kraken Lord", "Kraken Lord")] {
+            let mut state = sandbox_state();
+            let result = crate::game::engine::apply(
+                &mut state,
+                PlayerId(0),
+                GameAction::Debug(DebugAction::CreateToken {
+                    request: DebugTokenRequest::Custom {
+                        owner: PlayerId(0),
+                        characteristics: TokenCharacteristics {
+                            display_name: given.to_string(),
+                            subtypes: vec!["Octopus".to_string()],
+                            power: Some(8),
+                            toughness: Some(8),
+                            ..zero_zero_creature()
+                        },
+                        enter_with_counters: Vec::new(),
+                    },
+                    count: 1,
+                    run_etb: true,
+                }),
+            )
+            .expect("debug CreateToken should succeed");
+            let created: Vec<_> = result
+                .events
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::TokenCreated { object_id, .. } => Some(*object_id),
+                    _ => None,
+                })
+                .collect();
+            let [token] = created.as_slice() else {
+                panic!("one token, got {created:?}");
+            };
+            assert_eq!(state.objects[token].name, name);
+        }
     }
 
     #[test]

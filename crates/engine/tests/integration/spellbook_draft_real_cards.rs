@@ -2112,7 +2112,7 @@ fn oyaminartok_drafts_after_true_polymorph(copier: Option<&str>, final_form: &st
         .resolve()
         .assert_zone(&[goose], Zone::Battlefield);
     assert!(settled(runner.state()));
-    let food = object_named(runner.state(), "Food");
+    let food = object_named(runner.state(), "Food Token");
     assert!(runner.state().objects[&food].is_token);
 
     let ability_index = runner.state().objects[&source]

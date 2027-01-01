@@ -259,7 +259,7 @@ fn x_counts_an_artifact_token_destroyed_earlier() {
         .battlefield
         .iter()
         .copied()
-        .find(|id| runner.state().objects[id].name == "Treasure")
+        .find(|id| runner.state().objects[id].name == "Treasure Token")
         .expect("Strike It Rich creates a Treasure");
     runner.cast(shatter).target_object(treasure).resolve();
 

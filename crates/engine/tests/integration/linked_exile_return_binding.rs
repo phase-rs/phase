@@ -332,7 +332,7 @@ fn day_of_the_dragons_ltb_returns_the_card_its_etb_exiled() {
         "Day's LTB sacrificed Dragon Hatchling: {events:#?}"
     );
     assert!(
-        battlefield_tokens(&runner, "Dragon").is_empty(),
+        battlefield_tokens(&runner, "Dragon Token").is_empty(),
         "the sacrifice took every Dragon token"
     );
     assert_settled(&runner, "DR1");
@@ -374,11 +374,11 @@ fn day_of_the_dragons_ltb_returns_the_exiled_card_with_no_dragon_left() {
     runner.cast(day).resolve();
     // Reach guards: the ETB exiled Child of Night and made exactly one Dragon token.
     assert_eq!(runner.state().objects[&child].zone, Zone::Exile);
-    let dragons = battlefield_tokens(&runner, "Dragon");
+    let dragons = battlefield_tokens(&runner, "Dragon Token");
     assert_eq!(dragons.len(), 1, "Day's ETB made one Dragon token");
     runner.cast(murder).target_object(dragons[0]).resolve();
     assert!(
-        battlefield_tokens(&runner, "Dragon").is_empty(),
+        battlefield_tokens(&runner, "Dragon Token").is_empty(),
         "reach guard: no Dragon is left before Day leaves"
     );
     runner.cast(disenchant).target_object(day).resolve();

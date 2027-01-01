@@ -46,7 +46,7 @@ fn dragon_token(runner: &GameRunner) -> ObjectId {
         .objects
         .iter()
         .filter(|(_, object)| {
-            object.zone == Zone::Battlefield && object.is_token && object.name == "Dragon"
+            object.zone == Zone::Battlefield && object.is_token && object.name == "Dragon Token"
         })
         .map(|(id, _)| *id)
         .collect();

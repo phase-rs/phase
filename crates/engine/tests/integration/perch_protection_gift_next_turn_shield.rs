@@ -167,7 +167,9 @@ fn birds(runner: &GameRunner) -> Vec<ObjectId> {
         .state()
         .objects
         .values()
-        .filter(|obj| obj.zone == Zone::Battlefield && obj.controller == P0 && obj.name == "Bird")
+        .filter(|obj| {
+            obj.zone == Zone::Battlefield && obj.controller == P0 && obj.name == "Bird Token"
+        })
         .map(|obj| obj.id)
         .collect()
 }

@@ -50,7 +50,7 @@ fn bestial_menace_creates_all_three_creature_tokens() {
         3,
         "expected 3 token creatures on the battlefield, got {names:?}"
     );
-    for expected in ["Snake", "Wolf", "Elephant"] {
+    for expected in ["Snake Token", "Wolf Token", "Elephant Token"] {
         assert!(
             names.iter().any(|n| n == expected),
             "missing {expected} token; battlefield tokens: {names:?}"
@@ -70,7 +70,7 @@ fn fae_offering_creates_all_three_predefined_artifact_tokens() {
         3,
         "expected Clue + Food + Treasure, got {names:?}"
     );
-    for expected in ["Clue", "Food", "Treasure"] {
+    for expected in ["Clue Token", "Food Token", "Treasure Token"] {
         assert!(
             names.iter().any(|n| n == expected),
             "missing {expected} token; battlefield tokens: {names:?}"

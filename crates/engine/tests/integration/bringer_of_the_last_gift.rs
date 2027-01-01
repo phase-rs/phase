@@ -209,7 +209,7 @@ fn soldier_tokens(runner: &GameRunner) -> Vec<ObjectId> {
             state
                 .objects
                 .get(id)
-                .is_some_and(|object| object.is_token && object.name == "Soldier")
+                .is_some_and(|object| object.is_token && object.name == "Soldier Token")
         })
         .collect();
     soldiers.sort_by_key(|id| id.0);

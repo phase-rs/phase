@@ -47,7 +47,7 @@ fn vanilla_token_carries_its_printed_shape_without_an_exact_ref() {
     runner.cast(caster).resolve();
     runner.advance_until_stack_empty();
 
-    let goblin = token_named(&runner, "Goblin");
+    let goblin = token_named(&runner, "Goblin Token");
     let obj = &runner.state().objects[&goblin];
     assert!(
         obj.token_image_ref.is_none(),
@@ -75,7 +75,7 @@ fn keyword_token_carries_keyword_families() {
     runner.cast(caster).resolve();
     runner.advance_until_stack_empty();
 
-    let spirit = token_named(&runner, "Spirit");
+    let spirit = token_named(&runner, "Spirit Token");
     let art = runner.state().objects[&spirit]
         .token_art
         .as_ref()
@@ -98,7 +98,7 @@ fn predefined_treasure_reports_its_mana_ability() {
     runner.cast(caster).resolve();
     runner.advance_until_stack_empty();
 
-    let treasure = token_named(&runner, "Treasure");
+    let treasure = token_named(&runner, "Treasure Token");
     let art = runner.state().objects[&treasure]
         .token_art
         .as_ref()
@@ -138,7 +138,7 @@ fn enter_as_copy_recipient_rides_the_source_token_descriptor() {
     let mut runner = scenario.build();
     runner.cast(recruiter).resolve();
     runner.advance_until_stack_empty();
-    let goblin = token_named(&runner, "Goblin");
+    let goblin = token_named(&runner, "Goblin Token");
 
     let _ = runner.cast(clone).resolve();
     for _ in 0..64 {
@@ -175,7 +175,7 @@ fn enter_as_copy_recipient_rides_the_source_token_descriptor() {
     runner.advance_until_stack_empty();
 
     let clone_obj = &runner.state().objects[&clone];
-    assert_eq!(clone_obj.name, "Goblin");
+    assert_eq!(clone_obj.name, "Goblin Token");
     assert!(
         clone_obj.token_image_ref.is_none(),
         "precondition: the ambiguous source carries no exact ref"
@@ -231,8 +231,8 @@ fn true_token_restores_its_own_descriptor_after_a_temporary_copy_expires() {
     runner.advance_until_stack_empty();
     runner.cast(goblin_maker).resolve();
     runner.advance_until_stack_empty();
-    let servo = token_named(&runner, "Servo");
-    let goblin = token_named(&runner, "Goblin");
+    let servo = token_named(&runner, "Servo Token");
+    let goblin = token_named(&runner, "Goblin Token");
 
     let own = runner.state().objects[&servo]
         .token_art
@@ -247,7 +247,7 @@ fn true_token_restores_its_own_descriptor_after_a_temporary_copy_expires() {
     runner.advance_until_stack_empty();
 
     // Positive copied observation: the Servo rides the Goblin body.
-    assert_eq!(runner.state().objects[&servo].name, "Goblin");
+    assert_eq!(runner.state().objects[&servo].name, "Goblin Token");
     let copying = runner.state().objects[&servo]
         .token_art
         .clone()
@@ -262,7 +262,7 @@ fn true_token_restores_its_own_descriptor_after_a_temporary_copy_expires() {
     runner.advance_to_phase(Phase::End);
     runner.advance_to_phase(Phase::Upkeep);
 
-    assert_eq!(runner.state().objects[&servo].name, "Servo");
+    assert_eq!(runner.state().objects[&servo].name, "Servo Token");
     let restored = runner.state().objects[&servo]
         .token_art
         .clone()
@@ -311,8 +311,8 @@ fn ordinary_layer_passes_reuse_the_live_descriptor_without_rederiving() {
     runner.advance_until_stack_empty();
     runner.cast(goblin_maker).resolve();
     runner.advance_until_stack_empty();
-    let servo = token_named(&runner, "Servo");
-    let goblin = token_named(&runner, "Goblin");
+    let servo = token_named(&runner, "Servo Token");
+    let goblin = token_named(&runner, "Goblin Token");
 
     // Quiesce, then start counting.
     evaluate_layers(runner.state_mut());
@@ -392,7 +392,7 @@ fn descriptor_survives_the_json_snapshot_round_trip_under_its_wire_key() {
     runner.cast(caster).resolve();
     runner.advance_until_stack_empty();
 
-    let goblin = token_named(&runner, "Goblin");
+    let goblin = token_named(&runner, "Goblin Token");
     let before = runner.state().objects[&goblin].token_art.clone();
     assert!(before.is_some(), "precondition: a descriptor exists");
 

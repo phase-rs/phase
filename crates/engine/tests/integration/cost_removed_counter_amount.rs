@@ -485,7 +485,7 @@ fn nexus_board() -> (GameRunner, ObjectId) {
 
 fn assert_fractal_with_four_counters(runner: &GameRunner, nexus: ObjectId) {
     assert_eq!(counters_on(runner, nexus, &counter("charge")), 0);
-    let fractals = battlefield_named(runner, "Fractal");
+    let fractals = battlefield_named(runner, "Fractal Token");
     assert_eq!(fractals.len(), 1, "the Fractal survives on the battlefield");
     assert_eq!(
         counters_on(runner, fractals[0], &CounterType::Plus1Plus1),
@@ -697,7 +697,7 @@ fn ooze_flux_creates_an_ooze_sized_by_counters_removed_from_among() {
 
     assert_eq!(counters_on(&runner, first, &CounterType::Plus1Plus1), 0);
     assert_eq!(counters_on(&runner, second, &CounterType::Plus1Plus1), 0);
-    let oozes = battlefield_named(&runner, "Ooze");
+    let oozes = battlefield_named(&runner, "Ooze Token");
     assert_eq!(oozes.len(), 1, "one Ooze on the battlefield");
     assert_eq!(
         (power(&runner, oozes[0]), toughness(&runner, oozes[0])),
@@ -864,7 +864,7 @@ fn ooze_flux_answers(first: ObjectId, second: ObjectId) -> Answers {
 fn assert_one_three_three_ooze(runner: &GameRunner, first: ObjectId, second: ObjectId) {
     assert_eq!(counters_on(runner, first, &CounterType::Plus1Plus1), 0);
     assert_eq!(counters_on(runner, second, &CounterType::Plus1Plus1), 0);
-    let oozes = battlefield_named(runner, "Ooze");
+    let oozes = battlefield_named(runner, "Ooze Token");
     assert_eq!(oozes.len(), 1, "the Ooze survives: it is not 0/0");
     assert_eq!(
         (power(runner, oozes[0]), toughness(runner, oozes[0])),
@@ -1159,7 +1159,7 @@ fn kraj_nested_same_source_counter_cost_mana_payment_keeps_each_count() {
     );
 
     drive(&mut runner, priority_with_empty_stack, &mut outer);
-    let oozes = battlefield_named(&runner, "Ooze");
+    let oozes = battlefield_named(&runner, "Ooze Token");
     assert_eq!(oozes.len(), 1, "exactly one Ooze on the battlefield");
     assert_eq!(
         (power(&runner, oozes[0]), toughness(&runner, oozes[0])),
@@ -1563,7 +1563,7 @@ fn geometric_nexus_deferred_residual_counter_leg_counts_after_the_choice() {
         priority_with_empty_stack,
         &mut Answers::default(),
     );
-    let fractals = battlefield_named(&runner, "Fractal");
+    let fractals = battlefield_named(&runner, "Fractal Token");
     assert_eq!(fractals.len(), 1, "the Fractal survives on the battlefield");
     assert_eq!(
         counters_on(&runner, fractals[0], &CounterType::Plus1Plus1),
@@ -4695,7 +4695,7 @@ fn ant_man_chosen_count_creates_that_many_insects() {
     );
 
     assert_eq!(counters_on(&runner, ant_man, &CounterType::Plus1Plus1), 1);
-    assert_eq!(battlefield_named(&runner, "Insect").len(), 2);
+    assert_eq!(battlefield_named(&runner, "Insect Token").len(), 2);
 }
 
 /// C4d + C4c: Rasputin, chosen count 2 — "that much {C}" is {C}{C}.
@@ -4766,7 +4766,7 @@ fn rasputin_fixed_counter_cost_creates_one_knight() {
     activate_and_resolve(&mut runner, rasputin, 1, Answers::default());
 
     assert_eq!(counters_on(&runner, rasputin, &counter("dream")), 2);
-    assert_eq!(battlefield_named(&runner, "Knight").len(), 1);
+    assert_eq!(battlefield_named(&runner, "Knight Token").len(), 1);
 }
 
 // ---------------------------------------------------------------------------

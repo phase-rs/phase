@@ -13188,7 +13188,7 @@ fn derived_fodder_classes_refuse_transformed_incubator_tokens() {
         );
         assert_eq!(
             member.back_face.as_ref().map(|face| face.name.as_str()),
-            Some("Incubator"),
+            Some("Incubator Token"),
             "A-2d reach-guard: the stored face is the Incubator face"
         );
         assert!(
@@ -13555,7 +13555,7 @@ fn lazav_clue_pending_entry_reads_later_link() {
             .copied()
             .filter(|id| {
                 let obj = &state.objects[id];
-                obj.controller == P0 && obj.is_token && obj.name == "Clue"
+                obj.controller == P0 && obj.is_token && obj.name == "Clue Token"
             })
             .collect()
     }

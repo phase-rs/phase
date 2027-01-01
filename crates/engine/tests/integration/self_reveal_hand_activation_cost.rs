@@ -220,7 +220,7 @@ fn birds(runner: &GameRunner) -> usize {
         .state()
         .battlefield
         .iter()
-        .filter(|id| runner.state().objects[id].name == "Bird")
+        .filter(|id| runner.state().objects[id].name == "Bird Token")
         .count()
 }
 

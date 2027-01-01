@@ -64282,7 +64282,7 @@ mod tests {
             .battlefield
             .iter()
             .filter_map(|id| state.objects.get(id))
-            .filter(|o| o.name == "Treasure")
+            .filter(|o| o.name == "Treasure Token")
             .collect();
         assert_eq!(
             treasures.len(),
@@ -64296,7 +64296,7 @@ mod tests {
             .battlefield
             .iter()
             .filter_map(|id| state0.objects.get(id))
-            .filter(|o| o.name == "Treasure")
+            .filter(|o| o.name == "Treasure Token")
             .count();
         assert_eq!(treasures0, 0, "Empty chain must mint zero tokens");
     }
@@ -65494,7 +65494,7 @@ mod tests {
             .battlefield
             .iter()
             .filter_map(|id| state.objects.get(id))
-            .filter(|object| object.name == "Spirit")
+            .filter(|object| object.name == "Spirit Token")
             .count();
         assert_eq!(
             spirits, 1,
@@ -78170,7 +78170,7 @@ mod tests {
             state
                 .objects
                 .values()
-                .filter(|obj| obj.name == "Treasure" && obj.zone == Zone::Battlefield)
+                .filter(|obj| obj.name == "Treasure Token" && obj.zone == Zone::Battlefield)
                 .count(),
             1,
             "land-card rider must create a Treasure after the parent ChangeZone moved a land",
@@ -80819,7 +80819,7 @@ mod tests {
         assert_eq!(state.players[0].mana_pool.total(), 0);
         assert!(
             events.iter().any(
-                |event| matches!(event, GameEvent::TokenCreated { name, .. } if name == "Myr")
+                |event| matches!(event, GameEvent::TokenCreated { name, .. } if name == "Myr Token")
             ),
             "accepted optional mana payment must create the reflexive Myr token"
         );

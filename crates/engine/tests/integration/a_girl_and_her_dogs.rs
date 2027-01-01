@@ -49,7 +49,7 @@ fn a_girl_and_her_dogs_fences_token_creation_with_player_assigned_name() {
             .state()
             .battlefield_entries_this_turn
             .iter()
-            .any(|entry| entry.name == "Dog"),
+            .any(|entry| entry.subtypes.iter().any(|s| s == "Dog")),
         "the fenced instruction must not create a Dog even transiently"
     );
 }

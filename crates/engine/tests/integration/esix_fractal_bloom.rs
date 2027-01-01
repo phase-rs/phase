@@ -1089,7 +1089,7 @@ fn substitution_applies_to_non_creature_tokens() {
         .battlefield
         .iter()
         .filter_map(|id| runner.state().objects.get(id))
-        .filter(|o| o.is_token && o.controller == P0 && o.name == "Clue")
+        .filter(|o| o.is_token && o.controller == P0 && has_subtype(o, "Clue"))
         .collect();
     assert!(
         clues.is_empty(),

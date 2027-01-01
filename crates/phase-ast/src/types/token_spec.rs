@@ -52,6 +52,45 @@ pub struct TokenCharacteristics {
     pub keywords: Vec<Keyword>,
 }
 
+/// The bare name of a token its effect leaves unnamed: its subtype(s), or "Token" when it has none.
+/// The Oracle and token-script parsers write it, so a token that carries it has no name of its own.
+/// [`TokenNameRules`] gives such a token its name as it is created.
+pub fn unnamed_token_name(subtypes: &[String]) -> String {
+    if subtypes.is_empty() {
+        "Token".to_string()
+    } else {
+        subtypes.join(" ")
+    }
+}
+
+/// How a token that its effect leaves unnamed is named.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TokenNameRules {
+    /// CR 111.4: its subtype(s) plus the word "Token".
+    #[default]
+    SubtypesAndToken,
+    /// Its subtype(s) alone, as games were played before replay format version 25.
+    SubtypesOnly,
+}
+
+impl TokenNameRules {
+    /// The name of a token created with `subtypes` by an instruction that carries the name `given`.
+    /// A `given` that is empty or [`unnamed_token_name`] means the instruction doesn't name it; any
+    /// other name is kept. Copies never pass through here: they have the copied name (CR 707.2).
+    pub fn name(self, given: &str, subtypes: &[String]) -> String {
+        let unnamed = unnamed_token_name(subtypes);
+        if !given.is_empty() && given != unnamed {
+            return given.to_string();
+        }
+        match self {
+            // CR 111.4: without subtypes, only the word "Token" is left.
+            Self::SubtypesAndToken if subtypes.is_empty() => unnamed,
+            Self::SubtypesAndToken => format!("{unnamed} Token"),
+            Self::SubtypesOnly => unnamed,
+        }
+    }
+}
+
 /// CR 509.4: whether a token's entry-blocking attacker is already specified
 /// (`Pinned`, the default: a pin if any, otherwise no block) or is chosen by
 /// its controller as it enters (`ControllerChooses`). The two states never
@@ -428,6 +467,37 @@ mod tests {
                 players: vec![PlayerId(1), PlayerId(2), PlayerId(3)]
             }
         );
+    }
+
+    /// CR 111.4: an unnamed token is its subtype(s) plus "Token"; a name the effect gives is kept.
+    #[test]
+    fn a_token_without_a_name_is_named_after_its_subtypes() {
+        let rows: [(&str, &[&str], &str, &str); 9] = [
+            ("", &["Octopus"], "Octopus Token", "Octopus"),
+            ("Octopus", &["Octopus"], "Octopus Token", "Octopus"),
+            (
+                "Elf Warrior",
+                &["Elf", "Warrior"],
+                "Elf Warrior Token",
+                "Elf Warrior",
+            ),
+            (
+                "Octopus Token",
+                &["Octopus"],
+                "Octopus Token",
+                "Octopus Token",
+            ),
+            ("Walker", &["Zombie"], "Walker", "Walker"),
+            ("Warrior", &["Elf", "Warrior"], "Warrior", "Warrior"),
+            ("", &[], "Token", "Token"),
+            ("Token", &[], "Token", "Token"),
+            ("Zombie", &[], "Zombie", "Zombie"),
+        ];
+        for (given, subtypes, current, older) in rows {
+            let subtypes: Vec<String> = subtypes.iter().map(|s| s.to_string()).collect();
+            assert_eq!(TokenNameRules::default().name(given, &subtypes), current);
+            assert_eq!(TokenNameRules::SubtypesOnly.name(given, &subtypes), older);
+        }
     }
 
     #[test]

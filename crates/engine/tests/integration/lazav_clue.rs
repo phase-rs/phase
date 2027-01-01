@@ -109,7 +109,7 @@ fn attack(
     let token = &r.state().objects[&clue];
     assert!(token.is_token);
     assert_eq!(token.controller, active);
-    assert_eq!(token.name, "Clue");
+    assert_eq!(token.name, "Clue Token");
 
     let seats = r
         .state()

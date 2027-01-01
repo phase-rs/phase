@@ -172,7 +172,7 @@ fn lynx_trigger(runner: &mut GameRunner, lynx: ObjectId) {
         runner.pass_holding_team().expect("advance toward end step");
     }
     assert_eq!(runner.state().phase, Phase::End);
-    assert!(tokens(runner, "Rat").is_empty());
+    assert!(tokens(runner, "Rat Token").is_empty());
     choose_second_opponent(runner, lynx);
 }
 
@@ -185,7 +185,7 @@ fn hungry_lynx_creates_one_deathtouch_rat_for_second_opponent() {
 
     lynx_trigger(&mut runner, lynx);
     finish_trigger(&mut runner);
-    let rats = assert_tokens_for_second_opponent(&runner, "Rat", 1);
+    let rats = assert_tokens_for_second_opponent(&runner, "Rat Token", 1);
     // CR 111.3 + CR 702.2a: The end-step instruction defines a black 1/1 Rat with deathtouch.
     let rat = &runner.state().objects[&rats[0]];
     assert_eq!(
@@ -208,7 +208,7 @@ fn hungry_lynx_creates_no_rat_if_chosen_opponent_gains_hexproof() {
 
     lynx_trigger(&mut runner, lynx);
     give_second_opponent_hexproof(&mut runner, plating);
-    assert!(tokens(&runner, "Rat").is_empty());
+    assert!(tokens(&runner, "Rat Token").is_empty());
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn hungry_lynx_protects_its_cats_and_rewards_a_rat_death() {
 
     lynx_trigger(&mut runner, lynx);
     finish_trigger(&mut runner);
-    let rat = assert_tokens_for_second_opponent(&runner, "Rat", 1)[0];
+    let rat = assert_tokens_for_second_opponent(&runner, "Rat Token", 1)[0];
 
     // CR 702.16a: The static ability grants Rat-subtype protection to the Lynx and its fellow Cats.
     let protection = Keyword::Protection(ProtectionTarget::CardType("rats".into()));
@@ -244,7 +244,7 @@ fn hungry_lynx_protects_its_cats_and_rewards_a_rat_death() {
     }
     let outcome = runner.cast(murder).target_object(rat).resolve();
     // CR 700.4 + CR 122.1a: The Rat dies and only Cats controlled by the Lynx's controller grow.
-    assert!(tokens(&runner, "Rat").is_empty());
+    assert!(tokens(&runner, "Rat Token").is_empty());
     outcome.assert_counters(lynx, CounterType::Plus1Plus1, 1);
     outcome.assert_counters(lion, CounterType::Plus1Plus1, 1);
     outcome.assert_counters(bear, CounterType::Plus1Plus1, 0);
@@ -277,7 +277,7 @@ fn scoundrels_trigger() -> (GameRunner, ObjectId) {
     assert!(graveyard
         .iter()
         .any(|id| runner.state().objects[id].name == "Wanted Scoundrels"));
-    assert!(tokens(&runner, "Treasure").is_empty());
+    assert!(tokens(&runner, "Treasure Token").is_empty());
     choose_second_opponent(&mut runner, scoundrels);
     (runner, plating)
 }
@@ -287,7 +287,7 @@ fn wanted_scoundrels_creates_two_treasures_for_second_opponent() {
     let (mut runner, _) = scoundrels_trigger();
     finish_trigger(&mut runner);
     // CR 111.10a: The two permanents are Treasure artifacts.
-    for id in assert_tokens_for_second_opponent(&runner, "Treasure", 2) {
+    for id in assert_tokens_for_second_opponent(&runner, "Treasure Token", 2) {
         let treasure = &runner.state().objects[&id];
         assert_eq!(treasure.card_types.core_types, [CoreType::Artifact]);
         assert_eq!(treasure.card_types.subtypes, ["Treasure"]);
@@ -298,7 +298,7 @@ fn wanted_scoundrels_creates_two_treasures_for_second_opponent() {
 fn wanted_scoundrels_creates_no_treasure_if_chosen_opponent_gains_hexproof() {
     let (mut runner, plating) = scoundrels_trigger();
     give_second_opponent_hexproof(&mut runner, plating);
-    assert!(tokens(&runner, "Treasure").is_empty());
+    assert!(tokens(&runner, "Treasure Token").is_empty());
 }
 
 #[test]
@@ -345,7 +345,7 @@ fn wanted_scoundrels_dies_under_act_of_treason_controller() {
         .graveyard
         .iter()
         .any(|id| runner.state().objects[id].name == "Wanted Scoundrels"));
-    assert!(tokens(&runner, "Treasure").is_empty());
+    assert!(tokens(&runner, "Treasure Token").is_empty());
 
     let WaitingFor::TriggerTargetSelection {
         player,
@@ -376,5 +376,5 @@ fn wanted_scoundrels_dies_under_act_of_treason_controller() {
     assert_eq!(runner.state().stack.len(), 1);
     assert_eq!(runner.state().stack[0].controller, P1);
     finish_trigger(&mut runner);
-    assert_tokens_for_second_opponent(&runner, "Treasure", 2);
+    assert_tokens_for_second_opponent(&runner, "Treasure Token", 2);
 }

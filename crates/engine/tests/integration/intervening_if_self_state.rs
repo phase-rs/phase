@@ -137,7 +137,7 @@ fn dwarf_berserker_ids(runner: &GameRunner) -> Vec<ObjectId> {
         .state()
         .objects
         .values()
-        .filter(|object| object.zone == Zone::Battlefield && object.name == "Dwarf Berserker")
+        .filter(|object| object.zone == Zone::Battlefield && object.name == "Dwarf Berserker Token")
         .map(|object| object.id)
         .collect()
 }

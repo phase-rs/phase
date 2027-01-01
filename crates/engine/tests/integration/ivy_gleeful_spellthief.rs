@@ -909,7 +909,7 @@ fn artist_observes_each_ivy_copy_once() {
         r.state()
             .battlefield
             .iter()
-            .filter(|id| r.state().objects[id].name == "Treasure")
+            .filter(|id| r.state().objects[id].name == "Treasure Token")
             .count(),
         2
     );

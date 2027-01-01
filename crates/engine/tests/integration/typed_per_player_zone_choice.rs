@@ -2963,7 +2963,7 @@ fn sadistic_reorders_a_departed_seat_and_preserves_its_nominee() {
         object.is_token
             && object.zone == Zone::Battlefield
             && object.controller == P3
-            && object.name == "Goblin"
+            && object.name == "Goblin Token"
     });
     let token = tokens.next().expect("Goblin Instigator's token").id;
     assert!(tokens.next().is_none());

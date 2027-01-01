@@ -189,7 +189,7 @@ fn granted_trigger_fires_after_index_built_empty() {
             .battlefield
             .iter()
             .copied()
-            .filter(|id| state.objects[id].name == "Soldier")
+            .filter(|id| state.objects[id].name == "Soldier Token")
             .collect()
     };
     assert!(

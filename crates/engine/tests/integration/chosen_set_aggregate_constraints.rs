@@ -329,7 +329,7 @@ fn oversimplify_adds_no_counters_for_tarmogoyf_after_black_suns_zenith() {
                 object_id,
                 name,
                 source_id,
-            } if name == "Fractal" && *source_id == oversimplify => Some(*object_id),
+            } if name == "Fractal Token" && *source_id == oversimplify => Some(*object_id),
             _ => None,
         })
         .collect();

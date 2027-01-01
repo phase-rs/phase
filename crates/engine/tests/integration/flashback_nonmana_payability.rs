@@ -63,7 +63,7 @@ fn spirit_token_count(state: &GameState) -> usize {
             object.controller == P0
                 && object.zone == Zone::Battlefield
                 && object.is_token
-                && object.name == "Spirit"
+                && object.name == "Spirit Token"
         })
         .count()
 }

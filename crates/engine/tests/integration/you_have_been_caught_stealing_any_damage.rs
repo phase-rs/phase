@@ -36,7 +36,7 @@ fn treasure_count(state: &engine::types::game_state::GameState, owner: PlayerId)
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .filter(|o| o.is_token && o.name == "Treasure" && o.owner == owner)
+        .filter(|o| o.is_token && o.name == "Treasure Token" && o.owner == owner)
         .count()
 }
 

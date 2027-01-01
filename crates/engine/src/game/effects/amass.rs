@@ -202,21 +202,23 @@ fn create_army_token(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Option<ObjectId> {
-    let name = format!("{subtype} Army");
+    // CR 701.47a: "create a 0/0 black [subtype] Army creature token."
+    let subtypes = vec![subtype.to_string(), "Army".to_string()];
     let spec = TokenSpec {
         required_attack: None,
         characteristics: TokenCharacteristics {
-            display_name: name.clone(),
+            // CR 111.4: the instruction gives the token no name.
+            display_name: state.token_name_rules.name("", &subtypes),
             power: Some(0),
             toughness: Some(0),
             loyalty: None,
             core_types: vec![CoreType::Creature],
-            subtypes: vec!["Army".to_string(), subtype.to_string()],
+            subtypes,
             supertypes: vec![],
             colors: vec![ManaColor::Black],
             keywords: vec![],
         },
-        script_name: name,
+        script_name: format!("{subtype} Army"),
         static_abilities: vec![],
         enter_with_counters: vec![],
         tapped: false,

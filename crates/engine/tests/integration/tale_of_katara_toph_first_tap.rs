@@ -496,8 +496,8 @@ fn first_life_cat_collector_with_dazzling_angel_does_not_loop() {
         assert_eq!(runner.state().objects[&spell].zone, Zone::Battlefield);
         assert_eq!(runner.life(P0), life);
         let names = runner.battlefield_names();
-        assert_eq!(names.iter().filter(|n| *n == "Food").count(), 1);
-        assert_eq!(names.iter().filter(|n| *n == "Cat").count(), cats);
+        assert_eq!(names.iter().filter(|n| *n == "Food Token").count(), 1);
+        assert_eq!(names.iter().filter(|n| *n == "Cat Token").count(), cats);
     }
 }
 

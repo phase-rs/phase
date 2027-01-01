@@ -118,7 +118,7 @@ fn junk_winder_counts_treasure_food_and_soldiers() {
         .battlefield
         .iter()
         .copied()
-        .find(|id| runner.state().objects[id].name == "Treasure")
+        .find(|id| runner.state().objects[id].name == "Treasure Token")
         .expect("Strike It Rich created a Treasure token");
     assert_affinity_payment(
         &mut runner,

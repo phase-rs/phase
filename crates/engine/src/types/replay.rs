@@ -146,7 +146,10 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// before v0.146.0, offered a card. `ReplayPlayer` rejects such a recording at the step that now
 /// stops at the offer. Version 25 also drops a promised gift when the spell enters as a copy of
 /// another permanent (CR 607.2i; Scrapshooter under Mystic Reflection). `ReplayPlayer` rejects
-/// an older recording at such an entry, whatever permanent is copied.
+/// an older recording at such an entry, whatever permanent is copied. Version 25 also names a token
+/// that its effect leaves unnamed after its subtypes plus the word "Token" (CR 111.4). Earlier
+/// formats left that word out; they replay with the names they were made with (see
+/// `TokenNameRules`).
 pub const REPLAY_FORMAT_VERSION: u32 = OCTOPUS_GIFT_FORMAT_VERSION;
 
 /// First format version in which casting a spell with "Gift an Octopus" offers the gift.

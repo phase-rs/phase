@@ -378,7 +378,7 @@ fn secure_the_wastes_combat(mut scenario: GameScenario) -> (GameRunner, Vec<Obje
         .filter_map(|event| match event {
             GameEvent::TokenCreated {
                 object_id, name, ..
-            } if name == "Warrior" => Some(*object_id),
+            } if name == "Warrior Token" => Some(*object_id),
             _ => None,
         })
         .collect();

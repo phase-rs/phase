@@ -142,7 +142,7 @@ fn find_spawned_gremlin(runner: &GameRunner) -> &GameObject {
         .filter(|obj| {
             obj.is_token
                 && obj.zone == engine::types::zones::Zone::Battlefield
-                && obj.name == "Gremlin"
+                && obj.name == "Gremlin Token"
         })
         .collect();
     assert_eq!(
@@ -289,7 +289,7 @@ fn gimbal_same_named_artifact_token_counts_once() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_creature_from_oracle(P0, "Gimbal, Gremlin Prodigy", 4, 4, GIMBAL);
-    let earlier = place_artifact_token(&mut scenario, "Gremlin");
+    let earlier = place_artifact_token(&mut scenario, "Gremlin Token");
     let mut runner = scenario.build();
     mark_as_tokens(&mut runner, &[earlier]);
 
@@ -300,7 +300,7 @@ fn gimbal_same_named_artifact_token_counts_once() {
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .filter(|obj| obj.is_token && obj.name == "Gremlin" && obj.id != earlier)
+        .filter(|obj| obj.is_token && obj.name == "Gremlin Token" && obj.id != earlier)
         .collect();
     // Reach-guard: the trigger made exactly one new Gremlin.
     assert_eq!(spawned.len(), 1, "exactly one new Gremlin");

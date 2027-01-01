@@ -2305,7 +2305,7 @@ fn chained_etb(shape: ChainedEtb, fate: HostFate) -> EtbOutcome {
         treasures: s
             .battlefield
             .iter()
-            .filter(|id| s.objects[id].is_token && s.objects[id].name == "Treasure")
+            .filter(|id| s.objects[id].is_token && s.objects[id].name == "Treasure Token")
             .count(),
         counters: s.objects[&host]
             .counters(Reader::Outside)

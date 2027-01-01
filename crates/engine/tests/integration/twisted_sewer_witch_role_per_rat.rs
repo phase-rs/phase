@@ -43,7 +43,7 @@ fn twisted_sewer_witch_attaches_one_wicked_role_to_each_rat() {
         .iter()
         .find(|id| {
             let obj = &state.objects[*id];
-            obj.is_token && obj.name == "Rat"
+            obj.is_token && obj.name == "Rat Token"
         })
         .expect("the enters trigger creates a Rat token");
 

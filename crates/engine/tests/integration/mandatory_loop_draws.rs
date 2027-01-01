@@ -4072,7 +4072,9 @@ pub(crate) fn accepted_take(offered: &GameState, n: u32, leg: &str) -> (GameStat
 fn goblin_tokens_created(events: &[GameEvent]) -> usize {
     events
         .iter()
-        .filter(|event| matches!(event, GameEvent::TokenCreated { name, .. } if name == "Goblin"))
+        .filter(
+            |event| matches!(event, GameEvent::TokenCreated { name, .. } if name == "Goblin Token"),
+        )
         .count()
 }
 
@@ -8004,7 +8006,11 @@ fn a_die_roll_whose_unrolled_results_open_a_choice_is_offered_a_count() {
             TargetRef::Player(_) => None,
         })
         .collect();
-    for name in ["Dee Kay, Finder of the Lost", "Swarming Goblins", "Goblin"] {
+    for name in [
+        "Dee Kay, Finder of the Lost",
+        "Swarming Goblins",
+        "Goblin Token",
+    ] {
         assert!(legal.contains(&name), "{leg}: {name} in {legal:?}");
     }
     let target = selection.current_legal_targets.first().cloned();

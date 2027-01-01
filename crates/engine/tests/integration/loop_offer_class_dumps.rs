@@ -74,7 +74,9 @@ fn untapped_saprolings(state: &GameState) -> Vec<ObjectId> {
         .copied()
         .filter(|id| {
             let object = &state.objects[id];
-            object.name == "Saproling" && object.controller == P0 && !object.tapped
+            object.card_types.subtypes.iter().any(|s| s == "Saproling")
+                && object.controller == P0
+                && !object.tapped
         })
         .collect()
 }

@@ -1106,7 +1106,7 @@ fn elderspell_counts_destroyed_planeswalkers_and_offers_only_own_planeswalkers()
 
 const BRUDICLAD_ORACLE: &str = "Creature tokens you control have haste.\nAt the beginning of combat on your turn, create a 2/1 blue Phyrexian Myr artifact creature token. Then you may choose a token you control. If you do, each other token you control becomes a copy of that token.";
 const BRUDICLAD_NAME: &str = "Brudiclad, Telchor Engineer";
-const MYR_NAME: &str = "Phyrexian Myr";
+const MYR_NAME: &str = "Phyrexian Myr Token";
 
 struct BrudicladBoard {
     runner: GameRunner,
@@ -3518,7 +3518,7 @@ fn spell_copy_observer_triggers_once_when_a_concession_resumes_the_choice() {
             .filter(|object| {
                 object.zone == Zone::Battlefield
                     && object.controller == P0
-                    && object.name == "Treasure"
+                    && object.name == "Treasure Token"
             })
             .count()
     };

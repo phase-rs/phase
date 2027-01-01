@@ -168,7 +168,7 @@ fn citizen_count_from_state(state: &engine::types::game_state::GameState) -> usi
     state
         .objects
         .values()
-        .filter(|obj| obj.is_token && obj.zone == Zone::Battlefield && obj.name == "Citizen")
+        .filter(|obj| obj.is_token && obj.zone == Zone::Battlefield && obj.name == "Citizen Token")
         .count()
 }
 
@@ -210,7 +210,7 @@ fn halo_fountain_untap_cost_creates_token() {
         "the {{T}} source paid its own cost"
     );
     let token = outcome
-        .find_object(|obj| obj.is_token && obj.name == "Citizen")
+        .find_object(|obj| obj.is_token && obj.name == "Citizen Token")
         .expect("Halo Fountain created a Citizen token");
     let token_ref = &outcome.state().objects[&token];
     assert!(token_ref.zone == Zone::Battlefield);

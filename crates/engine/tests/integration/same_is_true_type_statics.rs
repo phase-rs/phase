@@ -595,7 +595,7 @@ fn biotransference_casts_a_creature_spell_as_an_artifact() {
         "Biotransference must create exactly one token"
     );
     let token = tokens[0];
-    assert_eq!(token.name, "Necron Warrior");
+    assert_eq!(token.name, "Necron Warrior Token");
     assert_eq!(token.power(Reader::Outside), Some(2));
     assert_eq!(token.toughness(Reader::Outside), Some(2));
     assert_eq!(token.color, vec![ManaColor::Black]);

@@ -89,7 +89,7 @@ fn soul_warden_destroyed_by_martial_coup_saw_the_soldiers_enter() {
     runner.cast(coup).x(5).resolve();
 
     assert_eq!(
-        tokens_named(&runner, P0, "Soldier").len(),
+        tokens_named(&runner, P0, "Soldier Token").len(),
         5,
         "reach: instruction 1 created five Soldiers"
     );
@@ -122,7 +122,7 @@ fn soul_warden_destroyed_before_the_horror_enters_does_not_see_it() {
 
     runner.cast(rebirth).resolve();
 
-    let horrors = tokens_named(&runner, P0, "Phyrexian Horror");
+    let horrors = tokens_named(&runner, P0, "Phyrexian Horror Token");
     assert_eq!(horrors.len(), 1, "reach: the Horror entered after the wipe");
     assert_eq!(
         runner.state().objects[&horrors[0]].power(Reader::Outside),
@@ -176,7 +176,7 @@ fn soul_warden_exiled_by_the_same_wipe_does_not_see_its_zombies() {
         "reach: Kalitas exiled Soul Warden instead"
     );
     assert_eq!(
-        tokens_named(&runner, P0, "Zombie").len(),
+        tokens_named(&runner, P0, "Zombie Token").len(),
         2,
         "reach: each replaced death created a Zombie"
     );
@@ -223,7 +223,7 @@ fn bone_miser_sacrificed_by_smallpox_saw_the_discard() {
         "reach: the next instruction sacrificed Bone Miser"
     );
     assert_eq!(
-        tokens_named(&runner, P0, "Zombie").len(),
+        tokens_named(&runner, P0, "Zombie Token").len(),
         1,
         "Bone Miser triggered on the discard before it was sacrificed"
     );
@@ -249,7 +249,7 @@ fn bone_miser_sacrificed_by_smallpox_saw_an_unprompted_discard() {
     assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&miser].zone, Zone::Graveyard);
     assert_eq!(
-        tokens_named(&runner, P0, "Zombie").len(),
+        tokens_named(&runner, P0, "Zombie Token").len(),
         1,
         "Bone Miser triggered on the discard before it was sacrificed"
     );
@@ -882,7 +882,7 @@ fn soul_warden_bounced_after_the_gift_fish_entered_saw_it() {
     assert!(
         runner.state().battlefield.iter().any(|id| {
             let object = &runner.state().objects[id];
-            object.name == "Fish" && object.controller == P1
+            object.name == "Fish Token" && object.controller == P1
         }),
         "reach: P1 received the gift Fish"
     );
@@ -1034,7 +1034,7 @@ fn kalitas_replacement_inside_a_two_target_destroy_is_not_seen_by_the_other_vict
 
     assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
     assert_eq!(runner.state().objects[&warden].zone, Zone::Exile);
-    assert_eq!(tokens_named(&runner, P0, "Zombie").len(), 2);
+    assert_eq!(tokens_named(&runner, P0, "Zombie Token").len(), 2);
     assert_eq!(runner.life(P0), 15, "reach: the next instruction resolved");
     assert!(counters.in_instruction_cuts > 0);
     assert_eq!(counters.unstamped_departures, 0);
@@ -1093,7 +1093,7 @@ fn diaochan_then_chain_keeps_the_first_destruction_visible() {
 
     assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
     assert_eq!(runner.state().objects[&warden].zone, Zone::Exile);
-    assert_eq!(tokens_named(&runner, P0, "Zombie").len(), 2);
+    assert_eq!(tokens_named(&runner, P0, "Zombie Token").len(), 2);
     assert_eq!(
         counters.in_instruction_cuts, 0,
         "the Warden's own Zombie entered after it left"
@@ -1287,7 +1287,7 @@ fn mass_exile_of_tokens_with_a_live_leaves_observer_collects_once() {
     let mut runner = scenario.build();
     add_mana(&mut runner, P0, &[ManaType::White], 1);
     runner.cast(alarm).resolve();
-    let tokens = tokens_named(&runner, P0, "Soldier");
+    let tokens = tokens_named(&runner, P0, "Soldier Token");
     assert_eq!(tokens.len(), 2, "reach: Raise the Alarm made two Soldiers");
 
     perf_counters::reset();
@@ -1365,7 +1365,7 @@ fn kalitas_inside_decimate_is_not_seen_by_the_creature_destroyed_in_the_same_sen
     assert_eq!(runner.state().objects[&enchantment].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&forest].zone, Zone::Graveyard);
     assert_eq!(
-        tokens_named(&runner, P0, "Zombie").len(),
+        tokens_named(&runner, P0, "Zombie Token").len(),
         2,
         "reach: each replaced death created a Zombie"
     );
@@ -1527,7 +1527,7 @@ fn barter_in_blood_choice_completion_is_one_instruction_for_kalitas_zombies() {
         "reach: P1 kept the creature it did not choose"
     );
     assert_eq!(
-        tokens_named(&runner, P0, "Zombie").len(),
+        tokens_named(&runner, P0, "Zombie Token").len(),
         2,
         "reach: each replaced death created a Zombie"
     );
@@ -1589,7 +1589,7 @@ fn decimate_slot_after_a_replacement_choice_does_not_see_the_earlier_slots_zombi
     );
     assert_eq!(runner.state().objects[&forest].zone, Zone::Exile);
     assert_eq!(
-        tokens_named(&runner, P0, "Zombie").len(),
+        tokens_named(&runner, P0, "Zombie Token").len(),
         1,
         "reach: Kalitas replaced the Bears' death (P1 chose it at the prompt)"
     );

@@ -1213,6 +1213,44 @@ describe("useCardImage", () => {
     useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
   });
 
+  it.each([
+    { cardName: "Octopus", faceName: "", key: "octopus" },
+    { cardName: "Octopus Token", faceName: "", key: "octopus" },
+    { cardName: "Token", faceName: "", key: "token" },
+    { cardName: "Octopus Token", faceName: "Octopus Token", key: "octopus token" },
+  ])("asks installed packs for a $cardName with face_name '$faceName' as '$key'", async ({ cardName, faceName, key }) => {
+    const { decodeCandidateKey } = await import("../../services/visualPacks/candidateKeys.ts");
+    const resolve = vi.fn(async (_: { groups: Array<{ requested: string[] }> }) => ({
+      revision: "0",
+      sources: installedSources("installed-token"),
+    }));
+    vi.doMock("../../services/visualPacks/repository.ts", () => ({
+      visualPackRepository: { currentRevision: () => "0", subscribe: () => () => {}, resolve },
+    }));
+    mockNoRemoteScryfall();
+
+    const { useConnectivityStore } = await import("../../stores/connectivityStore.ts");
+    useConnectivityStore.setState({ forcedOffline: true, browserOnline: true });
+    const { useCardImage } = await import("../useCardImage.ts");
+    const { result } = renderHook(() => useCardImage(cardName, {
+      isToken: true,
+      tokenImageRef: {
+        scryfall_id: "",
+        scryfall_oracle_id: "11111111-1111-4111-8111-111111111111",
+        face_name: faceName,
+        preset_id: "",
+      },
+    }));
+
+    await waitFor(() => expect(result.current.src).toBe("installed-token"));
+    const keys = resolve.mock.calls[0][0].groups.map((group) => decodeCandidateKey(group.requested[0]));
+    const oracle = keys.find(([kind]) => kind === "oracle_face");
+    const name = keys.find(([kind]) => kind === "name_face");
+    expect(oracle?.[1][1]).toBe(key);
+    expect(name?.[1][0]).toBe(key);
+    useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
+  });
+
   it("uses normalized name-only semantics from Deck Catalog before remote metadata", async () => {
     const { decodeCandidateKey } = await import("../../services/visualPacks/candidateKeys.ts");
     const resolve = vi.fn(async ({ groups }: {

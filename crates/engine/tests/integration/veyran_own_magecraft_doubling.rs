@@ -526,7 +526,7 @@ fn echoes_of_eternity_doubles_a_colorless_spells_cast_trigger() {
         .state()
         .battlefield
         .iter()
-        .filter(|id| runner.state().objects[id].name == "Eldrazi")
+        .filter(|id| runner.state().objects[id].name == "Eldrazi Token")
         .count();
     assert_eq!(tokens, 2, "the spell's cast trigger is doubled");
 }
@@ -615,7 +615,7 @@ fn the_fish_brewer_does_not_double_its_own_enters_trigger() {
         .state()
         .battlefield
         .iter()
-        .filter(|id| runner.state().objects[id].name == "Fish")
+        .filter(|id| runner.state().objects[id].name == "Fish Token")
         .count();
     assert_eq!(runner.state().objects[&brewer].zone, Zone::Battlefield);
     assert_eq!(fish, 1, "one enters trigger, one Fish");
@@ -739,7 +739,7 @@ fn felix_five_boots_doubles_a_one_or_more_combat_damage_trigger() {
         .state()
         .battlefield
         .iter()
-        .filter(|id| runner.state().objects[id].name == "Treasure")
+        .filter(|id| runner.state().objects[id].name == "Treasure Token")
         .count();
     assert_eq!(treasures, 2);
 }
@@ -917,7 +917,7 @@ fn treasures_of(runner: &GameRunner, player: PlayerId) -> usize {
         .iter()
         .filter(|id| {
             let obj = &runner.state().objects[id];
-            obj.name == "Treasure" && obj.controller == player
+            obj.name == "Treasure Token" && obj.controller == player
         })
         .count()
 }

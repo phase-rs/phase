@@ -98,7 +98,7 @@ fn blessing_gained_during_the_draws_does_not_draw_again() {
         .state()
         .objects
         .values()
-        .filter(|o| o.zone == Zone::Battlefield && o.controller == P0 && o.name == "Treasure")
+        .filter(|o| o.zone == Zone::Battlefield && o.controller == P0 && o.name == "Treasure Token")
         .count();
     assert_eq!(treasures, 2);
     assert!(runner.state().city_blessing.contains(&P0));

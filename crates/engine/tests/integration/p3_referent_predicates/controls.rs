@@ -96,7 +96,7 @@ fn p3s2a_ctl_tainted_treats_food_iff_mv_4_or_less() {
             Zone::Graveyard,
             "reach guard: destroyed (MV {mvn})"
         );
-        assert_eq!(tokens_named(&r, "Food"), food, "MV {mvn}");
+        assert_eq!(tokens_named(&r, "Food Token"), food, "MV {mvn}");
     }
 }
 
@@ -148,7 +148,7 @@ fn p3s2a_ctl_seedship_impact_lander_iff_mv_2_or_less() {
             Zone::Graveyard,
             "reach guard: destroyed (MV {mvn})"
         );
-        assert_eq!(tokens_named(&r, "Lander"), lander, "MV {mvn}");
+        assert_eq!(tokens_named(&r, "Lander Token"), lander, "MV {mvn}");
     }
 }
 
@@ -187,7 +187,7 @@ fn p3s2a_ctl_brackish_blunder_map_iff_it_was_tapped() {
             Zone::Hand,
             "reach guard: returned (tapped {tapped})"
         );
-        assert_eq!(tokens_named(&r, "Map"), maps, "tapped {tapped}");
+        assert_eq!(tokens_named(&r, "Map Token"), maps, "tapped {tapped}");
     }
 }
 

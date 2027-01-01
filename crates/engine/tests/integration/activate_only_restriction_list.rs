@@ -170,7 +170,7 @@ fn astartes_tokens(state: &GameState) -> usize {
             obj.zone == Zone::Battlefield
                 && obj.controller == P0
                 && obj.is_token
-                && obj.name == "Astartes Warrior"
+                && obj.name == "Astartes Warrior Token"
         })
         .count()
 }

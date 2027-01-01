@@ -2151,7 +2151,7 @@ mod tests {
             .battlefield
             .iter()
             .filter_map(|id| state.objects.get(id))
-            .filter(|object| object.is_token && object.name == "Soldier")
+            .filter(|object| object.is_token && object.name == "Soldier Token")
             .map(|object| (object.owner, object.controller))
             .collect();
         assert_eq!(

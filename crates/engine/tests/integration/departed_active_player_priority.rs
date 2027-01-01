@@ -1045,7 +1045,9 @@ fn first_priority_and_goblins(
     let goblins = state
         .battlefield
         .iter()
-        .filter(|id| state.objects[*id].name == "Goblin" && state.objects[*id].controller == P0)
+        .filter(|id| {
+            state.objects[*id].name == "Goblin Token" && state.objects[*id].controller == P0
+        })
         .count();
     (first, goblins)
 }
@@ -1798,7 +1800,7 @@ fn each_players_upkeep_triggers_once_when_it_does_not_refer_to_that_player() {
     );
     assert_eq!(stacked_for(&stacked, "Verdant Kraken"), [None]);
     assert_eq!(stacked_for(&stacked, "The Cobra King"), [None]);
-    assert_eq!(battlefield_named(state, "Forest Tentacle"), 1);
+    assert_eq!(battlefield_named(state, "Forest Tentacle Token"), 1);
     assert_eq!(battlefield_named(state, "Cobra Coil"), 1);
 }
 

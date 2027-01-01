@@ -121,10 +121,9 @@ fn count_saprolings(state: &GameState, who: PlayerId) -> usize {
         .battlefield
         .iter()
         .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|o| o.controller == who && o.name == "Saproling")
+            state.objects.get(id).is_some_and(|o| {
+                o.controller == who && o.card_types.subtypes.iter().any(|s| s == "Saproling")
+            })
         })
         .count()
 }
@@ -240,10 +239,11 @@ fn drive_wb_until_offer(mut state: GameState) -> GameState {
             .battlefield
             .iter()
             .find(|id| {
-                state
-                    .objects
-                    .get(id)
-                    .is_some_and(|o| o.controller == P0 && o.name == "Saproling" && !o.tapped)
+                state.objects.get(id).is_some_and(|o| {
+                    o.controller == P0
+                        && o.card_types.subtypes.iter().any(|s| s == "Saproling")
+                        && !o.tapped
+                })
             })
             .copied()
             .expect("multi-cycle arm: an untapped P0 Saproling to convoke");
@@ -481,7 +481,9 @@ fn dumped_gate_board_is_the_configuration_the_arms_assume() {
     );
     let fodder = state.objects.get(&FODDER).expect("fodder present");
     assert!(
-        fodder.name == "Saproling" && fodder.controller == P0 && !fodder.tapped,
+        fodder.card_types.subtypes.iter().any(|s| s == "Saproling")
+            && fodder.controller == P0
+            && !fodder.tapped,
         "fixture precondition: {FODDER:?} is an untapped P0 fodder Saproling"
     );
 }

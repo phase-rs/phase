@@ -376,7 +376,7 @@ fn shark_typhoon_cycled_under_rest_in_peace_reads_x() {
         .objects
         .values()
         .filter(|object| {
-            object.zone == Zone::Battlefield && object.is_token && object.name == "Shark"
+            object.zone == Zone::Battlefield && object.is_token && object.name == "Shark Token"
         })
         .collect();
     // Shark Typhoon's 2020-04-17 ruling ties the Shark's size to the X chosen for cycling.
@@ -521,7 +521,7 @@ fn decline_drake_haven(runner: &mut GameRunner, haven: ObjectId) {
         .state()
         .objects
         .values()
-        .any(|object| object.is_token && object.name == "Drake"));
+        .any(|object| object.is_token && object.card_types.subtypes.iter().any(|s| s == "Drake")));
 }
 
 fn order_self_cycle_and_drake_haven(with_targets: bool, order: [usize; 2]) {

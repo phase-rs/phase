@@ -178,7 +178,7 @@ impl Board {
         self.runner.cast(self.alarm).resolve();
         let state = self.runner.state();
         let soldiers = state.last_created_token_ids.clone();
-        assert_eq!(names(state, &soldiers), ["Soldier", "Soldier"]);
+        assert_eq!(names(state, &soldiers), ["Soldier Token", "Soldier Token"]);
         soldiers
     }
 

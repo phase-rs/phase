@@ -672,7 +672,7 @@ fn firecat_blitz_flashback_sacrifices_chosen_mountains_for_hasty_cats() {
         }
         for id in &cats {
             assert_eq!(r.state().objects[id].controller, P0);
-            assert_eq!(r.state().objects[id].name, "Elemental Cat");
+            assert_eq!(r.state().objects[id].name, "Elemental Cat Token");
         }
         // CR 702.10b: The new Cats can attack immediately.
         pass_to(&mut r, Phase::DeclareAttackers);

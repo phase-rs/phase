@@ -198,7 +198,7 @@ fn flocking_requires_the_player_and_expires_at_cleanup() {
             .count(),
         1
     );
-    let ids = tokens(&r, "Elemental");
+    let ids = tokens(&r, "Elemental Token");
     assert_eq!(assignments(&r, &ids, spell), [P1, P1, P2, P2]);
     let attacks: Vec<_> = ids
         .iter()
@@ -251,7 +251,7 @@ fn flocking_creates_a_pair_for_each_opposing_head() {
     settled(&r);
     // CR 102.3: P1 is a teammate, while P2 and P3 are separate opponents.
     assert_eq!(
-        assignments(&r, &tokens(&r, "Elemental"), spell),
+        assignments(&r, &tokens(&r, "Elemental Token"), spell),
         [P2, P2, P3, P3]
     );
 }
@@ -262,7 +262,7 @@ fn a_departed_defender_frees_only_its_own_pair() {
     let mut r = s.build();
     cast_flocking(&mut r, spell);
     settled(&r);
-    let ids = tokens(&r, "Elemental");
+    let ids = tokens(&r, "Elemental Token");
     assert_eq!(assignments(&r, &ids, spell), [P1, P1, P2, P2]);
     let (free, bound): (Vec<_>, Vec<_>) = ids
         .into_iter()
@@ -303,10 +303,13 @@ fn order(r: &mut GameRunner, first: &str, other: &str) {
 #[test]
 fn doubled_appended_and_substituted_tokens_keep_their_player() {
     for (replacements, expected) in [
-        (&[LIVES][..], &[("Elemental", 4)][..]),
-        (&[CHATTERFANG][..], &[("Elemental", 2), ("Squirrel", 2)][..]),
-        (&[VISITATION][..], &[("Angel", 2)][..]),
-        (&[CHATTERFANG, VISITATION][..], &[("Angel", 4)][..]),
+        (&[LIVES][..], &[("Elemental Token", 4)][..]),
+        (
+            &[CHATTERFANG][..],
+            &[("Elemental Token", 2), ("Squirrel Token", 2)][..],
+        ),
+        (&[VISITATION][..], &[("Angel Token", 2)][..]),
+        (&[CHATTERFANG, VISITATION][..], &[("Angel Token", 4)][..]),
     ] {
         let (mut s, spell) = flocking_board();
         for name in replacements {
@@ -429,8 +432,8 @@ fn allenals_soldier_must_attack_the_chosen_opponent() {
     let mut events = cast_flocking(&mut r, spell);
     assert_eq!(creations_finished(&events, spell), 0);
     let soldier = required_defender_prompt(&r, &[P1, P2]);
-    assert_eq!(tokens(&r, "Soldier"), [soldier]);
-    let elements = tokens(&r, "Elemental");
+    assert_eq!(tokens(&r, "Soldier Token"), [soldier]);
+    let elements = tokens(&r, "Elemental Token");
     assert_eq!(elements.len(), 4);
     assert!(r.act(choose_defender(P0)).is_err());
     reload(&mut r);
@@ -490,7 +493,7 @@ fn doubled_soldiers_choose_independently() {
     let first = required_defender_prompt(&r, &[P1, P2]);
     r.act(choose_defender(P2)).unwrap();
     let second = required_defender_prompt(&r, &[P1, P2]);
-    assert_eq!(tokens(&r, "Soldier"), [first, second]);
+    assert_eq!(tokens(&r, "Soldier Token"), [first, second]);
     assert_eq!(assigned(&r, first, spell, Duration::UntilEndOfTurn), P2);
     reload(&mut r);
     assert_eq!(required_defender_prompt(&r, &[P1, P2]), second);
@@ -499,7 +502,7 @@ fn doubled_soldiers_choose_independently() {
     assert_eq!(assignments(&r, &[first], spell), [P2]);
     assert_eq!(assignments(&r, &[second], spell), [P1]);
     assert_eq!(
-        assignments(&r, &tokens(&r, "Elemental"), spell),
+        assignments(&r, &tokens(&r, "Elemental Token"), spell),
         [P1, P1, P1, P1, P2, P2, P2, P2]
     );
 }
@@ -546,8 +549,8 @@ fn conceding_at_the_soldiers_choice_finishes_the_spell() {
     assert!(r.state().resolution_stack.is_empty());
     assert!(r.state().resolving_stack_entry.is_none());
     assert!(r.state().unsettled_entry_batch_events.is_empty());
-    assert!(tokens(&r, "Soldier").is_empty());
-    assert!(tokens(&r, "Elemental").is_empty());
+    assert!(tokens(&r, "Soldier Token").is_empty());
+    assert!(tokens(&r, "Elemental Token").is_empty());
     no_effect_on_a_missing_object(&r);
     // CR 603.2 + CR 603.6a: all five entered before the choice, so each one triggered.
     assert_eq!(r.state().players[1].life, life + 5);
@@ -572,14 +575,14 @@ fn cutpurse_controller_conceding_at_the_soldiers_choice_resumes_the_spell() {
 
     cast_flocking(&mut r, spell);
     let soldier = required_defender_prompt_for(&r, P1, &[P1, P2, P3]);
-    assert_eq!(tokens(&r, "Soldier"), [soldier]);
+    assert_eq!(tokens(&r, "Soldier Token"), [soldier]);
     assert_eq!(r.state().objects[&soldier].owner, P1);
-    assert_eq!(tokens(&r, "Elemental").len(), 6);
+    assert_eq!(tokens(&r, "Elemental Token").len(), 6);
 
     let result = r.act(GameAction::Concede { player_id: P1 }).unwrap();
     assert!(r.state().players[1].is_eliminated);
-    assert!(tokens(&r, "Soldier").is_empty());
-    assert!(tokens(&r, "Elemental").is_empty());
+    assert!(tokens(&r, "Soldier Token").is_empty());
+    assert!(tokens(&r, "Elemental Token").is_empty());
     assert_eq!(creations_finished(&result.events, spell), 1);
     settled(&r);
     assert!(matches!(
@@ -700,7 +703,14 @@ fn one_or_more_and_individual_observers_see_one_instruction_even_across_reload()
             }
         }
         assert_eq!(finished, 1);
-        let ids = tokens(&r, if copies { "Voice of All" } else { "Elemental" });
+        let ids = tokens(
+            &r,
+            if copies {
+                "Voice of All"
+            } else {
+                "Elemental Token"
+            },
+        );
         assert_eq!(assignments(&r, &ids, spell), [P1, P1, P2, P2]);
         assert_ledger(&r, &ids);
         if let Some((prefix, first)) = committed {
@@ -911,7 +921,7 @@ fn city(players: u8, replacements: &[(PlayerId, &str)]) -> (GameRunner, ObjectId
         mana(&mut r, ManaType::White, 2);
         r.cast(spell).resolve();
         settled(&r);
-        assert_eq!(tokens(&r, "Soldier").len(), 2);
+        assert_eq!(tokens(&r, "Soldier Token").len(), 2);
     }
     let face = shared_card_db().unwrap().get_face_by_name(CITY).unwrap();
     let state = r.state_mut();
@@ -944,14 +954,14 @@ fn daleks_gain_haste_and_only_controlled_daleks_are_sacrificed() {
     for transfer in [false, true] {
         let (mut r, plane, donate) = city(3, &[]);
         settled(&r);
-        let ids = tokens(&r, "Dalek");
+        let ids = tokens(&r, "Dalek Token");
         assert_eq!(assignments(&r, &ids, plane), [P1, P2]);
         for id in &ids {
             let token = &r.state().objects[id];
             assert!(token.has_keyword(&Keyword::Menace));
             assert!(!token.base_keywords.contains(&Keyword::Haste));
         }
-        let soldiers = tokens(&r, "Soldier");
+        let soldiers = tokens(&r, "Soldier Token");
         assert_eq!(soldiers.len(), 2);
         if transfer {
             mana(&mut r, ManaType::Blue, 3);
@@ -980,10 +990,10 @@ fn daleks_gain_haste_and_only_controlled_daleks_are_sacrificed() {
         settled(&r);
         // CR 701.21a: only a permanent still controlled by the sacrificing player can be sacrificed.
         assert_eq!(
-            tokens(&r, "Dalek"),
+            tokens(&r, "Dalek Token"),
             if transfer { vec![ids[0]] } else { vec![] }
         );
-        assert_eq!(tokens(&r, "Soldier"), soldiers);
+        assert_eq!(tokens(&r, "Soldier Token"), soldiers);
     }
 }
 
@@ -991,8 +1001,8 @@ fn daleks_gain_haste_and_only_controlled_daleks_are_sacrificed() {
 fn a_single_opponents_additional_thopter_must_attack_too() {
     let (mut r, plane, _) = city(2, &[(P0, "Stridehangar Automaton")]);
     settled(&r);
-    let daleks = tokens(&r, "Dalek");
-    let thopters = tokens(&r, "Thopter");
+    let daleks = tokens(&r, "Dalek Token");
+    let thopters = tokens(&r, "Thopter Token");
     assert_eq!(assignments(&r, &daleks, plane), [P1]);
     assert_eq!(assignments(&r, &thopters, plane), [P1]);
     r.advance_to_combat();
@@ -1010,7 +1020,7 @@ fn a_single_opponents_additional_thopter_must_attack_too() {
 fn daleks_halve_by_kind_and_keep_an_original_player() {
     let (r, plane, _) = city(4, &[(P1, HALF)]);
     settled(&r);
-    let players = assignments(&r, &tokens(&r, "Dalek"), plane);
+    let players = assignments(&r, &tokens(&r, "Dalek Token"), plane);
     assert_eq!(players.len(), 1);
     assert!([P1, P2, P3].contains(&players[0]));
     // CR 616.1: with two opponents only the defenders distinguish the orders.
@@ -1020,7 +1030,7 @@ fn daleks_halve_by_kind_and_keep_an_original_player() {
             order(&mut r, first, second);
             r.advance_until_stack_empty();
             settled(&r);
-            let players = assignments(&r, &tokens(&r, "Dalek"), plane);
+            let players = assignments(&r, &tokens(&r, "Dalek Token"), plane);
             if first == HALF {
                 assert_eq!(players.len(), 2);
                 assert!(opponents.contains(&players[0]));
@@ -1051,14 +1061,14 @@ fn gift() -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId) {
     r.advance_to_phase(Phase::PreCombatMain);
     r.advance_until_stack_empty();
     settled(&r);
-    assert_eq!(tokens(&r, "Horror").len(), 2);
+    assert_eq!(tokens(&r, "Horror Token").len(), 2);
     (r, scheme, assault, duplicate, donate)
 }
 
 #[test]
 fn horrors_keep_their_designation_in_extra_combats_and_later_turns() {
     let (mut r, scheme, assault, _, _) = gift();
-    let ids = tokens(&r, "Horror");
+    let ids = tokens(&r, "Horror Token");
     let attacks: Vec<_> = ids
         .iter()
         .map(|&id| {
@@ -1091,7 +1101,7 @@ fn horrors_keep_their_designation_in_extra_combats_and_later_turns() {
         );
     }
     r.advance_to_combat();
-    let all: Vec<_> = tokens(&r, "Horror")
+    let all: Vec<_> = tokens(&r, "Horror Token")
         .into_iter()
         .map(|id| {
             (
@@ -1112,14 +1122,14 @@ fn horrors_keep_their_designation_in_extra_combats_and_later_turns() {
 #[test]
 fn a_horrors_requirement_survives_control_change_but_is_not_copied() {
     let (mut r, scheme, _, duplicate, donate) = gift();
-    let originals = tokens(&r, "Horror");
+    let originals = tokens(&r, "Horror Token");
     let id = originals[0];
     let player = assigned(&r, id, scheme, Duration::Permanent);
     mana(&mut r, ManaType::Blue, 3);
     r.cast(duplicate).target_object(id).resolve();
     settled(&r);
     // CR 707.2: the copy has the Horror's characteristics, without the instruction.
-    let all = tokens(&r, "Horror");
+    let all = tokens(&r, "Horror Token");
     assert_eq!(all.len(), 3);
     let copy = *all.iter().find(|id| !originals.contains(id)).unwrap();
     no_requirement(&r, copy);

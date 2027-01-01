@@ -126,13 +126,13 @@ fn benevolent_offering_allows_choosing_the_same_opponent_twice() {
         .state()
         .objects
         .values()
-        .filter(|o| o.controller == P0 && o.name == "Spirit")
+        .filter(|o| o.controller == P0 && o.name == "Spirit Token")
         .count();
     let p1_spirits = runner
         .state()
         .objects
         .values()
-        .filter(|o| o.controller == P1 && o.name == "Spirit")
+        .filter(|o| o.controller == P1 && o.name == "Spirit Token")
         .count();
     assert_eq!(p0_spirits, 3, "the caster must control three Spirit tokens");
     assert_eq!(

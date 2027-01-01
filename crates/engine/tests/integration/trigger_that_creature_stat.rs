@@ -195,7 +195,7 @@ fn monkey_cage_creates_monkeys_for_the_entering_creatures_mana_value() {
     runner.cast(entrant).resolve();
     pass_to_prompt_or_completion(&mut runner);
     assert_eq!(runner.state().objects[&cage].zone, Zone::Graveyard);
-    assert_eq!(token_count(&runner, "Monkey"), 3);
+    assert_eq!(token_count(&runner, "Monkey Token"), 3);
     assert_finished(&runner);
 }
 
@@ -610,14 +610,14 @@ fn enter_face_down_then_blink(is_radagast: bool) {
         ));
     } else {
         assert_eq!(runner.state().objects[&source].zone, Zone::Graveyard);
-        assert_eq!(token_count(&runner, "Monkey"), 2);
+        assert_eq!(token_count(&runner, "Monkey Token"), 2);
         assert_eq!(runner.state().stack.len(), 1);
     }
     pass_to_prompt_or_completion(&mut runner);
     if is_radagast {
         assert_eq!(runner.state().objects[&eligible].zone, Zone::Library);
     } else {
-        assert_eq!(token_count(&runner, "Monkey"), 2);
+        assert_eq!(token_count(&runner, "Monkey Token"), 2);
     }
     assert_finished(&runner);
 }
@@ -741,9 +741,9 @@ fn monkey_cage_reads_original_clone_mana_value_after_cloudshift() {
     let mut runner = clone_then_cloudshift(scenario, &[]);
     runner.pass_both_players();
     assert_eq!(runner.state().objects[&cage].zone, Zone::Graveyard);
-    assert_eq!(token_count(&runner, "Monkey"), 5);
+    assert_eq!(token_count(&runner, "Monkey Token"), 5);
     runner.pass_both_players();
-    assert_eq!(token_count(&runner, "Monkey"), 8);
+    assert_eq!(token_count(&runner, "Monkey Token"), 8);
     assert_finished(&runner);
 }
 
@@ -926,6 +926,6 @@ fn one_with_the_kami_counts_the_enchanted_creatures_power() {
         Some(AttachTarget::Object(host))
     );
     runner.cast(spell).target_object(host).resolve();
-    assert_eq!(token_count(&runner, "Spirit"), 4);
+    assert_eq!(token_count(&runner, "Spirit Token"), 4);
     assert_finished(&runner);
 }

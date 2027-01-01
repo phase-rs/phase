@@ -509,7 +509,7 @@ fn iroh_three_player_handoff_gives_bear_and_countered_ally() {
 
     assert_eq!(runner.state().objects[&bear].controller, P2);
     assert_eq!(runner.state().objects[&bear].owner, P0);
-    let allies = tokens_named(&runner, "Ally");
+    let allies = tokens_named(&runner, "Ally Token");
     assert_eq!(allies.len(), 1, "exactly one Ally token");
     assert_eq!(runner.state().objects[&allies[0]].controller, P0);
     assert_eq!(p1p1_count(&runner, allies[0]), 1);
@@ -587,7 +587,7 @@ fn iroh_illegal_recipient_does_nothing() {
     // P1 was available the whole time yet receives nothing: no fallback.
     assert_eq!(runner.state().objects[&bear].controller, P0);
     assert!(
-        tokens_named(&runner, "Ally").is_empty(),
+        tokens_named(&runner, "Ally Token").is_empty(),
         "no Ally without a real handoff"
     );
     assert_priority_and_empty_stack(&runner, "R2");
@@ -1914,7 +1914,7 @@ fn curator_triggers_when_a_discover_stops_at_a_choice_after_its_cast_is_undone()
         ] {
             runner.act(action).expect("P2 creates Cats instead");
         }
-        assert_eq!(tokens_named(&runner, "Cat").len(), 8);
+        assert_eq!(tokens_named(&runner, "Cat Token").len(), 8);
         if leyline == P1 {
             runner
                 .act(GameAction::ChooseReplacement { index: 0 })
@@ -2448,7 +2448,7 @@ fn iroh_illegal_object_does_nothing() {
         "auto-declined infeasible GiveControl must run neither GiveControl nor WhenYouDo: {events:?}"
     );
     assert!(
-        tokens_named(&runner, "Ally").is_empty(),
+        tokens_named(&runner, "Ally Token").is_empty(),
         "no Ally without a handed object"
     );
     assert_priority_and_empty_stack(&runner, "R16");
@@ -3717,7 +3717,7 @@ fn current_iroh_target_prompt_and_optional_choice_restore_untouched() {
     let offered = settle_with_optional(&mut runner, true);
     assert!(offered, "the restored optional choice is still offered");
     assert_eq!(runner.state().objects[&forest].controller, P2);
-    let allies = tokens_named(&runner, "Ally");
+    let allies = tokens_named(&runner, "Ally Token");
     assert_eq!(allies.len(), 1, "the reflexive trigger creates the Ally");
     assert_eq!(runner.state().objects[&allies[0]].controller, P0);
 }

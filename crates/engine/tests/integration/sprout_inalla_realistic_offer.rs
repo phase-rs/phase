@@ -71,10 +71,9 @@ fn count_saprolings(state: &GameState, who: PlayerId) -> usize {
         .battlefield
         .iter()
         .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|o| o.controller == who && o.name == "Saproling")
+            state.objects.get(id).is_some_and(|o| {
+                o.controller == who && o.card_types.subtypes.iter().any(|s| s == "Saproling")
+            })
         })
         .count()
 }
@@ -125,7 +124,7 @@ fn sprout_inalla_realistic_offer_fires() {
         .get(&FODDER)
         .expect("fodder Saproling present");
     assert!(
-        f.name == "Saproling" && f.controller == P0 && !f.tapped,
+        f.card_types.subtypes.iter().any(|s| s == "Saproling") && f.controller == P0 && !f.tapped,
         "fixture precondition: {FODDER:?} is an untapped P0 fodder Saproling"
     );
     let before = count_saprolings(&state, P0);

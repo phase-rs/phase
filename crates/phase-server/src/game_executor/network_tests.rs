@@ -5671,7 +5671,7 @@ mod oversized_publication {
                 .battlefield
                 .iter()
                 .copied()
-                .find(|id| state.objects[id].name == "Treasure" && !state.objects[id].tapped)
+                .find(|id| state.objects[id].name == "Treasure Token" && !state.objects[id].tapped)
                 .expect("an untapped Treasure");
             let ability_index = mana_ability(state, treasure);
             act(

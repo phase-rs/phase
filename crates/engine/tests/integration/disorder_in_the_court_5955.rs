@@ -26,7 +26,7 @@ fn clue_count(runner: &engine::game::scenario::GameRunner) -> usize {
         .state()
         .objects
         .values()
-        .filter(|o| o.name == "Clue")
+        .filter(|o| o.name == "Clue Token")
         .count()
 }
 

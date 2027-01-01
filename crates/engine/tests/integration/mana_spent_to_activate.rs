@@ -35,7 +35,7 @@ ability, you may pay {2}. If you do, copy that ability. You may choose new targe
 
 fn add_treasure(scenario: &mut GameScenario) -> ObjectId {
     scenario
-        .add_artifact_from_oracle(P0, "Treasure", TREASURE)
+        .add_artifact_from_oracle(P0, "Treasure Token", TREASURE)
         .with_subtypes(vec!["Treasure"])
         .id()
 }
@@ -153,10 +153,14 @@ fn mr_house_makes_a_robot_per_high_roll_and_a_treasure_per_six() {
         saw_low |= results.iter().any(|r| *r < 4);
         saw_mid |= results.iter().any(|r| (4..6).contains(r));
         saw_six |= sixes > 0;
-        assert_eq!(named(&runner, "Robot"), high, "rolled {results:?}");
+        assert_eq!(named(&runner, "Robot Token"), high, "rolled {results:?}");
         // The four paying Treasures stay on the battlefield in this harness (the
         // mana floated from them); the new ones come from sixes.
-        assert_eq!(named(&runner, "Treasure"), 4 + sixes, "rolled {results:?}");
+        assert_eq!(
+            named(&runner, "Treasure Token"),
+            4 + sixes,
+            "rolled {results:?}"
+        );
         if saw_low && saw_mid && saw_six {
             return;
         }

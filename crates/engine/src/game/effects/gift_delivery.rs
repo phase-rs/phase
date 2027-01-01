@@ -137,9 +137,7 @@ fn deliver_card_draw(
 
 /// The token a gift hands over, in the shape the Oracle parser gives the same
 /// token ("create a Treasure token", "create a 1/1 blue Fish creature token").
-/// The Octopus differs in its name, which follows CR 111.4.
 struct GiftTokenBody {
-    name: &'static str,
     subtype: &'static str,
     power_toughness: i32,
     core_type: &'static str,
@@ -149,10 +147,9 @@ struct GiftTokenBody {
 
 impl GiftTokenBody {
     /// CR 111.10a + CR 111.10b: a predefined artifact token (Treasure, Food).
-    fn artifact(name: &'static str) -> Self {
+    fn artifact(subtype: &'static str) -> Self {
         Self {
-            name,
-            subtype: name,
+            subtype,
             power_toughness: 0,
             core_type: "Artifact",
             colors: Vec::new(),
@@ -161,14 +158,8 @@ impl GiftTokenBody {
     }
 
     /// CR 111.3: a blue creature token whose power equals its toughness.
-    fn blue_creature(
-        name: &'static str,
-        subtype: &'static str,
-        power_toughness: i32,
-        tapped: EtbTapState,
-    ) -> Self {
+    fn blue_creature(subtype: &'static str, power_toughness: i32, tapped: EtbTapState) -> Self {
         Self {
-            name,
             subtype,
             power_toughness,
             core_type: "Creature",
@@ -186,14 +177,9 @@ fn gift_token_body(token: GiftToken) -> GiftTokenBody {
         // CR 702.174d: "The chosen player creates a Food token."
         GiftToken::Food => GiftTokenBody::artifact("Food"),
         // CR 702.174f: "The chosen player creates a tapped 1/1 blue Fish creature token."
-        GiftToken::TappedFish => {
-            GiftTokenBody::blue_creature("Fish", "Fish", 1, EtbTapState::Tapped)
-        }
+        GiftToken::TappedFish => GiftTokenBody::blue_creature("Fish", 1, EtbTapState::Tapped),
         // CR 702.174i: "The chosen player creates an 8/8 blue Octopus creature token."
-        // CR 111.4: the effect gives it no name, so its name is its subtype plus "Token".
-        GiftToken::Octopus => {
-            GiftTokenBody::blue_creature("Octopus Token", "Octopus", 8, EtbTapState::Unspecified)
-        }
+        GiftToken::Octopus => GiftTokenBody::blue_creature("Octopus", 8, EtbTapState::Unspecified),
     }
 }
 
@@ -214,7 +200,8 @@ fn create_gift_token(
         Effect::Token {
             attack_requirement: None,
             enters_blocking: None,
-            name: token.name.to_string(),
+            // CR 111.4: no gift names its token; the subtype alone means that.
+            name: token.subtype.to_string(),
             power: PtValue::Fixed(token.power_toughness),
             toughness: PtValue::Fixed(token.power_toughness),
             types: vec![token.core_type.to_string(), token.subtype.to_string()],

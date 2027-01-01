@@ -1578,7 +1578,7 @@ mod tests {
     #[test]
     fn revealed_library_token_keeps_its_catalog_dies_trigger() {
         let ooze = reveal_preset_token(OOZE_PRESET_ID);
-        assert_eq!(ooze.name, "Ooze");
+        assert_eq!(ooze.name, "Ooze Token");
         let dies_triggers: Vec<_> = ooze
             .trigger_definitions
             .as_slice()
@@ -1603,7 +1603,7 @@ mod tests {
     #[test]
     fn revealed_vanilla_token_gains_no_triggers() {
         let zombie = reveal_preset_token(ZOMBIE_PRESET_ID);
-        assert_eq!(zombie.name, "Zombie");
+        assert_eq!(zombie.name, "Zombie Token");
         assert!(
             zombie.trigger_definitions.as_slice().is_empty(),
             "a vanilla token must gain no triggers, got: {:?}",

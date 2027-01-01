@@ -145,7 +145,9 @@ fn elemental_spectacle_counts_distinct_controlled_permanent_colors_for_tokens() 
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .filter(|obj| obj.is_token && obj.controller == PlayerId(0) && obj.name == "Elemental")
+        .filter(|obj| {
+            obj.is_token && obj.controller == PlayerId(0) && obj.name == "Elemental Token"
+        })
         .collect();
     assert_eq!(created_tokens.len(), 3);
     assert!(created_tokens.iter().all(|obj| {

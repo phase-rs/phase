@@ -1653,7 +1653,7 @@ fn taigam_exiles_a_card_merged_with_a_self_sacrificing_token() {
     let spawn = *state
         .battlefield
         .iter()
-        .find(|id| state.objects[id].name == "Eldrazi Spawn")
+        .find(|id| state.objects[id].name == "Eldrazi Spawn Token")
         .expect("Basking Broodscale made a token");
     b.mutate(gemrazer, spawn);
     assert_eq!(b.runner.state().objects[&spawn].name, "Gemrazer");

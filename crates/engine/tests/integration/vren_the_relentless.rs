@@ -70,7 +70,7 @@ fn rat_tokens(runner: &GameRunner) -> Vec<ObjectId> {
         .filter(|(_, object)| {
             object.zone == Zone::Battlefield
                 && object.is_token
-                && object.name.eq_ignore_ascii_case("Rat")
+                && object.name.eq_ignore_ascii_case("Rat Token")
         })
         .map(|(id, _)| *id)
         .collect()

@@ -586,7 +586,7 @@ fn norns_decree_stolen_single_attacker_still_draws_the_declaring_player() {
         .state()
         .objects
         .values()
-        .filter(|obj| obj.is_token && obj.name == "Soldier" && obj.tapped)
+        .filter(|obj| obj.is_token && obj.name == "Soldier Token" && obj.tapped)
         .count();
     assert_eq!(
         soldiers_attacking, 2,
@@ -822,7 +822,7 @@ fn geist_angel_token(runner: &mut GameRunner) -> ObjectId {
         .copied()
         .filter(|id| {
             let obj = &runner.state().objects[id];
-            obj.is_token && obj.name == "Angel" && obj.controller == P1 && obj.tapped
+            obj.is_token && obj.name == "Angel Token" && obj.controller == P1 && obj.tapped
         })
         .collect();
     assert_eq!(angels.len(), 1, "the Geist created one tapped Angel token");

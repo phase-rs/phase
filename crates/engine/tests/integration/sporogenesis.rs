@@ -14,7 +14,7 @@ fn saprolings(runner: &GameRunner) -> usize {
         .objects
         .values()
         .filter(|object| {
-            object.name == "Saproling"
+            object.name == "Saproling Token"
                 && object.is_token
                 && object.zone == Zone::Battlefield
                 && object.controller == P0

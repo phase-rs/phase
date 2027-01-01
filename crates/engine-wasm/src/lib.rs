@@ -10018,7 +10018,8 @@ mod restored_card_db_requirements_tests {
             !restored
                 .objects
                 .values()
-                .any(|object| object.zone == Zone::Battlefield && object.name == "Treasure"),
+                .any(|object| object.zone == Zone::Battlefield
+                    && object.card_types.subtypes.iter().any(|s| s == "Treasure")),
             "Hullbreacher stayed muted"
         );
         clear_game_state();

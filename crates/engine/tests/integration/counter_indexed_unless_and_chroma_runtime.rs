@@ -629,7 +629,7 @@ fn springjack_shepherd_creates_a_goat_per_white_symbol() {
         .battlefield
         .iter()
         .map(|id| &runner.state().objects[id])
-        .filter(|obj| obj.is_token && obj.name == "Goat")
+        .filter(|obj| obj.is_token && obj.name == "Goat Token")
         .collect();
     // Reach guard: the trigger resolved into real Goat tokens.
     assert!(!goats.is_empty(), "the ETB trigger must create Goats");

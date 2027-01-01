@@ -106,7 +106,7 @@ fn bear_count(runner: &GameRunner, player: PlayerId) -> usize {
             runner.state().objects.get(id).is_some_and(|object| {
                 object.controller == player
                     && object.is_token
-                    && object.name == "Bear"
+                    && object.name == "Bear Token"
                     && object.power(Reader::Outside) == Some(2)
                     && object.toughness(Reader::Outside) == Some(2)
             })

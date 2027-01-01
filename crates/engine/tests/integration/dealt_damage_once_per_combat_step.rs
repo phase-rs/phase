@@ -269,7 +269,7 @@ fn optional_nantuko_reloads_and_resumes_the_full_total() {
         runner
             .battlefield_names()
             .iter()
-            .filter(|name| *name == "Insect")
+            .filter(|name| *name == "Insect Token")
             .count(),
         5
     );
@@ -362,7 +362,7 @@ fn moonlight_hunt_still_sums_whole_event_thresholds() {
         runner
             .battlefield_names()
             .iter()
-            .filter(|name| *name == "Clue")
+            .filter(|name| *name == "Clue Token")
             .count(),
         1
     );
@@ -715,7 +715,7 @@ fn source_led_nested_ghoul_still_triggers_for_each_blocker() {
         runner
             .battlefield_names()
             .iter()
-            .filter(|name| *name == "Phyrexian Zombie")
+            .filter(|name| *name == "Phyrexian Zombie Token")
             .count(),
         2
     );

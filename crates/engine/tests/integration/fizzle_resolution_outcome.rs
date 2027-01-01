@@ -1436,7 +1436,7 @@ fn partial_and_zero_target_resolutions_remain_successful() {
             .state()
             .objects
             .values()
-            .any(|object| object.name == "Spirit" && object.zone == Zone::Battlefield));
+            .any(|object| object.name == "Spirit Token" && object.zone == Zone::Battlefield));
         exit_then_report(done.events(), lost, Zone::Graveyard, Resolved);
     }
 }

@@ -124,7 +124,7 @@ fn soldier_tokens(runner: &GameRunner) -> usize {
             state
                 .objects
                 .get(id)
-                .is_some_and(|object| object.name == "Soldier")
+                .is_some_and(|object| object.name == "Soldier Token")
         })
         .count()
 }

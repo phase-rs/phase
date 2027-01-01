@@ -69,6 +69,7 @@ fn dreadhorde_invasion_upkeep_amasses_zombie_army() {
     );
     let army = armies[0];
     assert!(army.is_token, "amassed Army must be a token");
+    assert_eq!(army.name, "Zombie Army Token", "CR 111.4 + CR 701.47a");
     assert!(
         army.card_types.subtypes.iter().any(|s| s == "Zombie"),
         "amassed Army must be a Zombie subtype"

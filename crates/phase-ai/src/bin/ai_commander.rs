@@ -4519,7 +4519,7 @@ mod tests {
             /// P0 sacrifices a Saproling to Ashnod's Altar for {C}{C}.
             fn ashnod(&mut self) {
                 let altar = named(&self.state, P0, "Ashnod's Altar");
-                let saproling = named(&self.state, P0, "Saproling");
+                let saproling = named(&self.state, P0, "Saproling Token");
                 self.act(ability(&self.state, altar, "Sacrifice a creature"));
                 self.play(sacrifice(saproling), &[]);
             }
@@ -4593,7 +4593,11 @@ mod tests {
                 let bear = permanent(&script.state, "Grizzly Bears");
                 script.altar(bear);
             }
-            assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
+            assert_eq!(
+                permanents(&script.state, "Treasure Token"),
+                3,
+                "reach guard"
+            );
             assert_eq!(permanents(&script.state, "Grizzly Bears"), 0, "reach guard");
             assert_eq!(Step::of(&script.state), step, "reach guard: one step");
             assert_eq!(script.count(), 0);
@@ -4610,7 +4614,7 @@ mod tests {
                     (P0, "Reassembling Skeleton", Zone::Graveyard, 1),
                 ],
             );
-            grown.grow_oak(|state| permanents(state, "Squirrel") >= 3);
+            grown.grow_oak(|state| permanents(state, "Squirrel Token") >= 3);
             let oak = named(&grown.state, P0, "Scurry Oak");
             grown.settle(
                 &[
@@ -4619,15 +4623,23 @@ mod tests {
                 ],
                 idle,
             );
-            assert_eq!(permanents(&grown.state, "Squirrel"), 3, "reach guard");
+            assert_eq!(permanents(&grown.state, "Squirrel Token"), 3, "reach guard");
             let mut script = Script::new(grown.state, &ALTAR_PACKAGE);
             let step = Step::of(&script.state);
             for _ in 0..3 {
-                let squirrel = named(&script.state, P0, "Squirrel");
+                let squirrel = named(&script.state, P0, "Squirrel Token");
                 script.altar(squirrel);
             }
-            assert_eq!(permanents(&script.state, "Squirrel"), 0, "reach guard");
-            assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
+            assert_eq!(
+                permanents(&script.state, "Squirrel Token"),
+                0,
+                "reach guard"
+            );
+            assert_eq!(
+                permanents(&script.state, "Treasure Token"),
+                3,
+                "reach guard"
+            );
             assert_eq!(Step::of(&script.state), step, "reach guard: one step");
             assert_eq!(script.count(), 0);
             assert_eq!(script.findings(), []);
@@ -4680,7 +4692,11 @@ mod tests {
                 let bear = named(&script.state, P0, "Grizzly Bears");
                 script.altar(bear);
             }
-            assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
+            assert_eq!(
+                permanents(&script.state, "Treasure Token"),
+                3,
+                "reach guard"
+            );
             assert_eq!(script.count(), 0);
             assert_eq!(script.findings(), []);
         }
@@ -4720,7 +4736,11 @@ mod tests {
                 assert!(object.tapped && object.owner == P1, "reach guard");
                 script.altar(bear);
             }
-            assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
+            assert_eq!(
+                permanents(&script.state, "Treasure Token"),
+                3,
+                "reach guard"
+            );
             assert_eq!(script.count(), 0);
             assert_eq!(script.findings(), []);
         }
@@ -4736,11 +4756,15 @@ mod tests {
             for _ in 0..3 {
                 let line = named(&script.state, P0, "Automated Assembly Line");
                 script.play(ability(&script.state, line, "Create a tapped"), &[]);
-                let robot = permanent(&script.state, "Robot");
+                let robot = permanent(&script.state, "Robot Token");
                 script.altar(robot);
             }
             assert_eq!(script.state.players[0].energy, 0, "reach guard");
-            assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
+            assert_eq!(
+                permanents(&script.state, "Treasure Token"),
+                3,
+                "reach guard"
+            );
             assert_eq!(script.count(), 0);
             assert_eq!(script.findings(), []);
         }
@@ -4765,12 +4789,20 @@ mod tests {
             let step = Step::of(&script.state);
             for _ in 0..3 {
                 script.cast("Lightning Bolt", &[target(TargetRef::Player(P1))]);
-                let elemental = named(&script.state, P0, "Elemental");
+                let elemental = named(&script.state, P0, "Elemental Token");
                 script.altar(elemental);
             }
             assert_eq!(script.life(P1), 11, "reach guard: three Bolts");
-            assert_eq!(permanents(&script.state, "Elemental"), 0, "reach guard");
-            assert_eq!(permanents(&script.state, "Treasure"), 1, "reach guard");
+            assert_eq!(
+                permanents(&script.state, "Elemental Token"),
+                0,
+                "reach guard"
+            );
+            assert_eq!(
+                permanents(&script.state, "Treasure Token"),
+                1,
+                "reach guard"
+            );
             assert_eq!(Step::of(&script.state), step, "reach guard: one step");
             assert_eq!(script.count(), 0);
             assert_eq!(script.findings(), []);
@@ -4816,7 +4848,11 @@ mod tests {
                     Zone::Battlefield,
                     "reach guard"
                 );
-                assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
+                assert_eq!(
+                    permanents(&script.state, "Treasure Token"),
+                    3,
+                    "reach guard"
+                );
                 assert_eq!(Step::of(&script.state), step, "reach guard: one step");
                 assert_eq!(script.count(), 0, "float: {float}");
                 assert_eq!(script.findings(), [], "float: {float}");
@@ -4915,7 +4951,11 @@ mod tests {
                 let scourge = permanent(&script.state, "Eternal Scourge");
                 script.altar(scourge);
             }
-            assert_eq!(permanents(&script.state, "Treasure"), 3, "reach guard");
+            assert_eq!(
+                permanents(&script.state, "Treasure Token"),
+                3,
+                "reach guard"
+            );
             assert_eq!(script.count(), 0);
             assert_eq!(script.findings(), []);
         }
@@ -5031,7 +5071,11 @@ mod tests {
                     let after = plus_counters(&script.state, bearer);
                     assert_eq!(after + 1, before, "reach guard: {card}");
                 }
-                assert_eq!(permanents(&script.state, "Saproling"), 0, "reach guard");
+                assert_eq!(
+                    permanents(&script.state, "Saproling Token"),
+                    0,
+                    "reach guard"
+                );
                 assert_eq!(Step::of(&script.state), step, "reach guard: one step");
                 assert_eq!(script.count(), 0, "{bearers:?}");
                 assert_eq!(script.findings(), [], "{bearers:?}");
@@ -5051,7 +5095,7 @@ mod tests {
                 let creature = named(&script.state, owner, card);
                 script.grow_saproling(ghave);
                 script.ashnod();
-                let saproling = named(&script.state, P0, "Saproling");
+                let saproling = named(&script.state, P0, "Saproling Token");
                 let feed = ability(&script.state, ghave, "Sacrifice a creature");
                 let answers = [target(TargetRef::Object(creature)), sacrifice(saproling)];
                 script.play(feed, &answers);
@@ -5379,8 +5423,12 @@ mod tests {
         #[test]
         fn a_trigger_only_period_is_a_repetition() {
             let mut script = oak_board(LoopDetectionMode::Off, &[]);
-            script.grow_oak(|state| permanents(state, "Squirrel") >= 3);
-            assert_eq!(permanents(&script.state, "Squirrel"), 3, "reach guard");
+            script.grow_oak(|state| permanents(state, "Squirrel Token") >= 3);
+            assert_eq!(
+                permanents(&script.state, "Squirrel Token"),
+                3,
+                "reach guard"
+            );
             assert!(script.count() >= 1);
         }
 

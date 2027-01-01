@@ -1621,9 +1621,11 @@ fn eradicate_does_not_coalesce_with_graveyard_search_and_triggers_no_quintorius_
     );
 
     outcome.assert_zone(&[quin_bf, quin_gy], Zone::Exile);
-    assert_eq!(
-        named_on_battlefield(runner.state(), P1, "Spirit"),
-        0,
+    assert!(
+        !runner.state().battlefield.iter().any(|id| {
+            let object = &runner.state().objects[id];
+            object.card_types.subtypes.iter().any(|s| s == "Spirit")
+        }),
         "CR 603.10a: battlefield Quintorius is already in exile when graveyard copy leaves, so no Spirit triggers"
     );
     let shuffled = outcome.events().iter().any(|e| {

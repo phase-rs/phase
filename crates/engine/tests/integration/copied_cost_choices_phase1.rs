@@ -649,7 +649,7 @@ fn casualty_copy_outcome(pay_casualty: bool) -> (usize, usize, usize) {
         .battlefield
         .iter()
         .filter_map(|id| outcome.state().objects.get(id))
-        .filter(|object| object.is_token && object.name == "Ogre Warrior")
+        .filter(|object| object.is_token && object.name == "Ogre Warrior Token")
         .count();
     (tokens, spell_cast_count, spell_copy_count)
 }

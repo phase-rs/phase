@@ -880,6 +880,6 @@ fn esix_replaces_tokens_on_the_teams_turn() {
         };
         let (copies, soldiers) = if teams_turn { (2, 0) } else { (0, 2) };
         assert_eq!(tokens("Decoy Ox"), copies);
-        assert_eq!(tokens("Soldier"), soldiers);
+        assert_eq!(tokens("Soldier Token"), soldiers);
     }
 }

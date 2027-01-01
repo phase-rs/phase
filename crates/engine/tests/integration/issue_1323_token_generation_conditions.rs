@@ -27,7 +27,7 @@ fn count_soldier_tokens(runner: &engine::game::scenario::GameRunner) -> usize {
             obj.zone == engine::types::zones::Zone::Battlefield
                 && obj.is_token
                 && obj.controller == P0
-                && obj.name.eq_ignore_ascii_case("Soldier")
+                && obj.name.eq_ignore_ascii_case("Soldier Token")
         })
         .count()
 }
@@ -41,7 +41,7 @@ fn count_vampire_knight_tokens(runner: &engine::game::scenario::GameRunner) -> u
             obj.zone == engine::types::zones::Zone::Battlefield
                 && obj.is_token
                 && obj.controller == P0
-                && obj.name.eq_ignore_ascii_case("Vampire Knight")
+                && obj.name.eq_ignore_ascii_case("Vampire Knight Token")
         })
         .count()
 }

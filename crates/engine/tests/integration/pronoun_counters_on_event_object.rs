@@ -448,7 +448,7 @@ fn the_ooze_counts_counters_that_minus_counters_would_cancel() {
         .values()
         .filter(|object| {
             object.is_token
-                && object.name == "Mutagen"
+                && object.name == "Mutagen Token"
                 && object.controller == P0
                 && object.zone == Zone::Battlefield
         })

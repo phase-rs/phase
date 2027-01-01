@@ -40,7 +40,11 @@ const WERNOG_ORACLE: &str = "When Wernog, Rider's Chaplain enters or leaves the 
      investigated this way.";
 
 fn count_clues(state: &GameState) -> usize {
-    state.objects.values().filter(|o| o.name == "Clue").count()
+    state
+        .objects
+        .values()
+        .filter(|o| o.name == "Clue Token")
+        .count()
 }
 
 /// Build a fresh `n`-player game and the resolved ETB trigger ability for

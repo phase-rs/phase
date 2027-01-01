@@ -475,7 +475,7 @@ fn zombies(runner: &GameRunner) -> usize {
         .iter()
         .filter(|id| {
             let object = &runner.state().objects[id];
-            object.is_token && object.controller == P0 && object.name == "Zombie"
+            object.is_token && object.controller == P0 && object.name == "Zombie Token"
         })
         .count()
 }

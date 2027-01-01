@@ -149,7 +149,7 @@ fn count_saprolings(state: &GameState, who: PlayerId) -> usize {
             state
                 .objects
                 .get(id)
-                .is_some_and(|o| o.controller == who && o.name == "Saproling")
+                .is_some_and(|o| o.controller == who && o.name == "Saproling Token")
         })
         .count()
 }
@@ -1356,7 +1356,7 @@ fn cast_one_sprout(runner: &mut GameRunner, why: &str) {
                 state
                     .objects
                     .get(id)
-                    .is_some_and(|o| o.controller == P0 && o.name == "Saproling" && !o.tapped)
+                    .is_some_and(|o| o.controller == P0 && o.name == "Saproling Token" && !o.tapped)
             })
             .take(1)
             .collect();

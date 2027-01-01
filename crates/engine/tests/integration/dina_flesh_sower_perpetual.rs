@@ -739,7 +739,7 @@ fn tokens_named(runner: &GameRunner, name: &str) -> Vec<ObjectId> {
 }
 
 fn soldier_tokens(runner: &GameRunner) -> usize {
-    tokens_named(runner, "Soldier").len()
+    tokens_named(runner, "Soldier Token").len()
 }
 
 /// Three Tree Battalion conjures a 1/1 duplicate of Dina, whose lifelink attack

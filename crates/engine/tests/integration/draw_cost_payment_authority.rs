@@ -3203,7 +3203,7 @@ fn a_departure_that_adds_a_parked_candidate_keeps_a_restorable_checkpoint() {
     let treasures = restored
         .battlefield
         .iter()
-        .filter(|id| restored.objects[*id].name == "Treasure")
+        .filter(|id| restored.objects[*id].name == "Treasure Token")
         .count();
     assert_eq!(treasures, 2, "each leg became a Treasure");
     assert_eq!(

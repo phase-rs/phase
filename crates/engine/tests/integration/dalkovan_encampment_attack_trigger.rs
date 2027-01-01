@@ -394,7 +394,7 @@ fn dalkovan_encampment_installs_a_distinct_token_batch_per_declaration() {
             .state()
             .objects
             .values()
-            .filter(|obj| obj.zone == Zone::Battlefield && obj.name == "Soldier")
+            .filter(|obj| obj.zone == Zone::Battlefield && obj.name == "Soldier Token")
             .map(|obj| obj.id)
             .collect::<BTreeSet<_>>()
     };

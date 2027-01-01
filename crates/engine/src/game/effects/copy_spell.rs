@@ -3683,7 +3683,7 @@ mod tests {
         let source_id = *state
             .battlefield
             .iter()
-            .find(|id| state.objects[id].name == "Incubator")
+            .find(|id| state.objects[id].name == "Incubator Token")
             .expect("Incubator on battlefield");
         let definition = state.objects[&source_id]
             .abilities

@@ -42,22 +42,25 @@ fn board_verdict(frames: &Frames) -> ObjectGrowthVerdict {
 }
 
 /// The Sprout Swarm dump's offer, declined on each of four casts: the frames after each decline,
-/// with the casts the first offer's span made, since declining clears the trace.
+/// with the casts the first offer's span made, since declining clears the trace. The dump's own
+/// Saprolings have the name they were made with and the new ones are "Saproling Token" (CR 111.4), so
+/// each cast after the first taps the Saproling that the one before made.
 fn sprout_control_verdicts() -> Vec<ObjectGrowthVerdict> {
     let mut state = crate::sprout_inalla_realistic_offer::load_realistic_dump();
     let mut frames = Vec::new();
     let mut casts = Vec::new();
-    for fodder in [406, 407, 408, 409] {
+    let mut fodder = ObjectId(406);
+    for cast in 1..=4 {
         let outcome = GameRunner::from_state(state)
             .cast(ObjectId(405))
             .accept_optional()
-            .convoke_with(&[ObjectId(fodder)])
+            .convoke_with(&[fodder])
             .commit()
             .resolve();
         let mut runner = GameRunner::from_state(outcome.state().clone());
         assert!(
             matches!(runner.state().waiting_for, WaitingFor::LoopShortcut { .. }),
-            "reach guard: the control's cast with fodder {fodder} raises the object-growth offer"
+            "reach guard: the control's cast {cast} raises the object-growth offer"
         );
         if casts.is_empty() {
             casts = span_casts(runner.state());
@@ -66,6 +69,8 @@ fn sprout_control_verdicts() -> Vec<ObjectGrowthVerdict> {
             .act(GameAction::DeclineShortcut)
             .expect("the offer is declinable");
         state = runner.state().clone();
+        fodder = state.last_created_token_ids[0];
+        assert_eq!(state.objects[&fodder].name, "Saproling Token");
         frames.push(state.clone());
     }
     frames

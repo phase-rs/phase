@@ -542,7 +542,7 @@ fn assert_treasures(runner: &GameRunner, count: usize) {
         .battlefield
         .iter()
         .map(|id| &runner.state().objects[id])
-        .filter(|obj| obj.name == "Treasure")
+        .filter(|obj| obj.name == "Treasure Token")
         .collect();
     assert_eq!(treasures.len(), count);
     assert!(treasures
@@ -672,7 +672,7 @@ fn great_train_heist_watches_both_combats_but_not_the_next_turn() {
         runner
             .battlefield_names()
             .iter()
-            .filter(|name| *name == "Treasure")
+            .filter(|name| *name == "Treasure Token")
             .count(),
         2
     );

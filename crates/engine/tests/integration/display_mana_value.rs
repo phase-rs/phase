@@ -97,7 +97,7 @@ fn split_card_in_graveyard_publishes_the_value_collect_evidence_accepts() {
         .state()
         .objects
         .values()
-        .filter(|object| object.is_token && object.name == "Thopter")
+        .filter(|object| object.is_token && object.name == "Thopter Token")
         .collect();
     assert_eq!(thopters.len(), 1, "one Thopter for one evidence collection");
     let thopter = thopters[0];

@@ -14681,7 +14681,7 @@ mod fabricate_runtime_tests {
         let servos: Vec<&crate::game::game_object::GameObject> = state
             .objects
             .values()
-            .filter(|obj| obj.name == "Servo" && obj.is_token)
+            .filter(|obj| obj.name == "Servo Token" && obj.is_token)
             .collect();
         assert_eq!(
             servos.len(),
@@ -14738,7 +14738,7 @@ mod fabricate_runtime_tests {
         let servos = state
             .objects
             .values()
-            .filter(|obj| obj.name == "Servo" && obj.is_token)
+            .filter(|obj| obj.name == "Servo Token" && obj.is_token)
             .count();
         assert_eq!(
             servos, 2,
@@ -15774,7 +15774,9 @@ mod undying_persist_runtime_tests {
         let spirits: Vec<_> = state
             .objects
             .values()
-            .filter(|obj| obj.is_token && obj.name == "Spirit" && obj.zone == Zone::Battlefield)
+            .filter(|obj| {
+                obj.is_token && obj.name == "Spirit Token" && obj.zone == Zone::Battlefield
+            })
             .collect();
         assert_eq!(
             spirits.len(),

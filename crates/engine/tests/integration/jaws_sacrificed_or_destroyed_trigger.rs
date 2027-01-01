@@ -866,7 +866,7 @@ fn sacrifice_camellia_with_two_gingerbrutes(order: CamelliaOrder) {
         .state()
         .battlefield
         .iter()
-        .filter(|id| runner.state().objects[id].name == "Squirrel")
+        .filter(|id| runner.state().objects[id].name == "Squirrel Token")
         .count();
     assert_eq!(squirrels, 1, "{order:?}: one sacrifice event, one Squirrel");
 }
@@ -922,7 +922,7 @@ fn mazirek_payment_at_mind_stone_choice() -> (GameRunner, ObjectId) {
         }
     }
     assert_settled(&runner);
-    let clue = named(runner.state(), "Clue");
+    let clue = named(runner.state(), "Clue Token");
     assert!(
         runner.state().objects[&clue].is_token,
         "the Clue is a token"
@@ -1003,7 +1003,7 @@ fn finish_payment_and_count_mazirek_triggers(
             .state()
             .battlefield
             .iter()
-            .all(|id| runner.state().objects[id].name != "Clue"),
+            .all(|id| runner.state().objects[id].name != "Clue Token"),
         "the Clue was sacrificed"
     );
     for name in ["Mind Stone", "Mazirek, Kraul Death Priest"] {

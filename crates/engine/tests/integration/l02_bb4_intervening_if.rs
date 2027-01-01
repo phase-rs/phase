@@ -608,7 +608,7 @@ fn has_clue(out: &engine::game::scenario::CastOutcome) -> bool {
     out.state()
         .objects
         .values()
-        .any(|o| o.name == "Clue" && o.zone == Zone::Battlefield)
+        .any(|o| o.name == "Clue Token" && o.zone == Zone::Battlefield)
 }
 
 /// Entrant with power greater than the source (3/1 vs 2/2) → the disjunction's
@@ -727,7 +727,7 @@ fn sharp_eyed_source_pumped_after_fire_declines_at_resolution() {
         .state()
         .objects
         .values()
-        .any(|o| o.name == "Clue" && o.zone == Zone::Battlefield);
+        .any(|o| o.name == "Clue Token" && o.zone == Zone::Battlefield);
     assert!(
         !clue,
         "condition false at resolution → investigate does not run → no Clue"

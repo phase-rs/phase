@@ -901,7 +901,7 @@ fn debug_created_planeswalker_pays_negative_loyalty_costs_from_its_counters() {
             .iter()
             .filter(|id| {
                 let object = &state.objects[id];
-                object.is_token && object.name == "Soldier" && object.controller == P0
+                object.is_token && object.name == "Soldier Token" && object.controller == P0
             })
             .count();
         assert_eq!(soldiers, 3, "{row}: reach-guard, the ability resolved");

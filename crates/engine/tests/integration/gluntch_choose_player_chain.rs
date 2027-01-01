@@ -70,7 +70,7 @@ fn treasure_count(runner: &GameRunner, player: PlayerId) -> usize {
         .filter(|o| {
             o.controller == player
                 && o.zone == engine::types::zones::Zone::Battlefield
-                && o.name.eq_ignore_ascii_case("Treasure")
+                && o.name.eq_ignore_ascii_case("Treasure Token")
         })
         .count()
 }

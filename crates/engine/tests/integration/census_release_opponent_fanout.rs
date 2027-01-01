@@ -743,7 +743,7 @@ fn bus_runner(hours: u32) -> (GameRunner, ObjectId, ObjectId) {
         .state()
         .objects
         .values()
-        .find(|o| o.zone == Zone::Battlefield && o.is_token && o.name == "Desert Vehicle")
+        .find(|o| o.zone == Zone::Battlefield && o.is_token && o.name == "Desert Vehicle Token")
         .expect("the Desert Vehicle token")
         .id;
     assert_eq!(hour_counters(&r, token), 8);
@@ -1051,7 +1051,7 @@ fn demons(r: &GameRunner) -> Vec<ObjectId> {
     r.state()
         .objects
         .values()
-        .filter(|o| o.zone == Zone::Battlefield && o.is_token && o.name == "Demon")
+        .filter(|o| o.zone == Zone::Battlefield && o.is_token && o.name == "Demon Token")
         .map(|o| o.id)
         .collect()
 }

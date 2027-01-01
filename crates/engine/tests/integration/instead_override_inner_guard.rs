@@ -279,7 +279,7 @@ fn kicked_guarded_token_body_creates_two_soldiers() {
         .iter()
         .filter(|id| {
             let object = &outcome.state().objects[*id];
-            object.is_token && object.name == "Soldier"
+            object.is_token && object.name == "Soldier Token"
         })
         .count();
     assert_eq!((soldiers, outcome.life_delta(P0)), (2, 1));

@@ -515,7 +515,14 @@ fn end_step_targets_only_creature_tokens_that_entered_this_turn() {
 
     assert_settled(&runner);
     let copy = only_token_of(&runner, P0, "Soldier");
-    assert_creature_token(&runner, copy, "Soldier", "Soldier", 1, ManaColor::White);
+    assert_creature_token(
+        &runner,
+        copy,
+        "Soldier Token",
+        "Soldier",
+        1,
+        ManaColor::White,
+    );
 }
 
 /// CR 603.2b: "each end step" includes an opponent's, and "this turn" is then
@@ -547,7 +554,7 @@ fn an_opponents_end_step_sees_only_that_turns_tokens() {
 
     assert_settled(&runner);
     let copy = only_token_of(&runner, P0, "Goblin");
-    assert_creature_token(&runner, copy, "Goblin", "Goblin", 1, ManaColor::Red);
+    assert_creature_token(&runner, copy, "Goblin Token", "Goblin", 1, ManaColor::Red);
 }
 
 /// CR 707.2: a token that is itself a copy is copied as what it copies, and a
@@ -731,5 +738,116 @@ fn a_promise_does_not_come_back_after_the_copies_are_ordered() {
         assert_settled(&runner);
         assert_eq!(runner.state().objects[&sword].zone, Zone::Battlefield);
         assert_eq!(runner.state().players[1].hand.len(), hand);
+    }
+}
+
+/// CR 111.4 + CR 201.2a: neither Octomancer's gift nor Fisher's Talent names its Octopus, so both are
+/// "Octopus Token" and Maelstrom Pulse ("Destroy target nonland permanent and all other permanents with
+/// the same name as that permanent.") at either destroys both. P0's end step copy has the same name
+/// (CR 707.2) and goes with them.
+///
+/// Fisher's Talent: "At the beginning of your upkeep, look at the top card of your library. You may reveal
+/// it if it's a land card. Create a 1/1 blue Fish creature token if you reveal it this way." Its level 2
+/// makes that a Shark, and its level 3 makes the Shark an Octopus.
+#[test]
+fn maelstrom_pulse_destroys_the_gift_octopus_and_fishers_octopus_together() {
+    for at_the_gift in [true, false] {
+        let mut scenario = GameScenario::new_n_player(2, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_library_top(P0, &LIBRARY);
+        let octomancer = octomancer_in_hand(&mut scenario);
+        let talent = scenario.add_real_card(P1, "Fisher's Talent", Zone::Battlefield, card_db());
+        let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, card_db());
+        let pulse = scenario.add_real_card(P1, "Maelstrom Pulse", Zone::Hand, card_db());
+        for color in [ManaColor::Black, ManaColor::Green, ManaColor::Black] {
+            scenario.add_basic_land(P1, color);
+        }
+        for name in ["Forest", "Grizzly Bears", "Grizzly Bears"] {
+            scenario.add_real_card(P1, name, Zone::Library, card_db());
+        }
+        let mut runner = scenario.build();
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&talent)
+            .unwrap()
+            .class_level = Some(3);
+
+        let gift = promise_p1_until_end_step(&mut runner, octomancer);
+        all_pass(&mut runner);
+        assert_settled(&runner);
+        let copy = only_octopus_of(&runner, P0);
+
+        advance_to(&mut runner, P1, Phase::Upkeep);
+        assert_eq!(runner.state().stack.len(), 1, "Fisher's Talent's trigger");
+        all_pass(&mut runner);
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { player: P1, source_id, .. } if source_id == talent
+            ),
+            "P1 may reveal the land, got {:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("reveal the land");
+        assert_settled(&runner);
+
+        // Reach guard: P1 has one Octopus from each producer, and no Fish or Shark.
+        let octopuses = tokens_of(&runner, P1, "Octopus");
+        assert_eq!(octopuses.len(), 2, "{octopuses:?}");
+        assert!(octopuses.contains(&gift));
+        let fishers = octopuses.into_iter().find(|&id| id != gift).unwrap();
+        assert_eq!(token_count(&runner), 3);
+        let name = runner.state().objects[&fishers].name.clone();
+
+        advance_to(&mut runner, P1, Phase::PreCombatMain);
+        let target = if at_the_gift { gift } else { fishers };
+        cast(&mut runner, pulse, None, &[target]);
+        all_pass(&mut runner);
+        assert_settled(&runner);
+
+        let left: Vec<_> = [
+            ("the gift", gift),
+            ("Fisher's", fishers),
+            ("the copy", copy),
+        ]
+        .into_iter()
+        .filter(|(_, id)| runner.state().battlefield.contains(id))
+        .collect();
+        assert!(
+            left.is_empty(),
+            "Pulse at {} leaves {left:?}; Fisher's Octopus is named {name:?}",
+            if at_the_gift { "the gift" } else { "Fisher's" }
+        );
+        assert_eq!(name, "Octopus Token");
+        assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
+        assert_eq!(runner.state().objects[&talent].zone, Zone::Battlefield);
+    }
+}
+
+/// CR 707.2: a token that copies a card has the card's name, without the word "Token", even when that name
+/// is also its subtype. Doubling Season's second token is the same copy.
+#[test]
+fn a_copy_of_a_card_named_like_its_subtype_keeps_the_cards_name() {
+    let mut scenario = main_phase(2);
+    let kiki = scenario.add_real_card(
+        P0,
+        "Kiki-Jiki, Mirror Breaker",
+        Zone::Battlefield,
+        card_db(),
+    );
+    let worker = scenario.add_real_card(P0, "Assembly-Worker", Zone::Battlefield, card_db());
+    scenario.add_real_card(P0, "Doubling Season", Zone::Battlefield, card_db());
+    let mut runner = scenario.build();
+
+    runner.activate(kiki, 0).target_object(worker).resolve();
+
+    assert_settled(&runner);
+    let copies = tokens_of(&runner, P0, "Assembly-Worker");
+    assert_eq!(copies.len(), 2, "Doubling Season doubles the copy");
+    for copy in copies {
+        assert_eq!(runner.state().objects[&copy].name, "Assembly-Worker");
     }
 }

@@ -238,7 +238,7 @@ fn illusions(state: &GameState) -> Vec<(PlayerId, Option<i32>, Option<i32>)> {
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .filter(|object| object.name == "Illusion")
+        .filter(|object| object.name == "Illusion Token")
         .map(|object| {
             (
                 object.controller,

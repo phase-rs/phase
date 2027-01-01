@@ -102,7 +102,9 @@ fn wolves(runner: &GameRunner, player: PlayerId) -> Vec<ObjectId> {
         .objects
         .iter()
         .filter(|(_, object)| {
-            object.controller == player && object.zone == Zone::Battlefield && object.name == "Wolf"
+            object.controller == player
+                && object.zone == Zone::Battlefield
+                && object.name == "Wolf Token"
         })
         .map(|(id, _)| *id)
         .collect();

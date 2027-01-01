@@ -76,7 +76,9 @@ use engine::types::game_state::{CastPaymentMode, GameState, PersistedGameState, 
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaCost;
 use engine::types::player::PlayerId;
-use engine::types::replay::{ReplayLog, EQUIP_NUMBERING_FORMAT_VERSION};
+use engine::types::replay::{
+    ReplayLog, EQUIP_NUMBERING_FORMAT_VERSION, OCTOPUS_GIFT_FORMAT_VERSION,
+};
 
 /// Game A: Sturdy Shield's index 1 (v0.148.0's duplicate {2}) targeting
 /// Puresteel Paladin, after Sol Ring was tapped for {C}{C}.
@@ -496,6 +498,39 @@ fn released_v0_148_clue_draw_replays() {
     );
     assert_eq!(p0_count(end, CLUE), 1, "one Clue was sacrificed");
     assert_eq!(p0_pool(end), 0, "{{2}} was paid");
+}
+
+/// CR 111.4: an unnamed token is named after its subtypes plus the word "Token". Formats before 25 left
+/// the word out, and such a recording replays with the names it was made with. Armed with Proof is cast
+/// at action 72 and its two investigates have resolved by action 76.
+#[test]
+fn an_older_recording_keeps_its_names_for_unnamed_tokens() {
+    for (format_version, name) in [
+        (OCTOPUS_GIFT_FORMAT_VERSION - 1, "Clue"),
+        (OCTOPUS_GIFT_FORMAT_VERSION, "Clue Token"),
+    ] {
+        let mut log: ReplayLog =
+            serde_json::from_slice(CLUE_DRAW).expect("decode the released recording");
+        log.format_version = Some(format_version);
+        let db = Arc::new(
+            CardDatabase::from_integration_fixture().expect("load the integration card database"),
+        );
+        let mut player = ReplayPlayer::load(log, Some(&db), &ComboTable::default())
+            .expect("the production loader accepts the recording");
+        let state = player
+            .seek(100)
+            .unwrap_or_else(|error| panic!("format {format_version} replays: {error:?}"));
+        let clues: Vec<&str> = state
+            .battlefield
+            .iter()
+            .map(|id| &state.objects[id])
+            .filter(|object| {
+                object.is_token && object.card_types.subtypes.iter().any(|s| s == "Clue")
+            })
+            .map(|object| object.name.as_str())
+            .collect();
+        assert_eq!(clues, [name; 2], "format {format_version}");
+    }
 }
 
 /// Each of `source`'s activated abilities at the activation: `true` for an equip

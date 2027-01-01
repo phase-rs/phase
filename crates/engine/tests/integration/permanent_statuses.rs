@@ -380,7 +380,7 @@ fn solved_case_stays_solved_when_turned_face_down() {
         .state()
         .battlefield
         .iter()
-        .find(|&&id| runner.state().objects[&id].name == "Skeleton")
+        .find(|&&id| runner.state().objects[&id].name == "Skeleton Token")
         .expect("Case's Skeleton token");
     // The committed fixture has a known missing Suspect rider. The real token
     // and real end-step trigger are still reached; this is not a test of that rider.

@@ -182,9 +182,9 @@ for (const name of ["Dawn", "Vault", "TitheLocal"]) for (const narrow of [false,
       expect(state.players[0].hand).toEqual(accept ? [...before.state.players[0].hand, next] : before.state.players[0].hand);
       expect(state.players[0].library).toEqual(before.state.players[0].library.slice(accept ? 1 : 0));
     } else {
-      expect(field.filter(o => o.name === "Treasure").map(o => o.controller)).toEqual(accept ? [] : [1]);
+      expect(field.filter(o => o.name === "Treasure Token").map(o => o.controller)).toEqual(accept ? [] : [1]);
     }
-    for (const o of field.filter(o => ["Dawn of Hope", "Mana Vault", "Treasure"].includes(o.name))) {
+    for (const o of field.filter(o => ["Dawn of Hope", "Mana Vault", "Treasure Token"].includes(o.name))) {
       await expect(page.locator(`[data-battlefield-row] [data-object-id="${o.id}"]`)).toBeVisible();
     }
   });

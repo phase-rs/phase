@@ -2061,13 +2061,12 @@ pub fn create_horde_library_token(
     token_image_ref: Option<TokenImageRef>,
     owner: PlayerId,
 ) -> crate::types::identifiers::ObjectId {
-    let obj_id = create_object(
-        state,
-        CardId(0),
-        owner,
-        body.display_name.clone(),
-        Zone::Library,
-    );
+    // CR 111.4: the catalog writes an unnamed token's bare subtypes. The reveal creates the token
+    // with this object's name.
+    let name = state
+        .token_name_rules
+        .name(&body.display_name, &body.subtypes);
+    let obj_id = create_object(state, CardId(0), owner, name.clone(), Zone::Library);
     let obj = state.objects.get_mut(&obj_id).expect("just created");
     // CR 111.1: mark as a token; CR 704.5d exemption while library-resident.
     obj.is_token = true;
@@ -2100,7 +2099,7 @@ pub fn create_horde_library_token(
         subtypes: body.subtypes.clone(),
     };
     obj.base_card_types = obj.card_types.clone();
-    obj.base_name = body.display_name.clone();
+    obj.base_name = name;
     obj.color = body.colors.clone();
     obj.base_color = body.colors.clone();
     obj.keywords = body.keywords.clone();

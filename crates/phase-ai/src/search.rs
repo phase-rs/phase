@@ -23144,7 +23144,7 @@ mod tests {
                 .battlefield
                 .iter()
                 .copied()
-                .filter(|id| runner.state().objects[id].name == "Wolf")
+                .filter(|id| runner.state().objects[id].name == "Wolf Token")
                 .map(TargetRef::Object)
                 .collect::<Vec<_>>()
         };
@@ -23625,7 +23625,7 @@ mod tests {
                 .battlefield
                 .iter()
                 .copied()
-                .filter(|id| state.objects[id].name == "Wolf")
+                .filter(|id| state.objects[id].name == "Wolf Token")
                 .count(),
             0
         );

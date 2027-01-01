@@ -698,7 +698,7 @@ fn v6_clear_the_mind_two_card_batch_resolves_each_observer_once() {
                     .state()
                     .objects
                     .values()
-                    .filter(|o| o.is_token && o.name == "Spirit" && o.controller == P0)
+                    .filter(|o| o.is_token && o.name == "Spirit Token" && o.controller == P0)
                     .count(),
                 2
             );
@@ -875,7 +875,7 @@ fn v8_co_departed_patrons_publish_four_plus_two_in_apnap_order() {
         .state()
         .objects
         .values()
-        .filter(|o| o.is_token && o.name == "Soldier")
+        .filter(|o| o.is_token && o.name == "Soldier Token")
         .map(|o| o.id)
         .collect();
     assert_eq!(tokens.len(), 2);
@@ -1283,7 +1283,7 @@ fn v3s_stormfront_self_and_other_returns_use_hand_owner() {
                 .state()
                 .objects
                 .values()
-                .filter(|o| o.is_token && o.name == "Soldier")
+                .filter(|o| o.is_token && o.name == "Soldier Token")
                 .count(),
             expected
         );
@@ -1410,7 +1410,7 @@ fn card_observer_victim_pairs(name: &str, text: &str, opponent: bool) {
                 .state()
                 .objects
                 .values()
-                .filter(|o| o.is_token && o.name == "Soldier" && o.owner == owner)
+                .filter(|o| o.is_token && o.name == "Soldier Token" && o.owner == owner)
                 .map(|o| o.id)
                 .collect();
             assert_eq!(tokens.len(), 2);
@@ -1674,7 +1674,7 @@ fn v11_devourer_mill_pumps_but_token_death_does_not() {
                 .state()
                 .objects
                 .values()
-                .find(|o| o.is_token && o.name == "Soldier")
+                .find(|o| o.is_token && o.name == "Soldier Token")
                 .unwrap()
                 .id;
             cast_until_resolved(&mut runner, murder, &[token]);
@@ -2079,7 +2079,7 @@ fn typed_batched_card_heads_reject_tokens_and_resolve_cards(robot: bool) {
                 .state()
                 .objects
                 .values()
-                .find(|o| o.is_token && o.name == "Soldier")
+                .find(|o| o.is_token && o.name == "Soldier Token")
                 .unwrap()
                 .id
         } else {
@@ -2195,7 +2195,7 @@ fn v5d_duskmantle_delayed_card_head_rejects_token_death() {
                 .state()
                 .objects
                 .values()
-                .find(|o| o.is_token && o.name == "Soldier")
+                .find(|o| o.is_token && o.name == "Soldier Token")
                 .unwrap()
                 .id
         } else {
@@ -2244,7 +2244,7 @@ fn v6_library_observers_oust_token_and_card_pairs() {
                     .state()
                     .objects
                     .values()
-                    .find(|o| o.is_token && o.name == "Soldier")
+                    .find(|o| o.is_token && o.name == "Soldier Token")
                     .unwrap()
                     .id
             } else {
@@ -2268,7 +2268,7 @@ fn v6_library_observers_oust_token_and_card_pairs() {
                         .state()
                         .objects
                         .values()
-                        .filter(|o| o.is_token && o.name == "Spirit")
+                        .filter(|o| o.is_token && o.name == "Spirit Token")
                         .count(),
                     if token { 0 } else { 2 }
                 );
@@ -2388,7 +2388,7 @@ fn v7_v7a_patron_and_marvel_origin_and_owner_controller_pairs() {
                         .state()
                         .objects
                         .values()
-                        .find(|o| o.is_token && o.name == "Soldier")
+                        .find(|o| o.is_token && o.name == "Soldier Token")
                         .unwrap()
                         .id;
                     cast_until_resolved(&mut runner, murder, &[token]);
@@ -2583,7 +2583,7 @@ fn v4_warped_devotion_empty_hand_token_return_settles() {
         .state()
         .objects
         .values()
-        .find(|o| o.is_token && o.name == "Soldier")
+        .find(|o| o.is_token && o.name == "Soldier Token")
         .unwrap()
         .id;
     cast_until_resolved(&mut runner, bounce, &[token]);

@@ -35,7 +35,7 @@ fn treasures(r: &GameRunner, owner: PlayerId) -> Vec<ObjectId> {
         .copied()
         .filter(|id| {
             let o = &r.state().objects[id];
-            if o.name != "Treasure" {
+            if o.name != "Treasure Token" {
                 return false;
             }
             assert_eq!((o.controller, o.owner), (owner, owner));
@@ -802,7 +802,7 @@ fn first_main_transformations() {
                 run.state()
                     .objects
                     .values()
-                    .filter(|o| o.is_token && o.name == "Kithkin")
+                    .filter(|o| o.is_token && o.name == "Kithkin Token")
                     .count(),
                 usize::from(kithkin)
             );
@@ -1410,7 +1410,10 @@ fn springheart_landfall_conditional_payment_stays_generic() {
             .filter(|o| o.is_token)
             .map(|o| (o.controller, o.name.as_str()))
             .collect();
-        assert_eq!(tokens, [(P0, if pay { "Grizzly Bears" } else { "Insect" })]);
+        assert_eq!(
+            tokens,
+            [(P0, if pay { "Grizzly Bears" } else { "Insect Token" })]
+        );
     }
 }
 
@@ -1807,11 +1810,14 @@ fn life_gain_prohibitions_and_replacements() {
 fn tithe_creation_replacements() {
     // CR 701.7a + CR 614.6: Create the tokens specified by the modified event.
     for (extra, expected) in [
-        (None, vec!["Treasure"]),
-        (Some("Academy Manufactor"), vec!["Clue", "Food", "Treasure"]),
-        (Some("Doubling Season"), vec!["Treasure"; 2]),
-        (Some("Parallel Lives"), vec!["Treasure"; 2]),
-        (Some("Xorn"), vec!["Treasure"; 2]),
+        (None, vec!["Treasure Token"]),
+        (
+            Some("Academy Manufactor"),
+            vec!["Clue Token", "Food Token", "Treasure Token"],
+        ),
+        (Some("Doubling Season"), vec!["Treasure Token"; 2]),
+        (Some("Parallel Lives"), vec!["Treasure Token"; 2]),
+        (Some("Xorn"), vec!["Treasure Token"; 2]),
     ] {
         let Board {
             mut r,
@@ -2564,7 +2570,7 @@ fn hylda_mode(pay: bool) {
         .battlefield
         .iter()
         .map(|id| &r.state().objects[id])
-        .filter(|o| o.is_token && o.controller == P0 && o.name == "Elemental")
+        .filter(|o| o.is_token && o.controller == P0 && o.name == "Elemental Token")
         .collect();
     assert_eq!(tokens.len(), usize::from(pay));
     for token in tokens {

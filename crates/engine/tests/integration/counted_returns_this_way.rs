@@ -442,7 +442,7 @@ fn faerie_slumber_party_counts_an_opponent_whose_commander_was_redirected() {
         .iter()
         .filter(|id| {
             let object = &runner.state().objects[*id];
-            object.is_token && object.name == "Faerie" && object.controller == P0
+            object.is_token && object.name == "Faerie Token" && object.controller == P0
         })
         .count();
     assert_eq!(faeries, 2);

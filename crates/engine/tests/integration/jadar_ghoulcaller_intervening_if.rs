@@ -60,7 +60,7 @@ fn zombie_token_count(runner: &GameRunner) -> usize {
             object.is_token
                 && object.zone == Zone::Battlefield
                 && object.controller == P0
-                && object.name == "Zombie"
+                && object.name == "Zombie Token"
                 && object.has_keyword(&Keyword::Decayed)
         })
         .count()

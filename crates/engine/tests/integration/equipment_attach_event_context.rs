@@ -1323,7 +1323,9 @@ fn grip_of_phyresis_steals_selected_equipment_and_keeps_its_boosted_germ_alive()
     outcome.assert_controls(P0, selected);
     let germ = outcome
         .find_object(|object| {
-            object.is_token && object.name == "Phyrexian Germ" && object.zone == Zone::Battlefield
+            object.is_token
+                && object.name == "Phyrexian Germ Token"
+                && object.zone == Zone::Battlefield
         })
         .expect("the selected Equipment's +0/+1 must keep Grip's Germ on the battlefield");
     assert_eq!(
@@ -1370,7 +1372,7 @@ fn grip_of_phyresis_attaches_before_zero_toughness_germ_dies() {
                 object_id,
                 name,
                 source_id,
-            } if name == "Phyrexian Germ" && *source_id == grip => Some(*object_id),
+            } if name == "Phyrexian Germ Token" && *source_id == grip => Some(*object_id),
             _ => None,
         })
         .expect("Grip must create its Phyrexian Germ token");

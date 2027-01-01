@@ -5089,7 +5089,7 @@ fn drive_nantuko_arbor(db: &CardDatabase) -> Option<Driven> {
                 + names_card(s, a, "Dryad Arbor") * 5
                 + accepts(a) * 4
                 + chooses_color(a, ManaType::Green)
-                + names_card(s, a, "Treasure") * 2
+                + names_card(s, a, "Treasure Token") * 2
         },
     )
 }
@@ -5461,21 +5461,22 @@ fn drive_chatterfang_soultrader(db: &CardDatabase) -> Option<Driven> {
             if !idle(s) {
                 return None;
             }
-            let treasures = untapped(s, "Treasure");
-            let food = on_bf(s, "Food");
+            let treasures = untapped(s, "Treasure Token");
+            let food = on_bf(s, "Food Token");
             if pool(s) >= 2 && !food.is_empty() {
                 return ab_id(s, food[0], nonmana);
             }
             if !food.is_empty() && (treasures >= 2 || (treasures >= 1 && pool(s) == 1)) {
-                return tap_for_mana(s, "Treasure");
+                return tap_for_mana(s, "Treasure Token");
             }
             ab(s, "Warren Soultrader", nonmana)
         },
         |s, a| {
-            let squirrel = a
-                .related_object_ids()
-                .iter()
-                .any(|id| s.objects.get(id).is_some_and(|o| o.name == "Squirrel"));
+            let squirrel = a.related_object_ids().iter().any(|id| {
+                s.objects
+                    .get(id)
+                    .is_some_and(|o| o.name == "Squirrel Token")
+            });
             i32::from(squirrel) * 3 + names_card(s, a, "Grizzly Bears") * 2
         },
     );
@@ -5546,7 +5547,7 @@ fn drive_foundry_ironworks(db: &CardDatabase) -> Option<Driven> {
                 return ab(s, "Thopter Foundry", nonmana);
             }
             tap_for_mana(s, "Island").or_else(|| {
-                (!on_bf(s, "Thopter").is_empty())
+                (!on_bf(s, "Thopter Token").is_empty())
                     .then(|| ab(s, "Krark-Clan Ironworks", is_mana))
                     .flatten()
             })
@@ -5555,13 +5556,13 @@ fn drive_foundry_ironworks(db: &CardDatabase) -> Option<Driven> {
             if let GameAction::SelectCards { .. } = a {
                 // Foundry sacrifices the Sword; the Ironworks a Thopter.
                 let sword = !on_bf(s, "Sword of the Meek").is_empty();
-                return if sword && on_bf(s, "Thopter").is_empty() {
+                return if sword && on_bf(s, "Thopter Token").is_empty() {
                     names_card(s, a, "Sword of the Meek")
                 } else {
-                    names_card(s, a, "Thopter")
+                    names_card(s, a, "Thopter Token")
                 };
             }
-            names_card(s, a, "Sword of the Meek") + names_card(s, a, "Thopter") + accepts(a)
+            names_card(s, a, "Sword of the Meek") + names_card(s, a, "Thopter Token") + accepts(a)
         },
     )
 }
@@ -5618,12 +5619,12 @@ fn drive_earthcraft_nest(db: &CardDatabase) -> Option<Driven> {
                 .first()
                 .and_then(|id| ab_id(s, *id, nonmana))
                 .or_else(|| {
-                    (untapped(s, "Squirrel") > 0)
+                    (untapped(s, "Squirrel Token") > 0)
                         .then(|| ab(s, "Earthcraft", nonmana))
                         .flatten()
                 })
         },
-        |s, a| names_card(s, a, "Forest") * 2 + names_card(s, a, "Squirrel"),
+        |s, a| names_card(s, a, "Forest") * 2 + names_card(s, a, "Squirrel Token"),
     )
 }
 
@@ -5690,11 +5691,11 @@ fn drive_plunderer_pit_season(db: &CardDatabase) -> Option<Driven> {
             if pool(s) >= 1 {
                 return ab_id(s, pit, has("Remove two"));
             }
-            ab(s, "Treasure", is_mana)
+            ab(s, "Treasure Token", is_mana)
         },
         |s, a| {
             if let GameAction::SelectCards { .. } = a {
-                return names_card(s, a, "Spawn") * 2 + names_card(s, a, "Grizzly Bears");
+                return names_card(s, a, "Spawn Token") * 2 + names_card(s, a, "Grizzly Bears");
             }
             accepts(a)
         },
@@ -5840,11 +5841,11 @@ fn drive_krenko_assault_altar(db: &CardDatabase) -> Option<Driven> {
             if pool(s) >= 5 {
                 return ab(s, "Aggravated Assault", nonmana);
             }
-            (!on_bf(s, "Goblin").is_empty())
+            (!on_bf(s, "Goblin Token").is_empty())
                 .then(|| ab(s, "Phyrexian Altar", is_mana))
                 .flatten()
         },
-        |s, a| names_card(s, a, "Goblin") * 2 + chooses_color(a, ManaType::Red),
+        |s, a| names_card(s, a, "Goblin Token") * 2 + chooses_color(a, ManaType::Red),
     );
     let mut first = None;
     for _ in 0..KRENKO_DECLINES {
@@ -5935,7 +5936,7 @@ fn drive_slimefoot_altar_procession(db: &CardDatabase) -> Option<Driven> {
             if !idle(s) {
                 return None;
             }
-            if !on_bf(s, "Saproling").is_empty() {
+            if !on_bf(s, "Saproling Token").is_empty() {
                 return ab(s, "Ashnod's Altar", is_mana);
             }
             if pool(s) >= 4 {
@@ -5943,7 +5944,7 @@ fn drive_slimefoot_altar_procession(db: &CardDatabase) -> Option<Driven> {
             }
             tap_for_mana(s, "Wastes")
         },
-        |s, a| names_card(s, a, "Saproling") * 2 + targets_player(a, P1),
+        |s, a| names_card(s, a, "Saproling Token") * 2 + targets_player(a, P1),
     )
 }
 
@@ -6080,7 +6081,7 @@ fn drive_breya_displacer_ironworks(db: &CardDatabase) -> Option<Driven> {
             if !idle(s) {
                 return None;
             }
-            if !on_bf(s, "Thopter").is_empty() {
+            if !on_bf(s, "Thopter Token").is_empty() {
                 return ab(s, "Krark-Clan Ironworks", is_mana);
             }
             if pool(s) >= 3 {
@@ -6088,7 +6089,7 @@ fn drive_breya_displacer_ironworks(db: &CardDatabase) -> Option<Driven> {
             }
             tap_for_mana(s, "Wastes")
         },
-        |s, a| names_card(s, a, "Thopter") * 2 + names_card(s, a, "Breya, Etherium Shaper"),
+        |s, a| names_card(s, a, "Thopter Token") * 2 + names_card(s, a, "Breya, Etherium Shaper"),
     )
 }
 
@@ -6120,7 +6121,7 @@ fn drive_gravecrawler_plunderer_bombardment(db: &CardDatabase) -> Option<Driven>
             if pool(s) >= 1 {
                 return cast(s, Zone::Graveyard, "Gravecrawler");
             }
-            ab(s, "Treasure", is_mana)
+            ab(s, "Treasure Token", is_mana)
         },
         |s, a| {
             names_card(s, a, "Gravecrawler") * 2

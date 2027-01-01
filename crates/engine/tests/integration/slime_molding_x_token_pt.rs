@@ -51,7 +51,7 @@ fn slime_molding_x_four_creates_four_four_ooze() {
         "Slime Molding must create exactly one token"
     );
     let token = tokens[0];
-    assert_eq!(token.name, "Ooze");
+    assert_eq!(token.name, "Ooze Token");
     assert_eq!(token.power(Reader::Outside), Some(4));
     assert_eq!(token.toughness(Reader::Outside), Some(4));
     assert!(

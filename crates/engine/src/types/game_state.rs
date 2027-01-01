@@ -113,6 +113,7 @@ use super::resolved_commands::{
     ResolvedRowEditInvariantError, ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal,
     ResolvedRulesJournalError, RulesExecutionNodeRef,
 };
+use super::token_spec::TokenNameRules;
 use super::triggers::TriggerMode;
 use super::zones::{ChainReferentIntent, EtbTapState};
 use super::zones::{ExileCostSourceZone, Zone};
@@ -27509,6 +27510,7 @@ impl GameState {
         self.card_identity_rules = CardIdentityRules::default();
         self.stored_face_cleanup_rules = StoredFaceCleanupRules::default();
         self.solved_trigger_rules = SolvedTriggerRules::default();
+        self.token_name_rules = TokenNameRules::default();
         self.settle_marks_of_an_older_save();
     }
 
@@ -42746,6 +42748,10 @@ declare_game_state! {
     /// set up; anything but the default only while an older recording replays.
     #[serde(skip)]
     pub solved_trigger_rules: SolvedTriggerRules,
+    /// How a token that its effect leaves unnamed is named. Fixed when the game is set up; anything
+    /// but the default only while an older recording replays.
+    #[serde(skip)]
+    pub token_name_rules: TokenNameRules,
 
     /// CR 400.11: the sealed booster products this game can open packs from.
     /// Populated only when some card in the game carries
@@ -55069,6 +55075,7 @@ impl GameState {
             copied_card_data: CopiedCardData::default(),
             stored_face_cleanup_rules: StoredFaceCleanupRules::default(),
             solved_trigger_rules: SolvedTriggerRules::default(),
+            token_name_rules: TokenNameRules::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
             log_player_names: Vec::new(),
@@ -60005,6 +60012,7 @@ impl GameState {
             copied_card_data: _,
             stored_face_cleanup_rules: _,
             solved_trigger_rules: _,
+            token_name_rules: _,
             booster_shelf: _,
             booster_pack_pool: _,
             log_player_names: _,
@@ -61559,6 +61567,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         copied_card_data: _,
         stored_face_cleanup_rules: _,
         solved_trigger_rules: _,
+        token_name_rules: _,
         booster_shelf: _,
         booster_pack_pool: _,
         log_player_names: _,

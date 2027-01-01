@@ -613,7 +613,7 @@ fn unscythe_triggers_on_lethal_damage_token_death_without_creating_zombie() {
         .copied()
         .find(|id| {
             let obj = &runner.state().objects[id];
-            obj.controller == P1 && obj.is_token && obj.name == "Soldier"
+            obj.controller == P1 && obj.is_token && obj.name == "Soldier Token"
         })
         .expect("Raise the Alarm must create Soldier tokens under P1's control");
 
@@ -1228,7 +1228,7 @@ fn legacy_v0147_save_mid_batch_bounce_keeps_live_valor_of_the_worthy_trigger() {
             .battlefield
             .iter()
             .filter_map(|id| restored.state().objects.get(id))
-            .filter(|obj| obj.is_token && obj.controller == P0 && obj.name == "Spirit")
+            .filter(|obj| obj.is_token && obj.controller == P0 && obj.name == "Spirit Token")
             .collect();
         assert_eq!(
             spirit_tokens.len(),
@@ -1768,6 +1768,6 @@ fn spirit_tokens(runner: &GameRunner) -> usize {
         .state()
         .objects
         .values()
-        .filter(|o| o.zone == Zone::Battlefield && o.is_token && o.name == "Spirit")
+        .filter(|o| o.zone == Zone::Battlefield && o.is_token && o.name == "Spirit Token")
         .count()
 }

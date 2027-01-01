@@ -226,7 +226,7 @@ fn treasures(runner: &GameRunner) -> usize {
     runner
         .battlefield_names()
         .iter()
-        .filter(|name| *name == "Treasure")
+        .filter(|name| *name == "Treasure Token")
         .count()
 }
 
@@ -826,7 +826,7 @@ fn lucky_clover_copies_only_adventure_sorceries() {
     resolve_all(&mut runner);
     let humans = runner.battlefield_names();
     assert_eq!(
-        humans.iter().filter(|name| *name == "Human").count(),
+        humans.iter().filter(|name| *name == "Human Token").count(),
         2,
         "Heart's Desire and its copy: {humans:?}"
     );

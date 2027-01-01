@@ -131,7 +131,7 @@ fn wedding_announcement_human_branch_transforms_and_applies_festivity_anthem() {
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .find(|object| object.name == "Human" && object.controller == P0)
+        .find(|object| object.name == "Human Token" && object.controller == P0)
         .expect("the otherwise branch must create a Human token");
     assert_eq!(
         (

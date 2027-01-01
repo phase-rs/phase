@@ -244,7 +244,7 @@ fn fisher_requires_disclosure_and_always_draws() {
         assert_eq!(tokens.len(), usize::from(accepted), "{name} {offer:?}");
         if let Some(fish) = tokens.first() {
             assert_eq!(fish.controller, P1);
-            assert_eq!(fish.name, "Fish");
+            assert_eq!(fish.name, "Fish Token");
             assert_eq!(fish.effective_colors(), [ManaColor::Blue]);
             assert_eq!(fish.power(Reader::Outside), Some(1));
             assert_eq!(fish.toughness(Reader::Outside), Some(1));

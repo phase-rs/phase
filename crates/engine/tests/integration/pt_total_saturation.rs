@@ -1822,7 +1822,7 @@ fn innocent_bystander_reads_a_doubled_hit_past_i32() {
     );
     // CR 120.4b + CR 701.16a: 2,684,354,560 dealt at once is 3 or more, so P1
     // investigates.
-    assert_eq!(battlefield_named(&runner, P1, "Clue").len(), 1);
+    assert_eq!(battlefield_named(&runner, P1, "Clue Token").len(), 1);
 }
 
 /// Answer the replacement-order prompt with `first_index`, then answer a

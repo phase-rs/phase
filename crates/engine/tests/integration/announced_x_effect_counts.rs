@@ -327,7 +327,7 @@ fn devastating_onslaught_on_a_legend_keeps_eight_heartwood_through_the_end_step(
     assert_eq!(count_of(&runner, "Aerid Konstrari"), 1);
     assert_eq!(count_of(&runner, "Aerid Konstrari(token)"), 0);
     assert_eq!(
-        count_of(&runner, "Heartwood(token)"),
+        count_of(&runner, "Heartwood Token(token)"),
         8,
         "four enters triggers and four dies triggers"
     );
@@ -341,7 +341,7 @@ fn devastating_onslaught_on_a_legend_keeps_eight_heartwood_through_the_end_step(
         "every copy is already gone, so nothing named 'them' is left to sacrifice"
     );
     assert_eq!(
-        count_of(&runner, "Heartwood(token)"),
+        count_of(&runner, "Heartwood Token(token)"),
         8,
         "the delayed sacrifice must not fall through to a later token producer's tokens"
     );
@@ -371,7 +371,7 @@ fn devastating_onslaught_on_a_legend_sacrifices_a_kept_copy_at_end_step() {
     assert_eq!(count_of(&runner, "Aerid Konstrari(token)"), 0);
     assert_eq!(count_of(&runner, "Aerid Konstrari"), 0);
     assert_eq!(
-        count_of(&runner, "Heartwood(token)"),
+        count_of(&runner, "Heartwood Token(token)"),
         9,
         "four enters, four legend-rule deaths, and the sacrificed copy's own death"
     );
@@ -550,7 +550,7 @@ fn clown_car_enters_and_rolls_x_dice() {
     assert_uncrewed_vehicle(outcome.state(), spell);
     let (even, odd) = parity_counts(&results);
     assert_eq!(
-        count_of(&runner, "Clown Robot(token)"),
+        count_of(&runner, "Clown Robot Token(token)"),
         odd,
         "one Clown Robot per odd result in {results:?}"
     );
@@ -644,7 +644,7 @@ fn clown_car_counters_are_one_placement_through_vorinclex() {
         (2, 0),
         "both results even: {results:?}"
     );
-    assert_eq!(count_of(&runner, "Clown Robot(token)"), 0);
+    assert_eq!(count_of(&runner, "Clown Robot Token(token)"), 0);
     assert_uncrewed_vehicle(outcome.state(), car);
     assert_eq!(
         counter_added_counts(outcome.events(), car, CounterType::Plus1Plus1),
@@ -703,7 +703,7 @@ fn clown_car_robots_enter_together_as_mystic_reflection_copies() {
         2,
         "both Robots entered together as copies of Grizzly Bears"
     );
-    assert_eq!(count_of(&runner, "Clown Robot(token)"), 0);
+    assert_eq!(count_of(&runner, "Clown Robot Token(token)"), 0);
     assert_eq!(outcome.state().objects[&car].name, "Clown Car");
     assert_uncrewed_vehicle(outcome.state(), car);
     assert_eq!(outcome.counters(car, CounterType::Plus1Plus1), 0);

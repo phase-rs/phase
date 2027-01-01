@@ -133,7 +133,7 @@ fn treasures_controlled_by_p0(runner: &GameRunner) -> usize {
         .battlefield
         .iter()
         .filter_map(|id| state.objects.get(id))
-        .filter(|object| object.controller == P0 && object.name == "Treasure")
+        .filter(|object| object.controller == P0 && object.name == "Treasure Token")
         .count()
 }
 

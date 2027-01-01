@@ -368,7 +368,7 @@ fn spawning_kraken_triggers_for_the_closing_leg_of_its_list() {
         r.state()
             .objects
             .values()
-            .filter(|o| o.is_token && o.zone == Zone::Battlefield && o.name == "Kraken")
+            .filter(|o| o.is_token && o.zone == Zone::Battlefield && o.name == "Kraken Token")
             .count()
     };
     attack(&mut runner, &[serpent, bear]);
@@ -986,7 +986,7 @@ fn delayed_list_then_action_tail_investigates_at_runtime() {
         r.state()
             .objects
             .values()
-            .filter(|o| o.zone == Zone::Battlefield && o.name == "Clue")
+            .filter(|o| o.zone == Zone::Battlefield && o.name == "Clue Token")
             .count()
     };
     attack(&mut runner, &[serpent]);

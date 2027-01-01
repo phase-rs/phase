@@ -37,7 +37,7 @@ fn powerstones(runner: &GameRunner) -> Vec<(PlayerId, bool)> {
         .state()
         .objects
         .values()
-        .filter(|obj| obj.zone == Zone::Battlefield && obj.name == "Powerstone")
+        .filter(|obj| obj.zone == Zone::Battlefield && obj.name == "Powerstone Token")
         .map(|obj| (obj.controller, obj.tapped))
         .collect()
 }

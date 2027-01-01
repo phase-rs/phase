@@ -995,7 +995,9 @@ fn modifiers() {
             r.state()
                 .objects
                 .values()
-                .filter(|o| o.zone == Zone::Battlefield && o.is_token && o.name == "Saproling")
+                .filter(|o| o.zone == Zone::Battlefield
+                    && o.is_token
+                    && o.name == "Saproling Token")
                 .count(),
             1
         );

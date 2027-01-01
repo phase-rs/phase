@@ -55,6 +55,7 @@ use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
 use crate::types::resolved_commands::{
     ObjectProvenanceEdit, ResolvedFrameTransition, ResolvedRulesCommand,
 };
+use crate::types::token_spec::TokenNameRules;
 use crate::types::triggers::{TriggerEventKey, TriggerMode};
 use crate::types::zones::Zone;
 
@@ -169,6 +170,9 @@ fn reconstruct_initial_state_for_version(
     }
     if format_version < SOLVED_TRIGGER_FORMAT_VERSION {
         state.solved_trigger_rules = SolvedTriggerRules::AlsoWhileUnsolved;
+    }
+    if format_version < OCTOPUS_GIFT_FORMAT_VERSION {
+        state.token_name_rules = TokenNameRules::SubtypesOnly;
     }
     if format_version < EXACT_TEAM_DEAL_VERSION {
         if let crate::types::format::FormatTopology::FixedTeams { .. } =

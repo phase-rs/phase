@@ -32,13 +32,13 @@ fn issue_5271_overencumbered_etb_gives_every_token_to_enchanted_opponent() {
     );
     runner.advance_until_stack_empty();
 
-    for token_name in ["Clue", "Food", "Junk"] {
+    for token_name in ["Clue Token", "Food Token", "Junk Token"] {
         let token = runner
             .state()
             .objects
             .values()
             .find(|object| object.name == token_name && object.is_token)
-            .unwrap_or_else(|| panic!("Overencumbered must create a {token_name} token"));
+            .unwrap_or_else(|| panic!("Overencumbered must create a {token_name}"));
         assert_eq!(
             token.owner, P1,
             "{token_name} must be owned by the enchanted opponent"

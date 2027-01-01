@@ -146,7 +146,7 @@ fn treasure_made(artifacts: usize, enchantments: usize) -> usize {
         .filter(|obj| {
             obj.zone == engine::types::zones::Zone::Battlefield
                 && obj.controller == P0
-                && obj.name == "Treasure"
+                && obj.name == "Treasure Token"
         })
         .count()
 }

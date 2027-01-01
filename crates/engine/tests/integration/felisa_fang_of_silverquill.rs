@@ -224,7 +224,7 @@ fn felisa_counts_departure_counters_after_goryos_reanimates_the_victim() {
             object.is_token
                 && object.controller == P0
                 && object.owner == P0
-                && object.name == "Inkling"
+                && object.name == "Inkling Token"
         })
         .collect();
     assert_eq!(

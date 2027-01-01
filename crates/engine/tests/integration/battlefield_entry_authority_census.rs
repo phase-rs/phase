@@ -1089,7 +1089,7 @@ fn every_token_created_construction_lives_in_the_single_emitter() {
 
     assert_eq!(
         (production.len(), test_scoped.len()),
-        (1, 11),
+        (1, 12),
         "the `TokenCreated` construction surface moved. Expected one production construction — \
          `token::push_committed_token_entry_events`, the SINGLE emitter every one of its eight \
          callers inherits its `record.is_some()` gate from. \
@@ -1098,8 +1098,8 @@ fn every_token_created_construction_lives_in_the_single_emitter() {
          it, which makes `trigger_matchers::match_token_created` skip its CR 111.2 controller \
          filter and fire for a controller it should have rejected. Route it through \
          `token::push_committed_token_entry_events` instead. A REMOVED hit means the emitter moved. \
-         The 11 test-scoped constructions include `analysis/sim.rs`, \
-         `game/log.rs` x2, `game/triggers.rs` x4, and `game/effects/destroy.rs` x4. \
+         The 12 test-scoped constructions include `analysis/sim.rs`, \
+         `game/log.rs` x3, `game/triggers.rs` x4, and `game/effects/destroy.rs` x4. \
          Production hits = {production:#?}"
     );
 

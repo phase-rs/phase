@@ -53,7 +53,7 @@ fn treasure_count(runner: &GameRunner, player: PlayerId) -> usize {
         .iter()
         .filter_map(|id| runner.state().objects.get(id))
         .filter(|obj| obj.controller == player)
-        .filter(|obj| obj.name.eq_ignore_ascii_case("Treasure"))
+        .filter(|obj| obj.name.eq_ignore_ascii_case("Treasure Token"))
         .count()
 }
 

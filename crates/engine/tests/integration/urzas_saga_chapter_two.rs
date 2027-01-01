@@ -152,7 +152,7 @@ fn chapter_two_construct_survives_sba_via_self_count_boost() {
     let construct = state
         .objects
         .values()
-        .find(|o| o.is_token && o.name == "Construct")
+        .find(|o| o.is_token && o.name == "Construct Token")
         .expect("Construct token must be on the battlefield after resolution");
     let construct_id = construct.id;
 

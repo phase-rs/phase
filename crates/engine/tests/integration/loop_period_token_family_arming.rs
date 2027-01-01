@@ -95,10 +95,11 @@ fn foreign_recast_period_with_priority_at(holder: PlayerId) -> GameRunner {
         .iter()
         .copied()
         .find(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|o| o.name == "Saproling" && o.controller == SEAT_0 && !o.tapped)
+            state.objects.get(id).is_some_and(|o| {
+                o.card_types.subtypes.iter().any(|s| s == "Saproling")
+                    && o.controller == SEAT_0
+                    && !o.tapped
+            })
         })
         .expect("an untapped Saproling to convoke");
 

@@ -329,7 +329,7 @@ fn devastating_summons_sacrifices_x_lands_and_creates_two_x_x_elementals() {
         .copied()
         .filter(|id| {
             let object = &outcome.state().objects[id];
-            object.is_token && object.name == "Elemental"
+            object.is_token && object.name == "Elemental Token"
         })
         .collect();
     assert_eq!(elementals.len(), 2, "two Elemental tokens: {elementals:?}");

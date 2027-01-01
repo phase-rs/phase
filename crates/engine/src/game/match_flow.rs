@@ -671,6 +671,7 @@ fn restart_between_games_with_starting_player(
     next_state.copied_card_data = state.copied_card_data;
     next_state.stored_face_cleanup_rules = state.stored_face_cleanup_rules;
     next_state.solved_trigger_rules = state.solved_trigger_rules;
+    next_state.token_name_rules = state.token_name_rules;
 
     load_next_game_decks(&mut next_state, &payload, &state.deck_pools);
     for (next, current) in next_state.players.iter_mut().zip(&state.players) {
@@ -1579,6 +1580,8 @@ mod tests {
         // CR 702.169c: and its reading of a Case's "Solved" triggered ability.
         state.solved_trigger_rules =
             crate::types::game_state::SolvedTriggerRules::AlsoWhileUnsolved;
+        // CR 111.4: and its names for unnamed tokens.
+        state.token_name_rules = crate::types::token_spec::TokenNameRules::SubtypesOnly;
         state.waiting_for = WaitingFor::BetweenGamesSideboard {
             player: PlayerId(0),
             game_number: 2,
@@ -1637,6 +1640,10 @@ mod tests {
         assert_eq!(
             state.solved_trigger_rules,
             crate::types::game_state::SolvedTriggerRules::AlsoWhileUnsolved
+        );
+        assert_eq!(
+            state.token_name_rules,
+            crate::types::token_spec::TokenNameRules::SubtypesOnly
         );
     }
 

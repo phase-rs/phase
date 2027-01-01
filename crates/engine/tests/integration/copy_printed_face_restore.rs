@@ -819,7 +819,7 @@ fn phased_out_gemrazer_top_merge_does_not_adopt_an_expired_copy_reference() {
         .copied()
         .find(|id| {
             let object = &runner.state().objects[id];
-            object.is_token && object.name == "Goblin"
+            object.is_token && object.name == "Goblin Token"
         })
         .expect("Krenko's Command creates Goblins");
     fund(&mut runner, ManaType::Green, 3);
@@ -1388,7 +1388,7 @@ fn cavalry_ability(rule: CopiedCardData) -> (GameRunner, ObjectId) {
     (runner, queen)
 }
 
-const SPIRIT: (&str, &str) = ("Spirit", CAVALRY);
+const SPIRIT: (&str, &str) = ("Spirit Token", CAVALRY);
 
 #[test]
 fn an_activated_ability_of_a_copy_keeps_the_token_art_of_the_copied_card() {
@@ -1409,14 +1409,14 @@ fn an_activated_ability_of_a_copy_keeps_the_token_art_of_the_copied_card() {
     activate_first(&mut runner, queen, &cost);
     assert_eq!(runner.state().objects[&queen].zone, Zone::Graveyard);
     // One Insect for the creature card and one for the Aura.
-    let insect = ("Insect", "Broodspinner");
+    let insect = ("Insect Token", "Broodspinner");
     check(&mut wrong, "sacrificed", &runner, insect, &[(0, ART); 2]);
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]
 fn an_enters_trigger_of_a_copy_keeps_the_token_art_of_the_copied_card() {
-    let goblin = ("Goblin", INSTIGATOR);
+    let goblin = ("Goblin Token", INSTIGATOR);
     let mut wrong = Vec::new();
     let hand = [CLONE, "Mythos of Illuna"];
     let start = || token_board(Phase::PostCombatMain, &[], &hand, &[INSTIGATOR, BEARS]);
@@ -1502,7 +1502,13 @@ fn a_delayed_trigger_of_a_copy_keeps_the_token_art_of_the_copied_card() {
     let mut wrong = Vec::new();
     for (own, answer) in [(QUEEN, "Disenchant"), (XIRA, WEAVE)] {
         let runner = xira_delayed_trigger(own, answer, CopiedCardData::BroughtByAbility);
-        check(&mut wrong, own, &runner, ("Insect", XIRA), &[(0, ART)]);
+        check(
+            &mut wrong,
+            own,
+            &runner,
+            ("Insect Token", XIRA),
+            &[(0, ART)],
+        );
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
@@ -1540,7 +1546,7 @@ fn a_reflexive_trigger_of_a_copy_keeps_the_token_art_of_the_copied_card() {
         &mut wrong,
         "reflexive",
         &runner,
-        ("Soldier", caesar),
+        ("Soldier Token", caesar),
         &[(0, ART); 2],
     );
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -1616,7 +1622,7 @@ fn older_recordings_keep_the_older_token_lookup_for_waiting_abilities() {
 
     let mut runner = xira_delayed_trigger(QUEEN, "Disenchant", rule);
     assert!(!names_copied_card(&runner.state().stack));
-    let insects = made(&mut runner, "Insect", XIRA);
+    let insects = made(&mut runner, "Insect Token", XIRA);
     results.push(("delayed".to_string(), insects));
 
     let wrong: Vec<_> = results
@@ -1667,7 +1673,7 @@ fn a_gingerbrute_that_waits_for_a_replacement_order_still_costs_one() {
             .map(|object| (object.name.as_str(), object.mana_cost.mana_value()))
             .collect();
         tokens.sort_unstable();
-        let expected = [("Food", 0), ("Gingerbrute", 1), ("Squirrel", 0)];
+        let expected = [("Food Token", 0), ("Gingerbrute", 1), ("Squirrel Token", 0)];
         assert_eq!(tokens, expected, "{when}");
     }
 }

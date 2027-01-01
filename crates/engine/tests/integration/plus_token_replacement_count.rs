@@ -529,7 +529,7 @@ fn halving_season_groups_esix_copies_with_allenals_soldier() {
     scenario.add_real_card(P0, ALLENAL, Zone::Battlefield, db);
     scenario.add_real_card(P1, HALVING, Zone::Battlefield, db);
     let donor = scenario
-        .add_creature(P0, "Soldier", 1, 1)
+        .add_creature(P0, "Soldier Token", 1, 1)
         .with_subtypes(vec!["Soldier"])
         .with_color(vec![ManaColor::White])
         .id();
@@ -729,8 +729,8 @@ fn assert_companion_tokens(runner: &GameRunner, host: Option<ObjectId>) {
     let tokens = tokens(runner, P0);
     let token = |name| tokens.iter().copied().find(|object| object.name == name);
     assert_eq!(tokens.len(), 2 + usize::from(host.is_some()));
-    assert!(token("Food").is_some());
-    assert!(token("Rat")
+    assert!(token("Food Token").is_some());
+    assert!(token("Rat Token")
         .expect("Rat created")
         .static_definitions
         .iter_unchecked()

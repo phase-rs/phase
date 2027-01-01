@@ -251,12 +251,12 @@ fn war_games_goads_every_players_warriors() {
     assert!(state.stack.is_empty());
     let saga = named_permanent(state, "The War Games");
     for player in [P0, P1, P2] {
-        let mine = tokens(state, player, "Warrior");
+        let mine = tokens(state, player, "Warrior Token");
         assert_eq!(mine.len(), 3, "{player:?} creates three Warriors");
         // CR 111.2: the creating player owns its tokens.
         assert!(mine.iter().all(|id| state.objects[id].owner == player));
     }
-    assert_eq!(assert_every_token_goaded(state, saga, "Warrior"), 9);
+    assert_eq!(assert_every_token_goaded(state, saga, "Warrior Token"), 9);
     assert_eq!(goad_registrations(state, saga).len(), 9);
 }
 
@@ -277,9 +277,13 @@ fn rendmaw_goads_every_players_bird() {
     drive(&mut runner, &mut no_replacement, &no_optional);
     let state = runner.state();
     for player in [P0, P1, P2] {
-        assert_eq!(tokens(state, player, "Bird").len(), 1, "{player:?}'s Bird");
+        assert_eq!(
+            tokens(state, player, "Bird Token").len(),
+            1,
+            "{player:?}'s Bird"
+        );
     }
-    assert_eq!(assert_every_token_goaded(state, rendmaw, "Bird"), 3);
+    assert_eq!(assert_every_token_goaded(state, rendmaw, "Bird Token"), 3);
 }
 
 /// V3 — `CopyTokenOf` member: both opponents' copies are goaded; the nontoken
@@ -323,8 +327,8 @@ fn war_games_goads_parallel_lives_doubled_warriors() {
     drive(&mut runner, &mut no_replacement, &no_optional);
     let state = runner.state();
     let saga = named_permanent(state, "The War Games");
-    assert_eq!(tokens(state, P1, "Warrior").len(), 6);
-    assert_eq!(assert_every_token_goaded(state, saga, "Warrior"), 12);
+    assert_eq!(tokens(state, P1, "Warrior Token").len(), 6);
+    assert_eq!(assert_every_token_goaded(state, saga, "Warrior Token"), 12);
 }
 
 /// Find the first `player_scope_linked_exile` sidecar object carrying a
@@ -374,9 +378,13 @@ fn war_games_paused_mid_fan_out(first: First) -> (usize, usize) {
         // CR 616.1: the affected player orders the replacements.
         assert_eq!(player, P1);
         let state = runner.state();
-        assert_eq!(tokens(state, P0, "Warrior").len(), 3, "P0's leg completed");
+        assert_eq!(
+            tokens(state, P0, "Warrior Token").len(),
+            3,
+            "P0's leg completed"
+        );
         assert!(
-            all_tokens(state, "Warrior")
+            all_tokens(state, "Warrior Token")
                 .iter()
                 .all(|id| !is_goaded(state, *id)),
             "the goad tail waits for every seat"
@@ -396,12 +404,12 @@ fn war_games_paused_mid_fan_out(first: First) -> (usize, usize) {
     assert!(state.stack.is_empty());
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     let saga = named_permanent(state, "The War Games");
-    assert_eq!(tokens(state, P0, "Warrior").len(), 3);
+    assert_eq!(tokens(state, P0, "Warrior Token").len(), 3);
     // P0's Halving Season halves P2's three Warriors to one.
-    assert_eq!(tokens(state, P2, "Warrior").len(), 1);
+    assert_eq!(tokens(state, P2, "Warrior Token").len(), 1);
     (
-        tokens(state, P1, "Warrior").len(),
-        assert_every_token_goaded(state, saga, "Warrior"),
+        tokens(state, P1, "Warrior Token").len(),
+        assert_every_token_goaded(state, saga, "Warrior Token"),
     )
 }
 
@@ -430,7 +438,7 @@ fn war_games_paused_on_last_seat(move_one_of_p0s: bool) -> (GameRunner, Option<O
     let mut at_prompt = |runner: &mut GameRunner, player: PlayerId| {
         assert_eq!(player, P2, "CR 616.1: P2 orders its own replacements");
         if move_one_of_p0s {
-            let victim = tokens(runner.state(), P0, "Warrior")[0];
+            let victim = tokens(runner.state(), P0, "Warrior Token")[0];
             let before = runner.state().objects[&victim].incarnation;
             move_to_zone(runner.state_mut(), victim, Zone::Graveyard, &mut Vec::new());
             assert!(
@@ -456,10 +464,10 @@ fn war_games_pause_on_last_seat_goads_every_seat() {
     let state = runner.state();
     assert!(state.stack.is_empty());
     let saga = named_permanent(state, "The War Games");
-    assert_eq!(tokens(state, P0, "Warrior").len(), 3);
-    assert_eq!(tokens(state, P1, "Warrior").len(), 1);
-    assert_eq!(tokens(state, P2, "Warrior").len(), 3);
-    assert_eq!(assert_every_token_goaded(state, saga, "Warrior"), 7);
+    assert_eq!(tokens(state, P0, "Warrior Token").len(), 3);
+    assert_eq!(tokens(state, P1, "Warrior Token").len(), 1);
+    assert_eq!(tokens(state, P2, "Warrior Token").len(), 3);
+    assert_eq!(assert_every_token_goaded(state, saga, "Warrior Token"), 7);
 }
 
 #[test]
@@ -468,7 +476,7 @@ fn war_games_union_excludes_a_member_that_left_before_publication() {
     let moved = moved.expect("one of P0's Warriors was moved");
     let state = runner.state();
     let saga = named_permanent(state, "The War Games");
-    assert_eq!(assert_every_token_goaded(state, saga, "Warrior"), 6);
+    assert_eq!(assert_every_token_goaded(state, saga, "Warrior Token"), 6);
     assert!(
         !goad_registrations(state, saga).contains(&moved),
         "no goad grant names the departed Warrior's id"
@@ -491,9 +499,9 @@ fn war_games_two_pauses_goad_every_seat() {
     let state = runner.state();
     let saga = named_permanent(state, "The War Games");
     for player in [P0, P1, P2] {
-        assert_eq!(tokens(state, player, "Warrior").len(), 3);
+        assert_eq!(tokens(state, player, "Warrior Token").len(), 3);
     }
-    assert_eq!(assert_every_token_goaded(state, saga, "Warrior"), 9);
+    assert_eq!(assert_every_token_goaded(state, saga, "Warrior Token"), 9);
 }
 
 /// A tapped 1/1 white creature token effect named `name` (and of that subtype).
@@ -558,13 +566,13 @@ fn union_excludes_a_prior_clause_of_the_same_source() {
     resolve_ability_chain(&mut state, &chain, &mut Vec::new(), 0).expect("chain resolves");
     evaluate_layers(&mut state);
 
-    let warriors = all_tokens(&state, "Warrior");
+    let warriors = all_tokens(&state, "Warrior Token");
     assert_eq!(warriors.len(), 3, "one Warrior per seat");
     assert!(
         warriors.iter().all(|id| is_goaded(&state, *id)),
         "every seat's Warrior is goaded"
     );
-    let prior = tokens(&state, P0, "Prior");
+    let prior = tokens(&state, P0, "Prior Token");
     assert_eq!(prior.len(), 1, "the earlier clause made its token");
     assert!(
         !is_goaded(&state, prior[0]),
@@ -584,13 +592,13 @@ fn war_games_goads_divine_visitation_angels_and_every_warrior() {
     let state = runner.state();
     let saga = named_permanent(state, "The War Games");
     assert_eq!(
-        tokens(state, P2, "Angel").len(),
+        tokens(state, P2, "Angel Token").len(),
         3,
         "the substitution applied"
     );
-    assert!(tokens(state, P2, "Warrior").is_empty());
-    assert_eq!(assert_every_token_goaded(state, saga, "Angel"), 3);
-    assert_eq!(assert_every_token_goaded(state, saga, "Warrior"), 6);
+    assert!(tokens(state, P2, "Warrior Token").is_empty());
+    assert_eq!(assert_every_token_goaded(state, saga, "Angel Token"), 3);
+    assert_eq!(assert_every_token_goaded(state, saga, "Warrior Token"), 6);
     assert_eq!(goad_registrations(state, saga).len(), 9);
 }
 
@@ -605,10 +613,14 @@ fn war_games_goads_chatterfang_squirrels_and_every_warrior() {
     drive(&mut runner, &mut no_replacement, &no_optional);
     let state = runner.state();
     let saga = named_permanent(state, "The War Games");
-    assert_eq!(tokens(state, P2, "Squirrel").len(), 3, "the append applied");
-    assert_eq!(tokens(state, P2, "Warrior").len(), 3);
-    assert_eq!(assert_every_token_goaded(state, saga, "Squirrel"), 3);
-    assert_eq!(assert_every_token_goaded(state, saga, "Warrior"), 9);
+    assert_eq!(
+        tokens(state, P2, "Squirrel Token").len(),
+        3,
+        "the append applied"
+    );
+    assert_eq!(tokens(state, P2, "Warrior Token").len(), 3);
+    assert_eq!(assert_every_token_goaded(state, saga, "Squirrel Token"), 3);
+    assert_eq!(assert_every_token_goaded(state, saga, "Warrior Token"), 9);
     assert_eq!(goad_registrations(state, saga).len(), 12);
 }
 
@@ -637,7 +649,7 @@ fn tempt_with_vengeance(accept: &dyn Fn(PlayerId) -> bool) -> [usize; 3] {
     assert_eq!(prompted, vec![P1, P2], "both opponents are offered");
     let state = runner.state();
     assert!(state.stack.is_empty());
-    [P0, P1, P2].map(|player| tokens(state, player, "Elemental").len())
+    [P0, P1, P2].map(|player| tokens(state, player, "Elemental Token").len())
 }
 
 #[test]
@@ -688,16 +700,16 @@ fn paused_constructed_fan_out(
         "reach guard: the fan-out pauses on P1 (CR 616.1)"
     );
     assert_eq!(
-        tokens(runner.state(), P0, "Warrior").len(),
+        tokens(runner.state(), P0, "Warrior Token").len(),
         3,
         "reach guard: P0's leg completed before the pause"
     );
     let prompted = drive(&mut runner, &mut |_, _| First::ParallelLives, &no_optional);
     assert_eq!(prompted, vec![P1]);
     let state = runner.state();
-    assert_eq!(tokens(state, P0, "Warrior").len(), 3);
-    assert_eq!(tokens(state, P1, "Warrior").len(), 3);
-    assert_eq!(tokens(state, P2, "Warrior").len(), 1);
+    assert_eq!(tokens(state, P0, "Warrior Token").len(), 3);
+    assert_eq!(tokens(state, P1, "Warrior Token").len(), 3);
+    assert_eq!(tokens(state, P2, "Warrior Token").len(), 1);
     (runner, source)
 }
 
@@ -735,7 +747,8 @@ fn paused_fan_out_delayed_trigger_snapshots_every_seats_tokens() {
             TargetRef::Player(_) => None,
         })
         .collect();
-    let every_warrior: BTreeSet<ObjectId> = all_tokens(state, "Warrior").into_iter().collect();
+    let every_warrior: BTreeSet<ObjectId> =
+        all_tokens(state, "Warrior Token").into_iter().collect();
     assert_eq!(every_warrior.len(), 7);
     assert_eq!(snapshot, every_warrior, "\"those tokens\" are every seat's");
 }
@@ -851,7 +864,7 @@ fn sync_constructed_fan_out(tail: Effect) -> GameRunner {
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "reach guard: the synchronous fan-out does not pause"
     );
-    assert_eq!(all_tokens(runner.state(), "Warrior").len(), 9);
+    assert_eq!(all_tokens(runner.state(), "Warrior Token").len(), 9);
     runner
 }
 
@@ -862,7 +875,7 @@ fn sync_constructed_fan_out(tail: Effect) -> GameRunner {
 fn paused_fan_out_mass_counter_placement_reads_every_seats_tokens() {
     let (runner, _) = paused_constructed_fan_out(put_counter_on_each_created(), None);
     let state = runner.state();
-    let warriors = all_tokens(state, "Warrior");
+    let warriors = all_tokens(state, "Warrior Token");
     assert_eq!(warriors.len(), 7);
     assert!(
         warriors.iter().all(|id| plus_one_counters(state, *id) == 1),
@@ -872,7 +885,7 @@ fn paused_fan_out_mass_counter_placement_reads_every_seats_tokens() {
         state
             .battlefield
             .iter()
-            .filter(|id| state.objects[id].name != "Warrior")
+            .filter(|id| state.objects[id].name != "Warrior Token")
             .all(|id| plus_one_counters(state, *id) == 0),
         "no non-Warrior has a counter"
     );
@@ -912,14 +925,14 @@ fn paused_fan_out_inline_branch_own_token_is_its_placements_referent() {
     };
     let (runner, _) = paused_constructed_fan_out(tail, None);
     let state = runner.state();
-    let soldiers = tokens(state, P0, "Soldier");
+    let soldiers = tokens(state, P0, "Soldier Token");
     assert_eq!(
         soldiers.len(),
         1,
         "reach guard: the branch created its Soldier"
     );
     assert_eq!(plus_one_counters(state, soldiers[0]), 1);
-    assert!(all_tokens(state, "Warrior")
+    assert!(all_tokens(state, "Warrior Token")
         .iter()
         .all(|id| plus_one_counters(state, *id) == 0));
 }
@@ -940,7 +953,7 @@ fn paused_fan_out_emblem_static_reads_every_seats_tokens() {
         1,
         "reach guard: one emblem in the command zone"
     );
-    let warriors = all_tokens(state, "Warrior");
+    let warriors = all_tokens(state, "Warrior Token");
     assert_eq!(warriors.len(), 7);
     assert!(
         warriors
@@ -955,7 +968,7 @@ fn paused_fan_out_emblem_static_reads_every_seats_tokens() {
 fn sync_fan_out_mass_counter_placement_reads_every_seats_tokens() {
     let runner = sync_constructed_fan_out(put_counter_on_each_created());
     let state = runner.state();
-    assert!(all_tokens(state, "Warrior")
+    assert!(all_tokens(state, "Warrior Token")
         .iter()
         .all(|id| plus_one_counters(state, *id) == 1));
 }
@@ -972,7 +985,7 @@ fn sync_fan_out_emblem_static_reads_every_seats_tokens() {
     let mut runner = sync_constructed_fan_out(emblem_pumping_created());
     evaluate_layers(runner.state_mut());
     let state = runner.state();
-    assert!(all_tokens(state, "Warrior")
+    assert!(all_tokens(state, "Warrior Token")
         .iter()
         .all(|id| state.objects[id].power(Reader::Outside) == Some(2)));
 }
@@ -1071,7 +1084,7 @@ fn cast_union_fan_out(tail: AbilityDefinition, paused: bool) -> UnionCast {
             .any(|candidate| candidate.description.contains("half")));
         if channels_at_prompts.is_empty() {
             assert!(
-                all_tokens(state, "Fractal").is_empty(),
+                all_tokens(state, "Fractal Token").is_empty(),
                 "reach guard: the first prompt is P0's creation, before any Fractal"
             );
         }
@@ -1082,12 +1095,12 @@ fn cast_union_fan_out(tail: AbilityDefinition, paused: bool) -> UnionCast {
     let prompted = drive(&mut runner, &mut at_prompt, &no_optional);
     let state = runner.state();
     assert_eq!(
-        tokens(state, P0, "Fractal").len(),
+        tokens(state, P0, "Fractal Token").len(),
         1,
         "P0 ends with one Fractal"
     );
     assert_eq!(
-        tokens(state, P1, "Fractal").len(),
+        tokens(state, P1, "Fractal Token").len(),
         1,
         "P1 ends with one Fractal"
     );
@@ -1128,7 +1141,7 @@ fn suspect_all_created() -> AbilityDefinition {
 }
 
 fn suspected_fractals(state: &GameState) -> usize {
-    all_tokens(state, "Fractal")
+    all_tokens(state, "Fractal Token")
         .iter()
         .filter(|id| state.objects[*id].is_suspected)
         .count()
@@ -1158,7 +1171,7 @@ fn tap_all_created() -> AbilityDefinition {
 }
 
 fn tapped_fractals(state: &GameState) -> usize {
-    all_tokens(state, "Fractal")
+    all_tokens(state, "Fractal Token")
         .iter()
         .filter(|id| state.objects[*id].tapped)
         .count()
@@ -1222,7 +1235,7 @@ fn conditional_grant(condition: StaticCondition) -> AbilityDefinition {
 fn p0_fractal_power_and_grants(cast: &mut UnionCast) -> (Option<i32>, usize) {
     evaluate_layers(cast.runner.state_mut());
     let state = cast.runner.state();
-    let fractal = tokens(state, P0, "Fractal");
+    let fractal = tokens(state, P0, "Fractal Token");
     let grants = state
         .transient_continuous_effects
         .iter()
@@ -1301,7 +1314,7 @@ fn soldier_then_suspect_all() -> AbilityDefinition {
 }
 
 fn assert_only_the_soldier_is_suspected(state: &GameState) {
-    let soldiers = tokens(state, P0, "Soldier");
+    let soldiers = tokens(state, P0, "Soldier Token");
     assert_eq!(
         soldiers.len(),
         1,
@@ -1403,12 +1416,12 @@ fn tap_p0_fractal_and_measure_life_gain(cast: &mut UnionCast) -> i32 {
     let prompted = drive(&mut cast.runner, &mut no_replacement, &no_optional);
     assert!(prompted.is_empty());
     let state = cast.runner.state();
-    let p0_fractal = tokens(state, P0, "Fractal");
+    let p0_fractal = tokens(state, P0, "Fractal Token");
     assert!(
         state.objects[&p0_fractal[0]].tapped,
         "reach guard: P0's Fractal became tapped"
     );
-    let p1_fractal = tokens(state, P1, "Fractal");
+    let p1_fractal = tokens(state, P1, "Fractal Token");
     assert!(!state.objects[&p1_fractal[0]].tapped);
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     assert!(state.stack.is_empty());
@@ -1449,7 +1462,7 @@ fn settle_tap_follow_up(cast: &mut UnionCast) {
     assert!(prompted.is_empty());
     let state = cast.runner.state();
     assert!(
-        tokens(state, P0, "Fractal")
+        tokens(state, P0, "Fractal Token")
             .iter()
             .all(|id| state.objects[id].tapped),
         "reach guard: the follow-up resolved"
@@ -1689,7 +1702,7 @@ fn cast_redirect_fan_out(paused: bool, round_trip_at_generated_leg: bool) -> Red
         prompts.push(RedirectPrompt {
             chooser,
             candidates: candidates.len(),
-            fractals_on_battlefield: all_tokens(state, "Fractal"),
+            fractals_on_battlefield: all_tokens(state, "Fractal Token"),
             channel: serialized_created_channel(&wire),
         });
         if prompts.len() == 2 && round_trip_at_generated_leg {
@@ -1722,10 +1735,11 @@ fn cast_redirect_fan_out(paused: bool, round_trip_at_generated_leg: bool) -> Red
 /// order: P1's leg's Fractal, then P2's.
 fn redirected_fractals(state: &GameState) -> Vec<ObjectId> {
     assert!(
-        tokens(state, P0, "Fractal").is_empty() && tokens(state, P2, "Fractal").is_empty(),
+        tokens(state, P0, "Fractal Token").is_empty()
+            && tokens(state, P2, "Fractal Token").is_empty(),
         "reach guard: every Fractal is under P1's control"
     );
-    let mut fractals = tokens(state, P1, "Fractal");
+    let mut fractals = tokens(state, P1, "Fractal Token");
     fractals.sort_unstable_by_key(|id| id.0);
     fractals
 }
@@ -1865,15 +1879,19 @@ fn rendmaw_play_trigger_cast_two_type_spell_creates_goaded_birds() {
     drive(&mut runner, &mut no_replacement, &no_optional);
     // Three, not six: the play trigger cannot fire for Rendmaw's own cast —
     // its source is not on the battlefield yet.
-    assert_eq!(all_tokens(runner.state(), "Bird").len(), 3);
+    assert_eq!(all_tokens(runner.state(), "Bird Token").len(), 3);
     runner.cast(thopter).commit();
     drive(&mut runner, &mut no_replacement, &no_optional);
     let state = runner.state();
     assert!(state.stack.is_empty());
     for player in [P0, P1, P2] {
-        assert_eq!(tokens(state, player, "Bird").len(), 2, "{player:?}'s Birds");
+        assert_eq!(
+            tokens(state, player, "Bird Token").len(),
+            2,
+            "{player:?}'s Birds"
+        );
     }
-    assert_eq!(assert_every_token_goaded(state, rendmaw, "Bird"), 6);
+    assert_eq!(assert_every_token_goaded(state, rendmaw, "Bird Token"), 6);
     assert_eq!(assert_goad_registrations_permanent(state, rendmaw), 6);
 }
 
@@ -1905,7 +1923,7 @@ fn rendmaw_play_trigger_ignores_single_type_casts() {
     let mut runner = scenario.build();
     runner.cast(rendmaw).commit();
     drive(&mut runner, &mut no_replacement, &no_optional);
-    assert_eq!(all_tokens(runner.state(), "Bird").len(), 3);
+    assert_eq!(all_tokens(runner.state(), "Bird Token").len(), 3);
 
     runner.cast(mystic).commit();
     drive(&mut runner, &mut no_replacement, &no_optional);
@@ -1918,7 +1936,7 @@ fn rendmaw_play_trigger_ignores_single_type_casts() {
         vec!["Druid".to_string(), "Elf".to_string()]
     );
     assert_eq!(
-        all_tokens(state, "Bird").len(),
+        all_tokens(state, "Bird Token").len(),
         3,
         "one card type: no trigger"
     );
@@ -1932,7 +1950,7 @@ fn rendmaw_play_trigger_ignores_single_type_casts() {
         .supertypes
         .contains(&Supertype::Legendary));
     assert_eq!(
-        all_tokens(state, "Bird").len(),
+        all_tokens(state, "Bird Token").len(),
         3,
         "a supertype is not a card type"
     );
@@ -1947,7 +1965,7 @@ fn rendmaw_play_trigger_ignores_single_type_casts() {
         vec![CoreType::Creature]
     );
     assert_eq!(
-        all_tokens(state, "Bird").len(),
+        all_tokens(state, "Bird Token").len(),
         3,
         "changeling grants no card type"
     );
@@ -1970,12 +1988,12 @@ fn rendmaw_play_trigger_reported_nyxbloom_repro() {
     let mut runner = scenario.build();
     runner.cast(rendmaw).commit();
     drive(&mut runner, &mut no_replacement, &no_optional);
-    assert_eq!(all_tokens(runner.state(), "Bird").len(), 3);
+    assert_eq!(all_tokens(runner.state(), "Bird Token").len(), 3);
     runner.cast(nyx).commit();
     drive(&mut runner, &mut no_replacement, &no_optional);
     let state = runner.state();
     assert!(state.stack.is_empty());
-    assert_eq!(assert_every_token_goaded(state, rendmaw, "Bird"), 6);
+    assert_eq!(assert_every_token_goaded(state, rendmaw, "Bird Token"), 6);
 }
 
 /// V6 — Rendmaw's play trigger, land half: playing a two-type land creates a
@@ -1993,7 +2011,7 @@ fn rendmaw_play_trigger_two_type_land_creates_goaded_birds() {
     let mut runner = scenario.build();
     runner.cast(rendmaw).commit();
     drive(&mut runner, &mut no_replacement, &no_optional);
-    assert_eq!(all_tokens(runner.state(), "Bird").len(), 3);
+    assert_eq!(all_tokens(runner.state(), "Bird Token").len(), 3);
     let card_id = runner.state().objects[&seat].card_id;
     runner
         .act(GameAction::PlayLand {
@@ -2005,9 +2023,13 @@ fn rendmaw_play_trigger_two_type_land_creates_goaded_birds() {
     let state = runner.state();
     assert!(state.stack.is_empty());
     for player in [P0, P1, P2] {
-        assert_eq!(tokens(state, player, "Bird").len(), 2, "{player:?}'s Birds");
+        assert_eq!(
+            tokens(state, player, "Bird Token").len(),
+            2,
+            "{player:?}'s Birds"
+        );
     }
-    assert_eq!(assert_every_token_goaded(state, rendmaw, "Bird"), 6);
+    assert_eq!(assert_every_token_goaded(state, rendmaw, "Bird Token"), 6);
     assert_eq!(assert_goad_registrations_permanent(state, rendmaw), 6);
 }
 
@@ -2034,7 +2056,7 @@ fn rendmaw_play_trigger_ignores_single_type_land() {
         .push(Supertype::Basic);
     runner.cast(rendmaw).commit();
     drive(&mut runner, &mut no_replacement, &no_optional);
-    assert_eq!(all_tokens(runner.state(), "Bird").len(), 3);
+    assert_eq!(all_tokens(runner.state(), "Bird Token").len(), 3);
     let card_id = runner.state().objects[&forest].card_id;
     runner
         .act(GameAction::PlayLand {
@@ -2046,7 +2068,7 @@ fn rendmaw_play_trigger_ignores_single_type_land() {
     let state = runner.state();
     assert!(state.battlefield.contains(&forest));
     assert_eq!(
-        all_tokens(state, "Bird").len(),
+        all_tokens(state, "Bird Token").len(),
         3,
         "one card type: no trigger"
     );

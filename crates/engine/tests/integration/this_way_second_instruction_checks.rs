@@ -628,7 +628,9 @@ fn cache_grab_squirrel_commander(wanted: &str) -> (Zone, usize) {
         .objects
         .values()
         .filter(|object| {
-            object.zone == Zone::Battlefield && object.controller == P0 && object.name == "Food"
+            object.zone == Zone::Battlefield
+                && object.controller == P0
+                && object.name == "Food Token"
         })
         .count();
     (zone(&runner, commander), foods)

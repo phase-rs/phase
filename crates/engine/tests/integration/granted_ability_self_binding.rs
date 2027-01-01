@@ -2120,7 +2120,7 @@ mod concretizer_seams {
             .battlefield
             .iter()
             .copied()
-            .filter(|id| state.objects[id].name == "Ooze")
+            .filter(|id| state.objects[id].name == "Ooze Token")
             .collect()
     }
 
@@ -2261,7 +2261,7 @@ mod concretizer_seams {
             .find_map(|e| match e {
                 GameEvent::TokenCreated {
                     object_id, name, ..
-                } if name == "Ooze" => Some(*object_id),
+                } if name == "Ooze Token" => Some(*object_id),
                 _ => None,
             })
             .expect("the trigger created the token");
@@ -4471,7 +4471,7 @@ mod granter_stamp {
         let ooze = *st
             .battlefield
             .iter()
-            .find(|id| st.objects[id].name == "Ooze")
+            .find(|id| st.objects[id].name == "Ooze Token")
             .expect("the Ooze token");
         (runner, fb, ooze)
     }
@@ -4657,7 +4657,7 @@ mod granter_stamp {
     fn token_copy_static_condition_excludes_its_creator() {
         let power = [1, 2].map(|others| {
             let (runner, _, mimic) = copy_token(TOKEN_OTHERS, others);
-            assert_eq!(runner.state().objects[&mimic].name, "Ooze");
+            assert_eq!(runner.state().objects[&mimic].name, "Ooze Token");
             token_pt(&runner, mimic).0
         });
         assert_eq!(power, [Some(2), Some(4)]);
@@ -4845,7 +4845,7 @@ mod granter_stamp {
             .battlefield
             .iter()
             .map(|id| &st.objects[id])
-            .filter(|o| o.name == "Angel" || o.name == "Spirit")
+            .filter(|o| o.name == "Angel Token" || o.name == "Spirit Token")
             .map(|o| {
                 (
                     o.name.clone(),
@@ -4854,7 +4854,7 @@ mod granter_stamp {
                 )
             })
             .collect();
-        assert_eq!(tokens, vec![("Angel".to_string(), Some(3), Some(3))]);
+        assert_eq!(tokens, vec![("Angel Token".to_string(), Some(3), Some(3))]);
     }
 
     /// How many Contraptions `source` assembles when told to assemble one.
@@ -5857,7 +5857,7 @@ mod granter_stamp {
             let ooze = *state
                 .battlefield
                 .iter()
-                .find(|id| state.objects[id].name == "Ooze")
+                .find(|id| state.objects[id].name == "Ooze Token")
                 .expect("the Ooze token");
             let stamps: Vec<_> = state.objects[&ooze]
                 .base_static_definitions

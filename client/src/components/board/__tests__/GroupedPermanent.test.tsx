@@ -426,6 +426,12 @@ describe("GroupedPermanentDisplay collapsed creature groups", () => {
     expect(pileRing?.className).toContain("outline-orange-400");
   });
 
+  it.each(["Saproling Token", "Saproling"])("says token once in the picker label of a pile named %s", (name) => {
+    useUiStore.setState({ combatMode: "attackers" });
+    renderGroup({ group: { ...makeGroup(), name }, validAttackerIds: new Set([1, 2, 3, 4, 5]) });
+    expect(screen.getByRole("button", { name: "Choose Saproling token" })).toBeInTheDocument();
+  });
+
   it("keeps the solid orange ring once a pile is picked to attack", () => {
     useUiStore.setState({ combatMode: "attackers", selectedAttackers: [1] });
 
