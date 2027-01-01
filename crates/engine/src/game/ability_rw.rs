@@ -3548,6 +3548,7 @@ fn legacy_effect(x: &Effect) -> bool {
             ) || legacy_quantity_expr(amount)
                 || legacy_target_filter(target)
         }
+        Effect::BidLife { bidders, opening: _ } => legacy_player_filter(bidders),
         // The second contestant is the only filter the contest reads.
         Effect::PhysicalContest {
             kind: _,
@@ -5701,6 +5702,7 @@ fn rw_effect(
         Effect::Learn => (ext_write(StateKind::HandLibrary), None),
         Effect::DraftFromSpellbook { .. } => (ext_write(StateKind::HandLibrary), None),
         Effect::Clash => (ext_write(StateKind::HandLibrary), None),
+        Effect::BidLife { bidders, opening: _ } => (rw_player_filter(bidders), None),
         // The contest itself writes no state; its result only gates the rider that
         // follows. It reads the second contestant's filter.
         Effect::PhysicalContest {

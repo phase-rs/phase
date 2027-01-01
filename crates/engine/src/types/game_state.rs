@@ -20885,9 +20885,9 @@ pub enum AlternativeCastKeyword {
     /// permanent enters with N time counters and isn't a creature until the last
     /// is removed. An end-step trigger removes one counter per turn.
     Impending,
-    /// CR 702.160a: Prototype alternative cost paid from hand. The resulting
-    /// spell/permanent uses the secondary power, toughness, and mana cost
-    /// characteristics while it is a creature.
+    /// CR 702.160a + CR 719.3: cast the card as a prototyped spell. The spell and
+    /// the permanent it becomes have only the secondary power, toughness, and mana
+    /// cost (CR 719.3b). This is not an alternative cost, so one can be paid for it.
     Prototype,
     /// CR 702.140a: Mutate alternative cost paid from hand. The spell becomes a
     /// mutating creature spell targeting a non-Human creature the caster owns
@@ -25387,7 +25387,8 @@ pub(crate) fn validate_owed_spell_final_part_coherence(state: &GameState) -> Res
 /// resolution is not done, also when none of its instructions follow the cast.
 fn announces_resolution_cast(state: &GameState) -> bool {
     let card = match &state.waiting_for {
-        WaitingFor::ModalFaceChoice { object_id, .. } => Some(*object_id),
+        WaitingFor::ModalFaceChoice { object_id, .. }
+        | WaitingFor::AlternativeCastChoice { object_id, .. } => Some(*object_id),
         prompt => prompt.pending_cast_ref().map(|pending| pending.object_id),
     };
     card.and_then(|card| state.objects.get(&card))
@@ -31202,6 +31203,33 @@ fn default_vote_choice_scope() -> super::ability::VoterScope {
     super::ability::VoterScope::AllPlayers
 }
 
+/// CR 608.2c: the standing bid of an open life auction. It outlives its bidder
+/// if that player leaves the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HighBid {
+    pub bidder: PlayerId,
+    pub amount: u32,
+}
+
+/// CR 608.2c: an open life auction as one value: every field of
+/// `WaitingFor::AuctionBid` except the derived `raise`. A bid and a departure
+/// advance this value, and the election of a substitute for a departed opener
+/// suspends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuctionRound {
+    /// The player deciding now. CR 800.4g: at the opening this can be a
+    /// substitute for a departed controller, who still holds the opening bid.
+    pub player: PlayerId,
+    /// `None` until the controller's chosen opening is made.
+    pub high: Option<HighBid>,
+    /// Players who have not answered the standing bid, in turn order.
+    pub outstanding: Vec<PlayerId>,
+    /// Everyone still in the bidding, in turn order from the last raise.
+    pub bidders: Vec<PlayerId>,
+    pub controller: PlayerId,
+    pub source_id: ObjectId,
+}
+
 /// CR 701.38: The round an open vote carries, as one value: every field of
 /// `WaitingFor::VoteChoice` (documented there). A ballot and a departure advance
 /// this value, and the election of a substitute for a departed friend-or-foe
@@ -33455,9 +33483,9 @@ pub enum WaitingFor {
         resolution_additional_cost: Option<ManaCost>,
     },
     /// CR 118.9: Player chooses between paying the spell's printed mana cost
-    /// and paying a keyword-granted alternative mana cost. Only presented when
-    /// both costs are affordable (and, for Bestow, a legal Aura target exists
-    /// per CR 702.103a + CR 303.4a). The `keyword` axis disambiguates the
+    /// and paying a keyword-granted alternative mana cost. For a cast at priority,
+    /// only presented when both costs are affordable (and, for Bestow, a legal
+    /// Aura target exists per CR 702.103a + CR 303.4a). The `keyword` axis disambiguates the
     /// post-payment semantics; the prompt shape is uniform per CR 118.9 ("you
     /// may pay [cost] rather than this spell's mana cost").
     ///
@@ -33470,6 +33498,12 @@ pub enum WaitingFor {
     ///   every "target" in the spell's text to "each" (CR 702.96b-c).
     /// - `Bestow` (CR 702.103a) — substitutes the bestow cost and turns the
     ///   spell into an Aura with enchant creature (CR 702.103b).
+    /// - `Prototype` (CR 719.3) — not an alternative cost: the player chooses
+    ///   whether to cast the card as a prototyped spell. A cast made during a
+    ///   resolution (CR 608.2g) also opens this prompt, when both forms may be
+    ///   cast; that prompt can be cancelled. There `normal_cost` and
+    ///   `alternative_cost` are the mana costs of the two forms, and
+    ///   `resolution_cost` says what the effect charges for the spell.
     AlternativeCastChoice {
         player: PlayerId,
         object_id: ObjectId,
@@ -33504,6 +33538,11 @@ pub enum WaitingFor {
         /// wording. The frontend localizes this descriptor.
         #[serde(default)]
         alternative_additional_cost_description: Option<AlternativeAdditionalCostDescription>,
+        /// CR 118.9 + CR 608.2g: how a cast made during a resolution is paid
+        /// for, whichever form is chosen. `None` for a cast at priority, where
+        /// each cost above is what that choice costs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution_cost: Option<crate::types::ability::ResolutionCastCost>,
     },
     /// CR 702.140c + CR 731.2a: As a mutating creature spell resolves with a
     /// legal target, the spell's controller chooses whether the spell is put on
@@ -34190,6 +34229,10 @@ pub enum WaitingFor {
         /// picks who makes the remaining labels. `None` for every other choice.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suspended_vote: Option<Box<VoteRoundState>>,
+        /// CR 800.4g: the auction a `SubstituteChooser` choice suspended while the
+        /// elector picks who makes a departed controller's opening bid.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suspended_auction: Option<Box<AuctionRound>>,
     },
     /// CR 601.2c + CR 115.1: A spell with an "of an opponent's choice" target slot
     /// is being cast in a multiplayer game; the controller (`player`) chooses
@@ -34240,6 +34283,18 @@ pub enum WaitingFor {
     PhysicalContest {
         contest: Box<crate::types::contest::ContestState>,
         /// The resolving ability's source, for the settled `EffectResolved` event.
+        source_id: ObjectId,
+    },
+    /// CR 608.2c + CR 608.2d: a player opens, tops or declines a life auction.
+    /// The fields other than `raise` are the `AuctionRound` they come from.
+    AuctionBid {
+        player: PlayerId,
+        high: Option<HighBid>,
+        /// The legal bids. `None` when the standing bid cannot be topped.
+        raise: Option<crate::types::ability::FreeEntry>,
+        outstanding: Vec<PlayerId>,
+        bidders: Vec<PlayerId>,
+        controller: PlayerId,
         source_id: ObjectId,
     },
     /// CR 701.38: A player is voting on the listed choices. After this player
@@ -36001,6 +36056,7 @@ impl WaitingFor {
             WaitingFor::ChooseAnnouncingOpponent { .. } => "ChooseAnnouncingOpponent",
             WaitingFor::ClashCardPlacement { .. } => "ClashCardPlacement",
             WaitingFor::PhysicalContest { .. } => "PhysicalContest",
+            WaitingFor::AuctionBid { .. } => "AuctionBid",
             WaitingFor::VoteChoice { .. } => "VoteChoice",
             WaitingFor::SeparatePilesChooseOpponent { .. } => "SeparatePilesChooseOpponent",
             WaitingFor::SeparatePilesPartition { .. } => "SeparatePilesPartition",
@@ -36165,6 +36221,7 @@ impl WaitingFor {
             | WaitingFor::RepeatDecision { player, .. }
             | WaitingFor::TopOrBottomChoice { player, .. }
             | WaitingFor::PopulateChoice { player, .. }
+            | WaitingFor::AuctionBid { player, .. }
             | WaitingFor::ClashChooseOpponent { player, .. }
             | WaitingFor::ChooseFromZoneOpponentChooser { player, .. }
             | WaitingFor::ChooseAnnouncingOpponent { player, .. }
@@ -36466,6 +36523,7 @@ impl WaitingFor {
             | WaitingFor::ChooseAnnouncingOpponent { .. }
             | WaitingFor::ClashCardPlacement { .. }
             | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::VoteChoice { .. }
             | WaitingFor::SeparatePilesChooseOpponent { .. }
             | WaitingFor::SeparatePilesPartition { .. }
@@ -36756,6 +36814,7 @@ impl WaitingFor {
             | WaitingFor::ChooseAnnouncingOpponent { .. }
             | WaitingFor::ClashCardPlacement { .. }
             | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::VoteChoice { .. }
             | WaitingFor::SeparatePilesChooseOpponent { .. }
             | WaitingFor::SeparatePilesPartition { .. }
@@ -36982,6 +37041,7 @@ impl WaitingFor {
             | WaitingFor::ChooseAnnouncingOpponent { .. }
             | WaitingFor::ClashCardPlacement { .. }
             | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::VoteChoice { .. }
             | WaitingFor::SeparatePilesChooseOpponent { .. }
             | WaitingFor::SeparatePilesPartition { .. }
@@ -45774,6 +45834,7 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::PopulateChoice { .. }
         | WaitingFor::ClashCardPlacement { .. }
         | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::AuctionBid { .. }
         | WaitingFor::VoteChoice { .. }
         | WaitingFor::SeparatePilesChooseOpponent { .. }
         | WaitingFor::SeparatePilesPartition { .. }
@@ -53771,6 +53832,13 @@ impl GameState {
     /// record.
     pub(crate) fn reset_resolved_rules_journal(&mut self) {
         self.resolved_rules_journal = Default::default();
+        self.mark_mana_pools_unverified();
+    }
+
+    /// CR 106.4 + CR 118.3a: the journal no longer vouches for any live pool's
+    /// pips, so every pool is marked unverified and the next payment entry
+    /// (`restamp_pool_pip_ids`) re-journals each retained unit's producer.
+    pub(crate) fn mark_mana_pools_unverified(&mut self) {
         for player in &mut self.players {
             player.mana_pool.mark_unverified();
         }
@@ -87173,6 +87241,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 alternative_cost: None,
                 alternative_additional_cost: None,
                 alternative_additional_cost_description: None,
+                resolution_cost: None,
             },
             WaitingFor::CastingVariantChoice {
                 player,
