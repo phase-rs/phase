@@ -860,6 +860,44 @@ impl ManaPool {
         self.walk().map(|entry| (&entry.shape, entry.slots.len()))
     }
 
+    /// As many of this pool's units as `units`, each like one of them but for its source, and
+    /// every tap marker. `None` where the pool lacks one.
+    pub(crate) fn alike<'u>(
+        &self,
+        units: impl IntoIterator<Item = &'u ManaUnit>,
+    ) -> Option<ManaPool> {
+        // Of equal units these are the ones a payment from the whole pool takes.
+        let mut left = self.clone();
+        let mut take = |like: &dyn Fn(&ManaShape) -> bool| {
+            let (slot, _) = left.first_where(like)?;
+            Some(left.swap_remove(slot))
+        };
+        let mut taken = Vec::new();
+        for unit in units {
+            let (wanted, _) = unit.clone().into_shape_and_pip();
+            if wanted.is_convoke_payment() {
+                continue;
+            }
+            taken.push(take(&|shape| {
+                let source_id = shape.source_id;
+                *shape
+                    == ManaShape {
+                        source_id,
+                        ..wanted.clone()
+                    }
+            })?);
+        }
+        // CR 702.51a: a marker stands for a tap made to pay this cost, and another permanent may
+        // be tapped each time.
+        while let Some(marker) = take(&ManaShape::is_convoke_payment) {
+            taken.push(marker);
+        }
+        taken.sort_by_cached_key(|unit| {
+            (self.first_pinned_where(&[unit.pip_id], |_| true)).map(|(slot, _)| slot)
+        });
+        Some(taken.into_iter().collect())
+    }
+
     pub fn count_where(&self, pred: impl Fn(&ManaShape) -> bool) -> usize {
         self.shapes()
             .filter(|(shape, _)| pred(shape))
@@ -1806,6 +1844,30 @@ mod tests {
             .spend_for(ManaType::Green, &PaymentContext::Spell(&goblin_spell))
             .is_none());
         assert_eq!(pool.total(), 1, "Restricted mana should remain in pool");
+    }
+
+    #[test]
+    fn alike_holds_the_units_a_payment_from_the_whole_pool_spends() {
+        let unit = |source, pip| ManaUnit {
+            pip_id: ManaPipId(pip),
+            ..ManaUnit::new(ManaType::Green, ObjectId(source), false, vec![])
+        };
+        let pool = ManaPool::from_units((1..=6).map(|pip| unit(pip % 2, pip)));
+        let spent = |mut pool: ManaPool| -> Vec<ManaPipId> {
+            (0..3)
+                .map(|_| {
+                    let (slot, _) = pool.first_where(|_| true).expect("a unit");
+                    pool.swap_remove(slot).pip_id
+                })
+                .collect()
+        };
+        let alike = pool.alike(&[unit(9, 7), unit(9, 8), unit(9, 9)]);
+        let alike = alike.expect("three units");
+        assert_eq!(alike.total(), 3);
+        assert_eq!(spent(alike), spent(pool.clone()));
+        assert!(pool.alike(&vec![unit(1, 1); 7]).is_none(), "six units");
+        let red = ManaUnit::new(ManaType::Red, ObjectId(1), false, vec![]);
+        assert!(pool.alike(&[red]).is_none(), "another color");
     }
 
     #[test]

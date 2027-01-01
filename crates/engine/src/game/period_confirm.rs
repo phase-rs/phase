@@ -27,6 +27,7 @@ use crate::analysis::resource::{
     FunctioningComparator, ObjectClass, ObjectGrowthVerdict, PredictedDeparture, RecurrenceCover,
     ResourceVector,
 };
+use crate::game::casting_costs::AutoTaps;
 use crate::game::engine::{
     announced_target_pins, apply_for_seat_with_mode, certify_object_growth_frames,
     clear_frame_bookkeeping, counted_offer, derived_fodder_classes, has_no_loss_axis,
@@ -35,7 +36,7 @@ use crate::game::engine::{
     replay_bounded_offer, EngineError, PeriodSign, PublicFinalizeMode, SimulationProbeGuard,
     MAX_OBJECT_GROWTH,
 };
-use crate::game::mana_payment::{select_convoke_taps, ConvokeTapOrder};
+use crate::game::mana_payment::{select_convoke_taps, ConvokeTapOrder, LifePayment};
 use crate::game::period_batch::{
     checked_to, leave_to_take, left_to_take, work_spent, CheckedWork, Survival,
 };
@@ -53,9 +54,12 @@ use crate::types::game_state::{
     WaitingFor, YieldTarget,
 };
 use crate::types::identifiers::ObjectId;
+use crate::types::mana::{ManaCost, ManaPool, ManaUnit};
 use crate::types::phase::PhaseStop;
 use crate::types::player::PlayerId;
-use crate::types::resolved_commands::DrawnResult;
+use crate::types::resolved_commands::{
+    DrawnResult, ManaPaymentRecipient, ResolvedRulesCommand, RulesExecutionNodeRef,
+};
 
 /// Why the confirmer did not confirm a span, in the order its stages read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +143,9 @@ pub(crate) struct PeriodItem {
     /// For an answer: see `EntryKind::Answer::searched_library`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     searched_library: Option<PlayerId>,
+    /// See `TraceEntry::payments`.
+    #[serde(default, skip_serializing_if = "Payments::is_empty")]
+    payments: Payments,
 }
 
 impl PeriodItem {
@@ -635,6 +642,7 @@ pub(crate) enum RunNext {
 pub(crate) struct RunFrontier {
     pub(crate) state: GameState,
     pub(crate) related: Vec<Vec<OrderKey>>,
+    pub(crate) payments: Option<std::sync::Arc<Payments>>,
     /// The run's first re-answered repetition before `place` ([`TakeRun::first_reanswer`]).
     pub(crate) first_reanswer: Option<u32>,
     /// The place `state` is the frame after.
@@ -1208,6 +1216,7 @@ fn period_items(
                     top: entry.top.clone(),
                     hidden_read: None,
                     searched_library: None,
+                    payments: Payments::default(),
                 });
             }
             let minted_since = entries[at.saturating_sub(len)].next_object_id;
@@ -1289,6 +1298,7 @@ fn period_items(
                 top: entry.top.clone(),
                 hidden_read,
                 searched_library,
+                payments: entry.payments.minted_in(minted_since, repetition_since),
             })
         })
         .collect();
@@ -1926,6 +1936,8 @@ struct FrameEnd {
     /// CR 701.23h + CR 733.2a: on a take, the cards its holder's one dialogue chose for all of
     /// its searches.
     picks: Vec<ObjectId>,
+    /// CR 733.2a: the payments of the run's first repetition, once it came round.
+    payments: std::cell::RefCell<Option<std::sync::Arc<Payments>>>,
 }
 
 /// CR 701.23a: one answer to a search inside its window: how many cards of each name its pool
@@ -2273,6 +2285,7 @@ impl FrameEnd {
             standing: Vec::new(),
             searched: Default::default(),
             picks: Vec::new(),
+            payments: Default::default(),
         }
     }
 
@@ -3530,6 +3543,396 @@ pub(crate) fn forced_coin() -> Option<crate::types::ability::CoinFlipResult> {
     }
 }
 
+/// Where a repetition makes a payment.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct PaymentPlace {
+    /// What is paid for; `None` names no object.
+    source: Option<ObjectId>,
+    payer: PlayerId,
+    /// The turns the repetition began before it.
+    turns: u32,
+    /// The payments the repetition made for the same before it in that turn.
+    paid: usize,
+    /// The mana abilities activated since the last payment in the same action.
+    activated: usize,
+}
+
+/// CR 400.7: the ids a payment names that a repetition mints anew ([`minted_range`]).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+struct Minted {
+    since: u64,
+    repetition_since: u64,
+    /// The object-id counter when the payment was made.
+    next: u64,
+}
+
+/// CR 733.2a: an automatic payment's taps, and the pool it made them over.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct PaymentTaps {
+    place: PaymentPlace,
+    minted: Minted,
+    cost: ManaCost,
+    held: ManaPool,
+    taps: AutoTaps,
+}
+
+/// CR 733.2a: the mana a payment spent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct PaymentMana {
+    place: PaymentPlace,
+    minted: Minted,
+    spent: Vec<ManaUnit>,
+}
+
+/// CR 733.2a + CR 733.2c: the payments a repetition repeats: for a run's first one those that were
+/// shown, for each later one the first's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Payments {
+    taps: Vec<PaymentTaps>,
+    mana: Vec<PaymentMana>,
+}
+
+/// The repetition replayed on this thread, or the player's action made on it: where it began, the
+/// payments it makes, and those it repeats.
+struct Paying {
+    journal: usize,
+    turn: u32,
+    /// Where the action under way began: its turn and the journal's length.
+    action: (u32, usize),
+    next_object_id: u64,
+    made: Payments,
+    repeats: std::sync::Arc<Payments>,
+    /// Whether the run's later repetitions repeat this one.
+    first: bool,
+}
+
+thread_local! {
+    static PAYING: std::cell::RefCell<Option<Paying>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Held while one repetition is replayed or one of the player's actions made.
+#[must_use]
+pub(crate) struct RepetitionPayments(Option<Paying>);
+
+impl RepetitionPayments {
+    /// `items` replayed from `replay`.
+    fn enter(replay: &GameState, end: &FrameEnd, items: &[PeriodItem]) -> Self {
+        let repeats = end.payments.borrow().clone();
+        Self(PAYING.replace(Some(Paying::of(
+            replay,
+            repeats.is_none(),
+            repeats.unwrap_or_else(|| Payments::shown(items).into()),
+        ))))
+    }
+
+    /// A player's action on `state`, whose payments [`paid_in_action`] reads.
+    pub(crate) fn in_action(state: &GameState) -> Self {
+        Self(PAYING.replace(Some(Paying::of(state, true, Default::default()))))
+    }
+
+    /// The run's first repetition came round at `replay`: `end`'s later ones repeat its payments.
+    fn came_round(self, replay: &GameState, end: &FrameEnd) {
+        let paying = PAYING.take();
+        if let Some(Paying {
+            next_object_id,
+            made,
+            first: true,
+            ..
+        }) = paying
+        {
+            let since = (next_object_id * 2).saturating_sub(replay.next_object_id);
+            *end.payments.borrow_mut() = Some(made.minted_in(since, since).into());
+        }
+    }
+}
+
+impl Drop for RepetitionPayments {
+    fn drop(&mut self) {
+        PAYING.set(self.0.take());
+    }
+}
+
+/// An action of the repetition being replayed begins at `replay`.
+fn begin_step(replay: &GameState) {
+    PAYING.with_borrow_mut(|paying| {
+        if let Some(paying) = paying {
+            paying.action = (
+                replay.turn_number,
+                replay.resolved_rules_journal.entries().len(),
+            );
+        }
+    });
+}
+
+/// CR 601.2h: the payments the player's action under way made for good on `state`, each `turns` the
+/// turn it was made in.
+pub(crate) fn paid_in_action(state: &GameState) -> Payments {
+    PAYING.with_borrow_mut(|paying| {
+        let Some(paying) = paying else {
+            return Payments::default();
+        };
+        let mut made = std::mem::take(&mut paying.made);
+        let stands =
+            |place: &PaymentPlace| place.paid < paying.place(state, place.payer, place.source).paid;
+        made.taps.retain(|made| stands(&made.place));
+        made.mana.retain(|made| stands(&made.place));
+        for place in made.places() {
+            place.turns += paying.turn;
+        }
+        made
+    })
+}
+
+impl Paying {
+    fn of(state: &GameState, first: bool, repeats: std::sync::Arc<Payments>) -> Self {
+        let journal = state.resolved_rules_journal.entries().len();
+        Self {
+            journal,
+            turn: state.turn_number,
+            action: (state.turn_number, journal),
+            next_object_id: state.next_object_id,
+            made: Payments::default(),
+            repeats,
+            first,
+        }
+    }
+
+    /// The payment for `source` that `payer` makes next at `state`.
+    fn place(&self, state: &GameState, payer: PlayerId, source: Option<ObjectId>) -> PaymentPlace {
+        let entries = state.resolved_rules_journal.entries();
+        // The journal is emptied as a turn begins.
+        let from = |(turn, at): (u32, usize)| if state.turn_number == turn { at } else { 0 };
+        let (began, acted) = (from((self.turn, self.journal)), from(self.action));
+        // A recipient that is gone is journaled as the payer.
+        let source = source.filter(|id| state.objects.contains_key(id));
+        let (mut paid, mut activated, mut since) = (0, 0, true);
+        for (at, entry) in entries.iter().enumerate().skip(began).rev() {
+            match (&entry.command, &entry.node) {
+                (Some(ResolvedRulesCommand::ManaSpend(spend)), _) => {
+                    since = false;
+                    let same = source.is_none_or(|id| {
+                        matches!(&spend.recipient, ManaPaymentRecipient::Object(object)
+                            if object.object_id == id)
+                    });
+                    paid += usize::from(same && spend.payer == payer);
+                }
+                (None, RulesExecutionNodeRef::ActivatedMana(_)) => {
+                    activated += usize::from(since && at >= acted);
+                }
+                _ => {}
+            }
+        }
+        PaymentPlace {
+            source,
+            payer,
+            turns: state.turn_number - self.turn,
+            paid,
+            activated,
+        }
+    }
+}
+
+impl Minted {
+    fn at(state: &GameState) -> Self {
+        Self {
+            since: state.next_object_id,
+            repetition_since: state.next_object_id,
+            next: state.next_object_id,
+        }
+    }
+
+    /// CR 400.7: `id` as `state` names it.
+    fn rebound(&self, id: ObjectId, state: &GameState) -> ObjectId {
+        rebound_minted(
+            id,
+            minted_range(id, state, self.since, self.repetition_since, self.next),
+            state.next_object_id.wrapping_sub(self.next),
+        )
+    }
+}
+
+impl PaymentPlace {
+    /// Whether the payment here, its ids minted in `minted`, is the one `state` makes at `place`.
+    fn is(&self, minted: &Minted, place: &PaymentPlace, state: &GameState) -> bool {
+        Self {
+            source: self.source.map(|id| minted.rebound(id, state)),
+            ..*self
+        } == *place
+    }
+
+    /// Whether `other` is the same payment, apart from what was activated for it before.
+    fn pays_with(&self, other: &PaymentPlace) -> bool {
+        Self {
+            activated: other.activated,
+            ..*self
+        } == *other
+    }
+}
+
+impl Payments {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.taps.is_empty() && self.mana.is_empty()
+    }
+
+    fn places(&mut self) -> impl Iterator<Item = &mut PaymentPlace> {
+        (self.taps.iter_mut().map(|made| &mut made.place))
+            .chain(self.mana.iter_mut().map(|made| &mut made.place))
+    }
+
+    /// These payments, the ids a repetition mints anew starting at `since` and `repetition_since`.
+    fn minted_in(&self, since: u64, repetition_since: u64) -> Self {
+        let mut made = self.clone();
+        let minted = (made.taps.iter_mut().map(|made| &mut made.minted))
+            .chain(made.mana.iter_mut().map(|made| &mut made.minted));
+        for minted in minted {
+            (minted.since, minted.repetition_since) = (since, repetition_since);
+        }
+        made
+    }
+
+    /// CR 733.2a: the payments the plays and answers `items` were shown making, each at its place
+    /// of the repetition.
+    fn shown(items: &[PeriodItem]) -> Self {
+        let mut shown = Self::default();
+        #[expect(clippy::disallowed_methods, reason = "turns of the recorded period")]
+        let began = (items.iter().flat_map(|item| &item.payments.mana))
+            .map(|made| made.place.turns)
+            .min();
+        for item in items {
+            let mut payments = item.payments.clone();
+            for place in payments.places() {
+                place.turns -= began.unwrap_or(place.turns);
+                place.paid += (shown.mana.iter())
+                    .filter(|made| {
+                        PaymentPlace {
+                            source: place.source.and(made.place.source),
+                            paid: place.paid,
+                            activated: place.activated,
+                            ..made.place
+                        } == *place
+                    })
+                    .count();
+            }
+            shown.taps.append(&mut payments.taps);
+            shown.mana.append(&mut payments.mana);
+        }
+        shown
+    }
+}
+
+/// CR 733.2a: what the repetition repeated activated for the payment of `cost` for `source` made at
+/// this place of it, where `state` holds the mana it spent beside what those made.
+pub(super) fn repeated_taps(
+    state: &GameState,
+    player: PlayerId,
+    source: Option<ObjectId>,
+    cost: &ManaCost,
+) -> Option<AutoTaps> {
+    PAYING.with_borrow(|paying| {
+        let paying = paying.as_ref()?;
+        let place = paying.place(state, player, source);
+        let PaymentTaps {
+            place: at,
+            minted,
+            held,
+            taps,
+            ..
+        } = (paying.repeats.taps.iter())
+            .find(|made| made.place.is(&made.minted, &place, state) && made.cost == *cost)?;
+        let paid = (paying.repeats.mana.iter()).find(|made| made.place.pays_with(at))?;
+        let pool = &state.players.iter().find(|p| p.id == player)?.mana_pool;
+        let held = (paid.spent.iter()).filter(|unit| held.contains_pip(unit.pip_id));
+        pool.alike(held)?;
+        let mut taps = taps.clone();
+        for tap in &mut taps.sources {
+            tap.object_id = minted.rebound(tap.object_id, state);
+        }
+        taps.reserved = (taps.reserved.iter())
+            .map(|id| minted.rebound(*id, state))
+            .collect();
+        Some(taps)
+    })
+}
+
+/// CR 733.2a: the mana of `player`'s that the repetition repeated spent for `source` at this place
+/// of it.
+pub(super) fn repeated_mana(
+    state: &GameState,
+    player: PlayerId,
+    source: Option<ObjectId>,
+) -> Option<ManaPool> {
+    PAYING.with_borrow(|paying| {
+        let paying = paying.as_ref()?;
+        let place = paying.place(state, player, source);
+        let paid = (paying.repeats.mana.iter()).find(|made| {
+            PaymentPlace {
+                activated: place.activated,
+                ..made.place
+            }
+            .is(&made.minted, &place, state)
+        })?;
+        let pool = &state.players.iter().find(|p| p.id == player)?.mana_pool;
+        pool.alike(&paid.spent)
+    })
+}
+
+/// Notes what the payment of `cost` for `source` at `state` activates, in a first repetition.
+pub(super) fn note_taps(
+    state: &GameState,
+    player: PlayerId,
+    source: Option<ObjectId>,
+    cost: &ManaCost,
+    taps: AutoTaps,
+) {
+    PAYING.with_borrow_mut(|paying| {
+        let Some(paying) = paying.as_mut().filter(|paying| paying.first) else {
+            return;
+        };
+        let Some(payer) = state.players.iter().find(|p| p.id == player) else {
+            return;
+        };
+        let place = paying.place(state, player, source);
+        // A look ahead at a payment is made at its place, before the payment.
+        paying.made.taps.retain(|made| made.place != place);
+        paying.made.taps.push(PaymentTaps {
+            place,
+            minted: Minted::at(state),
+            cost: cost.clone(),
+            held: payer.mana_pool.clone(),
+            taps,
+        });
+    });
+}
+
+/// CR 733.2a + CR 118.3a: `select`'s payment for `source` out of the mana the repetition repeated
+/// spent at this place of it, or out of all of `player`'s where that is not there.
+pub(super) fn select_repeated<E>(
+    state: &GameState,
+    player: PlayerId,
+    source: Option<ObjectId>,
+    select: impl Fn(&ManaPool) -> Result<(Vec<ManaUnit>, Vec<LifePayment>), E>,
+) -> Result<(Vec<ManaUnit>, Vec<LifePayment>), E> {
+    let pool = &(state.players.iter().find(|p| p.id == player))
+        .expect("player exists")
+        .mana_pool;
+    let payment = match repeated_mana(state, player, source).map(|pool| select(&pool)) {
+        Some(Ok(payment)) => payment,
+        Some(Err(_)) | None => select(pool)?,
+    };
+    PAYING.with_borrow_mut(|paying| {
+        if let Some(paying) = paying.as_mut().filter(|paying| paying.first) {
+            let place = paying.place(state, player, source);
+            paying.made.mana.retain(|made| made.place != place);
+            paying.made.mana.push(PaymentMana {
+                place,
+                minted: Minted::at(state),
+                spent: payment.0.clone(),
+            });
+        }
+    });
+    Ok(payment)
+}
+
 /// Upper bound on the actions one replayed cycle may take.
 const CYCLE_BEATS: usize = 512;
 
@@ -3542,6 +3945,7 @@ fn step(
     rejected: OfferRefusal,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), OfferRefusal> {
+    begin_step(replay);
     let outcomes = replay.rng.outcome_draws();
     let before = outcomes_admitted().then(|| BeforeStep::of(replay));
     let from = events.len();
@@ -4357,9 +4761,14 @@ fn replay_cycle_ordered(
     let mut judge = Judge::of(replay, end);
     let started = seats(replay);
     let mut done = vec![false; items.len()];
+    let payments = RepetitionPayments::enter(replay, end, items);
     let out = replay_cycle_judged(
         replay, items, end, choices, frames, events, stop, declared, &mut judge, &mut done,
     );
+    match &out {
+        Ok(_) => payments.came_round(replay, end),
+        Err(_) => drop(payments),
+    }
     end.stop.set(
         out.is_err()
             .then(|| done.iter().position(|made| !made).unwrap_or(items.len())),
@@ -8895,6 +9304,7 @@ impl TakeRun {
 
     /// The run `of` would be after applying `related`, the orders an earlier stretch of it applied,
     /// and re-answering first at `first_reanswer`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn resumed(
         state: &GameState,
         period: &ConfirmedPeriod,
@@ -8902,10 +9312,12 @@ impl TakeRun {
         statement: Option<&crate::analysis::resource::PeriodSignature>,
         declared: Option<&DecisionTemplate>,
         related: Vec<Vec<OrderKey>>,
+        payments: Option<std::sync::Arc<Payments>>,
         first_reanswer: Option<u32>,
     ) -> Self {
         let run = Self::of(state, period, holder, statement, declared);
         *run.0.related.borrow_mut() = related;
+        *run.0.payments.borrow_mut() = payments;
         if let Some(reanswered) = &run.0.reanswered {
             reanswered.first.set(first_reanswer);
         }
@@ -8920,6 +9332,12 @@ impl TakeRun {
     /// The first 0-based repetition the run answered otherwise than the period's record.
     pub(crate) fn first_reanswer(&self) -> Option<u32> {
         self.0.first_reanswer()
+    }
+
+    /// CR 733.2a: the payments of the run's first repetition, which a run going on from a later
+    /// one repeats.
+    pub(crate) fn payments(&self) -> Option<std::sync::Arc<Payments>> {
+        self.0.payments.borrow().clone()
     }
 
     pub(crate) fn into_related(self) -> Vec<Vec<OrderKey>> {
@@ -9405,6 +9823,7 @@ fn perform_declared_to(
     let (mut replay, at, mut departures, mut libraries, charged) = match from {
         Some(from) => {
             *run.0.related.borrow_mut() = from.related.clone();
+            *run.0.payments.borrow_mut() = from.payments.clone();
             (
                 from.start.state.clone(),
                 from.start.index,
@@ -9439,6 +9858,7 @@ fn perform_declared_to(
     });
     let from = performed.started.map(|s| ResumePoint {
         related: run.related_prefix(s.orders),
+        payments: run.payments(),
         departures: departures[..prior + s.departed].to_vec(),
         libraries: libraries.iter().take(s.index as usize).copied().collect(),
         start: s,
@@ -9451,6 +9871,7 @@ fn perform_declared_to(
     };
     DeclaredRun {
         reanswered: run.first_reanswer(),
+        payments: run.payments(),
         record,
         frame: replay,
         last: performed.last,
@@ -9509,10 +9930,11 @@ pub(crate) fn take_stops_at(
     [start, end]: [&GameState; 2],
     last: Option<&crate::game::period_batch::RepetitionStart>,
     period: &ConfirmedPeriod,
-    holder: PlayerId,
+    run: &TakeRun,
     declared: Option<&DecisionTemplate>,
     delivered: u32,
 ) -> Option<u32> {
+    let holder = run.0.holder;
     let _probe = SimulationProbeGuard::enter();
     let _work = CheckedWork::enter(u64::MAX);
     let view = |state: &GameState| {
@@ -9522,7 +9944,10 @@ pub(crate) fn take_stops_at(
     };
     let [from, on] = [start, end].map(view);
     let last = last.map(|last| (last.index, view(&last.state)));
-    let end = FrameEnd::of(&from, holder, period.reach, period.standing_depth);
+    let end = FrameEnd {
+        payments: run.0.payments.clone(),
+        ..FrameEnd::of(&from, holder, period.reach, period.standing_depth)
+    };
     let (items, unasked) = (&period.items, Survival::default());
     let held = [
         last.as_ref().map(|(at, board)| (*at, board)),
@@ -9766,6 +10191,7 @@ struct ResumePoint {
     start: crate::game::period_batch::RepetitionStart,
     /// CR 603.3b: the run's order memory when that repetition began.
     related: Vec<Vec<OrderKey>>,
+    payments: Option<std::sync::Arc<Payments>>,
     /// CR 800.4a: the departures counted before that repetition.
     departures: Vec<PredictedDeparture>,
     /// The charged seat's library after each repetition before that one.
@@ -9776,6 +10202,7 @@ struct ResumePoint {
 /// repetitions it counted from the frame, and where its last attempted repetition started.
 struct DeclaredRun {
     survival: Survival,
+    payments: Option<std::sync::Arc<Payments>>,
     /// The first 0-based repetition answered otherwise than the record it was measured against.
     reanswered: Option<u32>,
     record: PerformedReach,
@@ -10288,7 +10715,10 @@ impl<'a> Performances<'a> {
                 )
             }
         };
-        let end = FrameEnd::of(self.start, self.holder, self.reach, self.standing_depth);
+        let end = FrameEnd {
+            payments: std::cell::RefCell::new(run.payments.clone()),
+            ..FrameEnd::of(self.start, self.holder, self.reach, self.standing_depth)
+        };
         let start = (run.from.as_ref()).map(|from| (from.start.index, &from.start.state));
         let held = [start, Some((run.survival.stands_at, &run.frame))];
         let most = run.record.reach;
@@ -11404,6 +11834,7 @@ mod tests {
             top: None,
             hidden_read: None,
             searched_library: None,
+            payments: Payments::default(),
         };
         let items = [answer.clone(), answer];
         let mut done = [false; 2];
@@ -11512,6 +11943,7 @@ mod tests {
             top: None,
             hidden_read: None,
             searched_library: None,
+            payments: Payments::default(),
         };
         let alternating = [item(false, true), item(false, true)];
         assert!(!cycle_complete(&alternating, &[true, false]));
@@ -11818,6 +12250,7 @@ mod tests {
             next_object_id: 0,
             pile_disclosure: None,
             top: None,
+            payments: Default::default(),
         };
         let remembered = |seat| {
             entry(
@@ -12059,6 +12492,7 @@ mod tests {
             top: None,
             hidden_read,
             searched_library: None,
+            payments: Payments::default(),
         };
         let read = |source: ObjectId| StandingRead {
             source,
@@ -12613,6 +13047,7 @@ mod tests {
         std::sync::Arc::new(RunFrontier {
             state: GameState::new_two_player(7),
             related: Vec::new(),
+            payments: None,
             first_reanswer: None,
             place,
             take: None,
@@ -12739,6 +13174,7 @@ mod tests {
                 RunNext::From(std::sync::Arc::new(RunFrontier {
                     state: end.clone(),
                     related: Vec::new(),
+                    payments: None,
                     first_reanswer: None,
                     place: 11,
                     take,
@@ -13340,6 +13776,7 @@ mod tests {
             top: None,
             hidden_read: None,
             searched_library: None,
+            payments: Payments::default(),
         };
         assert_eq!(drake, ObjectId(40));
         assert_eq!(item.rebound_id(drake, &replay), drake, "held");
@@ -13380,6 +13817,7 @@ mod tests {
             top: None,
             hidden_read: None,
             searched_library: None,
+            payments: Payments::default(),
         };
         for (id, minted) in [(drake, false), (ObjectId(41), true), (ObjectId(46), true)] {
             assert_eq!(item.minted_before(id, &replay), minted, "{id:?}");
@@ -13506,6 +13944,7 @@ mod tests {
             top: top_of_stack(over),
             hidden_read: None,
             searched_library: None,
+            payments: Payments::default(),
         };
         let end = |standing_depth| {
             FrameEnd::of(

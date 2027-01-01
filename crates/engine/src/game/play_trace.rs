@@ -413,6 +413,8 @@ pub struct TraceEntry {
     pub pile_disclosure: Option<Box<crate::types::events::LibraryPileDisclosure>>,
     /// The entry on top of the stack when the entry was made.
     pub(crate) top: Option<crate::game::period_confirm::TopOfStack>,
+    /// CR 601.2g + CR 601.2h: the payments the action made, by hand and automatic ones alike.
+    pub(crate) payments: crate::game::period_confirm::Payments,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -551,6 +553,8 @@ enum PendingWrite {
     HiddenRead(HiddenRead),
     /// What the object-moving cost the answer chose from offered.
     CostMove(CostChoices),
+    /// What the action paid.
+    Payments,
 }
 
 /// A remembered answer held through a priority pass ([`PlayTrace::held`]).
@@ -814,7 +818,7 @@ impl PlayTrace {
 
     /// Writes into every copy of the entry `recorded` names: the window's and each live carried
     /// span's.
-    fn stamp(&mut self, recorded: &Recorded, write: impl Fn(&mut EntryKind)) {
+    fn stamp(&mut self, recorded: &Recorded, write: impl Fn(&mut TraceEntry)) {
         let copies = self.carried.iter_mut().filter_map(|span| {
             let &(.., at) = recorded
                 .carried
@@ -823,7 +827,7 @@ impl PlayTrace {
             span.trace.entries.get_mut(at)
         });
         for entry in self.entries.get_mut(recorded.at).into_iter().chain(copies) {
-            write(&mut entry.kind);
+            write(entry);
         }
     }
 
@@ -945,7 +949,7 @@ pub(crate) fn settle(state: &mut GameState) {
             PendingWrite::HiddenRead(read) => {
                 let stamp = read.moved(state);
                 if let Some(trace) = state.play_trace.as_deref_mut() {
-                    trace.stamp(&recorded, |kind| match kind {
+                    trace.stamp(&recorded, |entry| match &mut entry.kind {
                         EntryKind::Answer { hidden_read, .. }
                         | EntryKind::Remembered { hidden_read, .. } => *hidden_read = stamp,
                         EntryKind::Play { .. } | EntryKind::Resolution { .. } => {}
@@ -955,11 +959,17 @@ pub(crate) fn settle(state: &mut GameState) {
             PendingWrite::CostMove(choices) => {
                 let moved = choices.moved(state);
                 if let Some(trace) = state.play_trace.as_deref_mut() {
-                    trace.stamp(&recorded, |kind| {
-                        if let EntryKind::Answer { cost_move, .. } = kind {
+                    trace.stamp(&recorded, |entry| {
+                        if let EntryKind::Answer { cost_move, .. } = &mut entry.kind {
                             *cost_move = Some(moved.clone());
                         }
                     });
+                }
+            }
+            PendingWrite::Payments => {
+                let made = crate::game::period_confirm::paid_in_action(state);
+                if let Some(trace) = state.play_trace.as_deref_mut() {
+                    trace.stamp(&recorded, |entry| entry.payments = made.clone());
                 }
             }
         }
@@ -1732,6 +1742,7 @@ pub(crate) fn begin_action(
                     next_object_id,
                     pile_disclosure: None,
                     top,
+                    payments: Default::default(),
                 };
                 // It will stand above every activation suspended at the prompt it begins at.
                 let begins = match locus {
@@ -1802,6 +1813,7 @@ pub(crate) fn begin_action(
                     next_object_id,
                     pile_disclosure,
                     top,
+                    payments: Default::default(),
                 };
                 let continues = state
                     .waiting_for
@@ -1817,6 +1829,7 @@ pub(crate) fn begin_action(
         trace.pending.extend(
             (read.map(PendingWrite::HiddenRead).into_iter())
                 .chain(cost.map(PendingWrite::CostMove))
+                .chain([PendingWrite::Payments])
                 .map(|write| (recorded.clone(), write)),
         );
         Some(TraceSnapshot {
@@ -2090,6 +2103,7 @@ pub(crate) fn note_remembered(state: &mut GameState, seat: PlayerId) {
         next_object_id,
         pile_disclosure: None,
         top: None,
+        payments: Default::default(),
     };
     if let Some(held) = trace.held.as_mut() {
         held.push(HeldAnswer {
@@ -2163,6 +2177,7 @@ pub(crate) fn record_resolutions(state: &mut GameState, before: &BeforeResolutio
                         next_object_id: before.next_object_id,
                         pile_disclosure: None,
                         top: None,
+                        payments: Default::default(),
                     },
                     None,
                 );
@@ -2950,6 +2965,7 @@ pub fn install_plays_for_tests(state: &mut GameState, plays: &[(PlayerId, PlayLo
             next_object_id: state.next_object_id,
             pile_disclosure: None,
             top: None,
+            payments: Default::default(),
         });
     }
     state.play_trace = Some(Box::new(trace));
@@ -3171,6 +3187,7 @@ mod tests {
             next_object_id: 0,
             pile_disclosure: None,
             top: None,
+            payments: Default::default(),
         };
         trace.record(&prior, entry, None);
     }
@@ -3906,6 +3923,7 @@ mod tests {
                     next_object_id: 0,
                     pile_disclosure: None,
                     top: None,
+                    payments: Default::default(),
                 };
                 trace.record(&prior, entry, None);
                 let before = stack(&[beneath, top]);
@@ -4119,6 +4137,7 @@ mod tests {
                     next_object_id: 0,
                     pile_disclosure: None,
                     top: None,
+                    payments: Default::default(),
                 };
                 trace.record(&prior, entry, None);
                 trace.beneath.insert(at, beneath_identity(&before, 0));
@@ -4169,6 +4188,7 @@ mod tests {
             next_object_id: 0,
             pile_disclosure: None,
             top: None,
+            payments: Default::default(),
         };
         let answer = |optional| EntryKind::Answer {
             action: GameAction::DeclareAttackers {

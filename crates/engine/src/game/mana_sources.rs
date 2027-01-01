@@ -42,6 +42,7 @@ use crate::types::mana::{
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 use crate::types::TriggerMode;
+use serde::{Deserialize, Serialize};
 
 use super::could_produce;
 use super::engine::{EngineError, PriorityAnnouncementFacadeAccess, PriorityPrincipal};
@@ -351,7 +352,7 @@ impl ManaSourcePenalty {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManaSourceOption {
     pub object_id: ObjectId,
     pub ability_index: Option<usize>,

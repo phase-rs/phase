@@ -1465,6 +1465,8 @@ pub(super) fn apply_action_boundary_with_stack_limit(
         }
     }
     let trace_snapshot = super::play_trace::begin_action(state, semantic_owner, &action);
+    let _payments = (trace_snapshot.as_ref())
+        .map(|_| super::period_confirm::RepetitionPayments::in_action(state));
     let answered = super::play_trace::answered_choice(&action, &state.waiting_for);
     let point = state.waiting_for.option_point();
     let result = apply_action_boundary_core(
@@ -9046,7 +9048,7 @@ pub(crate) fn drive_persistent_axis_collapse(
             took,
             last.as_ref(),
             period,
-            controller,
+            &run,
             declared,
             delivered,
         ) {
@@ -10060,32 +10062,41 @@ fn extend_shorten_run(
     };
     // (the frame, its place, order memory and first re-answer, whether the place lies inside a
     // stretch, and the frame of a performance from the run's start)
-    let (mut work, from, (related, first_reanswer), inner, run_start) = match run.resume(place) {
-        Resume::Stopped => return,
-        Resume::Start => {
-            let mut work = state.clone();
-            proposal.period.standing.answer_frame(&mut work);
-            work.precast_shortcut_runtime.must_diverge = None;
-            reseed_take(&mut work, controller);
-            run.refused.insert(0, refused_here(&work, 0));
-            let run_start = work.clone();
-            (work, 0, (Vec::new(), None), false, Some(run_start))
-        }
-        Resume::Frontier(frontier) => (
-            frontier.state.clone(),
-            frontier.place,
-            (frontier.related.clone(), frontier.first_reanswer),
-            false,
-            None,
-        ),
-        Resume::Stretch(stretch) => (
-            stretch.start.state.clone(),
-            stretch.start.place,
-            (stretch.start.related.clone(), stretch.start.first_reanswer),
-            true,
-            None,
-        ),
-    };
+    let (mut work, from, (related, payments, first_reanswer), inner, run_start) =
+        match run.resume(place) {
+            Resume::Stopped => return,
+            Resume::Start => {
+                let mut work = state.clone();
+                proposal.period.standing.answer_frame(&mut work);
+                work.precast_shortcut_runtime.must_diverge = None;
+                reseed_take(&mut work, controller);
+                run.refused.insert(0, refused_here(&work, 0));
+                let run_start = work.clone();
+                (work, 0, (Vec::new(), None, None), false, Some(run_start))
+            }
+            Resume::Frontier(frontier) => (
+                frontier.state.clone(),
+                frontier.place,
+                (
+                    frontier.related.clone(),
+                    frontier.payments.clone(),
+                    frontier.first_reanswer,
+                ),
+                false,
+                None,
+            ),
+            Resume::Stretch(stretch) => (
+                stretch.start.state.clone(),
+                stretch.start.place,
+                (
+                    stretch.start.related.clone(),
+                    stretch.start.payments.clone(),
+                    stretch.start.first_reanswer,
+                ),
+                true,
+                None,
+            ),
+        };
     let derivation = shortcut_consumption_bound(state, proposal, place);
     let predicted = derivation.predicted();
     let take = super::period_confirm::TakeRun::resumed(
@@ -10095,6 +10106,7 @@ fn extend_shorten_run(
         proposal.per_cycle.as_ref(),
         proposal.template.as_ref(),
         related,
+        payments,
         first_reanswer,
     );
     let repetition = super::period_confirm::Repetition::of_period(
@@ -10127,6 +10139,7 @@ fn extend_shorten_run(
                         start: Arc::new(RunFrontier {
                             state: *start,
                             related: take.related_prefix(orders),
+                            payments: take.payments(),
                             first_reanswer: take.first_reanswer(),
                             place: from,
                             take: None,
@@ -10182,6 +10195,7 @@ fn extend_shorten_run(
         Arc::new(RunFrontier {
             state: work,
             first_reanswer: take.first_reanswer(),
+            payments: take.payments(),
             related: take.into_related(),
             place,
             take: adoptable,

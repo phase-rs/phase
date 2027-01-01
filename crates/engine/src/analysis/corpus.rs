@@ -7766,4 +7766,696 @@ mod tests {
         assert_eq!(repetition_state_diff(&state, &every), vec![]);
     }
 
+    /// A loop that untaps its own mana sources, and the two ways its player can tap them.
+    struct ManaLoop {
+        board: fn(&CardDatabase) -> Option<GameRunner>,
+        /// Taps one of the untapped sources.
+        tap: Play,
+        /// The next play of the repetition itself, made while the stack is empty.
+        next: Play,
+        /// Whether an idle board with every source tapped stands at the start of a repetition.
+        begins: fn(&GameState) -> bool,
+        /// What the player taps by hand in the loop whose payments tap for themselves.
+        by_hand: Play,
+        score: Score,
+        /// The mana a repetition makes beyond what it spends, by the cards.
+        gain: &'static [(ManaType, usize)],
+    }
+
+    const NOTHING: Play = |_| None;
+
+    /// P0's mana of each type, in the order of `ManaType::ALL`.
+    fn colors(state: &GameState) -> [usize; 6] {
+        ManaType::ALL.map(|color| mana(state, color))
+    }
+
+    /// Whether P0 taps a source whenever it is untapped, or leaves it to the payments.
+    #[derive(Clone, Copy, Debug)]
+    enum Taps {
+        First,
+        ByPayment,
+    }
+
+    impl ManaLoop {
+        fn play(&self, taps: Taps, state: &GameState) -> Option<GameAction> {
+            let tapped = match taps {
+                Taps::First => holds_priority(state).then(|| (self.tap)(state)).flatten(),
+                Taps::ByPayment => (self.by_hand)(state),
+            };
+            tapped.or_else(|| idle(state).then(|| (self.next)(state)).flatten())
+        }
+
+        fn answer(&self, taps: Taps, state: &GameState) -> GameAction {
+            self.play(taps, state)
+                .unwrap_or_else(|| scored(|_| None, self.score)(state))
+        }
+
+        /// The state the loop is offered in, for exactly the mana [`Self::gain`] names.
+        fn offered(&self, taps: Taps) -> GameState {
+            let mut runner = (self.board)(db()).expect("the cards are in the fixture");
+            let reading = answer_to_offer(&mut runner, 80, |state| self.answer(taps, state));
+            let Ok(Driven::Offered {
+                certificate,
+                count: IterationCount::Fixed(1000),
+            }) = &reading
+            else {
+                panic!("reach guard: offered, tapped {taps:?}: {reading:?}");
+            };
+            for color in ManaType::ALL {
+                let named = certificate
+                    .unbounded
+                    .contains(&ResourceAxis::Mana(P0, color));
+                let gained = self.gain.iter().any(|(gained, _)| *gained == color);
+                assert_eq!(named, gained, "{color:?} is offered, tapped {taps:?}");
+            }
+            runner.state().clone()
+        }
+
+        /// What `state` holds once it is played on by hand, any offer declined, to where `n` whole
+        /// repetitions have passed and the next begins.
+        fn made(&self, taps: Taps, state: &GameState, n: usize) -> [usize; 6] {
+            let mut runner = GameRunner::from_state(state.clone());
+            if matches!(offered_or_over(state), Some(Driven::Offered { .. })) {
+                runner.act(GameAction::DeclineShortcut).expect("declined");
+            }
+            runner.state_mut().loop_detection = LoopDetectionMode::Off;
+            let mut begun = 0;
+            loop {
+                let state = runner.state();
+                let begins = idle(state) && (self.tap)(state).is_none() && (self.begins)(state);
+                if begins && begun == n {
+                    return colors(state);
+                }
+                begun += usize::from(begins);
+                let action = self.answer(taps, state);
+                runner.act(action).expect("played");
+            }
+        }
+
+        /// CR 733.2a + CR 733.2c: `offer`, taken `n` times, leaves `n` times what a repetition
+        /// makes beside the mana it was offered with. Returns the states left.
+        fn adds_up(&self, offer: &GameState) -> [(usize, GameState); 4] {
+            [1, 2, 3, 30].map(|n| {
+                let mut due = colors(offer);
+                for (color, each) in self.gain {
+                    due[ManaType::ALL
+                        .iter()
+                        .position(|of| of == color)
+                        .expect("a type")] += n * each;
+                }
+                let take = responded(offer, n as u32, ShortcutResponse::Accept);
+                assert_eq!(colors(take.state()), due, "{:?} taken {n}", ManaType::ALL);
+                (n, take.state().clone())
+            })
+        }
+
+        /// The loop adds up whether P0 taps each source whenever it is untapped or leaves that to
+        /// the payments, and a take leaves what the same count played by hand leaves.
+        fn leaves_what_it_makes_by_hand(&self) {
+            for taps in [Taps::First, Taps::ByPayment] {
+                let offer = self.offered(taps);
+                for (n, take) in self.adds_up(&offer) {
+                    let by_hand = self.made(Taps::First, &offer, n);
+                    let played_on = self.made(Taps::First, &take, 0);
+                    assert_eq!(played_on, by_hand, "{n} by hand, {taps:?}");
+                }
+            }
+        }
+
+        /// The loop adds up when its payments are made as its player showed them.
+        fn leaves_what_its_shown_payments_make(&self) {
+            self.adds_up(&self.offered(Taps::ByPayment));
+        }
+    }
+
+    /// The untap for {3} and its copy for {2} against two taps for {C}{C}{C}.
+    #[test]
+    fn basalt_monolith_with_rings_of_brighthearth_leaves_what_it_makes_by_hand() {
+        ManaLoop {
+            board: |db| {
+                let mut sc = scenario(db, 30)?;
+                put(&mut sc, db, P0, "Basalt Monolith", Zone::Battlefield)?;
+                put(&mut sc, db, P0, "Rings of Brighthearth", Zone::Battlefield)?;
+                put_n(&mut sc, db, P0, "Wastes", Zone::Battlefield, 2)?;
+                Some(finish(sc))
+            },
+            tap: |s| tap_for_mana(s, "Basalt Monolith"),
+            next: |s| ab(s, "Basalt Monolith", nonmana),
+            begins: |_| true,
+            by_hand: |s| {
+                (holds_priority(s) && s.stack.len() == 1)
+                    .then(|| tap_for_mana(s, "Basalt Monolith"))
+                    .flatten()
+            },
+            score: |s, a| accepts(a) + names_card(s, a, "Basalt Monolith"),
+            gain: &[(ManaType::Colorless, 1)],
+        }
+        .leaves_what_it_makes_by_hand();
+    }
+
+    /// The untap for {4} less {2} against a tap for {C}{C}{C}.
+    #[test]
+    fn grim_monolith_with_power_artifact_leaves_what_it_makes_by_hand() {
+        ManaLoop {
+            board: |db| {
+                let mut sc = scenario(db, 30)?;
+                let grim = put(&mut sc, db, P0, "Grim Monolith", Zone::Battlefield)?;
+                let mut runner = finish(sc);
+                install(&mut runner, db, "Power Artifact", Some(grim))?;
+                Some(runner)
+            },
+            tap: |s| tap_for_mana(s, "Grim Monolith"),
+            next: |s| ab(s, "Grim Monolith", nonmana),
+            begins: |_| true,
+            by_hand: |_| None,
+            score: |s, a| names_card(s, a, "Grim Monolith"),
+            gain: &[(ManaType::Colorless, 1)],
+        }
+        .leaves_what_it_makes_by_hand();
+    }
+
+    /// `cards` and Isochron Scepter on the battlefield, Dramatic Reversal under it ("Untap all
+    /// nonland permanents you control.", cast as a copy for {2}), and the two lands that paid for
+    /// the Scepter tapped.
+    fn scepter(db: &CardDatabase, cards: &[&str]) -> Option<GameRunner> {
+        let mut sc = scenario(db, 30)?;
+        put(&mut sc, db, P0, "Isochron Scepter", Zone::Hand)?;
+        put(&mut sc, db, P0, "Dramatic Reversal", Zone::Hand)?;
+        put_n(&mut sc, db, P0, "Wastes", Zone::Battlefield, 2)?;
+        for card in cards {
+            put(&mut sc, db, P0, card, Zone::Battlefield)?;
+        }
+        let mut runner = finish(sc);
+        while let Some(land) = tap_for_mana(runner.state(), "Wastes") {
+            runner.act(land).ok()?;
+        }
+        let cast = cast(runner.state(), Zone::Hand, "Isochron Scepter")?;
+        runner.act(cast).ok()?;
+        while !(idle(runner.state()) && on_bf(runner.state(), "Isochron Scepter").len() == 1) {
+            let action = scored(NOTHING, reversal)(runner.state());
+            runner.act(action).ok()?;
+        }
+        Some(runner)
+    }
+
+    fn reversal(state: &GameState, action: &GameAction) -> i32 {
+        accepts(action) + names_card(state, action, "Dramatic Reversal")
+    }
+
+    fn use_scepter(state: &GameState) -> Option<GameAction> {
+        (untapped(state, "Isochron Scepter") > 0)
+            .then(|| ab(state, "Isochron Scepter", nonmana))
+            .flatten()
+    }
+
+    /// P0 taps one of `cards` with the Scepter's ability on the stack.
+    fn in_response(state: &GameState, cards: &[&str]) -> Option<GameAction> {
+        (holds_priority(state) && !state.stack.is_empty() && use_scepter(state).is_none())
+            .then(|| cards.iter().find_map(|card| tap_for_mana(state, card)))
+            .flatten()
+    }
+
+    /// The Scepter's loop over `board`, paid by tapping, every mana of a chosen color {U}.
+    fn scepter_loop(
+        board: fn(&CardDatabase) -> Option<GameRunner>,
+        by_hand: Play,
+        gain: &'static [(ManaType, usize)],
+    ) -> ManaLoop {
+        ManaLoop {
+            board,
+            tap: NOTHING,
+            next: use_scepter,
+            begins: |_| true,
+            by_hand,
+            score: |s, a| reversal(s, a) + chooses_color(a, ManaType::Blue),
+            gain,
+        }
+    }
+
+    /// Isochron Scepter's {2} for Dramatic Reversal against a tap for {C}{C}{C}.
+    #[test]
+    fn basalt_monolith_with_isochron_scepter_leaves_what_it_makes_by_hand() {
+        ManaLoop {
+            board: |db| scepter(db, &["Basalt Monolith"]),
+            tap: |s| tap_for_mana(s, "Basalt Monolith"),
+            next: use_scepter,
+            begins: |_| true,
+            by_hand: |_| None,
+            score: reversal,
+            gain: &[(ManaType::Colorless, 1)],
+        }
+        .leaves_what_it_makes_by_hand();
+    }
+
+    /// Marwyn's tap for {G} equal to her power of 7 against the untap for {3}: of the Sword's "As
+    /// long as equipped creature is tapped, tapped creatures you control get +2/+0." the engine asks
+    /// whether the Sword is tapped.
+    #[test]
+    fn marwyn_with_sword_of_the_paruns_leaves_what_it_makes_by_hand() {
+        ManaLoop {
+            board: |db| {
+                let mut sc = scenario(db, 30)?;
+                let marwyn = put(&mut sc, db, P0, "Marwyn, the Nurturer", Zone::Battlefield)?;
+                let mut runner = finish(sc);
+                set_plus_counters(&mut runner, marwyn, 6)?;
+                install(&mut runner, db, "Sword of the Paruns", Some(marwyn))?;
+                Some(runner)
+            },
+            tap: |s| tap_for_mana(s, "Marwyn, the Nurturer"),
+            next: |s| ab(s, "Sword of the Paruns", has("{3}")),
+            begins: |_| true,
+            by_hand: |_| None,
+            score: |s, a| {
+                names_card(s, a, "Marwyn, the Nurturer")
+                    + accepts(a)
+                    + match a {
+                        GameAction::ChooseBranch { index } => *index as i32,
+                        _ => 0,
+                    }
+            },
+            gain: &[(ManaType::Green, 4)],
+        }
+        .leaves_what_it_makes_by_hand();
+    }
+
+    /// CR 400.7: Tidespout Tyrant returns each Monolith as the other is cast, for {3} and {2}
+    /// against two taps for {C}{C}{C}, so each is a new object every time.
+    #[test]
+    fn two_monoliths_returned_by_tidespout_tyrant_leave_what_they_make_by_hand() {
+        ManaLoop {
+            board: |db| {
+                let mut sc = scenario(db, 30)?;
+                put(&mut sc, db, P0, "Tidespout Tyrant", Zone::Battlefield)?;
+                put(&mut sc, db, P0, "Grim Monolith", Zone::Battlefield)?;
+                put(&mut sc, db, P0, "Basalt Monolith", Zone::Hand)?;
+                Some(finish(sc))
+            },
+            tap: |s| {
+                (idle(s))
+                    .then(|| {
+                        tap_for_mana(s, "Grim Monolith")
+                            .or_else(|| tap_for_mana(s, "Basalt Monolith"))
+                    })
+                    .flatten()
+            },
+            next: |s| {
+                cast(s, Zone::Hand, "Basalt Monolith")
+                    .or_else(|| cast(s, Zone::Hand, "Grim Monolith"))
+            },
+            begins: |s| in_zone(s, Zone::Hand, "Basalt Monolith").is_some(),
+            by_hand: |_| None,
+            score: |s, a| {
+                names_card(s, a, "Basalt Monolith") + names_card(s, a, "Grim Monolith")
+                    - names_card(s, a, "Tidespout Tyrant") * 5
+            },
+            gain: &[(ManaType::Colorless, 1)],
+        }
+        .leaves_what_it_makes_by_hand();
+    }
+
+    fn printed_monolith(state: &GameState) -> Option<ObjectId> {
+        (on_bf(state, "Basalt Monolith").into_iter()).find(|id| !state.objects[id].is_token)
+    }
+
+    /// CR 400.7: Tidespout Tyrant returns Basalt Monolith as Ornithopter is cast and Ornithopter as
+    /// the Monolith is; Mirrorworks ("Whenever another nontoken artifact you control enters, you
+    /// may pay {2}. If you do, create a token that's a copy of that artifact.") copies the
+    /// Monolith: {3} and {2} against a tap of the Monolith and one of a token never tapped before.
+    #[test]
+    fn basalt_monolith_copied_by_mirrorworks_leaves_what_it_makes_by_hand() {
+        ManaLoop {
+            board: |db| {
+                let mut sc = scenario(db, 30)?;
+                for card in ["Tidespout Tyrant", "Mirrorworks", "Basalt Monolith"] {
+                    put(&mut sc, db, P0, card, Zone::Battlefield)?;
+                }
+                put(&mut sc, db, P0, "Ornithopter", Zone::Hand)?;
+                Some(finish(sc))
+            },
+            tap: |s| tap_for_mana(s, "Basalt Monolith"),
+            next: |s| {
+                cast(s, Zone::Hand, "Basalt Monolith")
+                    .or_else(|| cast(s, Zone::Hand, "Ornithopter"))
+            },
+            begins: |s| printed_monolith(s).is_some(),
+            by_hand: |s| {
+                (idle(s) && on_bf(s, "Basalt Monolith").len() == 1)
+                    .then(|| tap_for_mana(s, "Basalt Monolith"))
+                    .flatten()
+            },
+            score: |s, a| {
+                let monolith = printed_monolith(s);
+                let copies = if monolith.is_some() { 1 } else { -1 };
+                accepts(a) * copies + names_id(a, monolith) + names_card(s, a, "Ornithopter")
+                    - names_card(s, a, "Tidespout Tyrant") * 5
+                    - names_card(s, a, "Mirrorworks") * 5
+            },
+            gain: &[(ManaType::Colorless, 1)],
+        }
+        .leaves_what_it_makes_by_hand();
+    }
+
+    const ANY_COLOR: [&str; 3] = ["Chromatic Lantern", "Coalition Relic", "Mox Opal"];
+
+    /// Mox Jet and Mox Ruby pay, and Chromatic Lantern is tapped in response for {U}.
+    #[test]
+    fn a_loop_whose_payments_keep_one_color_apart_is_offered_it() {
+        scepter_loop(
+            |db| scepter(db, &["Mox Jet", "Mox Ruby", "Chromatic Lantern"]),
+            |s| in_response(s, &["Chromatic Lantern"]),
+            &[(ManaType::Blue, 1)],
+        )
+        .leaves_what_its_shown_payments_make();
+    }
+
+    /// Sol Ring's {C}{C} pays and the {U} of Chromatic Lantern stays; `save` rewrites the offer
+    /// as a saved game holds it.
+    fn ring_and_lantern(save: impl Fn(&mut serde_json::Value)) {
+        let ring = scepter_loop(
+            |db| scepter(db, &["Sol Ring", "Chromatic Lantern"]),
+            |s| in_response(s, &["Chromatic Lantern"]),
+            &[(ManaType::Blue, 1)],
+        );
+        let offer = ring.offered(Taps::ByPayment);
+        let mut saved = serde_json::to_value(&offer).expect("saved");
+        save(&mut saved);
+        ring.adds_up(&serde_json::from_value(saved).expect("loaded"));
+    }
+
+    #[test]
+    fn a_ring_pays_and_the_lantern_beside_it_keeps_its_color() {
+        ring_and_lantern(|_| {});
+    }
+
+    /// How many `payments` fields `saved` held, each taken out.
+    fn without_payments(saved: &mut serde_json::Value) -> usize {
+        match saved {
+            serde_json::Value::Object(fields) => {
+                usize::from(fields.remove("payments").is_some())
+                    + fields.values_mut().map(without_payments).sum::<usize>()
+            }
+            serde_json::Value::Array(items) => items.iter_mut().map(without_payments).sum(),
+            _ => 0,
+        }
+    }
+
+    #[test]
+    fn an_offer_saved_without_its_payments_is_taken() {
+        ring_and_lantern(|saved| {
+            assert!(
+                without_payments(saved) > 0,
+                "reach guard: the offer held them"
+            );
+        });
+    }
+
+    /// Of {C}{C}, {U}, {U} and {U}, the Ring pays {2} and the rest is tapped in response.
+    #[test]
+    fn four_rocks_leave_every_color_their_payment_did_not_need() {
+        scepter_loop(
+            |db| {
+                scepter(
+                    db,
+                    &[
+                        "Sol Ring",
+                        "Chromatic Lantern",
+                        "Coalition Relic",
+                        "Mox Opal",
+                    ],
+                )
+            },
+            |s| in_response(s, &ANY_COLOR),
+            &[(ManaType::Blue, 3)],
+        )
+        .leaves_what_its_shown_payments_make();
+    }
+
+    /// CR 601.2g: the Lantern and the Relic tapped for {R}{R} as the cost is paid by hand, and what
+    /// else `board` holds tapped in response.
+    fn red_by_hand(
+        board: fn(&CardDatabase) -> Option<GameRunner>,
+        gain: &'static [(ManaType, usize)],
+    ) -> ManaLoop {
+        let by_hand = |s: &GameState| {
+            if !matches!(s.waiting_for, WaitingFor::ManaPayment { .. }) {
+                return in_response(s, &["Sol Ring", "Mox Opal"]);
+            }
+            (mana(s, ManaType::Red) < 2)
+                .then(|| {
+                    ["Chromatic Lantern", "Coalition Relic"]
+                        .iter()
+                        .find_map(|rock| tap_for_mana(s, rock))
+                })
+                .flatten()
+                .or(Some(GameAction::PassPriority))
+        };
+        let mut red = scepter_loop(board, by_hand, gain);
+        red.next = |s| {
+            let GameAction::ActivateAbility {
+                source_id,
+                ability_index,
+                ..
+            } = use_scepter(s)?
+            else {
+                return None;
+            };
+            Some(GameAction::ActivateAbility {
+                source_id,
+                ability_index,
+                payment_mode: CastPaymentMode::Manual,
+            })
+        };
+        red.score = |s, a| {
+            let paid = !s.stack.is_empty() && untapped(s, "Isochron Scepter") == 0;
+            let color = if paid { ManaType::Blue } else { ManaType::Red };
+            reversal(s, a) + chooses_color(a, color)
+        };
+        red
+    }
+
+    #[test]
+    fn a_payment_made_by_hand_is_repeated_as_it_was_made() {
+        red_by_hand(
+            |db| scepter(db, &["Sol Ring", "Chromatic Lantern", "Coalition Relic"]),
+            &[(ManaType::Colorless, 2)],
+        )
+        .leaves_what_its_shown_payments_make();
+    }
+
+    #[test]
+    fn a_rock_that_did_not_pay_keeps_its_color_from_the_take() {
+        red_by_hand(|db| scepter(db, &ANY_COLOR), &[(ManaType::Blue, 1)])
+            .leaves_what_its_shown_payments_make();
+    }
+
+    /// CR 605.3a: Dimir Signet ("{1}, {T}: Add {U}{B}.") has its {1} paid by Sol Ring, whose other
+    /// {C} and the {U} pay {2}.
+    #[test]
+    fn a_mana_abilitys_own_cost_is_paid_as_it_was_shown() {
+        scepter_loop(
+            |db| scepter(db, &["Sol Ring", "Dimir Signet"]),
+            |s| idle(s).then(|| tap_for_mana(s, "Dimir Signet")).flatten(),
+            &[(ManaType::Black, 1)],
+        )
+        .leaves_what_its_shown_payments_make();
+    }
+
+    /// CR 702.51a + CR 702.27a: Birgi and four Bears convoke Sprout Swarm ("Create a 1/1 green
+    /// Saproling creature token.") with its buyback, {1}{G} and {3}. Intruder Alarm untaps them,
+    /// and Birgi adds {R}, which a payment from the pool would spend.
+    #[test]
+    fn a_convoked_spell_leaves_the_mana_it_was_shown_leaving() {
+        ManaLoop {
+            board: |db| {
+                let mut sc = scenario(db, 30)?;
+                put(&mut sc, db, P0, "Intruder Alarm", Zone::Battlefield)?;
+                put(
+                    &mut sc,
+                    db,
+                    P0,
+                    "Birgi, God of Storytelling",
+                    Zone::Battlefield,
+                )?;
+                put_n(&mut sc, db, P0, "Grizzly Bears", Zone::Battlefield, 4)?;
+                put(&mut sc, db, P0, "Sprout Swarm", Zone::Hand)?;
+                Some(finish(sc))
+            },
+            tap: NOTHING,
+            next: |s| cast(s, Zone::Hand, "Sprout Swarm"),
+            begins: |_| true,
+            by_hand: |s| {
+                if !matches!(s.waiting_for, WaitingFor::ManaPayment { .. }) {
+                    return None;
+                }
+                let pays = (s.players[0].mana_pool.units())
+                    .filter(|unit| unit.is_convoke_payment())
+                    .count();
+                let creature = (s.battlefield.iter().copied())
+                    .filter(|id| {
+                        let object = &s.objects[id];
+                        !object.tapped
+                            && object.is_convoke_eligible(P0)
+                            && (pays > 0 || object.name == "Grizzly Bears")
+                    })
+                    .min();
+                Some(match creature {
+                    Some(object_id) if pays < 5 => GameAction::TapForConvoke {
+                        object_id,
+                        mana_type: if pays == 0 {
+                            ManaType::Green
+                        } else {
+                            ManaType::Colorless
+                        },
+                    },
+                    _ => GameAction::PassPriority,
+                })
+            },
+            score: |_, a| {
+                accepts(a) + i32::from(matches!(a, GameAction::DecideOptionalCost { index: 0 }))
+            },
+            gain: &[(ManaType::Red, 1)],
+        }
+        .leaves_what_its_shown_payments_make();
+    }
+
+    /// CR 118.12: Gravecrawler is sacrificed to Phyrexian Altar for {U} and cast again, with two
+    /// Pitiless Plunderers' Treasures; Vigil for the Lost ("Whenever a creature you control dies,
+    /// you may pay {X}. If you do, you gain X life.") is paid {1} each time, in no object's name.
+    #[test]
+    fn an_amount_paid_by_choice_is_paid_as_it_was_shown() {
+        let vigil = ManaLoop {
+            board: |db| {
+                let mut sc = scenario(db, 30)?;
+                put_n(&mut sc, db, P0, "Pitiless Plunderer", Zone::Battlefield, 2)?;
+                for card in [
+                    "Phyrexian Altar",
+                    "Vigil for the Lost",
+                    "Diregraf Ghoul",
+                    "Gravecrawler",
+                ] {
+                    put(&mut sc, db, P0, card, Zone::Battlefield)?;
+                }
+                Some(finish(sc))
+            },
+            tap: NOTHING,
+            next: |s| match on_bf(s, "Gravecrawler").is_empty() {
+                true => cast(s, Zone::Graveyard, "Gravecrawler"),
+                false => ab(s, "Phyrexian Altar", is_mana),
+            },
+            begins: |s| !on_bf(s, "Gravecrawler").is_empty(),
+            by_hand: |s| {
+                (idle(s) && on_bf(s, "Gravecrawler").is_empty() && on_bf(s, "Treasure").len() >= 2)
+                    .then(|| ab(s, "Treasure", is_mana))
+                    .flatten()
+            },
+            score: |s, a| {
+                let sacrifice = matches!(s.waiting_for, WaitingFor::PayCost { .. });
+                accepts(a)
+                    + chooses_color(a, ManaType::Blue)
+                    + i32::from(sacrifice) * names_card(s, a, "Gravecrawler")
+                    + i32::from(matches!(a, GameAction::SubmitPayAmount { amount: 1 }))
+            },
+            gain: &[(ManaType::Blue, 1)],
+        };
+        let offer = vigil.offered(Taps::ByPayment);
+        let saved = serde_json::to_string(&offer).expect("saved");
+        assert!(
+            saved.contains(r#""place":{"source":null,"payer":0"#),
+            "the offer holds the payment of {{X}}"
+        );
+        vigil.adds_up(&offer);
+    }
+
+    /// Kinnan, Bonder Prodigy adds a fourth {C} to the Monolith's three. The first payment of {3}
+    /// taps a Wastes, which nothing untaps, so a take pays as the same plays by hand do.
+    #[test]
+    fn a_take_whose_payment_cannot_be_made_again_pays_as_play_by_hand_does() {
+        let kinnan = ManaLoop {
+            board: |db| {
+                let mut sc = scenario(db, 30)?;
+                put(&mut sc, db, P0, "Kinnan, Bonder Prodigy", Zone::Battlefield)?;
+                put(&mut sc, db, P0, "Basalt Monolith", Zone::Battlefield)?;
+                put_n(&mut sc, db, P0, "Wastes", Zone::Battlefield, 2)?;
+                Some(finish(sc))
+            },
+            tap: NOTHING,
+            next: |s| ab(s, "Basalt Monolith", nonmana),
+            begins: |_| true,
+            by_hand: NOTHING,
+            score: |s, a| {
+                names_card(s, a, "Basalt Monolith") + chooses_color(a, ManaType::Colorless)
+            },
+            gain: &[(ManaType::Colorless, 1)],
+        };
+        let offer = kinnan.offered(Taps::ByPayment);
+        for n in [1, 2, 3, 9, 30] {
+            let take = responded(&offer, n as u32, ShortcutResponse::Accept);
+            let by_hand = kinnan.made(Taps::ByPayment, &offer, n);
+            assert_eq!(colors(take.state()), by_hand, "{n} by hand");
+        }
+    }
+
+    /// A stated limit: the Lantern and the Relic are tapped for {R}{R} before the Scepter is used
+    /// and the Ring in response, and the offered period begins after the first of those taps. A
+    /// repetition is then shown one {R} too few, and gains {R} where the same plays by hand gain
+    /// {C}{C}.
+    #[test]
+    fn limit_a_source_tapped_before_the_offered_period_is_not_tapped_by_its_take() {
+        let mut ring = scepter_loop(
+            |db| scepter(db, &["Sol Ring", "Chromatic Lantern", "Coalition Relic"]),
+            |s| {
+                (idle(s) && use_scepter(s).is_some())
+                    .then(|| {
+                        ["Chromatic Lantern", "Coalition Relic"]
+                            .iter()
+                            .find_map(|rock| tap_for_mana(s, rock))
+                    })
+                    .flatten()
+                    .or_else(|| in_response(s, &["Sol Ring"]))
+            },
+            &[(ManaType::Red, 1)],
+        );
+        ring.score = |s, a| reversal(s, a) + chooses_color(a, ManaType::Red);
+        ring.leaves_what_its_shown_payments_make();
+    }
+
+    /// CR 605.3a: Pentad Prism ("Remove a charge counter from this artifact: Add one mana of any
+    /// color.") needs neither to untap nor to enter to be used again, and no payment uses it by
+    /// itself.
+    #[test]
+    fn a_payment_leaves_a_mana_ability_without_a_tap_to_its_player() {
+        for lands in [0, 1] {
+            let mut sc = scenario(db(), 30).expect("the board");
+            let prism = put(&mut sc, db(), P0, "Pentad Prism", Zone::Battlefield).expect("a card");
+            put_n(&mut sc, db(), P0, "Wastes", Zone::Battlefield, lands).expect("a card");
+            put(&mut sc, db(), P0, "Sol Ring", Zone::Hand).expect("a card");
+            let mut runner = finish(sc);
+            let charge = CounterType::Generic("charge".to_string());
+            (runner.state_mut().objects.get_mut(&prism).expect("placed"))
+                .counters_mut(Reader::Outside)
+                .insert(charge.clone(), 2);
+            let ring = cast(runner.state(), Zone::Hand, "Sol Ring").expect("in hand");
+            let _ = runner.act(ring);
+            for _ in 0..4 {
+                if holds_priority(runner.state()) && runner.state().stack.is_empty() {
+                    break;
+                }
+                let _ = runner.act(GameAction::PassPriority);
+            }
+            let state = runner.state();
+            assert_eq!(on_bf(state, "Sol Ring").len(), lands, "{lands} Wastes");
+            let left = state.objects[&prism].counters(Reader::Outside).get(&charge);
+            assert_eq!(left, Some(&2), "{lands} Wastes");
+        }
+    }
+
+    /// CR 733.2c: Basalt Monolith ("{T}: Add {C}{C}{C}.", "{3}: Untap this artifact.") and Rings
+    /// of Brighthearth (its copy for {2}) offered at three {C} and taken 1000 times.
+    #[test]
+    fn a_thousand_basalt_monolith_repetitions_leave_a_thousand_more_colorless() {
+        let offer = row_offer("Basalt Monolith + Rings of Brighthearth");
+        assert_eq!(mana(&offer, ManaType::Colorless), 3);
+        let take = responded(&offer, 1000, ShortcutResponse::Accept);
+        assert_eq!(mana(take.state(), ManaType::Colorless), 1003);
+    }
 }

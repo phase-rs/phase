@@ -1,4 +1,5 @@
 use crate::game::object_reads::Reader;
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::ControlFlow;
@@ -27562,6 +27563,34 @@ fn auto_tap_mana_sources_inner(
         deprioritize_source,
         effective_ctx,
     );
+    let note = |taps: AutoTaps| {
+        super::period_confirm::note_taps(state, player, deprioritize_source, cost, taps)
+    };
+    if let Some(taps) = repeated_auto_taps(
+        state,
+        player,
+        deprioritize_source,
+        cost,
+        excluded_sources,
+        withheld_rows,
+    ) {
+        note(taps.clone());
+        return activate_auto_tap_plan(
+            state,
+            player,
+            cost,
+            events,
+            deprioritize_source,
+            excluded_sources,
+            withheld_rows,
+            effective_ctx,
+            mana_spend_permission,
+            sub_cost_demand,
+            resume,
+            parent,
+            taps,
+        );
+    }
     let pool_residual = state
         .players
         .iter()
@@ -27591,8 +27620,10 @@ fn auto_tap_mana_sources_inner(
         ManaCost::NoCost
         | ManaCost::SelfManaCost
         | ManaCost::SelfManaValue
-        | ManaCost::SelfManaCostReduced { .. } => return,
-        ManaCost::Cost { shards, generic } if shards.is_empty() && *generic == 0 => return,
+        | ManaCost::SelfManaCostReduced { .. } => return note(AutoTaps::default()),
+        ManaCost::Cost { shards, generic } if shards.is_empty() && *generic == 0 => {
+            return note(AutoTaps::default())
+        }
         ManaCost::Cost { .. } => {}
     }
     let snapshot_buf;
@@ -27740,19 +27771,19 @@ fn auto_tap_mana_sources_inner(
         return;
     };
     if requirements.needs.is_empty() && requirements.generic_units == 0 {
-        return;
+        return note(AutoTaps::default());
     }
     // The row policy is decided once for the whole payment and inherited by every
     // nested mana sub-cost payment, so sibling sub-costs are funded under the plan
     // that was verified for them together.
     let (
         AutoTapPlan {
-            mut to_tap,
-            used_sources,
-            activation_order,
+            to_tap: sources,
+            used_sources: reserved,
+            activation_order: order,
             ..
         },
-        nested_row_policy,
+        policy,
     ) = residual_plans
         .into_inner()
         .into_iter()
@@ -27795,7 +27826,126 @@ fn auto_tap_mana_sources_inner(
             });
             plan
         });
+    let taps = AutoTaps {
+        sources,
+        reserved,
+        order,
+        policy,
+    };
+    note(taps.clone());
+    activate_auto_tap_plan(
+        state,
+        player,
+        cost,
+        events,
+        deprioritize_source,
+        excluded_sources,
+        withheld_rows,
+        effective_ctx,
+        mana_spend_permission,
+        sub_cost_demand,
+        resume,
+        parent,
+        taps,
+    )
+}
 
+/// CR 733.2a: what a payment of `cost` for `source` activates to repeat the one it is replayed
+/// from, where those sources can be activated again.
+pub(super) fn repeated_auto_taps(
+    state: &GameState,
+    player: PlayerId,
+    source: Option<ObjectId>,
+    cost: &ManaCost,
+    excluded_sources: &HashSet<ObjectId>,
+    withheld_rows: Option<WithheldManaRows>,
+) -> Option<AutoTaps> {
+    let taps = super::period_confirm::repeated_taps(state, player, source, cost)?;
+    let available = match taps.sources.is_empty() {
+        true => Vec::new(),
+        false => {
+            collect_sorted_auto_tap_source_options(
+                state,
+                player,
+                source,
+                excluded_sources,
+                withheld_rows,
+            )
+            .sources
+        }
+    };
+    taps.found_in(&available)
+}
+
+/// What an automatic payment activates.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct AutoTaps {
+    pub(super) sources: Vec<ManaSourceOption>,
+    /// The sources a nested payment leaves to this one.
+    pub(super) reserved: HashSet<ObjectId>,
+    order: AutoTapActivationOrder,
+    policy: AutoTapRowPolicy,
+}
+
+impl Default for AutoTaps {
+    fn default() -> Self {
+        Self {
+            sources: Vec::new(),
+            reserved: HashSet::new(),
+            order: AutoTapActivationOrder::FreeSourcesFirst,
+            policy: AutoTapRowPolicy::Choose,
+        }
+    }
+}
+
+impl AutoTaps {
+    /// These taps as `available` offers them: the same ability of each source, making the same
+    /// mana.
+    fn found_in(self, available: &[ManaSourceOption]) -> Option<Self> {
+        let made = |option: &ManaSourceOption| {
+            (option.taps_for_mana_overrides.iter())
+                .map(|(_, made)| made.clone())
+                .collect::<Vec<_>>()
+        };
+        let sources = (self.sources.iter())
+            .map(|tap| {
+                (available.iter())
+                    .find(|option| {
+                        option.object_id == tap.object_id
+                            && option.ability_index == tap.ability_index
+                            && option.mana_type == tap.mana_type
+                            && option.atomic_combination == tap.atomic_combination
+                            && made(option) == made(tap)
+                    })
+                    .cloned()
+            })
+            .collect::<Option<_>>()?;
+        Some(Self { sources, ..self })
+    }
+}
+
+/// Activates the sources `taps` names for a payment of `cost`.
+#[allow(clippy::too_many_arguments)]
+fn activate_auto_tap_plan(
+    state: &mut GameState,
+    player: PlayerId,
+    cost: &crate::types::mana::ManaCost,
+    events: &mut Vec<GameEvent>,
+    deprioritize_source: Option<ObjectId>,
+    excluded_sources: &HashSet<ObjectId>,
+    withheld_rows: Option<WithheldManaRows>,
+    effective_ctx: Option<&PaymentContext<'_>>,
+    mana_spend_permission: Option<ManaSpendPolicy>,
+    sub_cost_demand: Option<&crate::game::mana_payment::ColorDemand>,
+    resume: Option<&crate::types::game_state::ManaAbilityResume>,
+    parent: Option<&ManaAbilityCostParent>,
+    AutoTaps {
+        sources: mut to_tap,
+        reserved: used_sources,
+        order: activation_order,
+        policy: nested_row_policy,
+    }: AutoTaps,
+) {
     // Phase 3: activate each selected mana source.
     //
     // CR 601.2g permits mana-ability activation; CR 605.3b resolves it
@@ -28475,7 +28625,7 @@ struct AutoTapPlan {
 }
 
 /// Execution order belongs to this proven plan, not to the allowed-row policy.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum AutoTapActivationOrder {
     FreeSourcesFirst,
     ManaCostsFirst,
@@ -29115,7 +29265,7 @@ fn plan_auto_tap_rows_with_bundle_order(
 /// payment plans its remainder with `AllRows`
 /// (`mana_abilities::resume_mana_ability_root`), and a resumed outer payment's
 /// mana sub-cost never decides on its own (`mana_abilities::pay_mana_sub_cost`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum AutoTapRowPolicy {
     /// The outermost payment: decide for the whole payment, sub-costs included
     /// (see [`choose_auto_tap_plan`]).
@@ -30803,21 +30953,18 @@ pub(super) fn apply_committed_assist(
     }
     if state.players.iter().any(|p| p.id == helper) {
         state.restamp_pool_pip_ids(helper);
-        let (spent, _) = mana_payment::select_mana_payment(
-            &state
-                .players
-                .iter()
-                .find(|p| p.id == helper)
-                .expect("assisting player exists")
-                .mana_pool,
-            &probe,
-            None,
-            None,
-            None,
-            None,
-            crate::types::mana::LifePaymentColors::EMPTY,
-            &[],
-        )
+        let (spent, _) = super::period_confirm::select_repeated(state, helper, None, |pool| {
+            mana_payment::select_mana_payment(
+                pool,
+                &probe,
+                None,
+                None,
+                None,
+                None,
+                crate::types::mana::LifePaymentColors::EMPTY,
+                &[],
+            )
+        })
         .map_err(|e| {
             EngineError::ActionNotAllowed(format!(
                 "Assisting player could not pay {generic} generic mana at finalization: {e:?}"

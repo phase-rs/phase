@@ -1708,22 +1708,22 @@ fn play_trace_window_is_the_step() {
     activate(&mut runner, land, index);
     activate(&mut runner, basalt, untap);
     settle(&mut runner, &|_| 0);
-    activate(&mut runner, basalt, mana);
 
+    assert!(is_offer(runner.state()), "reach: offered");
     let view = trace_of(runner.state());
     assert!(
         matches!(&view.entries[0].kind, EntryKind::Play { action, .. } if activates(land)(action)),
         "the step's trace starts at the combat step's first play: {:?}",
         view.entries[0]
     );
-    let span = view.named.last().expect("the in-step period is named");
+    let span = view
+        .offered
+        .as_ref()
+        .expect("the in-step period is offered");
     assert_eq!(
         plays(&view, span),
-        [
-            play_node(&view, activates_index(basalt, untap)),
-            play_node(&view, activates_index(basalt, mana))
-        ],
-        "the untap, passes, then the tap — all inside the step"
+        [play_node(&view, activates_index(basalt, untap))],
+        "the untap, and nothing from before the step"
     );
 }
 

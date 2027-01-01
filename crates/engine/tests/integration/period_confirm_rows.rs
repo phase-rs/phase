@@ -8163,6 +8163,134 @@ fn an_aggravated_assault_period_paid_by_neheb_and_lands_is_offered_and_taken() {
     }
 }
 
+/// CR 733.2a: no repetition makes ready a Mountain played or a Treasure made this turn before the
+/// period's first play, so a take spends the {R} Neheb, the Eternal added before it taps either.
+#[test]
+fn a_take_leaves_the_land_and_treasure_that_came_before_its_loop() {
+    let db = shared_card_db().expect("card db");
+    let board = AssaultBoard {
+        others: &[],
+        attacker: "Neheb, the Eternal",
+        aura: None,
+        mountains: 5,
+        treasures: 1,
+    };
+    let mode = LoopDetectionMode::Interactive;
+    let (mut runner, mut drive) =
+        assault_board(board, Phase::PreCombatMain, AssaultPay::Engine, mode, db);
+    place_idle(runner.state_mut(), Idle("Mountain", Zone::Hand, false), db);
+    let land = runner.state().players[0].hand[0];
+    let card_id = runner.state().objects[&land].card_id;
+    act(
+        &mut runner,
+        GameAction::PlayLand {
+            object_id: land,
+            card_id,
+        },
+    );
+    // The precombat main passes without an activation.
+    drive.activated_at = Some(0);
+    assault_until(&mut runner, &mut drive, |state| {
+        is_offer(state) || state.active_player != P0 || combats_begun(state) > 6
+    });
+    let offer = runner.state();
+    assert!(is_offer(offer), "reach: {:?}", offer.waiting_for);
+    let stock: Vec<ObjectId> = tokens(offer, P0).into_iter().chain([land]).collect();
+    let ready = |state: &GameState| {
+        (stock.iter()).all(|id| {
+            (state.objects.get(id))
+                .is_some_and(|object| object.zone == Zone::Battlefield && !object.tapped)
+        })
+    };
+    assert_eq!(stock.len(), 2, "reach: the Treasure and the Mountain");
+    assert!(ready(offer), "reach: neither paid before the offer");
+    for id in &stock {
+        assert_eq!(
+            offer.objects[id].entered_battlefield_turn,
+            Some(offer.turn_number),
+            "reach: they came this turn"
+        );
+    }
+    assert!(ready(&taken(offer, 2)));
+    let differs = assault_take_differs(offer, drive, 2);
+    assert!(differs.is_empty(), "{differs:?}");
+}
+
+/// CR 733.2a: four Islands tapped for mana and untapped again before the loop, as Turnabout ("…
+/// or untap all tapped permanents of that type that player controls.") leaves them. The offered
+/// payment taps one, which nothing in the loop untaps, so a take leaves as many lands and as much
+/// mana as the same cycles by hand.
+#[test]
+fn a_take_taps_no_land_its_loop_does_not_untap() {
+    let db = shared_card_db().expect("card db");
+    let board = AssaultBoard {
+        others: &["Island"; 4],
+        attacker: "Neheb, the Eternal",
+        aura: None,
+        mountains: 5,
+        treasures: 0,
+    };
+    let mode = LoopDetectionMode::Interactive;
+    let (mut runner, mut drive) =
+        assault_board(board, Phase::PreCombatMain, AssaultPay::Engine, mode, db);
+    let lands = |state: &GameState, name: &str| -> Vec<ObjectId> {
+        (state.battlefield.iter().copied())
+            .filter(|id| state.objects[id].name == name && !state.objects[id].tapped)
+            .collect()
+    };
+    let islands = lands(runner.state(), "Island");
+    for island in &islands {
+        act(
+            &mut runner,
+            GameAction::ActivateAbility {
+                source_id: *island,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            },
+        );
+    }
+    let state = runner.state_mut();
+    assert_eq!(state.object_tap_count_this_turn.len(), 4, "reach: tapped");
+    for island in &islands {
+        state.objects.get_mut(island).expect("placed").tapped = false;
+    }
+    // The precombat main passes without an activation.
+    drive.activated_at = Some(0);
+    assault_until(&mut runner, &mut drive, |state| {
+        is_offer(state) || state.active_player != P0 || combats_begun(state) > 6
+    });
+    let offer = runner.state().clone();
+    assert!(is_offer(&offer), "reach: {:?}", offer.waiting_for);
+    assert_eq!(
+        lands(&offer, "Island").len(),
+        3,
+        "reach: the payment shown tapped an Island"
+    );
+    let left = |state: &GameState| {
+        let red = (state.players[0].mana_pool).count_color(ManaType::Red);
+        let untapped = ["Island", "Mountain"].map(|name| lands(state, name).len());
+        (red, state.players[0].mana_pool.total(), untapped)
+    };
+    for cycles in [1, 2, 3, 9] {
+        let mut by_hand = GameRunner::from_state(offer.clone());
+        act(&mut by_hand, GameAction::DeclineShortcut);
+        by_hand.state_mut().loop_detection = LoopDetectionMode::Off;
+        let mut hand = AssaultDrive {
+            activated_at: None,
+            ..drive
+        };
+        let combats = combats_begun(&offer) + cycles;
+        assault_until(&mut by_hand, &mut hand, |state| {
+            combats_begun(state) == combats && assault_window(state)
+        });
+        assert_eq!(
+            left(&taken(&offer, cycles)),
+            left(by_hand.state()),
+            "{cycles}"
+        );
+    }
+}
+
 /// Whether an object of P0's outside its library has a mana ability: one it functions with, one
 /// it is printed with, or one a static it is printed with grants.
 fn mana_ability_outside_library(state: &GameState) -> bool {
@@ -10561,28 +10689,50 @@ fn dockside_offered_with(extra: &[(&str, bool)], db: &CardDatabase) -> (GameRunn
             .expect("an extra")
             .tapped = *tapped;
     }
-    let score = |action: &GameAction| {
+    for _ in 0..8 {
+        dockside_play(&mut runner, sabertooth, dockside);
+        if is_offer(runner.state()) {
+            break;
+        }
+    }
+    (runner, extras)
+}
+
+/// Dockside Extortionist cast from hand, or returned there by Temur Sabertooth.
+fn dockside_play(runner: &mut GameRunner, sabertooth: ObjectId, dockside: ObjectId) {
+    if runner.state().objects[&dockside].zone == Zone::Hand {
+        cast(runner, dockside, vec![], CastPaymentMode::Auto);
+    } else {
+        let index = ability(runner.state(), sabertooth, false);
+        activate(runner, sabertooth, index);
+    }
+    settle(runner, &|action| {
         2 * names(&[dockside])(action)
             + i32::from(matches!(
                 action,
                 GameAction::DecideOptionalEffect { accept: true }
             ))
-    };
-    'cycles: for _ in 0..4 {
-        for recast in [false, true] {
-            if recast {
-                cast(&mut runner, dockside, vec![], CastPaymentMode::Auto);
-            } else {
-                let index = ability(runner.state(), sabertooth, false);
-                activate(&mut runner, sabertooth, index);
-            }
-            settle(&mut runner, &score);
-            if is_offer(runner.state()) {
-                break 'cycles;
-            }
+    });
+}
+
+/// The starts of `count` Dockside cycles played by hand after `runner`'s offer is declined, each
+/// payment made from its own board, and the last one's end.
+fn dockside_cycles(runner: &mut GameRunner, count: usize) -> Vec<GameState> {
+    let sabertooth = battlefield_id(runner.state(), "Temur Sabertooth");
+    let (dockside, _) = (runner.state().objects.iter())
+        .find(|(_, object)| object.name == "Dockside Extortionist")
+        .expect("Dockside Extortionist");
+    let dockside = *dockside;
+    act(runner, GameAction::DeclineShortcut);
+    runner.state_mut().loop_detection = LoopDetectionMode::Off;
+    let mut frames = vec![runner.state().clone()];
+    for _ in 0..count {
+        for _ in 0..2 {
+            dockside_play(runner, sabertooth, dockside);
         }
+        frames.push(runner.state().clone());
     }
-    (runner, extras)
+    frames
 }
 
 /// Magda, Brazen Outlaw ("Other Dwarves you control get +1/+0. / Whenever a Dwarf you control
@@ -15324,7 +15474,7 @@ fn an_isochron_repetition_predicts_its_pool_spend() {
 fn a_payment_position_the_frame_lacks_refuses() {
     let db = shared_card_db().expect("card db");
     let mut runner = dockside_offered(db);
-    let frames = captured_frames(&mut runner, 5);
+    let frames = dockside_cycles(&mut runner, 3);
     let window = &frames[1..4];
     assert!(predicts(window, &window[2]), "reach: the start predicts");
     let mut start = window[2].clone();
@@ -15347,7 +15497,7 @@ fn a_payment_source_with_another_card_refuses() {
         "{:?}",
         latest_verdict(runner.state())
     );
-    let frames = captured_frames(&mut runner, 5);
+    let frames = dockside_cycles(&mut runner, 3);
     let window = &frames[1..4];
     assert!(predicts(window, &window[2]), "reach: the start predicts");
     let mut start = window[2].clone();
@@ -15372,7 +15522,7 @@ fn a_payment_source_before_the_positions_differs_refuses() {
         "{:?}",
         latest_verdict(runner.state())
     );
-    let frames = captured_frames(&mut runner, 5);
+    let frames = dockside_cycles(&mut runner, 3);
     let window = &frames[1..4];
     assert!(
         window.iter().all(|frame| !frame.objects[&extra[0]].tapped),

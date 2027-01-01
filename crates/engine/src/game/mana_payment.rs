@@ -535,13 +535,16 @@ pub(crate) fn select_convoke_taps(
         // NoCost / unresolved placeholder: nothing to convoke.
         return Some(Vec::new());
     };
-    let pool = state
-        .players
-        .iter()
-        .find(|p| p.id == player)?
-        .mana_pool
-        .clone();
-    let mut sim = pool;
+    // CR 733.2a: a repeated convoke counts on the mana the shown one spent, not on all that floats.
+    let repeated = (state.pending_cast.as_ref()).and_then(|pending| {
+        super::period_confirm::repeated_mana(state, player, Some(pending.object_id))
+    });
+    let mut sim = match repeated {
+        Some(mana) => mana,
+        None => (state.players.iter().find(|p| p.id == player)?)
+            .mana_pool
+            .clone(),
+    };
     let mut taps: Vec<(ObjectId, ManaType)> = Vec::new();
     let mut used: Vec<ObjectId> = Vec::new();
 
