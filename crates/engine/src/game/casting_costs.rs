@@ -10352,6 +10352,7 @@ fn spend_locked_spell_mana(
         pending.object_id,
         &pending.cost,
         phyrexian_choices,
+        pending.assist_state.helper_mana(),
         events,
     )?;
     match payment {
@@ -24890,6 +24891,8 @@ fn finalize_cast_with_phyrexian_choices_inner(
         stamp.fused_split_spell = casting_variant == CastingVariant::Fuse;
     });
 
+    let helper_mana =
+        deferred_life_resume_pending.map_or(0, |pending| pending.assist_state.helper_mana());
     if prepaid_actual_mana_spent.is_none() {
         let resume_at_resolution_depth = state.resolution_stack.len();
         match super::casting::pay_mana_cost_with_choices_and_resume(
@@ -24898,6 +24901,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
             object_id,
             cost,
             phyrexian_choices,
+            helper_mana,
             mana_resume,
             events,
         )? {
@@ -25109,6 +25113,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
             resume_pending
                 .linked_exile
                 .clone_from(&pending.linked_exile);
+            resume_pending.assist_state = pending.assist_state;
         }
         return finish_cost_object_moves(
             state,
@@ -25134,10 +25139,10 @@ fn finalize_cast_with_phyrexian_choices_inner(
         );
     }
 
-    // CR 700.14: Use payment's recorded amount; auto-tapped mana can be
-    // produced and spent between pool snapshots.
-    let actual_mana_spent =
-        prepaid_actual_mana_spent.unwrap_or_else(|| recorded_mana_spent_to_cast(state, object_id));
+    // CR 601.2h + CR 702.132a: the helper's mana was spent to cast the spell too.
+    let actual_mana_spent = recorded_mana_spent_to_cast(state, object_id);
+    // CR 700.14: only the caster's own mana counts toward the caster's expend.
+    let expended = actual_mana_spent.saturating_sub(helper_mana);
 
     // CR 603.4 + CR 903.8: `origin_zone` preserves the pre-announcement zone so
     // that "cast from hand/graveyard/exile" conditions evaluate correctly and
@@ -26066,17 +26071,17 @@ fn finalize_cast_with_phyrexian_choices_inner(
 
     // CR 700.14: Track cumulative mana spent on spells this turn for Expend triggers.
     // Uses actual mana deducted from pool (accounts for cost reduction, convoke, etc.).
-    if actual_mana_spent > 0 {
+    if expended > 0 {
         crate::game::ledger::record_turn_tally_by(
             state,
             crate::types::resolved_commands::ResolvedTurnTally::ManaSpentOnSpells { player },
-            actual_mana_spent,
+            expended,
         )
         .expect("mana-spent tally precondition is read from the live ledger");
         let new_cumulative = state.mana_spent_on_spells_this_turn[&player];
         events.push(GameEvent::ManaExpended {
             player_id: player,
-            amount_spent: actual_mana_spent,
+            amount_spent: expended,
             new_cumulative,
         });
     }
@@ -30971,6 +30976,7 @@ pub(super) fn apply_committed_assist(
                     "Assisting player's mana pool changed before payment applied".to_string(),
                 )
             })?;
+        super::casting::stamp_mana_spent_to_cast(state, helper, pending.object_id, &spent, 0);
         if mana_payment::has_unspent_mana_continuous_effects(state) {
             state.layers_dirty.mark_full();
         }
@@ -31555,6 +31561,7 @@ fn finalize_mana_payment_with_resume(
                     pending.object_id,
                     &pending.cost,
                     None,
+                    pending.assist_state.helper_mana(),
                     Some(&mana_resume),
                     events,
                 )? {
@@ -32112,6 +32119,7 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                     pending.object_id,
                     &pending.cost,
                     Some(phyrexian_choices),
+                    pending.assist_state.helper_mana(),
                     Some(&mana_resume),
                     events,
                 )? {
