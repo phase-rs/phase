@@ -7260,7 +7260,28 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       log_entries: pendingLogs,
     });
 
-    const unsolicitedLogs = [debugLogEntry("Player guesses Nonland")];
+    const unsolicitedLogs: GameLogEntry[] = [
+      debugLogEntry("Player guesses Nonland"),
+      {
+        seq: 1,
+        turn: 1,
+        phase: "PreCombatMain",
+        category: "Stack",
+        segments: [
+          { type: "PlayerName", value: { name: "Player 2", player_id: 1 } },
+          { type: "Text", value: " casts " },
+          { type: "CardName", value: { name: "Twincast", object_id: 263 } },
+        ],
+        presentation: {
+          importance: "Essential",
+          tone: "Neutral",
+          boundary: "None",
+          visibility: "Public",
+          kind: { type: "Cast" },
+        },
+      },
+    ];
+    const expectedUnsolicitedLogs = structuredClone(unsolicitedLogs);
     const unsolicitedEvents: GameEvent[] = [
       { type: "CardPredicateGuessMade", data: { player: 1 } } as unknown as GameEvent,
     ];
@@ -7284,7 +7305,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
           seq: expect.any(Number),
         }),
         events: unsolicitedEvents,
-        logEntries: unsolicitedLogs,
+        logEntries: expectedUnsolicitedLogs,
       }),
     );
   });
