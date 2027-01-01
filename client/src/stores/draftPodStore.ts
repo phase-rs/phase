@@ -39,12 +39,14 @@ import {
 } from "../services/draftPersistence";
 import { parseWebSocketUrl } from "../services/serverDetection";
 import {
+  DRAFT_ENDING_ERROR,
   DRAFT_OFFLINE_ERROR,
   DRAFT_RECOVERY_CONNECTION_ERROR,
   DRAFT_RECOVERY_INCOMPATIBLE_ERROR,
   DRAFT_RECOVERY_SAVE_ERROR,
   DRAFT_RECOVERY_UNREADABLE_ERROR,
-  isCurrentOwnerBlocked,
+  currentOwnerResumeOutcome,
+  retriedEndSettled,
   useMultiplayerDraftStore,
   type DraftRole,
   type DraftSessionOpenOutcome,
@@ -75,13 +77,14 @@ export type HostedPodResumeOutcome =
   | "unreadable"
   | "readFailure"
   | "initializationFailure"
+  | "ending"
   | "offline"
   | "superseded"
   /** The entry was bound to a pod it does not open (the stored locator no longer leads to it, or this tab is installing another pod): nothing opened, no failure recorded. */
   | "moved";
 
 export interface HostedPodRecoveryFailure {
-  kind: "incompatible" | "unreadable" | "readFailure" | "initializationFailure";
+  kind: "incompatible" | "unreadable" | "readFailure" | "initializationFailure" | "ending";
   capture: ActiveDraftPodMetaCapture;
   /** The route and store generation that were current when this became visible. */
   routeToken: number;
@@ -171,6 +174,7 @@ export function storedDraftErrorKeys() {
     DRAFT_RECOVERY_CONNECTION_ERROR,
     DRAFT_RECOVERY_UNREADABLE_ERROR,
     DRAFT_RECOVERY_SAVE_ERROR,
+    DRAFT_ENDING_ERROR,
     POD_SETUP_SELECT_SET_ERROR,
     POD_SETUP_DISPLAY_NAME_ERROR,
     POD_SETUP_ROOM_CODE_ERROR,
@@ -1478,7 +1482,7 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
         const isCurrentCapture = () => isCurrentAttempt() && captureIsCurrent();
 
         // A pod this tab already hosts is resumed in place, unless its
-        // installed owner is blocked.
+        // installed owner is blocked or its end has begun.
         const installedOwnerOutcome = (target: ActiveDraftPodMeta): HostedPodResumeOutcome | null => {
           const activeDraft = useMultiplayerDraftStore.getState();
           if (
@@ -1490,12 +1494,13 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
             return null;
           }
           if (!opensShown(target)) return "moved";
-          if (!isCurrentOwnerBlocked()) return "resumed";
+          const outcome = currentOwnerResumeOutcome();
+          if (outcome === "resumed") return outcome;
           set({
-            hostRecoveryFailure: failure("initializationFailure", capture),
-            configError: DRAFT_RECOVERY_CONNECTION_ERROR,
+            hostRecoveryFailure: failure(outcome, capture),
+            configError: outcome === "ending" ? null : DRAFT_RECOVERY_CONNECTION_ERROR,
           });
-          return "initializationFailure";
+          return outcome;
         };
         const ownOutcome = installedOwnerOutcome(meta);
         if (ownOutcome !== null) return ownOutcome;
@@ -1704,6 +1709,17 @@ export const useDraftPodStore = create<DraftPodState & DraftPodActions>()(
               configError: DRAFT_RECOVERY_UNREADABLE_ERROR,
             });
             return hosted;
+          case "ending": {
+            const ending = failure(hosted, validatedCapture);
+            set({ hostRecoveryFailure: ending, configError: null });
+            // No owner is installed for this pod, so its end renders no page by itself.
+            void retriedEndSettled(pod.id).then(() => {
+              if (get().hostRecoveryFailure === ending && !isHostedPodRecoveryFailureCurrent(ending, routeToken)) {
+                set({ hostRecoveryFailure: null });
+              }
+            });
+            return hosted;
+          }
           case "initializationFailure":
             set({
               hostRecoveryFailure: failure(hosted, validatedCapture),

@@ -556,6 +556,13 @@ pub(super) fn restore_sparse_cast_fields(
         .resolution_stack
         .restore_last_damage_batch_id(state.resolution_stack.last_damage_batch_id());
     state.restore_cast_fields(restored, &changed);
+    // CR 734.1 + CR 106.4: the inverse can rewind the journal past the producer
+    // records a payment entry wrote for retained mana while the live pools, whose
+    // serialized form that entry never changed, keep their custody. A rewound
+    // journal no longer vouches for them.
+    if changed.contains(JOURNAL_KEY) {
+        state.mark_mana_pools_unverified();
+    }
     // Restored members are decoded content, whose first derivation records no settle point.
     state.layers_dirty.mark_restored();
     Ok(())
