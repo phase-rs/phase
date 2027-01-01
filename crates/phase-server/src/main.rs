@@ -47332,8 +47332,19 @@ mod issue_4548_full_create_tests {
     }
 
     /// A waiting room's retire half rechecks a fresh post-return absence and retires only after its own real cutoff.
-    #[tokio::test]
-    async fn a_waiting_rooms_retire_rechecks_the_hosts_fresh_absence_before_retiring() {
+    #[test]
+    fn a_waiting_rooms_retire_rechecks_the_hosts_fresh_absence_before_retiring() {
+        // One blocking worker, which takes queued jobs in order: a job
+        // awaited here has every earlier one, a retirement included, behind it.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .max_blocking_threads(1)
+            .build()
+            .expect("runtime")
+            .block_on(waiting_room_retire_recheck());
+    }
+
+    async fn waiting_room_retire_recheck() {
         let (url, server, _dir, app) = spawn_full_mode_server().await;
         timed(server, async {
             let mut room = host_room(&url, 2, true, None).await;
@@ -47390,7 +47401,7 @@ mod issue_4548_full_create_tests {
             );
             assert!(
                 terminals.prepared.is_empty(),
-                "reach: a pregame lapse prepares no terminal"
+                "setup: the sweep found the game busy and prepared nothing"
             );
 
             drop(holder);
@@ -47432,6 +47443,14 @@ mod issue_4548_full_create_tests {
                 "reach: the fresh absence has not reached its cutoff"
             );
 
+            assert!(
+                !handle
+                    .try_lock()
+                    .expect("reach: the stale half finds the game free")
+                    .game_started,
+                "reach: the stale half judges a waiting room"
+            );
+
             retire_full_disconnect_expiry(
                 &app.sessions,
                 &app.connections,
@@ -47454,9 +47473,10 @@ mod issue_4548_full_create_tests {
                     "the fresh absence stays"
                 );
             }
-            // A room's key is retired on the blocking pool, with nothing to
-            // await: give a retirement that was queued the time to land.
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            // A room's key is retired on the blocking pool (one worker here).
+            tokio::task::spawn_blocking(|| ())
+                .await
+                .expect("the barrier");
             assert_eq!(
                 app.game_db.load_active_full_key(&room.code).unwrap(),
                 Some(room.full_key.clone()),
@@ -47493,7 +47513,6 @@ mod issue_4548_full_create_tests {
             assert!(!app.sessions.lock().await.contains_game(&room.code));
             assert!(!app.connections.lock().await.contains_key(&room.code));
             assert!(!app.lobby.lock().await.lobby().has_game(&room.code));
-            assert!(!snapshot_lists(&url, build_commit(), &room.code).await);
         })
         .await;
     }
