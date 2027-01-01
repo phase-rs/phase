@@ -9,7 +9,8 @@ use crate::types::ability::{AbilityTag, EffectKind, KeywordAction, TargetRef};
 use crate::types::card::TokenImageRef;
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
 use crate::types::events::{
-    ConjuredCardAudience, ConjuredCardName, GameEvent, PlayerActionKind, StackResolutionOutcome,
+    ConjuredCardAudience, ConjuredCardName, GameEvent, LifeTotalReading, PlayerActionKind,
+    StackResolutionOutcome,
 };
 use crate::types::game_state::{
     FaceState, GameState, StackEntryKind, StackObjectClass, StackReportDebt, ZoneChangeRecord,
@@ -30,10 +31,10 @@ use crate::types::zones::Zone;
 /// Resolve a batch of events into structured log entries.
 /// Events that could leak hidden information are tagged for an explicit diagnostic opt-in.
 ///
-/// `after` is the state the batch left: every caller passes it, and every
-/// entry is read from it, its game included. `before` is the state the batch
-/// began from where the caller keeps one (the contest hosts pass the stepped
-/// state for both), and seeds the turn, the phase and ability-source names.
+/// `after` supplies the state context, including the game number. Event readings
+/// such as a reported life total come from the event. `before` seeds the turn,
+/// phase and ability-source names where the caller keeps the starting state
+/// (the contest hosts pass the stepped state for both).
 pub fn resolve_log_entries(
     events: &[GameEvent],
     before: &GameState,
@@ -62,11 +63,25 @@ pub fn resolve_log_entries(
     // batch left names the right game at both ends, including a contest
     // settle, whose host passes that state as `before` too.
     let game_number = game_on_board(after);
+    // The gap to a matched hit cannot contain another loss, so one pending pair suffices.
+    let mut pending_loss = None;
     events
         .iter()
         .enumerate()
         .filter_map(|(index, event)| {
             cursor.apply(event);
+            if let GameEvent::LifeChanged {
+                player_id, amount, ..
+            } = event
+            {
+                if let Some(damage_index) =
+                    matching_player_damage(events, index, *player_id, *amount)
+                {
+                    pending_loss = Some((damage_index, event));
+                    return None;
+                }
+            }
+            let inherited_loss = pending_loss.take_if(|(damage_index, _)| *damage_index == index);
             (!should_exclude_event(event)
                 && !is_redundant_log_event(events, index)
                 && batch.redundant_losses.binary_search(&index).is_err()
@@ -91,6 +106,18 @@ pub fn resolve_log_entries(
                     index,
                     preserve_public_departure_name,
                 );
+                if let Some((
+                    _,
+                    GameEvent::LifeChanged {
+                        player_id,
+                        amount,
+                        new_total,
+                        ..
+                    },
+                )) = inherited_loss
+                {
+                    append_life_total_suffix(&mut segments, after, *player_id, *amount, *new_total);
+                }
                 name_ability_entries_by_source(&mut segments, before, after);
                 // CR 406.3 + CR 701.24a: a later face-down departure of the same
                 // object in this batch (a shuffled face-down pile manifested or
@@ -113,49 +140,47 @@ pub fn resolve_log_entries(
         .collect()
 }
 
-/// Prefer source-aware damage rows over derivative life-loss rows. Toxic's
-/// poison-counter event and its replacement-pipeline bookkeeping may sit between
-/// damage's life-loss consequence and its source-aware event; no effect-resolution
-/// boundary is skipped. `apply_damage_after_replacement` emits this exact sequence,
-/// while separate chained instructions each emit `EffectResolved` before the next
-/// instruction begins, so unrelated life loss is not hidden by later damage. A tagged
-/// activation is narrated once, by its keyword event, which emitters push immediately after
-/// the generic one.
+/// Find the source-aware row that can stand in for a derivative life loss.
+/// Toxic's poison event and its replacement bookkeeping may sit between the
+/// loss and hit; an `EffectResolved` or any other event ends the match.
+fn matching_player_damage(
+    events: &[GameEvent],
+    loss_index: usize,
+    player_id: PlayerId,
+    amount: i32,
+) -> Option<usize> {
+    // CR 120.3a: the loss repeats its damage only when both amounts are exact and
+    // equal. A `LifeChanged` amount at the `i32` clamp may stand for a larger loss.
+    let magnitude = amount.unsigned_abs();
+    if amount >= 0 || magnitude >= i32::MAX.unsigned_abs() {
+        return None;
+    }
+
+    let mut poison_seen = false;
+    for (index, event) in events.iter().enumerate().skip(loss_index + 1) {
+        match event {
+            GameEvent::ReplacementApplied { .. } => {}
+            GameEvent::PlayerCounterChanged {
+                player,
+                counter_kind: PlayerCounterKind::Poison,
+                delta,
+            } if !poison_seen && *player == player_id && *delta > 0 => {
+                poison_seen = true;
+            }
+            GameEvent::DamageDealt {
+                target: TargetRef::Player(damaged_player),
+                amount: damage,
+                ..
+            } if *damaged_player == player_id && *damage == magnitude => return Some(index),
+            _ => break,
+        }
+    }
+    None
+}
+
+/// Suppress rows already narrated by their source-aware hits or specific events.
 fn is_redundant_log_event(events: &[GameEvent], index: usize) -> bool {
     match events.get(index) {
-        Some(GameEvent::LifeChanged {
-            player_id, amount, ..
-        }) if *amount < 0 => {
-            let mut next_index = index + 1;
-            let mut poison_seen = false;
-            loop {
-                match events.get(next_index) {
-                    Some(GameEvent::ReplacementApplied { .. }) => next_index += 1,
-                    Some(GameEvent::PlayerCounterChanged {
-                        player,
-                        counter_kind: crate::types::player::PlayerCounterKind::Poison,
-                        delta,
-                    }) if !poison_seen && player == player_id && *delta > 0 => {
-                        poison_seen = true;
-                        next_index += 1;
-                    }
-                    _ => break,
-                }
-            }
-            // CR 120.3a: the loss repeats its damage only when both amounts are exact and
-            // equal. A `LifeChanged` amount at the `i32` clamp may stand for a larger loss,
-            // so it hides nothing.
-            matches!(
-                events.get(next_index),
-                Some(GameEvent::DamageDealt {
-                    target: TargetRef::Player(damaged_player),
-                    amount: damage,
-                    ..
-                }) if damaged_player == player_id
-                    && *damage == amount.unsigned_abs()
-                    && amount.unsigned_abs() < i32::MAX.unsigned_abs()
-            )
-        }
         Some(GameEvent::CombatDamageDealtToPlayer {
             player_id,
             source_amounts,
@@ -205,6 +230,7 @@ fn is_redundant_log_event(events: &[GameEvent], index: usize) -> bool {
             kind: EffectKind::CreateEmblem,
             ..
         }) => index > 0 && matches!(events[index - 1], GameEvent::EmblemCreated { .. }),
+        // A tagged activation is narrated once, by its immediately following keyword event.
         Some(GameEvent::AbilityActivated {
             player_id,
             source_id,
@@ -1280,6 +1306,34 @@ fn exact_u32_segment(n: u32) -> LogSegment {
     }
 }
 
+fn append_life_total_suffix(
+    segments: &mut Vec<LogSegment>,
+    state: &GameState,
+    player: PlayerId,
+    amount: i32,
+    new_total: LifeTotalReading,
+) {
+    let Some(new) = new_total.total() else {
+        return;
+    };
+    // CR 810.9: a shared seat reports the pool. For an individual seat,
+    // subtraction recovers the previous total only when neither value could be clamped.
+    let old = if amount.unsigned_abs() < i32::MAX.unsigned_abs()
+        && !matches!(new, i32::MIN | i32::MAX)
+        && !super::topology::has_shared_life(state, player)
+    {
+        new.checked_sub(amount)
+    } else {
+        None
+    };
+    segments.reserve(if old.is_some() { 5 } else { 3 });
+    segments.push(text(" ("));
+    if let Some(old) = old {
+        segments.extend([num(old), text(" → ")]);
+    }
+    segments.extend([num(new), text(")")]);
+}
+
 fn phase_label(phase: Phase) -> &'static str {
     match phase {
         Phase::Untap => "Untap step",
@@ -2017,23 +2071,19 @@ fn format_segments_inner(
         }
 
         GameEvent::LifeChanged {
-            player_id, amount, ..
+            player_id,
+            amount,
+            new_total,
+            ..
         } => {
-            if *amount >= 0 {
-                vec![
-                    player_seg(state, *player_id),
-                    text(" gains "),
-                    num(*amount),
-                    text(" life"),
-                ]
-            } else {
-                vec![
-                    player_seg(state, *player_id),
-                    text(" loses "),
-                    num(amount.abs()),
-                    text(" life"),
-                ]
-            }
+            let mut segments = vec![
+                player_seg(state, *player_id),
+                text(if *amount < 0 { " loses " } else { " gains " }),
+                exact_u32_segment(amount.unsigned_abs()),
+                text(" life"),
+            ];
+            append_life_total_suffix(&mut segments, state, *player_id, *amount, *new_total);
+            segments
         }
 
         // Names the rule, not just the loss: the `LifeChanged` event that
