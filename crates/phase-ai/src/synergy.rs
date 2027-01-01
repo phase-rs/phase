@@ -279,8 +279,9 @@ mod tests {
     use engine::game::zones::create_object;
     use engine::parser::oracle::parse_oracle_text;
     use engine::types::ability::{
-        AbilityCost, AbilityDefinition, AbilityKind, PtValue, QuantityExpr, SacrificeCost,
-        TargetFilter, TriggerDefinition, TypeFilter,
+        AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, PtValue, QuantityExpr,
+        SacrificeCost, SacrificeSelection, TargetFilter, TriggerDefinition, TypeFilter,
+        TypedFilter,
     };
     use engine::types::card_type::CardType;
     use engine::types::identifiers::CardId;
@@ -691,6 +692,66 @@ mod tests {
             "got {:?}",
             skirge_trigger.valid_card
         );
+        // Dreamcatcher's control: an optional caster-scoped cast trigger over
+        // Spirit or Arcane, an optional sacrifice of itself (CR 701.21a), and a
+        // draw conditioned on that sacrifice (CR 608.2c: "if you do").
+        {
+            let cast: Vec<_> = dreamcatcher
+                .card
+                .triggers
+                .iter()
+                .filter(|t| t.mode == TriggerMode::SpellCast)
+                .collect();
+            assert_eq!(cast.len(), 1, "got {:?}", dreamcatcher.card.triggers);
+            let t = cast[0];
+            assert_eq!(t.valid_target, Some(TargetFilter::Controller));
+            let subtype = |name: &str| {
+                TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![TypeFilter::Subtype(name.to_string())],
+                    ..TypedFilter::default()
+                })
+            };
+            assert_eq!(
+                t.valid_card,
+                Some(TargetFilter::Or {
+                    filters: vec![subtype("Spirit"), subtype("Arcane")],
+                }),
+            );
+            assert!(t.optional, "the trigger-level 'you may'");
+            let execute = t
+                .execute
+                .as_deref()
+                .expect("Dreamcatcher's trigger has an effect");
+            assert!(execute.optional, "the sacrifice is optional");
+            assert!(
+                matches!(
+                    &*execute.effect,
+                    Effect::Sacrifice {
+                        target: TargetFilter::SelfRef,
+                        count: SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 }),
+                        ..
+                    }
+                ),
+                "got {:?}",
+                execute.effect
+            );
+            let draw = execute
+                .sub_ability
+                .as_deref()
+                .expect("the 'if you do' draw");
+            assert!(
+                matches!(
+                    &*draw.effect,
+                    Effect::Draw {
+                        count: QuantityExpr::Fixed { value: 1 },
+                        target: TargetFilter::Controller,
+                    }
+                ),
+                "got {:?}",
+                draw.effect
+            );
+            assert_eq!(draw.condition, Some(AbilityCondition::effect_performed()));
+        }
 
         let deck = vec![
             spell_entry("Lightning Bolt"),

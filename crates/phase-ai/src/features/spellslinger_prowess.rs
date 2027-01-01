@@ -453,8 +453,8 @@ mod tests {
     use engine::game::DeckEntry;
     use engine::parser::oracle::parse_oracle_text;
     use engine::types::ability::{
-        AbilityDefinition, AbilityKind, ControllerRef, DigSource, Effect, FilterProp, QuantityExpr,
-        TargetFilter, TriggerDefinition, TypedFilter,
+        AbilityCondition, AbilityDefinition, AbilityKind, ControllerRef, DigSource, Effect,
+        FilterProp, QuantityExpr, SacrificeSelection, TargetFilter, TriggerDefinition, TypedFilter,
     };
     use engine::types::card::CardFace;
     use engine::types::card_type::{CardType, CoreType};
@@ -893,7 +893,64 @@ mod tests {
             "got {:?}",
             dreamcatcher.triggers
         );
+        assert_dreamcatcher_shape(dreamcatcher_cast[0]);
         assert!(!trigger_only_sacrifices_its_source(dreamcatcher_cast[0]));
+    }
+
+    /// Dreamcatcher's "Whenever you cast a Spirit or Arcane spell, you may
+    /// sacrifice this creature. If you do, draw a card." as parsed: an optional
+    /// caster-scoped cast trigger over Spirit or Arcane, an optional sacrifice of
+    /// itself (CR 701.21a), and a draw conditioned on that sacrifice (CR 608.2c:
+    /// "if you do").
+    fn assert_dreamcatcher_shape(t: &TriggerDefinition) {
+        assert_eq!(t.mode, TriggerMode::SpellCast);
+        assert_eq!(t.valid_target, Some(TargetFilter::Controller));
+        let subtype = |name: &str| {
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Subtype(name.to_string())],
+                ..TypedFilter::default()
+            })
+        };
+        assert_eq!(
+            t.valid_card,
+            Some(TargetFilter::Or {
+                filters: vec![subtype("Spirit"), subtype("Arcane")],
+            }),
+        );
+        assert!(t.optional, "the trigger-level 'you may'");
+        let execute = t
+            .execute
+            .as_deref()
+            .expect("Dreamcatcher's trigger has an effect");
+        assert!(execute.optional, "the sacrifice is optional");
+        assert!(
+            matches!(
+                &*execute.effect,
+                Effect::Sacrifice {
+                    target: TargetFilter::SelfRef,
+                    count: SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 }),
+                    ..
+                }
+            ),
+            "got {:?}",
+            execute.effect
+        );
+        let draw = execute
+            .sub_ability
+            .as_deref()
+            .expect("the 'if you do' draw");
+        assert!(
+            matches!(
+                &*draw.effect,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                }
+            ),
+            "got {:?}",
+            draw.effect
+        );
+        assert_eq!(draw.condition, Some(AbilityCondition::effect_performed()));
     }
 
     #[test]
