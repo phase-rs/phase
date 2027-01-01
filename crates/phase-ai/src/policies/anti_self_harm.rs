@@ -9,12 +9,14 @@ use engine::game::cost_payability::AbilityCostPayability;
 use engine::game::effects::become_copy;
 use engine::game::effects::draw::can_draw_at_least_one;
 use engine::game::filter::{matches_target_filter, FilterContext};
+use engine::game::functioning_abilities::any_functioning_static_mode;
 use engine::game::game_object::GameObject;
 use engine::game::keywords;
 use engine::game::layers::evaluate_layers;
 use engine::game::life_safety::{preview_candidate_life_safety, CandidateLifeSafety};
 use engine::game::mana_abilities;
 use engine::game::object_reads::Reader;
+use engine::game::printed_cards::intrinsic_copiable_values;
 use engine::game::quantity::resolve_quantity;
 #[cfg(test)]
 use engine::game::scenario::GameScenario;
@@ -28,8 +30,9 @@ use engine::types::ability::AbilityCondition;
 use engine::types::ability::DelayedTriggerPlayerBinding;
 use engine::types::ability::{
     become_copy_recipient_slot_filter, extract_target_filter_from_effect, AbilityCost,
-    AbilityDefinition, AbilityKind, ContinuousModification, DelayedTriggerCondition, Duration,
-    Effect, EffectScope, QuantityExpr, ReplacementMode, ResolvedAbility, TargetFilter, TargetRef,
+    AbilityDefinition, AbilityKind, ContinuousModification, CopiableValues,
+    DelayedTriggerCondition, Duration, Effect, EffectScope, QuantityExpr, ReplacementMode,
+    ResolvedAbility, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -38,15 +41,17 @@ use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, WardCost};
+use engine::types::layers::Layer;
 use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
+use engine::types::statics::StaticMode;
 use engine::types::zones::Zone;
 
 use crate::ability_chain::{collect_scoped_nodes, AbilityScope};
 use crate::card_value::intrinsic_value;
 use crate::cast_facts::{collect_definition_effects, collect_definition_effects_with, ModeWalk};
 use crate::damage_reflection::opponent_creature_reflection_penalty;
-use crate::eval::{evaluate_creature, threat_level};
+use crate::eval::{evaluate_creature, evaluate_creature_intrinsic, threat_level, KeywordBonuses};
 use engine::game::players;
 
 use super::activation::turn_only;
@@ -2316,10 +2321,13 @@ fn copy_commit_penalty(ctx: &PolicyContext<'_>) -> f64 {
         return 0.0;
     }
     let sources = legal_objects(copy_filter);
+    let mut results = CopyResults::new(ctx.state);
     let gains = recipients.iter().any(|recipient| {
-        sources
-            .iter()
-            .any(|copied| copy_gain(ctx, effect, copied, recipient).is_some_and(|gain| gain > 0.0))
+        sources.iter().any(|copied| {
+            results
+                .value(ctx, effect, copied, recipient)
+                .is_some_and(|value| copy_gain_from(ctx, effect, value, copied, recipient) > 0.0)
+        })
     });
     if gains {
         0.0
@@ -2343,13 +2351,184 @@ fn copy_gain(
     copied: &GameObject,
     recipient: &GameObject,
 ) -> Option<f64> {
+    let value = copy_result_value(ctx, effect, copied, recipient)?;
+    Some(copy_gain_from(ctx, effect, value, copied, recipient))
+}
+
+/// [`copy_gain`] with the copy result's worth, `value`, already known.
+fn copy_gain_from(
+    ctx: &PolicyContext<'_>,
+    effect: &Effect,
+    value: f64,
+    copied: &GameObject,
+    recipient: &GameObject,
+) -> f64 {
     let strips = copy_effect_strips_legendary(effect);
-    Some(
-        copy_result_value(ctx, effect, copied, recipient)?
-            - permanent_value(ctx.state, recipient)
-            - COPY_ACTIVATION_PRICE
-            - copy_target_penalties(ctx.state, ctx.ai_player, None, copied, strips),
-    )
+    value
+        - permanent_value(ctx.state, recipient)
+        - COPY_ACTIVATION_PRICE
+        - copy_target_penalties(ctx.state, ctx.ai_player, None, copied, strips)
+}
+
+/// CR 707.2: what `recipient` is worth once it has become a copy of `copied` under
+/// `effect`. `None` when the engine does not perform the copy.
+fn copy_result_value(
+    ctx: &PolicyContext<'_>,
+    effect: &Effect,
+    copied: &GameObject,
+    recipient: &GameObject,
+) -> Option<f64> {
+    CopyResults::new(ctx.state).value(ctx, effect, copied, recipient)
+}
+
+/// The copy results one decision prices: each one is read off the board when
+/// [`copy_result_is_known`] holds, and otherwise simulated once per recipient and
+/// copiable-value set ([`simulated_copy_value`]).
+struct CopyResults {
+    board_is_unmodified: bool,
+    simulated: Vec<(ObjectId, CopiableValues, Option<f64>)>,
+}
+
+impl CopyResults {
+    fn new(state: &GameState) -> Self {
+        Self {
+            board_is_unmodified: board_is_unmodified(state),
+            simulated: Vec::new(),
+        }
+    }
+
+    fn value(
+        &mut self,
+        ctx: &PolicyContext<'_>,
+        effect: &Effect,
+        copied: &GameObject,
+        recipient: &GameObject,
+    ) -> Option<f64> {
+        if self.board_is_unmodified
+            && copy_result_is_known_on_unmodified_board(effect, copied, recipient)
+        {
+            return Some(known_copy_result_value(ctx.state, copied, recipient));
+        }
+        // CR 707.2: the copy reads only the copied object's copiable values, so two
+        // copied objects with the same set make the same copy of a recipient. An
+        // object another copy effect applies to is simulated on its own.
+        let Some(values) = copiable_values_without_copy_effects(ctx.state, copied) else {
+            return simulated_copy_value(ctx, effect, copied, recipient);
+        };
+        if let Some((_, _, value)) = self
+            .simulated
+            .iter()
+            .find(|(id, known, _)| *id == recipient.id && *known == values)
+        {
+            return *value;
+        }
+        let value = simulated_copy_value(ctx, effect, copied, recipient);
+        self.simulated.push((recipient.id, values, value));
+        value
+    }
+}
+
+/// CR 707.2 + CR 613.1: whether the copy of `copied` onto `recipient` under `effect`
+/// can be priced without running it, because nothing on the board makes a live
+/// characteristic differ from a copiable one: no continuous effect exists (see
+/// [`board_is_unmodified`]), and neither object carries something of its own that
+/// the layer system folds in ([`shows_its_copiable_values`]). The copy is then
+/// `copied`'s own creature with `recipient`'s status ([`known_copy_result_value`]).
+#[cfg(test)]
+fn copy_result_is_known(
+    state: &GameState,
+    effect: &Effect,
+    copied: &GameObject,
+    recipient: &GameObject,
+) -> bool {
+    board_is_unmodified(state)
+        && copy_result_is_known_on_unmodified_board(effect, copied, recipient)
+}
+
+/// [`copy_result_is_known`] once [`board_is_unmodified`] holds. The copied object
+/// must be a creature, and the copy's exceptions (CR 707.9b) may only add types,
+/// supertypes or colors or remove a supertype, none of which a creature's worth
+/// reads. A mana-value limit is left to the engine, which may not perform the copy.
+fn copy_result_is_known_on_unmodified_board(
+    effect: &Effect,
+    copied: &GameObject,
+    recipient: &GameObject,
+) -> bool {
+    let Effect::BecomeCopy {
+        mana_value_limit: None,
+        additional_modifications,
+        ..
+    } = effect
+    else {
+        return false;
+    };
+    additional_modifications.iter().all(|modification| {
+        matches!(
+            modification,
+            ContinuousModification::AddType { .. }
+                | ContinuousModification::AddSubtype { .. }
+                | ContinuousModification::AddSupertype { .. }
+                | ContinuousModification::RemoveSupertype { .. }
+                | ContinuousModification::AddColor { .. }
+        )
+    }) && copied.card_types.core_types.contains(&CoreType::Creature)
+        && shows_its_copiable_values(copied)
+        && shows_its_copiable_values(recipient)
+}
+
+/// CR 613.1: no continuous effect exists to apply to anything, the copy included:
+/// no effect from a resolved spell or ability, no functioning continuous static
+/// ability, and none applied to any object in the last layer pass.
+fn board_is_unmodified(state: &GameState) -> bool {
+    state.transient_continuous_effects.is_empty()
+        && state.attribution.is_empty()
+        && !any_functioning_static_mode(state, |mode| matches!(mode, StaticMode::Continuous))
+}
+
+/// CR 707.2: whether `object`'s live characteristics that a creature's worth reads
+/// are its copiable values: it is face up, has no counters, attachments, perpetual
+/// changes, prototype form or suspected designation, and shows its intrinsic
+/// copiable power, toughness, keywords and types.
+fn shows_its_copiable_values(object: &GameObject) -> bool {
+    if object.face_down
+        || object.is_suspected
+        || object.prototype_form.is_some()
+        || object.attached_to.is_some()
+        || !object.attachments.is_empty()
+        || !object.perpetual_mods.is_empty()
+        || !object.counters(Reader::Outside).is_empty()
+    {
+        return false;
+    }
+    let values = intrinsic_copiable_values(object);
+    object.power(Reader::Outside) == values.power
+        && object.toughness(Reader::Outside) == values.toughness
+        && object.keywords == values.keywords
+        && object.card_types == values.card_types
+}
+
+/// CR 707.2 + CR 110.5: the copy's worth when [`copy_result_is_known`]: `copied`'s
+/// creature, with `recipient`'s tapped status, since status is not copied.
+fn known_copy_result_value(state: &GameState, copied: &GameObject, recipient: &GameObject) -> f64 {
+    let tapped = if recipient.tapped {
+        KeywordBonuses::default().tapped_penalty
+    } else {
+        0.0
+    };
+    evaluate_creature_intrinsic(state, copied.id) - tapped
+}
+
+/// CR 707.2: `copied`'s copiable values when no copy effect applies to it, so that
+/// they are its intrinsic ones.
+fn copiable_values_without_copy_effects(
+    state: &GameState,
+    copied: &GameObject,
+) -> Option<CopiableValues> {
+    let copy_applies = state
+        .attribution
+        .get(&copied.id)
+        .is_some_and(|attribution| attribution.by_layer.contains_key(&Layer::Copy));
+    (!copy_applies && !copied.face_down).then(|| intrinsic_copiable_values(copied))
 }
 
 /// CR 707.2: what `recipient` is worth once it has become a copy of `copied` under
@@ -2359,7 +2538,7 @@ fn copy_gain(
 /// effect already applying to it. Token status is not a copiable value, so the
 /// result is priced by what it now is, not by the token shortcut of
 /// `permanent_value`. `None` when the engine does not perform the copy.
-fn copy_result_value(
+fn simulated_copy_value(
     ctx: &PolicyContext<'_>,
     effect: &Effect,
     copied: &GameObject,
@@ -12162,24 +12341,30 @@ mod tests {
             .expect("Saheeli's −2 is a BecomeCopy with a recipient slot")
     }
 
-    /// The AntiSelfHarm delta of the engine's offer of Saheeli's −2 on `board`, with the
-    /// scaled legend penalty.
-    fn saheeli_copy_delta(board: SaheeliBoard) -> (f64, f64) {
-        let (state, saheeli, _) = saheeli_board(board);
-        let candidate = saheeli_minus_two(&state, saheeli);
-        (
-            anti_self_harm_registry_delta(&state, &candidate),
-            scaled_legend_penalty(&state),
-        )
-    }
-
     /// CR 707.2: a Servo that becomes a copy of the other Servo is the same Servo, so
     /// Saheeli's −2 buys nothing but spends loyalty; committing to it is a wasted action.
     #[test]
     fn saheeli_does_not_spend_loyalty_copying_an_equal_servo() {
-        let (delta, penalty) = saheeli_copy_delta(SaheeliBoard::EqualServos);
+        let (state, saheeli, servos) = saheeli_board(SaheeliBoard::EqualServos);
+        let candidate = saheeli_minus_two(&state, saheeli);
+        // No effect exists on this board, so the copy is priced without running it, and
+        // the engine's copy agrees.
+        with_policy_ctx(&state, &candidate, |ctx| {
+            let effect = saheeli_copy_effect(ctx);
+            let (copied, recipient) = (&state.objects[&servos[1]], &state.objects[&servos[0]]);
+            assert!(copy_result_is_known(&state, effect, copied, recipient));
+            assert_eq!(
+                simulated_copy_value(ctx, effect, copied, recipient),
+                Some(known_copy_result_value(&state, copied, recipient)),
+            );
+        });
+        let delta = anti_self_harm_registry_delta(&state, &candidate);
         assert!(delta < 0.0, "copying an equal Servo is penalised");
-        assert_close(delta, penalty, "Saheeli copying an equal Servo");
+        assert_close(
+            delta,
+            scaled_legend_penalty(&state),
+            "Saheeli copying an equal Servo",
+        );
     }
 
     /// A Servo that becomes a copy of Grizzly Bears is an upgrade (CR 707.2), so committing to
@@ -12188,23 +12373,42 @@ mod tests {
     fn saheeli_copies_a_servo_into_a_bigger_creature_unpenalised() {
         let (state, saheeli, servos) = saheeli_board(SaheeliBoard::Bears);
         let candidate = saheeli_minus_two(&state, saheeli);
-        // CR 707.2: the simulation runs; the Servo becomes a copy of the Bears.
         let bears = state
             .battlefield
             .iter()
             .copied()
             .find(|id| state.objects[id].name == "Grizzly Bears")
             .unwrap();
-        with_policy_ctx(&state, &candidate, |ctx| {
-            let effect = saheeli_copy_effect(ctx);
-            assert!(copy_result_value(
-                ctx,
-                effect,
-                &state.objects[&bears],
-                &state.objects[&servos[0]]
-            )
-            .is_some());
-        });
+        // CR 707.2 + CR 110.5: no effect exists on this board, so the copy is priced without
+        // running it, as the Bears with the recipient's tapped status. The engine's copy (the
+        // Servo becomes a copy of the Bears) agrees, whichever of the two is tapped.
+        for (bears_tapped, servo_tapped) in [(false, false), (true, false), (false, true)] {
+            let mut state = state.clone();
+            state.objects.get_mut(&bears).unwrap().tapped = bears_tapped;
+            state.objects.get_mut(&servos[0]).unwrap().tapped = servo_tapped;
+            with_policy_ctx(&state, &candidate, |ctx| {
+                let effect = saheeli_copy_effect(ctx);
+                let (copied, recipient) = (&state.objects[&bears], &state.objects[&servos[0]]);
+                assert!(copy_result_is_known(&state, effect, copied, recipient));
+                let simulated = simulated_copy_value(ctx, effect, copied, recipient)
+                    .expect("the engine performs the copy");
+                assert_close(
+                    simulated,
+                    known_copy_result_value(&state, copied, recipient),
+                    "the known and the simulated copy of the Bears",
+                );
+                assert_close(
+                    simulated,
+                    evaluate_creature_intrinsic(&state, bears)
+                        - if servo_tapped {
+                            KeywordBonuses::default().tapped_penalty
+                        } else {
+                            0.0
+                        },
+                    "a Servo copying the Bears",
+                );
+            });
+        }
         assert_eq!(
             anti_self_harm_registry_delta(&state, &candidate),
             0.0,
@@ -12222,10 +12426,17 @@ mod tests {
     fn saheeli_does_not_copy_a_giant_grown_servo_into_an_equal_servo() {
         let (state, saheeli, servos) = saheeli_board(SaheeliBoard::PumpedDonor);
         let candidate = saheeli_minus_two(&state, saheeli);
-        // The simulation reach guard: the engine's copy runs and leaves the recipient an
-        // unpumped 1/1 Servo, worth what the live unpumped Servo is.
+        // The simulation reach guard: the pump keeps the copy off the known path, and the
+        // engine's copy runs and leaves the recipient an unpumped 1/1 Servo, worth what the
+        // live unpumped Servo is.
         with_policy_ctx(&state, &candidate, |ctx| {
             let effect = saheeli_copy_effect(ctx);
+            assert!(!copy_result_is_known(
+                &state,
+                effect,
+                &state.objects[&servos[1]],
+                &state.objects[&servos[0]],
+            ));
             let value = copy_result_value(
                 ctx,
                 effect,
