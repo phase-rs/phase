@@ -216,7 +216,7 @@ export async function openScene(page: Page, scene: PhoneScene, seats: number, la
   await openSave(page, JSON.stringify(sceneState(scene, seats)), layout, preferences);
 }
 
-/** The four-seat target scene with the cast's Lightning Bolt really in hand and on the stack, so Cancel returns it. */
+/** The four-seat target scene with the cast's Lightning Bolt really in hand and on the stack, so Cancel clears the pending cast and its stack entry. */
 export async function openPayableTargetScene(page: Page): Promise<void> {
   const state = sceneState("target", 4) as ReturnType<typeof buildState>["state"] & {
     objects: Record<number, object>; players: { hand: number[] }[];

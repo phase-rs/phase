@@ -678,7 +678,7 @@ for (const { width, height } of PHONES) {
 const phaseChip = (page: Page) => page.locator("[data-testid='action-rail-status-row'] button[aria-label^='Current phase:']");
 const phaseSheet = (page: Page) => page.getByRole("dialog", { name: "Turn phases" });
 
-/** Whether a finger or the pointer can land on any part of the control: a clipped one is hit nowhere. */
+/** Whether a tap or click can land on the control, sampled at nine points: a clipped one is hit at none. */
 const hitsSomewhere = (control: Locator) => control.evaluate((el) => {
   const { left, top, width, height } = el.getBoundingClientRect();
   return [0.1, 0.5, 0.9].some((x) => [0.2, 0.5, 0.8].some((y) =>
@@ -702,6 +702,16 @@ test.describe("phone 568x320: a choice over the phase button", () => {
     const [top, bottom] = [Math.max(over.y, under.y), Math.min(over.y + over.height, under.y + under.height)];
     expect(right - left).toBeGreaterThan(0);
     expect(bottom - top).toBeGreaterThan(0);
+
+    // Keyboard focus draws the button again. Cancel lies over part of it there, as on main.
+    for (let press = 0; press < 60 && !(await chip.evaluate((el) => el === document.activeElement)); press++) {
+      await page.keyboard.press("Tab");
+    }
+    await expect(chip).toBeFocused();
+    await expect(chip).toHaveCSS("clip-path", "none");
+    expect(await cancel.evaluate((el, [x, y]) => el.contains(document.elementFromPoint(x, y)),
+      [(left + right) / 2, (top + bottom) / 2])).toBe(true);
+    await chip.blur();
 
     await page.touchscreen.tap((left + right) / 2, (top + bottom) / 2);
     // Object 1 is the Lightning Bolt being cast: cancelling leaves it in hand, with nothing on the stack.
@@ -831,7 +841,7 @@ test.describe("not a phone: short mouse window, the library order", () => {
 test.describe("not a phone: 812x375 mouse window", () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: false, isMobile: false, deviceScaleFactor: 1 });
 
-  test("the phase button stays visible during target choice in a phone-sized mouse window", async ({ page }) => {
+  test("the phase button stays usable during target choice in a phone-sized mouse window", async ({ page }) => {
     await openSave(page, BOLT_SAVE);
     const choices = page.locator("[data-board-choice-actions]");
     await expect(choices.getByRole("button", { name: /^Choose:/ })).toHaveCount(4);
@@ -991,7 +1001,7 @@ test.describe("not a phone: mouse 1024x600", () => {
   });
 });
 
-// 700px is the first height that is no phone.
+// Both sides are 700px or more, so this is no phone.
 test.describe("960x700 touch window", () => {
   test.use({ viewport: { width: 960, height: 700 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
 
