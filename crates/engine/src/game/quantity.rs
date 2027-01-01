@@ -5864,8 +5864,8 @@ fn resolve_ref(
 }
 
 /// CR 107.1: a quantity reference's exact value. The power/toughness Sum
-/// aggregates and the event-context amount are exact; every other arm is its
-/// i32 value, widened.
+/// aggregates, the event-context amount and a single player's chosen number are
+/// exact; every other arm is its i32 value, widened.
 #[allow(clippy::too_many_arguments)]
 fn resolve_ref_exact(
     state: &GameState,
@@ -7929,6 +7929,20 @@ fn resolve_ref_exact(
         // `ScopedPlayer` is the per-candidate read `PlayerFilter::PlayerAttribute`
         // uses to select "each player who chose the highest number".
         QuantityRef::PlayerChosenNumber { player: scope } => {
+            // CR 107.1c + CR 119.3: a single choice can exceed i32::MAX and
+            // life loss consumes the full amount. Keep aggregate folds unchanged.
+            if let Some(id) =
+                resolve_single_player_scope(state, scope, controller, ctx.clone(), targets, ability)
+            {
+                return i64::from(
+                    state
+                        .players
+                        .iter()
+                        .find(|p| p.id == id)
+                        .and_then(|p| p.chosen_number())
+                        .unwrap_or(0),
+                );
+            }
             resolve_per_player_scalar_opt(state, scope, controller, ctx, targets, ability, |p| {
                 p.chosen_number()
                     .map(crate::game::arithmetic::u32_to_i32_saturating)
@@ -22740,6 +22754,7 @@ mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
+                    mana_source_types: None,
                 },
                 SpellCastRecord {
                     linked_exile: Vec::new(),
@@ -22759,6 +22774,7 @@ mod tests {
                     spell_object_id: None,
                     from_outside_game: false,
                     prepared_copy_source: None,
+                    mana_source_types: None,
                 },
             ]),
         );
@@ -22879,6 +22895,7 @@ mod tests {
                 spell_object_id: None,
                 from_outside_game: false,
                 prepared_copy_source: None,
+                mana_source_types: None,
             }
         }
 

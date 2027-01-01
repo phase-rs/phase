@@ -70,6 +70,8 @@ pub fn resolve(
         // EffectResolved deferred until after retarget choice completes.
         return Ok(());
     }
+    // CR 707.10d + CR 707.10e: A fixed target is final when the copy is published.
+    emit_copy_targeting_events(state, copy_id, events);
     emit_copy_resolved(ability.source_id, events);
     drain_spell_copied_observer_triggers(state, events, copied_spell.is_some());
     Ok(())
@@ -565,6 +567,9 @@ fn prepare_from_source(
         // CR 707.2 + CR 707.10: the redirect belongs to the spell cast through
         // the grant. The copy acquires the original's choices and characteristics.
         crate::game::casting_costs::retire_spell_graveyard_replacement_rider(&mut copy_obj);
+        // CR 707.2 + CR 707.10: "that spell can't be countered" (Overmaster, Cavern of
+        // Souls' mana) isn't a copiable value or a choice, and the copy isn't cast.
+        crate::game::zones::retire_cast_counterprohibition(&mut copy_obj);
         // CR 123.1 + CR 707.2: stickers and their changes aren't copiable values.
         crate::game::stickers::remove_stickers_from_copy(&mut copy_obj);
         copy_obj.id = copy_id;
@@ -756,6 +761,61 @@ fn publish(state: &mut GameState, copy: StagedSpellCopy, events: &mut Vec<GameEv
     crate::game::stack::push_copy_to_stack(state, copy.entry, copy.copied_trigger_firing, events);
 }
 
+/// Announces the targets of a spell copy that is on the stack with its targets
+/// decided.
+///
+/// CR 707.10 + CR 603.2e: the copy is a new spell, so each object or player it
+/// targets becomes its target now, once, even when several target positions
+/// name it.
+pub(in crate::game) fn emit_copy_targeting_events(
+    state: &mut GameState,
+    copy_id: ObjectId,
+    events: &mut Vec<GameEvent>,
+) {
+    let Some(entry) = state.stack.iter().find(|entry| entry.id == copy_id) else {
+        return;
+    };
+    // CR 707.10 + CR 707.10b: A spell copy has its own spell announcement. An
+    // ability copy keeps the original ability's source and needs an
+    // ability-targeter identity, which is not built here.
+    let StackEntryKind::Spell { .. } = &entry.kind else {
+        return;
+    };
+    // CR 115.9b: Ignore departed subjects, keeping present targets even if illegal.
+    let mut targets = Vec::new();
+    for target in crate::game::filter::stack_entry_counted_targets(state, entry)
+        .into_iter()
+        .flatten()
+    {
+        // CR 702.26b + CR 707.10c: A phased-out permanent is treated as though it
+        // does not exist, so it does not become the copy's target. The copy still
+        // keeps it as the target it was given.
+        if matches!(&target, TargetRef::Object(id) if state.objects.get(id).is_some_and(GameObject::is_phased_out))
+        {
+            continue;
+        }
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    if targets.is_empty() {
+        return;
+    }
+    let controller = crate::game::stack::stack_object_controller(state, entry);
+    let targeter = crate::game::casting::spell_targeter(state, copy_id);
+    let start = events.len();
+    crate::game::casting::emit_targeting_events(
+        state, &targets, copy_id, controller, targeter, events,
+    );
+
+    // CR 603.2c + CR 603.3: Collect once before another copy choice can
+    // pause resolution. Placement waits for the next priority.
+    let span = crate::game::announcement_triggers::take_inline_trigger_span(state, events, start);
+    if !span.is_empty() {
+        crate::game::triggers::collect_paused_exit_triggers(state, &events[..span.end], span.start);
+    }
+}
+
 fn emit_copy_resolved(source_id: ObjectId, events: &mut Vec<GameEvent>) {
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::CopySpell,
@@ -812,15 +872,17 @@ pub(super) fn publish_batch(
 ) {
     let mut published = Vec::with_capacity(copies.len());
     for copy in copies {
-        published.push(spell_copied_event(&copy));
+        published.push((copy.entry.id, spell_copied_event(&copy)));
         publish(state, copy, events);
     }
     let mut copied_spell = false;
-    for event in published {
+    for (copy_id, event) in published {
         if let Some(event) = event {
             collect_spell_copied(state, events, &event);
             copied_spell = true;
         }
+        // CR 707.10c: The batch is now on the stack with its chosen targets.
+        emit_copy_targeting_events(state, copy_id, events);
         emit_copy_resolved(source_id, events);
     }
     drain_spell_copied_observer_triggers(state, events, copied_spell);

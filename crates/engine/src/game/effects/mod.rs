@@ -99,6 +99,7 @@ mod arrange_library_top;
 pub mod arrange_planar_deck;
 pub mod attach;
 pub mod attractions;
+pub(crate) mod auction;
 pub mod awaken;
 pub mod become_blocked;
 pub mod become_copy;
@@ -8233,6 +8234,7 @@ pub(super) fn waits_for_instruction_choice(waiting_for: &WaitingFor) -> bool {
             ..
         }
         | WaitingFor::PairChoice { .. }
+        | WaitingFor::AuctionBid { .. }
         // CR 608.2c: the "if you win" rider reads the result after the contest settles.
         | WaitingFor::PhysicalContest { .. }
         | WaitingFor::TimeTravelChoice { .. }
@@ -8406,16 +8408,21 @@ pub(crate) fn waits_for_resolution_choice(waiting_for: &WaitingFor) -> bool {
 }
 
 /// CR 601.2a-h: the object of the spell whose casting is in progress, if any —
-/// its face election (`ModalFaceChoice`, before any `PendingCast` exists), or
-/// the announcement held by any live `PendingCastOwner`.
+/// its face election (`ModalFaceChoice`) or the prototype choice of a cast made
+/// during a resolution, before any `PendingCast` exists, or the announcement
+/// held by any live `PendingCastOwner`.
 fn spell_cast_in_flight(state: &GameState) -> Option<ObjectId> {
     match &state.waiting_for {
         WaitingFor::ModalFaceChoice { object_id, .. } => Some(*object_id),
-        _ => state
-            .live_pending_cast_owners()
-            .first()
-            .and_then(|owner| state.pending_cast_at(*owner))
-            .map(|pending| pending.object_id),
+        prompt => crate::game::casting::resolution_owned_election_permission(state, prompt)
+            .map(|(object_id, _)| object_id)
+            .or_else(|| {
+                state
+                    .live_pending_cast_owners()
+                    .first()
+                    .and_then(|owner| state.pending_cast_at(*owner))
+                    .map(|pending| pending.object_id)
+            }),
     }
 }
 
@@ -8760,6 +8767,7 @@ fn effect_enters_battlefield(effect: &Effect) -> bool {
         | Effect::LoseAllPlayerCounters { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -9428,6 +9436,7 @@ impl MovedObjectsSource {
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -9918,6 +9927,7 @@ fn effect_may_name_moved_objects(effect: &Effect, source: MovedObjectsSource) ->
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -10359,6 +10369,7 @@ fn node_with_entry_modifications(
         | Effect::PayCost { .. }
         | Effect::PhaseIn { .. }
         | Effect::PhaseOut { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Planeswalk
         | Effect::Populate
@@ -12975,6 +12986,7 @@ fn audit_later_instruction(effect: &Effect) -> LaterInstructionAudit<'_> {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -14200,6 +14212,7 @@ fn effect_fields_read_filter_population(
                     .is_some_and(|(filter, _)| has_filter(filter))
         }
         Effect::Discover { player, .. } => has_filter(player),
+        Effect::BidLife { bidders, .. } => has_player(bidders),
         Effect::PhysicalContest { contestant, .. } => has_filter(contestant),
         Effect::Heist { target, .. } => has_filter(target),
         Effect::PutAtLibraryPosition {
@@ -18883,6 +18896,9 @@ fn resolve_effect_node(
                 },
             })
         }
+        Effect::BidLife { bidders, opening } => {
+            auction::resolve(state, ability, bidders, *opening, events)
+        }
         Effect::Clash => {
             let clash = clash::resolve(state, ability, events)?;
             Ok(finish_clash_resolution(state, ability, clash))
@@ -19099,6 +19115,9 @@ fn resolve_legacy_effect(
         Effect::EndTheTurn => end_the_turn::resolve(state, ability, events),
         Effect::EndCombatPhase => end_combat_phase::resolve(state, ability, events),
         Effect::Populate => populate::resolve(state, ability, events),
+        Effect::BidLife { .. } => {
+            unreachable!("native auction dispatch precedes the legacy adapter")
+        }
         Effect::Clash => unreachable!("native Clash dispatch precedes the legacy adapter"),
         Effect::DealDamage { .. }
         | Effect::DamageAll { .. }
@@ -19944,6 +19963,32 @@ pub(crate) fn rebind_departed_controllers_instructions(state: &mut GameState) ->
                 .chain
                 .as_mut(),
         )
+    })
+}
+
+/// CR 109.5 + CR 800.4a: an open "you may cast" of a resolving spell whose recorded
+/// controller has left the game is made to the player who controls the spell now.
+/// Rebinds the parked offer and returns that player. `None` in the cases
+/// [`rebind_departed_controllers_instructions`] leaves alone, and for any other "you
+/// may" (its options were gathered for the departed player).
+pub(crate) fn rebind_departed_controllers_cast_offer(state: &mut GameState) -> Option<PlayerId> {
+    let entry = state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| matches!(entry.kind, StackEntryKind::Spell { .. }))?;
+    let live = crate::game::stack::resolving_object_controller(state, entry);
+    let frame = state.active_optional_effect_frame()?;
+    if frame.ability.source_id != entry.source_id
+        || !matches!(frame.ability.effect, Effect::CastFromZone { .. })
+        || frame.ability.scoped_player.is_some()
+        || frame.parked_poll.is_some()
+        || crate::game::players::is_alive(state, frame.ability.controller)
+        || !crate::game::players::is_alive(state, live)
+    {
+        return None;
+    }
+    rebind_parked_ability_to_live_controller(state, |state| {
+        Some(state.active_optional_effect_frame_mut()?.ability.as_mut())
     })
 }
 
@@ -23847,6 +23892,7 @@ fn drive_empty_reciprocal_producer(
                 purpose: ZoneOpponentChooserPurpose::BindReciprocalConsume,
                 outside_game_subset: None,
                 suspended_vote: None,
+                suspended_auction: None,
             });
             return Ok(Some(ResolutionProgress::Waiting));
         }
@@ -25162,7 +25208,7 @@ fn is_mandatory_direct_zone_pick(effect: &Effect) -> bool {
 }
 
 /// The instruction-level arms of [`OptionalFeasibility::optional_effect_is_infeasible`].
-fn optional_instruction_is_infeasible(
+pub(crate) fn optional_instruction_is_infeasible(
     state: &GameState,
     ability: &ResolvedAbility,
     pending: Option<&crate::types::game_state::StackEntry>,

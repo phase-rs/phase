@@ -1338,8 +1338,7 @@
     "actions": {
       "returnToMenu": "Torna al menu",
       "returnToMenuLower": "Torna al menu",
-      "concedeGame": "Concedi la partita",
-      "ok": "OK"
+      "concedeGame": "Concedi la partita"
     },
     "toasts": {
       "playerDisconnected": "{{name}} disconnesso",
@@ -1360,9 +1359,6 @@
     "opponentDisconnected": {
       "title": "Avversario disconnesso",
       "body": "In attesa che l'avversario si riconnetta..."
-    },
-    "resumeReset": {
-      "message": "{{reason}} È stata avviata una nuova partita."
     },
     "playDraw": {
       "title": "Partita {{gameNumber}}: Scegli Gioca o Pesca",
@@ -1593,8 +1589,10 @@
       "localSaveFailed": "Impossibile salvare la partita in corso."
     },
     "resumeReset": {
-      "appUpdated": "L'app è stata aggiornata e la tua partita salvata è incompatibile con la nuova versione.",
-      "restoreFailed": "Impossibile ripristinare la partita salvata: {{error}}"
+      "restoreFailed": "Impossibile ripristinare la partita salvata: {{error}}",
+      "saveUnreadable": "Impossibile leggere la partita salvata.",
+      "restoreUnavailable": "Impossibile ripristinare la partita salvata.",
+      "cardDataUnavailable": "Impossibile caricare i dati delle carte necessari per ripristinare questa partita."
     },
     "notification": {
       "title": "Avversario unito",
@@ -2337,7 +2335,9 @@
     "prototypeEyebrow": "Prototipo",
     "prototypeNormalLabel": "Lancia normalmente",
     "prototypeAltLabel": "Lancia con Prototipo",
-    "prototypeSubtitle": "Lancia {{name}} normalmente, o paga il suo costo di Prototipo per lanciarla con la sua forza, costituzione e colore inferiori.",
+    "prototypeSubtitle": "Lancia {{name}} normalmente, o lanciala come magia prototipo con costo di mana, forza e costituzione inferiori e con il suo colore.",
+    "resolutionBaseManaCost": "Costo di mana base:",
+    "resolutionTotalNote": "Aumenti e riduzioni di costo possono cambiare il totale che paghi.",
     "spectacleEyebrow": "Spettacolo",
     "spectacleNormalLabel": "Lancia normalmente",
     "spectacleAltLabel": "Lancia con Spettacolo",
@@ -3247,6 +3247,17 @@
     "reportTitle": "WaitingFor non gestito: {{type}}",
     "reportWhatHappened": "**Cosa è successo**\n_descrivi brevemente cosa stavi facendo_\n\n**Diagnostica**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Asta di punti vita",
+    "opening": "Scegli la tua offerta iniziale",
+    "substitute": "Scegli l’offerta iniziale per {{player}}",
+    "high": "Offerta più alta: {{amount}} di {{player}}",
+    "outstanding": "In attesa di risposta: {{players}}",
+    "minimum": "Offri almeno {{min}}",
+    "cannotRaise": "Non è possibile superare questa offerta.",
+    "bid": "Offri",
+    "decline": "Passa"
+  },
   "voteChoice": {
     "subjectName": "Giocatore {{number}}",
     "titleLabel": "Etichetta giocatore",
@@ -3447,6 +3458,8 @@
     "waitingFor": "In attesa di <player/>",
     "waitingForReason": "In attesa di <player/> — {{reason}}",
     "reason": {
+      "openingBid": "scelta dell’offerta iniziale",
+      "bidding": "offerta (massima: {{amount}})",
       "declareAttackers": "attaccanti da dichiarare",
       "declareBlockers": "bloccanti da dichiarare",
       "assigningDamage": "assegnazione del danno da combattimento",
@@ -3463,6 +3476,8 @@
       "thinking": "decisione"
     },
     "seat": {
+      "openingBid": "Scelta dell’offerta iniziale",
+      "bidding": "Offerta (massima: {{amount}})",
       "declareAttackers": "Attaccanti",
       "declareBlockers": "Bloccanti",
       "assigningDamage": "Assegnazione del danno",
