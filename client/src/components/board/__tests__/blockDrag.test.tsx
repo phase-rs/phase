@@ -14,6 +14,7 @@ import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFac
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers, declareBlockersWaitingForFactory } from "../../../test/factories/gameStateFactory.ts";
 import { seedBlockRooms, setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
+import { HelpSheet } from "../../help/HelpSheet.tsx";
 import { ActionButton } from "../ActionButton.tsx";
 import { PermanentCard } from "../PermanentCard.tsx";
 import { markSeatReplay } from "../seatActivation.ts";
@@ -670,6 +671,7 @@ describe("the pick after a drag", () => {
     ({ start, end }) => {
       setupBoard();
       renderBoard();
+      if (end === "the help sheet") render(<HelpSheet />);
       const picked = STARTS[start as keyof typeof STARTS];
       act(() => { useUiStore.setState({ pendingBlocker: picked }); });
       const blocker = cardEl(BLOCKER);
@@ -685,6 +687,11 @@ describe("the pick after a drag", () => {
       const after = how.staged || how.gone ? null : picked;
       expect(useUiStore.getState().pendingBlocker).toBe(after);
       expect(held(BLOCKER)).toEqual(how.staged ? [ATTACKER_A] : []);
+      if (end === "the help sheet") {
+        // The drag left no key listener: the first Escape is the sheet's.
+        fireEvent.keyDown(window, { key: "Escape" });
+        expect(useUiStore.getState().helpSheetOpen).toBe(false);
+      }
 
       if (!how.unseen) return;
       act(() => { fireEvent.click(blocker, { detail: 1, clientX: 500, clientY: 10 }); });
@@ -1156,7 +1163,7 @@ describe("presses and pointers that never drag", () => {
     {
       name: "the help sheet opened and shut",
       close: () => useUiStore.getState().setHelpSheetOpen(true),
-      reopen: () => useUiStore.getState().setHelpSheetOpen(false),
+      reopen: () => fireEvent.keyDown(window, { key: "Escape" }),
     },
     {
       name: "a lost capture",
@@ -1166,6 +1173,7 @@ describe("presses and pointers that never drag", () => {
   ])("$name while the button is down ends the press's chance to drag", ({ close, reopen }) => {
     setupBoard();
     renderCards();
+    render(<HelpSheet />);
     const blocker = cardEl(BLOCKER);
     stubUnder(() => cardEl(ATTACKER_A));
 
@@ -1173,6 +1181,7 @@ describe("presses and pointers that never drag", () => {
     // Red if the press stops watching for it until the threshold.
     act(() => { close(); });
     act(() => { reopen(); });
+    expect(useUiStore.getState().helpSheetOpen).toBe(false);
     act(() => { move(blocker, 40); });
     expect(mainLine()).toBeNull();
     expect(useUiStore.getState().pendingBlocker).toBeNull();

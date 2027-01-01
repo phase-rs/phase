@@ -150,6 +150,7 @@ export function useAimDrag(options: AimOptions) {
       const to = { x: e.clientX, y: e.clientY };
       const crossed = owner !== null && (alreadyPast || moved(to));
       const value = crossed && fresh() ? latest.current.accepts(to) : null;
+      // The attacker under the pointer counts, painted or not: `shown` is the last sample, not the last frame drawn.
       const submit = crossed && accepted(value) && (!sameAsShown || value === shown);
       detach();
       if (!submit) { release(); return; }
