@@ -13,7 +13,7 @@ use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaColor;
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -24,6 +24,7 @@ const P3: PlayerId = PlayerId(3);
 const WARBRIAR_BLESSING: &str = "Enchant creature you control\nWhen this Aura enters, enchanted creature fights up to one target creature you don't control. (Each deals damage equal to its power to the other.)\nEnchanted creature gets +0/+2.";
 const SMELL_FEAR: &str = "Proliferate. (Choose any number of permanents and/or players, then give each another counter of each kind already there.)\nTarget creature you control fights up to one target creature you don't control.";
 const THORN_MAMMOTH: &str = "Trample\nWhenever this creature or another creature you control enters, this creature fights up to one target creature you don't control.";
+const SLINZA: &str = "Beast spells you cast cost {2} less to cast.\nEach other Beast creature you control enters with an additional +1/+1 counter on it.\nWhenever Slinza or another creature with power 4 or greater enters, you may pay {1}{R/G}. When you do, Slinza fights target creature you don't control.";
 const STUMP_STOMP: &str = "Target creature you control deals damage equal to its power to target creature or planeswalker you don't control.";
 const AGGRESSIVE_INSTINCT: &str = "Target creature you control deals damage equal to its power to target creature you don't control.";
 const TITANIC_BRAWL: &str = "This spell costs {1} less to cast if it targets a creature you control with a +1/+1 counter on it.\nTarget creature you control fights target creature you don't control. (Each deals damage equal to its power to the other.)";
@@ -270,6 +271,42 @@ fn fight_triggers_reach_a_teammates_creature() {
     settle(&mut runner);
     assert_eq!(damage(&runner, t.teammates), 6);
     assert_eq!(damage(&runner, mammoth), 3);
+}
+
+/// Slinza, the Spiked Stampede: the same phrase on the reflexive trigger of a
+/// payment (CR 603.12).
+#[test]
+fn slinza_reflexive_fight_reaches_a_teammates_creature() {
+    let mut t = table();
+    let slinza =
+        t.sc.add_creature_to_hand_from_oracle(P0, "Slinza, the Spiked Stampede", 5, 5, SLINZA)
+            .id();
+    t.sc.with_mana_pool(
+        P0,
+        [ManaType::Red, ManaType::Green]
+            .map(|kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
+            .to_vec(),
+    );
+    let mut runner = t.sc.build();
+    cast(&mut runner, slinza);
+    while !matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ) {
+        runner.pass_holding_team().expect("the holding team passes");
+    }
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P0 pays");
+    settle(&mut runner);
+    assert_eq!(
+        offered(&runner),
+        sorted(vec![t.teammates, t.theirs[0], t.theirs[1]])
+    );
+    choose(&mut runner, t.teammates);
+    settle(&mut runner);
+    assert_eq!(damage(&runner, t.teammates), 5);
+    assert_eq!(damage(&runner, slinza), 3);
 }
 
 /// Plague Wind: an untargeted set takes in the teammate's creature too.

@@ -1508,8 +1508,6 @@ face = [
   { key = "slaughter games", class = "dropped_qualifier", clauses = ["Choose a nonland card name.", "Search target opponent's graveyard, hand, and library for any number of cards with that name and exile them."] },
   { key = "slayer's bounty", class = "dropped_qualifier", clauses = ["When Slayer's Bounty enters the battlefield, look at the creature cards in target opponent's hand."] },
   { key = "slimy aquarium", class = "wrong_object", clauses = ["When you unlock this door, manifest dread, then put a +1/+1 counter on that creature."] },
-  # The entry counter works; “you don’t control” still leaves out a teammate’s creatures.
-  { key = "slinza, the spiked stampede", class = "wrong_object", clauses = ["When you do, Slinza fights target creature you don't control."] },
   { key = "sliver weftwinder", class = "missing_effect", clauses = ["Sliver creatures you control have \"When this creature enters, conjure a random card from the Slivers Spellbook into the top five cards of your library at random, then draw a card.\""] },
   { key = "sludge titan", class = "wrong_count", clauses = ["You may put a creature card and/or a land card from among them into your hand."] },
   { key = "smog smasher", class = "wrong_object", clauses = ["They gain haste.", "Sacrifice them at the beginning of the next end step."] },
