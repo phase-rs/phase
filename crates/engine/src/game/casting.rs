@@ -59,6 +59,7 @@ use crate::types::zones::{CastProvenance, ExileCostSourceZone, Zone};
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 use super::ability_utils::{
     ability_target_legality_needs_chosen_x, additional_cost_instead_spell_has_legal_targets,
@@ -31397,6 +31398,84 @@ fn manual_mana_payment_route(
     }
 }
 
+/// CR 601.2g: the answer of [`activation_window_mana_screen`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowManaScreen {
+    /// The window might make enough mana; only the witness can tell.
+    MaySuffice,
+    /// No window makes enough mana.
+    Insufficient,
+    /// The snapshot's budget ran out before the producers were sized.
+    BudgetExhausted,
+}
+
+/// CR 601.2g + CR 605.3a: the mana the board bounds a payment window of one
+/// player to, the same for every activation judged on that board, so the walk
+/// over the player's mana abilities is made once per board
+/// ([`window_mana_supply`]) and each route only compares its need with it.
+#[derive(Debug)]
+enum WindowManaSupply {
+    /// The player controls no mana ability only a window could activate.
+    NoWindowProducer,
+    /// Nothing on the board bounds it
+    /// ([`super::mana_sources::WindowManaBound::Unbounded`]).
+    Unbounded,
+    /// The most mana each producing permanent adds in one window.
+    PerPermanent(Vec<(ObjectId, u32)>),
+}
+
+/// CR 601.2g: [`WindowManaSupply`] of `player` on `state`, built once per board
+/// of the open snapshot. The pass that classifies the player's mana abilities
+/// and each permanent sized after it are charged before they run; `None` when
+/// the snapshot refused one.
+fn window_mana_supply(state: &GameState, player: PlayerId) -> Option<Rc<WindowManaSupply>> {
+    use super::mana_sources::WindowManaBound;
+    window_player_fact(
+        state,
+        player,
+        |facts| &mut facts.mana_supply,
+        || {
+            if !charge_window_work(WindowWork::ProducerSizing) {
+                return None;
+            }
+            let supply = match super::mana_sources::window_mana_bound(state, player) {
+                WindowManaBound::NoWindowProducer => WindowManaSupply::NoWindowProducer,
+                WindowManaBound::Unbounded => WindowManaSupply::Unbounded,
+                WindowManaBound::OpeningBoard(producers) => WindowManaSupply::PerPermanent(
+                    producers
+                        .into_iter()
+                        .map(|id| {
+                            charge_window_work(WindowWork::ProducerSizing)
+                                .then(|| (id, window_permanent_mana(state, player, id, |_| true)))
+                        })
+                        .collect::<Option<_>>()?,
+                ),
+            };
+            Some(Rc::new(supply))
+        },
+    )
+}
+
+/// CR 601.2g + CR 605.3c: the most mana the mana abilities `gate` admits of one
+/// permanent add in one window. A mana ability's spend restrictions (CR 106.6)
+/// are the witness's to judge, so none is read here.
+fn window_permanent_mana(
+    state: &GameState,
+    player: PlayerId,
+    permanent: ObjectId,
+    gate: impl Fn(&AbilityDefinition) -> bool,
+) -> u32 {
+    super::mana_sources::mana_capacity_matching(
+        state,
+        permanent,
+        player,
+        None,
+        super::mana_sources::CapacityUse::ActivationWindow,
+        None,
+        gate,
+    )
+}
+
 /// CR 602.2b + CR 601.2g + CR 605.3a: whether the mana abilities the player
 /// could activate during an activation's window could make enough mana for its
 /// mana leg `mana`, before [`mana_ability_window_mana_witness`] searches for a
@@ -31405,20 +31484,20 @@ fn manual_mana_payment_route(
 /// leaves out each Phyrexian symbol (CR 107.4f: it may be paid with 2 life,
 /// announced as the activation is proposed, CR 118.13a), and credits each
 /// mana ability every activation its cost's supply allows (CR 605.3c), or
-/// without limit when nothing bounds it. A window with a conversion or an
-/// untap-symbol producer has no such bound, so it is left to the witness. The
+/// without limit when nothing bounds it. A window the opening board does not
+/// bound ([`super::mana_sources::window_mana_bound`]) is left to the witness. The
 /// leg is judged in the activation's payment context (CR 106.6 restrictions
 /// and spend permissions), and a source whose cost needs it untapped
 /// contributes none of its own mana abilities
 /// ([`ability_mana_payment_excluded_sources`]).
-fn activation_window_mana_may_suffice(
+fn activation_window_mana_screen(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
     ability_index: Option<usize>,
     cost: &AbilityCost,
     mana: &ManaCost,
-) -> bool {
+) -> WindowManaScreen {
     // CR 601.2f + CR 107.1b: X = 0 is the cheapest concrete probe of a leg
     // whose X is not yet announced, as on the spell side.
     let mut mana = mana.clone();
@@ -31427,60 +31506,26 @@ fn activation_window_mana_may_suffice(
     }
     let activation_context = activation_payment_context(state, source_id, ability_index);
     if activation_context.mana_color_constraint() == ActivationManaColorConstraint::Impossible {
-        return false;
+        return WindowManaScreen::Insufficient;
     }
-    let payment_ctx = activation_context.as_payment_context();
-    let source_needs_untapped = requires_untapped(cost);
     // CR 601.2g: once the automatic payer has refused the cost, only a mana
-    // ability it never activates can change the verdict. One whose own cost is
-    // not payable yet counts too: the window's earlier activations can pay for
-    // it (Manaforge Cinder's {1} after Ashnod's Altar's {C}{C}).
-    let mut candidates =
-        super::mana_sources::player_choice_mana_abilities_for_payment(state, player)
-            .filter_map(|(id, index)| state.objects.get(&id)?.abilities.get(index))
-            .peekable();
-    if candidates.peek().is_none() {
-        return false;
-    }
-    // CR 605.3a + CR 106.6 + CR 107.6: what follows bounds the window only
-    // when none of its producers converts mana, waits on another, or changes
-    // the board. A mana ability whose own cost spends mana (Manaforge Cinder's
-    // "{1}: Add {B} or {R}.") can turn floating mana the activation may not
-    // spend into mana it may, once per activation; an untap-symbol cost
-    // (Pili-Pala's "{2}, {Q}") is paid again each time another ability taps its
-    // source (Grand Architect); and a cost that sacrifices, exiles or discards
-    // a permanent can remove a static that blocks another producer (Phyrexian
-    // Tower sacrificing Collector Ouphe unlocks Sol Ring in the same window).
-    // With any of these, the start-of-window capacity is only a lower bound, so
-    // only the witness can judge the window.
-    if candidates.any(|ability| {
-        super::mana_abilities::mana_sub_cost_of(&ability.cost).is_some()
-            || crate::types::ability::cost_has_component(&ability.cost, |component| {
-                matches!(
-                    component,
-                    AbilityCost::Untap
-                        | AbilityCost::Sacrifice(_)
-                        | AbilityCost::Exile { .. }
-                        | AbilityCost::Discard { .. }
-                )
-            })
-    }) {
-        return true;
-    }
-    // CR 601.2g + CR 605.3b: each mana ability resolves at once, on the board
-    // the window's earlier activations left, so an amount read from the board
-    // is only provisional now: Deathbloom Ritualist adds one more mana for each
-    // creature Ashnod's Altar has already put in the graveyard.
-    if super::mana_sources::has_board_sized_mana_ability(state, player) {
-        return true;
-    }
+    // ability it never activates can change the verdict.
+    let Some(supply) = window_mana_supply(state, player) else {
+        return WindowManaScreen::BudgetExhausted;
+    };
+    let capacities = match &*supply {
+        WindowManaSupply::NoWindowProducer => return WindowManaScreen::Insufficient,
+        WindowManaSupply::Unbounded => return WindowManaScreen::MaySuffice,
+        WindowManaSupply::PerPermanent(capacities) => capacities,
+    };
+    let payment_ctx = activation_context.as_payment_context();
     let Some(residual) =
         spell_cost_residual_after_pool(state, player, Some(source_id), &mana, Some(&payment_ctx))
     else {
-        return false;
+        return WindowManaScreen::Insufficient;
     };
     let ManaCost::Cost { shards, generic } = &residual else {
-        return true;
+        return WindowManaScreen::MaySuffice;
     };
     let needed = *generic as usize
         + shards
@@ -31490,26 +31535,24 @@ fn activation_window_mana_may_suffice(
     // CR 601.2g + CR 113.7a: an activation whose cost needs its source
     // untapped still leaves that source's tapless mana abilities able to fund
     // it, so the source is excluded per ability, not per object.
-    let capacity: usize = state
-        .battlefield
+    let source_needs_untapped = requires_untapped(cost);
+    let capacity = capacities
         .iter()
-        .map(|&id| {
-            super::mana_sources::mana_capacity_matching(
-                state,
-                id,
-                player,
-                Some(&payment_ctx),
-                super::mana_sources::CapacityUse::ActivationWindow,
-                None,
-                |ability: &crate::types::ability::AbilityDefinition| {
-                    id != source_id
-                        || !source_needs_untapped
-                        || !ability.cost.as_ref().is_some_and(requires_untapped)
-                },
-            ) as usize
+        .map(|&(id, mana)| {
+            if id == source_id && source_needs_untapped {
+                window_permanent_mana(state, player, id, |ability| {
+                    !ability.cost.as_ref().is_some_and(requires_untapped)
+                })
+            } else {
+                mana
+            }
         })
-        .fold(0, usize::saturating_add);
-    capacity >= needed
+        .fold(0usize, |total, mana| total.saturating_add(mana as usize));
+    if capacity >= needed {
+        WindowManaScreen::MaySuffice
+    } else {
+        WindowManaScreen::Insufficient
+    }
 }
 
 /// Returns true if the player can pay this activated-ability mana cost after
@@ -35446,36 +35489,15 @@ fn activation_cost_passes_early_affordability_gate(
         // payment, so a resource its mana abilities make — the creature card
         // Ashnod's Altar puts in the graveyard for Vault Robber's "Exile a
         // creature card from your graveyard" — is judged on its boards.
-            || {
-                let proof = WindowCostProofKey {
-                    player,
-                    source_id,
-                    ability_index: Some(ability_index),
-                    cost,
-                };
-                match window_cost_verdict(state, &proof) {
-                    Some(verdict) => verdict,
-                    None => match payable_with_mana_ability_window_mana(
-                        state,
-                        player,
-                        source_id,
-                        cost,
-                        Some(ability_index),
-                        &life,
-                        activation_payment_dry_run(player, source_id, cost, Some(ability_index)),
-                    ) {
-                        WitnessOutcome::Payable => {
-                            record_window_cost_verdict(state, &proof, true);
-                            true
-                        }
-                        WitnessOutcome::Unpayable => {
-                            record_window_cost_verdict(state, &proof, false);
-                            false
-                        }
-                        WitnessOutcome::BudgetExhausted => false,
-                    },
-                }
-            }
+            || payable_with_mana_ability_window_mana(
+                state,
+                player,
+                source_id,
+                cost,
+                Some(ability_index),
+                &life,
+                activation_payment_dry_run(player, source_id, cost, Some(ability_index)),
+            ) == WitnessOutcome::Payable
             || (matches!(life, ActivationLifeWindow::ManaAbilityWindow { .. })
             && manual_activation_untap_retry_for_cost(
                 state,
@@ -36835,42 +36857,38 @@ pub(crate) fn can_pay_ability_cost_now(
     if dry_run(state, cost) {
         return true;
     }
-    // Only a verdict a window search decided is recorded in the board's memo.
-    // A `CachedOnly` display read-out never runs a fresh mana-window search and
-    // never records a negative verdict that could mask a later search.
-    let life_payable =
-        mana_ability_window_life_retry(state, player, source_id, cost, life, &dry_run);
-    let payable = if life_payable {
-        if manual_window {
-            record_window_cost_verdict(state, &proof, true);
-        }
-        true
-    } else if cached_verdict == Some(false) {
-        false
-    } else {
-        match payable_with_mana_ability_window_mana(
-            state,
-            player,
-            source_id,
-            cost,
-            ability_index,
-            life,
-            &dry_run,
-        ) {
-            WitnessOutcome::Payable => {
-                if manual_window {
-                    record_window_cost_verdict(state, &proof, true);
-                }
-                true
+    // Only a verdict the window decided is recorded in the board's memo. A
+    // `CachedOnly` display read-out never runs a fresh mana-window search, so it
+    // records no negative verdict that could mask a later search.
+    let payable = cached_verdict.is_none() && {
+        // CR 601.2g: the window's life and mana are judged together: a cost is
+        // proved unpayable only when neither judgement ran out of budget.
+        let outcome =
+            match mana_ability_window_life_retry(state, player, source_id, cost, life, &dry_run) {
+                WitnessOutcome::Payable => WitnessOutcome::Payable,
+                life_outcome => match payable_with_mana_ability_window_mana(
+                    state,
+                    player,
+                    source_id,
+                    cost,
+                    ability_index,
+                    life,
+                    &dry_run,
+                ) {
+                    WitnessOutcome::Unpayable => life_outcome,
+                    mana_outcome => mana_outcome,
+                },
+            };
+        match outcome {
+            WitnessOutcome::Payable => record_window_cost_verdict(state, &proof, true),
+            WitnessOutcome::Unpayable
+                if manual_search_mode == Some(ManaWindowSearchMode::Search) =>
+            {
+                record_window_cost_verdict(state, &proof, false);
             }
-            WitnessOutcome::Unpayable => {
-                if manual_search_mode == Some(ManaWindowSearchMode::Search) {
-                    record_window_cost_verdict(state, &proof, false);
-                }
-                false
-            }
-            WitnessOutcome::BudgetExhausted => false,
+            WitnessOutcome::Unpayable | WitnessOutcome::BudgetExhausted => {}
         }
+        outcome == WitnessOutcome::Payable
     };
     payable
         || (manual_window
@@ -36924,7 +36942,7 @@ fn activation_payment_dry_run(
 /// there (Vault Robber), and CR 118.10 forbids one payment from serving both a
 /// mana ability's cost and the activation's (one creature can't be sacrificed
 /// both to Ashnod's Altar and for "Sacrifice a creature").
-/// [`activation_window_mana_may_suffice`] skips the search for a mana leg no
+/// [`activation_window_mana_screen`] skips the search for a mana leg no
 /// window could fund. A cost that also pays life is judged from the life
 /// witness board ([`mana_ability_window_life_witness`]), so the window's mana,
 /// life and objects change together.
@@ -36948,6 +36966,7 @@ fn payable_with_mana_ability_window_mana(
     else {
         return WitnessOutcome::Unpayable;
     };
+    let _meter = WindowCopyMeter::start();
     let life_colors = super::static_abilities::player_life_payment_colors(state, player);
     let mut exhausted = false;
     for announced in one_of_announcements(cost) {
@@ -36970,7 +36989,7 @@ fn payable_with_mana_ability_window_mana(
                 exhausted = true;
                 break;
             }
-            if !activation_window_mana_may_suffice(
+            match activation_window_mana_screen(
                 state,
                 player,
                 source_id,
@@ -36978,18 +36997,27 @@ fn payable_with_mana_ability_window_mana(
                 &route,
                 &mana,
             ) {
-                continue;
+                WindowManaScreen::MaySuffice => {}
+                WindowManaScreen::Insufficient => continue,
+                WindowManaScreen::BudgetExhausted => {
+                    exhausted = true;
+                    break;
+                }
             }
             // CR 601.2g + CR 119.3: a route that also pays life is judged after
             // the window's life-gaining mana abilities too (Pristine Talisman),
             // so its mana, life and objects change together on one board.
             let starting_board = if activation_cost_pays_life(&route, life_colors) {
-                witness
-                    .get_or_init(|| {
-                        mana_ability_window_life_witness(state, player, source_id).map(Box::new)
-                    })
-                    .as_deref()
-                    .unwrap_or(state)
+                match witness
+                    .get_or_init(|| mana_ability_window_life_witness(state, player, source_id))
+                {
+                    LifeWindowWitness::Gained(board) => board,
+                    LifeWindowWitness::NoGain => state,
+                    LifeWindowWitness::BudgetExhausted => {
+                        exhausted = true;
+                        break;
+                    }
+                }
             } else {
                 state
             };
@@ -37050,9 +37078,10 @@ fn one_of_announcements(cost: &AbilityCost) -> Vec<std::borrow::Cow<'_, AbilityC
 
 /// The most whole-board work [`mana_ability_window_mana_witness`] does for one
 /// verdict: each board it builds (the window's own, and one per activation and
-/// answer tried) and each payability probe it runs. Each probe dry-runs the
-/// payment on a clone of its own, so both are counted. Its readiness passes
-/// and revisit checks are charged to the snapshot ([`WindowWork`]) but not to
+/// answer tried), each payability probe it runs and each board it normalizes to
+/// compare two reached boards. Each of them copies the whole state. Its
+/// readiness passes and revisit checks are charged to the snapshot
+/// ([`WindowWork`]) but not to
 /// this bound: a board of refused producers (tapped sources' {T} costs) costs
 /// one readiness pass per reached board however many it holds, so no number
 /// of irrelevant producers keeps a search from the route that works. A
@@ -37073,36 +37102,50 @@ const MANA_ABILITY_WINDOW_WITNESS_BUDGET: usize = 256;
 /// budget.
 pub const MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET: usize = 512;
 
-/// CR 601.2g: the cumulative whole-state clone cap (`WindowWork::Board` +
-/// `WindowWork::Probe`) for one board position across all authorities and
-/// refreshes. Reaching this cap also closes the board's window budget so later
-/// offers spend no screens or traversals either.
+/// CR 601.2g: the cumulative cap on whole-state copies for one board position
+/// across all authorities and refreshes. It counts the copies window work
+/// really makes ([`WindowCopyMeter`]), wherever in the engine it makes them, so
+/// a copy inside the mana-ability reducer or a payment dry run is paid for like
+/// the search's own. Reaching this cap also closes the board's window budget, so
+/// later offers spend no screens or traversals either. The copies of the one
+/// step under way when the cap is reached are the only ones past it.
 pub const MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET: usize = 256;
 
 /// CR 601.2g: one unit of the work a manual activation's mana-window judgement
 /// does, charged to the snapshot's [`MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET`]
 /// before the work runs ([`charge_window_work`]). Each unit is at most one pass
-/// over the board.
+/// over the board. The whole-state copies the work makes are counted apart, as
+/// they are made ([`WindowCopyMeter`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowWork {
-    /// The offer's scan for a mana ability the window could activate that the
-    /// automatic payer never does ([`manual_activation_mana_route_possible`]).
+    /// One of the offer's screens: the board's scan for a mana ability the
+    /// window could activate that the automatic payer never does, the scan for
+    /// one that gains the player life, or the fold of one ability's total cost
+    /// ([`manual_activation_mana_route_possible`],
+    /// [`manual_activation_life_retry_possible`]).
     OfferScreen,
     /// One route's pre-search capacity screen
-    /// ([`activation_window_mana_may_suffice`]).
+    /// ([`activation_window_mana_screen`]).
     CapacityScreen,
+    /// One step of building the supply those screens share: the pass that
+    /// classifies the player's mana abilities, or sizing one permanent's
+    /// ([`window_mana_supply`]).
+    ProducerSizing,
     /// One pass of the search's setup over the board: collecting and ordering
     /// its candidates, or reading one candidate's cost choices.
     SetupPass,
     /// One readiness pass over every candidate on a reached board, the ones
     /// the screen refuses included.
     ReadinessPass,
-    /// One normalization of a reached board for the revisit check
+    /// One revisit check of a reached board: its key
     /// ([`ManaWindowWitnessSearch::first_reached`]).
     RevisitCheck,
-    /// One whole-state clone the search builds.
+    /// One reached board normalized, on a copy, because its key alone did not
+    /// tell it apart from another.
+    Normalization,
+    /// One board the search or the life witness builds: a whole-state copy.
     Board,
-    /// One payability dry run on a reached board.
+    /// One payability dry run, which pays on a whole-state copy.
     Probe,
 }
 
@@ -37137,9 +37180,15 @@ struct WindowBoardKey {
 /// that affects manual mana-window affordability, so distinct boards or
 /// in-place mutations never alias while cloned copies of the same revision
 /// share one cumulative budget and verdict memo.
+///
+/// It reads the whole position, so only [`window_witness_snapshot_scope`]
+/// computes it, once for the outermost scope of a decision; everything judged
+/// inside the scope reuses the scope's key ([`with_root_entry`]).
 fn window_board_key(state: &GameState) -> WindowBoardKey {
     use std::hash::{Hash, Hasher};
 
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_window_witness_identity_pass();
     let loop_digest = state.loop_fingerprint();
     let mut h = std::collections::hash_map::DefaultHasher::new();
     state.state_revision.hash(&mut h);
@@ -37178,13 +37227,9 @@ fn window_board_key(state: &GameState) -> WindowBoardKey {
         let mut pool_rollup = 0u64;
         for (shape, count) in player.mana_pool.shapes() {
             let mut sh = rustc_hash::FxHasher::default();
-            shape.color.hash(&mut sh);
-            shape.source_id.hash(&mut sh);
-            shape.supertype.hash(&mut sh);
-            shape.source_could_produce_two_or_more_colors.hash(&mut sh);
-            shape.restrictions.len().hash(&mut sh);
-            shape.grants.len().hash(&mut sh);
-            shape.expiry.is_some().hash(&mut sh);
+            // CR 106.6: what the mana may be spent on decides a payment, so the
+            // restrictions are read whole; they have no `Hash`.
+            format!("{shape:?}").hash(&mut sh);
             count.hash(&mut sh);
             pool_rollup ^= sh.finish();
         }
@@ -37213,9 +37258,10 @@ fn window_board_key(state: &GameState) -> WindowBoardKey {
         obj.card_types.supertypes.hash(&mut oh);
         obj.card_types.core_types.hash(&mut oh);
         obj.card_types.subtypes.hash(&mut oh);
-        obj.chosen_attributes.len().hash(&mut oh);
+        // CR 607.2d: two boards that differ only in the choice made (Throne of
+        // Eldraine's chosen color) pay differently; the choices have no `Hash`.
         for attr in &obj.chosen_attributes {
-            std::mem::discriminant(attr).hash(&mut oh);
+            format!("{attr:?}").hash(&mut oh);
         }
         let mut counters_rollup = 0u64;
         for (counter_type, count) in obj.counters(reader) {
@@ -37267,9 +37313,22 @@ struct WindowBoardEntry {
     /// Conclusive verdicts (`true` = payable, `false` = proved unpayable) per
     /// `(player, source_id, ability_index)` and exact `AbilityCost`.
     verdicts: WindowVerdictMap,
-    /// Cached answer to whether `player` controls any activatable player-choice
-    /// mana ability on this board.
-    has_player_choice_producer: HashMap<PlayerId, bool>,
+    /// What the offers read about each player's permanents, scanned once.
+    players: HashMap<PlayerId, WindowPlayerFacts>,
+}
+
+/// CR 601.2g: the facts about one player's permanents that every manual offer
+/// judged on one board shares. `None` until the first offer that needs one scans
+/// for it ([`window_player_fact`]).
+#[derive(Default)]
+struct WindowPlayerFacts {
+    /// Whether a window has a first activation
+    /// ([`super::mana_sources::has_ready_window_mana_ability`]).
+    ready_producer: Option<bool>,
+    /// [`mana_ability_window_life_sources`].
+    life_sources: Option<Rc<[(ObjectId, usize)]>>,
+    /// [`window_mana_supply`].
+    mana_supply: Option<Rc<WindowManaSupply>>,
 }
 
 impl WindowBoardEntry {
@@ -37279,7 +37338,7 @@ impl WindowBoardEntry {
             remaining_work: MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET,
             remaining_clones: MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET,
             verdicts: HashMap::new(),
-            has_player_choice_producer: HashMap::new(),
+            players: HashMap::new(),
         }
     }
 
@@ -37324,8 +37383,16 @@ impl WindowBoardEntry {
 
 #[derive(Debug, Clone, Copy)]
 struct ActiveWindowScope {
+    /// The address of the outermost scope's board. The scope borrows that board
+    /// for as long as it is open, so the board can neither change nor move and
+    /// its address names it: a lookup on it needs no other identity. Compared
+    /// only, never read through.
+    root: *const GameState,
     root_key: WindowBoardKey,
     depth: usize,
+    /// While window work is under way ([`WindowCopyMeter`]), the thread's count
+    /// of state copies when the budget last paid for them.
+    copies_settled: Option<u64>,
 }
 
 #[derive(Default)]
@@ -37363,8 +37430,29 @@ impl WindowBoardCache {
         self.entries.last_mut().expect("just pushed")
     }
 
-    fn get(&self, key: WindowBoardKey) -> Option<&WindowBoardEntry> {
-        self.entries.iter().find(|entry| entry.key == key)
+    /// CR 601.2g: pay, from the open snapshot's copy budget, for every state
+    /// copy window work made since the last settlement.
+    fn settle_copies(&mut self) {
+        let Some(active) = self.active.as_mut() else {
+            return;
+        };
+        let Some(settled) = active.copies_settled else {
+            return;
+        };
+        let made = crate::types::game_state::state_copies_made();
+        active.copies_settled = Some(made);
+        let copies = made.wrapping_sub(settled);
+        if copies == 0 {
+            return;
+        }
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_window_witness_copies(copies);
+        let root_key = active.root_key;
+        if let Some(entry) = self.entry_mut(root_key) {
+            entry.remaining_clones = entry
+                .remaining_clones
+                .saturating_sub(usize::try_from(copies).unwrap_or(usize::MAX));
+        }
     }
 }
 
@@ -37388,14 +37476,28 @@ fn clear_window_board_cache() {
     });
 }
 
+/// CR 601.2g: `read` of the open snapshot's entry when `state` is the very board
+/// the snapshot was opened on, recognized by its address. `None` on any other
+/// board, a simulated copy included: such a board is judged afresh, on the open
+/// budget, and neither reads nor writes the memo. The position is never hashed
+/// here, so a lookup costs the same on any board, spent budget or not.
+fn with_root_entry<R>(
+    state: &GameState,
+    read: impl FnOnce(&mut WindowBoardEntry) -> R,
+) -> Option<R> {
+    WINDOW_BOARD_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let active = cache
+            .active
+            .filter(|active| std::ptr::eq(active.root, state))?;
+        cache.entry_mut(active.root_key).map(read)
+    })
+}
+
 /// CR 601.2g: look up a conclusive cached verdict (`Some(true)` payable,
 /// `Some(false)` proved unpayable) for this manual activation's cost on `state`.
 fn window_cost_verdict(state: &GameState, key: &WindowCostProofKey<'_>) -> Option<bool> {
-    let board_key = window_board_key(state);
-    WINDOW_BOARD_CACHE.with(|cache| {
-        let cache = cache.borrow();
-        cache.get(board_key).and_then(|entry| entry.verdict(key))
-    })
+    with_root_entry(state, |entry| entry.verdict(key)).flatten()
 }
 
 /// CR 601.2g: whether the board's cache already proved this manual activation's
@@ -37414,65 +37516,83 @@ fn window_ability_proven(
     source_id: ObjectId,
     ability_index: Option<usize>,
 ) -> bool {
-    let board_key = window_board_key(state);
-    WINDOW_BOARD_CACHE.with(|cache| {
-        let cache = cache.borrow();
-        cache
-            .get(board_key)
-            .is_some_and(|entry| entry.ability_proven(player, source_id, ability_index))
+    with_root_entry(state, |entry| {
+        entry.ability_proven(player, source_id, ability_index)
     })
+    .unwrap_or(false)
 }
 
-/// CR 601.2g: record a conclusive manual-window verdict for `key` on `state`
-/// when `state` matches the open snapshot's root board position.
+/// CR 601.2g: record a conclusive manual-window verdict for `key` when `state`
+/// is the open snapshot's board.
 fn record_window_cost_verdict(state: &GameState, key: &WindowCostProofKey<'_>, payable: bool) {
-    let board_key = window_board_key(state);
-    WINDOW_BOARD_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let Some(active) = cache.active else {
-            return;
-        };
-        if active.root_key != board_key {
-            return;
-        }
-        cache
-            .get_or_insert_mut(board_key)
-            .record_verdict(key, payable);
-    });
+    with_root_entry(state, |entry| entry.record_verdict(key, payable));
 }
 
-/// CR 601.2g: look up or compute whether `player` controls any activatable
-/// player-choice mana ability on `state`, caching the answer on the board's
-/// active entry so multi-ability boards scan once per revision.
-fn cached_has_player_choice_mana_producer(state: &GameState, player: PlayerId) -> bool {
-    let board_key = window_board_key(state);
-    let cached = WINDOW_BOARD_CACHE.with(|cache| {
-        let cache = cache.borrow();
-        cache
-            .get(board_key)
-            .and_then(|entry| entry.has_player_choice_producer.get(&player).copied())
+/// CR 601.2g: a fact about `player`'s permanents on `state` that every offer of
+/// the open snapshot shares: `scan` runs once per board, so a board with more
+/// activations scans no more. `scan` charges its own work and answers `None`
+/// when the snapshot refused it.
+fn window_player_fact<T: Clone>(
+    state: &GameState,
+    player: PlayerId,
+    slot: impl Fn(&mut WindowPlayerFacts) -> &mut Option<T>,
+    scan: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    let known = with_root_entry(state, |entry| {
+        slot(entry.players.entry(player).or_default()).clone()
     });
-    if let Some(result) = cached {
-        return result;
+    if let Some(fact) = known.flatten() {
+        return Some(fact);
     }
-    let result = super::mana_sources::player_choice_mana_abilities_for_payment(state, player)
-        .next()
-        .is_some()
-        && super::mana_sources::has_activatable_player_choice_mana_ability_for_payment(
-            state, player, None, None,
-        );
-    WINDOW_BOARD_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if let Some(active) = cache.active {
-            if active.root_key == board_key {
-                cache
-                    .get_or_insert_mut(board_key)
-                    .has_player_choice_producer
-                    .insert(player, result);
-            }
-        }
+    let _meter = WindowCopyMeter::start();
+    let fact = scan()?;
+    with_root_entry(state, |entry| {
+        *slot(entry.players.entry(player).or_default()) = Some(fact.clone());
     });
-    result
+    Some(fact)
+}
+
+/// CR 601.2g: while it lives, every whole-state copy made on this thread is
+/// window work and is paid for from the open snapshot's
+/// [`MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET`]. Copies are counted where
+/// [`GameState`] is copied, not where the search asks for one, so none made
+/// inside the mana-ability reducer, a payment dry run or a mana projection can
+/// escape the budget. Nested meters are one; without an open snapshot it
+/// measures nothing and each verdict's own budget bounds it.
+struct WindowCopyMeter {
+    /// `true` when this is the outermost meter.
+    started: bool,
+}
+
+impl WindowCopyMeter {
+    fn start() -> Self {
+        let started = WINDOW_BOARD_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            match cache.active.as_mut() {
+                Some(active) if active.copies_settled.is_none() => {
+                    active.copies_settled = Some(crate::types::game_state::state_copies_made());
+                    true
+                }
+                Some(_) | None => false,
+            }
+        });
+        Self { started }
+    }
+}
+
+impl Drop for WindowCopyMeter {
+    fn drop(&mut self) {
+        if !self.started {
+            return;
+        }
+        WINDOW_BOARD_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            cache.settle_copies();
+            if let Some(active) = cache.active.as_mut() {
+                active.copies_settled = None;
+            }
+        });
+    }
 }
 
 /// Opens the scope in which every manual-offer window search draws on the
@@ -37510,45 +37630,56 @@ impl Drop for WindowWitnessSnapshotScope<'_> {
 /// `FilterPipeline::apply_with_probe`, and `activation_block_reasons`).
 /// Re-entering on the same board position continues with whatever budget
 /// remains and reuses its memoized verdicts instead of resetting.
+///
+/// The board's identity is read here, once, and only by the outermost scope: a
+/// nested one (each candidate's simulation opens one) draws on the enclosing
+/// budget whatever board it is for, so it needs none.
 pub(crate) fn window_witness_snapshot_scope(root: &GameState) -> WindowWitnessSnapshotScope<'_> {
-    let root_key = window_board_key(root);
-    let initialized = WINDOW_BOARD_CACHE.with(|cache| {
+    let nested = WINDOW_BOARD_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        match cache.active {
-            None => {
-                let _ = cache.get_or_insert_mut(root_key);
-                cache.active = Some(ActiveWindowScope { root_key, depth: 1 });
-                true
-            }
-            Some(mut active) => {
-                #[cfg(feature = "test-support")]
-                if cache
-                    .get(active.root_key)
-                    .is_some_and(WindowBoardEntry::is_spent)
-                {
-                    crate::game::perf_counters::record_window_witness_scope_opened_spent();
-                }
-                active.depth += 1;
-                cache.active = Some(active);
-                false
-            }
+        let Some(mut active) = cache.active else {
+            return false;
+        };
+        #[cfg(feature = "test-support")]
+        if cache
+            .entry_mut(active.root_key)
+            .is_some_and(|entry| entry.is_spent())
+        {
+            crate::game::perf_counters::record_window_witness_scope_opened_spent();
         }
+        active.depth += 1;
+        cache.active = Some(active);
+        true
     });
+    if !nested {
+        let root_key = window_board_key(root);
+        WINDOW_BOARD_CACHE.with(|cache| {
+            let mut cache = cache.borrow_mut();
+            let _ = cache.get_or_insert_mut(root_key);
+            cache.active = Some(ActiveWindowScope {
+                root,
+                root_key,
+                depth: 1,
+                copies_settled: None,
+            });
+        });
+    }
     WindowWitnessSnapshotScope {
-        initialized,
+        initialized: !nested,
         _root: std::marker::PhantomData,
     }
 }
 
 /// CR 601.2g: the one authority that charges window-search work to the active
-/// board position's cumulative budget before the work runs. `true` when no
+/// board position's cumulative budget before the work runs. The copies made
+/// since the last charge are settled first ([`WindowCopyMeter`]). `true` when no
 /// snapshot is open (each verdict then pays only its own search budget) or the
-/// unit was spent; `false` once either the board's work budget or its clone
+/// unit was spent; `false` once either the board's work budget or its copy
 /// cap is exhausted, which stays spent across refreshes of the same board.
 fn charge_window_work(work: WindowWork) -> bool {
-    let is_clone = matches!(work, WindowWork::Board | WindowWork::Probe);
     let charged = WINDOW_BOARD_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
+        cache.settle_copies();
         let Some(active) = cache.active else {
             return true;
         };
@@ -37559,9 +37690,6 @@ fn charge_window_work(work: WindowWork) -> bool {
             return false;
         }
         entry.remaining_work -= 1;
-        if is_clone {
-            entry.remaining_clones -= 1;
-        }
         true
     });
     #[cfg(feature = "test-support")]
@@ -37866,23 +37994,17 @@ struct ManaWindowWitnessSearch<'a, F> {
     /// ([`Self::first_reached`]), with its cheap pre-filter key.
     reached: Vec<ReachedBoard>,
     /// Resolved boards waiting to be extended, in the order they were reached.
-    frontier: std::collections::VecDeque<GameState>,
+    frontier: std::collections::VecDeque<Rc<GameState>>,
 }
 
 /// A board [`ManaWindowWitnessSearch::first_reached`] recorded: its pre-filter
-/// key, its normalized position, and its activation counts, which the position
-/// comparison leaves out.
+/// key, the board itself (shared with the frontier), and, once another board has
+/// the same key, its normalized position.
 struct ReachedBoard {
     key: ReachedKey,
-    position: GameState,
-    activations: ActivationCounts,
+    board: Rc<GameState>,
+    position: Option<GameState>,
 }
-
-/// CR 602.5b: a board's per-turn and per-game activation counts.
-type ActivationCounts = (
-    im::HashMap<crate::types::game_state::AbilityUsageKey, u32>,
-    im::HashMap<crate::types::game_state::AbilityUsageKey, u32>,
-);
 
 /// The pre-filter of [`ManaWindowWitnessSearch::first_reached`]: the board's
 /// loop fingerprint and its pool as the window's payments see it.
@@ -37902,6 +38024,7 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
     /// the search from a short route through another (Ashnod's Altar, then one
     /// conversion).
     fn run(&mut self, window: GameState) -> WitnessOutcome {
+        let window = Rc::new(window);
         if self.first_reached(&window).is_none() {
             return WitnessOutcome::BudgetExhausted;
         }
@@ -38048,7 +38171,7 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
     ) -> WitnessOutcome {
         let mut any_exhausted = answers_incomplete;
         for chosen in answers {
-            let Some(mut answered) = self.clone_board(next) else {
+            let Some(mut answered) = self.answer_copy(next) else {
                 return WitnessOutcome::BudgetExhausted;
             };
             let resumed = answer(&mut answered, chosen);
@@ -38089,6 +38212,10 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
                 // the graveyard for Vault Robber's "Exile a creature card from
                 // your graveyard" cost).
                 next.waiting_for = board.waiting_for.clone();
+                // CR 605.3b: the activation is over, so the payment judged on
+                // this board is an ordinary one again (`Self::answer_copy`).
+                next.unasked_mana_tail = None;
+                let next = Rc::new(next);
                 // CR 605.3a: a reversible conversion (Skyshroud Elf's "{1}:
                 // Add {R} or {W}.") can return the window to a board it has
                 // already extended; extending it again finds nothing new and
@@ -38098,13 +38225,9 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
                     Some(false) => return WitnessOutcome::Unpayable,
                     Some(true) => {}
                 }
-                // The payability probe dry-runs the payment on its own clone,
+                // The payability probe dry-runs the payment on its own copy,
                 // so it spends the budget like a board does.
-                let Some(budget) = self.budget.checked_sub(1) else {
-                    return WitnessOutcome::BudgetExhausted;
-                };
-                self.budget = budget;
-                if !self.charge_snapshot(WindowWork::Probe) {
+                if !self.charge_copy(WindowWork::Probe) {
                     return WitnessOutcome::BudgetExhausted;
                 }
                 if (self.payable)(&next, self.cost) {
@@ -38491,30 +38614,61 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
     /// unlimited ability's count limits nothing, so it is not compared: two
     /// Skyshroud Elf conversions back to the same pool are one board. A
     /// first-reached board is recorded. `None` when the snapshot refused the
-    /// check's normalization, which is charged before it runs.
-    fn first_reached(&mut self, board: &GameState) -> Option<bool> {
+    /// check, which is charged before it runs.
+    ///
+    /// Boards whose keys differ are different positions. Only boards with one
+    /// key are compared whole, which needs each normalized once, on a copy.
+    fn first_reached(&mut self, board: &Rc<GameState>) -> Option<bool> {
         if !self.charge_snapshot(WindowWork::RevisitCheck) {
             return None;
         }
         let key: ReachedKey = (board.loop_fingerprint(), self.pool_composition(board));
-        let mut position = board.normalize_for_loop();
-        let activations: ActivationCounts = (
-            std::mem::take(&mut position.activated_abilities_this_turn),
-            std::mem::take(&mut position.activated_abilities_this_game),
-        );
-        let covered = self.reached.iter().any(|known| {
-            known.key == key
-                && crate::types::game_state::loop_states_equal(&known.position, &position)
-                && limited_activations_no_fewer(board, &activations, &known.activations)
-        });
-        if !covered {
-            self.reached.push(ReachedBoard {
-                key,
-                position,
-                activations,
-            });
+        let mut position = None;
+        for index in 0..self.reached.len() {
+            if self.reached[index].key != key {
+                continue;
+            }
+            if position.is_none() {
+                position = Some(self.normalized_position(board)?);
+            }
+            if self.reached[index].position.is_none() {
+                let known = Rc::clone(&self.reached[index].board);
+                self.reached[index].position = Some(self.normalized_position(&known)?);
+            }
+            let known = &self.reached[index];
+            // Both are ranked by the normalization, so they are compared as
+            // they are; `loop_states_equal` would rank a copy of each again.
+            let same_position =
+                known
+                    .position
+                    .as_ref()
+                    .zip(position.as_ref())
+                    .is_some_and(|(known, position)| {
+                        crate::types::game_state::projected_states_equal(known, position)
+                    });
+            if same_position && limited_activations_no_fewer(board, &known.board) {
+                return Some(false);
+            }
         }
-        Some(!covered)
+        self.reached.push(ReachedBoard {
+            key,
+            board: Rc::clone(board),
+            position,
+        });
+        Some(true)
+    }
+
+    /// CR 104.4b: `board` as [`Self::first_reached`] compares it: normalized,
+    /// without its activation counts, which are compared apart. `None` when the
+    /// budget refused the copy.
+    fn normalized_position(&mut self, board: &GameState) -> Option<GameState> {
+        if !self.charge_copy(WindowWork::Normalization) {
+            return None;
+        }
+        let mut position = board.normalize_for_loop();
+        position.activated_abilities_this_turn = Default::default();
+        position.activated_abilities_this_game = Default::default();
+        Some(position)
     }
 
     /// The [`CandidateClass`] of ability `index` of `mana_source` on `board`,
@@ -38554,12 +38708,31 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
     }
 
     fn clone_board(&mut self, board: &GameState) -> Option<GameState> {
-        self.budget = self.budget.checked_sub(1)?;
-        if !self.charge_snapshot(WindowWork::Board) {
+        if !self.charge_copy(WindowWork::Board) {
             return None;
         }
         crate::game::perf_counters::record_state_clone_for_legality();
         Some(board.clone())
+    }
+
+    /// CR 605.3b: a copy of `board` for one activation or answer, marked as one
+    /// only this search reads
+    /// ([`super::mana_abilities::search_payment_window_on_copy`]), so an
+    /// activation that can't be completed needs no way back.
+    fn answer_copy(&mut self, board: &GameState) -> Option<GameState> {
+        let mut copy = self.clone_board(board)?;
+        super::mana_abilities::search_payment_window_on_copy(&mut copy);
+        Some(copy)
+    }
+
+    /// Charges one unit of `work` that copies the whole state to this search's
+    /// own budget and to the snapshot.
+    fn charge_copy(&mut self, work: WindowWork) -> bool {
+        let Some(budget) = self.budget.checked_sub(1) else {
+            return false;
+        };
+        self.budget = budget;
+        self.charge_snapshot(work)
     }
 
     /// Charges one unit of `work` to the snapshot ([`charge_window_work`]). A
@@ -38574,16 +38747,12 @@ impl<F: Fn(&GameState, &AbilityCost) -> bool> ManaWindowWitnessSearch<'_, F> {
     }
 }
 
-/// CR 602.5b: whether `later` has used at least as many activations as
-/// `earlier` of every ability on `board` whose activation is limited by count,
+/// CR 602.5b: whether the board `later` has used at least as many activations as
+/// `earlier` of every one of its abilities whose activation is limited by count,
 /// so it can activate nothing `earlier` couldn't.
-fn limited_activations_no_fewer(
-    board: &GameState,
-    later: &ActivationCounts,
-    earlier: &ActivationCounts,
-) -> bool {
+fn limited_activations_no_fewer(later: &GameState, earlier: &GameState) -> bool {
     let limited = |key: &crate::types::game_state::AbilityUsageKey| {
-        board
+        later
             .objects
             .get(&key.source)
             .into_iter()
@@ -38610,7 +38779,13 @@ fn limited_activations_no_fewer(
                 .filter(|(key, _)| limited(key))
                 .all(|(key, &count)| later.get(key).copied().unwrap_or(0) >= count)
         };
-    no_fewer(&later.0, &earlier.0) && no_fewer(&later.1, &earlier.1)
+    no_fewer(
+        &later.activated_abilities_this_turn,
+        &earlier.activated_abilities_this_turn,
+    ) && no_fewer(
+        &later.activated_abilities_this_game,
+        &earlier.activated_abilities_this_game,
+    )
 }
 
 /// CR 106.1 + CR 605.3b: each answer to "add `count` mana in any combination
@@ -38963,8 +39138,6 @@ fn automatic_activation_phyrexian_life_payable_now(
     )
 }
 
-/// CR 601.2g + CR 119.3 + CR 119.4: how one legality pass judges the life an
-/// activation's cost pays, which is paid only in CR 601.2h.
 /// CR 601.2g: whether a manual activation cost check may launch a fresh
 /// mana-ability-window witness search or must only reuse already-cached proofs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38979,6 +39152,19 @@ pub(crate) enum ManaWindowSearchMode {
     CachedOnly,
 }
 
+/// CR 601.2g + CR 119.3: what [`mana_ability_window_life_witness`] found.
+pub(crate) enum LifeWindowWitness {
+    /// The board on which the window's mana abilities have gained the player
+    /// life.
+    Gained(Box<GameState>),
+    /// None of them gains any, so the window changes no life-based verdict.
+    NoGain,
+    /// The snapshot's budget ran out first, so nothing is proved.
+    BudgetExhausted,
+}
+
+/// CR 601.2g + CR 119.3 + CR 119.4: how one legality pass judges the life an
+/// activation's cost pays, which is paid only in CR 601.2h.
 pub(crate) enum ActivationLifeWindow {
     /// The life the player has now. The automatic payer activates mana
     /// abilities only for the mana a cost needs, never for the life one also
@@ -38994,7 +39180,7 @@ pub(crate) enum ActivationLifeWindow {
     ManaAbilityWindow {
         player: PlayerId,
         source_id: ObjectId,
-        witness: OnceCell<Option<Box<GameState>>>,
+        witness: OnceCell<LifeWindowWitness>,
         search_mode: ManaWindowSearchMode,
     },
 }
@@ -39075,14 +39261,16 @@ pub(crate) fn payable_with_mana_ability_window_life(
 ) -> bool {
     payable(state, cost)
         || mana_ability_window_life_retry(state, player, source_id, cost, life, payable)
+            == WitnessOutcome::Payable
 }
 
 /// CR 601.2g + CR 119.4: the retry half of
 /// [`payable_with_mana_ability_window_life`], for a caller that has already
 /// judged `cost` on the current board and found it unpayable: whether a route
 /// of `cost` that pays life is payable on the board where the window's
-/// life-gaining mana abilities have been activated. `false` for an automatic
-/// payment, which has no such window.
+/// life-gaining mana abilities have been activated. `Unpayable` for an automatic
+/// payment, which has no such window. The witness and each route's dry run draw
+/// on the open snapshot's budget; a spent one proves nothing.
 fn mana_ability_window_life_retry(
     state: &GameState,
     player: PlayerId,
@@ -39090,7 +39278,7 @@ fn mana_ability_window_life_retry(
     cost: &AbilityCost,
     life: &ActivationLifeWindow,
     payable: impl Fn(&GameState, &AbilityCost) -> bool,
-) -> bool {
+) -> WitnessOutcome {
     let ActivationLifeWindow::ManaAbilityWindow {
         player: window_player,
         source_id: window_source,
@@ -39098,7 +39286,7 @@ fn mana_ability_window_life_retry(
         ..
     } = life
     else {
-        return false;
+        return WitnessOutcome::Unpayable;
     };
     // The memo belongs to one activator and source; any other activation is
     // refused the retry rather than judged on a board built for another.
@@ -39108,7 +39296,7 @@ fn mana_ability_window_life_retry(
         "an activation life window is scoped to one activator and source"
     );
     if (*window_player, *window_source) != (player, source_id) {
-        return false;
+        return WitnessOutcome::Unpayable;
     }
     let life_colors = super::static_abilities::player_life_payment_colors(state, player);
     let routes: Vec<_> = mana_ability_window_routes(cost)
@@ -39116,12 +39304,24 @@ fn mana_ability_window_life_retry(
         .filter(|route| activation_cost_pays_life(route, life_colors))
         .collect();
     if routes.is_empty() {
-        return false;
+        return WitnessOutcome::Unpayable;
     }
-    witness
-        .get_or_init(|| mana_ability_window_life_witness(state, player, source_id).map(Box::new))
-        .as_deref()
-        .is_some_and(|witness| routes.iter().any(|route| payable(witness, route)))
+    let _meter = WindowCopyMeter::start();
+    match witness.get_or_init(|| mana_ability_window_life_witness(state, player, source_id)) {
+        LifeWindowWitness::Gained(board) => {
+            for route in &routes {
+                if !charge_window_work(WindowWork::Probe) {
+                    return WitnessOutcome::BudgetExhausted;
+                }
+                if payable(board, route) {
+                    return WitnessOutcome::Payable;
+                }
+            }
+            WitnessOutcome::Unpayable
+        }
+        LifeWindowWitness::NoGain => WitnessOutcome::Unpayable,
+        LifeWindowWitness::BudgetExhausted => WitnessOutcome::BudgetExhausted,
+    }
 }
 
 /// CR 601.2g + CR 601.2b + CR 118.13a: the routes of `cost` this check judges
@@ -39237,60 +39437,84 @@ fn activation_cost_pays_life(
     pays_life
 }
 
-/// CR 601.2g + CR 119.3: the mana abilities [`mana_ability_window_life_witness`]
-/// activates: each mana ability of a permanent `player` controls, other than
-/// `source_id`, that gains its controller life and costs no more than tapping
-/// or untapping its source. The activation's own source is the only object an
-/// activation cost can need untapped (`ability_mana_payment_excluded_sources`),
-/// so it is always left alone.
+/// CR 601.2g + CR 119.3: the mana abilities of `player`'s permanents that gain
+/// their controller life and cost no more than tapping or untapping their
+/// source, scanned once per board of the open snapshot; `None` when it refused
+/// the scan. [`mana_ability_window_life_witness`] activates those of every
+/// permanent but the activation's own source, the only object an activation
+/// cost can need untapped (`ability_mana_payment_excluded_sources`).
 fn mana_ability_window_life_sources(
     state: &GameState,
     player: PlayerId,
-    source_id: ObjectId,
-) -> impl Iterator<Item = (ObjectId, usize)> + '_ {
-    state
-        .battlefield
-        .iter()
-        .filter(move |id| **id != source_id)
-        .filter_map(move |id| state.objects.get(id))
-        .filter(move |obj| obj.controller == player)
-        .flat_map(|obj| {
-            obj.abilities
-                .iter()
-                .enumerate()
-                .filter(|(_, def)| {
-                    super::mana_sources::mana_ability_gains_controller_life(def)
-                        && super::mana_sources::cost_conclusively_payable_by_cheap_gate(&def.cost)
-                        && super::mana_abilities::is_mana_ability(def)
-                })
-                .map(move |(index, _)| (obj.id, index))
-        })
+) -> Option<Rc<[(ObjectId, usize)]>> {
+    window_player_fact(
+        state,
+        player,
+        |facts| &mut facts.life_sources,
+        || {
+            charge_window_work(WindowWork::OfferScreen).then(|| {
+                state
+                    .battlefield
+                    .iter()
+                    .filter_map(|id| state.objects.get(id))
+                    .filter(|obj| obj.controller == player)
+                    .flat_map(|obj| {
+                        obj.abilities
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, def)| {
+                                super::mana_sources::mana_ability_gains_controller_life(def)
+                                    && super::mana_sources::cost_conclusively_payable_by_cheap_gate(
+                                        &def.cost,
+                                    )
+                                    && super::mana_abilities::is_mana_ability(def)
+                            })
+                            .map(move |(index, _)| (obj.id, index))
+                    })
+                    .collect()
+            })
+        },
+    )
 }
 
 /// CR 601.2g + CR 605.3b + CR 119.3: a witness board for
 /// [`payable_with_mana_ability_window_life`]: a clone on which `player` has
 /// activated, through the real mana-ability authority, every mana ability
-/// [`mana_ability_window_life_sources`] names. Each resolves at once
+/// [`mana_ability_window_life_sources`] names on a permanent other than
+/// `source_id`. Each resolves at once
 /// (CR 605.3b), adding its mana to the pool — still available to the payment,
 /// so activating it first never takes mana away — and its life to the total.
-/// An ability that would stop for a choice (a mana color) is skipped. `None`
+/// An ability that would stop for a choice (a mana color) is skipped. `NoGain`
 /// when no activated ability gained any life, i.e. when the witness could not
-/// change any life-based verdict. Every clone it makes is counted.
+/// change any life-based verdict. Every board it builds is charged to the open
+/// snapshot before it is built.
 fn mana_ability_window_life_witness(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
-) -> Option<GameState> {
-    let candidates: Vec<(ObjectId, usize)> =
-        mana_ability_window_life_sources(state, player, source_id).collect();
-    if candidates.is_empty() {
-        return None;
+) -> LifeWindowWitness {
+    let Some(sources) = mana_ability_window_life_sources(state, player) else {
+        return LifeWindowWitness::BudgetExhausted;
+    };
+    let mut candidates = sources
+        .iter()
+        .filter(|(mana_source, _)| *mana_source != source_id)
+        .peekable();
+    if candidates.peek().is_none() {
+        return LifeWindowWitness::NoGain;
     }
+    let build_board = |board: &GameState| {
+        charge_window_work(WindowWork::Board).then(|| {
+            crate::game::perf_counters::record_state_clone_for_legality();
+            board.clone()
+        })
+    };
     let life = |state: &GameState| state.players.get(player.0 as usize).map(|p| p.life);
-    crate::game::perf_counters::record_state_clone_for_legality();
-    let mut witness = state.clone();
+    let Some(mut witness) = build_board(state) else {
+        return LifeWindowWitness::BudgetExhausted;
+    };
     let mut gained_life = false;
-    for (mana_source, index) in candidates {
+    for &(mana_source, index) in candidates {
         let Some(def) = witness
             .objects
             .get(&mana_source)
@@ -39308,8 +39532,9 @@ fn mana_ability_window_life_witness(
         ) {
             continue;
         }
-        crate::game::perf_counters::record_state_clone_for_legality();
-        let mut next = witness.clone();
+        let Some(mut next) = build_board(&witness) else {
+            return LifeWindowWitness::BudgetExhausted;
+        };
         let resolved = super::mana_abilities::activate_mana_ability_on_copy(
             &mut next,
             mana_source,
@@ -39328,7 +39553,11 @@ fn mana_ability_window_life_witness(
             witness = next;
         }
     }
-    gained_life.then_some(witness)
+    if gained_life {
+        LifeWindowWitness::Gained(Box::new(witness))
+    } else {
+        LifeWindowWitness::NoGain
+    }
 }
 
 /// CR 602.2: True when `obj` has an activated ability that `player` may begin to
@@ -39678,11 +39907,8 @@ fn activation_offer_payment_mode_inner(
     ) {
         return Some(CastPaymentMode::Auto);
     }
-    ((activation_payment_context(state, source_id, Some(ability_index)).is_suspend()
-        || manual_activation_life_retry_possible(state, player, source_id, ability_index)
-        || manual_activation_untap_window_retry_possible(state, player, source_id, ability_index)
-        || manual_activation_mana_route_possible(state, player, source_id, ability_index))
-        && matches!(
+    let manual_verdict = || {
+        matches!(
             activation_verdict(
                 state,
                 player,
@@ -39693,8 +39919,29 @@ fn activation_offer_payment_mode_inner(
                 CastPaymentMode::Manual,
             ),
             ActivationVerdict::Legal
-        ))
-    .then_some(CastPaymentMode::Manual)
+        )
+    };
+    // A suspend and an untap-cost activation have a manual payment of their own
+    // to judge, bounded by their own searches.
+    let offered = if activation_payment_context(state, source_id, Some(ability_index)).is_suspend()
+        || manual_activation_untap_window_retry_possible(state, player, source_id, ability_index)
+    {
+        manual_verdict()
+    } else {
+        (manual_activation_life_retry_possible(state, player, source_id, ability_index)
+            || manual_activation_mana_route_possible(state, player, source_id, ability_index))
+            && {
+                // CR 601.2g: only the window can change the automatic verdict
+                // here, so everything the manual one does is window work. It
+                // starts with a dry run on this board, unless the snapshot
+                // already proved the activation.
+                let _meter = WindowCopyMeter::start();
+                (window_ability_proven(state, player, source_id, Some(ability_index))
+                    || charge_window_work(WindowWork::Probe))
+                    && manual_verdict()
+            }
+    };
+    offered.then_some(CastPaymentMode::Manual)
 }
 
 /// CR 601.2g + CR 605.3a: a manual activation's verdict can differ from the
@@ -39713,15 +39960,19 @@ fn manual_activation_mana_route_possible(
     if window_ability_proven(state, player, source_id, Some(ability_index)) {
         return true;
     }
-    // The screen scans the board for a producer and checks its readiness. It
-    // is charged before it runs, so once the snapshot is spent no later offer
-    // does any window work.
-    if !charge_window_work(WindowWork::OfferScreen) {
-        return false;
-    }
-    // Cheapest first: cached board producer check, then whether any announced
-    // total cost includes a mana leg.
-    cached_has_player_choice_mana_producer(state, player)
+    // The scan for a ready producer is shared by the board's offers; the total
+    // cost is this one's own. Each is charged before it runs, so once the
+    // snapshot is spent no later offer does any window work.
+    window_player_fact(
+        state,
+        player,
+        |facts| &mut facts.ready_producer,
+        || {
+            charge_window_work(WindowWork::OfferScreen)
+                .then(|| super::mana_sources::has_ready_window_mana_ability(state, player))
+        },
+    ) == Some(true)
+        && charge_window_work(WindowWork::OfferScreen)
         && manual_activation_total_cost_may_satisfy(
             state,
             player,
@@ -39780,9 +40031,8 @@ fn manual_activation_life_retry_possible(
 ) -> bool {
     // Cheapest first: with no mana ability that gains the player life, the
     // window cannot change any life the activation pays.
-    if mana_ability_window_life_sources(state, player, source_id)
-        .next()
-        .is_none()
+    if !mana_ability_window_life_sources(state, player)
+        .is_some_and(|sources| sources.iter().any(|(id, _)| *id != source_id))
     {
         return false;
     }
@@ -39795,11 +40045,18 @@ fn manual_activation_life_retry_possible(
         return false;
     }
     let life_colors = super::static_abilities::player_life_payment_colors(state, player);
-    manual_activation_total_cost_may_satisfy(state, player, source_id, ability_index, |cost| {
-        mana_ability_window_routes(cost)
-            .iter()
-            .any(|route| activation_cost_pays_life(route, life_colors))
-    })
+    charge_window_work(WindowWork::OfferScreen)
+        && manual_activation_total_cost_may_satisfy(
+            state,
+            player,
+            source_id,
+            ability_index,
+            |cost| {
+                mana_ability_window_routes(cost)
+                    .iter()
+                    .any(|route| activation_cost_pays_life(route, life_colors))
+            },
+        )
 }
 
 /// CR 701.26b + CR 601.2g: whether `cost` includes an Untap-direction
@@ -51536,6 +51793,7 @@ mod mana_ability_window_life_tests {
         let non_clone_kinds = [
             WindowWork::OfferScreen,
             WindowWork::CapacityScreen,
+            WindowWork::ProducerSizing,
             WindowWork::SetupPass,
             WindowWork::ReadinessPass,
             WindowWork::RevisitCheck,
@@ -51570,13 +51828,17 @@ mod mana_ability_window_life_tests {
         next_state.state_revision = 1;
         {
             let _scope = super::window_witness_snapshot_scope(&next_state);
+            // Copies made while no window work is under way are not its own.
+            for _ in 0..4 {
+                std::hint::black_box(next_state.clone());
+            }
+            let _meter = super::WindowCopyMeter::start();
+            // One charged unit whose work copies the state twice, as a payment
+            // that projects a mana ability does: both copies are paid for.
             let mut clones = 0;
-            while charge_window_work(if clones % 2 == 0 {
-                WindowWork::Board
-            } else {
-                WindowWork::Probe
-            }) {
-                clones += 1;
+            while charge_window_work(WindowWork::Probe) {
+                std::hint::black_box((next_state.clone(), next_state.clone()));
+                clones += 2;
             }
             assert_eq!(clones, super::MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET);
             for kind in non_clone_kinds {

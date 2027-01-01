@@ -5176,139 +5176,66 @@ mod lifecycle_tests {
     /// CR 118.3 + CR 601.2g (#10190 security F1): `build_state_update_message`
     /// reuses `decision.by_object` when building `activation_block_reasons`, so
     /// even when the message is constructed on a different thread from
-    /// `legal_actions_full`, a manually offered sacrifice-funded activation is
-    /// NOT reported blocked while an unaffordable `{3}{U}` activation IS.
+    /// `legal_actions_full`, an activation offered for a manual payment is NOT
+    /// reported blocked while an unaffordable one IS.
+    ///
+    /// Mindless Automaton's "{1}, Discard a card: Put a +1/+1 counter on this
+    /// creature." is offered with an Island to discard, funded by sacrificing
+    /// Grizzly Bears to Ashnod's Altar ("Sacrifice a creature: Add {C}{C}."). The
+    /// control is Azure Mage's "{3}{U}: Draw a card.", whose {U} the Altar can't
+    /// make: it must be reported, so an empty read-out fails.
     #[test]
     fn state_update_reuses_manual_activation_offer_in_block_readout() {
-        use engine::game::game_object::GameObject;
-        use engine::types::ability::{
-            AbilityCost, AbilityDefinition, AbilityKind, Effect, ManaProduction, QuantityExpr,
-            SacrificeCost, TargetFilter, TypeFilter, TypedFilter,
-        };
-        use engine::types::card_type::CoreType;
-        use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
-        use engine::types::identifiers::{CardId, ObjectId};
-        use engine::types::mana::{ManaCost, ManaCostShard};
+        use engine::database::CardDatabase;
+        use engine::game::object_reads::Reader;
+        use engine::game::scenario::{GameScenario, P0};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::ability::{cost_has_component, AbilityCost};
+        use engine::types::actions::GameAction;
+        use engine::types::counter::CounterType;
+        use engine::types::game_state::CastPaymentMode;
         use engine::types::phase::Phase;
-        use engine::types::player::PlayerId;
         use engine::types::zones::Zone;
-        use std::sync::Arc as StdArc;
 
-        const P0: PlayerId = PlayerId(0);
-        let mut raw_state = GameState::new_two_player(42);
-        raw_state.phase = Phase::PreCombatMain;
-        raw_state.waiting_for = WaitingFor::Priority { player: P0 };
-        raw_state.priority_player = P0;
-
-        let add_obj = |state: &mut GameState, name: &str, zone: Zone, core: CoreType| -> ObjectId {
-            let id = ObjectId(state.next_object_id);
-            state.next_object_id += 1;
-            let mut obj = GameObject::new(id, CardId(id.0), P0, name.to_string(), zone);
-            obj.card_types.core_types.push(core);
-            state.objects.insert(id, obj);
-            match zone {
-                Zone::Battlefield => state.battlefield.push_back(id),
-                Zone::Hand => state.players[0].hand.push_back(id),
-                _ => {}
-            }
-            id
-        };
-
-        // Sacrifice-cost mana producer (Ashnod's Altar shape): Sacrifice a creature -> Add {C}{C}.
-        let altar = add_obj(
-            &mut raw_state,
-            "Altar",
-            Zone::Battlefield,
-            CoreType::Artifact,
-        );
-        {
-            let sac_mana = AbilityDefinition::new(
-                AbilityKind::Activated,
-                Effect::Mana {
-                    produced: ManaProduction::Colorless {
-                        count: QuantityExpr::Fixed { value: 2 },
-                    },
-                    restrictions: Vec::new(),
-                    grants: Vec::new(),
-                    expiry: None,
-                    target: None,
-                },
-            )
-            .cost(AbilityCost::Sacrifice(SacrificeCost::count(
-                TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature)),
-                1,
-            )));
-            StdArc::make_mut(&mut raw_state.objects.get_mut(&altar).unwrap().abilities)
-                .push(sac_mana);
-        }
-        // Creature fodder to sacrifice.
-        let _fodder = add_obj(
-            &mut raw_state,
-            "Bears",
-            Zone::Battlefield,
-            CoreType::Creature,
-        );
-        // Payable via Manual Altar route: {1}: Draw a card.
-        let payable_engine = add_obj(
-            &mut raw_state,
-            "Manual Engine",
-            Zone::Battlefield,
-            CoreType::Artifact,
-        );
-        {
-            let ability = AbilityDefinition::new(
-                AbilityKind::Activated,
-                Effect::Draw {
-                    count: QuantityExpr::Fixed { value: 1 },
-                    target: TargetFilter::Controller,
-                },
-            )
-            .cost(AbilityCost::Mana {
-                cost: ManaCost::generic(1),
-            });
-            StdArc::make_mut(
-                &mut raw_state
-                    .objects
-                    .get_mut(&payable_engine)
-                    .unwrap()
-                    .abilities,
-            )
-            .push(ability);
-        }
-        // Unaffordable: {3}{U}: Draw a card (Altar cannot make {U}).
-        let blocked_mage = add_obj(
-            &mut raw_state,
-            "Azure Mage",
-            Zone::Battlefield,
-            CoreType::Creature,
-        );
-        {
-            let ability = AbilityDefinition::new(
-                AbilityKind::Activated,
-                Effect::Draw {
-                    count: QuantityExpr::Fixed { value: 1 },
-                    target: TargetFilter::Controller,
-                },
-            )
-            .cost(AbilityCost::Mana {
-                cost: ManaCost::Cost {
-                    shards: vec![ManaCostShard::Blue],
-                    generic: 3,
-                },
-            });
-            StdArc::make_mut(&mut raw_state.objects.get_mut(&blocked_mage).unwrap().abilities)
-                .push(ability);
-        }
+        let db = CardDatabase::from_integration_fixture().expect("the integration fixture loads");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let automaton = scenario.add_real_card(P0, "Mindless Automaton", Zone::Battlefield, &db);
+        scenario.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, &db);
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+        scenario.add_real_card(P0, "Island", Zone::Hand, &db);
+        let azure_mage = scenario
+            .add_creature_from_oracle(P0, "Azure Mage", 2, 1, "{3}{U}: Draw a card.")
+            .id();
+        let mut runner = scenario.build();
+        // "This creature enters with two +1/+1 counters on it."
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&automaton)
+            .expect("Mindless Automaton")
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 2);
+        let raw_state = runner.state().clone();
+        let discard_ability = raw_state.objects[&automaton]
+            .abilities
+            .iter()
+            .position(|ability| {
+                cost_has_component(&ability.cost, |component| {
+                    matches!(component, AbilityCost::Discard { .. })
+                })
+            })
+            .expect("Mindless Automaton's discard ability");
 
         let (legal_actions, spell_costs, by_object) =
             engine::ai_support::legal_actions_full(&raw_state);
         assert!(
-            legal_actions.contains(&engine::types::actions::GameAction::ActivateAbility {
-                source_id: payable_engine,
-                ability_index: 0,
+            legal_actions.contains(&GameAction::ActivateAbility {
+                source_id: automaton,
+                ability_index: discard_ability,
                 payment_mode: CastPaymentMode::Manual,
             }),
-            "reach-guard: legal_actions_full offered Manual activation via Altar"
+            "reach-guard: the Altar funds the Automaton's {{1}} for a manual payment"
         );
         let result: server_core::session::ActionResult = (
             raw_state,
@@ -5343,12 +5270,12 @@ mod lifecycle_tests {
             .expect("builder thread finished cleanly");
 
         assert!(
-            !reasons.contains_key(&payable_engine),
-            "already-offered manual activation must not be reported blocked: {reasons:?}"
+            !reasons.contains_key(&automaton),
+            "an activation offered for a manual payment is not reported blocked: {reasons:?}"
         );
         assert!(
             reasons
-                .get(&blocked_mage)
+                .get(&azure_mage)
                 .is_some_and(|entries| entries.len() == 1),
             "unaffordable {{3}}{{U}} activation must still be reported blocked: {reasons:?}"
         );

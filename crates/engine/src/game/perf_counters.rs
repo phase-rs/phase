@@ -487,8 +487,13 @@ pub struct WindowWitnessSearchCounters {
     pub setup_passes: u64,
     /// Readiness passes over a reached board's candidates.
     pub readiness_passes: u64,
-    /// Revisit-check normalizations of reached boards.
+    /// Revisit checks of reached boards.
     pub revisit_checks: u64,
+    /// Reached boards normalized because a revisit check could not tell them
+    /// apart by their key.
+    pub normalizations: u64,
+    /// Passes and producers sized for the capacity screens' shared supply.
+    pub producer_sizings: u64,
     /// Candidates a readiness pass screened and refused (not separately
     /// charged: each is covered by its board's readiness pass).
     pub screens_refused: u64,
@@ -497,6 +502,13 @@ pub struct WindowWitnessSearchCounters {
     /// Nested snapshot scopes (a candidate batch's validation) opened when
     /// the enclosing snapshot's budget was already spent.
     pub scopes_opened_spent: u64,
+    /// Whole-position identity passes (`casting::window_board_key`). Not
+    /// charged, since the identity finds the budget: one per outermost
+    /// snapshot scope, never one per offer.
+    pub identity_passes: u64,
+    /// The whole-state copies that window work really made and the snapshot's
+    /// copy budget paid for, wherever in the engine they were made.
+    pub copies: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -510,6 +522,8 @@ impl WindowWitnessSearchCounters {
             + self.setup_passes
             + self.readiness_passes
             + self.revisit_checks
+            + self.normalizations
+            + self.producer_sizings
     }
 }
 
@@ -1106,9 +1120,13 @@ thread_local! {
             setup_passes: 0,
             readiness_passes: 0,
             revisit_checks: 0,
+            normalizations: 0,
+            producer_sizings: 0,
             screens_refused: 0,
             refusals: 0,
             scopes_opened_spent: 0,
+            identity_passes: 0,
+            copies: 0,
         })
     };
     #[cfg(feature = "test-support")]
@@ -1851,6 +1869,8 @@ pub(crate) fn record_window_witness_work(work: crate::game::casting::WindowWork,
             WindowWork::SetupPass => &mut c.setup_passes,
             WindowWork::ReadinessPass => &mut c.readiness_passes,
             WindowWork::RevisitCheck => &mut c.revisit_checks,
+            WindowWork::Normalization => &mut c.normalizations,
+            WindowWork::ProducerSizing => &mut c.producer_sizings,
             WindowWork::Board => &mut c.boards,
             WindowWork::Probe => &mut c.probes,
         };
@@ -1868,6 +1888,18 @@ pub(crate) fn record_window_witness_screen_refused() {
 #[cfg(feature = "test-support")]
 pub(crate) fn record_window_witness_scope_opened_spent() {
     with_window_witness(|c| c.scopes_opened_spent += 1);
+}
+
+/// CR 601.2g: `copies` whole-state copies settled against the copy budget.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_window_witness_copies(copies: u64) {
+    with_window_witness(|c| c.copies += copies);
+}
+
+/// CR 601.2g: one pass over the whole position to identify it.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_window_witness_identity_pass() {
+    with_window_witness(|c| c.identity_passes += 1);
 }
 
 #[cfg(feature = "test-support")]

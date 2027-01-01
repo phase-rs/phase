@@ -67430,7 +67430,7 @@ fn a_window_cost_proof_answers_only_its_own_board_and_manual_window() {
         .expect("a cost");
     let manual = || ActivationLifeWindow::for_payment_mode(P0, automaton, CastPaymentMode::Manual);
 
-    let _scope = window_witness_snapshot_scope(state);
+    let scope = window_witness_snapshot_scope(state);
     assert!(
         can_pay_ability_cost_now(state, P0, automaton, &cost, Some(index), &manual()),
         "the Altar's window pays the {{1}}"
@@ -67467,21 +67467,43 @@ fn a_window_cost_proof_answers_only_its_own_board_and_manual_window() {
         window_cost_proven(state, &key),
         "the first board's proof still stands"
     );
-    // The proof is bound to the board position and revision, so an untouched
-    // clone of the same revision (such as the server's `post_state` snapshot)
-    // reuses the proof without re-searching, while a later revision or altered
-    // board does not alias it.
+    // The proof is bound to the board position and revision, so a snapshot
+    // opened on an untouched clone of the same revision (such as the server's
+    // `post_state`) reuses the proof without re-searching, while one opened on
+    // a later revision or an altered board does not alias it.
     let copy = state.clone();
     assert!(
-        window_cost_proven(&copy, &key),
-        "an identical clone at the same revision shares the board's proof"
+        !window_cost_proven(&copy, &key),
+        "inside a snapshot only its own board reads the memo"
     );
+    drop(scope);
+    let scope = window_witness_snapshot_scope(&copy);
     assert!(
-        can_pay_ability_cost_now(&copy, P0, automaton, &cost, Some(index), &manual()),
-        "the identical clone reuses the proved Altar window"
+        window_cost_proven(&copy, &key),
+        "a snapshot of an identical clone at the same revision shares the proof"
+    );
+    drop(scope);
+    let mut recolored = state.clone();
+    recolored
+        .objects
+        .get_mut(&automaton)
+        .expect("the Automaton")
+        .chosen_attributes
+        .push(ChosenAttribute::Color(ManaColor::Green));
+    let mut other_color = recolored.clone();
+    other_color
+        .objects
+        .get_mut(&automaton)
+        .expect("the Automaton")
+        .chosen_attributes[0] = ChosenAttribute::Color(ManaColor::Red);
+    assert_ne!(
+        window_board_key(&recolored),
+        window_board_key(&other_color),
+        "boards that differ only in a chosen color are not one board"
     );
     let mut next_revision = state.clone();
     next_revision.state_revision += 1;
+    let _scope = window_witness_snapshot_scope(&next_revision);
     assert!(
         !window_cost_proven(&next_revision, &key),
         "a newer state revision does not inherit an older revision's proof"

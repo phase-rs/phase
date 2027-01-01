@@ -4335,11 +4335,8 @@ fn usable_mana_ability_net(
             // credited, so the per-outcome production is sized without it.
             let mut production = mana_abilities::ability_from_mana_production(ability);
             production.cost = None;
-            let activation_cost = if capacity_use == CapacityUse::ActivationWindow {
-                0
-            } else {
-                mana_abilities::mana_sub_cost_of(&ability.cost).map_or(0, |cost| cost.mana_value())
-            };
+            let activation_cost =
+                mana_abilities::mana_sub_cost_of(&ability.cost).map_or(0, |cost| cost.mana_value());
             let repeated_type_bonus =
                 taps_for_mana_repeated_type_bonus(state, object_id, controller);
             #[expect(clippy::disallowed_methods, reason = "mana capacity search")]
@@ -4363,11 +4360,8 @@ fn usable_mana_ability_net(
         let shape = reveal_then_mana_shape(ability)?;
         let gross =
             reveal_then_mana_gross(state, object_id, controller, ability, &shape, casting_spell);
-        let activation_cost = if capacity_use == CapacityUse::ActivationWindow {
-            0
-        } else {
-            mana_abilities::mana_sub_cost_of(&ability.cost).map_or(0, |cost| cost.mana_value())
-        };
+        let activation_cost =
+            mana_abilities::mana_sub_cost_of(&ability.cost).map_or(0, |cost| cost.mana_value());
         let repeated_type_bonus = taps_for_mana_repeated_type_bonus(state, object_id, controller);
         return Some(net_with_repeated_type_bonus(
             gross,
@@ -5174,36 +5168,118 @@ pub(crate) fn window_consumable_mana_abilities(
         .collect()
 }
 
-/// CR 601.2g + CR 605.3b: whether a mana ability of `controller`'s permanents
-/// adds an amount read from the board, which the window's own activations can
-/// change: Deathbloom Ritualist's "{T}: Add X mana of any one color, where X is
-/// the number of creature cards in your graveyard" adds more once Ashnod's
-/// Altar has sacrificed a creature. A capacity read now is then no bound on
-/// the window. An amount the ability's cost announces (Calciform Pools'
-/// "Remove X storage counters") is sized by the largest announceable X.
-pub(crate) fn has_board_sized_mana_ability(state: &GameState, controller: PlayerId) -> bool {
-    state.battlefield.iter().any(|&object_id| {
-        state
+/// CR 601.2g: how far the board a payment window opens on bounds the mana it
+/// could make ([`window_mana_bound`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WindowManaBound {
+    /// The player controls no mana ability only a window could activate.
+    NoWindowProducer,
+    /// Some mana ability can make more than the opening board shows, so only
+    /// activating it tells.
+    Unbounded,
+    /// The opening board bounds it: the permanents with a mana ability, each to
+    /// be sized ([`mana_capacity_matching`]).
+    OpeningBoard(Vec<ObjectId>),
+}
+
+/// CR 605.3a + CR 106.6 + CR 107.6: whether the board a payment window opens on
+/// bounds the mana `controller` could make in it, read in one pass that copies
+/// no board. It does unless one of the mana abilities
+///
+/// * converts mana (Manaforge Cinder's "{1}: Add {B} or {R}." turns floating
+///   mana the activation may not spend into mana it may, once per activation);
+/// * has an untap-symbol cost (Pili-Pala's "{2}, {Q}"), paid again each time
+///   another ability taps its source (Grand Architect);
+/// * has a cost that sacrifices, exiles or discards, which can remove a static
+///   that blocks another producer (Phyrexian Tower sacrificing Collector Ouphe
+///   unlocks Sol Ring in the same window); or
+/// * adds an amount that is read as it resolves ([`mana_amount_reads_board`]).
+///
+/// One whose own cost is not payable yet counts too: the window's earlier
+/// activations can pay for it.
+pub(crate) fn window_mana_bound(state: &GameState, controller: PlayerId) -> WindowManaBound {
+    let mut window_producer = false;
+    let mut unbounded = false;
+    let mut producers = Vec::new();
+    for &object_id in &state.battlefield {
+        let Some(obj) = state
             .objects
             .get(&object_id)
             .filter(|obj| obj.zone == Zone::Battlefield && obj.controller == controller)
-            .is_some_and(|obj| {
-                obj.abilities.iter().any(|ability| {
-                    is_payment_mana_ability(ability)
-                        && mana_amount_reads_board(state, controller, object_id, ability)
-                })
+        else {
+            continue;
+        };
+        let mut produces = false;
+        for ability in obj.abilities.iter() {
+            if player_choice_mana_ability_shape(ability) {
+                window_producer = true;
+                unbounded |= mana_abilities::mana_sub_cost_of(&ability.cost).is_some()
+                    || cost_has_component(&ability.cost, |component| {
+                        matches!(
+                            component,
+                            AbilityCost::Untap
+                                | AbilityCost::Sacrifice(_)
+                                | AbilityCost::Exile { .. }
+                                | AbilityCost::Discard { .. }
+                        )
+                    });
+            }
+            if is_payment_mana_ability(ability) {
+                produces = true;
+                unbounded |= mana_amount_reads_board(state, controller, object_id, ability);
+            }
+        }
+        if produces {
+            producers.push(object_id);
+        }
+    }
+    match (window_producer, unbounded) {
+        (false, _) => WindowManaBound::NoWindowProducer,
+        (true, true) => WindowManaBound::Unbounded,
+        (true, false) => WindowManaBound::OpeningBoard(producers),
+    }
+}
+
+/// CR 601.2g + CR 605.3a: whether some mana ability only a payment window could
+/// activate ([`player_choice_mana_abilities_for_payment`]) is ready on `state`,
+/// so a window has a first activation. Judged by the window's own screen, which
+/// copies no board; one that is ready here may still fail when activated.
+pub(crate) fn has_ready_window_mana_ability(state: &GameState, controller: PlayerId) -> bool {
+    let gates = mana_abilities::ManaActivationGates::compute(state);
+    player_choice_mana_abilities_for_payment(state, controller).any(|(object_id, idx)| {
+        state
+            .objects
+            .get(&object_id)
+            .and_then(|obj| obj.abilities.get(idx))
+            .is_some_and(|ability| {
+                player_choice_mana_ability_passes_screen(
+                    state, controller, object_id, idx, ability, &gates,
+                )
             })
     })
 }
 
-/// Whether one mana ability's amount is read from the board
-/// ([`has_board_sized_mana_ability`]).
+/// CR 601.2g + CR 605.3b: whether one mana ability adds an amount that is read
+/// as it resolves, which the window's own activations can change: Deathbloom
+/// Ritualist's "{T}: Add X mana of any one color, where X is the number of
+/// creature cards in your graveyard" adds more once Ashnod's Altar has
+/// sacrificed a creature. A capacity read now is then no bound on the window. An
+/// amount the ability's cost announces (Calciform Pools' "Remove X storage
+/// counters") is sized by the largest announceable X.
 fn mana_amount_reads_board(
     state: &GameState,
     controller: PlayerId,
     object_id: ObjectId,
     ability: &AbilityDefinition,
 ) -> bool {
+    // CR 608.2c: an instruction before the mana sets its amount (Empowered
+    // Autogenerator's charge counter, Metalworker's reveal), so the amount is
+    // known only on a board where that instruction has been performed.
+    if crate::types::ability::inline_mana_preamble(ability).is_some()
+        || reveal_then_mana_shape(ability).is_some()
+    {
+        return true;
+    }
     let Effect::Mana { produced, .. } = &*ability.effect else {
         return false;
     };

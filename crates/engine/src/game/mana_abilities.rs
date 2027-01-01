@@ -3686,13 +3686,18 @@ pub(super) fn advance_mana_ability_activation(
                 {
                     // CR 605.3a + CR 117.1d + CR 601.2g via CR 602.2b: the player
                     // may activate other mana abilities to pay this one's mana
-                    // cost; the window opens only when such an ability exists.
-                    if !super::mana_sources::has_activatable_player_choice_mana_ability_for_payment(
-                        state,
-                        pending.player,
-                        Some(pending.source_id),
-                        Some(&activation_ctx),
-                    ) {
+                    // cost; the window opens only when such an ability exists. A
+                    // payment window's search activates those itself first, so on
+                    // its copy the ability is just not payable yet, and asking
+                    // whether one exists would copy the board for each producer.
+                    if state.unasked_mana_tail == Some(UnaskedManaTail::PaymentWindowSearch)
+                        || !super::mana_sources::has_activatable_player_choice_mana_ability_for_payment(
+                            state,
+                            pending.player,
+                            Some(pending.source_id),
+                            Some(&activation_ctx),
+                        )
+                    {
                         return Err(EngineError::ActionNotAllowed(
                             "Cannot pay mana cost for mana ability".to_string(),
                         ));
@@ -5557,11 +5562,20 @@ pub(crate) fn handle_mana_ability_pay_amount(
 /// one that can no longer be completed is reversed alone, and what it was paying for goes on
 /// (CR 734.2). `EngineError::ActivationReversed` is not reused: it restores the state from before
 /// the submitted action, which would undo a mana ability completed in that action (CR 605.3b).
+///
+/// On a payment window search's copy ([`search_payment_window_on_copy`]) an activation that goes
+/// back to nothing but priority is not reversed: the search drops the copy, so the error is
+/// returned as it is and the position to go back to is never copied.
 pub(super) fn continue_mana_ability_activation(
     state: &mut GameState,
     pending: PendingManaAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    if state.unasked_mana_tail == Some(UnaskedManaTail::PaymentWindowSearch)
+        && matches!(pending.resume, ManaAbilityResume::Priority)
+    {
+        return advance_mana_ability_activation(state, pending, events);
+    }
     let before = state.clone();
     let events_before = events.len();
     let (player, source_id, place) = (pending.player, pending.source_id, pending.chain_place());
@@ -6304,7 +6318,7 @@ fn resolve_mana_ability_sub_chain(
             prompt
         });
     let enclosing_unasked = state.unasked_mana_tail;
-    let on_search_copy = enclosing_unasked == Some(UnaskedManaTail::Search);
+    let on_search_copy = enclosing_unasked.is_some_and(UnaskedManaTail::on_search_copy);
     if !on_search_copy && resolution_mode == ManaAbilityCostResolutionMode::AutoResolved {
         state.unasked_mana_tail = Some(UnaskedManaTail::AutomaticPayment);
     }
@@ -6523,6 +6537,12 @@ impl OtherOuterWork {
 /// further copy from it.
 pub(crate) fn follow_mana_tails_on_copy(copy: &mut GameState) {
     copy.unasked_mana_tail = Some(UnaskedManaTail::Search);
+}
+
+/// CR 601.2g + CR 605.3b: [`follow_mana_tails_on_copy`] for a copy that only the search of a
+/// payment window reads ([`UnaskedManaTail::PaymentWindowSearch`]).
+pub(super) fn search_payment_window_on_copy(copy: &mut GameState) {
+    copy.unasked_mana_tail = Some(UnaskedManaTail::PaymentWindowSearch);
 }
 
 /// CR 605.3b: [`activate_mana_ability`] on a search's copy of the game

@@ -7316,6 +7316,23 @@ fn add_distinct_bodies(scenario: &mut GameScenario) {
     }
 }
 
+/// The most state copies one step of window work makes before the next charge
+/// settles them: a board, what its activation copies and its payment dry run.
+const COPIES_PER_STEP: u64 = 8;
+
+/// Window work stayed within one board's cumulative budget: its charged units,
+/// and every whole-state copy it really made, wherever the engine made it.
+fn within_budget(counters: &perf_counters::WindowWitnessSearchCounters) -> bool {
+    counters.charged() <= MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64
+        && counters.copies <= MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64 + COPIES_PER_STEP
+}
+
+/// Window work ran one board's budget out, in units or in copies.
+fn ran_out(counters: &perf_counters::WindowWitnessSearchCounters) -> bool {
+    counters.charged() == MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64
+        || counters.copies >= MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64
+}
+
 /// CR 601.2g (#10190 security review): one priority enumeration's manual
 /// offers share ONE window-search budget. Each Azure Mage's mana leg holds
 /// {U} and the only window producer is Ashnod's Altar (colorless), so the
@@ -7334,8 +7351,6 @@ fn one_legal_action_snapshot_bounds_the_window_witness_work() {
     add(&mut scenario, P0, "Ashnod's Altar", Zone::Battlefield);
     add_distinct_bodies(&mut scenario);
     let runner = build(scenario);
-    let budget = MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64;
-    let clone_budget = MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64;
 
     perf_counters::reset();
     let (actions, _, by_object) = legal_actions_full(runner.state());
@@ -7346,15 +7361,11 @@ fn one_legal_action_snapshot_bounds_the_window_witness_work() {
          until the budget refused more ({counters:?}), so the cap below is not vacuous"
     );
     assert!(
-        counters.charged() <= budget,
+        within_budget(&counters),
         "all window work of one enumeration is bounded by one shared budget ({counters:?})"
     );
     assert!(
-        counters.boards + counters.probes <= clone_budget,
-        "whole-state clones + probes are capped at {clone_budget} ({counters:?})"
-    );
-    assert!(
-        counters.charged() == budget || counters.boards + counters.probes == clone_budget,
+        ran_out(&counters),
         "reach-guard: the snapshot exhausted its cumulative budget or clone cap ({counters:?})"
     );
     for &mage in &mages {
@@ -7434,19 +7445,17 @@ fn one_candidate_batch_bounds_the_window_witness_work() {
     let _judged = FilterPipeline::default_pipeline().apply(runner.state(), candidates);
     let counters = perf_counters::window_witness_search_snapshot();
 
-    let budget = MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64;
-    let clone_budget = MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64;
     assert!(
         counters.boards > 0 && counters.probes > 0 && counters.refusals > 0,
         "reach-guard: the batch's manual verdicts ran the witness search across \
          the board until the budget refused more ({counters:?})"
     );
     assert!(
-        counters.charged() <= budget && counters.boards + counters.probes <= clone_budget,
+        within_budget(&counters),
         "one candidate batch's window work and clones are bounded ({counters:?})"
     );
     assert!(
-        counters.charged() == budget || counters.boards + counters.probes == clone_budget,
+        ran_out(&counters),
         "reach-guard: the batch exhausted the shared cap ({counters:?})"
     );
 }
@@ -7516,14 +7525,12 @@ fn snapshot_validation_keeps_a_proven_manual_offer_after_the_budget_is_spent() {
     let counters = perf_counters::window_witness_search_snapshot();
     let raw_validation_clones = perf_counters::snapshot().raw_validation_state_clones;
 
-    let budget = MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64;
-    let clone_budget = MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64;
     assert!(
-        counters.charged() <= budget && counters.boards + counters.probes <= clone_budget,
+        within_budget(&counters),
         "generation + validation stayed within the cumulative budget and clone cap ({counters:?})"
     );
     assert!(
-        counters.charged() == budget || counters.boards + counters.probes == clone_budget,
+        ran_out(&counters),
         "reach-guard: generation spent the snapshot's whole budget or clone cap ({counters:?})"
     );
     assert!(
@@ -7585,14 +7592,12 @@ fn a_spent_snapshot_turns_later_offers_away_before_any_window_work() {
         fewer.screens_refused > 0,
         "reach-guard: the readiness passes refused the tapped Drum ({fewer:?})"
     );
-    let budget = MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64;
-    let clone_budget = MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64;
     assert!(
-        fewer.charged() <= budget && fewer.boards + fewer.probes <= clone_budget,
+        within_budget(&fewer),
         "window work and clones stayed within the cumulative cap ({fewer:?})"
     );
     assert!(
-        fewer.charged() == budget || fewer.boards + fewer.probes == clone_budget,
+        ran_out(&fewer),
         "reach-guard: the budget or clone cap ran out ({fewer:?})"
     );
     assert_eq!(
@@ -7601,16 +7606,21 @@ fn a_spent_snapshot_turns_later_offers_away_before_any_window_work() {
             more.setup_passes,
             more.readiness_passes,
             more.boards,
-            more.probes
+            more.probes,
+            more.copies,
+            more.identity_passes
         ),
         (
             fewer.charged(),
             fewer.setup_passes,
             fewer.readiness_passes,
             fewer.boards,
-            fewer.probes
+            fewer.probes,
+            fewer.copies,
+            fewer.identity_passes
         ),
-        "forty more offers after the budget ran out did no setup or traversal \
+        "forty more offers after the budget ran out did no setup, traversal, state \
+         copy or pass to identify the board \
          ({fewer:?} vs {more:?})"
     );
     assert!(
@@ -7627,6 +7637,156 @@ fn a_spent_snapshot_turns_later_offers_away_before_any_window_work() {
         "validation reused the Automaton's proof structurally without falling back \
          to RawValidation clone-and-apply simulation"
     );
+}
+
+/// A producer board of the copy-accounting test: the permanents beside the
+/// activations, and the activations' own card.
+struct AccountedBoard {
+    producers: &'static [&'static str],
+    /// `true` for Greeds ("{B}, Pay 2 life: Draw a card."), `false` for Azure
+    /// Mages ("{3}{U}: Draw a card.").
+    greeds: bool,
+}
+
+/// CR 601.2g + CR 601.2h (#10190 review F1): the budget pays for the state
+/// copies window work really makes, not for the ones its search asks for. The
+/// copies are counted where `GameState` is copied, apart from the budget's own
+/// books. On each board, everything `legal_actions_full` or a cold block-reason
+/// read-out copies beyond judging each activation once for the automatic payer
+/// is in those books, up to a constant that doubling the activations does not
+/// change. The books stay within the budget, and the board is identified as
+/// often for eighty activations as for forty.
+///
+/// The boards reach each place a copy was made off the books: a sacrifice's cost
+/// answer (Ashnod's Altar), the preamble of a mana ability projected to size it
+/// (Empowered Autogenerator), a reveal projected the same way (Metalworker), a
+/// screen that refuses every route (Springleaf Drum), and the life witness
+/// (Pristine Talisman at one life).
+#[test]
+fn every_state_copy_of_the_window_is_paid_for_and_none_grows_with_the_offers() {
+    let boards = [
+        AccountedBoard {
+            producers: &["Ashnod's Altar"],
+            greeds: false,
+        },
+        AccountedBoard {
+            producers: &["Ashnod's Altar", "Empowered Autogenerator"],
+            greeds: false,
+        },
+        AccountedBoard {
+            producers: &["Empowered Autogenerator"],
+            greeds: false,
+        },
+        AccountedBoard {
+            producers: &["Metalworker"],
+            greeds: false,
+        },
+        AccountedBoard {
+            producers: &["Springleaf Drum"],
+            greeds: false,
+        },
+        AccountedBoard {
+            producers: &["Pristine Talisman", "Pristine Talisman"],
+            greeds: true,
+        },
+    ];
+    let state_copies = || perf_counters::take_cost_snapshot().state_copies;
+    for board in &boards {
+        let measure = |count: usize| {
+            let mut scenario = scenario_at_main();
+            if board.greeds {
+                scenario.with_life(P0, 1);
+            }
+            let sources: Vec<ObjectId> = if board.greeds {
+                (0..count)
+                    .map(|_| add(&mut scenario, P0, "Greed", Zone::Battlefield))
+                    .collect()
+            } else {
+                add_azure_mages(&mut scenario, count)
+            };
+            let producers: Vec<ObjectId> = board
+                .producers
+                .iter()
+                .map(|name| add(&mut scenario, P0, name, Zone::Battlefield))
+                .collect();
+            // An artifact card for Metalworker's reveal.
+            add(&mut scenario, P0, "Pristine Talisman", Zone::Hand);
+            add_distinct_bodies(&mut scenario);
+            let mut runner = build(scenario);
+            untap_and_settle(&mut runner, &producers);
+            let state = runner.state();
+
+            // The automatic payer's verdicts, which every surface makes once
+            // per activation with or without a window.
+            let before = state_copies();
+            for &source in &sources {
+                assert!(!engine::game::casting::can_activate_ability_now(
+                    state, P0, source, 0
+                ));
+            }
+            let automatic = state_copies() - before;
+
+            let books = |surface: &dyn Fn()| {
+                perf_counters::reset();
+                let before = state_copies();
+                surface();
+                let copies = state_copies() - before;
+                let counters = perf_counters::window_witness_search_snapshot();
+                assert!(
+                    within_budget(&counters),
+                    "{:?} x{count}: {counters:?}",
+                    board.producers
+                );
+                let elsewhere = (copies as i64) - (counters.copies as i64) - (automatic as i64);
+                (elsewhere, counters.identity_passes, counters)
+            };
+            let offers = books(&|| {
+                legal_actions_full(state);
+            });
+            // A read-out on a position no offer was judged on, as when another
+            // thread builds the message.
+            let mut cold = state.clone();
+            cold.state_revision += 1;
+            let read_out = books(&|| {
+                let reasons = engine::ai_support::activation_block_reasons(&cold);
+                assert!(
+                    sources.iter().all(|source| reasons.contains_key(source)),
+                    "{:?}: every activation is reported unpayable",
+                    board.producers
+                );
+            });
+            (offers, read_out)
+        };
+        let (offers, read_out) = measure(40);
+        let (more_offers, more_read_out) = measure(80);
+        assert!(
+            offers.2.copies > 0,
+            "reach-guard: {:?} made the window copy the state ({:?})",
+            board.producers,
+            offers.2
+        );
+        if board.greeds {
+            assert!(
+                read_out.2.copies > 0,
+                "reach-guard: the read-out built a life witness ({:?})",
+                read_out.2
+            );
+        }
+        for (surface, fewer, more) in [
+            ("offers", &offers, &more_offers),
+            ("read-out", &read_out, &more_read_out),
+        ] {
+            assert_eq!(
+                (fewer.0, fewer.1),
+                (more.0, more.1),
+                "{:?} {surface}: (copies off the books, passes to identify the board) must not \
+                 grow with the activations ({:?} vs {:?})",
+                board.producers,
+                fewer.2,
+                more.2
+            );
+        }
+    }
 }
 
 /// CR 118.3 + CR 601.2g (#10190 security review): the server computes the "can't
@@ -7677,19 +7837,18 @@ fn the_block_reason_read_out_bounds_the_window_witness_work() {
             combined.boards,
             combined.probes,
             combined.charged(),
-            combined.refusals
+            combined.copies
         ),
         (
             offer_counters.boards,
             offer_counters.probes,
             offer_counters.charged(),
-            offer_counters.refusals
+            offer_counters.copies
         ),
         "display read-out must add zero manual-window work to the response path ({offer_counters:?} -> {combined:?})"
     );
     assert!(
-        combined.charged() <= MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64
-            && combined.boards + combined.probes <= MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64,
+        within_budget(&combined),
         "combined response-path work stays within the cumulative budget and clone cap ({combined:?})"
     );
     let reported = |id: ObjectId, index: usize| {
@@ -7744,10 +7903,14 @@ fn activations_refused_before_the_search_draw_on_the_snapshot_budget() {
             counters.setup_passes,
             counters.readiness_passes,
             counters.boards,
-            counters.probes
         ),
-        (0, 0, 0, 0),
+        (0, 0, 0),
         "each route was refused before the search set up or built a board"
+    );
+    assert_eq!(
+        (counters.probes, counters.copies),
+        (tomes.len() as u64, tomes.len() as u64),
+        "each Tome's manual verdict dry-runs its cost once, and pays for that copy"
     );
     assert!(
         counters.charged() <= MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64,
@@ -7895,9 +8058,18 @@ fn a_producer_after_sixteen_distinct_ones_still_funds_the_window() {
         "reach: sixteen distinct Cinders are listed before the Altar"
     );
 
+    perf_counters::reset();
     assert_eq!(
         offered_payment_modes(&runner, book, index),
         vec![CastPaymentMode::Manual]
+    );
+    // A Cinder that can't be paid yet costs its own copies only. Asking, for
+    // each, whether another producer could fund it copied the state once more
+    // for every other Cinder.
+    let counters = perf_counters::window_witness_search_snapshot();
+    assert!(
+        counters.boards >= 16 && counters.copies <= 4 * counters.boards,
+        "the copies are linear in the producers tried ({counters:?})"
     );
 
     let waiting_for = activate_index(&mut runner, book, index, CastPaymentMode::Manual);
@@ -9069,8 +9241,8 @@ fn several_state_updates_bound_cumulative_window_witness_work() {
         "Automaton remains offered on the later priority update"
     );
     assert!(
-        cumulative.boards + cumulative.probes <= 2 * clone_budget,
-        "cumulative clones+probes across 5 server responses (2 P0 revisions + 1 P1 + 2 refreshes) \
+        cumulative.copies <= 2 * (clone_budget + COPIES_PER_STEP),
+        "cumulative state copies across 5 server responses (2 P0 revisions + 1 P1 + 2 refreshes) \
          must stay within 2x the small clone cap ({cumulative:?})"
     );
     assert!(
@@ -9086,8 +9258,6 @@ fn several_state_updates_bound_cumulative_window_witness_work() {
 #[test]
 fn semantic_owner_validation_shares_window_proof_without_recomputing() {
     let (runner, automaton, index, mages) = spent_snapshot_board(40);
-    let clone_budget = MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64;
-    let work_budget = MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64;
 
     perf_counters::reset();
     let validated =
@@ -9100,7 +9270,7 @@ fn semantic_owner_validation_shares_window_proof_without_recomputing() {
         "reach-guard: semantic-owner validation shared the spent outer scope ({counters:?})"
     );
     assert!(
-        counters.charged() <= work_budget && counters.boards + counters.probes <= clone_budget,
+        within_budget(&counters),
         "semantic-owner generation + validation stayed within one cumulative budget ({counters:?})"
     );
     assert!(
