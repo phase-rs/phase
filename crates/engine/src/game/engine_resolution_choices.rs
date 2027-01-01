@@ -1811,6 +1811,8 @@ pub(crate) struct ResolutionCastOffer {
     /// How the resolution goes on if the card isn't cast. Kept in a permission on the
     /// card, which the departure can take away.
     cleanup: crate::types::ability::ResolutionCastCleanup,
+    /// The same offer as a window, for another player to answer.
+    window: Option<FreeCastWindowResume>,
     /// CR 109.5: whether the offer is the resolving spell's own "you may cast", so it
     /// belongs to whoever controls that spell.
     belongs_to_spell: bool,
@@ -1834,41 +1836,49 @@ fn resolving_spell_controller(
 
 /// The [`ResolutionCastOffer`] that is open now, if any.
 pub(crate) fn capture_resolution_cast_offer(state: &GameState) -> Option<ResolutionCastOffer> {
-    let (player, hit_card, cleanup) = if let Some(window) =
-        FreeCastWindowResume::from_open_window(&state.waiting_for)
+    if let Some(window) = FreeCastWindowResume::from_open_window(&state.waiting_for) {
+        let cleanup = window.resolution_request().cleanup;
+        return Some(ResolutionCastOffer {
+            player: window.controller,
+            hit_card: None,
+            belongs_to_spell: resolving_spell_controller(state, cleanup.source_id)
+                == Some(window.controller),
+            cleanup,
+            window: Some(window),
+        });
+    }
+    let (player, hit_card, permission_index) = if let Some((hit_card, permission_index)) =
+        casting::resolution_owned_election_permission(state, &state.waiting_for)
     {
-        (window.controller, None, window.resolution_request().cleanup)
+        (
+            state.waiting_for.acting_player()?,
+            hit_card,
+            permission_index,
+        )
     } else {
-        let (player, hit_card, permission_index) = if let Some((hit_card, permission_index)) =
-            casting::resolution_owned_election_permission(state, &state.waiting_for)
-        {
-            (
-                state.waiting_for.acting_player()?,
-                hit_card,
-                permission_index,
-            )
-        } else {
-            let owner = *state.live_pending_cast_owners().first()?;
-            let pending = state
-                .pending_cast_at(owner)
-                .filter(|pending| pending.activation_ability_index.is_none())?;
-            (
-                pending.ability.controller,
-                pending.object_id,
-                pending.casting_permission_index?,
-            )
-        };
-        let card_id = state.objects.get(&hit_card)?.card_id;
-        let cleanup =
-            casting::resolution_cast_cleanup(state, player, hit_card, card_id, permission_index)
-                .ok()??
-                .clone();
-        (player, Some(hit_card), cleanup)
+        let owner = *state.live_pending_cast_owners().first()?;
+        let pending = state
+            .pending_cast_at(owner)
+            .filter(|pending| pending.activation_ability_index.is_none())?;
+        (
+            pending.ability.controller,
+            pending.object_id,
+            pending.casting_permission_index?,
+        )
     };
+    let card = state.objects.get(&hit_card)?;
+    let cleanup =
+        casting::resolution_cast_cleanup(state, player, hit_card, card.card_id, permission_index)
+            .ok()??
+            .clone();
     Some(ResolutionCastOffer {
         player,
-        hit_card,
+        hit_card: Some(hit_card),
         belongs_to_spell: resolving_spell_controller(state, cleanup.source_id) == Some(player),
+        window: FreeCastWindowResume::from_permission(
+            card,
+            card.casting_permissions.get(permission_index.0)?,
+        ),
         cleanup,
     })
 }
@@ -1881,9 +1891,9 @@ pub(crate) fn capture_resolution_cast_offer(state: &GameState) -> Option<Resolut
 ///   now (CR 109.5), so the window opens again for that player, with the casts and
 ///   mana value the departed player left. A cast they had not finished is undone: its
 ///   permission and choices went with them (`retire_resolution_cast_permissions` and
-///   `abandon_pending_casts` in `elimination.rs`), and the card is offered again.
-///   An offer of one specific card (Knowledge Exploitation) is not made again, but the
-///   spell's other instructions are its controller's too.
+///   `abandon_pending_casts` in `elimination.rs`), and the card is offered again. An
+///   offer of one specific card (Knowledge Exploitation) becomes a window over that
+///   card. The spell's other instructions are its controller's too.
 /// - Its player left with the resolving object: the offer ends with them.
 /// - Its player is still here, but the card left with its owner. It can't be cast, so
 ///   the offer is settled as if its player had declined, and the resolution goes on.
@@ -1903,6 +1913,7 @@ pub(crate) fn settle_resolution_cast_offer_after_departure(
         player,
         hit_card,
         cleanup,
+        window,
         belongs_to_spell,
     }) = offer
     else {
@@ -1919,11 +1930,27 @@ pub(crate) fn settle_resolution_cast_offer_after_departure(
             return Ok(DepartureSettlement::NotSettled);
         };
         effects::rebind_departed_controllers_instructions(state);
-        let Some(window) = FreeCastWindowResume::from_success_action(cleanup.success_action) else {
-            return Ok(DepartureSettlement::NotSettled);
-        };
-        match window.after_departure(controller, &departed) {
-            Some(window) => window.reoffer_or_finish(state, events),
+        match window.and_then(|window| window.after_departure(controller, &departed)) {
+            Some(window) => {
+                // CR 400.2: a library card offered to the departed player (Knowledge
+                // Exploitation's find) is shown to the player it is offered to now.
+                let hidden: Vec<ObjectId> = window
+                    .member_pool
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        state
+                            .objects
+                            .get(id)
+                            .is_some_and(|card| card.zone == Zone::Library)
+                    })
+                    .collect();
+                if !hidden.is_empty() {
+                    state.private_look_ids = hidden;
+                    state.private_look_player = Some(controller);
+                }
+                window.reoffer_or_finish(state, events)
+            }
             None => finish_with_continuation(state, controller, events),
         }
     } else if let Some(hit_card) = hit_card {
@@ -14012,6 +14039,54 @@ impl FreeCastWindowResume {
             ResolutionCastSuccessAction::BottomMisses
             | ResolutionCastSuccessAction::RippleOfferRemaining { .. } => None,
         }
+    }
+
+    /// What `permission`, held by `card` while it is cast during a resolution, offers:
+    /// the window the cast was made from, or a window over that one card for a free
+    /// "you may cast that card". `None` for a cast with a cost, and for one whose
+    /// refusal moves cards (cascade, discover, ripple); only abilities and a player's
+    /// own library offer those.
+    fn from_permission(
+        card: &crate::game::game_object::GameObject,
+        permission: &crate::types::ability::CastingPermission,
+    ) -> Option<Self> {
+        use crate::types::ability::{
+            CastingPermission, ExileGrantCostProvenance, ResolutionCastSuccessAction,
+            ResolutionMvRejectAction,
+        };
+        let CastingPermission::ExileWithAltCost {
+            cost,
+            cost_provenance: ExileGrantCostProvenance::Alternative,
+            cast_transformed: false,
+            resolution_cleanup: Some(cleanup),
+            graveyard_replacement,
+            enters_with_modifications,
+            alt_ability_cost: None,
+            ..
+        } = permission
+        else {
+            return None;
+        };
+        if !matches!(
+            cleanup.success_action,
+            ResolutionCastSuccessAction::BottomMisses
+        ) {
+            return Self::from_success_action(cleanup.success_action.clone());
+        }
+        let only_offers_the_card = *cost == crate::types::mana::ManaCost::zero()
+            && cleanup.exiled_misses.is_empty()
+            && cleanup.reject_action == ResolutionMvRejectAction::RemainExiled
+            && cleanup.delayed_trigger_receipts.is_empty();
+        only_offers_the_card.then(|| Self {
+            controller: cleanup.face_policy.controller,
+            remaining_casts: Some(1),
+            remaining_mv_budget: None,
+            face_policy: cleanup.face_policy.clone(),
+            zones: vec![card.zone],
+            graveyard_replacement: graveyard_replacement.clone(),
+            enters_with_modifications: enters_with_modifications.clone(),
+            member_pool: vec![card.id],
+        })
     }
 
     /// CR 109.5 + CR 400.7: the same window for `controller`, without the cards of its

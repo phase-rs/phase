@@ -23,8 +23,8 @@ use engine::types::actions::{AlternativeCastDecision, CastChoice, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    AlternativeCastKeyword, CastOfferKind, CastPaymentMode, GameState, PersistedGameState,
-    PersistedRestoreFinalization, WaitingFor,
+    AlternativeCastKeyword, CastOfferKind, CastPaymentMode, CostResume, GameState,
+    PersistedGameState, PersistedRestoreFinalization, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
@@ -841,13 +841,21 @@ fn an_open_offer_ends_when_its_last_cards_leave() {
     walk(&mut runner, |state| state.active_player == P2);
 }
 
-/// `player` is choosing the form or the targets of `card`.
+/// `player` is choosing the form, the targets or the payment of `card`.
 #[track_caller]
 fn assert_announcing(runner: &GameRunner, player: PlayerId, card: ObjectId) {
     let waiting_for = &runner.state().waiting_for;
     let announcing = match waiting_for {
         WaitingFor::AlternativeCastChoice { object_id, .. } => *object_id == card,
-        WaitingFor::TargetSelection { pending_cast, .. } => pending_cast.object_id == card,
+        WaitingFor::TargetSelection { pending_cast, .. }
+        | WaitingFor::PayCost {
+            resume:
+                CostResume::SpellCost {
+                    spell: pending_cast,
+                    ..
+                },
+            ..
+        } => pending_cast.object_id == card,
         _ => false,
     };
     assert!(
@@ -893,10 +901,15 @@ fn resolve_under_p1(runner: &mut GameRunner, spell: ObjectId, commandeer: Object
 }
 
 /// Villainous Wealth under P1's control offers P1 the cards `names` of P2's library.
+/// P0 and P1 each have two Llanowar Elves, for Bone Splinters.
 fn stolen_wealth<const N: usize>(names: [&str; N]) -> (GameRunner, ObjectId, [ObjectId; N]) {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
+    library(&mut scenario, P0, []);
     let cards = library(&mut scenario, P2, names);
+    for player in [P0, P0, P1, P1] {
+        scenario.add_real_card(player, "Llanowar Elves", Zone::Battlefield, db());
+    }
     let wealth = wealth_in_hand(&mut scenario);
     let commandeer = commandeer_in_hand(&mut scenario);
     let mut runner = scenario.build();
@@ -932,20 +945,32 @@ fn times_resolved(runner: &mut GameRunner, action: GameAction, spell: ObjectId) 
 }
 
 /// CR 800.4a + CR 109.5 + CR 608.2g: P1 took P0's Villainous Wealth with Commandeer
-/// and leaves while the offer is open, or while choosing the form or the targets of
-/// a card. Nothing of P1's cast is left on that card. The spell is P0's again, so P0
+/// and leaves while the offer is open, or while choosing the form, the targets or the
+/// payment (Bone Splinters' sacrifice) of a card. Nothing of P1's cast is left on that card. The spell is P0's again, so P0
 /// may cast both cards before it finishes.
 #[test]
 fn a_stolen_spells_casts_pass_to_its_caster_when_the_thief_leaves() {
     for (first, picked) in [
         ("Combat Thresher", true),
         ("Mind Rot", true),
+        ("Bone Splinters", true),
         ("Combat Thresher", false),
     ] {
         let (mut runner, wealth, [card, bears]) = stolen_wealth([first, "Grizzly Bears"]);
         let printed = look(&runner, card);
         if picked {
             pick(&mut runner, card);
+            assert_announcing(&runner, P1, card);
+        }
+        if first == "Bone Splinters" {
+            runner
+                .choose_first_legal_target()
+                .expect("a creature to destroy");
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }),
+                "REACH: {:?}",
+                runner.state().waiting_for
+            );
             assert_announcing(&runner, P1, card);
         }
 
@@ -976,6 +1001,73 @@ fn a_stolen_spells_casts_pass_to_its_caster_when_the_thief_leaves() {
         assert_eq!((bears.zone, bears.controller), (Zone::Battlefield, P0));
         walk(&mut runner, |state| state.active_player == P2);
     }
+}
+
+/// CR 109.5 + CR 608.2g: Knowledge Exploitation finds one card in P2's library. P1, who
+/// had taken it, leaves while choosing that card's targets. P0 sees the card and may
+/// cast it or not; then P2 shuffles and the spell finishes.
+#[test]
+fn a_stolen_spells_one_card_passes_to_its_caster_when_the_thief_leaves() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let [mind_rot] = library(&mut scenario, P2, ["Mind Rot"]);
+    pool(&mut scenario, &[ManaType::Blue; 7]);
+    let exploitation = scenario.add_real_card(P0, "Knowledge Exploitation", Zone::Hand, db());
+    let commandeer = commandeer_in_hand(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(exploitation).target_player(P2).commit();
+    resolve_under_p1(&mut runner, exploitation, commandeer);
+    let cards = vec![mind_rot];
+    act(&mut runner, GameAction::SelectCards { cards });
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { .. }
+    ) {
+        act(
+            &mut runner,
+            GameAction::DecideOptionalEffect { accept: true },
+        );
+    }
+    assert_announcing(&runner, P1, mind_rot);
+    let concession = GameAction::Concede { player_id: P1 };
+    assert_eq!(times_resolved(&mut runner, concession, exploitation), 0);
+    assert_offered_to(&runner, P0, &[mind_rot], None);
+    for (viewer, sees_it) in [(P0, true), (P2, false)] {
+        let view = filter_state_for_viewer(runner.state(), viewer);
+        let named = view
+            .objects
+            .get(&mind_rot)
+            .is_some_and(|card| card.name == "Mind Rot");
+        assert_eq!(named, sees_it, "{viewer:?}");
+    }
+
+    let mut declined = reload(&runner);
+    let decline = GameAction::FreeCastWindowChoice { selection: None };
+    assert_eq!(times_resolved(&mut declined, decline, exploitation), 1);
+    assert_at_rest(&declined);
+    assert_uncast(
+        &declined,
+        mind_rot,
+        Zone::Library,
+        look(&declined, mind_rot),
+    );
+
+    pick(&mut runner, mind_rot);
+    runner
+        .choose_first_legal_target()
+        .expect("a player to discard");
+    for runner in [&declined, &runner] {
+        let spell = &runner.state().objects[&exploitation];
+        assert_eq!((spell.zone, spell.controller), (Zone::Graveyard, P0));
+        assert!(runner.state().resolving_stack_entry.is_none());
+    }
+    assert!(runner
+        .state()
+        .stack
+        .iter()
+        .any(|entry| entry.id == mind_rot && entry.controller == P0));
+    run(&mut runner);
+    assert_at_rest(&runner);
 }
 
 /// CR 800.4a + CR 400.7: a spell P1 had already cast this way is exiled when P1
