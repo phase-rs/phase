@@ -14,6 +14,7 @@ import { activateOwnGameSleeve } from "../services/gameSleeves";
  * projects their events into reactive Zustand state for the React UI.
  */
 
+import type { NavigateOptions } from "react-router";
 import { create, type StateCreator } from "zustand";
 
 import type {
@@ -685,7 +686,7 @@ interface MultiplayerDraftActions {
    * (CR 800.1 only requires more than two), so the pod's own seat list is the
    * authority, bounded by the transport's own six-seat ceiling.
    */
-  launchCommanderGame: (navigate: (path: string) => void) => Promise<void>;
+  launchCommanderGame: (navigate: (path: string, options?: NavigateOptions) => void) => Promise<void>;
   /**
    * CR 903.13a: join the Commander game this seat was invited to.
    *
@@ -5158,6 +5159,7 @@ export const useMultiplayerDraftStore = create<
       navigate(
         `/game/${localGameId}?mode=ai&difficulty=${DRAFT_BOT_AI_SEAT.difficulty}` +
           `&format=CommanderDraft&players=${view.seats.length}&match=bo1&source=multiplayer`,
+        { state: { freshAiGameId: localGameId } },
       );
       return;
     }
