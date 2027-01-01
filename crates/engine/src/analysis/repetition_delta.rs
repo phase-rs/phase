@@ -4638,6 +4638,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             forward_result: _,
             unless_pay: _,
             distribution,
+            distribution_order: _,
             distribute: _,
             player_scope: _,
             starting_with: _,

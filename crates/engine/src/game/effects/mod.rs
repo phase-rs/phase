@@ -520,7 +520,7 @@ pub fn matches_player_scope(
 
 /// CR 603.2: whether `scope` names a player through the trigger event — the
 /// scopes whose [`matches_player_scope_in_trigger_context`] arm reads the
-/// trigger event, directly, through an `AllExcept` / `AnyOf` member, or through
+/// trigger event, directly, through an `AllExcept` / `AnyOf` / `AllOf` member, or through
 /// the object filter or quantity a `ControlsCount` / `PlayerAttribute`
 /// comparison nests (Oath of Druids: "more creatures than they do").
 /// Exhaustive so a new trigger-relative scope has to be classified here.
@@ -533,7 +533,9 @@ pub(crate) fn player_scope_reads_trigger_event(scope: &PlayerFilter) -> bool {
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::DefendingPlayer => true,
         PlayerFilter::AllExcept { exclude, .. } => player_scope_reads_trigger_event(exclude),
-        PlayerFilter::AnyOf { filters } => filters.iter().any(player_scope_reads_trigger_event),
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
+            filters.iter().any(player_scope_reads_trigger_event)
+        }
         PlayerFilter::ControlsCount { filter, count, .. } => {
             crate::types::ability::filter_grammar_any(filter, nested)
                 || crate::types::ability::quantity_expr_grammar_any(count, nested)
@@ -550,6 +552,8 @@ pub(crate) fn player_scope_reads_trigger_event(scope: &PlayerFilter) -> bool {
         | PlayerFilter::OpponentDealtDamage { .. }
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        // A live combat read (CR 506.2), never the trigger event.
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
@@ -656,6 +660,22 @@ pub(crate) fn matches_player_scope_in_trigger_context(
                             stack_trigger_context,
                         )
                     }),
+                    // CR 102.1 + CR 608.2c: predicate form of the intersection — a
+                    // player matches when every member names it; an empty member
+                    // list names nobody.
+                    PlayerFilter::AllOf { filters } => {
+                        !filters.is_empty()
+                            && filters.iter().all(|f| {
+                                matches_player_scope_in_trigger_context(
+                                    state,
+                                    p.id,
+                                    f,
+                                    controller,
+                                    source_id,
+                                    stack_trigger_context,
+                                )
+                            })
+                    }
                     // CR 102.2 / CR 102.3: "opponent" is a game-topology
                     // relation, not raw player-ID inequality. In team
                     // multiplayer a teammate is neither the controller nor an
@@ -723,6 +743,11 @@ pub(crate) fn matches_player_scope_in_trigger_context(
                         enchanted_player_anchor(state, source_id).is_some_and(|enchanted| {
                             is_opponent_attacking_player(state, controller, p.id, enchanted)
                         })
+                    }
+                    // CR 506.3 + CR 508.6 + CR 506.4: live, kind-preserving; no
+                    // opponent restriction.
+                    PlayerFilter::BeingAttacked => {
+                        crate::game::combat::player_is_being_attacked(state, p.id)
                     }
                     PlayerFilter::HighestSpeed => {
                         crate::game::speed::effective_speed(state, p.id)
@@ -11285,8 +11310,11 @@ fn declined_search_quantity_ref_dependency(
         | QuantityRef::TargetObjectManaValue { filter } => {
             !information || declined_search_filter_dependency(state, filter, information, context)
         }
-        QuantityRef::TargetControllerCounter { .. } => !context
-            .is_some_and(|ability| declined_search_parent_controller_available(state, ability)),
+        // Explicit, not left to the wildcard: the `player_scope()` pre-check
+        // above is skipped when `candidate_attribute_owner` is `Some`.
+        QuantityRef::SinglePlayerCounter { player, .. } => {
+            declined_search_player_scope_dependency(state, player, context)
+        }
         // CR 123.6d + CR 608.2h: name letters require the actual live sticker subject.
         QuantityRef::NameStickerLetterCount {
             stickers:
@@ -12407,6 +12435,7 @@ fn instruction_outlives_declined_gate(
         announced_x,
         distribute,
         distribution,
+        distribution_order: _,
         target_chooser,
         target_constraints,
         force_block_attacker,
@@ -16901,6 +16930,7 @@ fn scope_keeps_scoped_whole_hand_shuffle_local(scope: &PlayerFilter) -> bool {
         | PlayerFilter::OpponentDealtDamage { .. }
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::HighestSpeed
         // Resolution-local ledgers ("… this way") and linked-exile piles.
         | PlayerFilter::ZoneChangedThisWay
@@ -16918,8 +16948,8 @@ fn scope_keeps_scoped_whole_hand_shuffle_local(scope: &PlayerFilter) -> bool {
         PlayerFilter::AllExcept { exclude, .. } => {
             scope_keeps_scoped_whole_hand_shuffle_local(exclude)
         }
-        // The union keeps the pair local only when every member does.
-        PlayerFilter::AnyOf { filters } => filters
+        // A union or an intersection keeps the pair local only when every member does.
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => filters
             .iter()
             .all(scope_keeps_scoped_whole_hand_shuffle_local),
     }
@@ -17604,6 +17634,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         multi_target: _,  // announce-time target-count bounds
         target_constraints: _, // announce-time cross-target legality
         distribution: _,  // announce-time portions
+        distribution_order: _, // announce-time portions
         distribute: _,    // announce-time division
         targets: _,       // announced targets, already resolved
         declares_chosen_group: _, // announce-time identity
@@ -19746,8 +19777,8 @@ fn bind_resolution_object_choice(
     bound.context.forwarded_result_context = Some(Box::new(result));
 }
 
-/// CR 608.2d: park `continuation` (the node the pick will be bound to) and
-/// prompt `ability`'s controller to choose exactly one of `cards`.
+/// CR 608.2d: Park the continuation and ask the ability's controller to choose
+/// one object. For a copy targeting a created object, the copy's controller chooses.
 fn park_resolution_object_choice(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -19869,6 +19900,38 @@ pub(crate) fn rebind_open_resolution_object_choice_to_live_controller(
     // CR 608.2c: a scoped placement asks that seat, even when another player
     // controls the resolving ability.
     if matches!(chain.effect, Effect::PutCounter { .. }) && chain.scoped_player.is_some() {
+        return None;
+    }
+    rebind_parked_ability_to_live_controller(state, |state| {
+        Some(
+            state
+                .active_ability_continuation_frame_mut()?
+                .pending
+                .chain
+                .as_mut(),
+        )
+    })
+}
+
+/// CR 109.5 + CR 608.2c + CR 800.4a: the remaining instructions of a spell whose
+/// recorded controller has left the game belong to the player who controls it now
+/// (a Commandeered Blackmail is its caster's again when the thief leaves). Rebinds
+/// the parked chain to that player and returns them. `None` when the recorded
+/// controller is still in the game, when the spell has no other controller still
+/// in it, for an ability (its controller is fixed), and for an instruction bound
+/// to one player of a fan-out.
+pub(crate) fn rebind_departed_controllers_instructions(state: &mut GameState) -> Option<PlayerId> {
+    let entry = state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| matches!(entry.kind, StackEntryKind::Spell { .. }))?;
+    let live = crate::game::stack::resolving_object_controller(state, entry);
+    let chain = &state.active_ability_continuation_frame()?.pending.chain;
+    if chain.source_id != entry.source_id
+        || chain.scoped_player.is_some()
+        || crate::game::players::is_alive(state, chain.controller)
+        || !crate::game::players::is_alive(state, live)
+    {
         return None;
     }
     rebind_parked_ability_to_live_controller(state, |state| {
@@ -20713,6 +20776,7 @@ fn player_filter_references_tracked_set(filter: &PlayerFilter) -> bool {
         | PlayerFilter::OpponentDealtDamage { .. }
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::OwnersOfCardsExiledBySource
@@ -20747,8 +20811,10 @@ fn player_filter_references_tracked_set(filter: &PlayerFilter) -> bool {
         PlayerFilter::AllExcept { exclude, .. } => {
             player_filter_references_tracked_set(exclude)
         }
-        // The union needs the set when any member does.
-        PlayerFilter::AnyOf { filters } => filters.iter().any(player_filter_references_tracked_set),
+        // A union or an intersection needs the set when any member does.
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
+            filters.iter().any(player_filter_references_tracked_set)
+        }
     }
 }
 
@@ -29778,15 +29844,24 @@ fn player_scope_sacrifice_step(
     })
 }
 
+/// CR 101.4b: open the prompt of the parked player-scope sacrifice, showing the
+/// chooser what the players before them chose, forced picks included. Every caller
+/// parks the carrier first; its selections are the only record of those choices.
 pub(crate) fn set_player_scope_sacrifice_waiting_for(
     state: &mut GameState,
     prompt: PlayerScopeSacrificePrompt,
     source_id: ObjectId,
 ) {
+    let mut prior_choices = crate::types::resolution::PublicZoneChoices::default();
+    if let Some(pending) = &state.pending_player_scope_sacrifice_choice {
+        for (player, cards) in &pending.selections {
+            prior_choices.extend(public_zone_choices_for_selection(state, *player, cards));
+        }
+    }
     state.set_waiting_for(player_scope_sacrifice_waiting_for(
         prompt,
         source_id,
-        Default::default(),
+        prior_choices,
     ));
 }
 
@@ -32021,7 +32096,10 @@ fn resolve_announced_damage_preview(
     let _lifecycle = super::lifecycle::enter_action_frame();
     let _capture = DamageDeliveryScope::enter(None);
     let activation = if let Some(mut cast) = board.pending_cast.take() {
-        cast.ability.distribution = Some(distribution.to_vec());
+        crate::game::ability_utils::record_announced_division(
+            &mut cast.ability,
+            distribution.to_vec(),
+        );
         if cast.activation_ability_index.is_some() {
             // CR 602.2b: the source of an activation isn't a spell and
             // doesn't change zones when the ability finishes resolving.
@@ -32052,7 +32130,10 @@ fn resolve_announced_damage_preview(
         {
             return None;
         }
-        trigger.ability.distribution = Some(distribution.to_vec());
+        crate::game::ability_utils::record_announced_division(
+            &mut trigger.ability,
+            distribution.to_vec(),
+        );
         if !super::triggers::finalize_pending_trigger_entry(&mut board, &trigger.ability) {
             return None;
         }
@@ -38259,13 +38340,26 @@ fn resolve_chain_body(
     // create anaphoric referents. Suppress tap capture when the parent
     // instruction is a PayCost effect.
     let allow_taps = !matches!(ability.effect, Effect::PayCost { .. });
-    let event_context_object =
-        parent_referent_context(state, effect_events, allow_taps, damage_records.as_deref())
-            .or_else(|| {
-                settled_discard_here
-                    .then(|| settled_discard_referent_snapshot(state))
-                    .flatten()
-            });
+    // CR 605.3a: a mana payment publishes no referent at all. A source that is
+    // sacrificed for mana would otherwise replace the object the later
+    // instructions name ("the sacrificed artifact", Transmute Artifact).
+    let mana_payment = matches!(
+        ability.effect,
+        Effect::PayCost {
+            cost: AbilityCost::Mana { .. },
+            ..
+        }
+    );
+    let event_context_object = (!mana_payment)
+        .then(|| {
+            parent_referent_context(state, effect_events, allow_taps, damage_records.as_deref())
+        })
+        .flatten()
+        .or_else(|| {
+            settled_discard_here
+                .then(|| settled_discard_referent_snapshot(state))
+                .flatten()
+        });
     // CR 608.2c + CR 614.9: the direct child reads this instruction's actual
     // delivery. Other referents and independent replacement actions stay separate.
     let damage_result = damage_records
@@ -39942,7 +40036,11 @@ fn resolve_chain_body(
             // `effect_references_tracked_set` discriminates the two: it is true
             // exactly for consumer riders (any `TrackedSet` quantity/filter
             // position or continuous-modification value, incl.
-            // `CopyTokenOf { target }`), false for producers.
+            // `CopyTokenOf { target }`), false for producers. A
+            // `ChooseFromZone` over the tracked pool is a consumer too (Hollow
+            // Specter's "If you do, that player reveals X cards ... and you
+            // choose one of them"), counted here and not in that predicate,
+            // whose other callers decide what a producer publishes.
             // A `ParentTarget`-affected grant is deliberately NOT counted as a
             // consumer rider here: `grant_affects_parent_target` is applied only
             // inside `node_or_branch_references_tracked_set`. Phase 4 did not
@@ -39954,6 +40052,13 @@ fn resolve_chain_body(
                     signal: EffectOutcomeSignal::OptionalEffectPerformed,
                 }
             ) && !effect_references_tracked_set(&sub.effect)
+                && !matches!(
+                    sub.effect,
+                    Effect::ChooseFromZone {
+                        candidate_source: ZoneChoiceCandidateSource::Tracked,
+                        ..
+                    }
+                )
             {
                 state.chain_tracked_set_id = None;
             }
@@ -40932,6 +41037,7 @@ pub(crate) fn player_scope_members(
         | PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::AnyOf { .. }
+        | PlayerFilter::AllOf { .. }
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. } => {
             // CR 608.2c + CR 109.4 + CR 608.2h: these anchors are all
@@ -40945,8 +41051,8 @@ pub(crate) fn player_scope_members(
             // unavailable). Route through the ability-aware
             // `speed_effects::players_for_filter`, then re-impose APNAP order by
             // intersecting against the apnap sequence. CR 115.1 + CR 101.4:
-            // `AnyOf` resolves every member ability-aware; `TargetPlayer` reads
-            // `ability.targets`.
+            // `AnyOf`/`AllOf` resolve every member ability-aware; `TargetPlayer`
+            // reads `ability.targets`.
             let set =
                 crate::game::effects::speed_effects::players_for_filter(state, scope, ability);
             apnap.into_iter().filter(|pid| set.contains(pid)).collect()
@@ -43951,6 +44057,14 @@ fn scoped_player_matches_filter(
         PlayerFilter::AnyOf { filters } => filters
             .iter()
             .any(|f| scoped_player_matches_filter(state, ability, candidate, f)),
+        // CR 102.1 + CR 608.2c: the intersection — every member must name the
+        // candidate; an empty member list names nobody.
+        PlayerFilter::AllOf { filters } => {
+            !filters.is_empty()
+                && filters
+                    .iter()
+                    .all(|f| scoped_player_matches_filter(state, ability, candidate, f))
+        }
         PlayerFilter::OpponentLostLife => {
             crate::game::players::is_opponent(state, controller, candidate)
                 && state
@@ -43991,6 +44105,7 @@ fn scoped_player_matches_filter(
         | PlayerFilter::OpponentDealtDamage { .. }
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
         | PlayerFilter::OwnersOfCardsExiledBySource
@@ -47185,8 +47300,11 @@ mod tests {
                     possession: PossessionAxis::Controller,
                 },
             },
-            QuantityRef::TargetControllerCounter {
+            QuantityRef::SinglePlayerCounter {
                 kind: crate::types::player::PlayerCounterKind::Poison,
+                player: PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                },
             },
         ] {
             let mut scalar = declined_search_test_ability(Effect::GainLife {
@@ -47547,6 +47665,28 @@ mod tests {
                 &QuantityRef::TrackedSetSize
             ),
             None
+        );
+    }
+
+    /// CR 810.10a: off a team format the candidate reads only its own poison
+    /// counters (the Two-Headed Giant shared total is pinned by
+    /// `candidate_player_scalar_shares_only_poison_counters_in_two_headed_giant`).
+    #[test]
+    fn candidate_poison_counter_reads_only_its_own_counters_off_a_team_format() {
+        let attr = QuantityRef::PlayerCounter {
+            kind: crate::types::player::PlayerCounterKind::Poison,
+            scope: crate::types::ability::CountScope::ScopedPlayer,
+        };
+        let mut solo_state = crate::types::game_state::GameState::new_two_player(42);
+        solo_state.players[0].poison_counters = 1;
+        assert_eq!(
+            candidate_player_scalar_with_state(&solo_state, &solo_state.players[1], P0, &attr),
+            Some(0),
+            "off a team format the opponent reads only its own counters"
+        );
+        assert_eq!(
+            candidate_player_scalar_with_state(&solo_state, &solo_state.players[0], P0, &attr),
+            Some(1)
         );
     }
 
@@ -48130,8 +48270,11 @@ mod tests {
         state.players[0].poison_counters = 1;
         state.players[1].poison_counters = 2;
         let scalar = QuantityExpr::Ref {
-            qty: QuantityRef::TargetControllerCounter {
+            qty: QuantityRef::SinglePlayerCounter {
                 kind: crate::types::player::PlayerCounterKind::Poison,
+                player: PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                },
             },
         };
         let nested = QuantityExpr::Ref {
@@ -48433,8 +48576,11 @@ mod tests {
             player: TargetFilter::Controller,
         });
         let scalar = QuantityExpr::Ref {
-            qty: QuantityRef::TargetControllerCounter {
+            qty: QuantityRef::SinglePlayerCounter {
                 kind: crate::types::player::PlayerCounterKind::Poison,
+                player: PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                },
             },
         };
         let mut child = declined_search_test_ability(Effect::GainLife {
@@ -84971,6 +85117,54 @@ mod tests {
                 "opponent without matching history must fail {filter:?}"
             );
         }
+    }
+
+    /// CR 102.1 + CR 608.2c: the decline-tail evaluator answers `AllOf` as the
+    /// intersection of its members — every member must name the candidate, and
+    /// an empty member list names nobody.
+    #[test]
+    fn scoped_player_matches_filter_all_of_is_an_intersection() {
+        let state = GameState::new_two_player(42);
+        let definition = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+        );
+        let ability = build_resolved_from_def(&definition, ObjectId(9000), PlayerId(0));
+
+        let controller_and_all = PlayerFilter::AllOf {
+            filters: vec![PlayerFilter::Controller, PlayerFilter::All],
+        };
+        assert!(scoped_player_matches_filter(
+            &state,
+            &ability,
+            PlayerId(0),
+            &controller_and_all
+        ));
+
+        let controller_and_opponent = PlayerFilter::AllOf {
+            filters: vec![PlayerFilter::Controller, PlayerFilter::Opponent],
+        };
+        for candidate in [PlayerId(0), PlayerId(1)] {
+            assert!(
+                !scoped_player_matches_filter(
+                    &state,
+                    &ability,
+                    candidate,
+                    &controller_and_opponent
+                ),
+                "disjoint members must name nobody, but named {candidate:?}"
+            );
+        }
+
+        assert!(!scoped_player_matches_filter(
+            &state,
+            &ability,
+            PlayerId(0),
+            &PlayerFilter::AllOf { filters: vec![] }
+        ));
     }
 
     /// CR 102.3 (issue #4361): in Two-Headed Giant, the caster's TEAMMATE is not

@@ -52,7 +52,7 @@ use super::oracle_nom::condition::{
     source_attacked_or_blocked_this_turn_filter,
 };
 use super::oracle_nom::condition::{
-    parse_it_copula, parse_source_counters_exist, parse_source_has_counters,
+    parse_it_copula, parse_it_has_counters, parse_source_counters_exist, parse_source_has_counters,
 };
 use super::oracle_nom::duration::parse_self_reference_subject;
 use super::oracle_nom::error::{oracle_err, OracleResult};
@@ -1916,8 +1916,9 @@ fn effect_body_introduces_defending_player(effect_lower: &str) -> bool {
     nom_primitives::scan_at_word_boundaries(effect_lower, parse_if_defending_player).is_some()
 }
 
-/// CR 508.3d + CR 608.2c: a third-person actor in an attack-with head
-/// supplies the player antecedent for the effect body.
+/// CR 508.3d + CR 608.2c: a third-person actor in an attack head ("a player
+/// attacks with ...", or a bare "a player attacks" — Norn's Decree) supplies
+/// the player antecedent for the effect body.
 fn condition_introduces_attacking_player(cond_lower: &str) -> bool {
     nom_primitives::scan_at_word_boundaries(cond_lower, |input| {
         value(
@@ -1928,7 +1929,7 @@ fn condition_introduces_attacking_player(cond_lower: &str) -> bool {
                     tag("another player"),
                     tag("an opponent"),
                 )),
-                tag(" attacks with "),
+                alt((tag(" attacks with "), terminated(tag(" attacks"), eof))),
             ),
         )
         .parse(input)
@@ -2008,6 +2009,26 @@ fn condition_introduces_target_player(cond_lower: &str) -> bool {
 
 fn condition_introduces_damage_source_controller_player(cond_lower: &str) -> bool {
     let input = cond_lower.trim_start();
+    // CR 120.1 + CR 510.2 + CR 603.2c: "one or more creatures an opponent
+    // controls deal combat damage to you" is one batched event; "that
+    // opponent" is the controller of the sources that dealt the damage. The
+    // batched head requires "one or more … deal" and the singular path below
+    // requires "deals ", so the two are disjoint.
+    if let Ok((_, head)) = all_consuming(preceded(
+        alt((tag("whenever "), tag("when "))),
+        parse_batched_damage_head,
+    ))
+    .parse(input)
+    {
+        return matches!(
+            &head.source,
+            TargetFilter::Typed(t) if t.controller == Some(ControllerRef::Opponent)
+        ) && head.source_remainder.trim().is_empty()
+            && matches!(
+                head.recipient,
+                BatchedDamageRecipient::Other(TargetFilter::Controller, _)
+            );
+    }
     let input = alt((
         value((), tag::<_, _, OracleError<'_>>("whenever ")),
         value((), tag("when ")),
@@ -2556,6 +2577,10 @@ pub(crate) fn parse_trigger_line_with_index_ir(
     effect_ctx.relative_opponent_scope = relative_opponent_scope_for_condition(&partial_def);
     effect_ctx.plural_opponent_antecedent = plural_opponent_antecedent_for_condition(&partial_def);
 
+    // CR 506.2 + CR 508.3d: an attack head names the attacking player, the
+    // player who declared the attack (Norn's Decree's "the attacking player").
+    effect_ctx.attacking_player_ref = condition_introduces_attacking_player(&cond_lower)
+        .then_some(TargetFilter::TriggeringPlayer);
     // CR 109.4 + CR 115.1 + CR 506.2: Set relative-player scope for
     // `"that player"` resolution inside the trigger effect body. The phrase lookup
     // `relative_player_scope_for_condition` is shared with the delayed-trigger split
@@ -10609,6 +10634,20 @@ fn extract_if_condition_with_card_name(
         };
     }
 
+    // CR 608.2k: after "a creature you control enters", "it" is the creature that entered.
+    // `~` and a self trigger's "it" fall through to the source reading below.
+    if head_enters_battlefield && subject_binds_it_to_event_object(dying_subject) {
+        if let Ok((rest, condition)) =
+            parse_entering_object_has_counters(&lower[leading_if_start..])
+        {
+            let consumed = lower.len() - leading_if_start - rest.len();
+            return IfExtraction::hoisted(
+                strip_condition_clause(text, leading_if_start, consumed),
+                condition,
+            );
+        }
+    }
+
     // CR 603.4 + CR 122.1: "if <source> has [quantity] [type] counter(s) on it"
     // — present-tense source-scoped counter check. Delegates the grammar to the
     // shared `parse_source_has_counters` authority (any/typed/quantified forms).
@@ -11508,6 +11547,32 @@ fn parse_entering_pt_vs_source_condition(input: &str) -> OracleResult<'_, Trigge
             origin: None,
             destination: Zone::Battlefield,
             filter: TargetFilter::Typed(TypedFilter::creature().properties(vec![prop])),
+        },
+    ))
+}
+
+/// CR 603.4 + CR 603.6a: "if it has N [kind] counters on it, " after an enters head, where
+/// "it" is the permanent that entered (Ichorplate Golem).
+fn parse_entering_object_has_counters(input: &str) -> OracleResult<'_, TriggerCondition> {
+    let (rest, (counters, minimum, maximum)) =
+        delimited(tag("if "), parse_it_has_counters, peek(tag(", "))).parse(input)?;
+    let bound = |comparator, value: u32| FilterProp::Counters {
+        counters: counters.clone(),
+        comparator,
+        count: QuantityExpr::Fixed {
+            value: value as i32,
+        },
+    };
+    let at_least = (minimum > 0).then(|| bound(Comparator::GE, minimum));
+    let at_most = maximum.map(|maximum| bound(Comparator::LE, maximum));
+    Ok((
+        rest,
+        TriggerCondition::ZoneChangeObjectMatchesFilter {
+            origin: None,
+            destination: Zone::Battlefield,
+            filter: TargetFilter::Typed(
+                TypedFilter::default().properties(at_least.into_iter().chain(at_most).collect()),
+            ),
         },
     ))
 }
@@ -17078,12 +17143,16 @@ fn trigger_object_pronoun_ref_for_condition(
 }
 
 /// CR 509.3a: a terminal intransitive "blocks" ("~ blocks", "~ attacks or
-/// blocks") — the condition names no object other than its subject. Rejects
+/// blocks") or "block" ("~ attack or block") names only its subject. Rejects
 /// "blocks a creature", "blocks or becomes blocked" and every other form with a
 /// trailing object or qualifier, because only end of input (optionally after the
 /// condition's closing comma) may follow.
 fn parse_intransitive_blocks(input: &str) -> OracleResult<'_, ()> {
-    value((), terminated(tag("blocks"), (opt(tag(",")), eof))).parse(input)
+    value(
+        (),
+        terminated(alt((tag("blocks"), tag("block"))), (opt(tag(",")), eof)),
+    )
+    .parse(input)
 }
 
 /// CR 509.3c + CR 608.2k: the object a bare-pronoun pin names, where the pinned
@@ -19661,7 +19730,17 @@ fn try_parse_event(
     // (bare), High-Rise Sawjack (filtered). CR 509.3b: capture the
     // "a <filter> creature" attacker-side qualifier so a filtered "blocks"
     // trigger fires only against a matching attacker.
-    if let Ok((after_blocks, _)) = tag::<_, _, OracleError<'_>>("blocks").parse(rest) {
+    // Plural names use "block" in the split "attack or block" event. Require
+    // a terminal self event so an aggregate like "one or more creatures block"
+    // cannot acquire per-blocker semantics.
+    if let Ok((after_blocks, _)) = alt((
+        value((), tag("blocks")),
+        verify(parse_intransitive_blocks, |_| {
+            matches!(subject, TargetFilter::SelfRef)
+        }),
+    ))
+    .parse(rest)
+    {
         // CR 509.3e: a minimum blocked-creature count is part of the event,
         // not the source's permission to block additional creatures.
         // Keep recognized but unrepresentable counts terminally unsupported.

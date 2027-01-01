@@ -4171,11 +4171,30 @@ impl ResolvedCoinBranches {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcceptedCounterPlacement {}
 
+/// CR 400.7 + CR 601.2d: which target each share of [`ResolvedAbility::distribution`]
+/// belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DivisionOrder {
+    /// Each share names its recipient and no more: the recipients aren't one per target
+    /// of the node, or an earlier version saved it.
+    #[default]
+    ByRecipient,
+    /// One share per target, in target order. The position tells two shares apart when
+    /// both name one object that left, came back and was chosen again.
+    ByTarget,
+}
+
+impl DivisionOrder {
+    fn is_by_recipient(&self) -> bool {
+        matches!(self, Self::ByRecipient)
+    }
+}
+
 /// Runtime ability data passed to effect handlers at resolution time.
 ///
 /// Serde goes through the derived implementation (`remote = "Self"`) plus the
 /// hand-written `Deserialize` below, which normalizes and validates the target
-/// occurrence pins and coin-branch correspondence of every decoded node —
+/// occurrence pins, division and coin-branch correspondence of every decoded node —
 /// whatever owner holds it (stack, resolution frames, pending casts, prompts) —
 /// before any reader sees it. Legacy unbound coin branches are never inferred.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -4516,6 +4535,9 @@ pub struct ResolvedAbility {
     /// Each entry maps a target to its assigned portion. Read at resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distribution: Option<Vec<(TargetRef, u32)>>,
+    /// CR 400.7 + CR 601.2d: which target each share of `distribution` belongs to.
+    #[serde(default, skip_serializing_if = "DivisionOrder::is_by_recipient")]
+    pub distribution_order: DivisionOrder,
     /// CR 601.2d + CR 603.3d: Unassigned division metadata carried from the
     /// definition until this stack object's targets and portions are announced.
     /// Distinct from `distribution`, which stores the completed assignment.
@@ -4794,6 +4816,9 @@ impl<'de> Deserialize<'de> for ResolvedAbility {
         ability
             .normalize_decoded_target_pins()
             .map_err(de::Error::custom)?;
+        ability
+            .normalize_decoded_division()
+            .map_err(de::Error::custom)?;
         // CR 702.21a: a ward trigger saved before the modifier recorded its
         // origin decodes as a printed "unless" cost.
         if ability.is_ward_counter() {
@@ -4913,6 +4938,7 @@ impl PartialEq for ResolvedAbility {
             forward_result: a_forward_result,
             unless_pay: a_unless_pay,
             distribution: a_distribution,
+            distribution_order: a_distribution_order,
             distribute: a_distribute,
             player_scope: a_player_scope,
             starting_with: a_starting_with,
@@ -5004,6 +5030,7 @@ impl PartialEq for ResolvedAbility {
             forward_result: b_forward_result,
             unless_pay: b_unless_pay,
             distribution: b_distribution,
+            distribution_order: b_distribution_order,
             distribute: b_distribute,
             player_scope: b_player_scope,
             starting_with: b_starting_with,
@@ -5100,6 +5127,7 @@ impl PartialEq for ResolvedAbility {
             && a_forward_result == b_forward_result
             && a_unless_pay == b_unless_pay
             && a_distribution == b_distribution
+            && a_distribution_order == b_distribution_order
             && a_distribute == b_distribute
             && a_player_scope == b_player_scope
             && a_starting_with == b_starting_with
@@ -5690,6 +5718,7 @@ impl ResolvedAbility {
             forward_result: false,
             unless_pay: None,
             distribution: None,
+            distribution_order: DivisionOrder::default(),
             distribute: None,
             player_scope: None,
             starting_with: None,

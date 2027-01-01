@@ -308,6 +308,7 @@ fn rewrite_resolved_ability(
         copy_count_status: _,
         forward_result: _,
         distribution: _,
+        distribution_order: _,
         distribute: _,
         starting_with: _,
         chosen_x: _,
