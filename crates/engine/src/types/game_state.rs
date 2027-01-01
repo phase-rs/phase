@@ -53770,6 +53770,13 @@ impl GameState {
     /// record.
     pub(crate) fn reset_resolved_rules_journal(&mut self) {
         self.resolved_rules_journal = Default::default();
+        self.mark_mana_pools_unverified();
+    }
+
+    /// CR 106.4 + CR 118.3a: the journal no longer vouches for any live pool's
+    /// pips, so every pool is marked unverified and the next payment entry
+    /// (`restamp_pool_pip_ids`) re-journals each retained unit's producer.
+    pub(crate) fn mark_mana_pools_unverified(&mut self) {
         for player in &mut self.players {
             player.mana_pool.mark_unverified();
         }

@@ -818,6 +818,7 @@
     "connection": "Connection Error",
     "incompatible": "This draft is incompatible with your protocol version.",
     "unreadable": "This saved draft cannot be read, so it cannot be resumed.",
+    "ending": "This draft is still being closed. Try again shortly.",
     "recoverySave": "Could not save draft recovery details",
     "selectSetFirst": "Select a set first.",
     "displayNameRequired": "Enter a display name.",

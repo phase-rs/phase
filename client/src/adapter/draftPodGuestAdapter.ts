@@ -127,6 +127,8 @@ export class DraftPodGuestAdapter {
   private _currentView: DraftPlayerView | null = null;
   private recoveryFailure: DraftGuestRecoveryFailure | null = null;
   private disposed = false;
+  /** How the seat itself ended, once it has. Closing the transport alone ends no seat and leaves this null. */
+  private seatEnd: "acknowledged" | "terminal" | null = null;
 
   onEvent(listener: DraftPodGuestEventListener): () => void {
     this.listeners.push(listener);
@@ -554,6 +556,8 @@ export class DraftPodGuestAdapter {
     preserveRecovery = true,
     onDisconnected = "dispose",
   }: { preserveRecovery?: boolean; onDisconnected?: "dispose" | "retain" } = {}): Promise<DraftPodGuestDisposeOutcome> {
+    // A seat that has already ended has no leave left to send or to keep.
+    if (!preserveRecovery && this.seatEnd) return this.seatEnd;
     const guest = this.guest;
     if (!preserveRecovery && onDisconnected === "retain"
         && (!guest || (!guest.isRecoveryRevoked && guest.hasNoLeaveSession))) {
@@ -565,10 +569,11 @@ export class DraftPodGuestAdapter {
     if (guest) {
       if (preserveRecovery || guest.isRecoveryRevoked || guest.hasNoLeaveSession) {
         guest.dispose();
-        if (!preserveRecovery && guest.isRecoveryRevoked) outcome = "terminal";
+        if (guest.isRecoveryRevoked) this.seatEnd = "terminal";
+        if (!preserveRecovery && this.seatEnd) outcome = this.seatEnd;
       } else {
         await guest.leave();
-        outcome = "acknowledged";
+        outcome = this.seatEnd = "acknowledged";
       }
       this.guest = null;
     }
