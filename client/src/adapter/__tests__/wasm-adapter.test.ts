@@ -1557,7 +1557,7 @@ describe("WasmAdapter", () => {
       expect(failure).toBeInstanceOf(EngineRestoreRefusal);
     });
 
-    it("types a fallback continuation refusal after restore by the engine's code", async () => {
+    it("tags a fallback continuation refusal after restore as a restore refusal", async () => {
       mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
       await adapter.initialize();
       const message = "Player-resource change is not representable for player PlayerId(0)";

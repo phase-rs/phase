@@ -144,10 +144,12 @@ export function GameSetupPage() {
     setPileFormat(selectedFormat);
     setPile(DEFAULT_PILE_CHOICE);
   }
-  const [setupError, setSetupError] = useState<string | null>(() => {
-    const state = location.state as { setupError?: string } | null;
-    return state?.setupError ?? null;
-  });
+  // Read from the current history entry on every render: Back and Forward
+  // between two setup entries keep this page mounted.
+  const [clearedErrorKey, setClearedErrorKey] = useState<string | null>(null);
+  const setupError = clearedErrorKey === location.key
+    ? null
+    : (location.state as { setupError?: string } | null)?.setupError ?? null;
 
   // Preferences (persisted)
   const lastFormat = usePreferencesStore((s) => s.lastFormat);
@@ -217,7 +219,7 @@ export function GameSetupPage() {
       setMatchType("Bo1");
       setLastMatchType("Bo1");
     }
-    setSetupError(null);
+    setClearedErrorKey(location.key);
   }
 
   function handleHordeDeckChange(deck: ChallengeDeck) {

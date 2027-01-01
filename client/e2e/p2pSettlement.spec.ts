@@ -128,6 +128,49 @@ test("a repeated resume refusal lets the second Back leave the game", async ({ p
   await expect(page.getByRole("heading", { name: "Home" })).toBeVisible();
 });
 
+test("each setup history entry shows and clears its own resume refusal", async ({ page }) => {
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
+  await page.goto(proofUrl);
+  await page.waitForFunction(() => Reflect.has(globalThis, "openLocalResumeProof"));
+  await page.evaluate(async () => {
+    await Reflect.get(globalThis, "openLocalResumeProof")("engine", "unrecognized ability record");
+  });
+  await page.getByRole("button", { name: "Resume saved game", exact: true }).click();
+
+  const first = page.getByText(
+    "Could not restore saved game: Failed to deserialize GameState: invalid ability usage key: unrecognized ability record",
+    { exact: true },
+  );
+  const second = page.getByText("The saved game could not be read.", { exact: true });
+  await expect(first).toBeVisible();
+
+  // Back retries the game, which now fails for another reason.
+  await page.evaluate(() => Reflect.get(globalThis, "failLocalResumeReads")());
+  await page.goBack();
+  await expect(page).toHaveURL("http://127.0.0.1:4174/setup");
+  await expect(second).toBeVisible();
+  await expect(first).toHaveCount(0);
+
+  await page.goForward();
+  await expect(first).toBeVisible();
+  await expect(second).toHaveCount(0);
+  await page.goBack();
+  await expect(second).toBeVisible();
+  await expect(first).toHaveCount(0);
+
+  // Choosing a format clears this entry's reason only, and the choice stays.
+  await page.getByRole("button", { name: /^Format:/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /^Standard/ }).click();
+  await expect(second).toHaveCount(0);
+  await page.goForward();
+  await expect(first).toBeVisible();
+  await expect(page.getByRole("button", { name: /Format.*Standard/ })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("button", { name: /Format.*Standard/ })).toBeVisible();
+  await expect(first).toHaveCount(0);
+  await expect(second).toHaveCount(0);
+});
+
 test("local continuation refusal shows on setup, keeps the save, and the same deck starts a normal launch", async ({ page }) => {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
   await page.goto(proofUrl);

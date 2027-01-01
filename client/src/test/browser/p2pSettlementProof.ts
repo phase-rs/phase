@@ -337,15 +337,19 @@ Reflect.set(globalThis, "openLocalResumeProof", async (
   let expectedSave = saved;
   const read = IDBObjectStore.prototype.get;
   Reflect.set(globalThis, "restoreLocalResumeReads", () => { IDBObjectStore.prototype.get = read; });
+  const failReads = () => {
+    IDBObjectStore.prototype.get = function (this: IDBObjectStore, key) {
+      if (key === GAME_KEY_PREFIX + gameId) throw new Error("Saved game temporarily unavailable");
+      return read.call(this, key);
+    };
+  };
+  Reflect.set(globalThis, "failLocalResumeReads", failReads);
   if (failure === "engine") {
     expectedSave = structuredClone(saved);
     Reflect.set(persistedGameStateView(expectedSave), "activated_abilities_this_turn", { [invalidAbilityKey]: 1 });
     await saveResumableGameStrict(gameId, expectedSave);
   } else if (failure === "storage") {
-    IDBObjectStore.prototype.get = function (this: IDBObjectStore, key) {
-      if (key === GAME_KEY_PREFIX + gameId) throw new Error("Saved game temporarily unavailable");
-      return read.call(this, key);
-    };
+    failReads();
   }
 
   const gameUrl = failure === "continuation"

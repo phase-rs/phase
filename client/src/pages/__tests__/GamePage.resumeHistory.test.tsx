@@ -243,6 +243,9 @@ function HomeScreen() {
   );
 }
 
+// Stands in for GameSetupPage, reading the reason from the current entry as the
+// page does. That the real page shows and clears it per entry is proven in
+// e2e/p2pSettlement.spec.ts, not here.
 function SetupScreen() {
   const location = useLocation();
   const setupError = (location.state as { setupError?: string } | null)?.setupError ?? "";
@@ -552,8 +555,8 @@ describe("GamePage — failed resume history", () => {
     expect((await expectGameScreen(GAME1_ID)).setupError).toBe("");
   });
 
-  // Row 11. REVERT-FAILING: keep the module-level failed-resume keying or omit
-  // the POP replace and the second game's Back leaves the wrong entry.
+  // Row 11. REVERT-FAILING: drop the replace on POP (always push) and the
+  // second game's Back leaves the wrong entry.
   it("row 11: a second game opened after a failed one follows its own history", async () => {
     const router = renderHistory(["/"]);
     await expectHomeScreen();
