@@ -1,11 +1,12 @@
 /// <reference lib="dom" />
 // Game states for the phone-layout spec, built from the serialized adapter contracts and loaded through the
 // shipped "Load Game State" UI into the real WASM engine. Names, costs, types, stats and Oracle text are the
-// printed ones; the typed ability arrays are left empty because these states exist to be laid out, not played.
-// The one exception is Courser of Kruphix, taken whole from the engine's committed card export.
+// printed ones; the typed ability arrays are left empty.
+// The exceptions are Courser of Kruphix, Ravenous Chupacabra and the cast of `castBolt`, taken from the engine's
+// committed card export.
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
-import { type GameState, type PersistedGameState, persistedGameStateView } from "../src/adapter/types";
+import { type CardType, type GameState, type ManaCost, type PersistedGameState, persistedGameStateView } from "../src/adapter/types";
 
 function readJson(path: string): Record<string, unknown> {
   const value: unknown = JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
@@ -45,6 +46,14 @@ const spell = (name: string, core: string, generic: number, shards: string[], or
   name, mana_cost: { type: "Cost", generic, shards }, card_type: { supertypes: [], core_types: [core], subtypes: [] },
   power: null, toughness: null, loyalty: null, defense: null, oracle_text, ...noAbilities,
 });
+
+/** Taken whole from the engine's committed card export, for its parsed entrance trigger. */
+const chupacabra = JSON.parse(readFileSync(new URL("../../crates/engine/tests/fixtures/integration_cards/r.jsonl", import.meta.url), "utf8")
+  .split("\n").find((line) => line.startsWith('{"key":"ravenous chupacabra",'))!).card as {
+  name: string; mana_cost: ManaCost; card_type: CardType; power: { value: number }; toughness: { value: number };
+  triggers: object[]; keywords: string[];
+};
+
 export const database = {
   island: land("Island", ["Island"], "({T}: Add {U}.)"),
   forest: land("Forest", ["Forest"], "({T}: Add {G}.)"),
@@ -61,6 +70,7 @@ export const database = {
   "cryptic command": spell("Cryptic Command", "Instant", 1, ["Blue", "Blue", "Blue"], "Choose two —\n• Counter target spell.\n• Return target permanent to its owner's hand.\n• Tap all creatures your opponents control.\n• Draw a card."),
   "sol ring": spell("Sol Ring", "Artifact", 1, [], "{T}: Add {C}{C}."),
   "courser of kruphix": courser,
+  "ravenous chupacabra": chupacabra,
 };
 type Key = keyof typeof database;
 const BOARD_CREATURES: Key[] = ["serra angel", "grizzly bears", "llanowar elves", "savannah lions", "mother of runes", "birds of paradise"];
@@ -207,10 +217,45 @@ export async function openScene(page: Page, scene: PhoneScene, seats: number, la
   await openSave(page, JSON.stringify(sceneState(scene, seats)), layout, preferences);
 }
 
+/** A card of the engine's committed card export, with its parsed abilities. */
+const exported = (file: string, key: string) => (JSON.parse(readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${file}.jsonl`, import.meta.url), "utf8")
+  .split("\n").find((line) => line.startsWith(`{"key":"${key}",`))!) as { card: { abilities: object[] } }).card;
+
+/** The four-seat board, with Lightning Bolt cast from hand in the real engine: the target prompt and its targets are the engine's. */
+export async function castBolt(page: Page): Promise<void> {
+  const cards = { "lightning bolt": exported("l", "lightning bolt"), mountain: exported("m", "mountain") };
+  const { state } = buildState(4);
+  const objects = state.objects as Record<number, object>;
+  const parsed = (key: keyof typeof cards) => ({ abilities: cards[key].abilities, base_abilities: cards[key].abilities });
+  // Seat 0's Bolt in hand, and its untapped Mountain to pay for it.
+  objects[900] = objectFor("lightning bolt", 900, 0, "Hand", parsed("lightning bolt"));
+  objects[102] = objectFor("mountain", 102, 0, "Battlefield", parsed("mountain"));
+  // The app reads the cards again from the card database when it loads a save, so they are there too.
+  await openSave(page, JSON.stringify(state), "auto", {}, { ...database, ...cards });
+  await page.getByRole("button", { name: /^View full hand/ }).first().tap();
+  await page.locator('[data-drawer-card="900"]').tap();
+  await expect.poll(async () => (await savedGame(page)).waiting_for.type).toBe("TargetSelection");
+}
+
+/** One pass from resolving a real creature spell whose entrance asks for a target. */
+export async function openChupacabraScene(page: Page): Promise<void> {
+  const { state } = buildState(2);
+  const id = 940;
+  const { keywords, triggers } = chupacabra;
+  const source = objectFor("ravenous chupacabra", id, 0, "Stack", {
+    keywords, base_keywords: keywords, trigger_definitions: triggers, base_trigger_definitions: triggers,
+  });
+  const stack = [{ id, source_id: id, controller: 0, kind: { type: "Spell", data: { card_id: id, actual_mana_spent: 4, casting_variant: "Normal" } } }];
+  await openSave(page, JSON.stringify({
+    ...state, objects: { ...(state.objects as object), [id]: source }, stack, next_object_id: 1000,
+    priority_passes: [1], priority_pass_count: 1,
+  }));
+}
+
 /** Load a saved game through the same UI. */
-export async function openSave(page: Page, save: string, layout: "auto" | "split" = "auto", preferences: object = {}): Promise<void> {
+export async function openSave(page: Page, save: string, layout: "auto" | "split" = "auto", preferences: object = {}, cards: object = database): Promise<void> {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: cards }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
