@@ -40820,8 +40820,8 @@ fn lose_this_ability_does_not_displace_the_total_or_keyword_removals() {
     assert!(scan_loss_enumeration("has this ability").is_empty());
 }
 
-/// CR 113.10b: a bare family name in a loss list removes the whole family; a
-/// keyword named with its quality stays that keyword.
+/// CR 113.10b: a bare family name in a loss list becomes a `Kind` operand; a
+/// keyword named with its quality becomes a `Concrete` operand.
 #[test]
 fn lost_keyword_families_lower_to_kind_operands() {
     let removed = |text: &str| -> Vec<KeywordMatch> {
@@ -40864,6 +40864,41 @@ fn lost_keyword_families_lower_to_kind_operands() {
     assert!(!humility
         .iter()
         .any(|m| matches!(m, ContinuousModification::RemoveKeyword { .. })));
+}
+
+/// A keyword written in full in a printed loss clause keeps its concrete
+/// operand, and a loss never takes the implied cost that a grant supplies.
+#[test]
+fn lost_keywords_written_in_full_stay_concrete() {
+    for (word, keyword) in [
+        // Mystic Decree: "All creatures lose flying and islandwalk."
+        ("flying", Keyword::Flying),
+        ("islandwalk", Keyword::Landwalk("Island".to_string())),
+        // Ageless Sentinels: "it loses defender"
+        ("defender", Keyword::Defender),
+        // Shadowspear: "lose hexproof and indestructible until end of turn"
+        ("hexproof", Keyword::Hexproof),
+        ("indestructible", Keyword::Indestructible),
+        // Old Way Phyrexian: "Creatures you control with toxic lose toxic and gain infect."
+        ("toxic", Keyword::Toxic(1)),
+        // Cephalid Snitch: "loses protection from black until end of turn"
+        (
+            "protection from black",
+            Keyword::Protection(ProtectionTarget::Color(ManaColor::Black)),
+        ),
+    ] {
+        assert_eq!(
+            map_lost_keyword(word),
+            Some(KeywordMatch::Concrete(keyword)),
+            "{word}"
+        );
+    }
+    // No printed card loses these three; the nearest loss of a keyword with a
+    // parameter is Cephalid Snitch. `map_keyword` still supplies the cost of a grant.
+    for word in ["flashback", "embalm", "harmonize"] {
+        assert!(map_keyword(word).is_some(), "{word}");
+        assert_eq!(map_lost_keyword(word), None, "{word}");
+    }
 }
 
 /// Lithoform Blight: "Enchanted land loses all land types and abilities and

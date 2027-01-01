@@ -752,15 +752,17 @@ pub enum KeywordKind {
     Unknown,
 }
 
-/// What an effect names when it names a keyword ability: one keyword as
-/// printed, or the whole family.
+/// What an effect names when it names a keyword ability: one typed keyword, or
+/// the whole family.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KeywordMatch {
     /// The whole family, whatever the quality, cost or land type of each
     /// instance ("protection", "ward", "all landwalk abilities"). CR 113.10b:
     /// an effect that removes an ability removes all instances of it.
     Kind(KeywordKind),
-    /// One keyword as printed. Serializes as the bare `Keyword`.
+    /// One typed keyword, with any payload the text gave it. Each consumer decides
+    /// whether the payload takes part in the match; keyword removal ignores it.
+    /// Serializes as the bare `Keyword`.
     #[serde(untagged)]
     Concrete(Keyword),
 }

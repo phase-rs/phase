@@ -1318,10 +1318,35 @@ fn parse_keyword_parameter(input: &str) -> OracleResult<'_, &str> {
     .parse(input)
 }
 
+/// Keyword family names that `Keyword::bare_parameterized_kind` cannot reach.
+/// Augment and hexproof parse to a concrete unit keyword, awaken's empty
+/// parameter does not parse, and the printed name of a protection or landwalk
+/// ability varies with its quality or land type (CR 702.16a, CR 702.14a).
+fn parse_named_keyword_family(input: &str) -> OracleResult<'_, KeywordKind> {
+    alt((
+        value(KeywordKind::Augment, tag("augment")),
+        value(KeywordKind::Hexproof, tag("hexproof")),
+        value(KeywordKind::Awaken, tag("awaken")),
+        value(KeywordKind::Protection, tag("protection")),
+        value(KeywordKind::Landwalk, tag("landwalk")),
+    ))
+    .parse(input)
+}
+
+/// The family a bare, lowercase keyword name stands for, whatever the parameter
+/// of each instance. This is the single authority for family names; each clause
+/// that reads one decides which families it supports. `None` for a name that
+/// neither table reads, such as "toxic" or "morph" (see
+/// [`Keyword::bare_parameterized_kind`]).
+pub fn keyword_family_kind(name: &str) -> Option<KeywordKind> {
+    all_consuming(parse_named_keyword_family)
+        .parse(name)
+        .ok()
+        .map(|(_, kind)| kind)
+        .or_else(|| Keyword::bare_parameterized_kind(name))
+}
+
 fn parse_keyword_match(text: &str) -> Option<KeywordMatch> {
-    // Keywords the `Keyword::bare_parameterized_kind` rule below cannot reach.
-    // Augment and hexproof parse to a concrete unit keyword, and awaken's empty
-    // parameter does not parse.
     // CR 702.11d + CR 702.11e: a "hexproof from [quality]" ability is a
     // hexproof ability, so effects looking for a card with hexproof (Mwonvuli
     // Beast Tracker) or allowing a creature with hexproof to be targeted as
@@ -1329,17 +1354,16 @@ fn parse_keyword_match(text: &str) -> Option<KeywordMatch> {
     // `Hexproof` and `HexproofFrom(_)`. Route unqualified `"hexproof"` to
     // `KeywordKind::Hexproof`, leaving concrete `WithKeyword` branches (such as
     // Kathril's bare hexproof counter) concrete.
-    if let Ok((_, kind)) = all_consuming(alt((
-        value(
-            KeywordKind::Augment,
-            tag::<_, _, OracleError<'_>>("augment"),
-        ),
-        value(KeywordKind::Hexproof, tag("hexproof")),
-        value(KeywordKind::Awaken, tag("awaken")),
-    )))
-    .parse(text)
-    {
-        return Some(KeywordMatch::Kind(kind));
+    if let Ok((_, kind)) = all_consuming(parse_named_keyword_family).parse(text) {
+        return match kind {
+            // CR 702.16a + CR 702.14a: a selector declines these two names.
+            // `parse_leading_keyword_match` tries shorter prefixes, so accepting
+            // them would read "protection from red" as bare protection and leave
+            // the quality unread, and would read the "landwalk" of "with landwalk
+            // abilities" (Staff of the Ages).
+            KeywordKind::Protection | KeywordKind::Landwalk => None,
+            kind => Some(KeywordMatch::Kind(kind)),
+        };
     }
 
     let keyword = Keyword::from_str(text).ok()?;
@@ -1725,7 +1749,8 @@ mod tests {
     /// A keyword whose kind is shared with other abilities, or that has a variant
     /// with a kind of its own (CR 702.37b megamorph, CR 702.49d commander
     /// ninjutsu), has no exact kind-level test, and enchant needs its parameter,
-    /// so none of them matches by kind.
+    /// so none of them matches by kind. Protection and landwalk are families the
+    /// selector declines.
     #[test]
     fn keywords_without_an_exact_kind_do_not_match_by_kind() {
         assert!(matches!(
@@ -1736,12 +1761,34 @@ mod tests {
             "level up",
             "emerge",
             "protection",
+            "landwalk",
             "morph",
             "ninjutsu",
             "enchant",
             "enchant creature",
         ] {
             assert!(parse_keyword_match(name).is_none(), "{name}");
+        }
+    }
+
+    /// One lookup names every family the loss clause supports. The "with
+    /// [keyword]" selector declines protection and landwalk, so it never reads
+    /// "protection from red" as bare protection.
+    #[test]
+    fn keyword_family_kind_names_families_the_selector_declines() {
+        for (name, expected) in [
+            ("protection", Some(KeywordKind::Protection)),
+            ("landwalk", Some(KeywordKind::Landwalk)),
+            ("ward", Some(KeywordKind::Ward)),
+            ("hexproof", Some(KeywordKind::Hexproof)),
+            ("protection from black", None),
+            ("islandwalk", None),
+            ("flying", None),
+        ] {
+            assert_eq!(keyword_family_kind(name), expected, "{name}");
+        }
+        for text in ["protection from red", "landwalk abilities"] {
+            assert!(parse_leading_keyword_match(text).is_none(), "{text}");
         }
     }
 

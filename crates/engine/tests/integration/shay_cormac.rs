@@ -151,35 +151,45 @@ fn assert_ward_prompt(runner: &GameRunner) {
     );
 }
 
-/// CR 113.10b + CR 702.16b + CR 702.16j: "lose protection" removes
-/// protection from every quality.
+/// CR 113.10b + CR 702.16b + CR 702.16g + CR 702.16j: "lose protection" removes
+/// every protection ability, including both of Mirran Crusader's ("protection
+/// from black and from green").
 #[test]
 fn protection_of_every_quality_is_lost() {
     let mut scenario = at(Phase::PreCombatMain);
     let (shay, murder) = add_default_board(&mut scenario);
-    let protected = ["White Knight", "Mirran Crusader", "Progenitus"]
-        .map(|name| add_card(&mut scenario, P1, name, Zone::Battlefield));
-    let bears = add_card(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let beast_within = add_card(&mut scenario, P0, "Beast Within", Zone::Hand);
+    // Two Forests: one may pay for Shay Cormac's ability.
+    add_lands(&mut scenario, P0, ManaColor::Green, 2);
+    let creatures = [
+        "Grizzly Bears",
+        "White Knight",
+        "Mirran Crusader",
+        "Progenitus",
+    ]
+    .map(|name| add_card(&mut scenario, P1, name, Zone::Battlefield));
+    let [bears, knight, _, _] = creatures;
     let mut runner = scenario.build();
 
-    let before = legal_targets(&mut runner, murder);
-    assert!(before.contains(&bears));
-    for id in protected {
-        assert!(!before.contains(&id), "protected before the activation");
-    }
+    let targetable = |runner: &mut GameRunner, spell: ObjectId| -> Vec<ObjectId> {
+        let targets = legal_targets(runner, spell);
+        creatures
+            .into_iter()
+            .filter(|id| targets.contains(id))
+            .collect()
+    };
+
+    // Black Murder, then green Beast Within.
+    assert_eq!(targetable(&mut runner, murder), [bears]);
+    assert_eq!(targetable(&mut runner, beast_within), [bears, knight]);
 
     activate_shay(&mut runner, shay);
 
-    let after = legal_targets(&mut runner, murder);
-    for id in protected {
-        assert!(
-            after.contains(&id),
-            "{} must have lost protection",
-            runner.state().objects[&id].name
-        );
-    }
-    runner.cast(murder).target_object(protected[0]).resolve();
-    assert_eq!(zone(&runner, protected[0]), Zone::Graveyard);
+    assert_eq!(targetable(&mut runner, murder), creatures);
+    assert_eq!(targetable(&mut runner, beast_within), creatures);
+
+    runner.cast(murder).target_object(knight).resolve();
+    assert_eq!(zone(&runner, knight), Zone::Graveyard);
 }
 
 /// CR 702.21a: "lose ward" removes ward whatever its cost.

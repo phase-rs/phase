@@ -51155,10 +51155,14 @@ pub enum ContinuousModification {
     AddKeyword {
         keyword: Keyword,
     },
-    /// CR 113.10 + CR 113.10b + CR 613.1f: the affected object loses every
-    /// instance of the named keyword ability. `KeywordMatch::Kind` names a whole
-    /// family ("loses protection"); `Concrete` names one keyword as printed.
-    /// CR 702.11e: losing hexproof also removes each "hexproof from [quality]".
+    /// CR 113.10 + CR 113.10b + CR 613.1f: the affected object loses the named
+    /// keyword. `KeywordMatch::Kind` removes a whole family ("loses
+    /// protection"). `Concrete` removes every keyword of the operand's `Keyword`
+    /// variant and does not compare the payload, so "loses protection from
+    /// black" also removes protection from other qualities, which is wider than
+    /// the printed text.
+    /// CR 702.11d + CR 702.11e: bare hexproof also removes each "hexproof from
+    /// [quality]". `game::keywords::keyword_matches_removal` decides the match.
     RemoveKeyword {
         keyword: KeywordMatch,
     },
