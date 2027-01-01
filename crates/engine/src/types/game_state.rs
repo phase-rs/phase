@@ -30298,6 +30298,11 @@ pub enum PersistedRestoreError {
     /// that could have created it and refers to the tokens created with it.
     #[error("RESTORE_INCOMPATIBLE_TOKEN_CREATOR: This saved game was made by an earlier version of the game that did not record which permanent created each token. A permanent in this game affects only the tokens created with it, and the save does not show whether token {object_id:?} is one of them, so the game cannot be continued. Load a save from before that token was created or start a new game.")]
     LegacyTokenCreatorNotRestorable { object_id: ObjectId },
+    /// CR 607.2c: a save of the same writers holds an ability that refers to the
+    /// tokens created with its source, already waiting or resolving, and does not
+    /// show which object that is or how much of the instruction was followed.
+    #[error("RESTORE_INCOMPATIBLE_TOKEN_CREATOR: This saved game was made by an earlier version of the game that did not record which permanent created each token. An ability of {source_id:?} that affects only the tokens created with its source is already waiting or resolving, and the save does not show which tokens those are, so the game cannot be continued. Load a save from before that ability triggered or start a new game.")]
+    LegacyCreatedTokenAbilityNotRestorable { source_id: ObjectId },
     /// CR 608.2c + CR 603.2c: a discard instruction paused at a replacement
     /// choice by a writer that did not record who owns its trigger
     /// occurrence. Resuming it would either merge it with the next written
@@ -30687,20 +30692,20 @@ impl PreparedPersistedGameState {
         // CR 607.2c: like the tap counts, decided on both boards once the callback
         // has installed the current "created with" abilities.
         if let Some(unattributed) = &self.unattributed_tokens {
-            crate::game::exile_links::refuse_unknown_token_creators(
-                &state,
+            crate::game::exile_links::settle_created_token_readers(
+                &mut state,
                 unattributed,
                 card_db.as_deref(),
             )?;
         }
         if let Some((checkpoint, unattributed)) = state
             .payment_transaction
-            .as_deref()
-            .and_then(|transaction| transaction.recovered.as_deref())
+            .as_deref_mut()
+            .and_then(|transaction| transaction.recovered.as_deref_mut())
             .zip(self.checkpoint_unattributed_tokens.as_ref())
         {
-            crate::game::exile_links::refuse_unknown_token_creators(
-                &checkpoint.state,
+            crate::game::exile_links::settle_created_token_readers(
+                &mut checkpoint.state,
                 unattributed,
                 card_db.as_deref(),
             )?;
@@ -40964,13 +40969,14 @@ declare_game_state! {
     pub next_continuous_effect_id: u64,
     /// CR 607.2c + CR 702.140e: for each merge effect of a mutated permanent, by
     /// continuous effect id, the `copied_slot`s of the triggers its surviving
-    /// component supplies; every other slot belongs to another component. Written by
+    /// component supplies, without those its component only has as a copy of another
+    /// pile's rider; every other slot belongs to another component. Written by
     /// `merge::record_survivor_triggers`, read by `merge::linked_characteristic_set`.
     ///
     /// Kept after the effect ends: an ability that names it can still be waiting to
     /// resolve. Effect ids are never reused, so an entry is never read for another effect.
     #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_ord_map")]
-    pub merge_survivor_triggers: im::OrdMap<u64, std::ops::Range<usize>>,
+    pub merge_survivor_triggers: im::OrdMap<u64, Vec<usize>>,
     /// CR 116.2c: monotone allocator for [`EndEffectGroupId`]. Starts at 1, so
     /// `0` is never a valid group. A resolution that allocates a group and then
     /// installs zero continuous effects (a false `StaticCondition`) simply burns
@@ -82907,6 +82913,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             PersistedRestoreError::LegacyPendingCastNotRestorable("reason".into()),
             PersistedRestoreError::AmbiguousLegacyDamageHistory { object_id },
             PersistedRestoreError::LegacyTokenCreatorNotRestorable { object_id },
+            PersistedRestoreError::LegacyCreatedTokenAbilityNotRestorable {
+                source_id: object_id,
+            },
             PersistedRestoreError::AmbiguousLegacyHandSizeOrder { emblem: object_id },
             PersistedRestoreError::MissingResolutionMetadata,
             PersistedRestoreError::OwnerlessPostReplacementDispatch,
@@ -83839,7 +83848,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     fn loop_states_equal_ignores_the_merge_survivor_record() {
         let a = GameState::new_two_player(7);
         let mut b = a.clone();
-        b.merge_survivor_triggers.insert(3, 1..2);
+        b.merge_survivor_triggers.insert(3, vec![1]);
 
         assert!(a == b, "manual PartialEq excludes the merge record");
         assert!(loop_states_equal(
@@ -97879,7 +97888,7 @@ mod client_unread_journal_tests {
             }],
         );
         state.object_counter_placement_count_this_turn.insert(id, 1);
-        state.merge_survivor_triggers.insert(1, 0..1);
+        state.merge_survivor_triggers.insert(1, vec![0]);
         state.objects_that_dealt_damage.insert(id);
         state
             .player_actions_this_turn

@@ -1,5 +1,5 @@
 //! CR 607.2c: saves of the released v0.154.0 writer, which did not record which object's ability
-//! created a token, restored under the "created with" abilities that read that link. Its three
+//! created a token, restored under the "created with" abilities that read that link. Its five
 //! frozen saves are described in fixtures/legacy_saves/v0_154_0.provenance. Every row restores
 //! through the host path, which refreshes the printed faces and so installs the current abilities.
 
@@ -34,6 +34,10 @@ const EARLIER_SOLDIERS: &[u8] =
     include_bytes!("../fixtures/legacy_saves/v0_154_0/artisans_earlier_soldiers.json.gz");
 const SAME_TURN_SOLDIERS: &[u8] =
     include_bytes!("../fixtures/legacy_saves/v0_154_0/artisans_same_turn_soldiers.json.gz");
+const CLEANUP_WAITING: &[u8] =
+    include_bytes!("../fixtures/legacy_saves/v0_154_0/stairwell_cleanup_waiting.json.gz");
+const DELAYED_EXILE: &[u8] =
+    include_bytes!("../fixtures/legacy_saves/v0_154_0/arcane_artisan_delayed_exile.json.gz");
 
 const ARTISANS: &str = "Faerie Artisans";
 const BEARS: &str = "Grizzly Bears";
@@ -76,6 +80,16 @@ fn refused_token(save: &Value) -> ObjectId {
         panic!("another refusal: {error}");
     };
     object_id
+}
+
+/// The source of the waiting or resolving ability for which a save must not load.
+fn refused_ability(save: &Value) -> ObjectId {
+    let error = restore(save).map(|_| ()).expect_err("the save is refused");
+    assert!(is_incompatible_save_refusal(&error.to_string()), "{error}");
+    let PersistedRestoreError::LegacyCreatedTokenAbilityNotRestorable { source_id } = error else {
+        panic!("another refusal: {error}");
+    };
+    source_id
 }
 
 fn reads_created_tokens(object: &impl serde::Serialize) -> bool {
@@ -327,6 +341,139 @@ fn released_stairwell_save_sweeps_its_tombspawn_when_it_leaves() {
     assert_swept(&board);
 }
 
+/// CR 113.7a + CR 607.2c: the released writer saved with Stairwell's end-step trigger on the stack.
+/// That trigger still held "destroy all tokens", and it must destroy only Stairwell's.
+#[test]
+fn released_save_with_the_cleanup_waiting_sweeps_only_its_tombspawn() {
+    let save = released(CLEANUP_WAITING);
+    let [waiting] = &save["state"]["stack"].as_array().unwrap()[..] else {
+        panic!("one waiting ability");
+    };
+    assert!(
+        waiting.to_string().contains("DestroyAll") && !reads_created_tokens(waiting),
+        "reach: the saved trigger destroys every token"
+    );
+    let mut board = stairwell_board(&save);
+    assert_eq!(board.runner.state().stack.len(), 1);
+    let ability = board.runner.state().stack[0].ability();
+    assert!(reads_created_tokens(&ability.expect("an ability").effect));
+    settle(&mut board.runner);
+    assert!(on_battlefield(&board.runner, board.stairwell));
+    assert_swept(&board);
+}
+
+/// CR 603.7e: Arcane Artisan died, and its "exile all tokens created with it at the beginning of the
+/// next end step" waits. The released writer did not record which object that ability names.
+#[test]
+fn released_save_with_a_delayed_exile_waiting_is_refused() {
+    let save = released(DELAYED_EXILE);
+    assert_eq!(saved_permanents(&save, "Arcane Artisan").len(), 0);
+    assert_eq!(saved_permanents(&save, BEARS).len(), 1);
+    assert_eq!(saved_permanents(&save, "Soldier").len(), 2);
+    let source = refused_ability(&save);
+    assert_eq!(
+        save["state"]["objects"][source.0.to_string()]["name"],
+        "Arcane Artisan"
+    );
+}
+
+/// CR 113.7a + CR 607.2c: Dual Nature's "When this enchantment leaves the battlefield, exile all
+/// tokens created with this enchantment" waits after Dual Nature left, so no permanent refers to
+/// created tokens. Soldiers of the same turn stay. The origin of an earlier turn's is unknown.
+#[test]
+fn a_waiting_leaves_trigger_exiles_only_its_own_tokens() {
+    for same_turn in [true, false] {
+        let mut runner = board(&["Dual Nature"], &["Raise the Alarm", BEARS, "Disenchant"]);
+        let dual_nature = permanent(&runner, "Dual Nature");
+        p0_casts(&mut runner, "Raise the Alarm", None);
+        p0_casts(&mut runner, BEARS, None);
+        let made = soldiers(&runner);
+        let copy = only(tokens(&runner, P0, BEARS));
+        if !same_turn {
+            play_until(&mut runner, P1, Phase::PreCombatMain);
+        }
+        let disenchant = hand_card(&runner, P0, "Disenchant");
+        give_priority(&mut runner, P0);
+        fund(&mut runner, P0);
+        runner.cast(disenchant).target_object(dual_nature).commit();
+        runner.pass_both_players();
+        assert!(!on_battlefield(&runner, dual_nature));
+        assert_eq!(runner.state().stack.len(), 1, "reach: the trigger waits");
+
+        let old = as_old_writer(&save(&runner));
+        if same_turn {
+            let mut runner = restore(&old).expect("the older save restores");
+            settle(&mut runner);
+            assert!(!on_battlefield(&runner, copy), "created with Dual Nature");
+            assert_eq!(soldiers(&runner), made);
+        } else {
+            let refused = refused_token(&old);
+            assert!(refused == copy || made.contains(&refused));
+        }
+    }
+}
+
+/// Tetravus's "you may exile any number of tokens created with this creature" is refused while it is
+/// resolving, because its offer may already exist. While it waits under the other upkeep trigger,
+/// the save loads.
+#[test]
+fn an_older_save_made_while_the_ability_resolves_is_refused() {
+    let mut runner = board(&["Tetravus"], &[]);
+    let tetravus = permanent(&runner, "Tetravus");
+    play_until(&mut runner, P1, Phase::End);
+    let (mut waiting, mut resolving) = (0, 0);
+    while !at(runner.state(), P0, Phase::PreCombatMain) {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::OptionalEffectChoice { .. } => {
+                let saved = save(&runner);
+                let old = as_old_writer(&saved);
+                let instruction =
+                    |entry: &Value| entry["kind"]["data"]["ability"]["effect"].clone();
+                if reads_created_tokens(&instruction(&saved["state"]["resolving_stack_entry"])) {
+                    resolving += 1;
+                    assert_eq!(refused_ability(&old), tetravus);
+                } else if reads_created_tokens(&instruction(&saved["state"]["stack"][0])) {
+                    waiting += 1;
+                    let restored = restore(&old).expect("the waiting ability is restored");
+                    let ability = restored.state().stack[0].ability().expect("an ability");
+                    assert!(reads_created_tokens(&ability.effect));
+                }
+                GameAction::DecideOptionalEffect { accept: false }
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).rev().collect(),
+            },
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("play the upkeep");
+    }
+    assert_eq!((waiting, resolving), (1, 1), "reach: both prompts");
+}
+
+/// CR 603.10a: Artisan's Sorrow destroyed Dual Nature and is scrying. Dual Nature's leaves trigger
+/// will look back at the abilities it had, in their older form, so the save is refused.
+#[test]
+fn an_older_save_made_while_the_source_is_leaving_is_refused() {
+    let mut runner = board(&["Dual Nature"], &[BEARS, "Artisan's Sorrow"]);
+    let dual_nature = permanent(&runner, "Dual Nature");
+    p0_casts(&mut runner, BEARS, None);
+    let copy = only(tokens(&runner, P0, BEARS));
+    let sorrow = hand_card(&runner, P0, "Artisan's Sorrow");
+    give_priority(&mut runner, P0);
+    fund(&mut runner, P0);
+    runner.cast(sorrow).target_object(dual_nature).commit();
+    runner.pass_both_players();
+    assert!(!on_battlefield(&runner, dual_nature) && on_battlefield(&runner, copy));
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ScryChoice { .. }
+    ));
+    let saved = save(&runner);
+    assert_eq!(refused_ability(&as_old_writer(&saved)), dual_nature);
+    restore(&saved).expect("a current save restores");
+}
+
 #[test]
 fn recovered_links_survive_the_next_save() {
     let board = stairwell_board(&released_stairwell());
@@ -400,6 +547,7 @@ fn board(battlefield: &[&str], hand: &[&str]) -> GameRunner {
     }
     scenario.add_real_card(P1, BEARS, Zone::Battlefield, db());
     scenario.add_real_card(P1, GIANT, Zone::Hand, db());
+    scenario.add_real_card(P1, "Goblin Piker", Zone::Hand, db());
     let mut runner = scenario.build();
     install_card_db(runner.state_mut(), Arc::clone(db()));
     runner
@@ -475,9 +623,14 @@ fn token_link_marker_is_validated_and_an_old_save_is_not_upgraded_on_decode() {
 /// as the older writer would have.
 #[test]
 fn only_a_possible_creator_blocks_an_older_save() {
-    // A token copy and a nontoken copy of a departed Artisans keep the older ability they were
-    // saved with, which refers to no link.
-    for copier in ["Cackling Counterpart", "Phantasmal Image"] {
+    // A token copy and a nontoken copy of a departed Artisans are no printed card to refresh, and
+    // refer to the tokens created with them all the same.
+    for (copier, same_turn) in [
+        ("Cackling Counterpart", true),
+        ("Cackling Counterpart", false),
+        ("Phantasmal Image", true),
+        ("Phantasmal Image", false),
+    ] {
         let mut runner = board(
             &[ARTISANS],
             &[copier, "Swords to Plowshares", "Raise the Alarm"],
@@ -499,16 +652,27 @@ fn only_a_possible_creator_blocks_an_older_save() {
         p0_casts(&mut runner, "Swords to Plowshares", Some(real));
         let copy = permanent(&runner, ARTISANS);
         assert_ne!(copy, real, "reach: only the copy is left");
+        if same_turn {
+            play_until(&mut runner, P1, Phase::PreCombatMain);
+        }
         p0_casts(&mut runner, "Raise the Alarm", None);
+        let made = soldiers(&runner);
         play_until(&mut runner, P1, Phase::PreCombatMain);
-        assert!(
-            reads_created_tokens(&runner.state().objects[&copy]),
-            "reach: the copy has the ability"
-        );
-        let restored = restore(&as_old_writer(&save(&runner)))
-            .unwrap_or_else(|error| panic!("{copier}: {error}"));
-        assert!(!reads_created_tokens(&restored.state().objects[&copy]));
-        assert_unlinked(&restored, &soldiers(&restored));
+        let old = as_old_writer(&save(&runner));
+        if !same_turn {
+            assert!(made.contains(&refused_token(&old)), "{copier}");
+            continue;
+        }
+        let mut restored = restore(&old).unwrap_or_else(|error| panic!("{copier}: {error}"));
+        assert!(reads_created_tokens(&restored.state().objects[&copy]));
+        for name in [GIANT, "Goblin Piker"] {
+            fund(&mut restored, P1);
+            let creature = hand_card(&restored, P1, name);
+            cast(&mut restored, P1, creature, None);
+            only(tokens(&restored, P0, name));
+        }
+        assert_eq!(tokens(&restored, P0, GIANT), vec![], "{copier}'s own token");
+        assert_eq!(soldiers(&restored), made, "{copier}");
     }
 
     // Academy Manufactor replaces Wily Goblin's Treasure this turn: neither is the Artisans.

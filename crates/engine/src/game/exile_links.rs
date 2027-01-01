@@ -5,11 +5,17 @@ use crate::game::game_object::{
     CharacteristicTriggerSlot, ExileSupplier, GameObject, LinkedAbilitySource,
     ObjectIncarnationRefExt, PairedExileSupplier,
 };
-use crate::types::ability::{AbilityProvenance, Duration, ResolvedAbility};
+use crate::types::ability::{
+    AbilityProvenance, ContinuousModification, Duration, Effect, FilterProp, ResolvedAbility,
+    TriggerDefinition, TriggerDefinitionOccurrenceRef,
+};
+use crate::types::ability_visit::effects_mut;
+use crate::types::card::{CardFace, PrintedCardRef};
 use crate::types::game_state::{
-    ExileLink, ExileLinkKind, ExiledStopInput, GameState, LibrarySearchDeliveryResume,
-    LinkedExileLki, LinkedExileSnapshot, LookGrant, PersistedRestoreError, RepeatUntilStopWitness,
-    StackEntry, StackEntryKind,
+    battlefield_departure_source_context_from_record, BattlefieldDepartureSourceContext, ExileLink,
+    ExileLinkKind, ExiledStopInput, GameState, LibrarySearchDeliveryResume, LinkedExileLki,
+    LinkedExileSnapshot, LookGrant, PersistedRestoreError, RepeatUntilStopWitness, StackEntry,
+    StackEntryKind, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -17,6 +23,8 @@ use crate::types::resolved_commands::{ResolvedRulesCommand, ResolvedTokenBody};
 use crate::types::zones::Zone;
 use crate::util::Deadline;
 use std::collections::HashMap;
+use std::ops::ControlFlow;
+use std::sync::Arc;
 
 const LINKED_EXILE_CONSUMER_TAGS: &[&str] = &[
     "ExiledBySource",
@@ -932,7 +940,7 @@ fn is_merged_without_survivor_record(state: &GameState, creator: ObjectIncarnati
 /// CR 607.2c: refuses an older save in which a token of unknown origin shares the
 /// battlefield, phased out included (CR 702.26d), with a permanent that may have
 /// created it and whose "created with" ability would miss it.
-pub(crate) fn refuse_unknown_token_creators(
+fn refuse_unknown_token_creators(
     state: &GameState,
     unattributed: &UnattributedTokens,
     db: Option<&CardDatabase>,
@@ -953,9 +961,15 @@ pub(crate) fn refuse_unknown_token_creators(
             .objects
             .get(&token.object_id)
             .and_then(|object| object.entered_battlefield_turn);
-        readers
-            .iter()
-            .any(|reader| may_have_created(reader, possible, entered))
+        readers.iter().any(|reader| {
+            may_have_created(
+                ObjectIncarnationRef::from_object(reader),
+                reader.entered_battlefield_turn,
+                *token,
+                possible,
+                entered,
+            )
+        })
     });
     match refused {
         Some((token, _)) => Err(PersistedRestoreError::LegacyTokenCreatorNotRestorable {
@@ -1016,25 +1030,424 @@ pub(crate) fn settle_tokens_of_open_reversals(
     Ok(())
 }
 
-/// CR 400.7: whether `permanent` may be the creator of a token that entered on
-/// turn `token_entered`. One that entered on a later turn cannot be.
+/// CR 400.7: whether `creator`, which entered on turn `creator_entered` if that is
+/// known, may be the creator of `token`, which entered on turn `token_entered`. One that
+/// entered on a later turn cannot be, and no token created itself.
 fn may_have_created(
-    permanent: &GameObject,
+    creator: ObjectIncarnationRef,
+    creator_entered: Option<u32>,
+    token: ObjectIncarnationRef,
     possible: &PossibleCreators,
     token_entered: Option<u32>,
 ) -> bool {
+    if creator == token {
+        return false;
+    }
     match possible {
-        PossibleCreators::Anyone => permanent
-            .entered_battlefield_turn
+        PossibleCreators::Anyone => creator_entered
             .zip(token_entered)
-            .is_none_or(|(permanent, token)| permanent <= token),
+            .is_none_or(|(creator, token)| creator <= token),
         PossibleCreators::OneOf(candidates) => candidates.iter().any(|candidate| {
-            candidate.object_id == permanent.id
+            candidate.object_id == creator.object_id
                 && candidate
                     .incarnation
-                    .is_none_or(|incarnation| incarnation == permanent.incarnation)
+                    .is_none_or(|incarnation| incarnation == creator.incarnation)
         }),
     }
+}
+
+/// The instructions of a card that refer to the tokens created with it, in the current
+/// form, and its other instructions.
+struct CreatedTokenInstructions {
+    linked: Vec<LinkedInstruction>,
+    others: Vec<Effect>,
+}
+
+struct LinkedInstruction {
+    current: Effect,
+    /// How v0.155.0 and earlier serialized it: without "created with" in its filters.
+    older: serde_json::Value,
+}
+
+/// What an older save's instruction turned out to be.
+enum SavedInstruction {
+    /// It does not refer to the tokens created with its source.
+    Other,
+    /// It does, and now does so in the current form.
+    Linked,
+    /// It acts on tokens, but is no instruction the card has now.
+    Unrecognized,
+}
+
+/// Whether a filter anywhere in the serialized `instruction` has `property`.
+fn has_filter_property(instruction: &serde_json::Value, property: &serde_json::Value) -> bool {
+    match instruction {
+        serde_json::Value::Object(fields) => {
+            instruction == property
+                || fields
+                    .values()
+                    .any(|field| has_filter_property(field, property))
+        }
+        serde_json::Value::Array(items) => {
+            items.iter().any(|item| has_filter_property(item, property))
+        }
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => false,
+    }
+}
+
+/// Removes `property` from every filter in the serialized `instruction`.
+fn remove_filter_property(instruction: &mut serde_json::Value, property: &serde_json::Value) {
+    match instruction {
+        serde_json::Value::Object(fields) => fields
+            .values_mut()
+            .for_each(|field| remove_filter_property(field, property)),
+        serde_json::Value::Array(items) => {
+            items.retain(|item| item != property);
+            items
+                .iter_mut()
+                .for_each(|item| remove_filter_property(item, property));
+        }
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
+    }
+}
+
+fn serialized<T: Serialize>(value: &T) -> serde_json::Value {
+    serde_json::to_value(value).expect("an instruction serializes")
+}
+
+impl CreatedTokenInstructions {
+    /// `None` when `face` has no instruction that refers to the tokens created with it.
+    fn of(face: &CardFace) -> Option<Self> {
+        let refers = |trigger| {
+            crate::game::ability_scan::trigger_definition_history(trigger)
+                .reads_created_with_source()
+        };
+        if !face.triggers.iter().any(refers) {
+            return None;
+        }
+        let property = serialized(&FilterProp::CreatedBySource);
+        let mut instructions = Self {
+            linked: Vec::new(),
+            others: Vec::new(),
+        };
+        for mut trigger in face.triggers.iter().cloned() {
+            let _ = effects_mut::visit_trigger(&mut trigger, &mut |effect: &mut Effect| {
+                let mut older = serialized(effect);
+                if has_filter_property(&older, &property) {
+                    remove_filter_property(&mut older, &property);
+                    instructions.linked.push(LinkedInstruction {
+                        current: effect.clone(),
+                        older,
+                    });
+                } else {
+                    instructions.others.push(effect.clone());
+                }
+                ControlFlow::Continue(())
+            });
+        }
+        Some(instructions)
+    }
+
+    /// Puts `saved`, as v0.155.0 and earlier wrote it, into the current form.
+    fn restore(&self, saved: &mut Effect) -> SavedInstruction {
+        let same_kind = |linked: &LinkedInstruction| {
+            std::mem::discriminant(&linked.current) == std::mem::discriminant(saved)
+        };
+        if self.others.contains(saved) || !self.linked.iter().any(same_kind) {
+            return SavedInstruction::Other;
+        }
+        let older = serialized(saved);
+        let linked = self
+            .linked
+            .iter()
+            .find(|linked| linked.older == older || linked.current == *saved);
+        if let Some(linked) = linked {
+            *saved = linked.current.clone();
+            SavedInstruction::Linked
+        } else if has_filter_property(&older, &serialized(&FilterProp::Token)) {
+            SavedInstruction::Unrecognized
+        } else {
+            SavedInstruction::Other
+        }
+    }
+
+    fn restore_trigger(&self, trigger: &mut TriggerDefinition) -> Vec<SavedInstruction> {
+        let mut found = Vec::new();
+        let _ = effects_mut::visit_trigger(trigger, &mut |effect: &mut Effect| {
+            found.push(self.restore(effect));
+            ControlFlow::Continue(())
+        });
+        found
+    }
+
+    /// Restores every instruction of `ability` and adds what each turned out to be.
+    fn restore_ability(&self, ability: &mut ResolvedAbility, found: &mut Vec<SavedInstruction>) {
+        let _ = effects_mut::visit_effect(&mut ability.effect, &mut |effect: &mut Effect| {
+            found.push(self.restore(effect));
+            ControlFlow::Continue(())
+        });
+        for (_, child) in ability.child_links_mut() {
+            self.restore_ability(child, found);
+        }
+    }
+}
+
+/// The card that prints the trigger `occurrence`. A copied trigger names its own
+/// (CR 707.2); any other is on the card shown by its source.
+fn trigger_card<'a>(
+    occurrence: Option<&'a TriggerDefinitionOccurrenceRef>,
+    shown: Option<&'a PrintedCardRef>,
+) -> Option<&'a PrintedCardRef> {
+    match occurrence {
+        Some(TriggerDefinitionOccurrenceRef::CopiedValue {
+            printed_origin: Some(origin),
+            ..
+        }) => Some(&origin.printed_ref),
+        _ => shown,
+    }
+}
+
+/// CR 607.2c: gives the triggers of an older save that refer to the tokens created with
+/// their source the current form, which refers to no others. Refreshing a printed face
+/// does this for the card itself. Tokens, copies and mutated permanents keep their saved
+/// triggers.
+fn restore_saved_triggers(state: &mut GameState, db: &CardDatabase) {
+    let instructions = |card: Option<&PrintedCardRef>| {
+        CreatedTokenInstructions::of(db.get_face_by_printed_ref(card?)?)
+    };
+    for (_, object) in state.objects.iter_mut() {
+        let origins = crate::game::printed_cards::base_trigger_printed_origins(object);
+        for (slot, origin) in origins.iter().enumerate() {
+            let card = origin.as_ref().map(|origin| &origin.printed_ref);
+            if let Some(instructions) = instructions(card) {
+                if let Some(trigger) =
+                    Arc::make_mut(&mut object.base_trigger_definitions).get_mut(slot)
+                {
+                    instructions.restore_trigger(trigger);
+                }
+            }
+        }
+        for index in 0..object.trigger_definitions.len() {
+            let instructions = instructions(trigger_card(
+                object
+                    .trigger_definitions
+                    .get(index)
+                    .map(|entry| &entry.occurrence),
+                object.printed_ref.as_ref(),
+            ));
+            if let Some((instructions, entry)) =
+                instructions.zip(object.trigger_definitions.get_mut(index))
+            {
+                instructions.restore_trigger(&mut entry.definition);
+            }
+        }
+    }
+    for effect in state.transient_continuous_effects.iter_mut() {
+        for modification in &mut effect.modifications {
+            let ContinuousModification::CopyValues { values, display } = modification else {
+                continue;
+            };
+            for slot in 0..values.trigger_definitions.len() {
+                let card = values
+                    .trigger_printed_origins
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                    .map(|origin| &origin.printed_ref)
+                    .or(display.printed_ref.as_ref());
+                if let Some(instructions) = instructions(card) {
+                    instructions
+                        .restore_trigger(&mut Arc::make_mut(&mut values.trigger_definitions)[slot]);
+                }
+            }
+        }
+    }
+}
+
+/// CR 607.2c + CR 113.7a: the same for the triggered abilities that already exist
+/// independently of their source. Returns what each one that refers to created tokens is
+/// linked to. Refuses the save when that is not recorded: for a delayed trigger, whose
+/// source may have followed its card to another zone (CR 400.7e), and for an ability that
+/// is resolving, whose older instruction may already have chosen its tokens.
+fn restore_waiting_abilities(
+    state: &mut GameState,
+    db: &CardDatabase,
+) -> Result<Vec<LinkedAbilitySource>, PersistedRestoreError> {
+    let shown: HashMap<ObjectId, PrintedCardRef> = state
+        .objects
+        .values()
+        .filter_map(|object| {
+            let card = object
+                .base_printed_ref
+                .as_ref()
+                .or(object.printed_ref.as_ref())?;
+            Some((object.id, card.clone()))
+        })
+        .collect();
+    // Whether `ability` refers to created tokens; `Err` when that cannot be told.
+    let restore = |ability: &mut ResolvedAbility| -> Result<bool, PersistedRestoreError> {
+        let source_id = ability.source_id;
+        let card = trigger_card(
+            ability
+                .trigger_definition_ref
+                .as_ref()
+                .map(|definition| &definition.occurrence),
+            ability
+                .trigger_source
+                .as_ref()
+                .and_then(|source| source.printed_ref.as_ref())
+                .or_else(|| shown.get(&source_id)),
+        );
+        let Some(instructions) = card
+            .and_then(|card| db.get_face_by_printed_ref(card))
+            .and_then(CreatedTokenInstructions::of)
+        else {
+            return Ok(false);
+        };
+        let mut found = Vec::new();
+        instructions.restore_ability(ability, &mut found);
+        if found
+            .iter()
+            .any(|found| matches!(found, SavedInstruction::Unrecognized))
+        {
+            return Err(
+                PersistedRestoreError::LegacyCreatedTokenAbilityNotRestorable { source_id },
+            );
+        }
+        Ok(found
+            .iter()
+            .any(|found| matches!(found, SavedInstruction::Linked)))
+    };
+
+    let resolving = state
+        .resolving_stack_entry
+        .iter()
+        .filter(|_| !matches!(state.waiting_for, WaitingFor::Priority { .. }))
+        .filter_map(StackEntry::ability)
+        .chain(state.resolution_stack.paused_abilities());
+    let unrecorded = resolving.chain(
+        state
+            .delayed_triggers
+            .iter()
+            .map(|delayed| &*delayed.ability),
+    );
+    for ability in unrecorded {
+        if restore(&mut ability.clone())? {
+            return Err(
+                PersistedRestoreError::LegacyCreatedTokenAbilityNotRestorable {
+                    source_id: ability.source_id,
+                },
+            );
+        }
+    }
+
+    // CR 603.10a: a permanent that left during this resolution or cast may still owe its
+    // leaves-the-battlefield trigger, which looks back at the abilities it had then.
+    let departures = state
+        .zone_changes_this_turn
+        .iter()
+        .filter(|_| {
+            !matches!(state.waiting_for, WaitingFor::Priority { .. })
+                && (state.resolving_stack_entry.is_some()
+                    || state.pending_cast.is_some()
+                    || state.waiting_for.has_pending_cast())
+        })
+        .filter_map(
+            |record| match battlefield_departure_source_context_from_record(record) {
+                BattlefieldDepartureSourceContext::Present(context) => Some(context),
+                BattlefieldDepartureSourceContext::Absent
+                | BattlefieldDepartureSourceContext::Malformed => None,
+            },
+        );
+    for departure in departures {
+        for entry in &departure.trigger_entries {
+            let found = trigger_card(Some(&entry.occurrence), departure.printed_ref.as_ref())
+                .and_then(|card| db.get_face_by_printed_ref(card))
+                .and_then(CreatedTokenInstructions::of)
+                .map(|instructions| instructions.restore_trigger(&mut entry.definition.clone()));
+            if found
+                .iter()
+                .flatten()
+                .any(|found| !matches!(found, SavedInstruction::Other))
+            {
+                return Err(
+                    PersistedRestoreError::LegacyCreatedTokenAbilityNotRestorable {
+                        source_id: departure.identity.reference.object_id,
+                    },
+                );
+            }
+        }
+    }
+
+    let mut readers: Vec<ResolvedAbility> = Vec::new();
+    let mut outcome = Ok(());
+    let mut waiting = |ability: &mut ResolvedAbility| match restore(ability) {
+        Ok(true) => readers.push(ability.clone()),
+        Ok(false) => {}
+        Err(error) => outcome = Err(error),
+    };
+    for entry in state.stack.iter_mut() {
+        if let Some(ability) = entry.ability_mut() {
+            waiting(ability);
+        }
+    }
+    state.for_each_pending_trigger_mut(&mut |pending| waiting(&mut pending.ability));
+    outcome?;
+    readers
+        .iter()
+        .map(|ability| {
+            ability.linked_ability_source(state).ok_or(
+                PersistedRestoreError::LegacyCreatedTokenAbilityNotRestorable {
+                    source_id: ability.source_id,
+                },
+            )
+        })
+        .collect()
+}
+
+/// CR 607.2c: for a save written before tokens recorded their linked source, makes every
+/// ability that refers to the tokens created with its source do so through the link, and
+/// refuses the save when a token's origin could make one of them wrong. `unattributed` is
+/// what [`restore_legacy_token_links`] returned for the same board.
+pub(crate) fn settle_created_token_readers(
+    state: &mut GameState,
+    unattributed: &UnattributedTokens,
+    db: Option<&CardDatabase>,
+) -> Result<(), PersistedRestoreError> {
+    let waiting = match db {
+        Some(db) => {
+            restore_saved_triggers(state, db);
+            restore_waiting_abilities(state, db)?
+        }
+        None => Vec::new(),
+    };
+    refuse_unknown_token_creators(state, unattributed, db)?;
+    for reader in waiting {
+        // CR 113.7a: the creator may have left the battlefield since.
+        let entered = state
+            .objects
+            .get(&reader.creator.object_id)
+            .filter(|object| object.incarnation == reader.creator.incarnation)
+            .and_then(|object| object.entered_battlefield_turn);
+        let unknown = unattributed.0.iter().find(|(token, possible)| {
+            let token_entered = state
+                .objects
+                .get(&token.object_id)
+                .and_then(|object| object.entered_battlefield_turn);
+            may_have_created(reader.creator, entered, *token, possible, token_entered)
+        });
+        if let Some((token, _)) = unknown {
+            return Err(PersistedRestoreError::LegacyTokenCreatorNotRestorable {
+                object_id: token.object_id,
+            });
+        }
+    }
+    Ok(())
 }
 
 /// CR 607.2a: A permission supplied by the object's characteristic activated
@@ -1791,7 +2204,7 @@ pub(crate) mod legacy_token_link_tests {
             object.merge_layer_effect_id = merged.then_some(7);
             let creator = ObjectIncarnationRef::from_object(object);
             if recorded {
-                state.merge_survivor_triggers.insert(7, 0..1);
+                state.merge_survivor_triggers.insert(7, vec![0]);
             }
             let mut removed = triggered(Some(printed()));
             removed.source_id = host;

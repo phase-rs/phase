@@ -46,7 +46,6 @@
 //! arrange-order UI (a deterministic order is used).
 
 use std::collections::HashSet;
-use std::ops::Range;
 use std::sync::Arc;
 
 use crate::game::game_object::{DisplayIdentity, GameObject, LinkedColor, ObjectIncarnationRefExt};
@@ -254,7 +253,7 @@ fn merged_copiable_values(
     ordered: &[ObjectId],
     topmost_id: ObjectId,
     survivor_id: ObjectId,
-) -> Option<(CopiableValues, DisplayIdentity, Range<usize>)> {
+) -> Option<(CopiableValues, DisplayIdentity, Vec<usize>)> {
     let topmost = state.objects.get(&topmost_id)?;
     let values = crate::game::layers::compute_current_copiable_values(state, topmost_id)
         .unwrap_or_else(|| intrinsic_copiable_values(topmost));
@@ -267,7 +266,7 @@ fn merged_copiable_values_from(
     topmost_id: ObjectId,
     survivor_id: ObjectId,
     mut values: CopiableValues,
-) -> Option<(CopiableValues, DisplayIdentity, Range<usize>)> {
+) -> Option<(CopiableValues, DisplayIdentity, Vec<usize>)> {
     let topmost = state.objects.get(&topmost_id)?;
     let printed_ref = topmost
         .base_printed_ref
@@ -282,7 +281,7 @@ fn merged_copiable_values_from(
     };
     let mut abilities = Vec::new();
     let mut triggers = Vec::new();
-    let mut survivor_slots = 0..0;
+    let mut survivor_slots = Vec::new();
     let mut trigger_printed_origins = Vec::new();
     let mut statics = Vec::new();
     let mut replacements = Vec::new();
@@ -329,7 +328,10 @@ fn merged_copiable_values_from(
         let first_slot = triggers.len();
         triggers.extend(trig.iter().cloned());
         if component_id == survivor_id {
-            survivor_slots = first_slot..triggers.len();
+            survivor_slots = own_linked_slots(obj)
+                .into_iter()
+                .map(|slot| first_slot + slot)
+                .collect();
         }
         trigger_printed_origins.extend(
             crate::game::printed_cards::base_trigger_printed_origins(obj)
@@ -420,9 +422,32 @@ pub(crate) fn rederive_merge_layer_effect(state: &mut GameState, survivor_id: Ob
     crate::game::layers::mark_layers_full(state);
 }
 
+/// CR 607.2c: the base trigger slots of `component` that can be linked to its
+/// "created with" ability. Such a pair is printed on one card. A copy of a mutated
+/// permanent has the text of several (CR 702.140e), and the others' triggers, such as
+/// Cubwarden's, are not linked to it. Every slot when no trigger refers to created
+/// tokens. At most one card of a pile does: no printed card with mutate has such an
+/// ability.
+fn own_linked_slots(component: &GameObject) -> Vec<usize> {
+    let triggers = &component.base_trigger_definitions;
+    let origins = crate::game::printed_cards::base_trigger_printed_origins(component);
+    let card = |slot: usize| {
+        origins
+            .get(slot)
+            .and_then(Option::as_ref)
+            .map(|origin| &origin.printed_ref)
+    };
+    let reader = triggers.iter().position(|trigger| {
+        crate::game::ability_scan::trigger_definition_history(trigger).reads_created_with_source()
+    });
+    (0..triggers.len())
+        .filter(|slot| reader.is_none_or(|reader| card(*slot) == card(reader)))
+        .collect()
+}
+
 /// CR 607.2c + CR 702.140e: remember which slots of `survivor_id`'s merge effect
 /// its own component supplies.
-fn record_survivor_triggers(state: &mut GameState, survivor_id: ObjectId, slots: Range<usize>) {
+fn record_survivor_triggers(state: &mut GameState, survivor_id: ObjectId, slots: Vec<usize>) {
     let effect = state
         .objects
         .get(&survivor_id)
@@ -2415,22 +2440,22 @@ mod tests {
         let first = merge(&mut state, below, host, MergeSide::Bottom);
         let second = merge(&mut state, above, host, MergeSide::Top);
         assert_ne!(first, second);
-        let record = |state: &GameState| -> Vec<(u64, Range<usize>)> {
+        let record = |state: &GameState| -> Vec<(u64, Vec<usize>)> {
             state
                 .merge_survivor_triggers
                 .iter()
                 .map(|(id, slots)| (*id, slots.clone()))
                 .collect()
         };
-        assert_eq!(record(&state), vec![(first, 0..1), (second, 1..2)]);
+        assert_eq!(record(&state), vec![(first, vec![0]), (second, vec![1])]);
 
         add_base_triggers(&mut state, host, &[FAERIE_ARTISANS]);
         rederive_merge_layer_effect(&mut state, host);
-        assert_eq!(record(&state), vec![(first, 0..1), (second, 1..3)]);
+        assert_eq!(record(&state), vec![(first, vec![0]), (second, vec![1, 2])]);
 
         detach_merge_for_serial_delivery(&mut state, host);
         assert_eq!(state.objects[&host].merge_layer_effect_id, None);
-        assert_eq!(record(&state), vec![(first, 0..1), (second, 1..3)]);
+        assert_eq!(record(&state), vec![(first, vec![0]), (second, vec![1, 2])]);
 
         // CR 708.2a + CR 731.2e: a buried face-down survivor supplies no trigger.
         let hidden = make_face_down(&mut state, player, FaceDownProfile::vanilla_2_2());

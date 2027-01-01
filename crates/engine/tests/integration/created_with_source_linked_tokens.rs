@@ -1641,6 +1641,61 @@ fn cubwardens_cats_are_not_created_with_faerie_artisans() {
     assert_all_on_battlefield(&runner, &cats, "Cat");
 }
 
+/// CR 707.2 + CR 607.2c: a token copy of a merged Faerie Artisans and Cubwarden has both cards'
+/// triggers as its own text, and still "created with this creature" is printed only on the Artisans.
+/// The copy is mutated twice: its Cats stay, and the artifacts that it made before and after leave.
+#[test]
+fn cats_of_a_twice_mutated_copy_of_the_pile_are_not_created_with_its_artisans_ability() {
+    for side in [MergeSide::Bottom, MergeSide::Top] {
+        let mut scenario = scenario();
+        let artisans = scenario.add_real_card(P0, "Faerie Artisans", Zone::Battlefield, db());
+        let [cubwarden, counterpart, gemrazer, second_gemrazer] =
+            ["Cubwarden", "Cackling Counterpart", "Gemrazer", "Gemrazer"]
+                .map(|name| scenario.add_real_card(P0, name, Zone::Hand, db()));
+        let [bears, giant, piker] = p1_creatures(&mut scenario);
+        let mut runner = scenario.build();
+        mutate(&mut runner, P0, cubwarden, artisans, MergeSide::Top);
+        settle(&mut runner);
+        cast(&mut runner, P0, counterpart, Some(artisans));
+        let copy = only_token(&runner, P0, "Cubwarden");
+        let made_by_copy = |runner: &GameRunner, name: &str| -> Vec<ObjectId> {
+            let mut made = tokens(runner, P0, name);
+            made.retain(|token| link(runner, *token).0 == copy);
+            made
+        };
+
+        give_turn(&mut runner, P1);
+        cast(&mut runner, P1, giant, None);
+        let [first] = made_by_copy(&runner, GIANT)[..] else {
+            panic!("the copy made one Hill Giant");
+        };
+        give_turn(&mut runner, P0);
+        for spell in [gemrazer, second_gemrazer] {
+            mutate(&mut runner, P0, spell, copy, side);
+            settle(&mut runner);
+        }
+        assert_eq!(runner.state().objects[&copy].merged_components.len(), 3);
+        let cats = made_by_copy(&runner, CAT);
+        assert_eq!(
+            cats.len(),
+            4,
+            "the copied Cubwarden triggers at each mutate"
+        );
+
+        give_turn(&mut runner, P1);
+        cast(&mut runner, P1, bears, None);
+        let [second] = made_by_copy(&runner, BEARS)[..] else {
+            panic!("the copy made one Grizzly Bears");
+        };
+        assert!(!on_battlefield(&runner, first), "made before the mutations");
+        assert_all_on_battlefield(&runner, &cats, "Cat");
+        cast(&mut runner, P1, piker, None);
+        assert_eq!(made_by_copy(&runner, PIKER).len(), 1);
+        assert!(!on_battlefield(&runner, second), "made after the mutations");
+        assert_all_on_battlefield(&runner, &cats, "Cat");
+    }
+}
+
 /// CR 113.7a + CR 607.1 + CR 731.3a: the Artisans' trigger waits from the first merge and
 /// Cubwarden's from the second when the pile is put into its owner's library. Each still belongs
 /// to the component that supplied it.

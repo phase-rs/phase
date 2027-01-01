@@ -3,7 +3,7 @@ Generating tag and commit: v0.154.0, d344f0583f893192d5f29af56b1df4687c35a3e1
 Toolchain: rustc 1.102.0-nightly (65ce8611f 2026-11-18), nightly-2026-11-19.
 
 The released writer did not record which object's ability created a token, and its
-"tokens created with this" abilities named every token (CR 607.2c). All three saves
+"tokens created with this" abilities named every token (CR 607.2c). The first three saves
 are in P1's precombat main phase of turn 3 (the game starts in P0's turn 2) with an empty stack.
 - stairwell_tombspawn: P0's Tombstone Stairwell made one Tombspawn for P0 and two for
   P1 in P1's upkeep. P0 then cast Raise the Alarm in P1's turn. Two Plains stay
@@ -12,6 +12,13 @@ are in P1's precombat main phase of turn 3 (the game starts in P0's turn 2) with
   so the journal no longer records how the two Soldiers were made.
 - artisans_same_turn_soldiers: the same board, with Raise the Alarm cast in P1's turn.
   P1 has two Forests and Grizzly Bears in hand.
+The other two come from the second program below.
+- stairwell_cleanup_waiting: P1's end step of turn 3, with Tombstone Stairwell's "destroy all
+  tokens created with this enchantment" trigger on the stack. One Tombspawn for P0, two for P1,
+  and two Soldiers that P0 made with Raise the Alarm the same turn.
+- arcane_artisan_delayed_exile: P0's precombat main phase of turn 2. P0's Arcane Artisan made a
+  Grizzly Bears token and died to Murder, and its delayed exile waits for the end step. Two
+  Soldiers are on the battlefield.
 
 GameScenario with real cards from the tag's integration database, public actions and
 real turns. No engine changes or edits to the serialized state. The writer captures the
@@ -26,6 +33,7 @@ byte-identical output.
   cd ../v154
   CARGO_INCREMENTAL=0 cargo run -p phase-engine --example export_154 -- ../save154
   gzip -9nc ../save154/<name>.json > <name>.json.gz
+  # Put the second source in crates/engine/examples/export_154_waiting.rs and run it the same way.
 
 Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/artisans_earlier_soldiers.json.gz
   gzip size: 6496 bytes
@@ -44,6 +52,18 @@ Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/stairwell_tombspawn.
   gzip SHA-256: e497822e55cdacc718658317682aba9f17adcae3e4443b9e869ed29ffcd5af76
   uncompressed JSON: 179368 bytes, SHA-256
     5f31ac1643b0de3572475955778e27063ecc42cfca7c332d05f511a98c2848e6
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/arcane_artisan_delayed_exile.json.gz
+  gzip size: 26620 bytes
+  gzip SHA-256: 4fc6a36e5789eab43b5ff05aceb3920b88fa11533f1cd6829d2653e9545ff898
+  uncompressed JSON: 394128 bytes, SHA-256
+    ac9eec519d9b28db0cda94ac4ad66c2c6dc3e33353be49d6bef7f952f1d07e7a
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/stairwell_cleanup_waiting.json.gz
+  gzip size: 15531 bytes
+  gzip SHA-256: ee897d97ec72a27b3b91505f1d23819dc2e22df6760eb42edc1f98ce7fe7f76e
+  uncompressed JSON: 206964 bytes, SHA-256
+    4bc52f5a823000d22efc4dd8470325592994c70f6d679701b6dc5c80ea8c5f09
 
 Generator source
 
@@ -181,4 +201,226 @@ fn generate() {
         }
         save(&mut r, name);
     }
+}
+
+Second generator source
+
+use engine::database::card_db::CardDatabase;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{PersistedGameState, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+/// Plays on through real turns until `player` is active with priority and an empty stack in their
+/// precombat main phase, attacking and blocking with nothing.
+fn play_until_main(r: &mut GameRunner, player: PlayerId) {
+    for _ in 0..200 {
+        let state = r.state();
+        if state.active_player == player
+            && state.phase == Phase::PreCombatMain
+            && state.stack.is_empty()
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        {
+            return;
+        }
+        let action = match &state.waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        r.act(action).unwrap();
+    }
+    panic!("never reached the main phase");
+}
+
+/// P0 casts Raise the Alarm by tapping Plains; it resolves.
+fn cast_alarm(r: &mut GameRunner, alarm: ObjectId) {
+    if r.state().active_player == P1 {
+        r.act(GameAction::PassPriority).unwrap();
+    }
+    r.cast(alarm).commit();
+    r.advance_until_stack_empty();
+    assert_eq!(tokens(r, P0, "Soldier"), 2);
+}
+
+fn tokens(r: &GameRunner, player: PlayerId, name: &str) -> usize {
+    let state = r.state();
+    state
+        .battlefield
+        .iter()
+        .map(|id| &state.objects[id])
+        .filter(|o| o.is_token && o.controller == player && o.name == name)
+        .count()
+}
+
+/// Adds five mana of each color to `player`'s pool.
+fn fund(r: &mut GameRunner, player: PlayerId) {
+    for color in [
+        ManaType::White,
+        ManaType::Blue,
+        ManaType::Black,
+        ManaType::Red,
+        ManaType::Green,
+    ] {
+        for _ in 0..5 {
+            let _ = r
+                .state_mut()
+                .add_mana_to_pool(player, ManaUnit::new(color, ObjectId(0), false, vec![]));
+        }
+    }
+}
+
+/// Passes priority until `done`, answering only priority.
+fn pass_until(r: &mut GameRunner, done: impl Fn(&GameRunner) -> bool) {
+    for _ in 0..40 {
+        if done(r) {
+            return;
+        }
+        r.act(GameAction::PassPriority).unwrap();
+    }
+    panic!("not reached: {:?}", r.state().waiting_for);
+}
+
+fn save(r: &mut GameRunner, name: &str) {
+    let state = r.state();
+    println!(
+        "{name}: turn {} {:?} {:?}, stack {}, delayed {}",
+        state.turn_number,
+        state.phase,
+        state.waiting_for,
+        state.stack.len(),
+        state.delayed_triggers.len()
+    );
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    let state = r.state_mut();
+    state.capture_rng_word_pos();
+    let json = serde_json::to_string(&PersistedGameState::capture(state.clone())).unwrap();
+    std::fs::write(
+        format!("{}/{name}.json", std::env::args().nth(1).unwrap()),
+        json,
+    )
+    .unwrap();
+}
+
+/// A debug build needs more stack than the main thread has on Windows.
+fn main() {
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(generate)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Both players' libraries, and `battlefield` and `hand` for P0.
+fn board(db: &CardDatabase, battlefield: &[&str], hand: &[&str]) -> GameScenario {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    for p in [P0, P1] {
+        for _ in 0..12 {
+            s.add_real_card(p, "Plains", Zone::Library, db);
+        }
+    }
+    for name in battlefield {
+        s.add_real_card(P0, name, Zone::Battlefield, db);
+    }
+    for name in hand {
+        s.add_real_card(P0, name, Zone::Hand, db);
+    }
+    s
+}
+
+fn find(r: &GameRunner, name: &str) -> ObjectId {
+    let found = r.state().objects.values().find(|o| o.name == name && o.zone != Zone::Library);
+    found.unwrap().id
+}
+
+fn generate() {
+    let db = &CardDatabase::from_integration_fixture_cached().unwrap();
+
+    // Tombstone Stairwell's end-step trigger waits above nothing, beside Soldiers of this turn.
+    let mut s = board(db, &["Tombstone Stairwell"], &["Raise the Alarm"]);
+    s.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db);
+    s.add_real_card(P1, "Grizzly Bears", Zone::Graveyard, db);
+    s.add_real_card(P1, "Grizzly Bears", Zone::Graveyard, db);
+    for _ in 0..2 {
+        s.add_basic_land(P0, ManaColor::White);
+    }
+    let mut r = s.build();
+    engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+    play_until_main(&mut r, P1);
+    let alarm = find(&r, "Raise the Alarm");
+    cast_alarm(&mut r, alarm);
+    for _ in 0..40 {
+        if r.state().phase == Phase::End && !r.state().stack.is_empty() {
+            break;
+        }
+        let action = match &r.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        r.act(action).unwrap();
+    }
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().phase, Phase::End);
+    assert_eq!([tokens(&r, P0, "Tombspawn"), tokens(&r, P1, "Tombspawn")], [1, 2]);
+    save(&mut r, "stairwell_cleanup_waiting");
+
+    // Arcane Artisan made a token and died; its delayed trigger waits for the end step.
+    let mut r = board(
+        db,
+        &["Arcane Artisan"],
+        &["Raise the Alarm", "Murder", "Grizzly Bears"],
+    )
+    .build();
+    engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+    let [artisan, alarm, murder, bears] =
+        ["Arcane Artisan", "Raise the Alarm", "Murder", "Grizzly Bears"].map(|n| find(&r, n));
+    fund(&mut r, P0);
+    r.cast(alarm).commit();
+    r.advance_until_stack_empty();
+    fund(&mut r, P0);
+    r.act(GameAction::ActivateAbility {
+        source_id: artisan,
+        ability_index: 0,
+        payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+    })
+    .unwrap();
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Player(P0)),
+    })
+    .unwrap();
+    pass_until(&mut r, |r| {
+        matches!(r.state().waiting_for, WaitingFor::EffectZoneChoice { .. })
+    });
+    r.act(GameAction::SelectCards { cards: vec![bears] }).unwrap();
+    pass_until(&mut r, |r| r.state().stack.is_empty());
+    assert_eq!(tokens(&r, P0, "Grizzly Bears"), 1);
+    fund(&mut r, P0);
+    r.cast(murder).target_object(artisan).commit();
+    r.advance_until_stack_empty();
+    assert_eq!(r.state().delayed_triggers.len(), 1);
+    save(&mut r, "arcane_artisan_delayed_exile");
 }
