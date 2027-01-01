@@ -292,6 +292,19 @@ fn authority_matrix() -> Value {
             "excluded_clone_site_ids": [],
             "excluded_non_gamestate_site_ids": []
         }));
+    // The compressed P0 snapshot also predates the draw-count rules of older recordings.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "shared_draw_count_rules",
+            "classification": "derived",
+            "derivability": "Rebuilt from the recording's format version when a replay sets up its game; the default everywhere else. Skipped in serialization. It selects when a draw by several players fixes its counts, and no command writes it.",
+            "rebuild_entry": "crate::game::replay::reconstruct_initial_state_for_version",
+            "composition_policy": "recompute_after_semantic_commands",
+            "census_site_count": 0,
+            "reachable_site_count": 0
+        }));
     // The compressed P0 snapshot also predates the reaction-aware Pass turn
     // record. Its writers are the direct auto-pass install (a player's own
     // action) and the scrubs that end the request with it (cancel, finish, turn
