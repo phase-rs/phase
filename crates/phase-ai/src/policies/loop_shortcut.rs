@@ -3856,6 +3856,13 @@ mod tests {
                 takes(2, &["Swamp", "Swamp"], &["Finale of Eternity"])
                     .against(&["Rhystic Study", "Eldrazi Devastator"])
                     .life(4),
+                // X = 10 returns the Wurm too, but leaves nothing for the Study.
+                takes(2, &["Swamp", "Swamp", "Swamp"], &["Finale of Eternity"])
+                    .against(&["Rhystic Study"])
+                    .yard(&["Scaled Wurm"])
+                    .life(4),
+                // All the mana kills P1 as 20 of it do, and leaves nothing for the Study.
+                takes(8, &["Mountain"], &["Blaze"]).against(&["Rhystic Study"]),
                 // X = 8 takes the Devastator, but leaves too little for the Remora.
                 takes(2, &["Island", "Island"], &["Entrancing Melody"])
                     .against(&["Mystic Remora", "Eldrazi Devastator"])

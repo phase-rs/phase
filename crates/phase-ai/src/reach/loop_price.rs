@@ -768,7 +768,7 @@ struct Answers {
     picks: Vec<(usize, usize)>,
     /// How many of these prompts the play has asked.
     asked: usize,
-    /// Whether to leave a tax unpaid that there is too little mana for.
+    /// Whether to leave each tax unpaid that counters nothing.
     refuses: bool,
 }
 
@@ -888,15 +888,13 @@ fn answer(
             pending_effect,
             ..
         } if is_opponent(state, player, pending_effect.controller) => {
-            if !can_pay_what_is_asked(state) {
-                // CR 118.12a: only a counter keeps the play from happening.
-                return match pending_effect.effect {
-                    Effect::Counter { .. } => Err(Stop::Short),
-                    _ if answers.refuses => Ok(Some(GameAction::PayUnlessCost { pay: false })),
-                    _ => Err(Stop::Unpaid),
-                };
+            // CR 118.12a: only a counter keeps the play from happening.
+            let counters = matches!(pending_effect.effect, Effect::Counter { .. });
+            let pay = counters || !answers.refuses;
+            if pay && !can_pay_what_is_asked(state) {
+                return Err(if counters { Stop::Short } else { Stop::Unpaid });
             }
-            Some(GameAction::PayUnlessCost { pay: true })
+            Some(GameAction::PayUnlessCost { pay })
         }
         // CR 701.23a: a basic land put onto the battlefield tapped pays for nothing here.
         WaitingFor::SearchChoice { cards, .. } if !cards.iter().all(|id| is_basic(state, id)) => {
@@ -1201,6 +1199,12 @@ fn awaits_life(line: &[Rc<Played>], player: PlayerId) -> bool {
             })
 }
 
+/// A game an X can leave, and what is [`standing`] in it.
+type End = (HashSet<TargetRef>, GameState);
+
+/// Whether two games are the same after a play of a player's.
+type Comparison = fn(&GameState, &GameState, PlayerId) -> bool;
+
 /// The least X that takes out as many opposing permanents and players as `most` does, asked at
 /// `player`'s own X prompt. Refused when `most` takes out none; unknown when anything but
 /// damage and life already lost still grows with X.
@@ -1208,7 +1212,14 @@ fn x_end(state: &GameState, player: PlayerId, most: u32, work: &Work) -> Result<
     let WaitingFor::ChooseXValue { min, .. } = state.waiting_for else {
         return Err(Stop::Unknown);
     };
-    let ends = |x: u32| ends_of(x, state, player, Answers::default(), work);
+    let ends_when = |x: u32, refuses: bool| {
+        let answers = Answers {
+            refuses,
+            ..Answers::default()
+        };
+        ends_of(x, state, player, answers, work)
+    };
+    let ends = |x: u32| ends_when(x, false);
     // CR 601.2f + CR 118.12a: a target chosen after X may cost more, or be taxed, which the
     // greatest X leaves no mana for.
     let mut unpaid = Vec::new();
@@ -1227,28 +1238,8 @@ fn x_end(state: &GameState, player: PlayerId, most: u32, work: &Work) -> Result<
         return Err(Stop::Unknown);
     }
     let least = best.iter().map(|(left, _)| left.len()).min();
-    // CR 118.12a: a greater X may take out what none of these does, with its tax refused.
-    let adds_nothing = |x: &u32| {
-        let refusing = Answers {
-            refuses: true,
-            ..Answers::default()
-        };
-        ends_of(*x, state, player, refusing, work).is_ok_and(|ends| {
-            (ends.iter()).all(|(left, _)| best.iter().any(|(other, _)| other.is_subset(left)))
-        })
-    };
-    if !unpaid.iter().all(adds_nothing) {
-        return Err(Stop::Unknown);
-    }
-    // A target chosen after X may be an opponent who survives it with less life the greater X is.
-    let hurts = |left: &HashSet<TargetRef>, end: &GameState| {
-        (zip(&state.players, &end.players))
-            .any(|(was, is)| left.contains(&TargetRef::Player(is.id)) && is.life < was.life)
-    };
-    best.retain(|(left, end)| Some(left.len()) == least || hurts(left, end));
-    // Which of two equally good targets the spell will take is chosen later.
-    let keeps_all = |x: u32, same_rest: fn(&GameState, &GameState, PlayerId) -> bool| {
-        let ends = ends(x).unwrap_or_default();
+    // Whether each of `some` is, but for its size, one of `ends`.
+    let has_all = |ends: &[End], some: &[End], same_rest: Comparison| {
         let is_same = |a: &GameState, b: &GameState| {
             work.look_over(a);
             let sized = as_if_sized_like(b, a);
@@ -1257,11 +1248,29 @@ fn x_end(state: &GameState, player: PlayerId, most: u32, work: &Work) -> Result<
                 && due(a, player) == due(b, player)
                 && same_rest(a, &sized, player)
         };
-        (best.iter())
+        (some.iter())
             .all(|(left, a)| (ends.iter()).any(|(other, b)| left == other && is_same(a, b)))
     };
+    // CR 118.12a: a greater X may do more with its tax refused.
+    if !unpaid.is_empty() {
+        let refused = ends_when(greatest, true)?;
+        for x in unpaid.iter() {
+            if !has_all(&refused, &ends_when(*x, true)?, same_but_for_objects) {
+                return Err(Stop::Unknown);
+            }
+        }
+    }
+    // A target chosen after X may be an opponent who survives it with less life the greater X is.
+    let hurts = |left: &HashSet<TargetRef>, end: &GameState| {
+        (zip(&state.players, &end.players))
+            .any(|(was, is)| left.contains(&TargetRef::Player(is.id)) && is.life < was.life)
+    };
+    best.retain(|(left, end)| Some(left.len()) == least || hurts(left, end));
+    // Which of two equally good targets the spell will take is chosen later.
+    let keeps_all =
+        |x: u32, same_rest: Comparison| has_all(&ends(x).unwrap_or_default(), &best, same_rest);
     let is_as_good = |x: u32| keeps_all(x, same_but_for_objects);
-    let reaches = |ends: &[(HashSet<TargetRef>, GameState)]| {
+    let reaches = |ends: &[End]| {
         (ends.iter()).any(|(_, end)| reaches_others(state, &as_if_sized_like(end, state), player))
     };
     let exact = min..greatest.min(MOST_MATCHED);
@@ -1305,7 +1314,7 @@ fn ends_of(
     player: PlayerId,
     mut answers: Answers,
     work: &Work,
-) -> Result<Vec<(HashSet<TargetRef>, GameState)>, Stop> {
+) -> Result<Vec<End>, Stop> {
     let (mut ends, mut is_known) = (Vec::new(), false);
     loop {
         let choose = GameAction::ChooseX { value: x };
