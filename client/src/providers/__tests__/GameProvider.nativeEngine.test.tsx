@@ -159,7 +159,7 @@ const {
   class WasmAdapter {
     cardDbLoaded = true;
     initialize = vi.fn(async () => {});
-    resetGameState = vi.fn();
+    resetGameState = vi.fn(async () => {});
     getCardFaceData = artIo.face;
     checkDeckPrintingsBounds = artIo.bounds;
   }
