@@ -55,7 +55,7 @@ function renderSnapshot(snapshot: EngineSnapshot, viewer: number) {
   const dispatch = dispatchActionMock.mockClear();
   act(() => {
     useGameStore.setState({ gameMode: "online" });
-    useMultiplayerStore.setState({ activePlayerId: viewer, playerNames: new Map([[0, "Alice"]]) });
+    useMultiplayerStore.setState({ activePlayerId: viewer, playerNames: new Map([[0, "Alice"], [1, "Bob"]]) });
     expect(useGameStore.getState().commitEngineSnapshot(snapshot)).toBe(true);
   });
   return {
@@ -143,6 +143,10 @@ function secondKeeperSnapshot(): EngineSnapshot {
           source_controller: 0,
           remaining_players: [],
           all_kept: [10, 12, 14],
+          prior_choices: [p0Lands[0], p0Lands[2], p0Lands[4]].map(({ id, name }) => ({
+            player: 0,
+            chosen: { id, public_name: name },
+          })),
           scoped_players: [0, 1],
         },
       })
@@ -176,6 +180,28 @@ describe("battlefield keeper history", () => {
       type: "ChooseKeptPermanents",
       data: { kept: [20, 21, 22] },
     });
+  });
+
+  // CR 800.4a: P1 kept P0's Mountain through Annex, then conceded. P0 controls
+  // it again, but the engine's history still names P1.
+  it("credits the player who chose, not the kept land's current controller", () => {
+    const snapshot = secondKeeperSnapshot();
+    const { waiting_for: prompt } = snapshot.state;
+    if (prompt.type !== "KeepExactPermanentsChoice") throw new Error("Expected a keep prompt");
+    prompt.data = {
+      ...prompt.data,
+      player: 2,
+      target_player: 2,
+      scoped_players: [0, 1, 2],
+      all_kept: [10],
+      prior_choices: [{ player: 1, chosen: { id: 10, public_name: "Mountain" } }],
+    };
+    renderSnapshot(snapshot, 2);
+
+    const history = screen.getByRole("list", { name: "Previous choices" });
+    expect(within(history).getAllByRole("listitem").map((row) => row.textContent)).toEqual([
+      "Bob — Mountain · Object #10",
+    ]);
   });
 
   it("keeps the history out of the non-acting player's view", () => {

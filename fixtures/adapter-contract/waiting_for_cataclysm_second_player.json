@@ -1,0 +1,62 @@
+{
+  "data": {
+    "all_kept": [1, 2, 3, 4],
+    "categories": ["Artifact", "Creature", "Enchantment", "Land"],
+    "choose_filter": {
+      "controller": null,
+      "properties": [],
+      "type": "Typed",
+      "type_filters": ["Permanent"]
+    },
+    "chooser_scope": "EachPlayerSelf",
+    "eligible_per_category": [
+      [6, 7],
+      [7, 8],
+      [9],
+      [10, 11]
+    ],
+    "player": 1,
+    "prior_choices": [
+      {
+        "chosen": {
+          "id": 1,
+          "public_name": "Sol Ring"
+        },
+        "player": 0
+      },
+      {
+        "chosen": {
+          "id": 2,
+          "public_name": "Grizzly Bears"
+        },
+        "player": 0
+      },
+      {
+        "chosen": {
+          "id": 3,
+          "public_name": "Glorious Anthem"
+        },
+        "player": 0
+      },
+      {
+        "chosen": {
+          "id": 4,
+          "public_name": "Mountain"
+        },
+        "player": 0
+      }
+    ],
+    "remaining_players": [],
+    "sacrifice_filter": {
+      "controller": null,
+      "properties": [],
+      "type": "Typed",
+      "type_filters": ["Permanent"]
+    },
+    "scoped_players": [0, 1],
+    "source_controller": 0,
+    "source_id": 12,
+    "target_player": 1
+  },
+  "type": "CategoryChoice"
+}

@@ -13,6 +13,7 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
+use crate::types::resolution::PublicZoneChoices;
 
 /// CR 101.4 + CR 701.21a: Each player chooses one permanent per type category
 /// from among the permanents they control, then sacrifices the rest.
@@ -113,7 +114,7 @@ pub fn resolve(
             ability.controller,
             chooser_scope,
             &player_order,
-            Vec::new(),
+            KeeperAnswers::default(),
             &choose_filter,
             &sacrifice_filter,
             cap,
@@ -148,7 +149,7 @@ pub fn resolve(
             ability.controller,
             chooser_scope,
             &player_order,
-            Vec::new(),
+            KeeperAnswers::default(),
             &choose_filter,
             &sacrifice_filter,
             keep_count,
@@ -204,7 +205,7 @@ pub fn resolve(
             ability.controller,
             ability.source_id,
             &remaining_players,
-            Vec::new(),
+            KeeperAnswers::default(),
             &choose_filter,
             &sacrifice_filter,
             &player_order,
@@ -214,7 +215,9 @@ pub fn resolve(
 
     // Auto-resolve if every category has at most one choice and no overlaps.
     if let Some(auto_choices) = try_auto_resolve(&eligible) {
-        let kept: Vec<ObjectId> = auto_choices.iter().filter_map(|&opt| opt).collect();
+        let mut kept: Vec<ObjectId> = auto_choices.iter().filter_map(|&opt| opt).collect();
+        // One permanent can fill several categories.
+        dedupe_object_ids(&mut kept);
         if remaining_players.is_empty() {
             // Category mode: same reason as the empty-categories branch above.
             sacrifice_unchosen(
@@ -229,6 +232,8 @@ pub fn resolve(
             )?;
             return Ok(());
         }
+        let mut answers = KeeperAnswers::default();
+        answers.record(state, chooser_scope, current_player, kept);
         return advance_to_next_player(
             state,
             &categories,
@@ -236,7 +241,7 @@ pub fn resolve(
             ability.controller,
             ability.source_id,
             &remaining_players,
-            kept,
+            answers,
             &choose_filter,
             &sacrifice_filter,
             &player_order,
@@ -256,6 +261,7 @@ pub fn resolve(
         source_id: ability.source_id,
         remaining_players,
         all_kept: Vec::new(),
+        prior_choices: Default::default(),
         scoped_players: player_order,
     });
 
@@ -266,6 +272,40 @@ pub fn resolve(
     });
 
     Ok(())
+}
+
+/// The answers of the players who chose before the current one.
+#[derive(Default)]
+pub(crate) struct KeeperAnswers {
+    /// Every permanent kept so far, protected from the final sweep.
+    pub(crate) kept: Vec<ObjectId>,
+    /// CR 101.4b: who kept what, as public when they chose. It stays true after
+    /// a control effect ends (CR 800.4a), which `kept` alone can't tell.
+    pub(crate) prior_choices: PublicZoneChoices,
+}
+
+impl KeeperAnswers {
+    /// CR 101.4b: add `player`'s answer. An empty `kept` is recorded as having
+    /// kept nothing. When one player chooses for everyone, no other player
+    /// chose before them, so only the protected set grows.
+    pub(crate) fn record(
+        &mut self,
+        state: &GameState,
+        chooser_scope: CategoryChooserScope,
+        player: PlayerId,
+        kept: Vec<ObjectId>,
+    ) {
+        match chooser_scope {
+            CategoryChooserScope::EachPlayerSelf => {
+                self.prior_choices
+                    .extend(super::public_zone_choices_for_selection(
+                        state, player, &kept,
+                    ))
+            }
+            CategoryChooserScope::ControllerForAll => {}
+        }
+        self.kept.extend(kept);
+    }
 }
 
 /// Compute eligible permanents for each category from a player's battlefield.
@@ -340,7 +380,7 @@ pub(crate) fn step_total_power(
     source_controller: PlayerId,
     chooser_scope: CategoryChooserScope,
     players_remaining: &[PlayerId],
-    all_kept: Vec<ObjectId>,
+    answers: KeeperAnswers,
     choose_filter: &TargetFilter,
     sacrifice_filter: &TargetFilter,
     cap: i32,
@@ -352,7 +392,7 @@ pub(crate) fn step_total_power(
         // the `resolve` guard above refuses `keeper_counter` outside `Count`.
         sacrifice_unchosen(
             state,
-            &all_kept,
+            &answers.kept,
             scoped_players,
             sacrifice_filter,
             source_id,
@@ -375,15 +415,13 @@ pub(crate) fn step_total_power(
     // sacrifice their own creatures). So only auto-resolve a truly empty eligible
     // set; otherwise prompt (the UI/AI is free to default to keeping all).
     if eligible.is_empty() {
-        let mut all_kept = all_kept;
-        all_kept.extend(eligible);
         return step_total_power(
             state,
             source_id,
             source_controller,
             chooser_scope,
             rest,
-            all_kept,
+            answers,
             choose_filter,
             sacrifice_filter,
             cap,
@@ -409,7 +447,8 @@ pub(crate) fn step_total_power(
         source_id,
         source_controller,
         remaining_players: rest.to_vec(),
-        all_kept,
+        all_kept: answers.kept,
+        prior_choices: answers.prior_choices,
         scoped_players: scoped_players.to_vec(),
     });
     events.push(GameEvent::EffectResolved {
@@ -432,7 +471,7 @@ pub(crate) fn step_keeper_count(
     source_controller: PlayerId,
     chooser_scope: CategoryChooserScope,
     players_remaining: &[PlayerId],
-    all_kept: Vec<ObjectId>,
+    answers: KeeperAnswers,
     choose_filter: &TargetFilter,
     sacrifice_filter: &TargetFilter,
     count: usize,
@@ -444,7 +483,7 @@ pub(crate) fn step_keeper_count(
     let Some((&target_player, rest)) = players_remaining.split_first() else {
         sacrifice_unchosen(
             state,
-            &all_kept,
+            &answers.kept,
             scoped_players,
             sacrifice_filter,
             source_id,
@@ -462,15 +501,18 @@ pub(crate) fn step_keeper_count(
     // Covetous Elegy's ruling lets a seat keep fewer, so every non-empty pool
     // is a choice.
     if eligible.len() <= minimum_count.unwrap_or(count) {
-        let mut all_kept = all_kept;
-        all_kept.extend(eligible);
+        let mut answers = answers;
+        // A seat with nothing to keep made no choice, so it gets no entry.
+        if !eligible.is_empty() {
+            answers.record(state, chooser_scope, target_player, eligible);
+        }
         return step_keeper_count(
             state,
             source_id,
             source_controller,
             chooser_scope,
             rest,
-            all_kept,
+            answers,
             choose_filter,
             sacrifice_filter,
             count,
@@ -501,7 +543,8 @@ pub(crate) fn step_keeper_count(
         source_id,
         source_controller,
         remaining_players: rest.to_vec(),
-        all_kept,
+        all_kept: answers.kept,
+        prior_choices: answers.prior_choices,
         scoped_players: scoped_players.to_vec(),
     });
     events.push(GameEvent::EffectResolved {
@@ -536,19 +579,19 @@ pub(crate) fn advance_to_next_player(
     controller: PlayerId,
     source_id: ObjectId,
     remaining: &[PlayerId],
-    mut all_kept: Vec<ObjectId>,
+    mut answers: KeeperAnswers,
     choose_filter: &TargetFilter,
     sacrifice_filter: &TargetFilter,
     scoped_players: &[PlayerId],
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    dedupe_object_ids(&mut all_kept);
+    dedupe_object_ids(&mut answers.kept);
     if remaining.is_empty() {
         // Category mode has no nomination step to carry a keeper mark in — the
         // `resolve` guard above refuses `keeper_counter` outside `Count`.
         sacrifice_unchosen(
             state,
-            &all_kept,
+            &answers.kept,
             scoped_players,
             sacrifice_filter,
             source_id,
@@ -580,7 +623,7 @@ pub(crate) fn advance_to_next_player(
             controller,
             source_id,
             &next_remaining,
-            all_kept,
+            answers,
             choose_filter,
             sacrifice_filter,
             scoped_players,
@@ -590,9 +633,10 @@ pub(crate) fn advance_to_next_player(
 
     // Auto-resolve if trivial.
     if let Some(auto_choices) = try_auto_resolve(&eligible) {
-        let kept: Vec<ObjectId> = auto_choices.iter().filter_map(|&opt| opt).collect();
-        all_kept.extend(kept);
-        dedupe_object_ids(&mut all_kept);
+        let mut kept: Vec<ObjectId> = auto_choices.iter().filter_map(|&opt| opt).collect();
+        // One permanent can fill several categories.
+        dedupe_object_ids(&mut kept);
+        answers.record(state, chooser_scope, next_player, kept);
         return advance_to_next_player(
             state,
             categories,
@@ -600,7 +644,7 @@ pub(crate) fn advance_to_next_player(
             controller,
             source_id,
             &next_remaining,
-            all_kept,
+            answers,
             choose_filter,
             sacrifice_filter,
             scoped_players,
@@ -619,7 +663,8 @@ pub(crate) fn advance_to_next_player(
         eligible_per_category: eligible,
         source_id,
         remaining_players: next_remaining,
-        all_kept,
+        all_kept: answers.kept,
+        prior_choices: answers.prior_choices,
         scoped_players: scoped_players.to_vec(),
     });
 
@@ -691,7 +736,7 @@ fn sacrifice_unchosen(
     // this file reaches it, including the exact-count terminal resumed from
     // `WaitingFor::KeepExactPermanentsChoice` and the category terminal, so the
     // synchronous and resumed paths publish the same thing. `advance_to_next_player`
-    // and `step_keeper_count` accumulate `all_kept` across seats and call this
+    // and `step_keeper_count` accumulate `KeeperAnswers::kept` across seats and call this
     // funnel once, when no player remains, so `kept` is the UNION across seats
     // rather than the last seat's choice.
     //
@@ -1882,6 +1927,7 @@ mod tests {
             source_controller: PlayerId(0),
             remaining_players: vec![],
             all_kept: vec![],
+            prior_choices: Default::default(),
             scoped_players: vec![PlayerId(0)],
         };
         let json = serde_json::to_value(&prompt).unwrap();

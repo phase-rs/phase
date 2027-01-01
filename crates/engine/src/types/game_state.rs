@@ -34660,6 +34660,10 @@ pub enum WaitingFor {
         remaining_players: Vec<PlayerId>,
         /// Permanents chosen by previous players — protected from sacrifice.
         all_kept: Vec<ObjectId>,
+        /// CR 101.4b: what each earlier player kept, recorded when they answered.
+        /// Empty when one player chooses for everyone, and in older saves.
+        #[serde(default, skip_serializing_if = "PublicZoneChoices::is_empty")]
+        prior_choices: PublicZoneChoices,
         /// CR 102.2 (two-player) / CR 102.3 (team multiplayer): the APNAP-ordered
         /// set of players within the effect's `player_scope`. Only permanents
         /// controlled by these players are subject to the sweep. Empty only on a
@@ -34730,6 +34734,10 @@ pub enum WaitingFor {
         remaining_players: Vec<PlayerId>,
         /// Creatures kept by previous players — protected from the sacrifice sweep.
         all_kept: Vec<ObjectId>,
+        /// CR 101.4b: what each earlier player kept, recorded when they answered.
+        /// Empty when one player chooses for everyone, and in older saves.
+        #[serde(default, skip_serializing_if = "PublicZoneChoices::is_empty")]
+        prior_choices: PublicZoneChoices,
         /// APNAP-ordered set of players within the effect's `player_scope`.
         #[serde(default)]
         scoped_players: Vec<PlayerId>,
@@ -34772,6 +34780,10 @@ pub enum WaitingFor {
         remaining_players: Vec<PlayerId>,
         #[serde(default)]
         all_kept: Vec<ObjectId>,
+        /// CR 101.4b: what each earlier player kept, recorded when they answered.
+        /// Empty when one player chooses for everyone, and in older saves.
+        #[serde(default, skip_serializing_if = "PublicZoneChoices::is_empty")]
+        prior_choices: PublicZoneChoices,
         #[serde(default)]
         scoped_players: Vec<PlayerId>,
     },

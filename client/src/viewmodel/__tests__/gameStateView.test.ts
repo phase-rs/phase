@@ -867,41 +867,37 @@ describe("getBoardChoiceView", () => {
     expect(choice?.selection).toEqual({ type: "exactCount", count: 5 });
   });
 
-  // CR 101.4b: Keldon Firebombers' next player knows which lands were kept.
-  it("shows earlier players' kept permanents for an exact keeper only", () => {
-    const objects = buildObjectMap(
-      buildGameObject({ id: 10, controller: 1, name: "Mountain" }),
-      buildGameObject({ id: 11, controller: 2, name: "Secret", face_down: true }),
-    );
-    const prior = (
-      chooser_scope: "EachPlayerSelf" | "ControllerForAll",
-      minimum_count?: number,
-    ) =>
+  // CR 101.4b: the engine records each answer, so the view adds nothing to it.
+  it.each([
+    { type: "KeepExactPermanentsChoice", bounds: { required_count: 3 } },
+    { type: "KeepExactPermanentsChoice", bounds: { required_count: 2, minimum_count: 0 } },
+    { type: "KeepWithinTotalPowerChoice", bounds: { cap: 4 } },
+  ] as const)("passes the engine's earlier answers through for $type $bounds", ({ type, bounds }) => {
+    const priorChoices = [
+      // Player 1 kept this while controlling it. Player 0 controls it now.
+      { player: 1, chosen: { id: 10, public_name: "Mountain" } },
+      { player: 2, chosen: null },
+    ];
+    const view = (prior_choices?: typeof priorChoices) =>
       getBoardChoiceView({
-        type: "KeepExactPermanentsChoice",
+        type,
         data: {
-          player: 0,
-          target_player: 0,
+          player: 3,
+          target_player: 3,
           eligible: [20],
-          required_count: 3,
-          minimum_count,
-          chooser_scope,
+          ...bounds,
           source_id: 50,
           remaining_players: [],
-          all_kept: [10, 11],
-          scoped_players: [1, 2, 0],
+          all_kept: [10],
+          prior_choices,
+          scoped_players: [0, 1, 2, 3],
         },
-      }, objects)?.priorChoices;
+      } as WaitingFor, buildObjectMap(
+        buildGameObject({ id: 10, controller: 0, name: "Mountain" }),
+      ))?.priorChoices;
 
-    expect(prior("EachPlayerSelf")).toEqual([
-      { player: 1, chosen: { id: 10, public_name: "Mountain" } },
-      { player: 2, chosen: { id: 11, public_name: null } },
-    ]);
-    // One player chooses for everyone, so nobody chose before them.
-    expect(prior("ControllerForAll")).toEqual([]);
-    // Covetous Elegy: an earlier player may have kept nothing, which the list
-    // can't say, so no partial history is shown.
-    expect(prior("EachPlayerSelf", 0)).toBeUndefined();
+    expect(view(priorChoices)).toEqual(priorChoices);
+    expect(view()).toBeUndefined();
   });
 
   it("maps an up-to keeper's engine bounds to a range that confirms with nothing kept", () => {

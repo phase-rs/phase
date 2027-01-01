@@ -68819,6 +68819,7 @@ pub mod tests {
             source_id: source,
             remaining_players: vec![],
             all_kept: vec![],
+            prior_choices: Default::default(),
             scoped_players: vec![PlayerId(0)],
         };
 

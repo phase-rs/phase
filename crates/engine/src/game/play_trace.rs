@@ -3263,6 +3263,7 @@ mod tests {
                     source_controller: player,
                     remaining_players: vec![],
                     all_kept: vec![],
+                    prior_choices: Default::default(),
                     scoped_players: vec![],
                 },
                 Optional,

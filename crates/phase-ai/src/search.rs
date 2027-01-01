@@ -19298,6 +19298,7 @@ mod tests {
             source_id: source,
             remaining_players: Vec::new(),
             all_kept: Vec::new(),
+            prior_choices: Default::default(),
             scoped_players: Vec::new(),
         };
 

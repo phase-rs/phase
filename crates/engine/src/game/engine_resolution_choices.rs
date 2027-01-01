@@ -12913,7 +12913,8 @@ pub(super) fn handle_resolution_choice(
                 eligible_per_category,
                 source_id,
                 remaining_players,
-                mut all_kept,
+                all_kept,
+                prior_choices,
                 scoped_players,
             },
             GameAction::SelectCategoryPermanents { choices },
@@ -12953,7 +12954,11 @@ pub(super) fn handle_resolution_choice(
             }
 
             // Accumulate kept permanents.
-            all_kept.extend(chosen_this_round);
+            let mut answers = effects::choose_and_sacrifice_rest::KeeperAnswers {
+                kept: all_kept,
+                prior_choices,
+            };
+            answers.record(state, chooser_scope, player, chosen_this_round);
 
             // Issue #423 (Correction 1): `sacrifice_unchosen` moves permanents
             // to the graveyard via `sacrifice_permanent`. Mark where those
@@ -12973,7 +12978,7 @@ pub(super) fn handle_resolution_choice(
                 // All players have chosen — sacrifice everything not kept.
                 effects::choose_and_sacrifice_rest::sacrifice_unchosen_from_handler(
                     state,
-                    &all_kept,
+                    &answers.kept,
                     &scoped_players,
                     &sacrifice_filter,
                     source_id,
@@ -12988,7 +12993,7 @@ pub(super) fn handle_resolution_choice(
                 source_controller,
                 source_id,
                 &remaining_players,
-                all_kept,
+                answers,
                 &choose_filter,
                 &sacrifice_filter,
                 &scoped_players,
@@ -13144,7 +13149,8 @@ pub(super) fn handle_resolution_choice(
                 source_id,
                 source_controller,
                 remaining_players,
-                mut all_kept,
+                all_kept,
+                prior_choices,
                 scoped_players,
             },
             GameAction::ChooseKeptCreatures { kept },
@@ -13168,7 +13174,11 @@ pub(super) fn handle_resolution_choice(
                     "Kept creatures' total power {kept_power} exceeds {cap}"
                 )));
             }
-            all_kept.extend(chosen);
+            let mut answers = effects::choose_and_sacrifice_rest::KeeperAnswers {
+                kept: all_kept,
+                prior_choices,
+            };
+            answers.record(state, chooser_scope, player, chosen);
 
             // `step_total_power` either pauses for the next chooser or, when no
             // players remain, sacrifices the unchosen (stamping that slice itself).
@@ -13180,7 +13190,7 @@ pub(super) fn handle_resolution_choice(
                 source_controller,
                 chooser_scope,
                 &remaining_players,
-                all_kept,
+                answers,
                 &choose_filter,
                 &sacrifice_filter,
                 cap,
@@ -13233,7 +13243,8 @@ pub(super) fn handle_resolution_choice(
                 source_id,
                 source_controller,
                 remaining_players,
-                mut all_kept,
+                all_kept,
+                prior_choices,
                 scoped_players,
             },
             GameAction::ChooseKeptPermanents { kept },
@@ -13260,7 +13271,11 @@ pub(super) fn handle_resolution_choice(
                 }
                 chosen.push(*id);
             }
-            all_kept.extend(chosen);
+            let mut answers = effects::choose_and_sacrifice_rest::KeeperAnswers {
+                kept: all_kept,
+                prior_choices,
+            };
+            answers.record(state, chooser_scope, player, chosen);
 
             let events_before_sacrifice = events.len();
             set_priority(state, player);
@@ -13270,7 +13285,7 @@ pub(super) fn handle_resolution_choice(
                 source_controller,
                 chooser_scope,
                 &remaining_players,
-                all_kept,
+                answers,
                 &choose_filter,
                 &sacrifice_filter,
                 required_count,

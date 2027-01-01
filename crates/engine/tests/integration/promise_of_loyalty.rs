@@ -1208,9 +1208,9 @@ fn keldon_firebombers_multiplayer_choices_precede_the_sacrifice() {
             kept: p2_lands[1..].to_vec(),
         })
         .expect("P2 keeps three lands");
-    // CR 701.21a: the unchosen lands of both seats leave as one batch, so each
-    // departure lists the other two. Sequential sweeps would end in the same
-    // zones but list only a seat's own lands.
+    // CR 101.4: once everyone has chosen, the unchosen lands of both seats leave
+    // at the same time, so each departure lists the other two. Sequential sweeps
+    // would end in the same zones but list only a seat's own lands.
     let unchosen = [p0_lands[0], p0_lands[1], p2_lands[0]];
     let departures: Vec<(ObjectId, Vec<ObjectId>)> = swept
         .events
