@@ -601,24 +601,28 @@ fn legendary_entrant_name(source: &GameObject, face: EntryFace) -> Option<&str> 
 ///   under its owner's control. Its back face is the AI's entrant when the return
 ///   is unconditional (CR 608.2c), returns the source, and the AI owns the source,
 ///   and the source is not a token (CR 111.8).
-fn legend_rule_entrant<'a>(ctx: &PolicyContext<'a>) -> Option<&'a str> {
+fn legend_rule_entrant<'a>(
+    ctx: &PolicyContext<'a>,
+    activated: Option<(&AbilityDefinition, &[&Effect])>,
+) -> Option<&'a str> {
     let source = ctx.source_object()?;
     match &ctx.candidate.action {
         GameAction::CastSpell { .. } => legendary_entrant_name(source, EntryFace::Current),
         GameAction::ActivateAbility { .. } => {
-            let ability = ctx.effective_activated_ability()?;
-            collect_definition_effects_with(&ability, ModeWalk::RootOnly)
-                .into_iter()
+            let (ability, effects) = activated?;
+            effects
+                .iter()
+                .copied()
                 .find_map(|effect| match own_permanent_entry(effect, source)? {
                     // CR 608.2c: "Then if …, transform ~" or an "Otherwise" leg may not
                     // happen, so a self-transform is judged only in the unconditional
                     // chain, on a node with no condition of its own.
                     EntryFace::Transformed => {
-                        unconditional_node(&ability, effect).map(|_| EntryFace::Transformed)
+                        unconditional_node(ability, effect).map(|_| EntryFace::Transformed)
                     }
                     EntryFace::ReturnedTransformed => {
-                        let node = unconditional_node(&ability, effect)?;
-                        (source.owner == ctx.ai_player && returns_its_source(&ability, node))
+                        let node = unconditional_node(ability, effect)?;
+                        (source.owner == ctx.ai_player && returns_its_source(ability, node))
                             .then_some(EntryFace::ReturnedTransformed)
                     }
                     face @ (EntryFace::Current | EntryFace::Back) => Some(face),
@@ -1127,8 +1131,8 @@ fn own_permanent_entry(effect: &Effect, source: &GameObject) -> Option<EntryFace
     }
 }
 
-/// Whether the candidate activates an ability whose root walk (the walk
-/// [`legend_rule_entrant`] reads) has a `BecomeCopy`, whatever its recipient: an
+/// Whether the candidate activates an ability whose root walk (the root walk
+/// shared with [`legend_rule_entrant`]) has a `BecomeCopy`, whatever its recipient: an
 /// announced one (Saheeli, Sublime Artificer's −2; Shuri, Wakandan Inventor's
 /// `{1}, {T}`; The Animus's `{T}`), the source itself (Oko, the Trickster's [0];
 /// Volrath, the Shapestealer) or untargeted ones (Niko, Light of Hope's `{2}, {T}`).
@@ -1138,12 +1142,22 @@ fn own_permanent_entry(effect: &Effect, source: &GameObject) -> Option<EntryFace
 /// its own name, matches itself and carries `wasted_cast_penalty`. That is not a
 /// legend-rule judgment. It is the pre-change valuation, kept until copy activations
 /// are valued by their copy result (#13300).
-fn is_copy_activation(ctx: &PolicyContext<'_>) -> bool {
-    ctx.effective_activated_ability().is_some_and(|ability| {
-        collect_definition_effects_with(&ability, ModeWalk::RootOnly)
-            .into_iter()
-            .any(|effect| matches!(effect, Effect::BecomeCopy { .. }))
-    })
+fn is_copy_activation(root_effects: &[&Effect]) -> bool {
+    root_effects
+        .iter()
+        .any(|effect| matches!(effect, Effect::BecomeCopy { .. }))
+}
+
+/// CR 704.5j: the legend rule reads legendary permanents only. Every entrant
+/// `legend_rule_entrant` predicts, and the copy branch's source, is built from the
+/// source's current face or from the face its `back_face` slot holds, so a source
+/// with neither legendary adds no comparison.
+fn has_a_legendary_face(source: &GameObject) -> bool {
+    source.card_types.supertypes.contains(&Supertype::Legendary)
+        || source
+            .back_face
+            .as_ref()
+            .is_some_and(|back| back.card_types.supertypes.contains(&Supertype::Legendary))
 }
 
 /// Penalise casting a targeted spell when the only legal creature targets
@@ -1173,13 +1187,30 @@ fn score_pre_cast(ctx: &PolicyContext<'_>, whiff: Option<BurnWhiff>) -> f64 {
     // CR 702.26b: a phased-out permanent is treated as though it does not exist, so
     // only the phased-in battlefield the legend-rule SBA reads is compared
     // (`GameState::battlefield_phased_in_ids`).
-    let compared_name = if is_copy_activation(ctx) {
-        ctx.source_object()
-            .filter(|source| source.card_types.supertypes.contains(&Supertype::Legendary))
-            .map(|source| source.name.as_str())
-    } else {
-        legend_rule_entrant(ctx)
-    };
+    // The activated ability is looked up once (`PolicyContext::activated_ability_slot`:
+    // a printed slot in place, a runtime-granted one through the engine's
+    // enumeration) and its root effects are walked once; the copy check and the
+    // entrant share both. A source with no legendary face skips the lookup
+    // (`has_a_legendary_face`).
+    let compared_name = ctx
+        .source_object()
+        .filter(|source| has_a_legendary_face(source))
+        .and_then(|source| {
+            let activated = ctx.activated_ability_slot();
+            let root_effects = activated
+                .as_deref()
+                .map(|ability| collect_definition_effects_with(ability, ModeWalk::RootOnly));
+            let shared = activated.as_deref().zip(root_effects.as_deref());
+            if shared.is_some_and(|(_, effects)| is_copy_activation(effects)) {
+                source
+                    .card_types
+                    .supertypes
+                    .contains(&Supertype::Legendary)
+                    .then_some(source.name.as_str())
+            } else {
+                legend_rule_entrant(ctx, shared)
+            }
+        });
     let legend_penalty = compared_name
         .and_then(|name| {
             ctx.state
@@ -11500,6 +11531,84 @@ mod tests {
             0.0,
             "channeling Boseiju is not a legend duplicate"
         );
+    }
+
+    /// Runs `judge` on a root `PolicyContext` for `candidate`, built as the Niko row builds it.
+    fn with_root_ctx<R>(
+        state: &GameState,
+        candidate: &CandidateAction,
+        judge: impl FnOnce(&PolicyContext<'_>) -> R,
+    ) -> R {
+        let config = AiConfig::default();
+        let decision = AiDecisionContext {
+            waiting_for: state.waiting_for.clone(),
+            candidates: engine::ai_support::candidate_actions(state),
+        };
+        let context = crate::context::AiContext::empty(&config.weights);
+        let ctx = PolicyContext {
+            state,
+            decision: &decision,
+            candidate,
+            ai_player: PlayerId(0),
+            config: &config,
+            context: &context,
+            cast_facts: None,
+            search_depth: crate::policies::context::SearchDepth::Root,
+        };
+        judge(&ctx)
+    }
+
+    /// T7: `PolicyContext::activated_ability_slot` reads the R4 board's printed Channel slot in
+    /// place, and resolves the R12 board's Sedris-granted unearth through the engine's
+    /// activation index space. Both equal `effective_activated_ability`.
+    #[test]
+    fn activated_ability_slot_borrows_a_printed_slot_and_resolves_a_granted_one() {
+        let db = crate::test_support::shared_integration_card_db();
+        let (state, hand_boseiju) =
+            legend_priority_state(&[ManaType::Green, ManaType::Colorless], |scenario| {
+                scenario.add_real_card(PlayerId(0), "Boseiju, Who Endures", Zone::Battlefield, db);
+                scenario.add_real_card(PlayerId(1), "Sol Ring", Zone::Battlefield, db);
+                scenario.add_real_card(PlayerId(0), "Boseiju, Who Endures", Zone::Hand, db)
+            });
+        let index = legend_activation_index(&state, hand_boseiju, |a| {
+            a.activation_zone == Some(Zone::Hand)
+        });
+        let channel = offered_activation(&state, hand_boseiju, index);
+        with_root_ctx(&state, &channel, |ctx| {
+            let slot = ctx.activated_ability_slot();
+            assert!(
+                matches!(slot, Some(std::borrow::Cow::Borrowed(_))),
+                "a printed slot is read in place"
+            );
+            assert_eq!(slot.as_deref(), ctx.effective_activated_ability().as_ref());
+        });
+
+        let (state, glarb_card) = legend_priority_state(&[ManaType::Black; 3], |scenario| {
+            scenario
+                .add_creature_from_oracle(PlayerId(0), "Sedris, the Traitor King", 5, 5, SEDRIS)
+                .as_legendary();
+            glarb_on_battlefield(scenario);
+            scenario
+                .add_creature_to_graveyard(PlayerId(0), "Glarb, Calamity's Augur", 2, 4)
+                .from_oracle_text(GLARB)
+                .as_legendary()
+                .id()
+        });
+        let printed = state.objects[&glarb_card].abilities.len();
+        let index = legend_activation_index(&state, glarb_card, |a| {
+            is_root_change_zone_self(a, Zone::Battlefield, false)
+        });
+        assert!(index >= printed, "the unearth is runtime-granted");
+        let unearth = offered_activation(&state, glarb_card, index);
+        with_root_ctx(&state, &unearth, |ctx| {
+            let slot = ctx.activated_ability_slot();
+            assert!(
+                matches!(slot, Some(std::borrow::Cow::Owned(_))),
+                "a granted slot comes from the engine's enumeration"
+            );
+            assert!(slot.is_some());
+            assert_eq!(slot.as_deref(), ctx.effective_activated_ability().as_ref());
+        });
     }
 
     /// `judge` applied to the engine's offer of `source`'s `pick` activation, with and without
