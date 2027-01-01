@@ -779,25 +779,22 @@ fn check_projected_attack(event: &GameEvent, state: &GameState, expected: &[Chip
 
 #[test]
 fn attack_kind_requires_one_reported_recipient() {
-    use AttackTarget::{Battle, Planeswalker, Player};
-
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Destination {
         Seat(PlayerId),
         Jace,
         Siege,
     }
-    use Destination::{Jace, Seat, Siege};
 
     for (left, right) in [
-        (Seat(P1), Seat(P1)),
-        (Jace, Jace),
-        (Seat(P1), Jace),
-        (Seat(P1), Seat(P2)),
-        (Siege, Siege),
-        (Siege, Seat(P1)),
+        (Destination::Seat(P1), Destination::Seat(P1)),
+        (Destination::Jace, Destination::Jace),
+        (Destination::Seat(P1), Destination::Jace),
+        (Destination::Seat(P1), Destination::Seat(P2)),
+        (Destination::Siege, Destination::Siege),
+        (Destination::Siege, Destination::Seat(P1)),
     ] {
-        let mut scenario = if right == Seat(P2) {
+        let mut scenario = if right == Destination::Seat(P2) {
             GameScenario::new_with_format(FormatConfig::free_for_all(), 3, 42)
         } else {
             GameScenario::new()
@@ -806,10 +803,10 @@ fn attack_kind_requires_one_reported_recipient() {
         let jace = printed(&mut scenario, P1, "Jace Beleren", Zone::Battlefield);
         let bears = printed(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield);
         let elves = printed(&mut scenario, P0, "Llanowar Elves", Zone::Battlefield);
-        let siege = (left == Siege)
+        let siege = (left == Destination::Siege)
             .then(|| printed(&mut scenario, P0, "Invasion of Zendikar", Zone::Battlefield));
         let mut runner = scenario.build();
-        if (left, right) == (Seat(P1), Jace) {
+        if (left, right) == (Destination::Seat(P1), Destination::Jace) {
             assert_eq!(jace.0, u64::from(P1.0));
         }
         if let Some(siege) = siege {
@@ -819,18 +816,18 @@ fn attack_kind_requires_one_reported_recipient() {
             assert_eq!(battle.protector(), Some(P1));
         }
         let target = |destination| match destination {
-            Seat(id) => Player(id),
-            Jace => Planeswalker(jace),
-            Siege => Battle(siege.unwrap()),
+            Destination::Seat(id) => AttackTarget::Player(id),
+            Destination::Jace => AttackTarget::Planeswalker(jace),
+            Destination::Siege => AttackTarget::Battle(siege.unwrap()),
         };
         let chip = |target| match target {
-            Player(id) => Chip::Player(id),
-            Planeswalker(id) | Battle(id) => Chip::Card(id),
+            AttackTarget::Player(id) => Chip::Player(id),
+            AttackTarget::Planeswalker(id) | AttackTarget::Battle(id) => Chip::Card(id),
         };
         let attacks = [(bears, target(left)), (elves, target(right))];
         let result = submit_attacks(&mut runner, &attacks);
         let event = declaration(&result);
-        if left == Siege {
+        if left == Destination::Siege {
             assert!(matches!(
                 event,
                 GameEvent::AttackersDeclared {
@@ -854,7 +851,7 @@ fn attack_kind_requires_one_reported_recipient() {
         if left == right {
             let expected = [Chip::Card(bears), Chip::Card(elves), chip(target(right))];
             assert_row(row, Some(LogRowKind::Attack), &expected);
-            if left == Seat(P1) {
+            if left == Destination::Seat(P1) {
                 check_projected_attack(event, runner.state(), &expected);
             }
         } else {
