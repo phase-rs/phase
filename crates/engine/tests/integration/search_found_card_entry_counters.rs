@@ -28,6 +28,8 @@ use crate::support::{assert_complete, pass_until_prompt, shared_card_db};
 
 const PICARD: &str = "Other creatures you control get +1/+1.\nWhenever you cast a creature or Spacecraft spell, create a 1/1 red Officer creature token.\nTap seven untapped Officers you control: Search your library for a Spacecraft card, put it onto the battlefield with seven charge counters on it, then shuffle.";
 const NEOFORM: &str = "As an additional cost to cast this spell, sacrifice a creature.\nSearch your library for a creature card with mana value equal to 1 plus the sacrificed creature's mana value, put that card onto the battlefield with an additional +1/+1 counter on it, then shuffle.";
+const FLESH_IS_WEAK: &str = "When this enchantment enters, put a +1/+1 counter on each creature you control.\nCreatures you control with +1/+1 counters on them are artifacts in addition to their other types.\nNonartifact creatures get -1/-1.";
+const MANGLEHORN: &str = "When this creature enters, you may destroy target artifact.\nArtifacts your opponents control enter tapped.";
 const MAP_THE_WASTES: &str = "Search your library for a basic land card, put it onto the battlefield tapped, then shuffle. Bolster 1. (Choose a creature with the least toughness among creatures you control and put a +1/+1 counter on it.)";
 const YISAN: &str = "{2}{G}, {T}, Put a verse counter on Yisan: Search your library for a creature card with mana value equal to the number of verse counters on Yisan, put it onto the battlefield, then shuffle.";
 
@@ -77,7 +79,11 @@ fn begin_activation(source: ObjectId) -> GameAction {
 }
 
 /// Resolve the search. P0 is offered exactly `offered`, takes `pick`, and shuffles once.
-fn finish_search(runner: &mut GameRunner, offered: ObjectId, pick: Option<ObjectId>) {
+fn finish_search(
+    runner: &mut GameRunner,
+    offered: ObjectId,
+    pick: Option<ObjectId>,
+) -> Vec<GameEvent> {
     pass_until_prompt(runner);
     let WaitingFor::SearchChoice { player, cards, .. } = &runner.state().waiting_for else {
         panic!("expected the search: {:?}", runner.state().waiting_for);
@@ -102,6 +108,7 @@ fn finish_search(runner: &mut GameRunner, offered: ObjectId, pick: Option<Object
         .collect();
     assert_eq!(shuffles, [P0], "P0 shuffles once");
     assert_complete(runner.state());
+    events
 }
 
 fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
@@ -246,6 +253,194 @@ fn picard_counters_meet_the_found_spacecrafts_own_threshold() {
             // 4/4, and +1/+1 from Picard.
             assert_eq!(power_toughness(&runner, broodship), (Some(5), Some(5)));
         }
+    }
+}
+
+fn entered(events: &[GameEvent], id: ObjectId) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::ZoneChanged { object_id, to: Zone::Battlefield, .. } if *object_id == id
+        )
+    })
+}
+
+/// CR 614.12 + CR 722.2b: seven charge counters make the Seedship a creature as it would enter,
+/// and it wasn't cast, so P1's Containment Priest exiles it. Whitemane Lion, cast six times and
+/// returned each time, makes the Officers. Without the Priest the Seedship enters as a creature.
+#[test]
+fn containment_priest_exiles_the_spacecraft_that_picards_counters_make_a_creature() {
+    for priest in [false, true] {
+        let mut scenario = table();
+        let picard = add_picard(&mut scenario);
+        let lion = card(&mut scenario, "Whitemane Lion", Zone::Hand);
+        let seedship = card(&mut scenario, "Sledge-Class Seedship", Zone::Library);
+        if priest {
+            let db = shared_card_db().expect("printed fixture");
+            scenario.add_real_card(P1, "Containment Priest", Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        fund(&mut runner, &[ManaType::White; 12]);
+        for casts in 1..=6 {
+            runner.cast(lion).commit();
+            pass_until_prompt(&mut runner);
+            let WaitingFor::EffectZoneChoice {
+                player: P0, cards, ..
+            } = &runner.state().waiting_for
+            else {
+                panic!("expected the return: {:?}", runner.state().waiting_for);
+            };
+            assert!(cards.contains(&lion));
+            runner
+                .act(GameAction::SelectCards { cards: vec![lion] })
+                .expect("return Whitemane Lion");
+            runner.advance_until_stack_empty();
+            assert_eq!(zone(&runner, lion), Zone::Hand);
+            assert_eq!(tokens(&runner).len(), casts);
+        }
+        let mut officers = tokens(&runner);
+        officers.push(picard);
+        runner.activate(picard, 0).pay_with(&officers).resolve();
+
+        let events = finish_search(&mut runner, seedship, Some(seedship));
+        assert_eq!(entered(&events, seedship), !priest);
+        let (expected, held) = if priest {
+            (Zone::Exile, HashMap::new())
+        } else {
+            (Zone::Battlefield, charge(7))
+        };
+        assert_eq!(zone(&runner, seedship), expected);
+        assert_eq!(counters(&runner, seedship), held);
+        assert_eq!(is_creature(&runner, seedship), !priest);
+    }
+}
+
+/// CR 614.16: Containment Priest reads the counters that would really be put on the Spacecraft.
+/// Broodship is a creature at eight, so Doubling Season's fourteen exile it and seven don't.
+/// With Solemnity the Seedship gets none.
+#[test]
+fn containment_priest_reads_the_counters_left_by_counter_replacements() {
+    for (ship, other, expected, held) in [
+        ("Exploration Broodship", None, Zone::Battlefield, charge(7)),
+        (
+            "Exploration Broodship",
+            Some("Doubling Season"),
+            Zone::Exile,
+            HashMap::new(),
+        ),
+        (
+            "Sledge-Class Seedship",
+            Some("Solemnity"),
+            Zone::Battlefield,
+            HashMap::new(),
+        ),
+    ] {
+        let mut scenario = table();
+        let picard = add_picard(&mut scenario);
+        let mut officers = add_officers(&mut scenario, P0, 6);
+        officers.push(picard);
+        card(&mut scenario, "Containment Priest", Zone::Battlefield);
+        if let Some(name) = other {
+            card(&mut scenario, name, Zone::Battlefield);
+        }
+        let found = card(&mut scenario, ship, Zone::Library);
+        let mut runner = scenario.build();
+        runner.activate(picard, 0).pay_with(&officers).resolve();
+        finish_search(&mut runner, found, Some(found));
+        assert_eq!(zone(&runner, found), expected, "{ship}, {other:?}");
+        assert_eq!(counters(&runner, found), held, "{ship}, {other:?}");
+    }
+}
+
+/// Containment Priest ruling: Heliod, Sun-Crowned with too little devotion enters as a noncreature
+/// permanent, so it isn't exiled. Centaur Courser is.
+#[test]
+fn containment_priest_lets_neoform_put_an_undevoted_god() {
+    for (name, expected, held) in [
+        ("Heliod, Sun-Crowned", Zone::Battlefield, plus_one(1)),
+        ("Centaur Courser", Zone::Exile, HashMap::new()),
+    ] {
+        let mut scenario = table();
+        let bears = card(&mut scenario, "Grizzly Bears", Zone::Battlefield);
+        card(&mut scenario, "Containment Priest", Zone::Battlefield);
+        let neoform = add_neoform(&mut scenario);
+        let found = card(&mut scenario, name, Zone::Library);
+        let mut runner = scenario.build();
+        cast_neoform(&mut runner, neoform, bears);
+        finish_search(&mut runner, found, Some(found));
+        assert_eq!(zone(&runner, found), expected, "{name}");
+        assert_eq!(counters(&runner, found), held, "{name}");
+        assert!(!is_creature(&runner, found) || expected == Zone::Exile);
+    }
+}
+
+/// CR 616.1e + CR 616.1f: Arixmethes with slumber counters is a land and not a creature, so
+/// Renata's counter applies only if P0 chooses it before Arixmethes's own.
+#[test]
+fn arixmethes_gets_renatas_counter_only_if_it_is_chosen_first() {
+    let slumber = CounterType::Generic("slumber".to_string());
+    for renata_first in [false, true] {
+        let mut scenario = table();
+        let renata = card(
+            &mut scenario,
+            "Renata, Called to the Hunt",
+            Zone::Battlefield,
+        );
+        let arixmethes = card(&mut scenario, "Arixmethes, Slumbering Isle", Zone::Hand);
+        let mut runner = scenario.build();
+        fund(&mut runner, &[ManaType::Green, ManaType::Green]);
+        fund(&mut runner, &[ManaType::Blue, ManaType::Blue]);
+        runner.cast(arixmethes).commit();
+        pass_until_prompt(&mut runner);
+        let WaitingFor::ReplacementChoice {
+            player: P0,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected the order: {:?}", runner.state().waiting_for);
+        };
+        assert_eq!(candidates.len(), 2);
+        let first = if renata_first { renata } else { arixmethes };
+        let index = candidates
+            .iter()
+            .position(|candidate| candidate.source_id == first)
+            .expect("both effects are offered");
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("choose the first effect");
+        assert_complete(runner.state());
+        assert_eq!(zone(&runner, arixmethes), Zone::Battlefield);
+        assert!(!is_creature(&runner, arixmethes));
+        let mut expected = HashMap::from([(slumber.clone(), 5)]);
+        if renata_first {
+            expected.extend(plus_one(1));
+        }
+        assert_eq!(counters(&runner, arixmethes), expected);
+    }
+}
+
+/// Bramblewood Paragon's counter makes Elvish Warrior an artifact under The Flesh Is Weak, so
+/// P1's Manglehorn taps it as it enters.
+#[test]
+fn manglehorn_taps_the_warrior_that_its_entry_counter_makes_an_artifact() {
+    for paragon in [false, true] {
+        let mut scenario = table();
+        scenario.add_enchantment_from_oracle(P0, "The Flesh Is Weak", FLESH_IS_WEAK);
+        scenario
+            .add_creature(P1, "Manglehorn", 2, 2)
+            .from_oracle_text(MANGLEHORN);
+        if paragon {
+            card(&mut scenario, "Bramblewood Paragon", Zone::Battlefield);
+        }
+        let warrior = card(&mut scenario, "Elvish Warrior", Zone::Hand);
+        let mut runner = scenario.build();
+        fund(&mut runner, &[ManaType::Green; 2]);
+        runner.cast(warrior).resolve();
+        assert_eq!(zone(&runner, warrior), Zone::Battlefield);
+        let expected = if paragon { plus_one(1) } else { HashMap::new() };
+        assert_eq!(counters(&runner, warrior), expected);
+        assert_eq!(runner.state().objects[&warrior].tapped, paragon);
     }
 }
 
