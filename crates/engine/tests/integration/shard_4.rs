@@ -806,4 +806,5 @@ mod rebased_attack_declaration_ordinal;
 mod recipient_scoped_discard_filter;
 mod recurring_insight_6856;
 mod recursive_recruitment;
+mod redirect_becomes_target;
 mod reflector_mage;
