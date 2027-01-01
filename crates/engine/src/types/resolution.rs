@@ -1456,6 +1456,7 @@ impl DirectChoiceGate {
                     WaitingFor::ChooseFromZoneOpponentChooser {
                         purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
                         suspended_vote: None,
+                        suspended_auction: None,
                         ..
                     }
                 )

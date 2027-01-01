@@ -114,6 +114,7 @@ fn proliferate_prompt(state: &GameState, actor: PlayerId, eligible: Vec<TargetRe
                 purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
                 outside_game_subset: None,
                 suspended_vote: None,
+                suspended_auction: None,
             }
         }
         _ => WaitingFor::ProliferateChoice {
