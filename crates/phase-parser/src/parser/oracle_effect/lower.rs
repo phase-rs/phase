@@ -4517,6 +4517,7 @@ impl ReflexiveGateParent {
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
