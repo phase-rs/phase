@@ -1503,8 +1503,9 @@ pub fn ability_resolution_key(ability: &ResolvedAbility) -> Option<AbilityResolu
 /// CR 612.1 + CR 612.2: the triple is deworded through the engine's own
 /// carrier classifier before fingerprinting — every serialized string leaf
 /// sitting at a `Word`-classified carrier position (the exact positions a
-/// text-changing effect may rewrite) is blanked, in BOTH word domains. A
-/// Magical Hack rewrite moves only those leaves, so the post-rewrite live
+/// text-changing effect may rewrite) is blanked, in BOTH word domains, and so
+/// is each color or land-type word inside a `Phrase`-classified leaf. A
+/// Magical Hack rewrite moves only those words, so the post-rewrite live
 /// re-derivation equals the announced key and the acquisition budget follows
 /// the ability through the rewrite (CR 602.5c). Non-carrier leaves are
 /// touched by neither rewrite nor dewording, so distinct bodies (two equip
@@ -1517,7 +1518,9 @@ pub fn ability_resolution_key(ability: &ResolvedAbility) -> Option<AbilityResolu
 /// a save-compatible binary — saves already fail closed across binaries).
 pub(crate) fn ability_text_fingerprint(definition: &AbilityDefinition) -> String {
     use crate::types::ability::TextWordDomain;
-    use crate::types::text_word_carriers::{carrier_class, walk_strings, WordClass};
+    use crate::types::text_word_carriers::{
+        carrier_class, replace_phrase_words, walk_strings, word_domain, WordClass,
+    };
     let definition = super::effects::spellbook::ability_without_books(definition);
     let mut value = crate::types::display_only::rules_projection(&(
         &definition.cost,
@@ -1526,11 +1529,17 @@ pub(crate) fn ability_text_fingerprint(definition: &AbilityDefinition) -> String
     ))
     .expect("ability triple serializes");
     walk_strings(&mut value, None, "", &mut |tag, key, leaf| {
-        let is_word = [TextWordDomain::ColorWord, TextWordDomain::BasicLandType]
-            .iter()
-            .any(|domain| carrier_class(tag, key, *domain) == Some(WordClass::Word));
-        if is_word {
-            leaf.clear();
+        for domain in [TextWordDomain::ColorWord, TextWordDomain::BasicLandType] {
+            match carrier_class(tag, key, domain) {
+                Some(WordClass::Word) => leaf.clear(),
+                Some(WordClass::Phrase) => {
+                    *leaf = replace_phrase_words(leaf, |word| {
+                        (word_domain(word) == Some(domain)).then_some("")
+                    })
+                    .0;
+                }
+                Some(WordClass::NotAWord(_)) | None => {}
+            }
         }
     });
     format!("{value:?}")

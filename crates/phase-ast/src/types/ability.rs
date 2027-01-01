@@ -36,7 +36,7 @@ use super::statics::{
     PermissionCastLimit, StaticMode,
 };
 use super::stickers::{AppliedSticker, StickerKind};
-use super::text_word_carriers::{carrier_class, walk_strings, WordClass};
+use super::text_word_carriers::{carrier_class, replace_phrase_words, walk_strings, WordClass};
 use super::triggers::TriggerMode;
 use super::un_actions::PhrasePace;
 use super::zones::{EtbTapState, ExileCostSourceZone, Zone};
@@ -2413,9 +2413,23 @@ impl TextSubstitution {
         let domain = self.domain();
         let mut occurrences = 0;
         walk_strings(&mut json, None, "", &mut |tag, key, leaf| {
-            if leaf == from && carrier_class(tag, key, domain) == Some(WordClass::Word) {
-                *leaf = to.to_owned();
-                occurrences += 1;
+            if !leaf.contains(from) {
+                return;
+            }
+            match carrier_class(tag, key, domain) {
+                Some(WordClass::Word) => {
+                    if leaf == from {
+                        *leaf = to.to_owned();
+                        occurrences += 1;
+                    }
+                }
+                Some(WordClass::Phrase) => {
+                    let (phrase, replaced) =
+                        replace_phrase_words(leaf, |word| (word == from).then_some(to));
+                    *leaf = phrase;
+                    occurrences += replaced;
+                }
+                Some(WordClass::NotAWord(_)) | None => {}
             }
         });
         if occurrences == 0 {

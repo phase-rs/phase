@@ -2253,20 +2253,27 @@ fn oyaminartok_keeps_its_own_spellbook_after_becoming_key_to_the_archive() {
     }
 }
 
-/// "Spend this mana only to cast blue creature spells."
-#[test]
-fn oyaminartok_mana_pays_only_for_blue_creature_spells() {
-    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
-    let mut game = scenario(Phase::PreCombatMain, db);
-    let bear = game.add_real_card(P0, "Oyaminartok, Polar Werebear", Zone::Battlefield, db);
-    let goose = game.add_real_card(P0, GOOSE, Zone::Hand, db);
-    let drake = game.add_real_card(P0, "Wind Drake", Zone::Hand, db);
-    let myr = game.add_real_card(P0, "Alpha Myr", Zone::Hand, db);
-    let divination = game.add_real_card(P0, "Divination", Zone::Hand, db);
-    let unit = |kind| ManaUnit::new(kind, ObjectId(0), false, vec![]);
-    game.with_mana_pool(P0, vec![unit(ManaType::Green), unit(ManaType::Blue)]);
-    let mut runner = build(game, db);
+fn unrestricted(kind: ManaType) -> ManaUnit {
+    ManaUnit::new(kind, ObjectId(0), false, vec![])
+}
 
+/// The type and spend restrictions of each mana in P0's pool.
+fn pool_mana(runner: &GameRunner) -> Vec<(ManaType, Vec<ManaRestriction>)> {
+    runner.state().players[0]
+        .mana_pool
+        .units()
+        .map(|mana| (mana.color, mana.restrictions))
+        .collect()
+}
+
+/// What Oyaminartok's {U}{U}{U} looks like when only `phrase` spells may be cast with it.
+fn oyaminartok_mana(phrase: &str) -> Vec<(ManaType, Vec<ManaRestriction>)> {
+    let restriction = ManaRestriction::OnlyForSpellType(phrase.to_string());
+    vec![(ManaType::Blue, vec![restriction]); 3]
+}
+
+/// Casts `goose` for its Food, then pays {U} and that Food to draft with Oyaminartok.
+fn cast_goose_and_draft_with_oyaminartok(runner: &mut GameRunner, goose: ObjectId, bear: ObjectId) {
     runner
         .cast(goose)
         .resolve()
@@ -2287,54 +2294,119 @@ fn oyaminartok_mana_pays_only_for_blue_creature_spells() {
     runner
         .act(GameAction::SelectCards { cards: vec![food] })
         .unwrap();
-    drive_until(&mut runner, at_draft);
+    drive_until(runner, at_draft);
     let (_, _, options) = pending_draft(runner.state());
-    submit(&mut runner, &options[0]);
-    drive_until(&mut runner, settled);
+    submit(runner, &options[0]);
+    drive_until(runner, settled);
+}
 
-    // Reach guard: the "When you do" trigger produced the restricted mana.
-    let pool = |runner: &GameRunner| -> Vec<(ManaType, Vec<ManaRestriction>)> {
-        runner.state().players[0]
-            .mana_pool
-            .units()
-            .map(|mana| (mana.color, mana.restrictions))
-            .collect()
-    };
-    let restricted = (
-        ManaType::Blue,
-        vec![ManaRestriction::OnlyForSpellType(
-            "Blue Creature".to_string(),
-        )],
+/// The pool cannot pay for `spell`, which three unrestricted `extra` mana make castable.
+fn assert_pool_refuses(runner: &mut GameRunner, spell: ObjectId, extra: ManaType) {
+    let pool = pool_mana(runner);
+    assert!(!can_cast_object_now(runner.state(), P0, spell));
+    let card_id = runner.state().objects[&spell].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect_err("the restricted mana cannot pay for this spell");
+    assert_eq!(pool_mana(runner), pool);
+
+    let mut funded = runner.state().clone();
+    for _ in 0..3 {
+        funded.add_mana_to_pool(P0, unrestricted(extra)).unwrap();
+    }
+    assert!(can_cast_object_now(&funded, P0, spell));
+}
+
+/// "Spend this mana only to cast blue creature spells."
+#[test]
+fn oyaminartok_mana_pays_only_for_blue_creature_spells() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let mut game = scenario(Phase::PreCombatMain, db);
+    let bear = game.add_real_card(P0, "Oyaminartok, Polar Werebear", Zone::Battlefield, db);
+    let goose = game.add_real_card(P0, GOOSE, Zone::Hand, db);
+    let drake = game.add_real_card(P0, "Wind Drake", Zone::Hand, db);
+    let myr = game.add_real_card(P0, "Alpha Myr", Zone::Hand, db);
+    let divination = game.add_real_card(P0, "Divination", Zone::Hand, db);
+    game.with_mana_pool(
+        P0,
+        [ManaType::Green, ManaType::Blue].map(unrestricted).to_vec(),
     );
-    assert_eq!(pool(&runner), vec![restricted; 3]);
+    let mut runner = build(game, db);
+
+    cast_goose_and_draft_with_oyaminartok(&mut runner, goose, bear);
+    // Reach guard: the "When you do" trigger produced the restricted mana.
+    assert_eq!(pool_mana(&runner), oyaminartok_mana("Blue Creature"));
 
     // A nonblue creature and a blue noncreature are refused.
-    for (spell, extra) in [(myr, ManaType::Colorless), (divination, ManaType::Blue)] {
-        assert!(!can_cast_object_now(runner.state(), P0, spell));
-        let card_id = runner.state().objects[&spell].card_id;
-        runner
-            .act(GameAction::CastSpell {
-                object_id: spell,
-                card_id,
-                targets: Vec::new(),
-                payment_mode: CastPaymentMode::Auto,
-            })
-            .expect_err("the restricted mana cannot pay for this spell");
-        assert_eq!(pool(&runner).len(), 3);
-
-        // Control: unrestricted mana makes the same spell castable.
-        let mut funded = runner.state().clone();
-        for _ in 0..3 {
-            funded.add_mana_to_pool(P0, unit(extra)).unwrap();
-        }
-        assert!(can_cast_object_now(&funded, P0, spell));
-    }
+    assert_pool_refuses(&mut runner, myr, ManaType::Colorless);
+    assert_pool_refuses(&mut runner, divination, ManaType::Blue);
 
     runner
         .cast(drake)
         .resolve()
         .assert_zone(&[drake], Zone::Battlefield);
-    assert!(pool(&runner).is_empty());
+    assert!(pool_mana(&runner).is_empty());
+}
+
+/// CR 612.2: Sleight of Mind changes the color word of "blue creature spells" and leaves the
+/// {U} symbols alone.
+#[test]
+fn sleight_of_mind_makes_oyaminartok_mana_pay_only_for_green_creature_spells() {
+    let db = shared_card_db().expect("spellbook draft tests require the integration card database");
+    let mut game = scenario(Phase::PreCombatMain, db);
+    let bear = game.add_real_card(P0, "Oyaminartok, Polar Werebear", Zone::Battlefield, db);
+    let sleight = game.add_real_card(P0, "Sleight of Mind", Zone::Hand, db);
+    let goose = game.add_real_card(P0, GOOSE, Zone::Hand, db);
+    let drake = game.add_real_card(P0, "Wind Drake", Zone::Hand, db);
+    let grizzly = game.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
+    game.with_mana_pool(
+        P0,
+        [ManaType::Blue, ManaType::Green, ManaType::Blue]
+            .map(unrestricted)
+            .to_vec(),
+    );
+    let mut runner = build(game, db);
+
+    let outcome = runner.cast(sleight).target_objects(&[bear]).resolve();
+    let WaitingFor::NamedChoice {
+        choice_type: ChoiceType::Labeled { options },
+        ..
+    } = outcome.final_waiting_for()
+    else {
+        panic!("expected Sleight of Mind's color word prompt");
+    };
+    let change = "Blue -> Green".to_string();
+    assert!(options.contains(&change));
+    runner
+        .act(GameAction::ChooseOption { choice: change })
+        .unwrap();
+    drive_until(&mut runner, settled);
+
+    cast_goose_and_draft_with_oyaminartok(&mut runner, goose, bear);
+    assert_eq!(pool_mana(&runner), oyaminartok_mana("Green Creature"));
+
+    assert_pool_refuses(&mut runner, drake, ManaType::Blue);
+
+    // The {G} of Grizzly Bears needs green mana; only Oyaminartok's mana can pay the {1}.
+    let state = runner.state_mut();
+    let mut green_only = state.clone();
+    green_only.players[0].mana_pool.clear();
+    for state in [&mut *state, &mut green_only] {
+        state
+            .add_mana_to_pool(P0, unrestricted(ManaType::Green))
+            .unwrap();
+    }
+    assert!(!can_cast_object_now(&green_only, P0, grizzly));
+    runner
+        .cast(grizzly)
+        .resolve()
+        .assert_zone(&[grizzly], Zone::Battlefield);
+    assert_eq!(pool_mana(&runner), oyaminartok_mana("Green Creature")[..2]);
 }
 
 /// Remove the list of every spellbook instruction. v0.148.0 did not write it.
