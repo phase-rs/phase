@@ -4075,9 +4075,8 @@ pub fn detection_trigger_event() -> Option<crate::types::events::GameEvent> {
 // `GameState` while that enclosing ability's resolution is paused mid-flight
 // (e.g. a `PendingContinuation` resume restores the enclosing trigger's event
 // before the reflexive's own target slots are built). This suppresses every
-// enclosing-trigger tier of the cascade: the batched match count,
-// `current_trigger_event`, and its detection-time fallback
-// `detection_trigger_event()`, for the duration of
+// enclosing-trigger tier of the cascade: the batched match count and
+// `current_trigger_event`, for the duration of
 // `try_begin_reflexive_target_selection`'s entire body — covering target-slot
 // construction (`build_target_slots`) and subject-count freezing
 // (`freeze_reflexive_event_count`) in one shot, regardless of which of the
@@ -4220,7 +4219,8 @@ fn enclosing_trigger_match_count(state: &GameState) -> Option<i64> {
     state.current_trigger_match_count.map(i64::from)
 }
 
-/// CR 603.12 + CR 603.2c/603.4: The enclosing trigger's scalar event amount.
+/// CR 603.12 + CR 603.2c/603.4: The checked event's scalar amount, else the
+/// enclosing trigger's.
 /// Suppressed inside `with_reflexive_resolution_scope` so a reflexive trigger
 /// falls through to the action that created it, and inside
 /// `with_replacement_action_scope` (CR 614.6).
@@ -4228,35 +4228,26 @@ fn enclosing_trigger_event_amount(state: &GameState) -> Option<i64> {
     if enclosing_trigger_event_amount_suppressed() {
         return None;
     }
-    state
-        .current_trigger_damage_total
-        .map(i64::from)
+    detection_trigger_event()
+        .as_ref()
+        .and_then(crate::game::targeting::extract_amount_from_event_exact)
+        .or(state.current_trigger_damage_total.map(i64::from))
         .or_else(|| {
             state
                 .current_trigger_event
                 .as_ref()
                 .and_then(crate::game::targeting::extract_amount_from_event_exact)
         })
-        .or_else(|| {
-            detection_trigger_event()
-                .as_ref()
-                .and_then(crate::game::targeting::extract_amount_from_event_exact)
-        })
 }
 
 /// CR 603.2 + CR 109.4: Resolve the player identified by the current
-/// triggering event, preferring the resolution-time `current_trigger_event`
-/// and falling back to the detection-time thread-local override.
+/// triggering event ([`current_or_detection_trigger_event`]).
 ///
 /// Single authority for `ControllerRef::TriggeringPlayer` resolution — `filter.rs`
 /// calls this rather than duplicating the detection/resolution dual-path. Lives
 /// here because this module owns the `DETECTION_TRIGGER_EVENT` thread-local.
 pub(crate) fn triggering_event_player(state: &GameState) -> Option<PlayerId> {
-    state
-        .current_trigger_event
-        .as_ref()
-        .cloned()
-        .or_else(detection_trigger_event)
+    current_or_detection_trigger_event(state)
         .and_then(|e| crate::game::targeting::extract_player_from_event(&e, state))
 }
 
@@ -4277,9 +4268,7 @@ pub(crate) fn triggering_event_player_in(
 }
 
 /// Engine contract: resolve the object targeted or receiving the current trigger
-/// event, preferring the resolution-time
-/// `current_trigger_event` and falling back to the detection-time thread-local
-/// override (the same dual-path `triggering_event_player` uses).
+/// event ([`current_or_detection_trigger_event`]).
 ///
 /// Single authority for `TargetFilter::EventTarget` resolution — `filter.rs`
 /// calls this rather than duplicating the detection/resolution dual-path. Lives
@@ -4287,11 +4276,7 @@ pub(crate) fn triggering_event_player_in(
 /// The one reading outside it is `FilterProp::DistinctFrom` in a cast trigger's
 /// copy population, which compares against `SpellContext::triggering_spell_target`.
 pub(crate) fn triggering_event_target_object(state: &GameState) -> Option<ObjectId> {
-    state
-        .current_trigger_event
-        .as_ref()
-        .cloned()
-        .or_else(detection_trigger_event)
+    current_or_detection_trigger_event(state)
         .and_then(|e| crate::game::targeting::extract_target_object_from_event(&e))
 }
 
@@ -4299,15 +4284,10 @@ pub(crate) fn triggering_event_target_object(state: &GameState) -> Option<Object
 /// triggering event — the "source" counterpart to [`triggering_event_target_object`].
 /// Used to anchor a `ControllerRef::DefendingPlayer` reference when the ability's own
 /// source object is not the attacker (an Equipment's or Aura's "whenever equipped
-/// creature attacks, ... defending player ..." trigger). Same dual-time (resolution
-/// `current_trigger_event` + detection-time thread-local) fallback as
+/// creature attacks, ... defending player ..." trigger). Same event read as
 /// `triggering_event_player` / `triggering_event_target_object`.
 pub(crate) fn triggering_event_source_object(state: &GameState) -> Option<ObjectId> {
-    state
-        .current_trigger_event
-        .as_ref()
-        .cloned()
-        .or_else(detection_trigger_event)
+    current_or_detection_trigger_event(state)
         .and_then(|e| crate::game::targeting::extract_source_from_event(&e))
 }
 
@@ -5580,10 +5560,8 @@ pub(crate) fn object_count_matching_candidate_ids(
     // An entry during another trigger's resolution belongs to the explicit
     // event from `resolve_quantity_for_trigger_check`.
     if filter_contains_other_than_trigger_object(filter) {
-        let triggering_id = detection_trigger_event()
-            .as_ref()
-            .or(state.current_trigger_event.as_ref())
-            .and_then(crate::game::targeting::extract_source_from_event)
+        let triggering_id = current_or_detection_trigger_event(state)
+            .and_then(|e| crate::game::targeting::extract_source_from_event(&e))
             .unwrap_or(source_id);
         ids.retain(|&id| id != triggering_id);
     }
@@ -9092,24 +9070,15 @@ fn object_for_scope<'a>(
             .or_else(|| ctx.entering.and_then(|id| state.objects.get(&id)))
             .or_else(|| source_object_for_context(state, ctx.source, ctx.trigger_source.as_ref())),
         // CR 603.4: an intervening-if condition is checked at trigger detection
-        // (current_trigger_event is None then) and re-checked on resolution.
-        // EventSource-scoped quantities must resolve at BOTH times — fall back to
-        // the detection-time event TLS, mirroring triggering_event_player.
-        ObjectScope::EventSource => state
-            .current_trigger_event
-            .as_ref()
-            .cloned()
-            .or_else(detection_trigger_event)
+        // and re-checked on resolution, both against the trigger's own event.
+        // An effect reads the resolving trigger's event.
+        ObjectScope::EventSource => current_or_detection_trigger_event(state)
             .and_then(|e| crate::game::targeting::extract_source_from_event(&e))
             .and_then(|id| state.objects.get(&id)),
         // Engine contract: the object targeted or receiving the triggering
-        // event. Same dual-time (detection + resolution) fallback as
+        // event. Same checked-event-first read as
         // `EventSource`, calling the generic event-target extractor.
-        ObjectScope::EventTarget => state
-            .current_trigger_event
-            .as_ref()
-            .cloned()
-            .or_else(detection_trigger_event)
+        ObjectScope::EventTarget => current_or_detection_trigger_event(state)
             .and_then(|e| crate::game::targeting::extract_target_object_from_event(&e))
             .and_then(|id| state.objects.get(&id)),
         // CR 608.2k / CR 608.2c / CR 701.47c: object-*identity* lookup.
@@ -9178,23 +9147,14 @@ pub(crate) fn object_id_for_scope(
                     .map(|object| object.id)
             }),
         // CR 603.4: an intervening-if condition is checked at trigger detection
-        // (current_trigger_event is None then) and re-checked on resolution.
-        // EventSource-scoped quantities must resolve at BOTH times — fall back to
-        // the detection-time event TLS, mirroring triggering_event_player.
-        ObjectScope::EventSource => state
-            .current_trigger_event
-            .as_ref()
-            .cloned()
-            .or_else(detection_trigger_event)
+        // and re-checked on resolution, both against the trigger's own event.
+        // An effect reads the resolving trigger's event.
+        ObjectScope::EventSource => current_or_detection_trigger_event(state)
             .and_then(|e| crate::game::targeting::extract_source_from_event(&e)),
         // Engine contract: the object targeted or receiving the triggering
-        // event. Same dual-time (detection + resolution) fallback as
+        // event. Same checked-event-first read as
         // `EventSource`, calling the generic event-target extractor.
-        ObjectScope::EventTarget => state
-            .current_trigger_event
-            .as_ref()
-            .cloned()
-            .or_else(detection_trigger_event)
+        ObjectScope::EventTarget => current_or_detection_trigger_event(state)
             .and_then(|e| crate::game::targeting::extract_target_object_from_event(&e)),
         // CR 608.2k / CR 608.2c / CR 701.47c: object-*identity* lookup.
         // These resolution-local referents are snapshot/ability-carried slots,
@@ -9346,13 +9306,11 @@ enum BattlefieldDepartureCounterContext<'a> {
     Malformed,
 }
 
-/// Returns the event that currently supplies triggered-ability provenance.
+/// CR 603.4: The event whose trigger condition is being checked, else the
+/// resolving trigger's event. The checked event comes first because it can occur
+/// while another trigger resolves.
 fn current_or_detection_trigger_event(state: &GameState) -> Option<GameEvent> {
-    state
-        .current_trigger_event
-        .as_ref()
-        .cloned()
-        .or_else(detection_trigger_event)
+    detection_trigger_event().or_else(|| state.current_trigger_event.clone())
 }
 
 /// CR 603.7 + CR 603.10a + CR 608.2h: The event whose OBJECT an object
@@ -9495,7 +9453,8 @@ fn battlefield_departure_counter_context(
 /// Every tier is read at its source's width (CR 107.1); `event_context_amount`
 /// is its i32 reading.
 /// Resolution-precedence ordered, after the proposed event's own amount
-/// (`ctx.event_amount`):
+/// (`ctx.event_amount`) and the amount of an event whose trigger condition is
+/// being checked (CR 603.4):
 ///
 ///   0. the amount the nested scope owns: a replacement's action (CR 614.6 +
 ///      CR 615.5; `with_replacement_action_scope`) — the amount of the event it
@@ -9537,6 +9496,13 @@ fn event_context_amount_exact(
         // to the cascade below unchanged.
         .event_amount
         .map(i64::from)
+        // CR 603.4: a trigger condition reads the event being checked, never
+        // the trigger it occurred under, so no nested scope suppresses it.
+        .or_else(|| {
+            detection_trigger_event()
+                .as_ref()
+                .and_then(crate::game::targeting::extract_amount_from_event_exact)
+        })
         // CR 614.6 + CR 615.5: a replacement's own action reads the amount of the
         // event it replaced or prevented, ahead of the die result and the trigger
         // tiers of the resolution around it. Farideh's Fireball's "deals 2 damage to
@@ -9570,10 +9536,8 @@ fn event_context_amount_exact(
             })
         })
         // CR 603.2c: The triggering event's own scalar amount (damage,
-        // life change, cards drawn, counters, die results), plus the CR
-        // 603.4 detection-time fallback for intervening-`if` re-checks
-        // where `current_trigger_event` is still `None`. Both tiers are
-        // suppressed inside `with_reflexive_resolution_scope` (CR 603.12) and
+        // life change, cards drawn, counters, die results). Suppressed
+        // inside `with_reflexive_resolution_scope` (CR 603.12) and
         // `with_replacement_action_scope` (CR 614.6) so neither a reflexive
         // ability's nor a replacement action's "that many" reads the event of
         // the trigger resolving around it.
@@ -30170,6 +30134,125 @@ mod tests {
             ),
         };
         assert_eq!(resolve_quantity(&state, &sum_expr, PlayerId(0), source), 6);
+    }
+
+    /// CR 603.4: a condition checked while another trigger resolves reads the
+    /// checked event. With no checked event the resolving trigger's is read.
+    #[test]
+    fn checked_event_precedes_the_enclosing_triggers_event() {
+        let mut state = GameState::new_two_player(42);
+        let [small, large] = [1, 6].map(|power| {
+            let id = create_object(
+                &mut state,
+                CardId(10),
+                PlayerId(0),
+                "Entrant".to_string(),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.set_power(Some(power));
+            id
+        });
+        let entry = |id| GameEvent::ZoneChanged {
+            object_id: id,
+            from: None,
+            to: Zone::Battlefield,
+            record: Box::new(ZoneChangeRecord::test_minimal(id, None, Zone::Battlefield)),
+        };
+        state.current_trigger_event = Some(entry(large));
+        let entrant_power = QuantityExpr::Ref {
+            qty: QuantityRef::Power {
+                scope: ObjectScope::EventSource,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
+        };
+        let greatest_other = QuantityExpr::Ref {
+            qty: QuantityRef::PropertyAggregate(
+                crate::types::ability::PropertyAggregate::new(
+                    AggregateFunction::Max,
+                    ObjectProperty::Power,
+                    crate::types::ability::CardTypeSetSource::Objects {
+                        filter: TargetFilter::Typed(
+                            TypedFilter::creature()
+                                .properties(vec![FilterProp::OtherThanTriggerObject]),
+                        ),
+                    },
+                )
+                .expect("statically valid property aggregate"),
+            ),
+        };
+        let read = |expr, event: Option<&GameEvent>| {
+            resolve_quantity_for_trigger_check(&state, expr, PlayerId(0), None, event)
+        };
+        let checked = entry(small);
+        assert_eq!(read(&entrant_power, Some(&checked)), 1);
+        assert_eq!(read(&greatest_other, Some(&checked)), 6);
+        assert_eq!(read(&entrant_power, None), 6);
+        assert_eq!(read(&greatest_other, None), 1);
+    }
+
+    /// CR 603.4: a checked damage event supplies the amount and the damaged
+    /// creature ahead of the enclosing trigger's own count, total and event.
+    #[test]
+    fn checked_damage_event_precedes_the_enclosing_triggers_amounts() {
+        let mut state = GameState::new_two_player(42);
+        let damaged = create_object(
+            &mut state,
+            CardId(10),
+            PlayerId(0),
+            "Damaged".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&damaged)
+            .unwrap()
+            .set_toughness(Some(7));
+        state.current_trigger_event = Some(GameEvent::ZoneChanged {
+            object_id: damaged,
+            from: None,
+            to: Zone::Battlefield,
+            record: Box::new(ZoneChangeRecord::test_minimal(
+                damaged,
+                None,
+                Zone::Battlefield,
+            )),
+        });
+        state.current_trigger_match_count = Some(3);
+        state.current_trigger_damage_total = Some(5);
+        let damage = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
+            source_id: ObjectId(99),
+            target: TargetRef::Object(damaged),
+            amount: 4,
+            is_combat: false,
+            excess: 0,
+            source_incarnation: None,
+            target_incarnation: None,
+        };
+        let read = |event: Option<&GameEvent>| {
+            [
+                QuantityRef::EventContextAmount,
+                QuantityRef::LifeGained {
+                    basis: LifeGainBasis::TriggeringEvent,
+                },
+                QuantityRef::Toughness {
+                    scope: ObjectScope::EventTarget,
+                },
+            ]
+            .map(|qty| {
+                resolve_quantity_for_trigger_check(
+                    &state,
+                    &QuantityExpr::Ref { qty },
+                    PlayerId(0),
+                    None,
+                    event,
+                )
+            })
+        };
+        assert_eq!(read(Some(&damage)), [4, 4, 7]);
+        assert_eq!(read(None), [3, 5, 0]);
     }
 
     /// Issue #338 — Greater Good end-to-end. Drives the REAL engine pipeline:

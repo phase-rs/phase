@@ -10910,7 +10910,8 @@ fn extract_if_condition_with_card_name(
     // is a true intervening predicate. A post-effect `if` is gated by
     // `PostEffectPolicy::DeferIfRehomeable` — left in the effect text when a
     // downstream re-homer (`strip_suffix_conditional`) can attach it as a
-    // clause-level `AbilityCondition`, hoisted only when it cannot be re-homed.
+    // clause-level `AbilityCondition` or when it opens with "its power/toughness
+    // is", hoisted otherwise.
     //
     // CR 603.5 + CR 608.2c: `strip_unless_entered_suffix` handles an
     // opponent poison threshold or a later instruction's `unless` at
@@ -12524,7 +12525,7 @@ fn parse_attack_batch_chosen_number_intervening_if<'a>(
 enum PostEffectPolicy {
     /// `if`: leave a re-homeable post-effect condition in the effect text for
     /// `strip_suffix_conditional` to re-home onto a clause-level
-    /// `AbilityCondition`; hoist only non-re-homeable (source-referential) ones.
+    /// `AbilityCondition`; hoist only non-re-homeable ones.
     DeferIfRehomeable,
     /// CR 608.2c: leave a later instruction's `unless` on that instruction.
     /// The first instruction still needs the typed check in `defer_to_effect`.
@@ -12563,11 +12564,11 @@ impl PostEffectPolicy {
 ///   post-effect condition is left in the effect text so
 ///   `strip_suffix_conditional` can attach it as a clause-level
 ///   `AbilityCondition` (`execute.condition`, single-checked at resolution per
-///   CR 608.2h) — e.g. Odric, Lunarch Marshal's per-keyword "if". A
-///   non-re-homeable, source-referential condition (e.g. Selvala, Heart of the
-///   Wilds' "if its power is greater than each other creature's power") has no
-///   `AbilityCondition` form, so it is hoisted to the trigger-level condition
-///   instead. Re-homeability is decided by `condition_text_is_rehomeable`.
+///   CR 608.2h) — e.g. Odric, Lunarch Marshal's per-keyword "if", or Selvala,
+///   Heart of the Wilds' "if its power is greater than each other creature's
+///   power". A non-re-homeable condition is hoisted to the trigger-level
+///   condition instead. Re-homeability is decided by
+///   `condition_text_is_rehomeable` and `parse_possessive_pt_subject`.
 /// - `PostEffectPolicy::DeferIfLaterInstruction` keeps a later instruction's
 ///   `unless` on that instruction (CR 608.2c). An opponent poison threshold
 ///   stays on the effect even in the first instruction (CR 603.5).
@@ -12648,6 +12649,20 @@ fn strict_pronoun_pt_comparison(fragment: &str, sc: &StaticCondition) -> bool {
     )
 }
 
+/// CR 603.4: the opening of a post-effect "its power/toughness is ..." check,
+/// which the resolving instruction owns.
+fn parse_possessive_pt_subject(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("its "),
+            alt((tag("power"), tag("toughness"))),
+            tag(" is "),
+        ),
+    )
+    .parse(input)
+}
+
 /// Outcome of one keyword's intervening-if extraction attempt.
 enum InterveningExtraction {
     /// Guard hoisted: stripped text plus the trigger condition (boxed:
@@ -12705,7 +12720,9 @@ fn try_extract_intervening(
         match policy {
             PostEffectPolicy::DeferIfRehomeable => {
                 let condition_text = lower[pos + keyword.len()..].trim_end_matches('.').trim();
-                if condition_text_is_rehomeable(condition_text) {
+                if condition_text_is_rehomeable(condition_text)
+                    || parse_possessive_pt_subject(condition_text).is_ok()
+                {
                     // leave it for strip_suffix_conditional to re-home
                     return InterveningExtraction::Absent;
                 }

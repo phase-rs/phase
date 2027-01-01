@@ -1731,7 +1731,6 @@ face = [
   { key = "the golden-gear colossus", class = "target_wrong", clauses = ["Whenever The Golden-Gear Colossus enters or attacks, transform up to one other target double-faced artifact you control."] },
   { key = "the grand evolution", class = "wrong_count", clauses = ["Put up to two creature cards from among the milled cards onto the battlefield.", "III — Until end of turn, creatures you control gain \"{1}: This creature fights target creature you don't control.\""] },
   { key = "the grim captain", class = "dropped_qualifier", clauses = ["Then you may put an exiled creature card used to craft The Grim Captain onto the battlefield under your control tapped and attacking."] },
-  { key = "the hippodrome", class = "wrong_object", clauses = ["Whenever chaos ensues, you may destroy target creature if its power is 0 or less."] },
   { key = "the hourglass coven", class = "missing_effect", clauses = ["When The Hourglass Coven enters the battlefield, draft a card from The Hourglass Coven's spellbook twice, then put those cards onto the battlefield."] },
   { key = "the karfell rocker", class = "dropped_qualifier", clauses = ["Whenever you cast a LOUD spell, draw a card."] },
   { key = "the maelstrom", class = "condition_wrong", clauses = ["If you revealed a card but didn't put it onto the battlefield, put it on the bottom of your library."] },

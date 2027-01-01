@@ -39823,27 +39823,27 @@ fn trigger_become_copy_without_this_ability_clause_emits_no_retain() {
     }
 }
 
-/// CR 208.1 + CR 603.4 + CR 109.3: Selvala, Heart of the Wilds — the ETB
+/// CR 208.1 + CR 603.5 + CR 608.2h: Selvala, Heart of the Wilds — the ETB
 /// trigger fires unconditionally for every other creature, but the "may
 /// draw a card" effect is gated on the triggering creature's power being
 /// strictly greater than the max power of every other creature.
-/// Regression for the silently-dropped intervening-if condition (#333).
+/// Regression for the silently-dropped condition (#333).
 #[test]
-fn trigger_intervening_if_selvala_power_greater_than_each_other() {
+fn trigger_post_effect_if_selvala_power_greater_than_each_other() {
     let def = parse_trigger_line(
             "Whenever another creature enters, its controller may draw a card if its power is greater than each other creature's power.",
             "Selvala, Heart of the Wilds",
         );
-    let Some(TriggerCondition::QuantityComparison {
+    // CR 603.4: an "if" that trails the effect does not gate the trigger.
+    assert!(def.condition.is_none(), "got {:?}", def.condition);
+    let execute = def.execute.expect("Selvala trigger must have an execute");
+    let Some(AbilityCondition::QuantityCheck {
         lhs,
         comparator,
         rhs,
-    }) = &def.condition
+    }) = &execute.condition
     else {
-        panic!(
-            "expected QuantityComparison intervening-if, got {:?}",
-            def.condition
-        );
+        panic!("expected QuantityCheck, got {:?}", execute.condition);
     };
     // LHS: the triggering creature's power.
     assert_eq!(*comparator, Comparator::GT);
@@ -39880,16 +39880,55 @@ fn trigger_intervening_if_selvala_power_greater_than_each_other() {
         "expected OtherThanTriggerObject in aggregate filter, got {:?}",
         tf.properties
     );
-    // CR 603.4: the source-referential condition is non-re-homeable, so it
-    // hoists to the trigger-level condition — it must NOT also re-home onto
-    // the clause-level `execute.condition`.
-    let execute = def.execute.expect("Selvala trigger must have an execute");
-    assert!(
-        execute.condition.is_none(),
-        "a hoisted non-re-homeable `if` must not also re-home onto the \
-             clause-level condition, got {:?}",
-        execute.condition,
-    );
+}
+
+/// SHAPE, CR 603.4 + CR 608.2h: a post-effect "its power is N or ..." gates the
+/// instruction, not the trigger. The runtime tests are in
+/// `nested_entry_trigger_event`.
+#[test]
+fn trigger_post_effect_its_power_threshold_gates_the_instruction() {
+    for (card, text, comparator, value) in [
+        (
+            "Witch-Maw Nephilim",
+            "Whenever this creature attacks, it gains trample until end of turn if its power is 10 or greater.",
+            Comparator::GE,
+            10,
+        ),
+        (
+            "The Hippodrome",
+            "Whenever chaos ensues, you may destroy target creature if its power is 0 or less.",
+            Comparator::LE,
+            0,
+        ),
+        (
+            "Emperor Apatzec Intli IV",
+            "Whenever another creature you control enters, that creature perpetually gains haste if its power is 4 or greater. If its toughness is 4 or greater, you gain 4 life. If its mana value is 4 or greater, seek a creature card.",
+            Comparator::GE,
+            4,
+        ),
+    ] {
+        let def = parse_trigger_line(text, card);
+        assert!(def.condition.is_none(), "{card}: {:?}", def.condition);
+        let execute = def.execute.unwrap();
+        assert!(!matches!(*execute.effect, Effect::Unimplemented { .. }), "{card}");
+        assert_eq!(
+            execute.condition,
+            Some(AbilityCondition::TargetMatchesFilter {
+                filter: TargetFilter::Typed(TypedFilter::default().properties(vec![
+                    FilterProp::PtComparison {
+                        stat: PtStat::Power,
+                        scope: PtValueScope::Current,
+                        comparator,
+                        value: QuantityExpr::Fixed { value },
+                    }
+                ])),
+                use_lki: false,
+                subject_slot: None,
+                subject: ObjectScope::Target,
+            }),
+            "{card}"
+        );
+    }
 }
 
 #[test]

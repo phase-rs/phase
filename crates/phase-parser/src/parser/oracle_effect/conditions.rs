@@ -5886,6 +5886,8 @@ fn find_trailing_condition_start(text: &str) -> Option<usize> {
 /// conditions ("its power is", "it has", ...) and reflexive cost/choice
 /// predicates ("able", "you do", "possible") have no `AbilityCondition` form;
 /// such a post-effect `if` must hoist to `TriggerDefinition.condition` instead.
+/// Exception: a trigger's post-effect "its power/toughness is" is not hoisted; the
+/// recognizers ahead of this list own it.
 const NON_REHOMEABLE_CONDITION_PREFIXES: &[&str] = &[
     "able",
     "you do",
@@ -6161,6 +6163,21 @@ pub(super) fn strip_routed_suffix_conditional(
     // (threshold forms are owned upstream by strip_property_conditional).
     if let Some(cond) = parse_source_pt_comparison_condition_text(condition_text) {
         return (general(cond), text[..if_pos].trim().to_string());
+    }
+    // CR 603.5 + CR 608.2h: a trailing "if its power is greater than each other
+    // creature's power" (Selvala, Heart of the Wilds) is checked on resolution.
+    // "its" is the event object only if the instruction declares no target.
+    if ctx.in_trigger {
+        if let Ok((_, comparison)) =
+            all_consuming(nom_condition::parse_subject_property_inequality_form)
+                .parse(condition_text)
+        {
+            if !effect_has_declared_target(&text[..if_pos], ctx) {
+                if let Some(cond) = static_condition_to_ability_condition(&comparison, ctx) {
+                    return (general(cond), text[..if_pos].trim().to_string());
+                }
+            }
+        }
     }
     // CR 208.1 + CR 608.2c: trailing "…on that creature if its power is less
     // than ~'s power" (Shelinda, Yevon Acolyte) compares the trigger's event
@@ -12763,6 +12780,33 @@ mod tests {
                 "excluded: {condition:?}"
             );
         }
+    }
+
+    /// The declined text is synthetic (nearest printed card: The Hippodrome): no
+    /// printed trigger pairs a declared target with this comparison.
+    #[test]
+    fn each_other_comparison_suffix_requires_no_declared_target() {
+        let comparison = "if its power is greater than each other creature's power";
+        let mut trigger = ParseContext {
+            in_trigger: true,
+            ..Default::default()
+        };
+        // Selvala, Heart of the Wilds.
+        let (guard, instruction) = strip_suffix_conditional(
+            &format!("its controller may draw a card {comparison}"),
+            &mut trigger,
+        );
+        assert!(matches!(
+            guard,
+            Some(AbilityCondition::QuantityCheck { .. })
+        ));
+        assert_eq!(instruction, "its controller may draw a card");
+
+        let targeted = format!("destroy target creature {comparison}");
+        assert_eq!(
+            strip_suffix_conditional(&targeted, &mut trigger),
+            (None, targeted)
+        );
     }
 
     #[test]

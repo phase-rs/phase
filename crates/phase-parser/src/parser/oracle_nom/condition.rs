@@ -4423,9 +4423,9 @@ fn parse_subject_property_superlative_comparison(input: &str) -> OracleResult<'_
     //      (with optional "or is tied for [greatest|lowest] <prop> among
     //      <filter>" extension that relaxes strict > to >=)
     //
-    // Status: Form A is reached by the trigger intervening-if path
-    // (`extract_if_condition` → `parse_inner_condition`) for Selvala-class
-    // cards. Form B is wired into the same `parse_inner_condition` entry but
+    // Status: Form A is reached by the trailing-suffix path
+    // (`strip_routed_suffix_conditional`) for Selvala-class cards.
+    // Form B is wired into the same `parse_inner_condition` entry but
     // is not yet reached by real cards: Strength-Testing Hammer and Wretched
     // Banquet route through sub-clause/trailing-suffix paths that don't
     // currently delegate to this combinator. Form B is retained so that the
@@ -4441,7 +4441,9 @@ fn parse_subject_property_superlative_comparison(input: &str) -> OracleResult<'_
 }
 
 /// Surface form A: "its <prop> is <comparator phrase> each other <type>'s <prop>".
-fn parse_subject_property_inequality_form(input: &str) -> OracleResult<'_, StaticCondition> {
+pub(crate) fn parse_subject_property_inequality_form(
+    input: &str,
+) -> OracleResult<'_, StaticCondition> {
     // Subject anaphor: "its " — binds to the triggering object.
     let (rest, _) = tag("its ").parse(input)?;
     // Property on the LHS.
