@@ -1137,12 +1137,15 @@ fn score_pre_cast(ctx: &PolicyContext<'_>, whiff: Option<BurnWhiff>) -> f64 {
     // exemption logic in the AI — the engine owns the rule.
     // A battlefield legend's activation is no legend duplicate, but a copy
     // activation is still judged, by `copy_commit_penalty`.
+    // CR 702.26b: a phased-out permanent is treated as though it does not exist, so
+    // only the phased-in battlefield the legend-rule SBA reads is compared
+    // (`GameState::battlefield_phased_in_ids`).
     let legend_penalty = legend_rule_entrant(ctx)
         .and_then(|entrant| {
             ctx.state
-                .battlefield
-                .iter()
-                .any(|&id| {
+                .battlefield_phased_in_ids()
+                .into_iter()
+                .any(|id| {
                     ctx.state.objects.get(&id).is_some_and(|o| {
                         o.controller == ctx.ai_player
                             && o.card_types.supertypes.contains(&Supertype::Legendary)
@@ -2802,6 +2805,7 @@ mod tests {
     };
     use engine::game::ability_utils::build_resolved_from_def;
     use engine::game::combat::AttackTarget;
+    use engine::game::game_object::PhaseOutCause;
     use engine::game::zones::create_object;
     use engine::parser::oracle::parse_oracle_text;
     use engine::types::ability::{
@@ -10859,28 +10863,55 @@ mod tests {
         assert!(other.card_types.supertypes.contains(&Supertype::Legendary));
     }
 
+    /// The second Kefka beside the Court Mage whose `{8}` the R2 rows judge.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum KefkaPartner {
+        /// No second Kefka.
+        None,
+        /// A second Court Mage, transformed into Kefka, Ruler of Ruin.
+        Ruler,
+        /// That Ruler of Ruin, phased out, as Slip Out the Back's "It phases out." leaves it.
+        PhasedOutRuler,
+    }
+
     /// R2: real Kefka, Court Mage on P0's battlefield with 8 Islands for its `{8}`
-    /// sacrifice-and-transform activation, beside a second Court Mage transformed into Kefka,
-    /// Ruler of Ruin when `ruler`; the AntiSelfHarm delta of the engine's offer of the
-    /// activation, with the scaled legend penalty.
-    fn kefka_transform_delta(ruler: bool) -> (f64, f64) {
+    /// sacrifice-and-transform activation, beside `partner`; the AntiSelfHarm delta of the
+    /// engine's offer of the activation, with the scaled legend penalty.
+    fn kefka_transform_delta(partner: KefkaPartner) -> (f64, f64) {
         let db = crate::test_support::shared_integration_card_db();
-        let (mut state, (kefka, partner)) = legend_priority_state(&[], |scenario| {
+        let (mut state, (kefka, partner_id)) = legend_priority_state(&[], |scenario| {
             for _ in 0..8 {
                 scenario.add_basic_land(PlayerId(0), ManaColor::Blue);
             }
             let kefka =
                 scenario.add_real_card(PlayerId(0), "Kefka, Court Mage", Zone::Battlefield, db);
-            let partner = ruler.then(|| {
+            let partner_id = (partner != KefkaPartner::None).then(|| {
                 scenario.add_real_card(PlayerId(0), "Kefka, Court Mage", Zone::Battlefield, db)
             });
-            (kefka, partner)
+            (kefka, partner_id)
         });
-        if let Some(partner) = partner {
+        if let Some(partner_id) = partner_id {
             // CR 701.27a: the engine's transform turns the second Court Mage into Ruler of Ruin.
-            engine::game::transform::transform_permanent(&mut state, partner, &mut Vec::new())
+            engine::game::transform::transform_permanent(&mut state, partner_id, &mut Vec::new())
                 .unwrap();
-            assert_shows_legend(&state, partner, "Kefka, Ruler of Ruin");
+            assert_shows_legend(&state, partner_id, "Kefka, Ruler of Ruin");
+        }
+        if let (KefkaPartner::PhasedOutRuler, Some(partner_id)) = (partner, partner_id) {
+            // CR 702.26b: the engine's phase-out, the status Slip Out the Back's "It phases
+            // out." sets.
+            assert_eq!(
+                engine::game::phasing::phase_out_object(
+                    &mut state,
+                    partner_id,
+                    PhaseOutCause::Directly,
+                    &mut Vec::new(),
+                ),
+                vec![partner_id]
+            );
+            // CR 702.26d: phasing doesn't move it, so the raw battlefield list still holds it.
+            assert!(state.battlefield.contains(&partner_id));
+            assert!(state.objects[&partner_id].is_phased_out());
+            assert_shows_legend(&state, partner_id, "Kefka, Ruler of Ruin");
         }
         assert_other_face_is_legend(&state, kefka, "Kefka, Ruler of Ruin");
         let index = legend_activation_index(&state, kefka, is_self_transform_activation);
@@ -10896,7 +10927,7 @@ mod tests {
     /// not apply (CR 704.5j), so the AI keeps using the `{8}` (issue #13266).
     #[test]
     fn kefka_court_mages_transform_activation_is_not_a_legend_rule_duplicate() {
-        let (delta, _) = kefka_transform_delta(false);
+        let (delta, _) = kefka_transform_delta(KefkaPartner::None);
         assert_eq!(
             delta, 0.0,
             "Kefka's transform activation must not carry the legend-rule penalty"
@@ -10908,12 +10939,27 @@ mod tests {
     /// so the legend rule puts one into the graveyard (CR 704.5j).
     #[test]
     fn kefka_transforming_beside_a_controlled_ruler_of_ruin_is_a_legend_rule_duplicate() {
-        let (delta, penalty) = kefka_transform_delta(true);
+        let (delta, penalty) = kefka_transform_delta(KefkaPartner::Ruler);
         assert!(
             delta < 0.0,
             "the self-transform into a controlled legend is penalised"
         );
         assert_close(delta, penalty, "Kefka transforming beside Ruler of Ruin");
+    }
+
+    /// R2f: the same activation beside a Kefka, Ruler of Ruin that Slip Out the Back ("Put a
+    /// +1/+1 counter on target creature. It phases out. (Treat it and anything attached to it
+    /// as though they don't exist until its controller's next turn.)") phased out. A phased-out
+    /// permanent is treated as though it does not exist (CR 702.26b), and the legend-rule SBA
+    /// compares only the phased-in battlefield, so the transform makes no duplicate
+    /// (CR 704.5j).
+    #[test]
+    fn kefka_transforming_beside_a_phased_out_ruler_of_ruin_is_not_a_duplicate() {
+        let (delta, _) = kefka_transform_delta(KefkaPartner::PhasedOutRuler);
+        assert_eq!(
+            delta, 0.0,
+            "a phased-out Ruler of Ruin is no legend-rule partner"
+        );
     }
 
     /// R2c/R2d: real Aclazotz, Deepest Betrayal on P0's battlefield, transformed into Temple of
