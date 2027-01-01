@@ -437,6 +437,7 @@ describe("mutate", () => {
     const { container } = show(real(top.before));
     publish(real(top.after, top.card), top.events);
     const mark = glow()!;
+    expect(mark).not.toBeNull();
     const picture = mark.cloneNode(true) as HTMLSpanElement;
     carryControlGlow(mark, picture);
     container.append(picture);
@@ -517,7 +518,7 @@ describe("mutate", () => {
       steps[step]();
       if (result === "none") {
         // The reports did arrive: no ring is not for want of a publication.
-        expect(useGameStore.getState().presentedEvents).toEqual([handover(0, 1), handover(1, 0)]);
+        expect(Array.from(useGameStore.getState().presentedEvents ?? [])).toEqual([handover(0, 1), handover(1, 0)]);
         return expect(glow()).toBeNull();
       }
       if (result === "kept") return expect(glow()).toBe(running);
