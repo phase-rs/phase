@@ -615,7 +615,8 @@ fn rooms_with_their_card(state: &GameState) -> Vec<(ObjectId, WaitingRoom)> {
 
 /// CR 613.1: puts the dungeon cards that waiting room abilities read into the command zone,
 /// so that the layer pass about to run over the game applies to them too. Returns the cards
-/// that [`refresh_room_ability_sources`] is to remove after that pass.
+/// that [`refresh_room_ability_sources`] is to remove after that pass; a pass within another
+/// one finds them in place.
 pub(crate) fn place_waiting_dungeon_cards(state: &mut GameState) -> Vec<ObjectId> {
     let mut placed = Vec::new();
     for (_, room) in rooms_with_their_card(state) {

@@ -3365,7 +3365,8 @@ fn venture_to_storeroom_in(mut scenario: GameScenario, painted_by: Option<Player
         .add_creature_to_hand_from_oracle(P0, "Acererak the Archlich", 5, 5, ACERERAK)
         .with_mana_cost(ManaCost::generic(0))
         .id();
-    for player in [P0, P1] {
+    let painted_by_another = painted_by.filter(|player| ![P0, P1].contains(player));
+    for player in [P0, P1].into_iter().chain(painted_by_another) {
         scenario
             .add_creature(player, "Leyline of Anticipation", 0, 0)
             .as_enchantment()
@@ -3678,6 +3679,50 @@ fn a_copied_dungeon_room_keeps_its_green_card_when_the_owner_leaves() {
     );
     assert_eq!(room.runner.state().stack.len(), 1);
     assert_eq!(room.counters_after_resolving(room.revenge), 1);
+}
+
+/// CR 800.4a + CR 608.2b: P2's Painter's Servant leaves the game with P2, and the dungeon card
+/// is still in the command zone, so Storeroom's source is colorless again.
+#[test]
+fn a_waiting_dungeon_room_reads_its_card_again_when_the_painter_leaves() {
+    let p2 = PlayerId(2);
+    let mut room = venture_to_storeroom_in(GameScenario::new_n_player(3, 42), Some(p2));
+    assert!(room.offered().contains(&room.revenge));
+    room.choose(room.revenge).unwrap();
+    room.runner
+        .act(GameAction::Concede { player_id: p2 })
+        .unwrap();
+    assert!(room.runner.state().players[2].is_eliminated);
+    assert_eq!(room.runner.state().stack.len(), 1);
+    assert_eq!(room.counters_after_resolving(room.revenge), 0);
+}
+
+/// CR 309.3: each player owns a dungeon card. P0's Storeroom reads its own again while a room
+/// ability of P1's waits too.
+#[test]
+fn dungeon_rooms_of_two_players_wait_with_their_own_cards() {
+    let mut scenario = GameScenario::new();
+    let acererak = scenario
+        .add_creature_to_hand_from_oracle(P1, "Acererak the Archlich", 5, 5, ACERERAK)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut room = venture_to_storeroom_in(scenario, Some(P0));
+    room.choose(room.revenge).unwrap();
+    room.runner.act(GameAction::PassPriority).unwrap();
+    enter_lost_mine(&mut room.runner, acererak);
+    let progress = &room.runner.state().dungeon_progress;
+    assert!([P0, P1].iter().all(|player| {
+        progress[player].current_dungeon == Some(DungeonId::LostMineOfPhandelver)
+    }));
+    assert_eq!(room.runner.state().stack.len(), 2);
+    room.runner
+        .cast(room.shatter)
+        .target_object(room.painter)
+        .commit();
+    room.runner.resolve_top();
+    assert_eq!(room.runner.state().stack.len(), 2);
+    assert!(room.runner.state().command_zone.is_empty());
+    assert_eq!(room.counters_after_resolving(room.revenge), 0);
 }
 
 /// What applying continuous effects costs each time one of three Shatters destroys an
