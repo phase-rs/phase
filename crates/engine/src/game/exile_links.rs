@@ -783,7 +783,10 @@ pub(crate) fn ability_exile_supplier(
             {
                 Some(ExileSupplier::GrantedFrom {
                     recipient: source,
-                    origin: crate::game::game_object::GrantedExileOrigin::Provider(granter),
+                    origin: crate::game::game_object::GrantedExileOrigin::Provider {
+                        provider: granter,
+                        pair_index: 0,
+                    },
                 })
             } else {
                 Some(ExileSupplier::Granted)
@@ -792,49 +795,37 @@ pub(crate) fn ability_exile_supplier(
     }
 }
 
-/// CR 607.5: the donor pair an installed ability belongs to before a new
-/// acquisition copies it. Two abilities share a membership when they were
-/// acquired together and must stay linked; separately acquired pairs compare
-/// different.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AcquiredPairMembership {
-    Characteristic,
-    Provider {
-        provider: ObjectIncarnationRef,
-        pair_index: u64,
-    },
-    Transient {
-        effect_id: u64,
-        pair_index: u64,
-    },
-}
-
-/// CR 607.5 + CR 613.1f: the single authority for how an installed ability is
-/// grouped into a linked-ability pair before a new grant copies it.
-pub(crate) fn acquired_pair_membership(
+/// CR 607.5 + CR 613.1f: the single authority for an installed ability's
+/// acquired pair identity. Returns `None` for a characteristic (printed) pair.
+/// A transient grant binds its continuous-effect id and donor pair slot; a
+/// static provider grant binds the provider incarnation and donor pair slot.
+pub(crate) fn installed_acquired_pair(
     source: &crate::game::game_object::GameObject,
     definition: &crate::types::ability::AbilityDefinition,
-) -> AcquiredPairMembership {
+) -> Option<crate::game::game_object::GrantedExileOrigin> {
     let creator = ObjectIncarnationRef::of(source.id, source.incarnation);
+    let pair_index = definition.granted_pair_index.unwrap_or(0);
     if let Some(grant) = definition
         .activated_ability_grant
         .filter(|grant| grant.recipient == creator)
     {
-        return AcquiredPairMembership::Transient {
-            effect_id: grant.transient_id,
-            pair_index: definition.granted_pair_index.unwrap_or(0),
-        };
+        return Some(
+            crate::game::game_object::GrantedExileOrigin::TransientEffect {
+                effect_id: grant.transient_id,
+                pair_index,
+            },
+        );
     }
     if let Some(provider) = definition
         .granting_object
         .filter(|provider| provider.object_id != source.id)
     {
-        return AcquiredPairMembership::Provider {
+        return Some(crate::game::game_object::GrantedExileOrigin::Provider {
             provider,
-            pair_index: definition.granted_pair_index.unwrap_or(0),
-        };
+            pair_index,
+        });
     }
-    AcquiredPairMembership::Characteristic
+    None
 }
 
 /// CR 607.1a + CR 607.2a + CR 607.5 + CR 602.2a: bind the exile-supplier
@@ -861,44 +852,10 @@ pub(crate) fn activation_exile_supplier(
         )),
         AbilityProvenance::Granted => {
             let definition = source.abilities.get(ability_index)?;
-            // CR 607.5: a transient grant occurrence (Quicksilver Elemental /
-            // Grell Philosopher) is its own acquisition. The layer binds its
-            // grant id onto the installed ability definition before
-            // deduplication, so overlapping grants of the same donor stay
-            // distinct and both identities survive until announcement.
-            if let Some(grant) = definition
-                .activated_ability_grant
-                .filter(|grant| grant.recipient == creator)
-            {
-                let pair_index = definition.granted_pair_index.unwrap_or(0);
-                let origin = if pair_index == 0 {
-                    crate::game::game_object::GrantedExileOrigin::TransientEffect(
-                        grant.transient_id,
-                    )
-                } else {
-                    crate::game::game_object::GrantedExileOrigin::TransientEffectPair {
-                        effect_id: grant.transient_id,
-                        pair_index,
-                    }
-                };
-                return Some(ExileSupplier::GrantedFrom {
-                    recipient: creator,
-                    origin,
-                });
-            }
-            if let Some(provider) = definition
-                .granting_object
-                .filter(|provider| provider.object_id != source_id)
-            {
-                let pair_index = definition.granted_pair_index.unwrap_or(0);
-                let origin = if pair_index == 0 {
-                    crate::game::game_object::GrantedExileOrigin::Provider(provider)
-                } else {
-                    crate::game::game_object::GrantedExileOrigin::ProviderPair {
-                        provider,
-                        pair_index,
-                    }
-                };
+            // CR 607.5: read the installed pair through the same authority the
+            // acquisition paths use, so overlapping grants and multi-pair
+            // acquisitions stay independently linked until announcement.
+            if let Some(origin) = installed_acquired_pair(source, definition) {
                 return Some(ExileSupplier::GrantedFrom {
                     recipient: creator,
                     origin,
@@ -2753,49 +2710,53 @@ mod tests {
             (
                 Some(ExileSupplier::GrantedFrom {
                     recipient: ObjectIncarnationRef::of(source, 2),
-                    origin: crate::game::game_object::GrantedExileOrigin::Provider(
-                        ObjectIncarnationRef::of(source, 5),
-                    ),
+                    origin: crate::game::game_object::GrantedExileOrigin::Provider {
+                        provider: ObjectIncarnationRef::of(source, 5),
+                        pair_index: 0,
+                    },
                 }),
                 Some(serde_json::json!({ "type": "GrantedFrom", "data": {
                     "recipient": ObjectIncarnationRef::of(source, 2),
-                    "origin": { "type": "Provider", "data": ObjectIncarnationRef::of(source, 5) },
+                    "origin": { "type": "Provider", "data": {"provider": ObjectIncarnationRef::of(source, 5), "pair_index": 0} },
                 } })),
             ),
             (
                 Some(ExileSupplier::GrantedFrom {
                     recipient: ObjectIncarnationRef::of(source, 2),
-                    origin: crate::game::game_object::GrantedExileOrigin::ProviderPair {
+                    origin: crate::game::game_object::GrantedExileOrigin::Provider {
                         provider: ObjectIncarnationRef::of(source, 5),
                         pair_index: 1,
                     },
                 }),
                 Some(serde_json::json!({ "type": "GrantedFrom", "data": {
                     "recipient": ObjectIncarnationRef::of(source, 2),
-                    "origin": { "type": "ProviderPair", "data": {"provider": ObjectIncarnationRef::of(source, 5), "pair_index": 1} },
+                    "origin": { "type": "Provider", "data": {"provider": ObjectIncarnationRef::of(source, 5), "pair_index": 1} },
                 } })),
             ),
             (
                 Some(ExileSupplier::GrantedFrom {
                     recipient: ObjectIncarnationRef::of(source, 2),
-                    origin: crate::game::game_object::GrantedExileOrigin::TransientEffect(19),
+                    origin: crate::game::game_object::GrantedExileOrigin::TransientEffect {
+                        effect_id: 19,
+                        pair_index: 0,
+                    },
                 }),
                 Some(serde_json::json!({ "type": "GrantedFrom", "data": {
                     "recipient": ObjectIncarnationRef::of(source, 2),
-                    "origin": { "type": "TransientEffect", "data": 19 },
+                    "origin": { "type": "TransientEffect", "data": {"effect_id": 19, "pair_index": 0} },
                 } })),
             ),
             (
                 Some(ExileSupplier::GrantedFrom {
                     recipient: ObjectIncarnationRef::of(source, 2),
-                    origin: crate::game::game_object::GrantedExileOrigin::TransientEffectPair {
+                    origin: crate::game::game_object::GrantedExileOrigin::TransientEffect {
                         effect_id: 19,
                         pair_index: 2,
                     },
                 }),
                 Some(serde_json::json!({ "type": "GrantedFrom", "data": {
                     "recipient": ObjectIncarnationRef::of(source, 2),
-                    "origin": { "type": "TransientEffectPair", "data": {"effect_id": 19, "pair_index": 2} },
+                    "origin": { "type": "TransientEffect", "data": {"effect_id": 19, "pair_index": 2} },
                 } })),
             ),
             (

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Unify GrantedExileOrigin into parameterized Provider/TransientEffect identities with pair_index (CR 607.5)"
+}

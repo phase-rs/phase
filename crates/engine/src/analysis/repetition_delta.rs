@@ -4182,8 +4182,8 @@ impl AdvanceOperands for ExileSupplier {
 impl AdvanceOperands for crate::game::game_object::GrantedExileOrigin {
     fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
         match self {
-            Self::Provider(provider) | Self::ProviderPair { provider, .. } => provider.operands(f),
-            Self::TransientEffect(_) | Self::TransientEffectPair { .. } => {}
+            Self::Provider { provider, .. } => provider.operands(f),
+            Self::TransientEffect { .. } => {}
         }
     }
 }

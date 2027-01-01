@@ -217,7 +217,7 @@ fn snapshot_granted_modifications(
     // Elemental that gained Izzet Chemister's abilities twice); copying them
     // in one new grant must keep those pairs separate instead of collapsing
     // them onto the new effect alone.
-    let mut pair_groups: Vec<crate::game::exile_links::AcquiredPairMembership> = Vec::new();
+    let mut pair_groups: Vec<Option<crate::game::game_object::GrantedExileOrigin>> = Vec::new();
     let mut mods = Vec::new();
     for a in donor.abilities.iter() {
         match scope {
@@ -235,7 +235,7 @@ fn snapshot_granted_modifications(
                 }
             }
         }
-        let membership = crate::game::exile_links::acquired_pair_membership(donor, a);
+        let membership = crate::game::exile_links::installed_acquired_pair(donor, a);
         let pair_index = match pair_groups.iter().position(|key| *key == membership) {
             Some(index) => index as u64,
             None => {
@@ -247,7 +247,7 @@ fn snapshot_granted_modifications(
         let mut definition = a.clone();
         // CR 607.5 + CR 613.1f: carry the donor pair slot into this new grant.
         definition.activated_ability_grant = None;
-        definition.granted_pair_index = Some(pair_index);
+        definition.granted_pair_index = (pair_index != 0).then_some(pair_index);
         // CR 609.4b: A donor's concession names the donor's instance.
         definition.activation_mana_spend_concession = concession;
         mods.push(ContinuousModification::GrantAbility {
