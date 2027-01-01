@@ -1478,7 +1478,7 @@ describe("multiplayerDraftStore", () => {
       expect(installDeclared).toBe(true);
       expect(assignments.length).toBeGreaterThan(0);
       expect(moduleBindings.filter(({ kind, typeText }) => kind === "const" && ownerTypeNames.test(typeText))
-        .map(({ name }) => name).sort()).toEqual(["disposedGuestAdapters", "disposedNativeAdapters", "hostAdapterTeardowns", "leftHostAdapters"]);
+        .map(({ name }) => name).sort()).toEqual(["closingOwners", "disposedGuestAdapters", "disposedNativeAdapters", "hostAdapterTeardowns", "leftHostAdapters"]);
       const commanderLaunch = moduleBindings.find(({ name }) => name === "commanderLaunchInFlight");
       expect(commanderLaunch).toMatchObject({ kind: "let" });
       expect(commanderLaunch?.typeText).toContain("P2PHostAdapter");

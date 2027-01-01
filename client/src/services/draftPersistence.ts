@@ -1066,6 +1066,25 @@ export function releaseDraftHostSession(
   return true;
 }
 
+/**
+ * Gives an owner's last snapshot to its record and releases the owner, however
+ * the write comes out. A record another context has written since is left as it
+ * is, and does not block the lane: the owner that lost it is gone, so the next
+ * one in this context starts from the record it finds.
+ */
+export async function releaseDraftHostSessionAfterSave(
+  owner: DraftHostSessionOwner,
+  snapshot: PersistedDraftHostSession,
+): Promise<void> {
+  try {
+    await withHostStorageOwner(owner, async (lane) => {
+      await writeHostRecordIf(lane.key, lane.record, { type: "put", snapshot: captureHostSnapshot(lane, snapshot) });
+    });
+  } finally {
+    releaseDraftHostSession(owner);
+  }
+}
+
 export async function saveDraftHostSession(
   id: string,
   session: PersistedDraftHostSession,

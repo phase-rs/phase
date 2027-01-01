@@ -6894,8 +6894,11 @@ fn parse_target_controller_poisoned_condition(input: &str) -> OracleResult<'_, A
         rest,
         AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref {
-                qty: QuantityRef::TargetControllerCounter {
+                qty: QuantityRef::SinglePlayerCounter {
                     kind: crate::types::player::PlayerCounterKind::Poison,
+                    player: PlayerScope::ParentObjectTarget {
+                        possession: crate::types::ability::PossessionAxis::Controller,
+                    },
                 },
             },
             comparator: Comparator::GE,
@@ -7690,22 +7693,10 @@ fn parse_basic_colored_mana_symbol(
 fn parse_paid_x_condition_text(text: &str) -> Option<AbilityCondition> {
     let lower = text.to_ascii_lowercase();
     let (comparator, amount) = nom_parse_lower(&lower, |input| {
-        all_consuming(|input| {
-            // CR 107.3a: X keeps its announced value while the spell is on the
-            // stack, so "was" (Delve too Deep) asks the same question as "is".
-            let (rest, _) =
-                alt((tag::<_, _, OracleError<'_>>("x is "), tag("x was "))).parse(input)?;
-            let (rest, amount) = nom_primitives::parse_number(rest)?;
-            let (rest, comparator) = alt((
-                value(Comparator::GE, tag::<_, _, OracleError<'_>>(" or more")),
-                value(Comparator::LE, tag(" or less")),
-                value(Comparator::GE, tag(" or greater")),
-                value(Comparator::LE, tag(" or fewer")),
-            ))
-            .parse(rest)?;
-            let (rest, _) = opt(tag::<_, _, OracleError<'_>>(".")).parse(rest)?;
-            Ok((rest, (comparator, amount)))
-        })
+        all_consuming(terminated(
+            nom_condition::parse_announced_x_threshold,
+            opt(tag(".")),
+        ))
         .parse(input)
     })?;
 
@@ -14202,8 +14193,11 @@ mod tests {
 
         let expected = AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref {
-                qty: QuantityRef::TargetControllerCounter {
+                qty: QuantityRef::SinglePlayerCounter {
                     kind: PlayerCounterKind::Poison,
+                    player: PlayerScope::ParentObjectTarget {
+                        possession: crate::types::ability::PossessionAxis::Controller,
+                    },
                 },
             },
             comparator: Comparator::GE,

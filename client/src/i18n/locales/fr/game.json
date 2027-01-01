@@ -1338,8 +1338,7 @@
     "actions": {
       "returnToMenu": "Retour au menu",
       "returnToMenuLower": "Retour au menu",
-      "concedeGame": "Concéder la partie",
-      "ok": "OK"
+      "concedeGame": "Concéder la partie"
     },
     "toasts": {
       "playerDisconnected": "{{name}} déconnecté",
@@ -1360,9 +1359,6 @@
     "opponentDisconnected": {
       "title": "Adversaire déconnecté",
       "body": "En attente de la reconnexion de l'adversaire..."
-    },
-    "resumeReset": {
-      "message": "{{reason}} Une nouvelle partie a été démarrée."
     },
     "playDraw": {
       "title": "Partie {{gameNumber}} : choisissez Jouer ou Piocher",
@@ -1593,8 +1589,10 @@
       "localSaveFailed": "Impossible d’enregistrer la partie en cours."
     },
     "resumeReset": {
-      "appUpdated": "L'application a été mise à jour et votre partie enregistrée est incompatible avec la nouvelle version.",
-      "restoreFailed": "Impossible de restaurer la partie enregistrée : {{error}}"
+      "restoreFailed": "Impossible de restaurer la partie enregistrée : {{error}}",
+      "saveUnreadable": "Impossible de lire la partie enregistrée.",
+      "restoreUnavailable": "Impossible de restaurer la partie enregistrée.",
+      "cardDataUnavailable": "Impossible de charger les données de cartes nécessaires pour restaurer cette partie."
     },
     "notification": {
       "title": "Adversaire arrivé",
@@ -2337,7 +2335,9 @@
     "prototypeEyebrow": "Prototype",
     "prototypeNormalLabel": "Lancer normalement",
     "prototypeAltLabel": "Lancer avec Prototype",
-    "prototypeSubtitle": "Lancez {{name}} normalement, ou payez son coût de Prototype pour la lancer avec sa force, son endurance et sa couleur réduites.",
+    "prototypeSubtitle": "Lancez {{name}} normalement, ou lancez-la comme un sort prototype avec son coût de mana, sa force et son endurance réduits et sa couleur.",
+    "resolutionBaseManaCost": "Coût de mana de base :",
+    "resolutionTotalNote": "Les augmentations et réductions de coût peuvent modifier le total que vous payez.",
     "spectacleEyebrow": "Spectacle",
     "spectacleNormalLabel": "Lancer normalement",
     "spectacleAltLabel": "Lancer avec Spectacle",
@@ -3245,6 +3245,17 @@
     "reportTitle": "WaitingFor non géré : {{type}}",
     "reportWhatHappened": "**Ce qui s'est passé**\n_décrivez brièvement ce que vous faisiez_\n\n**Diagnostic**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Enchères en points de vie",
+    "opening": "Choisissez votre mise de départ",
+    "substitute": "Choisissez la mise de départ de {{player}}",
+    "high": "Meilleure offre : {{amount}} par {{player}}",
+    "outstanding": "Réponses attendues : {{players}}",
+    "minimum": "Misez au moins {{min}}",
+    "cannotRaise": "Cette offre ne peut pas être dépassée.",
+    "bid": "Enchérir",
+    "decline": "Passer"
+  },
   "voteChoice": {
     "subjectName": "Joueur {{number}}",
     "titleLabel": "Étiqueter le joueur",
@@ -3445,6 +3456,8 @@
     "waitingFor": "On attend <player/>",
     "waitingForReason": "On attend <player/> — {{reason}}",
     "reason": {
+      "openingBid": "choix de la mise de départ",
+      "bidding": "enchère (meilleure offre : {{amount}})",
       "declareAttackers": "attaquants à déclarer",
       "declareBlockers": "bloqueurs à déclarer",
       "assigningDamage": "assignation des blessures de combat",
@@ -3461,6 +3474,8 @@
       "thinking": "réflexion"
     },
     "seat": {
+      "openingBid": "Choix de la mise de départ",
+      "bidding": "Enchère (meilleure offre : {{amount}})",
       "declareAttackers": "Attaquants",
       "declareBlockers": "Bloqueurs",
       "assigningDamage": "Assignation des blessures",

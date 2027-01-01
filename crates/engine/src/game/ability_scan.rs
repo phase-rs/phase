@@ -2864,6 +2864,10 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_target_filter(player, target_ctx, mode));
             acc
         }
+        Effect::BidLife {
+            bidders,
+            opening: _,
+        } => scan_player_filter(bidders, mode),
         Effect::PhysicalContest {
             kind: _,
             contestant,
@@ -3810,11 +3814,12 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_count_scope(scope));
             acc
         }
-        // CR 122.1f + CR 115.1: the target's controller's player-counter total.
-        // Target-relative (the chosen object target) and player-counter-
-        // projected; conservatively depends on all axes (over-approximation is
-        // always safe — it only forces an extra re-scan, never a stale read).
-        QuantityRef::TargetControllerCounter { kind: _ } => Axes::CONSERVATIVE,
+        // CR 122.1 + CR 109.4: one player's player-counter total, whatever
+        // single-player scope names that player (the chosen target's controller,
+        // the recipient's controller, the defending player). Conservatively
+        // depends on all axes for every scope (over-approximation is always
+        // safe — it only forces an extra re-scan, never a stale read).
+        QuantityRef::SinglePlayerCounter { kind: _, player: _ } => Axes::CONSERVATIVE,
         QuantityRef::Variable { name: _ } => Axes::NONE,
         QuantityRef::Power { scope, target_slot } => {
             let reads = Axes {
@@ -7172,6 +7177,8 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         }
         FilterProp::TargetsOnly { filter } => scan_target_filter(filter, FilterReadContext::LiveBoardCensus, mode),
         FilterProp::Targets { filter } => scan_target_filter(filter, FilterReadContext::LiveBoardCensus, mode),
+        // CR 601.2h: the sources are a snapshot taken when they made the mana.
+        FilterProp::CastWithManaFrom { filter } => scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode),
 
         // --- Box<PlayerFilter>-bearing: recurse (OpponentLostLife/… is projected).
         FilterProp::ControllerMatches { player } => scan_player_filter(player, mode),
@@ -8071,6 +8078,7 @@ pub(crate) fn ability_reads_event_target(ability: &ResolvedAbility) -> bool {
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -11450,6 +11458,7 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -11720,6 +11729,7 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         | Effect::ExileFromTopUntil { .. }
         | Effect::ExileResolvingSpellInsteadOfGraveyard { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Cascade
         | Effect::Ripple { .. }

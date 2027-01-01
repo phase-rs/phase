@@ -2149,6 +2149,19 @@ describe("GamePage — rematch preserves the format the game was played with", (
     expect(capturedLaunchAiSeats).toEqual(aiSeats);
   });
 
+  it("marks an inferred-local rematch fresh without a raw mode", async () => {
+    const user = userEvent.setup();
+    storeOverrides.gameState = gameStateFactory.withPlayers(0, 1).build();
+    storeOverrides.waitingFor = { type: "GameOver", data: { winner: 0 } };
+
+    renderGamePage("/game/old-game-id?format=Standard&difficulty=Medium&first=play");
+    expect(capturedFreshAiLaunch).toBe(false);
+
+    await user.click(await screen.findByRole("button", { name: "Rematch" }));
+    await waitFor(() => expect(capturedGameId).not.toBe("old-game-id"));
+    expect(capturedFreshAiLaunch).toBe(true);
+  });
+
   it.each(["", "&source=multiplayer"])("hands the engine's own format config to the new game %s", async (source) => {
     const user = userEvent.setup();
     // A Commander game played at 25 life rather than the format's 40.

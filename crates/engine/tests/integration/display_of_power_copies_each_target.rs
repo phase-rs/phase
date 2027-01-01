@@ -573,6 +573,119 @@ fn try_restore(value: serde_json::Value) -> Result<GameState, PersistedRestoreEr
         .finalize_after_rehydration(|_| Ok(()))
 }
 
+// CR 707.10c + CR 603.3: Both walks finish before either Bear trigger is placed.
+fn display_bear_batch(restore: bool) {
+    let mut s = GameScenario::new();
+    let [a, b] = [(); 2].map(|_| {
+        s.add_real_card(
+            P0,
+            "Phantasmal Bear",
+            Zone::Battlefield,
+            crate::support::shared_card_db().unwrap(),
+        )
+    });
+    let Board {
+        mut runner,
+        bolt,
+        shock,
+        display,
+        ..
+    } = build_board(s, false);
+    let spells = [bolt, shock];
+    for spell in spells {
+        runner.cast(spell).target_player(P1).commit();
+    }
+    cast_display(&mut runner, display, &spells, &spells);
+    let mut events = resolve_display(&mut runner, display);
+    events.extend(choose_copy(&mut runner, &spells, bolt));
+    let WaitingFor::CopyRetarget { copy_id: first, .. } = runner.state().waiting_for else {
+        panic!("expected Bolt copy")
+    };
+    let choose = |id| GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(id)),
+    };
+    events.extend(retarget(&mut runner, choose(a)));
+    let WaitingFor::CopyRetarget {
+        copy_id: second, ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected Shock copy")
+    };
+    assert_ne!(first, second);
+    assert!(copies(&runner).is_empty());
+    assert!(!events.iter().any(
+        |e| matches!(e, GameEvent::BecomesTarget { source_id, .. } if [first, second].contains(source_id))
+    ));
+    if restore {
+        runner = GameRunner::from_state(try_restore(save(runner.state())).unwrap());
+    }
+    events.extend(retarget(&mut runner, choose(b)));
+    if let WaitingFor::OrderTriggers {
+        player: P0,
+        triggers,
+    } = &runner.state().waiting_for
+    {
+        assert_eq!(triggers.len(), 2);
+        events.extend(
+            runner
+                .act(GameAction::OrderTriggers { order: vec![0, 1] })
+                .unwrap()
+                .events,
+        );
+    }
+    assert_priority(&runner);
+    let stack = &runner.state().stack;
+    // CR 707.10c: Publish the entire batch before announcing either copy's targets.
+    let first_target = events.iter().position(
+        |e| matches!(e, GameEvent::BecomesTarget { source_id, .. } if [first, second].contains(source_id))
+    ).expect("a copy must announce its target");
+    for (copy, bear) in [(first, a), (second, b)] {
+        assert!(
+            events[..first_target]
+                .iter()
+                .any(|e| matches!(e, GameEvent::StackPushed { object_id } if *object_id == copy)),
+            "both copies must be pushed before the first targeting event, missing {copy:?}"
+        );
+        let targets: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                GameEvent::BecomesTarget {
+                    source_id, target, ..
+                } if *source_id == copy => Some(target.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(targets, [TargetRef::Object(bear)]);
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, GameEvent::SpellCast { object_id, .. } if *object_id == copy)));
+        assert_eq!(stack.len(), 6);
+        let entry = stack.iter().skip(2).take(2).find(|e| e.id == copy).unwrap();
+        assert_eq!(
+            declared_targets_in_chain(entry.ability().unwrap()),
+            [TargetRef::Object(bear)]
+        );
+        let trigger = stack.iter().skip(4).find(|e| e.source_id == bear).unwrap();
+        assert!(matches!(
+            &trigger.kind,
+            StackEntryKind::TriggeredAbility {
+                trigger_event: Some(GameEvent::BecomesTarget { source_id, .. }),
+                ..
+            } if *source_id == copy
+        ));
+    }
+}
+
+#[test]
+fn display_copy_targets_bears_at_publication() {
+    display_bear_batch(false);
+}
+
+#[test]
+fn display_copy_targets_bears_after_restore() {
+    display_bear_batch(true);
+}
+
 fn check_staged_copy_retarget(restore: bool) {
     let (mut b, bolt_copy) = staged_counterspell_copy();
     let counter = b.counters[0];
