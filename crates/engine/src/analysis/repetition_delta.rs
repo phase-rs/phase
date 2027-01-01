@@ -161,8 +161,8 @@ pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
     (
         "ManaPool",
         PositionRead::Through(&["ManaShape", "ManaPipId"]),
-        "omits provenance, compared through is_verified, next_slot, a slot allocator, and sources, \
-         what made each unit",
+        "omits provenance, compared through is_verified, sources, compared through sources_eq, and \
+         next_slot, a slot allocator",
     ),
     ("ObjectMap", PositionRead::Fieldwise, "renders every entry"),
     (
@@ -1309,8 +1309,10 @@ impl Diff {
             if !position_eq(a_player, b_player) {
                 subs.extend(entry_diff(a_player, b_player));
             }
-            // `ManaPool`'s rendering omits its provenance.
-            if a_player.mana_pool.is_verified() != b_player.mana_pool.is_verified() {
+            // `ManaPool`'s rendering omits its provenance and what made each unit.
+            if a_player.mana_pool.is_verified() != b_player.mana_pool.is_verified()
+                || !a_player.mana_pool.sources_eq(&b_player.mana_pool)
+            {
                 subs.insert("mana_pool".to_string());
             }
         }

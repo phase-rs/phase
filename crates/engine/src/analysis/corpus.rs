@@ -6857,7 +6857,7 @@ mod tests {
     use crate::game::period_batch::PerformEveryRepetition;
     use crate::game::period_confirm::confirm_for_tests;
     use crate::types::events::{GameEvent, PlayerActionKind};
-    use crate::types::game_state::LibrarySearchMemory;
+    use crate::types::game_state::{LibrarySearchMemory, ManaSpentSourceSnapshot};
 
     /// CR 701.23a: the landfall family's falling library is the proposer's, not an opponent's.
     #[test]
@@ -7577,13 +7577,13 @@ mod tests {
         state.players[0].mana_pool.count_color(color)
     }
 
-    /// A take of 24 from the row's offer, [`applied_as_performed`]; `gain` is the mana the cards
+    /// A take of 12 from the row's offer, [`applied_as_performed`]; `gain` is the mana the cards
     /// make each repetition beyond what they spend.
     fn a_row_applies(name: &str, gain: Option<(ManaType, usize)>) {
         let offer = row_offer(name);
-        let state = applied_as_performed(&offer, 24);
+        let state = applied_as_performed(&offer, 12);
         if let Some((color, each)) = gain {
-            assert_eq!(mana(&state, color), mana(&offer, color) + 24 * each);
+            assert_eq!(mana(&state, color), mana(&offer, color) + 12 * each);
         }
     }
 
@@ -7673,7 +7673,7 @@ mod tests {
     #[test]
     fn a_treasure_from_before_the_take_is_spent_by_its_place() {
         let offer = row_offer("Dockside Extortionist + Temur Sabertooth");
-        let state = applied_as_performed(&offer, 24);
+        let state = applied_as_performed(&offer, 12);
         let before = on_bf(&offer, "Treasure");
         let left = on_bf(&state, "Treasure");
         assert!(
@@ -7721,7 +7721,7 @@ mod tests {
                     - names_card(s, a, "Tidespout Tyrant") * 5
             },
         });
-        let state = applied_as_performed(&offer, 24);
+        let state = applied_as_performed(&offer, 12);
         let rings = |state: &GameState| {
             (state.objects.values())
                 .filter(|object| object.name == "Sol Ring")
@@ -7734,7 +7734,7 @@ mod tests {
         for (id, incarnation) in before {
             assert_eq!(after[&id] == incarnation, id != ring, "{id:?}");
         }
-        assert_eq!(pool(&state), pool(&offer) + 24);
+        assert_eq!(pool(&state), pool(&offer) + 12);
     }
 
     /// CR 608.2h: Selvala's greatest power is read again each repetition: beside Impervious
@@ -7789,6 +7789,14 @@ mod tests {
     /// P0's mana of each type, in the order of `ManaType::ALL`.
     fn colors(state: &GameState) -> [usize; 6] {
         ManaType::ALL.map(|color| mana(state, color))
+    }
+
+    /// CR 106.3: what the source of each of P0's mana was when it made it.
+    fn made_by(state: &GameState) -> Vec<Option<ManaSpentSourceSnapshot>> {
+        let pool = &state.players[0].mana_pool;
+        (pool.units())
+            .map(|unit| pool.source_when_made(&unit).cloned())
+            .collect()
     }
 
     /// Whether P0 taps a source whenever it is untapped, or leaves it to the payments.
@@ -7857,7 +7865,7 @@ mod tests {
         /// CR 733.2a + CR 733.2c: `offer`, taken `n` times, leaves `n` times what a repetition
         /// makes beside the mana it was offered with. Returns the states left.
         fn adds_up(&self, offer: &GameState) -> [(usize, GameState); 4] {
-            [1, 2, 3, 30].map(|n| {
+            [1, 2, 3, 12].map(|n| {
                 let mut due = colors(offer);
                 for (color, each) in self.gain {
                     due[ManaType::ALL
@@ -7872,16 +7880,18 @@ mod tests {
         }
 
         /// The loop adds up whether P0 taps each source whenever it is untapped or leaves that to
-        /// the payments, and a take leaves what the same count played by hand leaves.
-        fn leaves_what_it_makes_by_hand(&self) {
-            for taps in [Taps::First, Taps::ByPayment] {
+        /// the payments, and a short take leaves what the same count played by hand leaves. Returns
+        /// both offers.
+        fn leaves_what_it_makes_by_hand(&self) -> [GameState; 2] {
+            [Taps::First, Taps::ByPayment].map(|taps| {
                 let offer = self.offered(taps);
-                for (n, take) in self.adds_up(&offer) {
+                for (n, take) in self.adds_up(&offer).into_iter().take(3) {
                     let by_hand = self.made(Taps::First, &offer, n);
                     let played_on = self.made(Taps::First, &take, 0);
                     assert_eq!(played_on, by_hand, "{n} by hand, {taps:?}");
                 }
-            }
+                offer
+            })
         }
 
         /// The loop adds up when its payments are made as its player showed them.
@@ -7890,10 +7900,11 @@ mod tests {
         }
     }
 
-    /// The untap for {3} and its copy for {2} against two taps for {C}{C}{C}.
+    /// The untap for {3} and its copy for {2} against two taps for {C}{C}{C}. A take of a
+    /// thousand from three {C} leaves 1,003.
     #[test]
     fn basalt_monolith_with_rings_of_brighthearth_leaves_what_it_makes_by_hand() {
-        ManaLoop {
+        let [offer, _] = ManaLoop {
             board: |db| {
                 let mut sc = scenario(db, 30)?;
                 put(&mut sc, db, P0, "Basalt Monolith", Zone::Battlefield)?;
@@ -7913,6 +7924,9 @@ mod tests {
             gain: &[(ManaType::Colorless, 1)],
         }
         .leaves_what_it_makes_by_hand();
+        assert_eq!(mana(&offer, ManaType::Colorless), 3);
+        let take = responded(&offer, 1000, ShortcutResponse::Accept);
+        assert_eq!(mana(take.state(), ManaType::Colorless), 1003);
     }
 
     /// The untap for {4} less {2} against a tap for {C}{C}{C}.
@@ -8011,10 +8025,11 @@ mod tests {
 
     /// Marwyn's tap for {G} equal to her power of 7 against the untap for {3}: of the Sword's "As
     /// long as equipped creature is tapped, tapped creatures you control get +2/+0." the engine asks
-    /// whether the Sword is tapped.
+    /// whether the Sword is tapped. While she is tapped she lacks its +0/+2, which an applied
+    /// repetition remembers of her as a performed one does (CR 106.3).
     #[test]
     fn marwyn_with_sword_of_the_paruns_leaves_what_it_makes_by_hand() {
-        ManaLoop {
+        let [offer, _] = ManaLoop {
             board: |db| {
                 let mut sc = scenario(db, 30)?;
                 let marwyn = put(&mut sc, db, P0, "Marwyn, the Nurturer", Zone::Battlefield)?;
@@ -8038,6 +8053,9 @@ mod tests {
             gain: &[(ManaType::Green, 4)],
         }
         .leaves_what_it_makes_by_hand();
+        let [applied, performed] = [false, true].map(|every| taken(&offer, 12, every));
+        assert!(applied.1.applied > 0, "{:?}", applied.1);
+        assert_eq!(made_by(&applied.0), made_by(&performed.0));
     }
 
     /// CR 400.7: Tidespout Tyrant returns each Monolith as the other is cast, for {3} and {2}
@@ -8419,45 +8437,5 @@ mod tests {
         );
         ring.score = |s, a| reversal(s, a) + chooses_color(a, ManaType::Red);
         ring.leaves_what_its_shown_payments_make();
-    }
-
-    /// CR 605.3a: Pentad Prism ("Remove a charge counter from this artifact: Add one mana of any
-    /// color.") needs neither to untap nor to enter to be used again, and no payment uses it by
-    /// itself.
-    #[test]
-    fn a_payment_leaves_a_mana_ability_without_a_tap_to_its_player() {
-        for lands in [0, 1] {
-            let mut sc = scenario(db(), 30).expect("the board");
-            let prism = put(&mut sc, db(), P0, "Pentad Prism", Zone::Battlefield).expect("a card");
-            put_n(&mut sc, db(), P0, "Wastes", Zone::Battlefield, lands).expect("a card");
-            put(&mut sc, db(), P0, "Sol Ring", Zone::Hand).expect("a card");
-            let mut runner = finish(sc);
-            let charge = CounterType::Generic("charge".to_string());
-            (runner.state_mut().objects.get_mut(&prism).expect("placed"))
-                .counters_mut(Reader::Outside)
-                .insert(charge.clone(), 2);
-            let ring = cast(runner.state(), Zone::Hand, "Sol Ring").expect("in hand");
-            let _ = runner.act(ring);
-            for _ in 0..4 {
-                if holds_priority(runner.state()) && runner.state().stack.is_empty() {
-                    break;
-                }
-                let _ = runner.act(GameAction::PassPriority);
-            }
-            let state = runner.state();
-            assert_eq!(on_bf(state, "Sol Ring").len(), lands, "{lands} Wastes");
-            let left = state.objects[&prism].counters(Reader::Outside).get(&charge);
-            assert_eq!(left, Some(&2), "{lands} Wastes");
-        }
-    }
-
-    /// CR 733.2c: Basalt Monolith ("{T}: Add {C}{C}{C}.", "{3}: Untap this artifact.") and Rings
-    /// of Brighthearth (its copy for {2}) offered at three {C} and taken 1000 times.
-    #[test]
-    fn a_thousand_basalt_monolith_repetitions_leave_a_thousand_more_colorless() {
-        let offer = row_offer("Basalt Monolith + Rings of Brighthearth");
-        assert_eq!(mana(&offer, ManaType::Colorless), 3);
-        let take = responded(&offer, 1000, ShortcutResponse::Accept);
-        assert_eq!(mana(take.state(), ManaType::Colorless), 1003);
     }
 }

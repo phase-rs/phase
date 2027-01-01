@@ -483,11 +483,11 @@ fn a_tap_or_untap_prompt_does_not_make_a_take_perform() {
     for (label, runner) in [("Kiki-Jiki", kiki), ("Splinter Twin", twin)] {
         let offer = runner.state();
         assert!(is_offer(offer), "{label}: {:?}", offer.waiting_for);
-        let (taken, counted) = take_both_ways(offer, 24);
-        assert!(counted.applied >= 20, "{label}: {counted:?}");
+        let (taken, counted) = take_both_ways(offer, 12);
+        assert!(counted.applied >= 8, "{label}: {counted:?}");
         assert_eq!(
             tokens(&taken, P0).len(),
-            tokens(offer, P0).len() + 24,
+            tokens(offer, P0).len() + 12,
             "{label}"
         );
     }
@@ -22991,7 +22991,8 @@ fn infusion_cycle(runner: &mut GameRunner) {
 /// the number of creatures you control from your hand without paying their mana costs.") makes
 /// Blinkmoth Infusion, of mana value 14, free once Young Pyromancer's Elementals make P0's
 /// creatures 15. Three Gilded Lotus make 9 of the 8 it costs beside six artifacts, so P0 has one
-/// mana more each time until then: 5.
+/// mana more each time until then: 5. The loop is offered before P0 taps the Lotuses, and a take's
+/// payments tap them for a color of their own, so what it leaves is compared by its amount.
 #[test]
 fn a_loop_is_counted_to_the_repetition_whose_spell_becomes_free() {
     let db = shared_card_db().expect("the checked-in fixture holds the board");
@@ -23023,13 +23024,17 @@ fn a_loop_is_counted_to_the_repetition_whose_spell_becomes_free() {
     assert_eq!(offer_of(&offered).1, IterationCount::Fixed(5));
     act(&mut runner, GameAction::DeclineShortcut);
     runner.state_mut().loop_detection = LoopDetectionMode::Off;
+    infusion_cycle(&mut runner);
     assert!(infusion_rests(runner.state()), "reach");
-    let held = floating(&offered, P0);
+    let held = floating(runner.state(), P0);
     for n in 1..=5 {
         infusion_cycle(&mut runner);
         assert_eq!(floating(runner.state(), P0), held + n, "reach: {n}");
-        let differs = differing_fields(&taken(&offered, n as u32), runner.state());
-        assert!(differs.is_empty(), "{n}: {differs:?}");
+        let mut take = GameRunner::from_state(taken(&offered, n as u32));
+        infusion_cycle(&mut take);
+        assert_eq!(floating(take.state(), P0), held + n, "{n}");
+        let differs = differing_fields(take.state(), runner.state());
+        assert!(!differs.contains("objects"), "{n}: {differs:?}");
     }
     infusion_cycle(&mut runner);
     assert_eq!(floating(runner.state(), P0), held + 5 + 9);

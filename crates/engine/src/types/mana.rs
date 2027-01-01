@@ -840,6 +840,13 @@ impl ManaPool {
             .map(|made| &made.source)
     }
 
+    /// CR 106.3 + CR 113.7a: whether each unit's source was, when it made it, what the source of
+    /// `other`'s unit at the same place in the pool was.
+    pub(crate) fn sources_eq(&self, other: &Self) -> bool {
+        (self.units().map(|unit| self.source_when_made(&unit)))
+            .eq(other.units().map(|unit| other.source_when_made(&unit)))
+    }
+
     pub(crate) fn sources_mut(&mut self) -> impl Iterator<Item = &mut ManaSpentSourceSnapshot> {
         self.sources
             .iter_mut()
