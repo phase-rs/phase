@@ -424,7 +424,9 @@ fn destroy_cant_regenerate(effect: &Effect) -> Option<bool> {
 
 /// CR 608.2f + CR 616.1: "destroy that creature and this creature" is one action on two
 /// objects. Every slot is bound here, before any object moves, so a replacement choice on
-/// one slot can't split the list.
+/// one slot can't split the list. Two slots that name one permanent (CR 115.3) destroy it
+/// once, so the first slot can't use up the regeneration (CR 701.19a) that would save it
+/// from the second.
 #[inline(never)]
 pub(super) fn prepare_joined_destroy_run(
     state: &GameState,
@@ -1921,8 +1923,8 @@ mod tests {
         }
     }
 
-    /// CR 608.2f: a destroy list is joined only when every slot can be, and only when at
-    /// least two objects are left.
+    /// CR 608.2f: a destroy list is joined only when every slot can be, and only when its
+    /// slots name at least two objects, counting one that fills two slots twice.
     #[test]
     fn a_destroy_list_is_joined_whole_or_not_at_all() {
         fn slot(head: &mut ResolvedAbility) -> &mut ResolvedAbility {
@@ -1963,7 +1965,9 @@ mod tests {
         mode_root.modal_instruction_ordinal = Some(0);
         assert_eq!(joined(&mode_root), Some(vec![first, second]));
 
-        assert_eq!(joined(&list(first)), None, "one object left");
+        // CR 115.3: both slots name one permanent. It is destroyed once.
+        assert_eq!(joined(&list(first)), Some(vec![first]));
+        assert_eq!(joined(&list(ObjectId(999))), None, "one object is gone");
         let mut conditional = list(second);
         slot(&mut conditional).condition = Some(AbilityCondition::IsYourTurn);
         assert_eq!(joined(&conditional), None, "a condition on the second slot");

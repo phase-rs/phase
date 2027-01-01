@@ -148,12 +148,13 @@ fn next_list_slot(parent: &ResolvedAbility) -> Option<&ResolvedAbility> {
 /// the slots are bound and their moves are collected here, before any of them
 /// happens, instead of resolving node by node.
 ///
-/// `None` leaves the node-by-node path unchanged.
+/// `None` leaves the node-by-node path unchanged. That also covers one object named
+/// twice: the first slot returns it, and the second finds nothing to return.
 pub(super) fn prepare_joined_return_run(
     state: &GameState,
     head: &ResolvedAbility,
 ) -> Option<JoinedListRun> {
-    prepare_joined_list_run(state, head, return_slot_requests)
+    prepare_joined_list_run(state, head, return_slot_requests).filter(|run| run.requests.len() > 1)
 }
 
 /// CR 608.2f: binds every slot of a list and collects its moves (`slot_requests`)
@@ -161,8 +162,9 @@ pub(super) fn prepare_joined_return_run(
 ///
 /// The join is all or nothing: a list with a slot that is not admitted
 /// (`slot_requests` is `None`) is not joined in part, because that slot's choices
-/// would still be asked late. With fewer than two objects left to move there is
-/// nothing to join.
+/// would still be asked late. With fewer than two moves left there is nothing to join.
+/// Two slots that name one object are joined as the one move of that object, so
+/// `requests` can hold a single move.
 #[inline(never)]
 pub(super) fn prepare_joined_list_run(
     state: &GameState,
@@ -208,12 +210,12 @@ pub(super) fn prepare_joined_list_run(
     {
         return None;
     }
-    // CR 601.2c: two instances of "target" may name one object. It moves once.
-    let mut seen = std::collections::HashSet::new();
-    requests.retain(|request| seen.insert(request.object_id));
     if requests.len() < 2 {
         return None;
     }
+    // CR 115.3: two instances of "target" may name one object. It moves once.
+    let mut seen = std::collections::HashSet::new();
+    requests.retain(|request| seen.insert(request.object_id));
     Some(JoinedListRun {
         tail_anchor,
         requests,

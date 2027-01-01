@@ -4001,6 +4001,8 @@ const LOYAL_SENTRY: &str =
     "When this creature blocks a creature, destroy that creature and this creature.";
 const BLOOD_ARTIST: &str = "Whenever this creature or another creature dies, target player loses 1 life and you gain 1 life.";
 const HULL_BREACH: &str = "Choose one —\n• Destroy target artifact.\n• Destroy target enchantment.\n• Destroy target artifact and target enchantment.";
+const WHIP_OF_EREBOS: &str = "Creatures you control have lifelink.\n{2}{B}{B}, {T}: Return target creature card from your graveyard to the battlefield. It gains haste. Exile it at the beginning of the next end step. If it would leave the battlefield, exile it instead of putting it anywhere else. Activate only as a sorcery.";
+const WELDING_JAR: &str = "Sacrifice this artifact: Regenerate target artifact.";
 const JADE_MONOLITH: &str = "{1}: The next time a source of your choice would deal damage to target creature this turn, that source deals that damage to you instead.";
 const GLORIOUS_ANTHEM: &str = "Creatures you control get +1/+1.";
 const MAELSTROM_PULSE: &str = "Destroy target nonland permanent and all other permanents with the same name as that permanent.";
@@ -4172,6 +4174,51 @@ fn hull_breach_asks_both_choices_before_either_permanent_leaves() {
     assert_eq!(zone(&runner, enchantment), Zone::Exile);
     assert_eq!(void_counters(&runner, enchantment), 1);
     assert_eq!(zone(&runner, breach), Zone::Graveyard);
+}
+
+/// CR 115.3 + CR 608.2f + CR 701.19a: Whip of Erebos is both the target artifact and the
+/// target enchantment. It is destroyed once, so one regeneration saves it.
+#[test]
+fn hull_breach_destroys_a_permanent_that_fills_both_slots_once() {
+    for regenerate in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let whip = scenario
+            .add_enchantment_from_oracle(P1, "Whip of Erebos", WHIP_OF_EREBOS)
+            .as_legendary()
+            .as_artifact()
+            .id();
+        let jar = scenario
+            .add_artifact_from_oracle(P1, "Welding Jar", WELDING_JAR)
+            .id();
+        let breach = zero_cost_spell(&mut scenario, "Hull Breach", HULL_BREACH);
+        let mut runner = scenario.build();
+
+        runner
+            .cast(breach)
+            .modes(&[2])
+            .target_objects(&[whip, whip])
+            .commit();
+        assert!(!runner.state().objects[&whip].tapped);
+        if regenerate {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("P0 passes priority");
+            assert_eq!(zone(&runner, breach), Zone::Stack);
+            // Resolves Welding Jar's ability, then the spell below it.
+            runner.activate(jar, 0).target_object(whip).resolve();
+            assert_eq!(zone(&runner, jar), Zone::Graveyard);
+        }
+        finish(&mut runner);
+
+        assert_eq!(zone(&runner, breach), Zone::Graveyard);
+        if regenerate {
+            assert_eq!(zone(&runner, whip), Zone::Battlefield);
+            assert!(runner.state().objects[&whip].tapped);
+        } else {
+            assert_eq!(zone(&runner, whip), Zone::Graveyard);
+        }
+    }
 }
 
 /// CR 608.2f + CR 603.10a: the target and "all other permanents with the same name" are
