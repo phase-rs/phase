@@ -2300,6 +2300,16 @@ pub struct GameObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exile_from_stack_rider: Option<ExiledSpellRider>,
 
+    /// CR 614.1a + CR 607.2b + CR 603.7a: Every linked stack-exit exile
+    /// replacement stamped on this spell while on the stack (Rod of Absorption,
+    /// Feather, Lilah). Each trigger keeps its own source incarnation,
+    /// controller (CR 603.7e), and optional on-exile rider so multiple triggers
+    /// on the same spell remain separately selectable under CR 616.1e/f without
+    /// overwriting or cross-contaminating each other. Transient: cleared on any
+    /// zone exit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exile_from_stack_effects: Vec<crate::types::ability::StackExitExileEffect>,
+
     /// CR 305.1 + CR 603.4: Transient field tracking the zone a land was played
     /// from. Consumed by ETB trigger processing for conditions like "without
     /// being played"; permanents put onto the battlefield by effects leave this
@@ -2614,6 +2624,7 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         cast_casualty_grant_sources: _,
         exile_from_stack_linked_source: _,
         exile_from_stack_rider: _,
+        exile_from_stack_effects: _,
         played_from_zone: _,
         mana_spent_to_cast: _,
         colors_spent_to_cast: _,
@@ -4489,6 +4500,7 @@ impl GameObject {
             cast_casualty_grant_sources: Vec::new(),
             exile_from_stack_linked_source: None,
             exile_from_stack_rider: None,
+            exile_from_stack_effects: Vec::new(),
             played_from_zone: None,
             mana_spent_to_cast: false,
             colors_spent_to_cast: ColoredManaCount::default(),
@@ -4498,6 +4510,33 @@ impl GameObject {
             phase_status: PhaseStatus::PhasedIn,
             mana_spent_to_activate: crate::types::ability::ActivationManaSpend::default(),
         }
+    }
+
+    /// CR 614.1a + CR 607.2b + CR 603.7a: All linked stack-exit exile
+    /// replacements stamped on this spell while on the stack. Falls back to
+    /// the legacy single-slot fields when reading a pre-list save or fixture.
+    pub fn stack_exit_exile_effects(
+        &self,
+        default_controller: PlayerId,
+    ) -> Vec<crate::types::ability::StackExitExileEffect> {
+        if !self.exile_from_stack_effects.is_empty() {
+            return self.exile_from_stack_effects.clone();
+        }
+        self.exile_from_stack_linked_source
+            .map(|source| crate::types::ability::StackExitExileEffect {
+                source,
+                controller: default_controller,
+                rider: self.exile_from_stack_rider.clone(),
+            })
+            .into_iter()
+            .collect()
+    }
+
+    /// Whether this object currently carries any linked stack-exit exile
+    /// marker (either in the per-source list or in the legacy single-slot
+    /// field).
+    pub fn has_stack_exit_exile_marker(&self) -> bool {
+        !self.exile_from_stack_effects.is_empty() || self.exile_from_stack_linked_source.is_some()
     }
 
     /// CR 708.2 + CR 708.5: forget the physical card's printing on the authoritative object at the

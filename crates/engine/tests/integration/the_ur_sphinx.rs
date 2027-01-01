@@ -5050,3 +5050,368 @@ fn paradigm_explicit_exile_with_rest_in_peace_asks_no_replacement_question() {
         "the explicit exile resolves through the spell-ability effect path"
     );
 }
+
+/// CR 616.1e + CR 616.1f + CR 607.2b + CR 603.7a + CR 702.88a: controlling both
+/// Rod of Absorption and Feather, the Redeemed while casting Ephemerate from
+/// hand targeting Feather presents three distinct stack-exit replacements (Rod,
+/// Feather, Rebound) in both trigger-resolution orders, and selecting each
+/// applies only the consequence owned by that replacement.
+#[test]
+fn rod_feather_and_ephemerate_rebound_preserve_each_linked_replacement() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Choice {
+        Rod,
+        Feather,
+        Rebound,
+    }
+
+    let db = shared_db();
+    for feather_resolves_first in [true, false] {
+        for choice in [Choice::Rod, Choice::Feather, Choice::Rebound] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let _lands = add_lands(&mut scenario, P0, ManaColor::White, 4);
+            let _p0_library = add_library_cards(&mut scenario, P0, &["Island", "Island"], db);
+            let _p1_library = add_library_cards(&mut scenario, P1, &["Island", "Island"], db);
+            let rod = scenario.add_real_card(P0, "Rod of Absorption", Zone::Battlefield, db);
+            let feather =
+                scenario.add_real_card(P0, "Feather, the Redeemed", Zone::Battlefield, db);
+            let ephemerate = scenario.add_real_card(P0, "Ephemerate", Zone::Hand, db);
+            let mut runner = scenario.build();
+
+            let card_id = runner.state().objects[&ephemerate].card_id;
+            runner
+                .act(GameAction::CastSpell {
+                    object_id: ephemerate,
+                    card_id,
+                    targets: vec![],
+                    payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                })
+                .expect("cast Ephemerate");
+
+            // Both cast triggers (Rod + Feather) fire on P0's Ephemerate; order
+            // them explicitly so both trigger-resolution orders are exercised.
+            // Remember stack is LIFO: the last trigger in `order` resolves first.
+            let mut saw_trigger_order = false;
+            let mut events = Vec::new();
+            let candidates = loop {
+                match runner.state().waiting_for.clone() {
+                    WaitingFor::TargetSelection { .. } => {
+                        let result = runner
+                            .act(GameAction::ChooseTarget {
+                                target: Some(TargetRef::Object(feather)),
+                            })
+                            .expect("target Feather with Ephemerate");
+                        events.extend(result.events);
+                    }
+                    WaitingFor::ManaPayment { .. } => {
+                        let result = runner
+                            .act(GameAction::PassPriority)
+                            .expect("pay Ephemerate mana");
+                        events.extend(result.events);
+                    }
+                    WaitingFor::OrderTriggers { triggers, .. } => {
+                        assert_eq!(
+                            triggers.len(),
+                            2,
+                            "both Rod and Feather must trigger on Ephemerate: {triggers:?}"
+                        );
+                        let feather_idx = triggers
+                            .iter()
+                            .position(|t| t.source_id == feather)
+                            .expect("Feather trigger must be present");
+                        let rod_idx = triggers
+                            .iter()
+                            .position(|t| t.source_id == rod)
+                            .expect("Rod trigger must be present");
+                        let order = if feather_resolves_first {
+                            vec![rod_idx, feather_idx]
+                        } else {
+                            vec![feather_idx, rod_idx]
+                        };
+                        let result = runner
+                            .act(GameAction::OrderTriggers { order })
+                            .expect("order Rod and Feather cast triggers");
+                        events.extend(result.events);
+                        saw_trigger_order = true;
+                    }
+                    WaitingFor::ReplacementChoice {
+                        candidates,
+                        candidate_count,
+                        ..
+                    } => {
+                        assert_eq!(
+                            candidate_count, 3,
+                            "Rod, Feather, and Rebound must all appear as distinct candidates \
+                             (feather_resolves_first={feather_resolves_first}, choice={choice:?}): \
+                             {candidates:?}"
+                        );
+                        break candidates;
+                    }
+                    WaitingFor::Priority { .. } => {
+                        let result = runner
+                            .act(GameAction::PassPriority)
+                            .expect("pass priority toward Ephemerate's stack-exit choice");
+                        events.extend(result.events);
+                    }
+                    other => panic!(
+                        "unexpected waiting state before stack-exit choice \
+                         (feather_resolves_first={feather_resolves_first}, choice={choice:?}): \
+                         {other:?}"
+                    ),
+                }
+            };
+            assert!(
+                saw_trigger_order,
+                "Rod and Feather triggers must both fire simultaneously"
+            );
+
+            let rod_idx = candidates
+                .iter()
+                .position(|c| c.source_id == rod && c.source_name == "Rod of Absorption")
+                .unwrap_or_else(|| panic!("Rod candidate missing: {candidates:?}"));
+            let feather_idx = candidates
+                .iter()
+                .position(|c| c.source_id == feather && c.source_name == "Feather, the Redeemed")
+                .unwrap_or_else(|| panic!("Feather candidate missing: {candidates:?}"));
+            let rebound_idx = candidates
+                .iter()
+                .position(|c| c.description.ends_with("(Rebound rule)."))
+                .unwrap_or_else(|| panic!("Rebound candidate missing: {candidates:?}"));
+            assert_ne!(rod_idx, feather_idx);
+            assert_ne!(rod_idx, rebound_idx);
+            assert_ne!(feather_idx, rebound_idx);
+
+            let selected_idx = match choice {
+                Choice::Rod => rod_idx,
+                Choice::Feather => feather_idx,
+                Choice::Rebound => rebound_idx,
+            };
+            let result = runner
+                .act(GameAction::ChooseReplacement {
+                    index: selected_idx,
+                })
+                .expect("select stack-exit replacement");
+            events.extend(result.events);
+            drain_to_empty_priority(&mut runner, &mut events);
+
+            let state = runner.state();
+            assert_eq!(
+                state.objects[&ephemerate].zone,
+                Zone::Exile,
+                "Ephemerate must end in Exile (feather_resolves_first={feather_resolves_first}, \
+                 choice={choice:?})"
+            );
+            let linked_to_rod = engine::game::players::linked_exile_cards_for_source(state, rod)
+                .iter()
+                .any(|snapshot| snapshot.exiled_id == ephemerate);
+            assert_eq!(
+                linked_to_rod,
+                choice == Choice::Rod,
+                "only Rod's replacement may link Ephemerate to Rod \
+                 (feather_resolves_first={feather_resolves_first}, choice={choice:?})"
+            );
+            let rebound_triggers = state
+                .delayed_triggers
+                .iter()
+                .filter(|trigger| trigger.source_id == ephemerate)
+                .count();
+            assert_eq!(
+                rebound_triggers,
+                usize::from(choice == Choice::Rebound),
+                "only Rebound's replacement may arm Rebound \
+                 (feather_resolves_first={feather_resolves_first}, choice={choice:?})"
+            );
+            let feather_triggers = state
+                .delayed_triggers
+                .iter()
+                .filter(|trigger| trigger.source_id == feather)
+                .count();
+            assert_eq!(
+                feather_triggers,
+                usize::from(choice == Choice::Feather),
+                "only Feather's replacement may arm Feather's end-step return \
+                 (feather_resolves_first={feather_resolves_first}, choice={choice:?})"
+            );
+
+            // Feather was flickered by Ephemerate (summoning sick), so P0 has
+            // no eligible attackers; advance directly to this turn's end step.
+            runner.advance_to_end_step();
+            runner.advance_until_stack_empty();
+            assert_eq!(
+                runner.state().objects[&ephemerate].zone,
+                if choice == Choice::Feather {
+                    Zone::Hand
+                } else {
+                    Zone::Exile
+                },
+                "Ephemerate must return to hand at end step iff Feather was chosen \
+                 (feather_resolves_first={feather_resolves_first}, choice={choice:?})"
+            );
+        }
+    }
+}
+
+/// CR 616.1e + CR 607.2b + CR 603.7a: loading a pre-list mid-stack save where
+/// one linked cast trigger (Feather or Rod) already populated only the legacy
+/// single-slot fields (`exile_from_stack_linked_source` /
+/// `exile_from_stack_rider`, with `exile_from_stack_effects` absent) and then
+/// resolving the second trigger must promote the legacy entry rather than drop
+/// it, preserving all three candidates (Rod, Feather, Rebound) and each
+/// replacement's own consequence.
+#[test]
+fn legacy_pre_list_save_preserves_first_linked_replacement_when_second_trigger_resolves() {
+    let db = shared_db();
+    for feather_resolved_before_save in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let _lands = add_lands(&mut scenario, P0, ManaColor::White, 4);
+        let _p0_library = add_library_cards(&mut scenario, P0, &["Island", "Island"], db);
+        let _p1_library = add_library_cards(&mut scenario, P1, &["Island", "Island"], db);
+        let rod = scenario.add_real_card(P0, "Rod of Absorption", Zone::Battlefield, db);
+        let feather = scenario.add_real_card(P0, "Feather, the Redeemed", Zone::Battlefield, db);
+        let ephemerate = scenario.add_real_card(P0, "Ephemerate", Zone::Hand, db);
+        let mut runner = scenario.build();
+
+        let card_id = runner.state().objects[&ephemerate].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: ephemerate,
+                card_id,
+                targets: vec![],
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            })
+            .expect("cast Ephemerate");
+
+        // Resolve exactly the first cast trigger, leaving the second trigger
+        // and Ephemerate on the stack.
+        loop {
+            if runner.state().stack.len() == 2
+                && runner.state().objects[&ephemerate].has_stack_exit_exile_marker()
+            {
+                break;
+            }
+            match runner.state().waiting_for.clone() {
+                WaitingFor::TargetSelection { .. } => {
+                    runner
+                        .act(GameAction::ChooseTarget {
+                            target: Some(TargetRef::Object(feather)),
+                        })
+                        .expect("target Feather");
+                }
+                WaitingFor::ManaPayment { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("pay Ephemerate mana");
+                }
+                WaitingFor::OrderTriggers { triggers, .. } => {
+                    let feather_idx = triggers
+                        .iter()
+                        .position(|t| t.source_id == feather)
+                        .expect("Feather trigger");
+                    let rod_idx = triggers
+                        .iter()
+                        .position(|t| t.source_id == rod)
+                        .expect("Rod trigger");
+                    let order = if feather_resolved_before_save {
+                        vec![rod_idx, feather_idx]
+                    } else {
+                        vec![feather_idx, rod_idx]
+                    };
+                    runner
+                        .act(GameAction::OrderTriggers { order })
+                        .expect("order Rod and Feather triggers");
+                }
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("resolve first cast trigger");
+                }
+                other => panic!("unexpected waiting state before mid-stack save: {other:?}"),
+            }
+        }
+
+        // Simulate a pre-list save: strip `exile_from_stack_effects` from the
+        // serialized GameState JSON while retaining the legacy single-slot
+        // `exile_from_stack_linked_source` / `exile_from_stack_rider` fields.
+        let mut wire = serde_json::to_value(runner.state()).expect("serialize GameState");
+        let obj_key = ephemerate.0.to_string();
+        let obj_json = wire["objects"][&obj_key]
+            .as_object_mut()
+            .expect("Ephemerate object JSON");
+        assert!(
+            obj_json.contains_key("exile_from_stack_linked_source"),
+            "legacy single-slot source must be present"
+        );
+        obj_json.remove("exile_from_stack_effects");
+        let restored: engine::types::game_state::GameState =
+            serde_json::from_value(wire).expect("deserialize pre-list GameState");
+        assert!(
+            restored.objects[&ephemerate]
+                .exile_from_stack_effects
+                .is_empty(),
+            "restored pre-list save has empty exile_from_stack_effects"
+        );
+        *runner.state_mut() = restored;
+
+        // Resolve the second trigger and Ephemerate; all three replacements
+        // must be offered.
+        let mut events = Vec::new();
+        let candidates = pass_to_spell_exit_replacement_choice(&mut runner, &mut events, 3);
+        let rod_idx = candidates
+            .iter()
+            .position(|c| c.source_id == rod && c.source_name == "Rod of Absorption")
+            .unwrap_or_else(|| panic!("Rod candidate lost after pre-list restore: {candidates:?}"));
+        let feather_idx = candidates
+            .iter()
+            .position(|c| c.source_id == feather && c.source_name == "Feather, the Redeemed")
+            .unwrap_or_else(|| {
+                panic!("Feather candidate lost after pre-list restore: {candidates:?}")
+            });
+        let rebound_idx = candidates
+            .iter()
+            .position(|c| c.description.ends_with("(Rebound rule)."))
+            .unwrap_or_else(|| panic!("Rebound candidate missing: {candidates:?}"));
+        assert_ne!(rod_idx, feather_idx);
+        assert_ne!(rod_idx, rebound_idx);
+        assert_ne!(feather_idx, rebound_idx);
+
+        // Select the pre-save trigger's replacement to prove its consequence
+        // survived promotion intact.
+        let selected = if feather_resolved_before_save {
+            feather_idx
+        } else {
+            rod_idx
+        };
+        let result = runner
+            .act(GameAction::ChooseReplacement { index: selected })
+            .expect("choose promoted pre-save replacement");
+        events.extend(result.events);
+        drain_to_empty_priority(&mut runner, &mut events);
+
+        let linked_to_rod =
+            engine::game::players::linked_exile_cards_for_source(runner.state(), rod)
+                .iter()
+                .any(|snapshot| snapshot.exiled_id == ephemerate);
+        assert_eq!(linked_to_rod, !feather_resolved_before_save);
+        assert!(
+            runner
+                .state()
+                .delayed_triggers
+                .iter()
+                .all(|trigger| trigger.source_id != ephemerate),
+            "Rebound must not arm when Rod/Feather was chosen"
+        );
+        runner.advance_to_end_step();
+        runner.advance_until_stack_empty();
+        assert_eq!(
+            runner.state().objects[&ephemerate].zone,
+            if feather_resolved_before_save {
+                Zone::Hand
+            } else {
+                Zone::Exile
+            },
+            "promoted pre-save replacement must deliver only its own consequence"
+        );
+    }
+}

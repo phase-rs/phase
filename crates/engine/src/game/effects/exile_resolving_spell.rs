@@ -60,18 +60,54 @@ pub fn resolve(
         // CR 607.2b + CR 113.7a: the linking source is the object whose ability
         // this is, even when that object has since left (CR 400.7).
         let link_source = ability.source_ref(state);
+        // Preserve a pre-list legacy save's already-stamped single-slot marker
+        // before pushing a second trigger onto `exile_from_stack_effects`, so
+        // resolving the remaining trigger after reload never drops the first.
+        let promoted_legacy = state.objects.get(&spell_id).and_then(|obj| {
+            if obj.zone == Zone::Stack && obj.exile_from_stack_effects.is_empty() {
+                obj.exile_from_stack_linked_source.map(|legacy_source| {
+                    let legacy_controller = state
+                        .objects
+                        .get(&legacy_source.object_id)
+                        .map(|source_obj| source_obj.controller)
+                        .unwrap_or(obj.controller);
+                    StackExitExileEffect {
+                        source: legacy_source,
+                        controller: legacy_controller,
+                        rider: obj.exile_from_stack_rider.clone(),
+                    }
+                })
+            } else {
+                None
+            }
+        });
         if let Some(obj) = state.objects.get_mut(&spell_id) {
             if obj.zone == Zone::Stack {
-                // CR 607.2b: record the linking source so the eventual exile is
-                // tracked as "exiled with [this source]". Presence of this
-                // typed source is also the CR 614.1a exile-instead marker.
-                obj.exile_from_stack_linked_source = link_source;
+                if let Some(legacy) = promoted_legacy {
+                    obj.exile_from_stack_effects.push(legacy);
+                }
+                // CR 607.2b + CR 603.7a/e + CR 616.1e: record each stamping
+                // source with its own controller and optional on-exile rider so
+                // multiple triggers (e.g. Rod of Absorption + Feather) stay
+                // separately selectable and own only their own consequence.
+                if let Some(source) = link_source {
+                    let effect = StackExitExileEffect {
+                        source,
+                        controller: ability.controller,
+                        rider: on_exile.clone(),
+                    };
+                    if !obj.exile_from_stack_effects.contains(&effect) {
+                        obj.exile_from_stack_effects.push(effect);
+                    }
+                    if obj.exile_from_stack_linked_source.is_none() {
+                        obj.exile_from_stack_linked_source = Some(source);
+                    }
+                }
                 if let Some(rider) = on_exile {
-                    // CR 603.7a: stamp the typed rider so the stack router
-                    // applies the consequence when the replacement is actually
-                    // APPLIED (the spell lands in exile) — not now. Cleared on
-                    // any zone exit (zones.rs), so a counter or fizzle in
-                    // response makes this a no-op.
+                    // CR 603.7a: mirror the rider on the legacy single-slot
+                    // field while `exile_from_stack_effects` carries the
+                    // authoritative per-source entries. Cleared on any zone
+                    // exit (zones.rs).
                     obj.exile_from_stack_rider = Some(rider);
                 }
             }

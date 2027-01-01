@@ -1467,6 +1467,7 @@ struct PaidBuybackSpellSnapshot {
 fn paid_buyback_spell_snapshot(
     state: &GameState,
     object_id: ObjectId,
+    live_controller: PlayerId,
     ability: Option<&crate::types::ability::ResolvedAbility>,
     casting_variant: CastingVariant,
     origin_zone: Option<Zone>,
@@ -1489,9 +1490,6 @@ fn paid_buyback_spell_snapshot(
             .any(|keyword| matches!(keyword, Keyword::Aftermath));
     let has_rebound = !object.is_token && super::keywords::has_keyword(object, &Keyword::Rebound);
     let has_paradigm = super::keywords::has_keyword(object, &Keyword::Paradigm);
-    let controller = ability
-        .map(|ability| ability.controller)
-        .unwrap_or_else(|| object.controller_or_owner());
     let released_paradigm_rebound_armed =
         has_paradigm && !is_permanent && has_rebound && cast_from_zone == Some(Zone::Hand);
     let other_rule_exile = casting_variant == CastingVariant::Adventure
@@ -1507,10 +1505,10 @@ fn paid_buyback_spell_snapshot(
         replaces_stack_to_graveyard_with_exile: casting_variant
             .replaces_stack_to_graveyard_with_exile(),
         other_rule_exile,
-        paradigm_spell: has_paradigm.then(|| (controller, object.name.clone())),
+        paradigm_spell: has_paradigm.then(|| (live_controller, object.name.clone())),
         is_token: object.is_token,
         released_paradigm_rebound_armed,
-        marked: object.exile_from_stack_linked_source.is_some(),
+        marked: object.has_stack_exit_exile_marker(),
     })
 }
 
@@ -1604,7 +1602,11 @@ fn plain_graveyard_exile_redirect_applies_at_resolution(
                     Some(object) => {
                         // CR 614.6: the released engine matched the spell as
                         // it existed on the stack before its final move.
+                        // `ZoneChangeRecord` cannot express
+                        // `FilterProp::RepresentedByCard` (Leyline of the
+                        // Void), so evaluate on a detached stack-zone copy.
                         let mut spell_on_stack = object.clone();
+                        // allow-raw-zone: detached copy for replay filter matching; the object itself does not move.
                         spell_on_stack.zone = Zone::Stack;
                         spell_on_stack.controller = record.controller;
                         crate::game::filter::matches_target_filter_on_object(
@@ -1675,9 +1677,11 @@ impl PaidBuybackReplayStep {
             else {
                 continue;
             };
+            let live_controller = super::stack::stack_object_controller(state, entry);
             if let Some(snapshot) = paid_buyback_spell_snapshot(
                 state,
                 entry.id,
+                live_controller,
                 ability.as_deref(),
                 *casting_variant,
                 None,
@@ -1694,9 +1698,15 @@ impl PaidBuybackReplayStep {
             if !seen.insert(pending.object_id) {
                 continue;
             }
+            let live_controller = state
+                .objects
+                .get(&pending.object_id)
+                .filter(|object| object.zone == Zone::Stack)
+                .map_or(pending.ability.controller, |object| object.controller);
             if let Some(snapshot) = paid_buyback_spell_snapshot(
                 state,
                 pending.object_id,
+                live_controller,
                 Some(pending.ability.as_ref()),
                 pending.casting_variant,
                 Some(pending.origin_zone),
@@ -1781,7 +1791,7 @@ fn pending_stack_exit_fence_reason(state: &GameState, object_id: ObjectId) -> Op
     }
     let ability = ability.as_deref();
     let object = state.objects.get(&object_id);
-    if object.is_some_and(|object| object.exile_from_stack_linked_source.is_some()) {
+    if object.is_some_and(|object| object.has_stack_exit_exile_marker()) {
         return Some(
             "Rod of Absorption, Feather or Lilah's linked exile now opens a stack-exit \
              replacement choice instead of exiling directly (CR 614.1a, CR 616.1e/f)",
@@ -2105,12 +2115,28 @@ fn reject_pre_paid_buyback_recording(
         if !state.objects.contains_key(&object_id) && !is_paradigm {
             continue;
         }
+        // CR 702.192a + CR 608.2c + CR 109.5: Paradigm checks the spell's live
+        // controller as it resolves (e.g. after Commandeer), matching
+        // `stack::arm_paradigm_first_resolution`. Prefer the stack-exit record's
+        // controller so a control change in the same action (auto-pass /
+        // Resolve All) is reflected too, falling back to the action-start
+        // `stack_object_controller` snapshot.
+        let stack_exit_controller = events.iter().find_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id: changed,
+                from: Some(Zone::Stack),
+                record,
+                ..
+            } if *changed == object_id => Some(record.controller),
+            _ => None,
+        });
         let paradigm_first = !snapshot.is_token
             && snapshot
                 .paradigm_spell
                 .as_ref()
-                .is_some_and(|(controller, name)| {
-                    primed_paradigms.insert((*controller, name.to_ascii_lowercase()))
+                .is_some_and(|(snapshot_controller, name)| {
+                    let live_controller = stack_exit_controller.unwrap_or(*snapshot_controller);
+                    primed_paradigms.insert((live_controller, name.to_ascii_lowercase()))
                 });
         let route = if snapshot.other_rule_exile || paradigm_first {
             legacy_spell_route(snapshot, marker_at_resolution, true)

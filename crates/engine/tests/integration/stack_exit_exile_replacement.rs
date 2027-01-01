@@ -3962,3 +3962,221 @@ fn format_23_paradigm_redirect_control_changed_to_opponent_after_resolution_repl
         .expect("the opponent-controlled Leyline already exiled the released Paradigm spell");
     assert_eq!(replayed.objects[&second].zone, Zone::Exile);
 }
+
+fn cast_and_resolve_commandeer(
+    runner: &mut GameRunner,
+    thief: PlayerId,
+    commandeer: ObjectId,
+    target_spell: ObjectId,
+) {
+    for _ in 0..8 {
+        if runner.state().priority_player == thief {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass priority to Commandeer's caster");
+    }
+    let card_id = runner.state().objects[&commandeer].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: commandeer,
+            card_id,
+            targets: vec![],
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("cast Commandeer");
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(target_spell)),
+                    })
+                    .expect("target noncreature spell with Commandeer");
+            }
+            WaitingFor::ManaPayment { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pay Commandeer's mana cost");
+            }
+            WaitingFor::Priority { .. } => break,
+            other => panic!("unexpected Commandeer cast prompt: {other:?}"),
+        }
+    }
+    for _ in 0..8 {
+        if runner.state().objects[&commandeer].zone == Zone::Graveyard
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority while Commandeer resolves");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: false })
+                    .expect("keep Commandeer target's existing target");
+            }
+            WaitingFor::CopyRetarget { .. } => {
+                runner
+                    .act(GameAction::KeepAllCopyTargets)
+                    .expect("keep Commandeer target's existing target");
+            }
+            other => panic!("unexpected prompt while Commandeer resolves: {other:?}"),
+        }
+    }
+    assert_eq!(zone(runner, commandeer), Zone::Graveyard);
+    assert_eq!(
+        runner.state().objects[&target_spell].controller,
+        thief,
+        "reach guard: Commandeer must transfer control of the target spell"
+    );
+}
+
+/// CR 702.192a + CR 608.2c + CR 109.5: P1 resolves Decorum Dissertation (priming
+/// P1), then steals P0's first Decorum Dissertation with Commandeer. Because
+/// the released runtime checked the spell's live controller (P1, already
+/// primed), it put the stolen spell into P0's graveyard whereas the current
+/// engine executes Paradigm's explicit exile. Pre-version-25 replays must refuse
+/// this changed resolution.
+#[test]
+fn format_23_commandeered_paradigm_for_already_primed_thief_is_refused() {
+    let mut scenario = board();
+    scenario.add_real_card(P1, "Leyline of Anticipation", Zone::Battlefield, db());
+    let p1_first = scenario.add_real_card(P1, "Decorum Dissertation", Zone::Hand, db());
+    let p0_spell = scenario.add_real_card(P0, "Decorum Dissertation", Zone::Hand, db());
+    let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, db());
+    let mut runner = start(scenario);
+
+    // P1 resolves Decorum Dissertation first, priming P1 (not P0).
+    runner.act(GameAction::PassPriority).expect("pass to P1");
+    runner.cast(p1_first).target_player(P0).commit();
+    runner.resolve_top();
+    assert_eq!(zone(&runner, p1_first), Zone::Exile);
+    assert!(
+        runner
+            .state()
+            .paradigm_primed
+            .iter()
+            .any(|p| p.player == P1 && p.card_name.eq_ignore_ascii_case("Decorum Dissertation")),
+        "P1 must be primed for Decorum Dissertation"
+    );
+    assert!(
+        !runner
+            .state()
+            .paradigm_primed
+            .iter()
+            .any(|p| p.player == P0 && p.card_name.eq_ignore_ascii_case("Decorum Dissertation")),
+        "P0 must not be primed yet"
+    );
+
+    // P0 casts P0's first Decorum Dissertation, and P1 steals it with Commandeer.
+    ensure_p0_priority(&mut runner);
+    runner.cast(p0_spell).target_player(P1).commit();
+    cast_and_resolve_commandeer(&mut runner, P1, commandeer, p0_spell);
+
+    // Record the stolen Paradigm spell resolving under live controller P1.
+    let mut recording = ExitRecording::new(runner);
+    recording.act(GameAction::PassPriority);
+    recording.act(GameAction::PassPriority);
+    assert!(recording.runner.state().stack.is_empty());
+    assert_eq!(
+        zone(&recording.runner, p0_spell),
+        Zone::Exile,
+        "current engine executes Paradigm's explicit exile"
+    );
+    assert!(
+        !recording
+            .runner
+            .state()
+            .paradigm_primed
+            .iter()
+            .any(|p| p.player == P0 && p.card_name.eq_ignore_ascii_case("Decorum Dissertation")),
+        "the stolen spell must not prime its original caster P0"
+    );
+
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let error = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect_err("released runtime checked live controller P1 (already primed) -> graveyard");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { message, .. }
+                if message.contains(&format!("version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"))
+                    && message.contains("Paradigm")
+                    && message.contains("graveyard")
+        ),
+        "{error:?}"
+    );
+}
+
+/// CR 702.192a + CR 608.2c + CR 109.5: reverse direction — P0 resolves Decorum
+/// Dissertation (priming P0), casts a second Decorum Dissertation, and unprimed
+/// P1 steals it with Commandeer. Because the released runtime checked the live
+/// controller (P1, unprimed), it already exiled the spell and primed P1; a
+/// pre-version-25 replay must accept this unchanged Exile resolution.
+#[test]
+fn format_23_commandeered_paradigm_for_unprimed_thief_replays_exile() {
+    let mut scenario = board();
+    let p0_first = scenario.add_real_card(P0, "Decorum Dissertation", Zone::Hand, db());
+    let p0_second = scenario.add_real_card(P0, "Decorum Dissertation", Zone::Hand, db());
+    let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, db());
+    let mut runner = start(scenario);
+
+    // P0 resolves P0's first Decorum Dissertation, priming P0 (not P1).
+    runner.cast(p0_first).target_player(P1).commit();
+    runner.resolve_top();
+    assert_eq!(zone(&runner, p0_first), Zone::Exile);
+    assert!(
+        runner
+            .state()
+            .paradigm_primed
+            .iter()
+            .any(|p| p.player == P0 && p.card_name.eq_ignore_ascii_case("Decorum Dissertation")),
+        "P0 must be primed for Decorum Dissertation"
+    );
+    assert!(
+        !runner
+            .state()
+            .paradigm_primed
+            .iter()
+            .any(|p| p.player == P1 && p.card_name.eq_ignore_ascii_case("Decorum Dissertation")),
+        "P1 must not be primed yet"
+    );
+
+    // P0 casts a second Decorum Dissertation, and unprimed P1 steals it with Commandeer.
+    ensure_p0_priority(&mut runner);
+    runner.cast(p0_second).target_player(P1).commit();
+    cast_and_resolve_commandeer(&mut runner, P1, commandeer, p0_second);
+
+    // Record the stolen Paradigm spell resolving under unprimed live controller P1.
+    let mut recording = ExitRecording::new(runner);
+    recording.act(GameAction::PassPriority);
+    recording.act(GameAction::PassPriority);
+    assert!(recording.runner.state().stack.is_empty());
+    assert_eq!(zone(&recording.runner, p0_second), Zone::Exile);
+    assert!(
+        recording
+            .runner
+            .state()
+            .paradigm_primed
+            .iter()
+            .any(|p| p.player == P1 && p.card_name.eq_ignore_ascii_case("Decorum Dissertation")),
+        "resolving the stolen Decorum Dissertation must prime its live controller P1"
+    );
+
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let replayed = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect("released runtime checked unprimed live controller P1 and already exiled it");
+    assert_eq!(replayed.objects[&p0_second].zone, Zone::Exile);
+}

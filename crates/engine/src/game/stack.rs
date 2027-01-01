@@ -1432,28 +1432,15 @@ fn deliver_resolved_spell_off_stack(
             // Rod/Feather/Lilah, paid Buyback and each other under CR 616.1e/f.
             super::casting_costs::apply_spell_rule_exile_rider(state, spell_id, *rule);
         }
-        if let Some(source) = stack_exile_linked_source(state, spell_id)
-            .filter(|_| !is_permanent_spell(state, spell_id))
-        {
-            // CR 614.1a + CR 616.1e/f: a linked source such as Rod of
-            // Absorption, Feather, or Lilah requests exile as the spell
-            // resolves; let it compete with buyback's return-to-hand and other
-            // applicable stack-exit replacements instead of short-circuiting
-            // the destination. Its linked consequence rides the definition so
-            // a different selected exile redirect (Rest in Peace) owns none.
-            let rider = state
-                .objects
-                .get(&spell_id)
-                .and_then(|object| object.exile_from_stack_rider.clone());
-            super::casting_costs::apply_spell_graveyard_exile_rider(
-                state,
-                spell_id,
-                crate::types::ability::StackExitExileEffect {
-                    source,
-                    controller: spell_controller,
-                    rider,
-                },
-            );
+        if !is_permanent_spell(state, spell_id) {
+            // CR 614.1a + CR 616.1e/f: each linked source (Rod of Absorption,
+            // Feather, Lilah) gets its own stack-exit replacement carrying its
+            // own source incarnation, controller, and optional on-exile rider,
+            // so multiple linked triggers compete independently with buyback,
+            // rule exiles (Rebound/Adventure), and each other.
+            for effect in stack_exit_exile_effects(state, spell_id, spell_controller) {
+                super::casting_costs::apply_spell_graveyard_exile_rider(state, spell_id, effect);
+            }
         }
         if ability.is_some_and(|ability| ability.context.buyback_paid())
             // CR 702.34a + CR 702.127a + CR 702.133a: when the flashback
@@ -1692,16 +1679,18 @@ fn pending_trigger_prompt_has_no_legal_target_assignment(
     )
 }
 
-/// CR 614.1a + CR 608.2n + CR 607.2b: The per-object linked source is also the
-/// exile-instead marker for Rod of Absorption's resolving-spell rider.
-fn stack_exile_linked_source(
+/// CR 614.1a + CR 608.2n + CR 607.2b: Every linked stack-exit exile effect
+/// stamped on a resolving spell (Rod of Absorption, Feather, Lilah).
+fn stack_exit_exile_effects(
     state: &GameState,
     object_id: ObjectId,
-) -> Option<ObjectIncarnationRef> {
+    default_controller: PlayerId,
+) -> Vec<crate::types::ability::StackExitExileEffect> {
     state
         .objects
         .get(&object_id)
-        .and_then(|obj| obj.exile_from_stack_linked_source)
+        .map(|obj| obj.stack_exit_exile_effects(default_controller))
+        .unwrap_or_default()
 }
 
 /// CR 608.3e + CR 614.6: A permanent spell whose ETB was fully prevented goes
@@ -2960,21 +2949,27 @@ pub(super) fn owe_spell_delivery(
     let (exile_link_source, exile_rider, exile_controller) = state
         .objects
         .get(&spell.object_id)
-        .filter(|object| {
-            object.zone == Zone::Stack && object.exile_from_stack_linked_source.is_some()
-        })
+        .filter(|object| object.zone == Zone::Stack)
         .map(|object| {
-            (
-                object.exile_from_stack_linked_source,
-                object.exile_from_stack_rider.clone(),
-                Some(
-                    state
-                        .resolving_stack_entry
-                        .as_ref()
-                        .map(|entry| entry.controller)
-                        .unwrap_or(object.controller),
-                ),
-            )
+            let default_controller = state
+                .resolving_stack_entry
+                .as_ref()
+                .map(|entry| entry.controller)
+                .unwrap_or(object.controller);
+            let effects = object.stack_exit_exile_effects(default_controller);
+            // When multiple linked replacements compete, the chosen one is
+            // bound later by `bind_parked_spell_exile_effect` once the
+            // CR 616.1 choice settles.
+            if effects.len() == 1 {
+                let effect = &effects[0];
+                (
+                    Some(effect.source),
+                    effect.rider.clone(),
+                    Some(effect.controller),
+                )
+            } else {
+                (None, None, None)
+            }
         })
         .unwrap_or((None, None, None));
     state.resolving_stack_outcome = Some(StackReportDebt::SpellDelivery {
