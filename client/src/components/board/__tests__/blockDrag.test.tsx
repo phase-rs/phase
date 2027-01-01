@@ -498,9 +498,6 @@ describe("the drag uses up only its own click", () => {
   /** A click as a browser that names no pointer sends it. */
   const click = (target: Element, clientX: number, detail = 1, clientY = 10) =>
     act(() => { fireEvent.click(target, { detail, clientX, clientY }); });
-  const named = (target: Element, clientX: number, pointerId: number, pointerType: string) => act(() => {
-    fireEvent(target, new PointerEvent("click", { pointerId, pointerType, detail: 1, clientX, clientY: 10, bubbles: true }));
-  });
   function drag(blocker: Element, pointer: PointerInit = mouse) {
     press(blocker, pointer);
     move(blocker, 40, 10, pointer);
