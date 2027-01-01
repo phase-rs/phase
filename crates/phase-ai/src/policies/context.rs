@@ -7,7 +7,9 @@ use engine::game::effects::deal_damage::DivisionDamage;
 use engine::game::game_object::GameObject;
 use engine::game::players::is_opponent;
 use engine::game::targeting::find_legal_targets;
-use engine::types::ability::{AbilityDefinition, Effect, ResolvedAbility, TargetFilter, TargetRef};
+use engine::types::ability::{
+    AbilityDefinition, Effect, ResolvedAbility, TargetFilter, TargetRef, TriggerDefinition,
+};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{GameState, WaitingFor};
@@ -89,14 +91,15 @@ pub(crate) struct SacrificePayment<'a> {
     pub(crate) appraisal: BenefitAppraisal,
 }
 
-/// Permanents on the battlefield for which choosing a target is an event of its
-/// own, whatever the effect then does to that target.
-#[derive(Clone, Copy)]
-pub(super) struct TargetingWatchers {
-    /// CR 603.2: the first permanent with a "becomes the target" trigger.
-    pub(super) becomes_target: Option<ObjectId>,
-    /// CR 700.13: the first permanent with a "commit a crime" trigger.
+/// Live targeting payoffs shared by all choices for the current slot.
+#[derive(Default)]
+pub(super) struct TargetingWatchers<'a> {
+    /// Only the subject filter still needs to be tested against each pick.
+    pub(super) becomes_target: Vec<(ObjectId, &'a TriggerDefinition)>,
+    /// A friendly watcher that can still pay for this announcement's crime.
     pub(super) crime: Option<ObjectId>,
+    /// An opposing target that commits the crime without helping its bearer.
+    pub(super) harmless: Option<ObjectId>,
 }
 
 /// Scratch space for one candidate sweep on an immutable board. Each dealer
@@ -108,7 +111,7 @@ pub struct PolicySweep<'a> {
     pub(crate) land_preference: Option<LandPreference>,
     /// Filled by the first target that needs it; the battlefield does not change
     /// within one decision.
-    pub(super) targeting_watchers: Option<TargetingWatchers>,
+    pub(super) targeting_watchers: Option<TargetingWatchers<'a>>,
     /// Filled by the first option of a sacrifice payment; one sweep is one
     /// decision, so the rest reuse it.
     pub(crate) sacrifice_payment: Option<SacrificePayment<'a>>,

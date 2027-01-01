@@ -19,6 +19,7 @@ use engine::game::scenario::GameScenario;
 #[cfg(test)]
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::targeting::find_legal_targets;
+use engine::game::triggers::{hypothetical_trigger_fireable, trigger_definition_functions_in_zone};
 use engine::game::turn_control;
 #[cfg(test)]
 use engine::types::ability::AbilityCondition;
@@ -26,8 +27,8 @@ use engine::types::ability::AbilityCondition;
 use engine::types::ability::DelayedTriggerPlayerBinding;
 use engine::types::ability::{
     become_copy_recipient_slot_filter, extract_target_filter_from_effect, AbilityCost,
-    AbilityDefinition, AbilityKind, ContinuousModification, DelayedTriggerCondition, Duration,
-    Effect, QuantityExpr, ReplacementMode, TargetFilter, TargetRef,
+    AbilityDefinition, AbilityKind, ContinuousModification, ControllerRef, DelayedTriggerCondition,
+    Duration, Effect, QuantityExpr, ReplacementMode, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -48,6 +49,7 @@ use crate::eval::{evaluate_creature, threat_level};
 use engine::game::players;
 
 use super::activation::turn_only;
+use super::chalice_avoidance::scope_covers_cast_by;
 use super::context::{PolicyContext, TargetingWatchers};
 use super::copy_value::{
     copy_effect_strips_legendary, copy_target_penalties, score_legend_rule_keep,
@@ -59,10 +61,10 @@ use super::effect_classify::{
     targets_creatures, EffectPolarity, PLAYER_IMPACT_PREFERENCE_BAND,
 };
 use super::effect_legs::{
-    current_slot_optional, is_player_graveyard_exile, opponent_wants_card_in_graveyard,
-    slot_reading, slot_targets, untaps_one, SlotReading, StealRider,
+    counter_multiplying_reading, current_slot_optional, is_player_graveyard_exile,
+    opponent_wants_card_in_graveyard, slot_reading, slot_targets, target_prompt, untaps_one,
+    SlotReading, StealRider,
 };
-use super::redundancy_avoidance::triggers_on_being_targeted;
 use super::registry::{
     DecisionKind, PolicyId, PolicyReason, PolicySweep, PolicyVerdict, TacticalPolicy, CRITICAL_MAX,
 };
@@ -163,23 +165,8 @@ impl TacticalPolicy for AntiSelfHarmPolicy {
             return PolicyVerdict::reject(PolicyReason::new("burn_kills_nothing"));
         }
 
-        if let GameAction::ChooseTarget {
-            target: Some(target @ TargetRef::Object(id)),
-        } = &ctx.candidate.action
-        {
-            if current_slot_optional(ctx)
-                && slot_reading(ctx, 0, target) == SlotReading::NoOp
-                && !targeting_watched(ctx, sweep, *id)
-            {
-                // Declining is free and a prompt can offer dozens of these, so
-                // the floor keeps their combined weight below the decline's. A
-                // score, not a reject: a response can still add counters (CR
-                // 608.2h) and the number of targets can matter (CR 115.9a).
-                return PolicyVerdict::score(
-                    -ANTI_SELF_HARM_RAW_CRITICAL_CEILING,
-                    PolicyReason::new("anti_self_harm_target_does_nothing"),
-                );
-            }
+        if let Some(reason) = counter_multiplication_reject(ctx, sweep) {
+            return PolicyVerdict::reject(reason);
         }
 
         PolicyVerdict::score(
@@ -192,41 +179,175 @@ impl TacticalPolicy for AntiSelfHarmPolicy {
     }
 }
 
-/// Whether choosing `candidate` as a target matters apart from the effect: some
-/// permanent triggers on a permanent becoming a target (CR 603.2), or the
-/// candidate is an opponent's and some permanent triggers on a crime (CR 700.13:
-/// targeting an opponent's permanent commits one). Deliberately broad: the
-/// watcher's own filter and controller are not matched.
-fn targeting_watched(
+/// CR 601.2c + CR 603.3d: an optional target can be omitted at announcement.
+/// Decline a gainless multiplication unless the targeting itself can pay.
+fn counter_multiplication_reject(
     ctx: &PolicyContext<'_>,
     sweep: &mut PolicySweep<'_>,
-    candidate: ObjectId,
-) -> bool {
-    let watchers = *sweep.targeting_watchers.get_or_insert_with(|| {
-        let first_with = |watches: &dyn Fn(ObjectId) -> bool| {
-            ctx.state
-                .battlefield
-                .iter()
-                .copied()
-                .find(|&id| watches(id))
-        };
-        TargetingWatchers {
-            becomes_target: first_with(&|id| triggers_on_being_targeted(ctx.state, id)),
-            crime: first_with(&|id| {
-                ctx.state.objects.get(&id).is_some_and(|object| {
-                    object
-                        .trigger_definitions
-                        .iter_unchecked()
-                        .any(|entry| entry.definition.mode == TriggerMode::CommitCrime)
-                })
-            }),
+) -> Option<PolicyReason> {
+    let GameAction::ChooseTarget {
+        target: Some(target @ TargetRef::Object(id)),
+    } = &ctx.candidate.action
+    else {
+        return None;
+    };
+    if !current_slot_optional(ctx) {
+        return None;
+    }
+    let reading = counter_multiplying_reading(ctx, target)?;
+    let object = ctx.state.objects.get(id)?;
+    let opposing = players::is_opponent(ctx.state, ctx.ai_player, object.controller);
+    let reason = match reading {
+        SlotReading::NoOp => "anti_self_harm_target_does_nothing",
+        SlotReading::Hurts if !opposing && !goes_back_to_an_opponent_this_turn(ctx, object) => {
+            "anti_self_harm_doubling_harms_own_permanent"
         }
-    });
-    watchers.becomes_target.is_some()
-        || (watchers.crime.is_some()
-            && ctx.state.objects.get(&candidate).is_some_and(|object| {
-                players::is_opponent(ctx.state, ctx.ai_player, object.controller)
-            }))
+        SlotReading::Helps if opposing => "anti_self_harm_doubling_helps_opponent",
+        SlotReading::Helps
+        | SlotReading::Hurts
+        | SlotReading::Survives
+        | SlotReading::Takes(_)
+        | SlotReading::Unread => return None,
+    };
+    let state = sweep.state;
+    let watchers = sweep
+        .targeting_watchers
+        .get_or_insert_with(|| targeting_watchers(state, ctx));
+    if object.zone == Zone::Battlefield
+        && watchers.becomes_target.iter().any(|&(source, def)| {
+            match def.valid_card.as_ref() {
+                None if def.valid_target.is_some() => false, // Pure player subject.
+                None | Some(TargetFilter::SelfRef) => source == *id,
+                Some(filter) => matches_target_filter(
+                    state,
+                    *id,
+                    filter,
+                    &FilterContext::from_source(state, source),
+                ),
+            }
+        })
+    {
+        return None;
+    }
+    if opposing
+        && watchers.crime.is_some()
+        && (reading == SlotReading::NoOp || watchers.harmless.is_none())
+    {
+        return None;
+    }
+    Some(PolicyReason::new(reason))
+}
+
+/// CR 603.2: keep potential ability sources unless the filter rules them
+/// out. The announcement does not establish a narrower ability kind or tag.
+fn source_filter_admits_ability_of(
+    state: &GameState,
+    filter: &TargetFilter,
+    watcher: PlayerId,
+    ai: PlayerId,
+) -> bool {
+    let admits = |part| source_filter_admits_ability_of(state, part, watcher, ai);
+    match filter {
+        TargetFilter::StackSpell => false,
+        TargetFilter::StackAbility {
+            controller: Some(ControllerRef::You),
+            ..
+        } => watcher == ai,
+        TargetFilter::StackAbility {
+            controller: Some(ControllerRef::Opponent),
+            ..
+        } => players::is_opponent(state, watcher, ai),
+        TargetFilter::And { filters } => filters.iter().all(admits),
+        TargetFilter::Or { filters } => filters.iter().any(admits),
+        _ => true,
+    }
+}
+
+/// CR 700.13: one announcement commits at most one crime, even if several
+/// targets qualify. A graveyard card belongs to its owner's graveyard.
+fn already_targets_opponent(ctx: &PolicyContext<'_>) -> bool {
+    let opposing = |player| players::is_opponent(ctx.state, ctx.ai_player, player);
+    target_prompt(ctx).is_some_and(|(_, selection)| {
+        selection
+            .selected_slots
+            .iter()
+            .flatten()
+            .any(|target| match target {
+                TargetRef::Player(player) => opposing(*player),
+                TargetRef::Object(id) => {
+                    ctx.state
+                        .objects
+                        .get(id)
+                        .is_some_and(|object| match object.zone {
+                            Zone::Battlefield | Zone::Stack => opposing(object.controller),
+                            Zone::Graveyard => opposing(object.owner),
+                            Zone::Hand | Zone::Library | Zone::Exile | Zone::Command => false,
+                        })
+                }
+            })
+    })
+}
+
+/// CR 603.2: check zone, source and remaining trigger uses once per prompt.
+/// CR 700.13: prefer a harmless opposing target if a crime can still pay.
+fn targeting_watchers<'a>(state: &'a GameState, ctx: &PolicyContext<'_>) -> TargetingWatchers<'a> {
+    let mut watchers = TargetingWatchers::default();
+    let crime_available = !already_targets_opponent(ctx);
+    let graveyards = state
+        .players
+        .iter()
+        .flat_map(|player| state.graveyard_of(player.id).iter());
+    for &id in state.battlefield.iter().chain(graveyards) {
+        let Some(source) = state.objects.get(&id) else {
+            continue;
+        };
+        for entry in source.trigger_definitions.iter_unchecked() {
+            let def = &entry.definition;
+            match def.mode {
+                TriggerMode::BecomesTarget | TriggerMode::BecomesTargetOnce
+                    if source.zone == Zone::Battlefield
+                        && trigger_definition_functions_in_zone(def, source.zone)
+                        && def.valid_source.as_ref().is_none_or(|filter| {
+                            source_filter_admits_ability_of(
+                                state,
+                                filter,
+                                source.controller,
+                                ctx.ai_player,
+                            )
+                        })
+                        && hypothetical_trigger_fireable(state, source, entry) =>
+                {
+                    watchers.becomes_target.push((id, def));
+                }
+                TriggerMode::CommitCrime
+                    if crime_available
+                        && watchers.crime.is_none()
+                        && !players::is_opponent(state, ctx.ai_player, source.controller)
+                        && trigger_definition_functions_in_zone(def, source.zone)
+                        && scope_covers_cast_by(state, def, source.controller, ctx.ai_player)
+                        && hypothetical_trigger_fireable(state, source, entry) =>
+                {
+                    watchers.crime = Some(id);
+                }
+                _ => {}
+            }
+        }
+    }
+    if watchers.crime.is_some() {
+        watchers.harmless = ctx.decision.candidates.iter().find_map(|candidate| {
+            let GameAction::ChooseTarget {
+                target: Some(target @ TargetRef::Object(id)),
+            } = &candidate.action
+            else {
+                return None;
+            };
+            let object = state.objects.get(id)?;
+            (players::is_opponent(state, ctx.ai_player, object.controller)
+                && counter_multiplying_reading(ctx, target) == Some(SlotReading::NoOp))
+            .then_some(*id)
+        });
+    }
+    watchers
 }
 
 fn reject_reason(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {
