@@ -60,6 +60,7 @@ const getGameStateJs = vi.hoisted(() => vi.fn());
 const localGamePositionJs = vi.hoisted(() => vi.fn().mockReturnValue(null));
 const captureLocalCheckpointJs = vi.hoisted(() => vi.fn());
 const eligibleLocalCheckpointsJs = vi.hoisted(() => vi.fn());
+const importGameStateJs = vi.hoisted(() => vi.fn());
 const restoreGameStateJs = vi.hoisted(() => vi.fn());
 const undoToCheckpointJs = vi.hoisted(() => vi.fn());
 const submitActionJs = vi.hoisted(() => vi.fn());
@@ -100,7 +101,7 @@ vi.mock("@wasm/engine", () => ({
   capture_local_checkpoint: captureLocalCheckpointJs,
   eligible_local_checkpoints: eligibleLocalCheckpointsJs,
   restore_game_state: restoreGameStateJs,
-  import_game_state: vi.fn(),
+  import_game_state: importGameStateJs,
   undo_to_checkpoint: undoToCheckpointJs,
   submit_action: submitActionJs,
   drive_contest_js: driveContestJs,
@@ -1573,6 +1574,7 @@ describe("WasmAdapter", () => {
       expect(failure).toMatchObject({ message });
       expect(restoreGameStateJs).toHaveBeenCalledExactlyOnceWith(JSON.stringify(state));
       expect(resumeRestoredGameState).toHaveBeenCalledOnce();
+      expect(clearGameStateJs).toHaveBeenCalledOnce();
       expect(eligibleLocalCheckpointsJs).not.toHaveBeenCalled();
       expect(captureLocalCheckpointJs).not.toHaveBeenCalled();
       expect(observer.admitted).toHaveBeenCalledOnce();
@@ -1687,6 +1689,7 @@ describe("WasmAdapter", () => {
       getLegalActionsForViewerJs.mockReturnValue(buildLegalActionsResult());
       try {
         await adapter.admitExternalSave(state);
+        expect(importGameStateJs).toHaveBeenCalledExactlyOnceWith(JSON.stringify(state));
         expect(clearGameStateJs).toHaveBeenCalledTimes(clears);
       } finally {
         localGamePositionJs.mockReset();

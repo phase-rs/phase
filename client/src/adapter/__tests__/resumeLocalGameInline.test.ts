@@ -148,11 +148,11 @@ describe("resumeLocalGameInline", () => {
   it("surfaces the original error when clear itself throws", () => {
     const failure = new Error("continuation refused");
 
-    const outcome = run({
-      resume: () => { throw failure; },
-      clear: () => { throw new Error("clear refused"); },
-    });
+    const clear = vi.fn(() => { throw new Error("clear refused"); });
 
+    const outcome = run({ resume: () => { throw failure; }, clear });
+
+    expect(clear).toHaveBeenCalledOnce();
     expect(outcome.error).toBe(failure);
   });
 

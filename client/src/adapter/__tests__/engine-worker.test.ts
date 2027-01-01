@@ -157,7 +157,10 @@ describe("engine worker — requests", () => {
         data: { type: "resumeLocalGame", id: 945, stateJson: "{}", checkpoints: [], viewerId: 0 },
       });
 
-      expect(fakeSelf.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: "error", id: 945 }));
+      expect(fakeSelf.postMessage).toHaveBeenLastCalledWith({
+        type: "error", id: 945, restoreRefused: true,
+        message: "restore_game_state refused: undo is disabled in multiplayer sessions",
+      });
       expect(wasm.clear_game_state).not.toHaveBeenCalled();
     });
 
