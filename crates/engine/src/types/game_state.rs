@@ -27567,9 +27567,12 @@ impl GameState {
                 if display.display_source != crate::game::game_object::DisplaySource::Token {
                     continue;
                 }
-                if let Some(name) =
-                    TokenNameRules::of_an_older_save(&values.name, &values.card_types.subtypes)
-                {
+                // CR 707.9b: Phantasmal Image's copy adds a subtype after the token's own.
+                let subtypes = &values.card_types.subtypes;
+                let name = (1..=subtypes.len()).find_map(|own| {
+                    TokenNameRules::of_an_older_save(&values.name, &subtypes[..own])
+                });
+                if let Some(name) = name {
                     values.name = name;
                 }
             }

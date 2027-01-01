@@ -836,11 +836,12 @@ fn an_older_saves_unnamed_tokens_share_their_name_with_new_ones() {
     let mut scenario = main_phase(2);
     let octomancer = octomancer_in_hand(&mut scenario);
     let pulse = scenario.add_real_card(P0, "Maelstrom Pulse", Zone::Hand, card_db());
-    for color in [ManaColor::Black, ManaColor::Green, ManaColor::Black] {
-        scenario.add_basic_land(P0, color);
-    }
+    // Automatic payment taps lands in this order, which leaves the last three for the Pulse.
     for _ in 0..4 {
         scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    for color in [ManaColor::Black, ManaColor::Green, ManaColor::Black] {
+        scenario.add_basic_land(P0, color);
     }
     let clone = scenario.add_real_card(P0, "Clone", Zone::Hand, card_db());
     let mut creature = |name: &str, subtypes: Vec<&str>| {
