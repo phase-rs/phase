@@ -571,9 +571,60 @@ fn an_older_save_whose_cancelled_cast_would_return_a_copy_is_refused() {
         assert_eq!(runner.state().objects[&image].name, copied, "reach");
         spite_at_the_discard(&mut runner, &[real, image]);
         let saved = save(&runner);
-        assert_eq!(refused_ability(&as_old_writer(&saved)), image, "{copied}");
+        let error = restore(&as_old_writer(&saved))
+            .map(|_| ())
+            .expect_err("the save is refused");
+        assert!(is_incompatible_save_refusal(&error.to_string()), "{error}");
+        assert!(
+            matches!(&error, PersistedRestoreError::LegacyCreatedTokenCopyNotRestorable { name } if name == copied),
+            "{error}"
+        );
         restore(&saved).expect("a current save restores");
     }
+}
+
+/// CR 608.2h + CR 707.2: P1's Faerie Artisans left the battlefield while P0's waits to copy it. The
+/// token made after the load has the abilities from the last-known copy, in their current form.
+#[test]
+fn an_older_save_gives_a_departed_artisans_its_current_ability() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, ARTISANS, Zone::Battlefield, db());
+    let swords = scenario.add_real_card(P0, "Swords to Plowshares", Zone::Hand, db());
+    let alarm = scenario.add_real_card(P0, "Raise the Alarm", Zone::Hand, db());
+    let entering = scenario.add_real_card(P1, ARTISANS, Zone::Hand, db());
+    let bears = scenario.add_real_card(P1, BEARS, Zone::Hand, db());
+    for player in [P0, P1] {
+        for _ in 0..4 {
+            scenario.add_real_card(player, "Plains", Zone::Library, db());
+        }
+    }
+    let mut runner = scenario.build();
+    install_card_db(runner.state_mut(), Arc::clone(db()));
+    play_until(&mut runner, P1, Phase::PreCombatMain);
+    fund(&mut runner, P1);
+    runner.cast(entering).commit();
+    runner.pass_both_players();
+    assert!(on_battlefield(&runner, entering));
+    assert_eq!(runner.state().stack.len(), 1, "reach: P0's trigger waits");
+    give_priority(&mut runner, P0);
+    fund(&mut runner, P0);
+    runner.cast(swords).target_object(entering).commit();
+    runner.pass_both_players();
+    assert!(!on_battlefield(&runner, entering));
+    assert_eq!(runner.state().stack.len(), 1, "reach: it still waits");
+
+    let mut runner = restore(&as_old_writer(&save(&runner))).expect("the older save restores");
+    settle(&mut runner);
+    let copy = only(tokens(&runner, P0, ARTISANS));
+    assert!(reads_created_tokens(&runner.state().objects[&copy]));
+    p0_casts(&mut runner, "Raise the Alarm", None);
+    assert_eq!(runner.state().objects[&alarm].zone, Zone::Graveyard);
+    let made = soldiers(&runner);
+    fund(&mut runner, P1);
+    cast(&mut runner, P1, bears, None);
+    assert_eq!(tokens(&runner, P0, BEARS).len(), 2, "one for each Artisans");
+    assert_eq!(soldiers(&runner), made);
 }
 
 #[test]

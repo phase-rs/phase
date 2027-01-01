@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{de::DeserializeOwned, Serialize};
 
 use crate::database::CardDatabase;
 use crate::game::game_object::{
@@ -7,7 +7,7 @@ use crate::game::game_object::{
 };
 use crate::types::ability::{
     AbilityProvenance, ContinuousModification, Duration, Effect, FilterProp, ResolvedAbility,
-    TargetFilter, TriggerDefinition, TriggerDefinitionOccurrenceRef,
+    TargetFilter, TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerPrintedOrigin,
 };
 use crate::types::ability_visit::effects_mut;
 use crate::types::card::{CardFace, PrintedCardRef};
@@ -996,19 +996,10 @@ pub(crate) fn settle_tokens_of_open_reversals(
         .find(|object| object.is_token && object.linked_ability_source.is_none())
         .map(|object| object.id);
     for board in crate::game::engine_casting::boards_after_cancel(state) {
-        if let Some((mut board, db)) = board.as_ref().ok().cloned().zip(db) {
+        if let Some((board, db)) = board.as_ref().ok().zip(db) {
             // CR 707.2: a copy paid as a cost has its copied abilities only in the
             // inverse edits, which would bring them back in their older form.
-            let stale = restore_copiable_triggers(&mut board, db)
-                .into_iter()
-                .find(|(_, found)| {
-                    !matches!(found, SavedInstruction::Current | SavedInstruction::Other)
-                });
-            if let Some((source_id, _)) = stale {
-                return Err(
-                    PersistedRestoreError::LegacyCreatedTokenAbilityNotRestorable { source_id },
-                );
-            }
+            refuse_older_stored_triggers(board, db)?;
         }
         let Some(unlinked) = unlinked else {
             continue;
@@ -1308,6 +1299,145 @@ fn restore_copiable_triggers(
     found
 }
 
+/// The fields of a saved game that do not show what an ability will do: the record of
+/// the commands already carried out, the inverse edits of an open cast or activation,
+/// whose boards [`settle_tokens_of_open_reversals`] judges, and the board of a payment
+/// checkpoint, which is settled like the live one.
+const FIELDS_JUDGED_ELSEWHERE: &[&str] = &[
+    "resolved_rules_journal",
+    "spell_cast_reversal",
+    "activation_reversal",
+    "recovered",
+];
+
+/// Gives every set of copiable values (CR 707.2) and every object in the serialized
+/// `saved` the current form of its triggers that refer to the tokens created with their
+/// source. Adds the name of each one that changed to `converted`, and of each one with
+/// an instruction its card does not have now to `unrecognized`.
+fn restore_stored_triggers(
+    saved: &mut serde_json::Value,
+    db: &CardDatabase,
+    found: &mut StoredTriggers,
+) {
+    match saved {
+        serde_json::Value::Object(fields) => {
+            for [triggers, origins] in [
+                ["trigger_definitions", "trigger_printed_origins"],
+                ["base_trigger_definitions", "base_trigger_printed_origins"],
+                ["base_triggers", "base_trigger_printed_origins"],
+            ] {
+                let name = || match fields.get("name") {
+                    Some(serde_json::Value::String(name)) => name.clone(),
+                    _ => String::new(),
+                };
+                let card = |slot: usize| match fields.get(origins) {
+                    Some(origins) => serde_json::from_value::<Option<TriggerPrintedOrigin>>(
+                        origins.get(slot)?.clone(),
+                    )
+                    .ok()?
+                    .map(|origin| origin.printed_ref),
+                    // CR 707.2: an object that shows its own card does not list origins.
+                    None if triggers == "base_trigger_definitions" => {
+                        serde_json::from_value(fields.get("base_printed_ref")?.clone()).ok()
+                    }
+                    None => None,
+                };
+                let Some(serde_json::Value::Array(current)) = fields.get(triggers) else {
+                    continue;
+                };
+                let mut restored = current.clone();
+                for (slot, trigger) in restored.iter_mut().enumerate() {
+                    let Some(instructions) = created_token_instructions(card(slot).as_ref(), db)
+                    else {
+                        continue;
+                    };
+                    let Ok(mut definition) =
+                        serde_json::from_value::<TriggerDefinition>(trigger.clone())
+                    else {
+                        continue;
+                    };
+                    for instruction in instructions.restore_trigger(&mut definition) {
+                        match instruction {
+                            SavedInstruction::Converted => found.converted.push(name()),
+                            SavedInstruction::Unrecognized => found.unrecognized.push(name()),
+                            SavedInstruction::Current | SavedInstruction::Other => {}
+                        }
+                    }
+                    *trigger = serialized(&definition);
+                }
+                fields.insert(triggers.to_string(), serde_json::Value::Array(restored));
+            }
+            for (field, value) in fields.iter_mut() {
+                if !FIELDS_JUDGED_ELSEWHERE.contains(&field.as_str()) {
+                    restore_stored_triggers(value, db, found);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                restore_stored_triggers(item, db, found);
+            }
+        }
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => {}
+    }
+}
+
+/// The names of the objects or copiable values found by [`restore_stored_triggers`].
+#[derive(Default)]
+struct StoredTriggers {
+    converted: Vec<String>,
+    unrecognized: Vec<String>,
+}
+
+/// [`restore_stored_triggers`] for one field of the game. Leaves it alone when nothing in
+/// it changes.
+fn restore_stored_field<T: Serialize + DeserializeOwned>(field: &mut T, db: &CardDatabase) {
+    let mut saved = serialized(field);
+    let mut found = StoredTriggers::default();
+    restore_stored_triggers(&mut saved, db, &mut found);
+    if !found.converted.is_empty() {
+        if let Ok(restored) = serde_json::from_value(saved) {
+            *field = restored;
+        }
+    }
+}
+
+/// Refuses an older save while any copiable values or object in `state` still have an
+/// older instruction about the tokens created with their source.
+fn refuse_older_stored_triggers(
+    state: &GameState,
+    db: &CardDatabase,
+) -> Result<(), PersistedRestoreError> {
+    let mut found = StoredTriggers::default();
+    restore_stored_triggers(&mut serialized(state), db, &mut found);
+    match found.converted.into_iter().chain(found.unrecognized).next() {
+        Some(name) => Err(PersistedRestoreError::LegacyCreatedTokenCopyNotRestorable { name }),
+        None => Ok(()),
+    }
+}
+
+/// CR 608.2h + CR 707.2: the same for the last-known copiable values of objects that left,
+/// of which an effect can still make a copy, in the places that commonly hold them: the
+/// records of this turn's moves, and the waiting triggers that one of those moves caused.
+fn restore_departed_triggers(state: &mut GameState, db: &CardDatabase) {
+    restore_stored_field(&mut state.lki_copiable_values, db);
+    restore_stored_field(&mut state.lki_copiable_values_by_incarnation, db);
+    restore_stored_field(&mut state.departed_stack_spells, db);
+    restore_stored_field(&mut state.zone_changes_this_turn, db);
+    for entry in state.stack.iter_mut() {
+        restore_stored_field(entry, db);
+    }
+    restore_stored_field(&mut state.pending_trigger, db);
+    restore_stored_field(&mut state.pending_trigger_order, db);
+    restore_stored_field(&mut state.pending_triggered_mana_resume, db);
+    for context in state.deferred_triggers.contexts_mut() {
+        restore_stored_field(context, db);
+    }
+}
+
 /// CR 607.2c: [`restore_copiable_triggers`], and the same for the triggers the layers
 /// derived from them. Refuses the save when a copy has an instruction about tokens that
 /// its card does not have now.
@@ -1474,7 +1604,7 @@ fn restore_waiting_abilities(
             waiting(ability);
         }
     }
-    state.for_each_pending_trigger_mut(&mut |pending| waiting(&mut pending.ability));
+    state.for_each_restored_pending_trigger_mut(&mut |pending| waiting(&mut pending.ability));
     outcome?;
     readers
         .iter()
@@ -1500,7 +1630,10 @@ pub(crate) fn settle_created_token_readers(
     let waiting = match db {
         Some(db) => {
             restore_saved_triggers(state, db)?;
-            restore_waiting_abilities(state, db)?
+            let waiting = restore_waiting_abilities(state, db)?;
+            restore_departed_triggers(state, db);
+            refuse_older_stored_triggers(state, db)?;
+            waiting
         }
         None => Vec::new(),
     };

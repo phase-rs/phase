@@ -30328,9 +30328,14 @@ pub enum PersistedRestoreError {
     /// tokens created with its source and cannot be put into its current form: it is
     /// already waiting or resolving and the save does not show which object that is or
     /// how much of the instruction was followed, or a copy has it in a form its card
-    /// no longer has, or would get it back when an open cast is canceled.
+    /// no longer has.
     #[error("RESTORE_INCOMPATIBLE_TOKEN_CREATOR: This saved game was made by an earlier version of the game that did not record which permanent created each token. An ability of {source_id:?} that affects only the tokens created with its source is waiting, resolving or held by a copy, and the save does not show which tokens those are, so the game cannot be continued. Load a save from before that ability or copy appeared or start a new game.")]
     LegacyCreatedTokenAbilityNotRestorable { source_id: ObjectId },
+    /// CR 607.2c + CR 707.2: a save of the same writers still holds copiable values or
+    /// an object, such as a copy that canceling an open cast would return, whose
+    /// ability refers to created tokens in the older form.
+    #[error("RESTORE_INCOMPATIBLE_TOKEN_CREATOR: This saved game was made by an earlier version of the game that did not record which permanent created each token. It holds a record of {name}, which could return or be copied with an ability that affects tokens it did not create, so the game cannot be continued. Load a save from the turn before or start a new game.")]
+    LegacyCreatedTokenCopyNotRestorable { name: String },
     /// CR 608.2c + CR 603.2c: a discard instruction paused at a replacement
     /// choice by a writer that did not record who owns its trigger
     /// occurrence. Resuming it would either merge it with the next written
@@ -60517,6 +60522,17 @@ impl GameState {
         &mut self,
         f: &mut impl FnMut(&mut crate::game::triggers::PendingTrigger),
     ) {
+        // A projection's queue has no paused stage (`projection_mut`).
+        let _ = self.deferred_triggers.projection_mut();
+        self.for_each_restored_pending_trigger_mut(f);
+    }
+
+    /// The same triggers of a restored live state, edited in place, so that a paused
+    /// deferred stage stays marked ([`DeferredTriggerQueue::contexts_mut`]).
+    pub(crate) fn for_each_restored_pending_trigger_mut(
+        &mut self,
+        f: &mut impl FnMut(&mut crate::game::triggers::PendingTrigger),
+    ) {
         let ordering = self
             .pending_trigger_order
             .iter_mut()
@@ -60544,8 +60560,7 @@ impl GameState {
             .into_iter()
             .chain(
                 self.deferred_triggers
-                    .projection_mut()
-                    .iter_mut()
+                    .contexts_mut()
                     .map(|deferred| &mut deferred.pending),
             )
             .chain(ordering)
@@ -82965,6 +82980,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             PersistedRestoreError::LegacyTokenCreatorNotRestorable { object_id },
             PersistedRestoreError::LegacyCreatedTokenAbilityNotRestorable {
                 source_id: object_id,
+            },
+            PersistedRestoreError::LegacyCreatedTokenCopyNotRestorable {
+                name: "Faerie Artisans".into(),
             },
             PersistedRestoreError::AmbiguousLegacyHandSizeOrder { emblem: object_id },
             PersistedRestoreError::MissingResolutionMetadata,
