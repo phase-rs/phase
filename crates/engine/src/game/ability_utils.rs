@@ -18732,8 +18732,8 @@ mod tests {
                     (vec![0, 1, 1], vec![]),
                 ],
             ),
-            // Outside the class: its last mode is chosen on resolution and no
-            // mode follows it.
+            // Outside the class: the last selected mode chooses a creature on
+            // resolution, and no mode follows it.
             (
                 "Titan of Industry",
                 "Creature",
