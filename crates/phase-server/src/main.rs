@@ -7556,6 +7556,12 @@ async fn session_holds_active_key(
     }
 }
 
+/// What a returning token's early step on its game's lock left it with.
+enum EarlyPlace<L> {
+    Holds(OwnedMutexGuard<GameSession>),
+    Queued(L),
+}
+
 /// Polls `lease` once, so that it takes its place in the lock's queue without
 /// being waited for. A `Ready` result holds the lock and must not be polled again.
 async fn take_queue_place<F: std::future::Future>(
@@ -25073,9 +25079,15 @@ async fn handle_client_message(
                     None
                 }
             };
-            let mut early_lease = early_handle.map(|handle| Box::pin(handle.lock_owned()));
-            let early_poll = match early_lease.as_mut() {
-                Some(lease) => Some(take_queue_place(lease.as_mut()).await),
+            let early_place = match early_handle {
+                Some(handle) => {
+                    let mut lease = Box::pin(handle.lock_owned());
+                    let polled = take_queue_place(lease.as_mut()).await;
+                    Some(match polled {
+                        std::task::Poll::Ready(session) => EarlyPlace::Holds(session),
+                        std::task::Poll::Pending => EarlyPlace::Queued(lease),
+                    })
+                }
                 None => None,
             };
             #[cfg(test)]
@@ -25129,17 +25141,16 @@ async fn handle_client_message(
                 //
                 // The identity read may have run before this guard was held,
                 // so the active key is re-read under it.
-                let session = match (early_poll, early_lease) {
-                    // A completed future is not polled again.
-                    (Some(std::task::Poll::Ready(session)), _) => Ok(session),
-                    (_, Some(lease)) => {
+                let session = match early_place {
+                    Some(EarlyPlace::Holds(session)) => Ok(session),
+                    Some(EarlyPlace::Queued(lease)) => {
                         #[cfg(test)]
                         let session = context.socket_hooks.await_reconnect_lock(lease).await;
                         #[cfg(not(test))]
                         let session = lease.await;
                         Ok(session)
                     }
-                    (_, None) => lock_session(state, &game_code).await,
+                    None => lock_session(state, &game_code).await,
                 };
                 let session = match session {
                     Ok(session)
@@ -47672,7 +47683,10 @@ mod issue_4548_full_create_tests {
                 .expect("the identity read");
             assert!(handle.try_lock().is_ok(), "the game's lease is free");
             identity.release.notify_one();
-            refusal(settled_reply(&mut sock).await);
+            assert_eq!(
+                refusal(settled_reply(&mut sock).await),
+                "Invalid player token"
+            );
 
             let other = host_room(&url, 2, true, None).await;
             let ClientMessage::Reconnect {
@@ -47703,7 +47717,10 @@ mod issue_4548_full_create_tests {
                 "another game's token takes no place here"
             );
             identity.release.notify_one();
-            refusal(settled_reply(&mut sock).await);
+            assert_eq!(
+                refusal(settled_reply(&mut sock).await),
+                "Invalid player token"
+            );
         })
         .await;
     }
