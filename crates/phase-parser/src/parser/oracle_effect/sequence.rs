@@ -19,12 +19,15 @@ use super::super::oracle_nom::enters_under::{
 use super::super::oracle_nom::filter::parse_not_chosen_this_way;
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::primitives::parse_keyword_name;
+use super::super::oracle_nom::quantity::parse_counter_kind_word;
 use super::super::oracle_nom::target::controller_phrase_among;
 use super::super::oracle_target::{parse_target, parse_target_with_ctx, parse_type_phrase_folding};
-use super::super::oracle_util::{contains_possessive, parse_count_expr, parse_subtype, TextPair};
+use super::super::oracle_util::{
+    contains_possessive, parse_count_expr, parse_count_head, parse_subtype, CountHead, TextPair,
+};
 use super::imperative::{
-    parse_choose_kept_hand_cards, parse_discard_the_rest, parse_same_name_reference,
-    parse_subject_hand_owner, CHOOSER_DOMAIN_CONTROLLERS,
+    parse_choose_kept_hand_cards, parse_counted_group_anaphor, parse_discard_the_rest,
+    parse_same_name_reference, parse_subject_hand_owner, CHOOSER_DOMAIN_CONTROLLERS,
 };
 use super::lower::WhereXBinding;
 use super::{apply_where_x_to_filter, release_iteration_destination, strip_trailing_where_x};
@@ -490,6 +493,9 @@ fn has_conditional_search_result_destination(lower: &str) -> bool {
                     tag("into your hand"),
                 ),
             ),
+            // CR 608.2c: the complementary "if it's greater" branch gives the
+            // same found card a second, paid route (Transmute Artifact).
+            value((), tag(". if it's greater, ")),
         ))
         .parse(input)
     }
@@ -2723,6 +2729,10 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                                 || reveal_hand_continues_with_conjugated_verb(
                                     &before_lower,
                                     remainder_trimmed,
+                                )
+                                || counted_hand_reveal_continues_with_choice(
+                                    &before_lower,
+                                    remainder_trimmed,
                                 ))
                         {
                             push_clause_chunk(&mut chunks, before_and, Some(ClauseBoundary::Comma));
@@ -3067,6 +3077,53 @@ fn reveal_hand_continues_with_conjugated_verb(before_lower: &str, remainder_trim
         && super::chunk_continues_anchored_subject(remainder_trimmed)
 }
 
+/// CR 701.20a + CR 608.2c: true when the clause so far ends in "reveals <count>
+/// cards from their hand" and the remainder is "you choose <N> of them/those"
+/// (Blackmail). The choice is the controller's own instruction over the revealed
+/// cards, so it is its own clause, exactly as in the two-sentence printing ("…
+/// from their hand. You choose two of them." — Noggin Whack). Inside a prefix
+/// clause the conditional handler re-splits the body (Hollow Specter), as for
+/// [`reveal_hand_continues_with_conjugated_verb`].
+fn counted_hand_reveal_continues_with_choice(before_lower: &str, remainder_trimmed: &str) -> bool {
+    if starts_prefix_clause(before_lower.trim_start()) {
+        return false;
+    }
+    nom_primitives::scan_at_word_boundaries(before_lower, |input| {
+        all_consuming(preceded(
+            alt((tag::<_, _, OracleError<'_>>("reveals "), tag("reveal "))),
+            parse_counted_cards_from_subject_hand,
+        ))
+        .parse(input)
+    })
+    .is_some()
+        && preceded(
+            tag::<_, _, OracleError<'_>>("you choose "),
+            parse_counted_group_anaphor,
+        )
+        .parse(remainder_trimmed)
+        .is_ok()
+}
+
+/// CR 701.20a: "<count> card(s) from their hand".
+fn parse_counted_cards_from_subject_hand(input: &str) -> OracleResult<'_, ()> {
+    let after_count = match parse_count_head(input) {
+        Ok((
+            CountHead::Deferred | CountHead::VariableX(_) | CountHead::Counted(_),
+            after_count,
+        )) => after_count,
+        Ok((CountHead::Absent, _)) | Err(_) => return Err(oracle_err(input)),
+    };
+    value(
+        (),
+        (
+            alt((tag("cards "), tag("card "))),
+            tag("from "),
+            parse_subject_hand_owner,
+        ),
+    )
+    .parse(after_count)
+}
+
 fn parse_search_exile_name_suffix(input: &str) -> Result<(&str, ()), nom::Err<OracleError<'_>>> {
     let (rest, _) = take_until::<_, _, OracleError<'_>>("with ").parse(input)?;
     let (rest, _) = alt((
@@ -3356,7 +3413,8 @@ fn split_comma_clause_boundary(current: &str, remainder: &str) -> Option<(Clause
         {
             return None;
         }
-        if starts_clause_text_or_conjugated(after_then)
+        if starts_for_each_counter_clause(after_then_lower)
+            || starts_clause_text_or_conjugated(after_then)
             || starts_you_control_subject_predicate(after_then_lower)
             || starts_with_damage_clause(after_then_lower)
             || starts_target_players_subject_clause(after_then_lower)
@@ -3867,6 +3925,17 @@ fn starts_you_control_subject_predicate(s: &str) -> bool {
         tag("has "),
     ))
     .parse(predicate)
+    .is_ok()
+}
+
+/// CR 608.2c: "then for each [kind] counter on …" opens the next instruction (Treizeci, Sun of Serra).
+fn starts_for_each_counter_clause(s: &str) -> bool {
+    delimited(
+        tag::<_, _, OracleError<'_>>("for each "),
+        parse_counter_kind_word,
+        tag(" on "),
+    )
+    .parse(s)
     .is_ok()
 }
 
@@ -4413,6 +4482,18 @@ fn starts_each_player_predicate_clause_lower(s: &str) -> OracleResult<'_, ()> {
 /// exiling (CR 701.13a) — so ending a bare-`" and "` conjunct with one of them is
 /// unambiguous: a player-subject predicate, never a noun-phrase continuation.
 fn parse_conjugated_player_action_verb(input: &str) -> OracleResult<'_, ()> {
+    alt((
+        parse_conjugated_counted_player_action_verb,
+        value((), alt((tag("sacrifices "), tag("exiles ")))),
+    ))
+    .parse(input)
+}
+
+/// CR 119.3 + CR 121.1 + CR 701.9a + CR 701.17a: the verbs of
+/// `parse_conjugated_player_action_verb` that take a count of life or cards.
+/// `starts_bare_and_clause_lower` uses this subset with an elided subject, where
+/// `next_token_is_player_action_count` must also accept the operand.
+fn parse_conjugated_counted_player_action_verb(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
         alt((
@@ -4421,8 +4502,6 @@ fn parse_conjugated_player_action_verb(input: &str) -> OracleResult<'_, ()> {
             tag("draws "),
             tag("discards "),
             tag("mills "),
-            tag("sacrifices "),
-            tag("exiles "),
         )),
     )
     .parse(input)
@@ -4599,6 +4678,12 @@ fn parse_terminal_repeat_process_directive(input: &str) -> OracleResult<'_, ()> 
 
 /// Inner implementation operating on pre-lowercased input.
 fn starts_bare_and_clause_lower(s: &str) -> bool {
+    // CR 119.7 + CR 119.8 + CR 608.2c: "<instruction> and <possessor> life
+    // total(s) can't/cannot change" is two instructions; the second is a
+    // subject-predicate life-lock clause, not a continuation of the first.
+    if super::subject::starts_life_lock_clause(s) {
+        return true;
+    }
     // CR 118.14 + CR 609.4b: "<cast grant> and they may spend mana as though it
     // were mana of any color to cast that spell" (Curse of Hospitality) — the
     // mana rider joined without a comma is the same conjunct the comma path cuts
@@ -5152,26 +5237,37 @@ fn starts_bare_and_clause_lower(s: &str) -> bool {
     // Shadrix Silverquill mode), the second conjunct's verb appears in the
     // singular conjugation with the player subject elided. The verb axis is
     // restricted to player-only actions: "draws N cards" (CR 121.1), "loses
-    // N life" (CR 119.3), "gains N life" (CR 119.3). These verbs never apply
-    // to non-player subjects in Magic — life is a player-only attribute (CR
-    // 119) and drawing is a player-only action (CR 121) — so the split is
-    // safe regardless of prior subject. The count+noun discriminator keeps
+    // N life" (CR 119.3), "gains N life" (CR 119.3), "discards N cards" (CR
+    // 701.9a; Gibbering Descent), "mills N cards" (CR 701.17a; Krydle of
+    // Baldur's Gate, Lich Lord of Unx). These verbs never apply to non-player
+    // subjects in Magic — life is a player-only attribute (CR 119), and only
+    // players draw (CR 121), discard (CR 701.9a) and mill (CR 701.17a) — so the
+    // split is safe regardless of prior subject. The count+noun discriminator keeps
     // conjugated continuous-modifier forms ("gains flying", "loses all
     // abilities") on the un-split path: those are never followed by a player
     // action count such as "a card" or "1 life". Sibling-clause X-binding
     // (`compute_sentence_where_x`) and player-subject inheritance
     // (`CarriedPlayerSubject`) handle the rest once both chunks
     // reach the chain loop.
-    if let Ok((rest, _)) = alt((
-        tag::<_, _, OracleError<'_>>("draws "),
-        tag("loses "),
-        tag("gains "),
-    ))
-    .parse(s)
-    {
+    if let Ok((rest, ())) = parse_conjugated_counted_player_action_verb(s) {
         if next_token_is_player_action_count(rest) {
             return true;
         }
+    }
+    // CR 701.20a + CR 608.2c: "reveals their hand" is the countless member of the
+    // same class (Thoughtcutter Agent: "Target player loses 1 life and reveals their
+    // hand."). Only a player has a hand, so the phrase is never a noun continuation.
+    if terminated(
+        preceded(
+            tag::<_, _, OracleError<'_>>("reveals "),
+            parse_subject_hand_owner,
+        ),
+        peek(alt((value((), eof), value((), one_of(" .,;"))))),
+    )
+    .parse(s)
+    .is_ok()
+    {
+        return true;
     }
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("get ").parse(s) {
         let rest = rest.trim_start();
@@ -5474,11 +5570,12 @@ fn next_token_is_count(s: &str) -> bool {
     false
 }
 
-/// CR 121.1 / CR 119.3: Returns true when a conjugated player-action verb is
-/// followed by a count plus the matching player-action noun (`card(s)` or
-/// `life`). Unlike the imperative `gain`/`lose` heuristic above, this accepts
-/// article counts ("draws a card") without false-splitting continuous keyword
-/// grants such as "gains flying" or "loses all abilities".
+/// CR 121.1 / CR 119.3 / CR 701.9a / CR 701.17a: Returns true when a conjugated
+/// player-action verb (draw, gain/lose life, discard, mill) is followed by a
+/// count plus the matching player-action noun (`card(s)` or `life`). Unlike the
+/// imperative `gain`/`lose` heuristic above, this accepts article counts ("draws
+/// a card") without false-splitting continuous keyword grants such as "gains
+/// flying" or "loses all abilities".
 fn next_token_is_player_action_count(s: &str) -> bool {
     let trimmed = s.trim_start();
     // CR 107.1a + CR 121.1 + CR 119.3: a fraction-led amount ("half their life")
@@ -5888,13 +5985,7 @@ fn severed_prefix_end(body: &str, sub: &[ClauseChunk], ctx: &ParseContext) -> Op
         return None;
     }
     let whole = super::parse_effect_clause(body, &mut ctx.clone());
-    // G5 — `Effect::Unimplemented` IS NOT EVIDENCE, whole-body side.
-    // `placeholder_parsed_clause` yields `Effect::Unimplemented { description: None }`,
-    // so two different bodies reaching it compare EQUAL. "The parser did not understand
-    // the body" is not evidence of prefix consumption — decline.
-    if matches!(whole.effect, Effect::Unimplemented { .. }) {
-        return None;
-    }
+    let whole_is_unimplemented = matches!(whole.effect, Effect::Unimplemented { .. });
     (0..sub.len() - 1).find_map(|k| {
         let end = chunk_end_offset(body, sub, k)?;
         let head = body.get(..end)?;
@@ -5907,9 +5998,31 @@ fn severed_prefix_end(body: &str, sub: &[ClauseChunk], ctx: &ParseContext) -> Op
         {
             return None; // CR 608.2c
         }
-        let pre = super::parse_effect_clause(head, &mut ctx.clone());
-        if !same_consumption(&pre, &whole) {
-            return None;
+        // CR 119.7 + CR 119.8 + CR 611.2a + CR 608.2c: a complete life-lock head
+        // followed by separately chunked instructions (Flare of Fortitude:
+        // "your life total can't change, and permanents you control gain
+        // hexproof and indestructible") cannot rely on same_consumption: the
+        // all-consuming life-lock parser rejects the whole body, so its
+        // whole-body parse is a different fallback reading or Unimplemented.
+        // Recover the head only when the head itself is a complete life-lock
+        // clause; the recovered-conjunct guard below still requires every tail
+        // chunk to be a separately parseable instruction. Direct
+        // parse_effect_clause keeps rejecting trailing text ("their life total
+        // can't change and draw a card") because try_parse_life_lock_clause
+        // remains all-consuming.
+        let head_is_complete_life_lock = super::subject::is_complete_life_lock_clause(head, ctx);
+        if !head_is_complete_life_lock {
+            // G5 — `Effect::Unimplemented` IS NOT EVIDENCE, whole-body side.
+            // `placeholder_parsed_clause` yields `Effect::Unimplemented { description: None }`,
+            // so two different bodies reaching it compare EQUAL. "The parser did not
+            // understand the body" is not evidence of prefix consumption — decline.
+            if whole_is_unimplemented {
+                return None;
+            }
+            let pre = super::parse_effect_clause(head, &mut ctx.clone());
+            if !same_consumption(&pre, &whole) {
+                return None;
+            }
         }
         // G5 — same rule, recovered-conjunct side. LAST because it is the only guard
         // that costs a parse per conjunct: reached only where the boundary would
@@ -10720,6 +10833,7 @@ pub(super) fn clause_is_dig_lookback_transparent(effect: &Effect) -> bool {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -11207,19 +11321,16 @@ pub(super) fn parse_followup_continuation_ast_with_provenance(
         Effect::RevealHand { .. }
             if nom_primitives::scan_contains(&lower, "card from it")
                 || nom_primitives::scan_contains(&lower, "card from among")
-                || nom_primitives::scan_contains(&lower, "one of them")
-                || nom_primitives::scan_contains(&lower, "one of those") =>
+                || nom_primitives::scan_at_word_boundaries(&lower, parse_counted_group_anaphor)
+                    .is_some() =>
         {
             // CR 608.2c + CR 608.2d: "… card from it for each <quantity>" (Last
             // Rites) chooses that many cards; the filter is read without the count.
             let (lower, choice_count) = super::split_reveal_choice_for_each(&lower, ctx);
-            let card_filter = if nom_primitives::scan_at_word_boundaries(lower, |input| {
-                alt((
-                    tag::<_, _, OracleError<'_>>("one of them"),
-                    tag("one of those"),
-                ))
-                .parse(input)
-            })
+            let card_filter = if nom_primitives::scan_at_word_boundaries(
+                lower,
+                parse_counted_group_anaphor,
+            )
             .is_some()
             {
                 None
@@ -11927,7 +12038,7 @@ pub(super) fn parse_followup_continuation_ast_with_provenance(
                     .map(|position| ContinuationAst::PutChosenCardsAtLibraryPosition { position })
             }),
         // CR 608.2d: "Choose/You choose/An opponent chooses one/two/N of them/those"
-        // after ChangeZone, ExileTop, RevealTop, RevealHand, or a search whose found
+        // after ChangeZone, ExileTop, RevealTop, or a search whose found
         // cards wait in the library → ChooseFromZone building block. The targeted
         // form ("Target opponent chooses …", CR 115.1a / CR 115.1c / CR 115.1d +
         // CR 601.2c) announces its chooser as a target, so it is lowered as a subject clause
@@ -11935,7 +12046,6 @@ pub(super) fn parse_followup_continuation_ast_with_provenance(
         Effect::ChangeZone { .. }
         | Effect::ExileTop { .. }
         | Effect::RevealTop { .. }
-        | Effect::RevealHand { .. }
         | Effect::SearchLibrary { .. }
             if (nom_primitives::scan_contains(&lower, "of them")
                 || nom_primitives::scan_contains(&lower, "of those"))
@@ -11959,7 +12069,7 @@ pub(super) fn parse_followup_continuation_ast_with_provenance(
             Some(ContinuationAst::ChooseFromExile { count, chooser })
         }
         Effect::ChangeZone {
-            origin: Some(Zone::Library),
+            origin: None | Some(Zone::Library),
             destination: Zone::Hand,
             ..
         } if matches!(
@@ -13194,6 +13304,32 @@ mod tests {
     use crate::parser::oracle::parse_oracle_text;
     use crate::types::ability::{QuantityExpr, SearchSelectionConstraint, ZoneChoiceChooser};
 
+    /// CR 608.2c: the "put it into your hand" of a search clause is one move, also when the
+    /// search looks through several zones.
+    #[test]
+    fn restated_put_into_your_hand_after_a_search_is_one_move() {
+        for text in [
+            "Destroy target creature. You may search your library and/or graveyard for a card named Liliana, Death Mage, reveal it, and put it into your hand. If you search your library this way, shuffle.",
+            "Search your library for a card, put that card into your hand, then shuffle.",
+        ] {
+            let parsed = super::super::parse_effect_chain(text, AbilityKind::Spell);
+            let mut node = Some(&parsed);
+            let (mut searches, mut hand_moves) = (0, 0);
+            while let Some(def) = node {
+                match &*def.effect {
+                    Effect::SearchLibrary { .. } => searches += 1,
+                    Effect::ChangeZone {
+                        destination: Zone::Hand,
+                        ..
+                    } => hand_moves += 1,
+                    _ => {}
+                }
+                node = def.sub_ability.as_deref();
+            }
+            assert_eq!((searches, hand_moves), (1, 1), "{text:?}: {parsed:?}");
+        }
+    }
+
     #[test]
     fn comma_and_splits_only_a_complete_phase_grant_inside_a_condition() {
         let head = "If you pay, untap all creatures you control";
@@ -13306,6 +13442,72 @@ mod tests {
         assert!(has_conditional_search_result_destination(
             "search your library for a creature or land card and reveal it. put it onto the battlefield tapped if it's a land card. then shuffle."
         ), "the existing trailing type tail does not require otherwise");
+        assert!(has_conditional_search_result_destination(
+            "search your library for an artifact card. if that card's mana value is less than or equal to the sacrificed artifact's mana value, put it onto the battlefield. if it's greater, you may pay {x}, where x is the difference. then shuffle."
+        ), "a complementary greater branch owns the other outcome");
+    }
+
+    /// SHAPE: CR 608.2c + CR 608.2g: the greater branch is gated, its payment
+    /// is the difference, and both riders stay inside that gate.
+    #[test]
+    fn difference_payment_is_gated_scaled_and_keeps_its_riders() {
+        let parsed = super::super::parse_effect_chain(
+            "Sacrifice an artifact. If you do, search your library for an artifact card. If that card's mana value is less than or equal to the sacrificed artifact's mana value, put it onto the battlefield. If it's greater, you may pay {X}, where X is the difference. If you do, put it onto the battlefield. If you don't, put it into its owner's graveyard. Then shuffle.",
+            AbilityKind::Spell,
+        );
+        let free = parsed
+            .sub_ability
+            .as_deref()
+            .and_then(|search| search.sub_ability.as_deref())
+            .expect("sacrifice, search, free put");
+        assert!(
+            matches!(
+                &free.condition,
+                Some(AbilityCondition::QuantityCheck {
+                    comparator: Comparator::LE,
+                    ..
+                })
+            ),
+            "no ungated default put: {parsed:?}"
+        );
+        let tail = free.sub_ability.as_deref().expect("shuffle after free put");
+        assert!(matches!(tail.effect.as_ref(), Effect::Shuffle { .. }));
+        assert!(tail.sub_ability.is_none());
+
+        let mut nodes = vec![free.else_ability.as_deref().expect("greater branch")];
+        while let Some(next) = nodes.last().and_then(|node| node.sub_ability.as_deref()) {
+            nodes.push(next);
+        }
+        assert_eq!(nodes.len(), 4, "pay, put, graveyard, shuffle: {parsed:?}");
+        let Some(AbilityCondition::QuantityCheck { comparator, .. }) = &nodes[0].condition else {
+            panic!("greater gate: {parsed:?}");
+        };
+        assert_eq!(*comparator, Comparator::GT);
+        assert!(nodes[0].optional);
+        assert!(matches!(
+            nodes[0].effect.as_ref(),
+            Effect::PayCost {
+                scale: Some(QuantityExpr::Difference { .. }),
+                ..
+            }
+        ));
+        for rider in &nodes[1..3] {
+            assert!(
+                matches!(&rider.condition, Some(AbilityCondition::And { conditions }) if conditions.len() == 2),
+                "{rider:?}"
+            );
+        }
+        assert!(matches!(nodes[3].effect.as_ref(), Effect::Shuffle { .. }));
+        for unbound in [
+            "You may pay {X}, where X is the difference.",
+            "Draw a card. If it's greater, you may pay {1}.",
+        ] {
+            let parsed = super::super::parse_effect_chain(unbound, AbilityKind::Spell);
+            assert!(
+                crate::parser::oracle::has_unimplemented(&parsed),
+                "{parsed:?}"
+            );
+        }
     }
 
     /// SHAPE: negatives have a real search head and a retained legitimate
@@ -13337,6 +13539,8 @@ mod tests {
             "put a counter onto the battlefield. otherwise, put it into your hand",
             "put it into your hand. otherwise, put it into your hand",
             "otherwise, put it into your hand",
+            "if you control an artifact, put it onto the battlefield. then shuffle",
+            "put it onto the battlefield. if you do, you gain 1 life",
             "put the card onto the battlefield. otherwise, put the card into your hand",
         ] {
             assert!(!has_conditional_search_result_destination(text), "{text}");
@@ -19760,6 +19964,7 @@ mod tests {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Graveyard, Zone::Library],
         };
         let result = parse_followup_continuation_ast(
@@ -19784,6 +19989,7 @@ mod tests {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Graveyard, Zone::Library],
         };
         let result = parse_followup_continuation_ast(
@@ -19803,6 +20009,7 @@ mod tests {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
         };
         assert_eq!(
@@ -20891,6 +21098,30 @@ mod tests {
         // Genuine noun-phrase continuation — "target land" with no CM verb.
         assert!(!starts_bare_and_clause("target land"));
         assert!(!starts_bare_and_clause("target creature you control"));
+    }
+
+    /// CR 608.2c + CR 701.9a + CR 701.17a + CR 701.20a: a subject-elided mill,
+    /// discard or whole-hand reveal after a bare " and " is its own instruction.
+    #[test]
+    fn bare_and_clause_starts_on_conjugated_mill_discard_reveal_hand() {
+        for clause in [
+            "mills a card",
+            "mills x cards, where x is the number of zombies you control",
+            "discards a card",
+            "discards two cards",
+            "reveals their hand",
+            "reveals their hand.",
+        ] {
+            assert!(starts_bare_and_clause(clause), "{clause}");
+        }
+        for clause in [
+            "discards all nonland cards", // Amnesia
+            "discards the rest",          // Monomania
+            "discards cards equal to the number of permanents they control", // Blim
+            "reveals it",                 // Break Expectations
+        ] {
+            assert!(!starts_bare_and_clause(clause), "{clause}");
+        }
     }
 
     /// CR 601.2c + CR 115.6 — H-3a.1 (H-3 case map: COMMA JOIN + the
@@ -22478,6 +22709,40 @@ mod leading_duration_guard_tests_7923 {
             .len(),
             1,
             "a serial-list subject is one clause"
+        );
+    }
+
+    /// CR 611.2a: the leading-duration conjunct guard fires only when the
+    /// conjunct actually opens with a parseable leading duration.
+    #[test]
+    fn leading_duration_window_guard_requires_a_leading_window() {
+        assert!(starts_leading_duration_conjunct(
+            "and until your next turn, your life total can't change"
+        ));
+        assert!(!starts_leading_duration_conjunct(
+            "and your life total can't change"
+        ));
+    }
+
+    /// CR 608.2c + CR 119.7 + CR 119.8: a windowless near-miss life-lock
+    /// conjunct ("can't be changed") is not cut by the leading-duration guard
+    /// and is not a life-lock clause; the genuine windowed positive still splits.
+    #[test]
+    fn windowless_near_miss_life_lock_conjunct_stays_one_chunk() {
+        assert_eq!(
+            split_clause_sequence(
+                "all permanents you control phase out, and their life total can't be changed"
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            split_clause_sequence(
+                "all permanents you control phase out, and until your next turn, your life \
+                 total can't change"
+            )
+            .len(),
+            2
         );
     }
 }

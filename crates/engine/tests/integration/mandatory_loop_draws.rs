@@ -891,8 +891,7 @@ const ANCHOR: Board = Board {
 
 /// Synthetic mechanism fixture for the comparator's multiplicity rule, not a printed card.
 /// Its nearest printed card is Angel of Salvation, whose ETB targets and divides prevention
-/// (CR 603.3d + CR 601.2c-d: triggers announce targets and division). The parser does not yet
-/// model those printed semantics; parser bring-up is separate scope. The real Angel is NOT
+/// (CR 603.3d + CR 601.2c-d: triggers announce targets and division). The real Angel is NOT
 /// exercised here.
 const SYNTHETIC_SHIELD_CREATURE: &str =
     "When this creature enters, prevent the next 5 damage that would be dealt this turn.";
@@ -2573,6 +2572,11 @@ fn forced_winning_loop_is_won(drive: Drive) {
         finished_game(won.state()).damage_count,
         DamageCount::Partial,
         "{leg}: the repetitions that would have won were not played"
+    );
+    let departures = &finished_game(won.state()).departures;
+    assert!(
+        departures.is_empty(),
+        "{leg}: nobody left, so there is no final blow: {departures:?}"
     );
     let Some(off) = run(board, LoopDetectionMode::Off, drive, 250) else {
         return;

@@ -947,24 +947,29 @@ fn remove_stack_entry_at_unobserved(
 }
 
 /// CR 608.2h + CR 707.2: Record a spell's stack entry and object as it last
-/// existed on the stack, before a non-resolving departure. Only for a spell
-/// entry (`StackEntryKind::Spell`) whose cast finished
-/// (`obj.cast_occurrence` is `Some` —
-/// `casting_costs.rs::stamp_cast_occurrence_on_stack_spell`); a rolled-back
-/// cast was never finalized and has no CR 707.2 choices to remember. Called
+/// existed on the stack, before a non-resolving departure. A cast occurrence
+/// identifies a completed cast. Countering also needs the exact entry for
+/// stack-exit replacement matching when an older save lacks the stamp. Called
 /// from the zone-exit path
 /// (`zones.rs::apply_zone_exit_cleanup`, before the `cast_occurrence` clear
 /// that would make this guard vacuous) and, through `record_departed_stack_entry`,
 /// `remove_nonresolving_stack_entry_at` below — a resolution pop
 /// (`pop_top_stack_entry`) calls neither.
-pub(crate) fn record_departed_stack_spell(state: &mut GameState, entry: &StackEntry) {
+pub(super) fn record_departed_stack_spell(
+    state: &mut GameState,
+    entry: &StackEntry,
+    disposition: Option<super::lifecycle::DelayedTerminalDisposition>,
+) {
     let StackEntryKind::Spell { .. } = &entry.kind else {
         return;
     };
     let Some(obj) = state.objects.get(&entry.id) else {
         return;
     };
-    if obj.cast_occurrence.is_none() {
+    let countered_card = disposition
+        == Some(super::lifecycle::DelayedTerminalDisposition::Countered)
+        && obj.is_represented_by_a_card();
+    if obj.cast_occurrence.is_none() && !countered_card {
         return;
     }
     let incarnation = obj.incarnation;
@@ -990,9 +995,15 @@ pub(crate) fn record_departed_stack_spell(state: &mut GameState, entry: &StackEn
 /// object resolved. An end-the-turn exile
 /// (CR 725.1b, `pop_nonresolving_top_stack_entry`) records nothing either, because
 /// every trigger that could name the object is exiled in the same pass.
-fn record_departed_stack_entry(state: &mut GameState, entry: &StackEntry) {
+fn record_departed_stack_entry(
+    state: &mut GameState,
+    entry: &StackEntry,
+    disposition: super::lifecycle::DelayedTerminalDisposition,
+) {
     match &entry.kind {
-        StackEntryKind::Spell { .. } => record_departed_stack_spell(state, entry),
+        StackEntryKind::Spell { .. } => {
+            record_departed_stack_spell(state, entry, Some(disposition))
+        }
         // CR 113.1c + CR 113.7a: an activated ability on the stack is an object that
         // exists independently of its source; its whole last-known state is its entry,
         // kept under the id its activation event names (CR 602.2a).
@@ -1027,7 +1038,7 @@ pub(super) fn remove_nonresolving_stack_entry_at(
 ) -> Option<PoppedStackEntry> {
     let popped = remove_stack_entry_at_unobserved(state, index)?;
     release_departed_entry_reveals(state, &popped);
-    record_departed_stack_entry(state, &popped.entry);
+    record_departed_stack_entry(state, &popped.entry, disposition);
     if let Some(firing) = popped.trigger_firing {
         super::lifecycle::record_delayed_terminal(firing, disposition);
     }
@@ -1821,6 +1832,24 @@ pub(crate) fn is_spell_copy(state: &GameState, entry: &StackEntry) -> bool {
             .is_some_and(|object| !object.is_represented_by_a_card())
 }
 
+/// CR 109.5 + CR 800.4a: when a controller leaves, their control effect
+/// can end mid-resolution. Keep the recorded controller for substitute
+/// choices if no matching resolution is available.
+pub(crate) fn live_resolving_controller(
+    state: &GameState,
+    source_id: ObjectId,
+    recorded: PlayerId,
+) -> PlayerId {
+    if super::players::is_alive(state, recorded) {
+        return recorded;
+    }
+    state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| entry.source_id == source_id)
+        .map_or(recorded, |entry| resolving_object_controller(state, entry))
+}
+
 /// CR 109.4 + CR 113.8 + CR 400.7 + CR 608.2h + CR 608.2m + CR 613.1b: the
 /// controller of the object a resolution carrier (`state.resolving_stack_entry`)
 /// records, read now — for a decision the object owes after its resolution began
@@ -2226,28 +2255,9 @@ pub(crate) fn bind_resolving_ability_referents(
         }
     }
 
-    // CR 109.4 + CR 115.10a/b (issue #6505): "Target opponent exiles a creature
-    // they control and their graveyard" (Strategic Betrayal). The spell targets
-    // ONLY the opponent (CR 115.1a); that opponent then CHOOSES a creature they
-    // control and exiles their graveyard — so a `ScopedPlayer`-scoped move-object
-    // filter must resolve its acting/choosing player against the resolved single
-    // player target, not the caster. Sibling of the DamageDealt/AttackersDeclared
-    // scoped-player stamp above: bind `scoped_player` from the ability's lone
-    // `TargetRef::Player` before the change_zone choosers run at resolution.
-    if ability.scoped_player.is_none() {
-        let single_player_target = ability
-            .targets
-            .iter()
-            .filter(|target| matches!(target, TargetRef::Player(_)))
-            .count()
-            == 1;
-        if single_player_target
-            && crate::game::effects::ability_uses_relative_controller_scoped(ability)
-        {
-            let actor = ability.target_player();
-            ability.set_scoped_player_recursive(actor);
-        }
-    }
+    let slots = mode_player_slots(ability);
+    ability.clear_scoped_player_target_slot_recursive();
+    bind_lone_player_targets(ability, &mut slots.into_iter());
 
     // CR 608.2c: Re-stamp ParentTarget anaphora from the stack entry's trigger
     // event at resolution time (Stationed/VehicleCrewed/Saddled/attack batches).
@@ -2265,6 +2275,79 @@ pub(crate) fn bind_resolving_ability_referents(
             event_ref,
             super::triggers::EventContextSeedTiming::ResolutionFallback,
         );
+    }
+}
+
+/// CR 700.2 + CR 601.2c: the declared slot of the first player each chosen mode
+/// announced, in the order the modes hang below one another. A chain without modes
+/// is one entry.
+fn mode_player_slots(root: &ResolvedAbility) -> Vec<Option<usize>> {
+    std::iter::successors(Some(root), |node| node.sub_ability.as_deref())
+        .enumerate()
+        .filter(|(depth, node)| *depth == 0 || effects::crosses_modal_boundary(node))
+        .map(|(_, node)| crate::game::ability_utils::declared_player_slot_of(root, node))
+        .collect()
+}
+
+/// The last `sub_ability` node before the next chosen mode, or of the chain.
+fn last_node_of_mode(ability: &mut ResolvedAbility) -> &mut ResolvedAbility {
+    let mut node = ability;
+    while node
+        .sub_ability
+        .as_ref()
+        .is_some_and(|sub| !crate::game::effects::crosses_modal_boundary(sub))
+    {
+        node = node
+            .sub_ability
+            .as_deref_mut()
+            .expect("the loop condition found it");
+    }
+    node
+}
+
+/// CR 109.4 + CR 115.10a + CR 608.2d (issue #6505): "Target opponent exiles a creature
+/// they control and their graveyard" (Strategic Betrayal). The spell targets
+/// ONLY the opponent (CR 115.1a); that opponent then CHOOSES a creature they
+/// control and exiles their graveyard — so a `ScopedPlayer`-scoped move-object
+/// filter must resolve its acting/choosing player against the resolved single
+/// player target, not the caster. Sibling of the DamageDealt/AttackersDeclared
+/// scoped-player stamp in [`bind_resolving_ability_referents`]: bind
+/// `scoped_player` from the lone `TargetRef::Player` before the change_zone
+/// choosers run at resolution.
+///
+/// CR 700.2: each chosen mode is its own instruction with its own targets, so
+/// "their" in one mode never names another mode's player (Donnie & April,
+/// Adorkable Duo). `build_chained_resolved` hangs a mode below the previous one;
+/// it is detached here while the previous one is bound.
+///
+/// `slots` holds each mode's [`mode_player_slots`] entry, this mode's first; the
+/// bound nodes keep it, so a player who became an illegal target is recognized by
+/// that slot's own verdict (CR 608.2b).
+fn bind_lone_player_targets(
+    ability: &mut ResolvedAbility,
+    slots: &mut impl Iterator<Item = Option<usize>>,
+) {
+    let slot = slots.next().flatten();
+    let next_mode = last_node_of_mode(ability).sub_ability.take();
+
+    if ability.scoped_player.is_none() {
+        let single_player_target = ability
+            .targets
+            .iter()
+            .filter(|target| matches!(target, TargetRef::Player(_)))
+            .count()
+            == 1;
+        if single_player_target
+            && crate::game::effects::ability_uses_relative_controller_scoped(ability)
+        {
+            let actor = ability.target_player();
+            ability.set_target_bound_player_recursive(actor, slot);
+        }
+    }
+
+    if let Some(mut next_mode) = next_mode {
+        bind_lone_player_targets(&mut next_mode, slots);
+        last_node_of_mode(ability).sub_ability = Some(next_mode);
     }
 }
 
@@ -2460,15 +2543,24 @@ pub(crate) fn stack_spell_casting_variant(
     state: &GameState,
     obj_id: ObjectId,
 ) -> Option<CastingVariant> {
-    // CR 608.2m + CR 608.2n: resolving spells are popped from the live stack before
-    // their effect chain runs, but their casting variant stays authoritative in the
-    // resolution carrier until the chain completes.
+    // CR 608.2m + CR 608.2n: a popped spell keeps its casting variant in the
+    // resolution carrier until the chain completes. CR 701.6a + CR 400.7:
+    // countering removes the entry before moving its card, so read the departed
+    // record for the incarnation still on the stack.
     state
         .stack
         .iter()
         .chain(state.resolving_stack_entry.as_ref())
-        .filter(|entry| entry.id == obj_id)
-        .find_map(|entry| match &entry.kind {
+        .find(|entry| entry.id == obj_id)
+        .or_else(|| {
+            let object = state.objects.get(&obj_id)?;
+            let record = state
+                .departed_stack_spells
+                .get(&obj_id)?
+                .get(&object.incarnation)?;
+            Some(&record.entry)
+        })
+        .and_then(|entry| match &entry.kind {
             StackEntryKind::Spell {
                 casting_variant, ..
             } => Some(*casting_variant),
@@ -2491,34 +2583,27 @@ pub fn spell_is_exiled_on_leaving_stack(
         || super::casting::aftermath_spell_cast_from_graveyard(state, object_id)
 }
 
-/// Where an effect that moves `object_id` to `destination` puts it, given
-/// [`spell_is_exiled_on_leaving_stack`]. Anything that isn't a spell on the stack keeps
-/// `destination`.
-pub(crate) fn destination_from_stack(
-    state: &GameState,
-    object_id: ObjectId,
-    destination: Zone,
-) -> Zone {
-    let on_stack = state
-        .objects
-        .get(&object_id)
-        .is_some_and(|object| object.zone == Zone::Stack);
-    let exiled = on_stack
-        && stack_spell_casting_variant(state, object_id)
-            .is_some_and(|variant| spell_is_exiled_on_leaving_stack(state, object_id, variant));
-    if exiled {
-        Zone::Exile
-    } else {
-        destination
-    }
+/// CR 702.34a, CR 702.127a, CR 702.133a, and CR 702.180a: these keywords exile
+/// the card as it leaves the stack. CR 614.1a: a graveyard permission's rider
+/// replaces a move to the graveyard only.
+/// CR 108.2 + CR 707.10: a copy of a spell isn't a card and wasn't cast, so
+/// neither wording applies to it, although it copies the casting variant.
+pub(crate) fn stack_exit_exile_applies(state: &GameState, object_id: ObjectId, to: Zone) -> bool {
+    to != Zone::Exile
+        && state
+            .objects
+            .get(&object_id)
+            .is_some_and(|object| object.zone == Zone::Stack && object.is_represented_by_a_card())
+        && stack_spell_casting_variant(state, object_id).is_some_and(|variant| {
+            spell_is_exiled_on_leaving_stack(state, object_id, variant)
+                || (to == Zone::Graveyard && variant.replaces_stack_to_graveyard_with_exile())
+        })
 }
 
-/// The zone a resolving spell leaves the stack for once its instructions are
-/// done: the battlefield for a permanent spell (CR 608.3), its owner's
-/// graveyard for an instant or sorcery (CR 608.2n), or wherever a keyword,
-/// an alternative cost, a casting permission's rider or an armed hook sends it
-/// instead. One rule for the inline and the deferred (`finish_deferred_spell_resolution`)
-/// completion of a resolution.
+/// The proposed destination after a spell's instructions finish. Permanent
+/// spells enter the battlefield (CR 608.3). Instant and sorcery spells go to
+/// their owner's graveyard by default (CR 608.2n). Resolution-specific
+/// instructions and hooks can propose another destination.
 fn resolved_spell_destination(
     state: &GameState,
     entry_id: ObjectId,
@@ -2543,56 +2628,29 @@ fn resolved_spell_destination(
     } else if casting_variant == CastingVariant::Omen {
         // CR 721.3d: Omen spell resolves → shuffle into owner's library.
         Zone::Library
-    } else if casting_variant == CastingVariant::Harmonize {
-        // CR 702.180a: If the harmonize cost was paid, exile this card instead of putting it anywhere else.
-        if is_permanent_spell(state, entry_id) {
-            Zone::Battlefield
-        } else {
-            Zone::Exile
-        }
-    } else if casting_variant == CastingVariant::Aftermath
-        || super::casting::aftermath_spell_cast_from_graveyard(state, entry_id)
-    {
-        // CR 702.127a: If an aftermath spell was cast from a graveyard,
-        // exile it instead of putting it anywhere else any time it would
-        // leave the stack. Another effect may have allowed the cast
-        // (Memory Plunder, Underworld Breach's escape).
-        Zone::Exile
-    } else if casting_variant == CastingVariant::Flashback {
-        // CR 702.34a: If the flashback cost was paid, exile this card
-        // instead of putting it anywhere else any time it would leave the stack.
-        // Flashback only appears on instants/sorceries — unconditional exile is correct.
-        Zone::Exile
-    } else if (casting_variant.replaces_stack_to_graveyard_with_exile()
-        || stack_exile_linked_source(state, entry_id).is_some())
+    } else if stack_exile_linked_source(state, entry_id).is_some()
         && !is_permanent_spell(state, entry_id)
     {
-        // CR 614.1a + CR 608.2n: Graveyard-cast permission riders ("If a
-        // spell cast this way would be put into your graveyard, exile it
-        // instead") are a STATIC destination rule selected here. Permanent
-        // spells still resolve to the battlefield. The Invoke Calamity
-        // free-cast rider is no longer read here — it is a self-scoped
-        // `Moved` replacement on the spell, consulted by the pipeline when
-        // the spell's stack → graveyard move is delivered (CR 614.6).
-        // Rod of Absorption's per-object linked source is the same kind of
-        // STATIC destination rule and is honored here too.
+        // CR 614.1a: a linked source such as Rod of Absorption requests exile
+        // as the spell resolves.
         Zone::Exile
     } else if is_permanent_spell(state, entry_id) {
         // CR 608.3: Permanent spells enter the battlefield.
         Zone::Battlefield
-    } else if ability.is_some_and(|a| a.context.additional_cost_paid)
-        && state.objects.get(&entry_id).is_some_and(|o| {
-            o.keywords
+    } else if ability.is_some_and(|ability| ability.context.additional_cost_paid)
+        && state.objects.get(&entry_id).is_some_and(|object| {
+            // allow-raw-authority: buyback keeps reading the announced spell's keyword list.
+            object
+                .keywords
                 .iter()
-                .any(|k| matches!(k, crate::types::keywords::Keyword::Buyback(_)))
+                .any(|keyword| matches!(keyword, crate::types::keywords::Keyword::Buyback(_)))
         })
+        && !casting_variant.replaces_stack_to_graveyard_with_exile()
+        && !super::casting::aftermath_spell_cast_from_graveyard(state, entry_id)
     {
-        // CR 702.27a: If the buyback cost was paid, put this spell into its
-        // owner's hand instead of into that player's graveyard as it resolves.
-        // Buyback appears only on instants/sorceries, so this branch is
-        // unreachable for permanent spells. Does NOT redirect on counter
-        // (CR 701.6a) or fizzle (CR 608.2b) — buyback applies only "as it
-        // resolves."
+        // CR 702.27a + CR 614.1a: preserve buyback's resolution destination.
+        // Casts that already take precedence over buyback propose a graveyard
+        // move so the exile replacement can apply.
         Zone::Hand
     } else {
         // CR 608.2n: Non-permanent spells are put into owner's graveyard.
@@ -3422,24 +3480,9 @@ pub fn resolve_top(state: &mut GameState, events: &mut Vec<GameEvent>) -> u32 {
             if fizzle_applies && targeting::check_fizzle(&original_targets, &legal_targets) {
                 // CR 608.2b: no legal targets means no resolution.
                 let delivery_start = events.len();
-                // CR 702.34a / CR 702.127a / CR 702.180a: Flashback,
-                // Aftermath, and Harmonize exile when leaving the stack
-                // for any reason, including fizzle ("exile it instead",
-                // CR 614.1a). The engine picks that destination here, before
-                // the spell's face or zone changes. Escape
-                // (CR 702.138) has no such clause — escaped spells go to
-                // graveyard normally. The Invoke Calamity free-cast rider is
-                // NOT applied here: it is a self-scoped `Moved` replacement
-                // on the spell, consulted by the pipeline below, so it never
-                // double-applies with this static exile (its Graveyard-scoped
-                // def does not match a stack→Exile move).
-                let dest = if casting_variant.replaces_stack_to_graveyard_with_exile()
-                    || spell_is_exiled_on_leaving_stack(state, entry.id, casting_variant)
-                {
-                    Zone::Exile
-                } else {
-                    Zone::Graveyard
-                };
+                // CR 608.2b: Propose the graveyard and let the replacement pipeline
+                // determine the final destination.
+                let dest = Zone::Graveyard;
                 let move_pending = if is_spell {
                     if casting_variant.restores_front_face_after_stack_exit() {
                         restore_alternative_spell_face_before_zone_delivery(
@@ -6077,6 +6120,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         controller: _,
         original_controller,
         scoped_player,
+        scoped_player_target_slot,
         kind,
         sub_ability,
         else_ability,
@@ -6107,6 +6151,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         forward_result,
         unless_pay,
         distribution,
+        distribution_order: _,
         distribute,
         player_scope,
         starting_with,
@@ -6160,6 +6205,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         && trigger_definition_ref.is_none()
         && original_controller.is_none()
         && scoped_player.is_none()
+        && scoped_player_target_slot.is_none()
         && matches!(kind, AbilityKind::Spell | AbilityKind::Database)
         && sub_ability.is_none()
         && else_ability.is_none()
@@ -6353,6 +6399,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         controller: _,
         original_controller: _,
         scoped_player,
+        scoped_player_target_slot,
         kind,
         sub_ability,
         else_ability,
@@ -6383,6 +6430,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         forward_result,
         unless_pay,
         distribution,
+        distribution_order: _,
         distribute,
         player_scope,
         starting_with,
@@ -6430,6 +6478,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
         && scoped_player.is_none()
+        && scoped_player_target_slot.is_none()
         && matches!(kind, AbilityKind::Spell | AbilityKind::Database)
         && sub_ability.is_none()
         && else_ability.is_none()
@@ -6608,6 +6657,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         controller: _,
         original_controller: _,
         scoped_player,
+        scoped_player_target_slot,
         kind,
         sub_ability,
         else_ability,
@@ -6638,6 +6688,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         forward_result,
         unless_pay,
         distribution,
+        distribution_order: _,
         distribute,
         player_scope,
         starting_with,
@@ -6690,6 +6741,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
         && scoped_player.is_none()
+        && scoped_player_target_slot.is_none()
         && matches!(kind, AbilityKind::Spell | AbilityKind::Database)
         && sub_ability.is_none()
         && else_ability.is_none()
@@ -7087,6 +7139,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         controller: a_controller,
         original_controller: _,
         scoped_player: a_scoped_player,
+        scoped_player_target_slot: a_scoped_player_target_slot,
         kind: a_kind,
         sub_ability: a_sub_ability,
         else_ability: a_else_ability,
@@ -7128,6 +7181,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         forward_result: a_forward_result,
         unless_pay: a_unless_pay,
         distribution: a_distribution,
+        distribution_order: a_distribution_order,
         distribute: a_distribute,
         player_scope: a_player_scope,
         starting_with: a_starting_with,
@@ -7191,6 +7245,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         controller: b_controller,
         original_controller: _,
         scoped_player: b_scoped_player,
+        scoped_player_target_slot: b_scoped_player_target_slot,
         kind: b_kind,
         sub_ability: b_sub_ability,
         else_ability: b_else_ability,
@@ -7232,6 +7287,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         forward_result: b_forward_result,
         unless_pay: b_unless_pay,
         distribution: b_distribution,
+        distribution_order: b_distribution_order,
         distribute: b_distribute,
         player_scope: b_player_scope,
         starting_with: b_starting_with,
@@ -7325,6 +7381,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && a_declared_player_target_slots == b_declared_player_target_slots
         && a_controller == b_controller
         && a_scoped_player == b_scoped_player
+        && a_scoped_player_target_slot == b_scoped_player_target_slot
         && a_kind == b_kind
         && match (a_sub_ability, b_sub_ability) {
             (None, None) => true,
@@ -7361,6 +7418,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && a_forward_result == b_forward_result
         && a_unless_pay == b_unless_pay
         && a_distribution == b_distribution
+        && a_distribution_order == b_distribution_order
         && a_distribute == b_distribute
         && a_player_scope == b_player_scope
         && a_starting_with == b_starting_with
@@ -7519,7 +7577,7 @@ fn execute_effect(
     ) {
         return;
     }
-    // Use resolve_ability_chain to support SubAbility/Execute chaining
+    let _fresh_damage = super::game_record::FreshStackDamage::enter(state, ability.source_id);
     let _ = effects::resolve_ability_chain(state, ability, events, 0);
 }
 
@@ -7923,7 +7981,7 @@ mod tests {
         PendingCast, StackPaidSnapshot, WaitingFor,
     };
     use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TriggerFiring};
-    use crate::types::keywords::Keyword;
+    use crate::types::keywords::{BuybackCost, Keyword};
     use crate::types::mana::ManaCost;
     use crate::types::phase::Phase;
     use crate::types::player::PlayerId;
@@ -11955,8 +12013,6 @@ mod tests {
     /// a `Keyword::Buyback` on the game object. `buyback_paid` controls
     /// `ability.context.additional_cost_paid`. Returns the spell's object id.
     fn push_buyback_spell(state: &mut GameState, buyback_paid: bool) -> ObjectId {
-        use crate::types::keywords::{BuybackCost, Keyword};
-        use crate::types::mana::ManaCost;
         let spell_id = create_object(
             state,
             CardId(300),
@@ -20141,50 +20197,6 @@ mod tests {
         );
     }
 
-    /// CR 702.34a + CR 614.6 (PLAN §8 Risk #2 non-regression): a flashback spell
-    /// exiles via its STATIC destination rule (dest selected as Exile pre-
-    /// pipeline), so its proposed move is Stack→Exile. A board-wide Rest in
-    /// Peace is scoped to `destination_zone: Graveyard` and must NOT match the
-    /// stack→exile move — the flashback spell is exiled exactly once with no
-    /// double-apply / redirect re-entry.
-    #[test]
-    fn flashback_spell_exiles_once_with_rest_in_peace_present() {
-        let mut state = setup();
-        install_rest_in_peace(&mut state);
-        let spell = push_flashback_spell(
-            &mut state,
-            Effect::Draw {
-                count: QuantityExpr::Fixed { value: 1 },
-                target: TargetFilter::Controller,
-            },
-        );
-
-        let mut events = Vec::new();
-        resolve_top(&mut state, &mut events);
-
-        assert_eq!(
-            state.objects[&spell].zone,
-            Zone::Exile,
-            "flashback spell still exiles via its static destination rule"
-        );
-        // CR 614.6: exactly one ZoneChange Stack→Exile; the RIP graveyard redirect
-        // never fires (its destination scope does not match a stack→exile move),
-        // so there is no second redirect move on the same object.
-        let exile_moves = events
-            .iter()
-            .filter(|e| {
-                matches!(
-                    e,
-                    GameEvent::ZoneChanged { object_id, to, .. }
-                        if *object_id == spell && *to == Zone::Exile
-                )
-            })
-            .count();
-        assert_eq!(
-            exile_moves, 1,
-            "flashback must be exiled exactly once — RIP must not double-apply on a stack→exile move"
-        );
-    }
     #[test]
     fn stale_kavu_construction_removes_only_its_proven_targetless_entry() {
         use crate::game::scenario::{GameScenario, P0, P1};

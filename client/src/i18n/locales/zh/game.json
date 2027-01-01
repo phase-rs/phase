@@ -1,4 +1,97 @@
 {
+  "triggerContext": {
+    "Hidden": "一张隐藏的牌",
+    "Unknown": "一个物件",
+    "source": "一个来源",
+    "object": "一个物件",
+    "zone": {
+      "Battlefield": "{{card}}进战场",
+      "Graveyard": "{{card}}进入坟墓场",
+      "Exile": "{{card}}被放逐",
+      "Hand": "{{card}}进入其拥有者的手牌",
+      "Library": "{{card}}进入牌库",
+      "Command": "{{card}}进入统帅区",
+      "Stack": "{{card}}被放进堆叠"
+    },
+    "activatedSource": "{{source}}的一个异能已起动",
+    "activated": "一个异能已起动",
+    "other": {
+      "cast": "{{player}}施放了{{spell}}",
+      "castSpell": "{{player}}施放了一个咒语",
+      "reveal": "{{player}}展示了{{card}}",
+      "mill": {
+        "Battlefield": "{{player}}磨了一张牌，该牌进了战场",
+        "Graveyard": "{{player}}磨了一张牌",
+        "Exile": "{{player}}磨了一张牌，该牌被放逐",
+        "Hand": "{{player}}磨了一张牌，该牌进入其拥有者的手牌",
+        "Library": "{{player}}磨了一张牌，该牌进入牌库",
+        "Command": "{{player}}磨了一张牌，该牌进入统帅区",
+        "Stack": "{{player}}磨了一张牌，该牌被放进堆叠"
+      },
+      "Combat_one": "{{source}}对{{recipient}}造成了{{amount}}点战斗伤害",
+      "Combat_few": "{{source}}对{{recipient}}造成了{{amount}}点战斗伤害",
+      "Combat_many": "{{source}}对{{recipient}}造成了{{amount}}点战斗伤害",
+      "Combat_other": "{{source}}对{{recipient}}造成了{{amount}}点战斗伤害",
+      "Noncombat_one": "{{source}}对{{recipient}}造成了{{amount}}点伤害",
+      "Noncombat_few": "{{source}}对{{recipient}}造成了{{amount}}点伤害",
+      "Noncombat_many": "{{source}}对{{recipient}}造成了{{amount}}点伤害",
+      "Noncombat_other": "{{source}}对{{recipient}}造成了{{amount}}点伤害",
+      "revealCards_one": "{{player}}展示了{{count}}张牌",
+      "revealCards_few": "{{player}}展示了{{count}}张牌",
+      "revealCards_many": "{{player}}展示了{{count}}张牌",
+      "revealCards_other": "{{player}}展示了{{count}}张牌"
+    },
+    "self": {
+      "cast": "你施放了{{spell}}",
+      "castSpell": "你施放了一个咒语",
+      "reveal": "你展示了{{card}}",
+      "mill": {
+        "Battlefield": "你磨了一张牌，该牌进了战场",
+        "Graveyard": "你磨了一张牌",
+        "Exile": "你磨了一张牌，该牌被放逐",
+        "Hand": "你磨了一张牌，该牌进入其拥有者的手牌",
+        "Library": "你磨了一张牌，该牌进入牌库",
+        "Command": "你磨了一张牌，该牌进入统帅区",
+        "Stack": "你磨了一张牌，该牌被放进堆叠"
+      },
+      "Combat_one": "{{source}}对你造成了{{amount}}点战斗伤害",
+      "Combat_few": "{{source}}对你造成了{{amount}}点战斗伤害",
+      "Combat_many": "{{source}}对你造成了{{amount}}点战斗伤害",
+      "Combat_other": "{{source}}对你造成了{{amount}}点战斗伤害",
+      "Noncombat_one": "{{source}}对你造成了{{amount}}点伤害",
+      "Noncombat_few": "{{source}}对你造成了{{amount}}点伤害",
+      "Noncombat_many": "{{source}}对你造成了{{amount}}点伤害",
+      "Noncombat_other": "{{source}}对你造成了{{amount}}点伤害",
+      "revealCards_one": "你展示了{{count}}张牌",
+      "revealCards_few": "你展示了{{count}}张牌",
+      "revealCards_many": "你展示了{{count}}张牌",
+      "revealCards_other": "你展示了{{count}}张牌"
+    },
+    "VehicleCrewed": {
+      "Permanent": "已搭载载具",
+      "CostOnly": "已支付搭载费用",
+      "PermanentBy_one": "已用{{count}}个生物搭载载具",
+      "PermanentBy_few": "已用{{count}}个生物搭载载具",
+      "PermanentBy_many": "已用{{count}}个生物搭载载具",
+      "PermanentBy_other": "已用{{count}}个生物搭载载具",
+      "CostOnlyBy_one": "已用{{count}}个生物支付搭载费用",
+      "CostOnlyBy_few": "已用{{count}}个生物支付搭载费用",
+      "CostOnlyBy_many": "已用{{count}}个生物支付搭载费用",
+      "CostOnlyBy_other": "已用{{count}}个生物支付搭载费用"
+    },
+    "Saddled": {
+      "Permanent": "已乘驾永久物",
+      "CostOnly": "已支付乘驾费用",
+      "PermanentBy_one": "已用{{count}}个生物乘驾永久物",
+      "PermanentBy_few": "已用{{count}}个生物乘驾永久物",
+      "PermanentBy_many": "已用{{count}}个生物乘驾永久物",
+      "PermanentBy_other": "已用{{count}}个生物乘驾永久物",
+      "CostOnlyBy_one": "已用{{count}}个生物支付乘驾费用",
+      "CostOnlyBy_few": "已用{{count}}个生物支付乘驾费用",
+      "CostOnlyBy_many": "已用{{count}}个生物支付乘驾费用",
+      "CostOnlyBy_other": "已用{{count}}个生物支付乘驾费用"
+    }
+  },
   "placementOrder": {
     "title": "放置顺序",
     "top": "第1张牌将位于牌库顶。",
@@ -165,11 +258,13 @@
     "prototypeAltLabel": "以原型施放",
     "prototypeEyebrow": "原型",
     "prototypeNormalLabel": "正常施放",
-    "prototypeSubtitle": "正常施放{{name}}，或支付其原型费用，以它较小的力量、防御力和颜色施放。",
+    "prototypeSubtitle": "正常施放{{name}}，或将其作为原型咒语施放，使用较小的法术力费用、力量和防御力，并具有相应的颜色。",
     "prowlAltLabel": "以伺机施放",
     "prowlEyebrow": "伺机",
     "prowlNormalLabel": "正常施放",
     "prowlSubtitle": "正常施放{{name}}，或支付其伺机费用（因本回合中有符合条件的生物对牌手造成战斗伤害而可用）。",
+    "resolutionBaseManaCost": "基础法术力费用：",
+    "resolutionTotalNote": "费用增加或减少可能会改变你支付的总费用。",
     "spectacleAltLabel": "以揭幕施放",
     "spectacleEyebrow": "揭幕",
     "spectacleNormalLabel": "正常施放",
@@ -239,6 +334,8 @@
     "assignedBadge": "已分配",
     "attackAll": "全部攻击",
     "attackWith_one": "以{{count}}个生物攻击<name/>",
+    "attackWith_few": "以{{count}}个生物攻击<name/>",
+    "attackWith_many": "以{{count}}个生物攻击<name/>",
     "attackWith_other": "以{{count}}个生物攻击<name/>",
     "attackersColumn": "攻击者",
     "battleTarget": "{{name}}（战役）",
@@ -309,8 +406,12 @@
     "experienceAriaLabel_other": "{{count}}个经验指示物",
     "experienceTooltip": "经验指示物：{{count}}\n经验指示物是牌手指示物，牌张异能以其数量来决定效应的规模。",
     "initiative": "先制",
+    "initiativeAnnouncement": "{{name}}拥有先制。",
+    "initiativeAnnouncementSelf": "你拥有先制。",
     "initiativeTooltip": "拥有先制 —— 在维持开始时深入地城",
     "monarch": "君主",
+    "monarchAnnouncement": "{{name}}现在是君主。",
+    "monarchAnnouncementSelf": "你现在是君主。",
     "monarchTooltip": "君主 —— 在回合结束时额外抓一张牌",
     "noRingBearer": "无",
     "noRingBearerTooltip": "无持戒人",
@@ -912,6 +1013,10 @@
       "subtitleChooseCount": "选择{{count}}张牌",
       "subtitleReveal": "选择一张牌展示，或拒绝",
       "subtitleRevealAnyNumber": "选择任意数量的牌展示",
+      "subtitleRevealCount_one": "选择{{count}}张牌展示",
+      "subtitleRevealCount_few": "选择{{count}}张牌展示",
+      "subtitleRevealCount_many": "选择{{count}}张牌展示",
+      "subtitleRevealCount_other": "选择{{count}}张牌展示",
       "titleOpponentHand": "对手的手牌",
       "titleReveal": "从手牌展示"
     },
@@ -1546,7 +1651,8 @@
     "title": "分配{{total}}{{unit}}",
     "unitCounter": "个{{counter}}指示物",
     "unitDamage": "点伤害",
-    "unitLife": "点生命"
+    "unitLife": "点生命",
+    "unitPrevention": "点伤害防止"
   },
   "dungeonChoice": {
     "roomSubtitle": "在{{name}}中前进",
@@ -2247,7 +2353,9 @@
     "confirmBudget": "确认（{{spent}}/{{budget}} {P}）",
     "eyebrowAbility": "异能模式",
     "eyebrowSpell": "咒语模式",
-    "subtitle": "选择要应用的一项或多项模式。"
+    "subtitle": "选择要应用的一项或多项模式。",
+    "noLegalTargets": "（没有合法的目标）",
+    "unavailable": "（不可选择）"
   },
   "mutateMerge": {
     "bottom": "在下方",
@@ -2579,6 +2687,13 @@
       "lookAtTopPlayer_many": "检视{{player}}牌库顶的{{count}}张牌",
       "lookAtTopPlayer_other": "检视{{player}}牌库顶的{{count}}张牌"
     },
+    "searchQuestion": "搜寻你的牌库吗？",
+    "searchPlayerQuestion": "搜寻{{player}}的牌库吗？",
+    "searchBasicQuestion": "从你的牌库中搜寻一张基本地吗？",
+    "searchBasicPlayerQuestion": "从{{player}}的牌库中搜寻一张基本地吗？",
+    "search": "搜寻你的牌库",
+    "searchPlayer": "搜寻{{player}}的牌库",
+    "dontSearch": "不搜寻",
     "shuffleQuestion": "洗你的牌库吗？",
     "shufflePlayerQuestion": "洗{{player}}的牌库吗？",
     "keepOrder": "保留此顺序",
@@ -3148,6 +3263,8 @@
   },
   "status": {
     "reason": {
+      "openingBid": "正在选择起拍价",
+      "bidding": "正在出价（最高价：{{amount}}）",
       "assigningDamage": "分配战斗伤害",
       "choosingTargets": "选择目标",
       "declareAttackers": "宣告攻击者",
@@ -3164,6 +3281,8 @@
       "thinking": "决策中"
     },
     "seat": {
+      "openingBid": "正在选择起拍价",
+      "bidding": "正在出价（最高价：{{amount}}）",
       "assigningDamage": "分配伤害",
       "choosingTargets": "选择目标",
       "declareAttackers": "宣告攻击者",
@@ -3299,6 +3418,17 @@
     "reportTitle": "未处理的 WaitingFor：{{type}}",
     "reportWhatHappened": "**发生了什么**\n_简要描述你当时在做什么_\n\n**诊断信息**\n```\n{{diagnostic}}\n```",
     "title": "需要你操作，但界面缺失"
+  },
+  "auctionBid": {
+    "title": "生命竞拍",
+    "opening": "选择你的起拍价",
+    "substitute": "为{{player}}选择起拍价",
+    "high": "最高出价：{{amount}}（{{player}}）",
+    "outstanding": "仍需回应：{{players}}",
+    "minimum": "出价至少为{{min}}",
+    "cannotRaise": "无法再加价。",
+    "bid": "出价",
+    "decline": "放弃加价"
   },
   "voteChoice": {
     "subjectName": "牌手 {{number}}",

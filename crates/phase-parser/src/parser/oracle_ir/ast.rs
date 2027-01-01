@@ -11,7 +11,7 @@ use crate::types::ability::{
     DoorLockOp, Duration, Effect, EffectScope, FaceDownProfile, ForceBlockAttackerRef,
     GuardReading, LibraryInstructionActor, LibraryPosition, ManaProduction, ManaSpendRestriction,
     ManaTargetRole, ModalSelectionConstraint, OutsideGameSourcePool, PlayerFilter, PtStat, PtValue,
-    QuantityExpr, SearchDestinationSplit, SearchSelectionConstraint,
+    QuantityExpr, SearchDestinationSplit, SearchSelectionConstraint, SearchZoneSelection,
     SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition, SubAbilityLink,
     TargetFilter, ThisWayCause, TokenAttackDestination, UnloweredGuard,
 };
@@ -245,10 +245,9 @@ pub(crate) struct SearchLibraryDetails {
     /// CR 115.1c + CR 608.2c: Printed target used only as a reference for
     /// search filters like "with the same name as target creature".
     pub(crate) reference_target: Option<TargetFilter>,
-    /// CR 701.23a + CR 107.1: "a X card and a Y card" — additional filters, each
-    /// producing its own independent search. The primary filter is `filter`;
-    /// each `extra_filters` entry becomes a chained `SearchLibrary` sub-ability.
-    /// Empty for the common single-filter case.
+    /// CR 701.23a + CR 608.2d: the descriptions after the first in "a X card
+    /// and a Y card" or "a X card and/or a Y card". Empty for the common
+    /// single-filter case.
     pub(crate) extra_filters: Vec<TargetFilter>,
     /// CR 701.23a + CR 701.18a: Destination zone scanned from the imperative
     /// text. Populated only when `extra_filters` is non-empty — used by the
@@ -278,7 +277,11 @@ pub(crate) enum SearchZoneList {
     /// Two or more searchable zones, deduplicated in canonical order
     /// (Graveyard, Hand, Library) — "search your graveyard, hand, and/or
     /// library for …".
-    Zones(Vec<Zone>),
+    Zones {
+        zones: Vec<Zone>,
+        /// CR 608.2d: whether the list is joined by "and/or".
+        selection: SearchZoneSelection,
+    },
     /// A zone list the engine can't represent: a list leg outside the zone
     /// vocabulary ("library, graveyard, and/or outside the game"), or a zone
     /// that can't be searched. Searching only the readable zones would drop the
@@ -1891,9 +1894,9 @@ pub(crate) enum SearchCreationImperativeAst {
         /// CR 115.1c + CR 608.2c: Printed target used only as a reference for
         /// search filters like "with the same name as target creature".
         reference_target: Option<TargetFilter>,
-        /// CR 701.23a + CR 107.1: Dual/N-way search — "a X card and a Y card".
-        /// Each entry is an additional independent library search chained after
-        /// the primary `filter`. Empty for the common single-filter case.
+        /// CR 701.23a + CR 608.2d: the descriptions after the first in "a X card
+        /// and a Y card" or "a X card and/or a Y card". Empty for the common
+        /// single-filter case.
         extra_filters: Vec<TargetFilter>,
         /// CR 701.23a + CR 701.18a: Destination zone for each found card in a
         /// multi-filter chain. Ignored when `extra_filters` is empty.
@@ -1908,6 +1911,8 @@ pub(crate) enum SearchCreationImperativeAst {
         /// CR 701.23a: Zones searched. `[Library]` for ordinary tutors;
         /// `[Graveyard, Hand, Library]` for God-Pharaoh's-Gift-class cards.
         source_zones: Vec<Zone>,
+        /// CR 608.2d: whether the searcher chooses among `source_zones`.
+        zone_selection: SearchZoneSelection,
     },
     SearchOutsideGame {
         filter: TargetFilter,
@@ -3827,6 +3832,7 @@ pub(crate) fn duration_governs(effect: &Effect) -> bool {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile

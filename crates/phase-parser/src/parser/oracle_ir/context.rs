@@ -16,6 +16,24 @@ use crate::types::card_type::CoreType;
 use crate::types::identifiers::TrackedSetId;
 use crate::types::zones::Zone;
 
+/// CR 608.2c: the plural object population named by a following
+/// `"each of those <objects> deals damage ..."` clause (Alpha Brawl,
+/// Living Inferno, Polukranos, World Eater, Ravenous Gigantotherium).
+/// Seeded per chunk from the nearest ungated earlier clause; never serialized.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluralDamageSourceAntecedent {
+    /// Nearest ungated clause is a broadcast mass-damage instruction
+    /// (`Effect::DamageAll` whose target is a non-tracked-set broadcast
+    /// population): the runtime snapshots its matching objects pre-damage
+    /// into the chain tracked set (`TrackedSetId(0)`).
+    MassDamageTrackedSet,
+    /// Nearest ungated clause announces multi-target creature targets
+    /// (`multi_target.is_some()` and every announced slot names a creature)
+    /// with no nested `sub_ability`: Clause 2 reads those legal announced
+    /// targets through `TargetFilter::ParentTarget`.
+    AnnouncedObjectTargets,
+}
+
 /// CR 608.2d + CR 115.10a: who makes the bare choices of the clause being
 /// lowered, when that is not proven to be the ability's controller. `TargetOnly`'s
 /// resolution-time chooser prompts only the controller, so a bare choice owned by
@@ -133,8 +151,8 @@ pub(crate) struct PlayerAntecedents {
     pub relative_opponent: Option<RelativeOpponent>,
     /// The referent of "its controller" / "their controller".
     pub object_controller: Option<ControllerRef>,
-    /// CR 608.2k + CR 608.2c: the object a possessive-pronoun characteristic
-    /// ("its power") in a where-X definition names — the characteristic twin of
+    /// CR 608.2k + CR 608.2c: the object a pronoun names in a where-X or for-each
+    /// count ("its power", "counters on it") — the characteristic twin of
     /// `object_controller`; `None` keeps the `Source` default.
     pub characteristic_pronoun_owner: Option<ObjectScope>,
 }
@@ -1078,6 +1096,11 @@ pub struct ParseContext {
     /// CR 109.4 + CR 115.1: Relative-player scope for "that player controls"
     /// resolution inside trigger effects. Replaces thread-local oracle_target_scope.
     pub relative_player_scope: Option<ControllerRef>,
+    /// CR 506.2 + CR 508.3d: the referent of "the attacking player" that a
+    /// trigger head naming an attacking actor ("whenever a player attacks")
+    /// establishes — the player who declared the attack. `None` keeps the
+    /// event-context reading (Contested Game Ball's damage head).
+    pub attacking_player_ref: Option<TargetFilter>,
     /// CR 110.2a: the player instructed to put an object onto the battlefield
     /// when no control clause is printed. None keeps each object's owner.
     pub instructed_entry_controller: Option<ControllerRef>,
@@ -1654,6 +1677,11 @@ pub struct ParseContext {
     /// because recursive parser branches copy the context. Seeded per chunk
     /// from the chain; `None` on every standalone parse.
     pub chain_nearest_recorded_set: Option<TrackedSetId>,
+    /// CR 608.2c: plural object antecedent for `"each of those <objects> deals
+    /// damage ..."`, seeded per chunk from the nearest ungated earlier clause
+    /// (`chain_plural_damage_source_antecedent`). Cleared on independent and
+    /// delayed trigger bodies; `None` on standalone parses.
+    pub chain_plural_damage_source: Option<PluralDamageSourceAntecedent>,
     /// CR 608.2c: the object set the NEAREST earlier clause of this chain acts on,
     /// when that clause's direct operand is the chain's tracked set ("Untap those
     /// creatures" → `TrackedSet`). A following bare "they" that a continuous
@@ -1664,7 +1692,7 @@ pub struct ParseContext {
     /// CR 608.2c + CR 701.26a/b: the population filter of the NEAREST earlier
     /// clause of this chain when that clause is a mass tap/untap
     /// (`SetTapState { scope: All }`), the instruction whose selection the
-    /// runtime snapshots before it acts (`tap_untap::selection_before_resolution`)
+    /// runtime snapshots before it acts (`effects::selection_before_resolution`)
     /// and publishes to a following grant on `ParentTarget`. A bare "it" that is
     /// the affected object of the next instruction names each object of that
     /// selection (Triton Tactics: "tap each creature … and it doesn't untap …").
@@ -1741,7 +1769,7 @@ pub struct ParseContext {
     /// Whether earlier instructions in this trigger body declared an object target.
     pub prior_trigger_body_object_target: PriorTriggerBodyTargets,
     /// CR 608.2k: the owner a possessive PRONOUN ("its"/"his"/"her"/"their")
-    /// characteristic binds to while this context is active. Set ONLY by
+    /// characteristic, or "counters on it", binds to while this context is active. Set ONLY by
     /// quantity interpreters parsing a clause whose subject position is known:
     /// the explicit owner of `parse_where_x_quantity_expression_with_owner`
     /// (boon-granted "it"/"that" perpetual tails, where the pronoun names the
@@ -1750,7 +1778,7 @@ pub struct ParseContext {
     /// trigger body whose "it" names the trigger event's object). `None` (the
     /// default every other caller carries) preserves the long-standing `Source`
     /// binding. Explicit self-references ("~'s",
-    /// "this creature's") NEVER consult this field — only the four genuinely
+    /// "this creature's") NEVER consult this field — only the genuinely
     /// anaphoric pronoun surfaces do.
     pub characteristic_pronoun_owner: Option<ObjectScope>,
 }
@@ -1860,6 +1888,7 @@ impl ParseContext {
         Self {
             life_gain_player: self.life_gain_player.clone(),
             relative_player_scope: self.relative_player_scope.clone(),
+            attacking_player_ref: self.attacking_player_ref.clone(),
             relative_opponent_scope: self.relative_opponent_scope,
             plural_opponent_antecedent: self.plural_opponent_antecedent,
             declared_player_scope: self.declared_player_scope.clone(),
@@ -1933,6 +1962,7 @@ impl ParseContext {
             trigger_condition_objects: TriggerConditionObjects::Unestablished,
             relative_opponent_scope: None,
             plural_opponent_antecedent: None,
+            chain_plural_damage_source: None,
             departure_subject_noun: None,
             demonstrative_object_ref: self
                 .demonstrative_object_ref
@@ -1967,6 +1997,7 @@ impl ParseContext {
         self.trigger_condition_objects = TriggerConditionObjects::Unestablished;
         self.relative_opponent_scope = None;
         self.plural_opponent_antecedent = None;
+        self.chain_plural_damage_source = None;
         self.departure_subject_noun = None;
         if matches!(
             self.demonstrative_object_ref.as_deref(),

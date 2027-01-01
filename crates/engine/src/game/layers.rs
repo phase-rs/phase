@@ -782,7 +782,7 @@ fn permission_duration_expires_at(
         Duration::UntilEndOfNextTurnOf { .. } => false,
         // CR 611.2a: the granted-turn window is never a seam expiry; the
         // bound turn's end and both skip sites retire it (`turns.rs`).
-        Duration::UntilEndOfGrantedTurn { .. } => false,
+        Duration::UntilEndOfGrantedTurn { .. } | Duration::UntilEndOfAddedCombat { .. } => false,
         Duration::UntilNextStepOf { step, player } => {
             PermissionSeam::for_step(*step) == Some(seam)
                 && permission_scope_selects(player, keyed, active_player)
@@ -878,7 +878,7 @@ pub(crate) fn casting_permission_duration_is_enforceable(
         Duration::UntilEvent { .. } => false,
         // CR 611.2a: the granted-turn window is unrepresentable on a casting
         // permission — refused, fail-closed.
-        Duration::UntilEndOfGrantedTurn { .. } => false,
+        Duration::UntilEndOfGrantedTurn { .. } | Duration::UntilEndOfAddedCombat { .. } => false,
     }
 }
 
@@ -1028,12 +1028,19 @@ pub fn prune_upkeep_step_casting_permissions(state: &mut GameState, active_playe
     prune_casting_permissions_at(state, PermissionSeam::UpkeepStep, Some(active_player));
 }
 
-/// Remove transient `UntilNextTurnOf { Controller }` effects whose controller's
-/// turn is starting. Called at the start of the active player's turn — the
-/// untap step that begins it, never one an effect adds — per CR 611.2a.
+/// CR 611.2a: Remove transient `UntilNextTurnOf` effects whose deadline is
+/// the start of the upcoming turn — `Controller` when the effect's controller's
+/// turn is starting, and the resolution-time `SpecificPlayer { id }` snapshot
+/// when that player's turn is starting. Called from
+/// `turns.rs::finish_enter_phase` at natural entry to the Untap phase, after
+/// the outgoing cleanup step's unspent mana has emptied (CR 500.5) and
+/// including after a paused drain, so a skipped untap step still ends them
+/// (CR 500.11). A step an effect adds (CR 500.8–500.10) begins no turn.
 ///
-/// Also clears `goaded_by` entries for the active player on all battlefield objects,
-/// per CR 701.15a: goad expires at the beginning of the goading player's next turn.
+/// CR 514.2 + CR 611.2a: also arms `UntilEndOfNextTurnOf` effects when their
+/// player's turn begins (rewriting to `UntilEndOfTurn`) and clears
+/// `goaded_by`/`detained_by` entries for the active player, per CR 701.15a /
+/// CR 701.35a (goad/detain expire at the beginning of that player's next turn).
 pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: PlayerId) {
     // CR 805.4: on shared team turns the whole team takes the turn that begins,
     // so it is every member's "your next turn", not only `active_player`'s.
@@ -1075,13 +1082,18 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
         }
     });
 
-    state.retire_and_journal_continuous_effects(|state, e| {
-        matches!(
-            e.duration,
-            Duration::UntilNextTurnOf {
-                player: PlayerScope::Controller
-            }
-        ) && is_their_turn(state, e.controller)
+    state.retire_and_journal_continuous_effects(|state, e| match e.duration {
+        // CR 611.2a: "until your next turn" reads the effect's own controller.
+        Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller,
+        } => is_their_turn(state, e.controller),
+        // CR 611.2a + CR 109.4 + CR 805.4: a target-scoped deadline snapshot
+        // installed by `lower_target_scoped_duration` names the player (or the
+        // shared team on their turn) whose turn start ends it.
+        Duration::UntilNextTurnOf {
+            player: PlayerScope::SpecificPlayer { id },
+        } => is_their_turn(state, id),
+        _ => false,
     });
 
     // CR 701.15a: Goad expires at the goading player's next turn. Clear goaded_by entries
@@ -1100,16 +1112,29 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
 /// turn they would have taken begins, and so does "until the end of your next
 /// turn", which has no turn to run through. Called as turn order passes that
 /// player's seat or, on shared team turns, as their team's next turn begins.
+///
+/// CR 800.4m: both the `Controller` shape (keyed on the effect's own
+/// controller) and the `SpecificPlayer { id }` snapshot (keyed on the named
+/// player regardless of who controls the effect) are retired for both
+/// `UntilNextTurnOf` and `UntilEndOfNextTurnOf` when that player departs.
 pub fn prune_departed_player_turn_durations(state: &mut GameState, departed: PlayerId) {
-    state.retire_and_journal_continuous_effects(|_, e| {
-        matches!(
-            e.duration,
-            Duration::UntilNextTurnOf {
-                player: PlayerScope::Controller
-            } | Duration::UntilEndOfNextTurnOf {
-                player: PlayerScope::Controller
-            }
-        ) && e.controller == departed
+    state.retire_and_journal_continuous_effects(|_, e| match e.duration {
+        Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller,
+        }
+        | Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::Controller,
+        } => e.controller == departed,
+        // CR 800.4m: a duration that names the departed player as "that
+        // player's next turn" ends when their turn would have begun, even
+        // though another player controls the effect.
+        Duration::UntilNextTurnOf {
+            player: PlayerScope::SpecificPlayer { id },
+        }
+        | Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::SpecificPlayer { id },
+        } => id == departed,
+        _ => false,
     });
 }
 
@@ -1273,7 +1298,7 @@ pub(crate) fn prune_lapsed_host_bound_casting_permissions(state: &mut GameState)
     // collect the lapsed identities first and mutate afterwards — the same
     // read/mutate split as `prune_lapsed_controller_controls_source`.
     let mut lapsed: Vec<(ObjectId, usize)> = Vec::new();
-    for (obj_id, obj) in state.objects.iter() {
+    for (obj_id, obj) in state.objects.walk_candidates() {
         for (idx, p) in obj.casting_permissions.iter().enumerate() {
             let lifetime = p.lifetime();
             let (Some(duration), Some(source)) = (lifetime.duration, lifetime.source_id) else {
@@ -1318,6 +1343,7 @@ pub(crate) fn prune_lapsed_host_bound_casting_permissions(state: &mut GameState)
                 | Duration::UntilEndOfCombat
                 | Duration::UntilNextTurnOf { .. }
                 | Duration::UntilEndOfNextTurnOf { .. }
+                | Duration::UntilEndOfAddedCombat { .. }
                 | Duration::UntilEndOfGrantedTurn { .. }
                 | Duration::UntilNextStepOf { .. }
                 | Duration::ForAsLongAs { .. }
@@ -1436,7 +1462,7 @@ pub(crate) fn prune_lapsed_controller_controls_source(state: &mut GameState) {
     let stored_face_cleanup = state.stored_face_cleanup_rules;
 
     // READ pass.
-    for (host_id, obj) in state.objects.iter() {
+    for (host_id, obj) in state.objects.walk_candidates() {
         let mut host_has_lapsed = false;
         let mut scan = |def: &crate::types::ability::ReplacementDefinition| {
             if let Some(ReplacementCondition::ControllerControlsSource { source, controller }) =
@@ -3637,10 +3663,10 @@ fn record_active_effect_collection() {
     ACTIVE_EFFECT_COLLECTION_COUNT.with(|count| count.set(count.get() + 1));
 }
 
-// Test-only counter of walks of `state.objects` for static sources outside the
+// Test-only counter of scans of `state.objects` for static sources outside the
 // battlefield and command zone (`off_zone_static_effect_source_candidates`).
-// Each walk visits every object in every library, hand, graveyard and exile, so
-// it is the unit an off-zone keyword scope's shared source list saves.
+// Each scan opens every walk candidate of the object map, so it is the unit an
+// off-zone keyword scope's shared source list saves.
 // Thread-local for the same reason as its siblings.
 #[cfg(test)]
 thread_local! {
@@ -5175,6 +5201,7 @@ fn filter_node_reads_zone(node: FilterGrammarNode<'_>, zone: Zone) -> bool {
             PlayerFilter::OpponentDealtDamage { .. }
             | PlayerFilter::AllExcept { .. }
             | PlayerFilter::AnyOf { .. }
+            | PlayerFilter::AllOf { .. }
             | PlayerFilter::TrackedSetPossessor { .. }
             | PlayerFilter::Controller
             | PlayerFilter::Opponent
@@ -5184,6 +5211,7 @@ fn filter_node_reads_zone(node: FilterGrammarNode<'_>, zone: Zone) -> bool {
             | PlayerFilter::HasLostTheGame
             | PlayerFilter::OpponentAttacked { .. }
             | PlayerFilter::OpponentAttackingEnchantedPlayer
+            | PlayerFilter::BeingAttacked
             | PlayerFilter::All
             | PlayerFilter::HighestSpeed
             | PlayerFilter::ZoneChangedThisWay
@@ -5427,7 +5455,7 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         | QuantityRef::CommanderManaValue { .. }
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -5771,7 +5799,7 @@ fn quantity_ref_reads_player_state(
         } => dimension == LayerInvalidationDimension::LifeTotal,
         // CR 122.1 + CR 107.14: player counters, energy included, are player state.
         QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::EnergyPaidOrLostThisTurn => {
             dimension == LayerInvalidationDimension::PlayerCounters
         }
@@ -5975,8 +6003,8 @@ fn player_filter_reads_player_state(
         PlayerFilter::AllExcept { exclude, .. } => {
             player_filter_reads_player_state(exclude, dimension)
         }
-        // CR 102.1 + CR 608.2c: the union reads what any member reads.
-        PlayerFilter::AnyOf { filters } => filters
+        // CR 102.1 + CR 608.2c: a union or intersection reads what any member reads.
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => filters
             .iter()
             .any(|pf| player_filter_reads_player_state(pf, dimension)),
         // CR 109.4 + CR 109.5: controls-count routes its object `filter` and its
@@ -6005,6 +6033,7 @@ fn player_filter_reads_player_state(
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::ZoneChangedThisWay
         | PlayerFilter::PerformedActionThisWay { .. }
@@ -9237,8 +9266,8 @@ fn gather_ring_emblem_continuous_effects(
 }
 
 /// The objects outside the battlefield and command zone that can be static
-/// effect sources (CR 113.6b opt-in zones, CR 604.3 CDAs), as one walk of one
-/// state's object map found them, in that walk's visit order. Built only by
+/// effect sources (CR 113.6b opt-in zones, CR 604.3 CDAs), as one scan of one
+/// state's walk candidates found them, in that scan's visit order. Built only by
 /// [`OffZoneStaticSourceIds::scan`]; valid only for the state it was scanned
 /// from, and only while that state is unchanged. The list holds no borrow of
 /// that state, and its recorded address confirms only that a read is against
@@ -9255,7 +9284,8 @@ pub(crate) struct OffZoneStaticSourceIds {
 }
 
 impl OffZoneStaticSourceIds {
-    /// Walks `state`'s object map once for the off-zone static-effect sources.
+    /// Scans `state`'s walk candidates once for the off-zone static-effect
+    /// sources.
     pub(crate) fn scan(state: &GameState) -> Self {
         Self {
             ids: off_zone_static_effect_source_candidates(state)
@@ -9270,7 +9300,7 @@ impl OffZoneStaticSourceIds {
 /// command zone.
 #[derive(Clone, Copy)]
 pub(crate) enum OffZoneStaticSources<'a> {
-    /// Walk the object map for them.
+    /// Look for them among the object map's walk candidates.
     Scan,
     /// Read them from a scan of this same, unchanged state.
     Known(&'a OffZoneStaticSourceIds),
@@ -9281,7 +9311,7 @@ pub(crate) enum OffZoneStaticSources<'a> {
 /// are empty, a direct scan of both zones that visits every battlefield object
 /// and every command-zone object `object_sources_static_from_command_zone`
 /// admits, skipping phased-out battlefield objects either way (CR 702.26b);
-/// then the off-zone sources found by walking the object map.
+/// then the off-zone sources found among the object map's walk candidates.
 pub(crate) fn for_each_static_effect_source(
     state: &GameState,
     visit: impl FnMut(&GameState, &crate::game::game_object::GameObject),
@@ -9384,7 +9414,7 @@ fn for_each_static_effect_source_from(
     // (CR 604.3) rather than through an opt-in `active_zones` list.
     // `active_continuous_effects_from_static_definitions` applies the
     // zone-of-function gate per-static (including the CDA all-zones rule via
-    // `static_functions_in_zone`), so scanning every object outside the
+    // `static_functions_in_zone`), so visiting every such source outside the
     // battlefield / command-zone passes already covered above is safe:
     // battlefield-default statics filter themselves out.
     match off_zone {
@@ -9410,8 +9440,8 @@ fn for_each_static_effect_source_from(
     }
 }
 
-/// The one walk of `state`'s object map for off-zone static-effect sources, in
-/// map order. Both [`OffZoneStaticSources`] strategies come from it.
+/// The one scan of `state`'s walk candidates for off-zone static-effect
+/// sources, in map order. Both [`OffZoneStaticSources`] strategies come from it.
 fn off_zone_static_effect_source_candidates(
     state: &GameState,
 ) -> impl Iterator<Item = &crate::game::game_object::GameObject> {
@@ -9419,7 +9449,8 @@ fn off_zone_static_effect_source_candidates(
     record_off_zone_static_source_scan();
     state
         .objects
-        .values()
+        .walk_candidates()
+        .map(|(_, obj)| obj)
         .filter(|obj| is_off_zone_static_effect_source(obj))
 }
 
@@ -9427,7 +9458,7 @@ fn off_zone_static_effect_source_candidates(
 /// arm of [`for_each_static_effect_source`] visits. Reads only the object's
 /// zone, phasing and static definitions, never a filter or condition, so the
 /// answer is a pure function of the object.
-fn is_off_zone_static_effect_source(obj: &crate::game::game_object::GameObject) -> bool {
+pub(crate) fn is_off_zone_static_effect_source(obj: &crate::game::game_object::GameObject) -> bool {
     // Battlefield objects were already processed above (phased-out gate
     // included). Command-zone sources (emblems, face-up conspiracies, active
     // planes/phenomena, and any other object with a CDA or a static that
@@ -10704,10 +10735,14 @@ pub(crate) fn transient_effect_is_live(state: &GameState, tce: &TransientContinu
     transient_effect_passes_other_gates(state, tce)
         && transient_duration_holds(state, tce)
         && host_bound_duration_holds(state, &tce.duration, tce.source_id, tce.controller)
-        && granted_turn_duration_window_holds(state, &tce.duration)
 }
 
 fn transient_effect_passes_other_gates(state: &GameState, tce: &TransientContinuousEffect) -> bool {
+    // CR 611.2a: schedule identity is independent of derived characteristics,
+    // so it can gate the layer pass itself as well as settled-board reads.
+    if !identity_window_holds(state, &tce.duration) {
+        return false;
+    }
     // CR 400.7: a recipient that has changed zones is a new object, so a
     // continuous effect tied to its prior incarnation cannot keep applying.
     if let Some(recipient) = tce.affected_recipient {
@@ -10936,13 +10971,14 @@ fn transient_duration_condition(tce: &TransientContinuousEffect) -> Option<&Stat
 ///   own CR 611.3a gate riding along on the transient
 ///   (`effects/counter.rs::apply_source_static`).
 ///
-/// [`transient_effect_is_live`] consults this pair plus four gates that sit
-/// outside this iterator and outside [`live_characteristic_reads`]. Three read
-/// no layer-writable characteristic at all — the CR 400.7
+/// [`transient_effect_is_live`] consults this pair plus five gates that sit
+/// outside this iterator and outside [`live_characteristic_reads`]. Four read
+/// no layer-writable characteristic at all — the CR 611.2a named turn or
+/// combat ([`identity_window_holds`]), the CR 400.7
 /// recipient-incarnation check, the host source-zone check
 /// (`ends_when_host_leaves_play`) and the CR 702.26f `WhileHostOnBattlefield`
-/// phased-in check — because a zone, identity or phasing change is not
-/// something layers 1-7 can write. The fourth, the CR 611.2b
+/// phased-in check — because a schedule, zone, identity or phasing change is
+/// not something layers 1-7 can write. The fifth, the CR 611.2b
 /// `WhileControllingHost` control gate, does read one (the source's
 /// controller, layer 2) and is still not registered here: it is answered only
 /// on the settled board, where `prune_lapsed_host_bound_effects` REMOVES the
@@ -11013,12 +11049,13 @@ pub(crate) fn granted_turn_window_holds(state: &GameState, turn: Option<ExtraTur
     turn.is_some_and(|bound| state.current_extra_turn == Some(bound))
 }
 
-/// CR 611.2a + CR 500.7: whether a transient effect's granted-turn duration
-/// still holds. Every other duration holds here — this predicate answers only
-/// the granted-turn window.
-pub(crate) fn granted_turn_duration_window_holds(state: &GameState, duration: &Duration) -> bool {
+/// CR 611.2a + CR 500.7 + CR 500.8: a named turn or phase must be in progress.
+pub(crate) fn identity_window_holds(state: &GameState, duration: &Duration) -> bool {
     match duration {
         Duration::UntilEndOfGrantedTurn { turn } => granted_turn_window_holds(state, *turn),
+        Duration::UntilEndOfAddedCombat { entry } => {
+            entry.is_some() && state.current_added_combat == *entry
+        }
         _ => true,
     }
 }
@@ -11062,6 +11099,7 @@ fn host_bound_duration_holds(
         | Duration::UntilEndOfCombat
         | Duration::UntilNextTurnOf { .. }
         | Duration::UntilEndOfNextTurnOf { .. }
+        | Duration::UntilEndOfAddedCombat { .. }
         | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::UntilNextStepOf { .. }
         // CR 611.2b: `transient_duration_holds` owns this reading.
@@ -11295,6 +11333,16 @@ fn is_combat_assignment_rule_modification(modification: &ContinuousModification)
     )
 }
 
+/// CR 613.11: Whether some static of `object` modifies how combat damage is
+/// assigned, whether or not that static functions now.
+pub(crate) fn has_combat_assignment_rule_static(object: &GameObject) -> bool {
+    object.static_definitions.iter_all().any(|def| {
+        def.modifications
+            .iter()
+            .any(is_combat_assignment_rule_modification)
+    })
+}
+
 fn apply_combat_assignment_rule_effects(state: &mut GameState) {
     apply_combat_assignment_rule_effects_filtered(state, None);
 }
@@ -11418,8 +11466,10 @@ fn collect_active_combat_assignment_rule_effects(
 ) -> Vec<ActiveCombatAssignmentRuleEffect> {
     let mut effects = state
         .objects
-        .values()
-        .flat_map(active_combat_assignment_rule_effects_from_static_definitions)
+        .walk_candidates()
+        .flat_map(|(_, source)| {
+            active_combat_assignment_rule_effects_from_static_definitions(source)
+        })
         .collect();
 
     collect_transient_combat_assignment_rule_effects(state, &mut effects);
@@ -17279,6 +17329,285 @@ mod tests {
             "the snapshotted player's untap step arms the window"
         );
     }
+
+    /// Installs `controller`/`duration` transient effects on a shared source
+    /// object and returns the state.
+    fn install_turn_deadlines(
+        controller: PlayerId,
+        durations: &[(PlayerId, Duration)],
+    ) -> (GameState, ObjectId) {
+        let mut state = GameState::new(FormatConfig::free_for_all(), 3, 42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            controller,
+            "Deadline Source".to_string(),
+            Zone::Battlefield,
+        );
+        for (effect_controller, duration) in durations {
+            state.add_transient_continuous_effect(
+                source,
+                *effect_controller,
+                duration.clone(),
+                TargetFilter::SpecificObject { id: source },
+                vec![ContinuousModification::AddPower { value: 1 }],
+                None,
+            );
+        }
+        (state, source)
+    }
+
+    fn remaining_turn_deadlines(state: &GameState) -> Vec<(PlayerId, Duration)> {
+        state
+            .transient_continuous_effects
+            .iter()
+            .map(|e| (e.controller, e.duration.clone()))
+            .collect()
+    }
+
+    /// CR 611.2a: `prune_until_next_turn_effects` retires an
+    /// `UntilNextTurnOf { SpecificPlayer { id } }` deadline on `id`'s turn — not
+    /// its controller's or a third player's — while the `Controller` arm keeps
+    /// reading the effect's own controller.
+    #[test]
+    fn until_next_turn_of_specific_player_retires_on_that_players_turn() {
+        let controller_deadline = Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller,
+        };
+        let p1_snapshot = Duration::UntilNextTurnOf {
+            player: PlayerScope::SpecificPlayer { id: P1 },
+        };
+        let remaining_after_pruning = |active: PlayerId| {
+            // Controller P0 `Controller` (A), controller P0 `SpecificPlayer { P1 }` (B),
+            // controller P2 `Controller` (C).
+            let (mut state, _) = install_turn_deadlines(
+                P0,
+                &[
+                    (P0, controller_deadline.clone()),
+                    (P0, p1_snapshot.clone()),
+                    (PlayerId(2), controller_deadline.clone()),
+                ],
+            );
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                3,
+                "reach guard: all three deadlines installed"
+            );
+            prune_until_next_turn_effects(&mut state, active);
+            remaining_turn_deadlines(&state)
+        };
+
+        assert_eq!(
+            remaining_after_pruning(P0),
+            vec![
+                (P0, p1_snapshot.clone()),
+                (PlayerId(2), controller_deadline.clone()),
+            ],
+            "controller P0's turn retires A (Controller) only; B and C survive"
+        );
+        assert_eq!(
+            remaining_after_pruning(PlayerId(2)),
+            vec![(P0, controller_deadline.clone()), (P0, p1_snapshot.clone())],
+            "third player P2's turn retires C (Controller) only; A and B survive"
+        );
+        assert_eq!(
+            remaining_after_pruning(P1),
+            vec![
+                (P0, controller_deadline.clone()),
+                (PlayerId(2), controller_deadline),
+            ],
+            "P1's turn retires B (SpecificPlayer {{ P1 }}) only; A and C survive"
+        );
+    }
+
+    /// CR 611.2a + CR 805.4: on shared team turns the whole team takes the turn,
+    /// so a `SpecificPlayer { id }` snapshot retires when a teammate is the
+    /// representative, while the opposing team's deadlines survive.
+    #[test]
+    fn until_next_turn_of_specific_player_retires_on_shared_team_turn() {
+        let p3 = PlayerId(3);
+        let remaining_after_pruning = |active: PlayerId| {
+            let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+            let source = create_object(
+                &mut state,
+                CardId(1),
+                P0,
+                "Deadline Source".to_string(),
+                Zone::Battlefield,
+            );
+            let durations = [
+                // A: team A's P1 snapshot held by P2, retired on team A's turn.
+                (
+                    PlayerId(2),
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: P1 },
+                    },
+                ),
+                // B: team A's P3 snapshot held by P0, survives team A's turn.
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: p3 },
+                    },
+                ),
+                // C: team A's controller deadline held by P0, retired on team A's turn.
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::Controller,
+                    },
+                ),
+                // D: team B's controller deadline held by P2, survives team A's turn.
+                (
+                    PlayerId(2),
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::Controller,
+                    },
+                ),
+            ];
+            for (controller, duration) in &durations {
+                state.add_transient_continuous_effect(
+                    source,
+                    *controller,
+                    duration.clone(),
+                    TargetFilter::SpecificObject { id: source },
+                    vec![ContinuousModification::AddPower { value: 1 }],
+                    None,
+                );
+            }
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                4,
+                "reach guard: all four deadlines installed"
+            );
+            prune_until_next_turn_effects(&mut state, active);
+            remaining_turn_deadlines(&state)
+        };
+
+        assert_eq!(
+            remaining_after_pruning(P0),
+            vec![
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: p3 }
+                    }
+                ),
+                (
+                    PlayerId(2),
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::Controller
+                    }
+                ),
+            ],
+            "team A's turn retires A (P1 snapshot on the shared team) and C (team A controller)"
+        );
+        assert_eq!(
+            remaining_after_pruning(PlayerId(2)),
+            vec![
+                (
+                    PlayerId(2),
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: P1 }
+                    }
+                ),
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::Controller
+                    }
+                ),
+            ],
+            "team B's turn retires B (P3 snapshot on the shared team) and D (team B controller)"
+        );
+    }
+
+    /// CR 800.4m: `prune_departed_player_turn_durations` retires both duration
+    /// variants with `SpecificPlayer { id }` when `id` departs, independently of
+    /// who controls the effect, and controller-keyed deadlines of the departed
+    /// player; a departed controller's deadline for a living named player
+    /// survives.
+    #[test]
+    fn prune_departed_player_turn_durations_retires_specific_player_deadlines() {
+        let (mut state, _) = install_turn_deadlines(
+            P0,
+            &[
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: P1 },
+                    },
+                ),
+                (
+                    P0,
+                    Duration::UntilEndOfNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: P1 },
+                    },
+                ),
+                (
+                    P1,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::Controller,
+                    },
+                ),
+                (
+                    P1,
+                    Duration::UntilEndOfNextTurnOf {
+                        player: PlayerScope::Controller,
+                    },
+                ),
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: PlayerId(2) },
+                    },
+                ),
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::Controller,
+                    },
+                ),
+                (
+                    P1,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: PlayerId(2) },
+                    },
+                ),
+            ],
+        );
+        assert_eq!(
+            state.transient_continuous_effects.len(),
+            7,
+            "reach guard: all seven deadlines installed"
+        );
+        prune_departed_player_turn_durations(&mut state, P1);
+        assert_eq!(
+            remaining_turn_deadlines(&state),
+            vec![
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: PlayerId(2) }
+                    }
+                ),
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::Controller
+                    }
+                ),
+                (
+                    P1,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: PlayerId(2) }
+                    }
+                ),
+            ],
+            "departed P1 retires both P1-named snapshots and P1's controller deadlines; \
+             P2 snapshots and P0's controller deadline survive"
+        );
+    }
     use super::*;
     use crate::game::effects::attach::attach_to;
     use crate::game::elimination::eliminate_player;
@@ -17297,10 +17626,12 @@ mod tests {
         ChosenSubtypeKind, CommanderOwnership, Comparator, ContinuousModification, ControllerRef,
         CountScope, DamageChannel, DamageKindFilter, Duration, Effect, FilterProp, ManaProduction,
         ObjectScope, PlayerFilter, PlayerRelation, PlayerScope, PtStat, PtValueScope, QuantityExpr,
-        QuantityRef, ReplacementDefinition, SacrificeCost, SharedQuality, SharedQualityRelation,
-        StaticCondition, StaticDefinition, TargetFilter, TextSubstitution, TextSubstitutionSpec,
-        TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter, ZoneRef,
+        QuantityRef, ReplacementCondition, ReplacementDefinition, SacrificeCost, SharedQuality,
+        SharedQualityRelation, StaticCondition, StaticDefinition, TargetFilter, TextSubstitution,
+        TextSubstitutionSpec, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
+        ZoneRef,
     };
+    use crate::types::actions::GameAction;
     use crate::types::card_type::{CoreType, Supertype};
     use crate::types::counter::{CounterMatch, CounterType};
     use crate::types::format::FormatConfig;
@@ -17308,6 +17639,7 @@ mod tests {
     use crate::types::identifiers::CardId;
     use crate::types::keywords::Keyword;
     use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
+    use crate::types::object_map::sweep_test_support::assert_only_first_call_walks;
     use crate::types::player::PlayerId;
     use crate::types::replacements::ReplacementEvent;
     use crate::types::statics::StaticMode;
@@ -21435,6 +21767,65 @@ mod tests {
              empty-`active_zones` battlefield-only default that correctly \
              still applies to its non-CDA sibling shape"
         );
+    }
+
+    /// CR 604.3: a characteristic-defining ability makes its card an off-zone
+    /// source once the card leaves the battlefield, and the scan finds it
+    /// without a production-path walk of the whole object map.
+    #[test]
+    fn off_zone_static_source_scan_reads_only_walk_candidates() {
+        use crate::types::object_map::sweep_test_support::assert_only_first_call_walks;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        let tarmogoyf = scenario.add_real_card(P0, "Tarmogoyf", Zone::Battlefield, db);
+        let turtle = scenario.add_real_card(P0, "Horned Turtle", Zone::Battlefield, db);
+        let state = &mut scenario.state;
+        let sources = |state: &mut GameState| {
+            off_zone_static_effect_source_candidates(state)
+                .map(|obj| obj.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(assert_only_first_call_walks(state, sources), []);
+
+        for id in [tarmogoyf, turtle] {
+            crate::game::zones::move_to_zone(state, id, Zone::Graveyard, &mut Vec::new());
+            assert_eq!(state.objects[&id].zone, Zone::Graveyard);
+        }
+        assert_eq!(assert_only_first_call_walks(state, sources), [tarmogoyf]);
+    }
+
+    /// CR 510.1a + CR 613.11: Assault Formation changes what its controller's
+    /// creature assigns only while it is on the battlefield, and the collector
+    /// finds it without a production-path walk of the whole object map.
+    #[test]
+    fn combat_assignment_collector_reads_only_walk_candidates() {
+        use crate::game::combat_damage::combat_damage_amount;
+        use crate::types::object_map::sweep_test_support::assert_only_first_call_walks;
+
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        let turtles = [P0, P1]
+            .map(|player| scenario.add_real_card(player, "Horned Turtle", Zone::Battlefield, db));
+        let assigned = |state: &mut GameState| {
+            evaluate_layers(state);
+            turtles.map(|id| combat_damage_amount(&state.objects[&id]))
+        };
+        assert_eq!(assigned(&mut scenario.state), [1, 1]);
+
+        let formation = scenario.add_real_card(P0, "Assault Formation", Zone::Battlefield, db);
+        let state = &mut scenario.state;
+        assert_eq!(assigned(state), [4, 1]);
+        let sources = assert_only_first_call_walks(state, |state| {
+            collect_active_combat_assignment_rule_effects(state)
+                .iter()
+                .map(|effect| effect.source_id)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(sources, [formation]);
+
+        crate::game::zones::move_to_zone(state, formation, Zone::Graveyard, &mut Vec::new());
+        assert_eq!(assigned(state), [1, 1]);
     }
 
     /// A `Known` scan of a state visits exactly what the walk visits, in the
@@ -31273,6 +31664,154 @@ mod tests {
             state.objects[&exiled].casting_permissions.is_empty(),
             "CR 702.26f: the host phased out, so the tracking duration ended"
         );
+    }
+
+    /// P0 casts a card for the mana in the pool, and everything resolves.
+    fn cast_and_settle(
+        runner: &mut crate::game::scenario::GameRunner,
+        spell: ObjectId,
+        targets: &[ObjectId],
+    ) {
+        runner.cast(spell).target_objects(targets).resolve();
+        runner.advance_until_stack_empty();
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+        assert!(
+            matches!(
+                state.waiting_for,
+                crate::types::game_state::WaitingFor::Priority { player: P0 }
+            ),
+            "{:?}",
+            state.waiting_for
+        );
+    }
+
+    /// CR 611.2b + CR 702.26f: chapter I of The Day of the Doctor exiles Isamaru ("You may play
+    /// that card for as long as this Saga remains on the battlefield."). The prune finds the
+    /// permission without a production-path walk of the whole object map, keeps it while the Saga
+    /// is there, and ends it when Teferi's Protection ("All permanents you control phase out.")
+    /// phases the Saga out. The Saga doesn't leave the battlefield, so no other prune ends it.
+    /// Isamaru has no abilities: only the permission makes it a walk candidate.
+    #[test]
+    fn day_of_the_doctor_permission_lapses_through_walk_candidates() {
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let saga = scenario.add_real_card(P0, "The Day of the Doctor", Zone::Hand, db);
+        let protection = scenario.add_real_card(P0, "Teferi's Protection", Zone::Hand, db);
+        let isamaru = scenario.add_real_card(P0, "Isamaru, Hound of Konda", Zone::Library, db);
+        scenario.with_mana_pool(
+            P0,
+            [ManaType::White, ManaType::Red]
+                .into_iter()
+                .flat_map(|color| vec![ManaUnit::new(color, ObjectId(0), false, vec![]); 10])
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        let durations = |state: &GameState| {
+            state.objects[&isamaru]
+                .casting_permissions
+                .iter()
+                .map(|permission| permission.lifetime().duration.cloned())
+                .collect::<Vec<_>>()
+        };
+        let castable = |state: &GameState| {
+            crate::ai_support::legal_actions(state).iter().any(|action| {
+                matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == isamaru)
+            })
+        };
+
+        cast_and_settle(&mut runner, saga, &[]);
+        // The permission to cast the card, and the one to play it as a land.
+        let granted = vec![Some(Duration::WhileHostOnBattlefield); 2];
+        assert_eq!(runner.state().objects[&isamaru].zone, Zone::Exile);
+        assert_eq!(durations(runner.state()), granted);
+        assert!(castable(runner.state()));
+        let kept = assert_only_first_call_walks(&mut runner.state().clone(), |state| {
+            prune_lapsed_host_bound_casting_permissions(state);
+            durations(state)
+        });
+        assert_eq!(kept, granted);
+
+        cast_and_settle(&mut runner, protection, &[]);
+        let state = runner.state();
+        assert_eq!(state.objects[&saga].zone, Zone::Battlefield);
+        assert!(!state.objects[&saga].is_phased_in());
+        assert_eq!(state.objects[&isamaru].zone, Zone::Exile);
+        assert_eq!(durations(state), []);
+        assert!(!castable(state));
+    }
+
+    /// CR 611.2b: Spider-Woman, Secret Agent locks a creature ("That creature can't become
+    /// untapped for as long as you control Spider-Woman."). The prune finds the lock without a
+    /// production-path walk of the whole object map, keeps it while P0 controls her, and ends it
+    /// when Switcheroo ("Exchange control of two target creatures.") gives her to P1. She stays on
+    /// the battlefield, so no other prune ends it. Moonmist ("Transform all Humans.") leaves the
+    /// Bears alone and puts Delver's lock in the stored face. What the lock does in an untap step
+    /// is tested in `load_keeps_exile_and_untap.rs`.
+    #[test]
+    fn spider_woman_lock_lapses_through_walk_candidates() {
+        fn is_lock(def: &&ReplacementDefinition) -> bool {
+            matches!(
+                def.condition,
+                Some(ReplacementCondition::ControllerControlsSource { .. })
+            )
+        }
+        /// Locks in the live, the base and the stored-face replacements.
+        fn locks(state: &GameState, id: ObjectId) -> [usize; 3] {
+            let object = &state.objects[&id];
+            let live = object.replacement_definitions.iter_all();
+            let base = object.base_replacement_definitions.iter();
+            let stored = object.back_face.as_ref().map_or(0, |face| {
+                let stored = face.replacement_definitions.iter_all();
+                stored.filter(is_lock).count()
+            });
+            [
+                live.filter(is_lock).count(),
+                base.filter(is_lock).count(),
+                stored,
+            ]
+        }
+
+        let db = crate::test_support::shared_card_db();
+        for (creature, expected) in [
+            ("Grizzly Bears", [1, 1, 0]),
+            ("Delver of Secrets", [0, 0, 1]),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let locked = scenario.add_real_card(P1, creature, Zone::Battlefield, db);
+            let turtle = scenario.add_real_card(P1, "Horned Turtle", Zone::Battlefield, db);
+            let [spider_woman, moonmist, switcheroo] =
+                ["Spider-Woman, Secret Agent", "Moonmist", "Switcheroo"]
+                    .map(|name| scenario.add_real_card(P0, name, Zone::Hand, db));
+            scenario.with_mana_pool(
+                P0,
+                [ManaType::Blue, ManaType::Green]
+                    .into_iter()
+                    .flat_map(|color| vec![ManaUnit::new(color, ObjectId(0), false, vec![]); 10])
+                    .collect(),
+            );
+            let mut runner = scenario.build();
+
+            cast_and_settle(&mut runner, spider_woman, &[locked]);
+            assert!(runner.state().objects[&locked].tapped, "{creature}");
+            assert_eq!(locks(runner.state(), locked), [1, 1, 0], "{creature}");
+            cast_and_settle(&mut runner, moonmist, &[]);
+            let kept = assert_only_first_call_walks(&mut runner.state().clone(), |state| {
+                prune_lapsed_controller_controls_source(state);
+                locks(state, locked)
+            });
+            assert_eq!(kept, expected, "{creature}");
+            assert_eq!(locks(runner.state(), locked), expected, "{creature}");
+
+            cast_and_settle(&mut runner, switcheroo, &[spider_woman, turtle]);
+            let state = runner.state();
+            assert_eq!(state.objects[&spider_woman].zone, Zone::Battlefield);
+            assert_eq!(state.objects[&spider_woman].controller, P1);
+            assert_eq!(state.objects[&locked].zone, Zone::Battlefield);
+            assert_eq!(locks(state, locked), [0, 0, 0], "{creature}");
+        }
     }
 
     /// CR 702.26d: the EVENT deadline ("until ~ leaves the battlefield") is
@@ -43727,6 +44266,43 @@ mod object_sweep_sharing_tests {
             serde_json::to_value(&actual).unwrap(),
             serde_json::to_value(&reference).unwrap()
         );
+    }
+
+    /// CR 611.2b: a supplement to `spider_woman_lock_lapses_through_walk_candidates`,
+    /// which gets its lock from the real card. Here the lock is written straight
+    /// into the live, the base or the stored-face replacements, so each list
+    /// alone must be enough for `prune_lapsed_controller_controls_source` to find
+    /// its object without a production-path walk of the whole object map.
+    #[test]
+    fn controls_source_lapse_reads_only_walk_candidates() {
+        use crate::types::object_map::sweep_test_support::{
+            assert_only_first_call_walks, counting_walks,
+        };
+
+        let installs: [fn(&mut GameObject, ReplacementDefinition); 3] = [
+            |host, lock| host.replacement_definitions.push(lock),
+            |host, lock| Arc::make_mut(&mut host.base_replacement_definitions).push(lock),
+            store_face_with,
+        ];
+        for install in installs {
+            let (mut state, ids) = controls_source_fixture();
+            let (host, source) = (ids[2], ids[1]);
+            install(object_mut(&mut state, host), controls_source(source));
+            let prune = |state: &mut GameState| {
+                prune_lapsed_controller_controls_source(state);
+                let host = &state.objects[&host];
+                host.replacement_definitions.len()
+                    + host.base_replacement_definitions.len()
+                    + host
+                        .back_face
+                        .as_ref()
+                        .map_or(0, |face| face.replacement_definitions.len())
+            };
+            assert_eq!(assert_only_first_call_walks(&mut state, prune), 1);
+
+            object_mut(&mut state, source).controller = P1;
+            assert_eq!(counting_walks(|| prune(&mut state)), (0, 0));
+        }
     }
 
     // ---- S13: retire_absent_trigger_grants ----

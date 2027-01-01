@@ -1649,6 +1649,93 @@ fn cost_card_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `census_release_damage_cards_b.rs`.
+#[test]
+fn damage_card_b_census_rows_are_retired() {
+    for (key, class) in [
+        ("festival of the guildpact", MisparseClass::WrongCount),
+        ("fireblade artist", MisparseClass::TargetWrong),
+        ("flames of the raze-boar", MisparseClass::WrongPlayer),
+        ("frilled deathspitter", MisparseClass::TargetWrong),
+        ("hakka, whispering raven", MisparseClass::WrongObject),
+        ("ill-gotten inheritance", MisparseClass::TargetWrong),
+        ("jeska and kamahl", MisparseClass::TargetWrong),
+        ("lancers en-kor", MisparseClass::WrongDuration),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `census_release_damage_cards_a.rs`.
+#[test]
+fn damage_card_a_census_rows_are_retired() {
+    for (key, class) in [
+        ("angel of suffering", MisparseClass::MissingEffect),
+        ("arm with aether", MisparseClass::TriggerWrong),
+        ("black widow, intel expert", MisparseClass::TriggerWrong),
+        ("blind fury", MisparseClass::MissingEffect),
+        ("caldera breaker", MisparseClass::WrongPlayer),
+        ("cinder seer", MisparseClass::DroppedQualifier),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `face_a_dilemma.rs`, `dilemma_real_cards.rs`,
+/// `dilemma_history_readers.rs`, `prototype_resolution_cast.rs`, and
+/// `tell_me_what_you_see_etb.rs`.
+#[test]
+fn dilemma_card_census_rows_are_retired() {
+    for key in [
+        "captain benjamin sisko",
+        "elim garak, simple tailor",
+        "gabriel lorca, mirror menace",
+        "jett reno, problem solver",
+        "melkotian adjudicator",
+        "obsidian order operative",
+        "seven of nine",
+        "tell me what you see",
+        "the caretaker",
+    ] {
+        assert_released_census_row_retired(key, MisparseClass::Other);
+    }
+}
+
+/// Runtime witnesses live in `census_release_massacre_girl.rs`.
+#[test]
+fn massacre_girl_census_row_is_retired() {
+    assert_released_census_row_retired("massacre girl", MisparseClass::WrongDuration);
+}
+
+/// Runtime witnesses live in `census_release_energy_damage.rs`.
+#[test]
+fn energy_damage_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("galvanic discharge", MisparseClass::WrongObject),
+        ("harnessed lightning", MisparseClass::TargetWrong),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `bramblewood_paragon_entry_types.rs`.
+#[test]
+fn enters_with_counter_lord_census_rows_are_retired() {
+    for key in [
+        "bloodspore thrinax",
+        "bramblewood paragon",
+        "oona's blackguard",
+    ] {
+        assert_released_census_row_retired(key, MisparseClass::WrongObject);
+    }
+}
+
+/// Runtime witnesses live in `energy_paid_for_each.rs`.
+#[test]
+fn die_young_census_row_is_retired() {
+    assert_released_census_row_retired("die young", MisparseClass::TargetWrong);
+}
+
 /// The one `[−X]` cost of the fixture face `key`.
 fn fixture_minus_x_cost(key: &str) -> AbilityCost {
     let raw: Map<String, Value> = [(key.to_string(), fixture()[key].clone())]
@@ -2055,13 +2142,13 @@ fn deck_compatibility_confirmed_misparse_publishes_census_clause() {
 /// No published deck gap leaves `source_text` blank. The two witnesses are
 /// printed fixture faces already pinned as unsupported by
 /// `deck_validation`'s `deck_coverage_matches_report_for_printed_warning_and_silent_drop_witnesses`:
-/// Hinder's swallow warning (whose runtime text names the detector only) and
+/// Back for Seconds's swallow warning (whose runtime text names the detector only) and
 /// Druid of the Emerald Grove's silent drop.
 #[test]
 fn deck_compatibility_gap_details_name_every_gap_source() {
     const WITNESSES: [(&str, &str); 2] = [
         ("Druid of the Emerald Grove", "SilentDrop:1_of_2"),
-        ("Hinder", "Swallow:Replacement_Instead"),
+        ("Back for Seconds", "Swallow:Replacement_Instead"),
     ];
     let raw: Map<String, Value> = WITNESSES
         .iter()
@@ -2119,18 +2206,18 @@ fn deck_compatibility_gap_details_name_every_gap_source() {
             }
         }
     }
-    let hinder = coverage
+    let back_for_seconds = coverage
         .unsupported_cards
         .iter()
-        .find(|card| card.name == "Hinder")
-        .expect("Hinder is reported unsupported");
-    let swallow_text = hinder.gap_details[0]
+        .find(|card| card.name == "Back for Seconds")
+        .expect("Back for Seconds is reported unsupported");
+    let swallow_text = back_for_seconds.gap_details[0]
         .source_text
         .as_deref()
         .expect("the swallow gap names its printed clause");
     assert!(
         !swallow_text.starts_with("[warning:")
-            && swallow_text.contains("top or bottom of its owner's library"),
+            && swallow_text.contains("onto the battlefield instead of putting it into your hand"),
         "the swallow source text is the printed rider, not the detector display: {swallow_text}"
     );
 }
@@ -2147,13 +2234,16 @@ fn deck_gap_details_match_report_and_face_handlers() {
             "druid of the emerald grove".to_string(),
             fixture()["druid of the emerald grove"].clone(),
         ),
-        ("hinder".to_string(), fixture()["hinder"].clone()),
+        (
+            "back for seconds".to_string(),
+            fixture()["back for seconds"].clone(),
+        ),
         (ZUR_KEY.to_string(), stamped_zur_export()),
     ]);
     let request = DeckCompatibilityRequest {
         main_deck: vec![
             "Zur the Enchanter".to_string(),
-            "Hinder".to_string(),
+            "Back for Seconds".to_string(),
             "Druid of the Emerald Grove".to_string(),
         ],
         ..Default::default()
@@ -2195,7 +2285,7 @@ fn deck_gap_details_match_report_and_face_handlers() {
 #[test]
 fn unsupported_card_gap_details_are_additive_on_the_wire() {
     let legacy = serde_json::json!({
-        "name": "Hinder",
+        "name": "Back for Seconds",
         "gaps": ["Swallow:Replacement_Instead"],
     });
     let card: UnsupportedCard =
@@ -2208,7 +2298,7 @@ fn unsupported_card_gap_details_are_additive_on_the_wire() {
         reserialized.get("gap_details").is_none(),
         "an empty gap_details list is omitted: {reserialized}"
     );
-    assert_eq!(reserialized["name"], "Hinder");
+    assert_eq!(reserialized["name"], "Back for Seconds");
 }
 
 /// `entry_names` is the spelling list the deck editor keys by: absent from a
@@ -2686,7 +2776,7 @@ fn deck_gap_details_equal_report_for_every_unsupported_face_in_a_printed_pool() 
         "zurgo and ojutai",
         "abandon hope",
         "aang's journey",
-        "hinder",
+        "back for seconds",
         "druid of the emerald grove",
         "transcendent dragon",
         "absolving lammasu",
@@ -2824,11 +2914,13 @@ fn deck_gap_details_equal_report_for_every_unsupported_face_in_a_printed_pool() 
 /// computation the verdict made before this field existed.
 #[test]
 fn unsupported_card_old_fields_are_unchanged_beside_gap_details() {
-    let db = printed_pool(&["plains", "hinder"]);
-    let coverage = verdict_coverage(&db, &["Plains", "Hinder", "Hinder"]);
+    let db = printed_pool(&["plains", "back for seconds"]);
+    let coverage = verdict_coverage(&db, &["Plains", "Back for Seconds", "Back for Seconds"]);
     assert_eq!((coverage.total_unique, coverage.supported_unique), (2, 1));
-    let card = unsupported_named(&coverage, "Hinder");
-    let face = db.get_face_by_name("Hinder").expect("printed Hinder");
+    let card = unsupported_named(&coverage, "Back for Seconds");
+    let face = db
+        .get_face_by_name("Back for Seconds")
+        .expect("printed Back for Seconds");
     let face_coverage = card_face_coverage_with_subtypes(face, db.valid_subtypes());
 
     assert_eq!(card.copies, 2);
@@ -2840,7 +2932,7 @@ fn unsupported_card_old_fields_are_unchanged_beside_gap_details() {
     );
 
     let wire = serde_json::to_value(card).unwrap();
-    assert_eq!(wire["name"], "Hinder");
+    assert_eq!(wire["name"], "Back for Seconds");
     assert_eq!(wire["copies"], 2);
     assert_eq!(
         wire["gaps"],
@@ -2865,7 +2957,7 @@ fn unsupported_card_old_fields_are_unchanged_beside_gap_details() {
     let legacy: DeckCoverage = serde_json::from_value(serde_json::json!({
         "total_unique": 2,
         "supported_unique": 1,
-        "unsupported_cards": [{ "name": "Hinder", "gaps": ["Swallow:Replacement_Instead"] }],
+        "unsupported_cards": [{ "name": "Back for Seconds", "gaps": ["Swallow:Replacement_Instead"] }],
     }))
     .expect("a payload from before gap_details deserializes");
     assert!(legacy.unsupported_cards[0].gap_details.is_empty());

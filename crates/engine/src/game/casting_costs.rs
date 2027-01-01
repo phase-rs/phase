@@ -4539,6 +4539,7 @@ fn plain_damage_node(a: &ResolvedAbility, def: &AbilityDefinition) -> bool {
         && a.player_scope.is_none()
         && a.starting_with.is_none()
         && a.scoped_player.is_none()
+        && a.scoped_player_target_slot.is_none()
         && !a.optional
         && !a.optional_targeting
         && a.optional_for.is_none()
@@ -26246,7 +26247,6 @@ fn handle_resolution_cast_success(
             let candidates = crate::game::effects::free_cast_from_zones::eligible_candidates(
                 state,
                 &zones,
-                budget_left,
                 // CR 607.2a: the re-offer stays confined to THIS resolution's
                 // "exiled this way" batch (Plargg and Nassari) — see the
                 // window's `member_pool` docs; empty means no restriction.
@@ -26492,21 +26492,9 @@ fn handle_resolution_cast_rejection(
     // An aborted pre-payment cast must restore any swapped spell face (including
     // Adventure/Omen, which intentionally keep `modal_back_face == false`) and
     // release `cast_face_committed` before the card moves or remains in exile.
+    // CR 719.4: so must a prototyped form.
     if state.objects.contains_key(&object_id) {
-        let restore_swapped_face = casting_variant.restores_front_face_after_stack_exit()
-            || state
-                .objects
-                .get(&object_id)
-                .is_some_and(|obj| obj.modal_back_face);
-        if restore_swapped_face {
-            super::stack::restore_alternative_spell_normal_face(state, object_id, casting_variant);
-            if let Some(obj) = state.objects.get_mut(&object_id) {
-                obj.modal_back_face = false;
-            }
-        }
-        crate::game::zones::stamp_cast(state, object_id, |stamp| {
-            stamp.cast_face_committed = false;
-        });
+        super::casting::restore_uncast_card(state, object_id, casting_variant, true);
     }
 
     let needs_choice = match reject_action {
@@ -27330,7 +27318,7 @@ fn collect_sorted_auto_tap_source_options(
             // sources. A permanent whose payable mana ability is an unambiguous
             // self-sacrifice (Gold's "Sacrifice this token: Add one mana of any
             // color.") can still pay while tapped, so it must reach
-            // `auto_tap_mana_options`, which re-applies the per-ability `{T}`
+            // `auto_tap_mana_options_gated`, which re-applies the per-ability `{T}`
             // gate. Every other tapped source is dropped here as before.
             if obj.tapped && !mana_sources::object_has_tapless_self_sacrifice_mana_ability(obj) {
                 return None;
@@ -27934,6 +27922,18 @@ fn auto_tap_mana_sources_inner(
                 );
                 let resolved = mana_abilities::apply_condition_instead_mana_swap(state, &resolved);
                 let override_value = production_override_for_option(&resolved.effect, &option);
+                // CR 605.3b + CR 608.2d: an earlier source of this payment can have
+                // changed the board since the plan was made. A source that would now
+                // ask after its mana stays untapped for the player.
+                if mana_abilities::automatic_activation_would_ask(
+                    state,
+                    player,
+                    option.object_id,
+                    &ability_def,
+                    &mana_abilities::ManaActivationGates::compute(state),
+                ) {
+                    continue;
+                }
                 // CR 602.2a + CR 602.2b: bind the activation and its still-unpaid
                 // cursor before any independent funding can suspend this frame.
                 let Ok(prepared) = mana_abilities::prepare_mana_ability_excluding(
@@ -31323,12 +31323,10 @@ fn finalize_mana_payment_with_resume(
             return Ok(state.waiting_for.clone());
         }
         validate_deferred_spell_costs_at_commit(state, player, &pending)?;
-        // CR 601.2d: a division is announced among one or more targets, so a spell
-        // announced with none (CR 601.2c) has no division to ask for.
-        let pending_distribution = pending.distribute.clone().filter(|_| {
-            pending.ability.distribution.is_none()
-                && !super::ability_utils::distribution_targets(&pending.ability).is_empty()
-        });
+        let pending_distribution = super::ability_utils::unannounced_division(
+            &pending.ability,
+            pending.distribute.as_ref(),
+        );
         // CR 601.2h: The deferred-sacrifice branch settles the other costs
         // before the sacrifice can pause. Distribution has its own continuation.
         if pending.deferred_sacrificed_permanents.is_empty() || pending_distribution.is_some() {
@@ -31365,16 +31363,11 @@ fn finalize_mana_payment_with_resume(
         // — the CR 601.2c/d gate in
         // `ability_utils::ability_distribution_pool_needs_chosen_x` (added by
         // issue #2856) forces `WaitingFor::ChooseXValue` before target selection
-        // whenever the divided amount is `Effect::DealDamage`/`Effect::PutCounter`
-        // with an unresolved X reference, which makes `chosen_x` always already set
+        // whenever the divided amount (`ability_utils::divided_pool`) holds an
+        // unresolved X, which makes `chosen_x` always already set
         // by the time `maybe_pause_for_cast_distribution` runs in
         // `casting_targets::handle_select_targets`/`handle_choose_target` — so THAT
-        // path always wins first. If a future card's distribute-unit amount is
-        // neither `DealDamage` nor `PutCounter` (the one shape this gate does not
-        // cover), re-verify whether it also needs the CR 601.2f target-dependent
-        // cost recompute this branch currently skips (see
-        // `casting::apply_target_dependent_cost_modifiers`) before assuming this
-        // code path is exercised by existing coverage.
+        // path always wins first.
         // CR 601.2d: A distribution committed before payment is already part
         // of the resolved ability. Automatic finalization still owns the mana
         // root, but must not open a second distribution prompt or discard the
@@ -31466,7 +31459,10 @@ fn finalize_mana_payment_with_resume(
                 let per_target = x_value / num;
                 let distribution: Vec<_> =
                     targets.iter().map(|t| (t.clone(), per_target)).collect();
-                pending_resumed.ability.distribution = Some(distribution);
+                super::ability_utils::record_announced_division(
+                    &mut pending_resumed.ability,
+                    distribution,
+                );
                 state.pending_cast = Some(Box::new(pending_resumed));
 
                 let pending = state.pending_cast.take().unwrap();
@@ -31878,12 +31874,10 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
             return Ok(state.waiting_for.clone());
         }
         validate_deferred_spell_costs_at_commit(state, player, &pending)?;
-        // CR 601.2d: a division is announced among one or more targets, so a spell
-        // announced with none (CR 601.2c) has no division to ask for.
-        let pending_distribution = pending.distribute.clone().filter(|_| {
-            pending.ability.distribution.is_none()
-                && !super::ability_utils::distribution_targets(&pending.ability).is_empty()
-        });
+        let pending_distribution = super::ability_utils::unannounced_division(
+            &pending.ability,
+            pending.distribute.as_ref(),
+        );
         // CR 601.2h: The deferred-sacrifice branch settles the other costs
         // before the sacrifice can pause. Distribution has its own continuation.
         if pending.deferred_sacrificed_permanents.is_empty() || pending_distribution.is_some() {
@@ -31920,16 +31914,11 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
         // — the CR 601.2c/d gate in
         // `ability_utils::ability_distribution_pool_needs_chosen_x` (added by
         // issue #2856) forces `WaitingFor::ChooseXValue` before target selection
-        // whenever the divided amount is `Effect::DealDamage`/`Effect::PutCounter`
-        // with an unresolved X reference, which makes `chosen_x` always already set
+        // whenever the divided amount (`ability_utils::divided_pool`) holds an
+        // unresolved X, which makes `chosen_x` always already set
         // by the time `maybe_pause_for_cast_distribution` runs in
         // `casting_targets::handle_select_targets`/`handle_choose_target` — so THAT
-        // path always wins first. If a future card's distribute-unit amount is
-        // neither `DealDamage` nor `PutCounter` (the one shape this gate does not
-        // cover), re-verify whether it also needs the CR 601.2f target-dependent
-        // cost recompute this branch currently skips (see
-        // `casting::apply_target_dependent_cost_modifiers`) before assuming this
-        // code path is exercised by existing coverage.
+        // path always wins first.
         // CR 601.2d: See the ordinary payment branch above. Submitted
         // Phyrexian choices do not make an already-announced allocation pending
         // again.
@@ -32014,7 +32003,10 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                 let per_target = x_value / num;
                 let distribution: Vec<_> =
                     targets.iter().map(|t| (t.clone(), per_target)).collect();
-                pending_resumed.ability.distribution = Some(distribution);
+                super::ability_utils::record_announced_division(
+                    &mut pending_resumed.ability,
+                    distribution,
+                );
                 state.pending_cast = Some(Box::new(pending_resumed));
 
                 let pending = state.pending_cast.take().unwrap();
@@ -48681,10 +48673,10 @@ its replicate cost was paid.)\nDraw a card.";
     /// payment is captured before the move and paid on a separate completion
     /// path (`pay_deferred_spell_sacrifices_at_commit`). That path must re-pin
     /// the referent, or the snapshot stays at the pre-sacrifice incarnation
-    /// while the live row has advanced — and every guarded consumer then
-    /// resolves the cost referent to nothing (Endemic Plague / Fatal Grudge
-    /// class: "destroy all creatures that share a creature type with the
-    /// sacrificed creature").
+    /// while the live row has advanced — and every consumer that acts on the
+    /// live object then resolves the cost referent to nothing. Shared-quality
+    /// comparisons (Endemic Plague, Fatal Grudge) read the snapshot's last known
+    /// information (CR 608.2h) and do not depend on the pin.
     ///
     /// SCOPE — read this before trusting the name. This test drives
     /// `settle_cost_paid_provenance_recursive` DIRECTLY. It does NOT enter
@@ -50510,6 +50502,74 @@ its replicate cost was paid.)\nDraw a card.";
             assert!(pending.ability.cost_paid_object.is_none());
             assert!(state.objects[&spell].cast_cost_paid_object.is_none());
         }
+    }
+
+    /// CR 616.1: whether an effect could compete over what follows a source's mana is the
+    /// same for every source, so one sweep looks through the effects once.
+    #[test]
+    fn a_sweep_of_the_mana_sources_reads_the_replacements_once() {
+        use crate::game::perf_counters;
+        use crate::game::scenario::GameScenario;
+        use crate::types::phase::Phase;
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mut sources: Vec<ObjectId> = [
+            ("Battlefield Forge", "{R} or {W}"),
+            ("Adarkar Wastes", "{W} or {U}"),
+            ("Caves of Koilos", "{W} or {B}"),
+            ("Shivan Reef", "{U} or {R}"),
+        ]
+        .map(|(name, mana)| {
+            let text =
+                format!("{{T}}: Add {{C}}.\n{{T}}: Add {mana}. This land deals 1 damage to you.");
+            scenario.add_land_from_oracle(P0, name, &text).id()
+        })
+        .to_vec();
+        sources.extend(
+            [
+                ("Talisman of Dominance", "{U} or {B}"),
+                ("Talisman of Conviction", "{R} or {W}"),
+                ("Talisman of Indulgence", "{B} or {R}"),
+            ]
+            .map(|(name, mana)| {
+                let text = format!(
+                    "{{T}}: Add {{C}}.\n{{T}}: Add {mana}. This artifact deals 1 damage to you."
+                );
+                scenario.add_artifact_from_oracle(P0, name, &text).id()
+            }),
+        );
+        let runner = scenario.build();
+        let state = runner.state();
+        let walks = |sweep: &dyn Fn()| {
+            perf_counters::reset_mana_tail_replacement_walks();
+            sweep();
+            perf_counters::mana_tail_replacement_walks()
+        };
+        let automatic = walks(&|| {
+            let rows =
+                collect_sorted_auto_tap_source_options(state, P0, None, &HashSet::new(), None);
+            for source in &sources {
+                assert!(rows.sources.iter().any(|row| row.object_id == *source));
+            }
+        });
+        let by_hand = walks(&|| {
+            assert!(
+                !mana_sources::has_activatable_player_choice_mana_ability_for_payment(
+                    state, P0, None, None,
+                )
+            );
+        });
+        let selections = walks(&|| {
+            let rows = mana_sources::mana_source_selections(
+                state,
+                P0,
+                mana_abilities::ManaActivationPurpose::Explicit,
+            );
+            for source in &sources {
+                assert!(rows.iter().any(|row| row.source.object_id == *source));
+            }
+        });
+        assert_eq!([automatic, by_hand, selections], [1, 1, 1]);
     }
 }
 

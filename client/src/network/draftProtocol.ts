@@ -17,21 +17,43 @@
 
 import type { AcceptedLimitedRegistration } from "../adapter/engine-worker-client";
 import { DRAFT_PROTOCOL_VERSION } from "../generated/protocol-versions";
-import { classifyDraft27Compatibility } from "../adapter/draft-compatibility";
-import { DRAFT_KINDS } from "../adapter/draft-adapter";
+import { classifyDraft27Compatibility, type Draft27CompatibilityError } from "../adapter/draft-compatibility";
+import {
+  DRAFT_KINDS,
+  hasFifoProgress,
+  isFifoPlayerView,
+  sameDraftPrompt,
+} from "../adapter/draft-adapter";
 import type {
   DraftCardInstance,
+  DraftDelta,
   DraftKind,
+  DraftLaunchCapability,
   DraftLogPackCardView,
   DraftLogPackGroupView,
   DraftLogPickView,
   DraftLogView,
   DraftLogVisibility,
   DraftPlayerView,
+  DraftPlayerViewFields,
+  DraftPoolEntry,
+  DraftPoolGroup,
+  DraftPoolGroupKind,
+  DraftPoolGroups,
   DraftRarityGroupKind,
   DraftSourceView,
+  DraftStatus,
+  DraftWorkspaceLandKind,
+  FifoClock,
+  FifoPausedState,
+  FifoPlayerDraftViewArm,
+  FifoPlayerView,
+  FifoPromptId,
   GrantableCommanderFiller,
+  LocalFifoSelection,
   PackDistribution,
+  PairingStatus,
+  PairingView,
   PickClockClassification,
   PodPolicy,
   PostDraftPlay,
@@ -43,9 +65,10 @@ import type {
   SharedStackPileView,
   SharedStackRefusal,
   SharedStackView,
+  StandingEntry,
   TournamentFormat,
 } from "../adapter/draft-adapter";
-import type { CardFinish, CardPrinting, DeckCardCount, DeckPrinting, DeckSection, FoilTreatment, MatchConfig, MatchScore } from "../adapter/types";
+import type { CardFinish, CardPrinting, DeckCardCount, DeckPrinting, DeckSection, FoilTreatment, LoopDetectionMode, MatchConfig, MatchScore, MatchType } from "../adapter/types";
 import {
   MAX_MATERIALIZED_VIRTUAL_BASICS,
   MAX_DRAFT_WORKSPACE_NETWORK_PLACEMENTS,
@@ -575,22 +598,58 @@ export interface DraftCommanderLaunch {
   draftSetCodes: string[] | null;
 }
 
+/** What a sender writes in a FIFO carrier: the seat's filtered FIFO player view. */
+export type DraftFifoSentView = { view: DraftPlayerViewFields & FifoPlayerDraftViewArm; refusal?: undefined };
+
+/**
+ * What a decoded FIFO carrier holds in its view's place. `view` is a view whose
+ * every field the codec read (`normalizeFifoPlayerView`). `refusal` is the
+ * compatibility refusal the decoder leaves when a view claims FIFO and is not a
+ * complete filtered one, so the receiver still gives the typed refusal and
+ * never reads the view. It is no wire shape: no sender can be handed one, and a
+ * frame that carries one is malformed.
+ */
+export type DraftFifoCarriedView =
+  | DraftFifoSentView
+  | { view?: undefined; refusal: Draft27CompatibilityError };
+
+/**
+ * How a host answered one FIFO selection: the native correlated result's arms,
+ * less the password refusal, which has no P2P meaning. `Accepted` carries the
+ * seat's new view and core's `SelectionAccepted` delta; `ResultUnsaved` means
+ * the host could not commit the result, so nothing advanced past it.
+ */
+export type DraftFifoSelectionOutcome<Carried extends DraftFifoCarriedView> =
+  | {
+      type: "Accepted";
+      data: Carried & {
+        selection: Extract<DraftDelta, { type: "SelectionAccepted" }>["data"];
+        hostNowMs: number;
+      };
+    }
+  | { type: "Rejected"; data: { reason: string } }
+  | { type: "ResultUnsaved" };
+
 // ── Message Types ──────────────────────────────────────────────────────
 
 /**
- * Discriminated union of all draft-specific P2P messages.
+ * Discriminated union of all draft-specific P2P messages, by what a FIFO
+ * carrier holds in its view's place: `DraftP2PMessage` is what a sender writes,
+ * `DraftReceivedMessage` what the decoder returns.
  *
  * Flow:
  *   Guest → Host: `draft_join`, `draft_reconnect`, `draft_pick`, `draft_pick_with_draft_effect`, `draft_pile_decision`, `draft_submit_deck`,
- *                 `draft_request_advance`, `draft_workspace_update`, `draft_suggest_lands`, `draft_leave`
+ *                 `draft_request_advance`, `draft_workspace_update`, `draft_suggest_lands`, `draft_leave`,
+ *                 `draft_fifo_select`
  *   Host → Guest: `draft_welcome`, `draft_reconnect_ack`, `draft_reconnect_rejected`,
  *                 `draft_state_update`, `draft_pick_ack`, `draft_suggest_lands_result`, `draft_suggest_lands_rejected`, `draft_error`,
  *                 `draft_kicked`, `draft_pairing`, `draft_match_result`,
  *                 `draft_paused`, `draft_resumed`, `draft_lobby_update`,
  *                 `draft_host_left`, `draft_timer_sync`, `draft_match_start`,
- *                 `draft_commander_launch`, `draft_leave_ack`
+ *                 `draft_commander_launch`, `draft_leave_ack`,
+ *                 `draft_fifo_snapshot`, `draft_fifo_selection_result`
  */
-export type DraftP2PMessage =
+type DraftMessage<Carried extends DraftFifoCarriedView> =
   // ── Guest → Host ───────────────────────────────────────────────────
   | {
       type: "draft_join";
@@ -659,6 +718,16 @@ export type DraftP2PMessage =
       type: "draft_leave";
       draftProtocolVersion: typeof DRAFT_PROTOCOL_VERSION;
       draftToken: string;
+    }
+  | {
+      /**
+       * One exact FIFO selection on one prompt. It names no seat: the host
+       * takes the seat from the authenticated session, never from the frame.
+       */
+      type: "draft_fifo_select";
+      /** Correlates the host's result with this request. */
+      requestId: string;
+      selection: LocalFifoSelection;
     }
   // ── Host → Guest ───────────────────────────────────────────────────
   | {
@@ -799,6 +868,20 @@ export type DraftP2PMessage =
       type: "draft_commander_launch";
       launch: DraftCommanderLaunch;
     }
+  | (Carried & {
+      /** Host → Guest: the seat's filtered FIFO player view. */
+      type: "draft_fifo_snapshot";
+      acceptedDeckOwner?: AcceptedDraftDeckOwner;
+      /** The host's clock when it built the view, for the view's deadlines. */
+      hostNowMs: number;
+    })
+  | {
+      /** Host → Guest: the result of one `draft_fifo_select`, bound to its request and prompt. */
+      type: "draft_fifo_selection_result";
+      requestId: string;
+      prompt_id: FifoPromptId;
+      outcome: DraftFifoSelectionOutcome<Carried>;
+    }
   // ── Bo3 (Traditional Draft) Messages ────────────────────────��────────
   | {
       /** Host → Both: prompt players to sideboard between games in a Bo3 match. */
@@ -881,53 +964,93 @@ export type DraftP2PMessage =
       finalScoreB: number;
     };
 
+/** A message to send. It holds no decoder outcome. */
+export type DraftP2PMessage = DraftMessage<DraftFifoSentView>;
+
+/** A decoded message: every message a sender writes, or a FIFO carrier whose view was refused. */
+export type DraftReceivedMessage = DraftMessage<DraftFifoCarriedView>;
+
 // ── Validation ─────────────────────────────────────────────────────────
 
-const VALID_DRAFT_TYPES = new Set([
-  "draft_join",
-  "draft_reconnect",
-  "draft_pick",
-  "draft_pick_with_draft_effect",
-  "draft_pile_decision",
-  "draft_submit_deck",
-  "draft_workspace_update",
-  "draft_suggest_lands",
-  "draft_leave",
-  "draft_welcome",
-  "draft_reconnect_ack",
-  "draft_reconnect_rejected",
-  "draft_leave_ack",
-  "draft_state_update",
-  "draft_deck_submit_ack",
-  "draft_pick_ack",
-  "draft_suggest_lands_result",
-  "draft_suggest_lands_rejected",
-  "draft_error",
-  "draft_kicked",
-  "draft_pairing",
-  "draft_match_result",
-  "draft_match_settlement",
-  "draft_match_settlement_ack",
-  "draft_paused",
-  "draft_resumed",
-  "draft_lobby_update",
-  "draft_host_left",
-  "draft_timer_sync",
-  "draft_request_advance",
-  "draft_match_start",
-  "draft_commander_launch",
-  "draft_bo3_sideboard_prompt",
-  "draft_bo3_between_games",
-  "draft_bo3_sideboard_submit",
-  "draft_bo3_intergame_command",
-  "draft_bo3_intergame_authorized",
-  "draft_bo3_intergame_receipt",
-  "draft_bo3_play_draw_prompt",
-  "draft_bo3_play_draw_choice",
-  "draft_bo3_game_start",
-  "draft_bo3_score_update",
-  "draft_bo3_match_complete",
-]);
+/**
+ * Which family each P2P draft message belongs to. A legacy message speaks the
+ * barrier pick-and-pass procedure (its picks, piles, pause and pick timer), a
+ * FIFO message speaks the asynchronous queue procedure, and a common message
+ * serves both. The families are disjoint and exhaustive: every message type
+ * is a key here exactly once, which the compiler checks, so a runtime can
+ * classify a decoded message before any of its effects.
+ */
+export type DraftMessageFamily = "legacy" | "common" | "fifo";
+
+export const DRAFT_MESSAGE_FAMILY = {
+  draft_join: "common",
+  draft_reconnect: "common",
+  draft_pick: "legacy",
+  draft_pick_with_draft_effect: "legacy",
+  draft_pile_decision: "legacy",
+  draft_submit_deck: "common",
+  draft_workspace_update: "common",
+  draft_suggest_lands: "common",
+  draft_leave: "common",
+  draft_fifo_select: "fifo",
+  draft_welcome: "common",
+  draft_reconnect_ack: "common",
+  draft_reconnect_rejected: "common",
+  draft_leave_ack: "common",
+  draft_state_update: "legacy",
+  draft_deck_submit_ack: "common",
+  draft_pick_ack: "legacy",
+  draft_suggest_lands_result: "common",
+  draft_suggest_lands_rejected: "common",
+  draft_error: "common",
+  draft_kicked: "common",
+  draft_pairing: "common",
+  draft_match_result: "common",
+  draft_match_settlement: "common",
+  draft_match_settlement_ack: "common",
+  draft_paused: "legacy",
+  draft_resumed: "legacy",
+  draft_lobby_update: "common",
+  draft_host_left: "common",
+  draft_timer_sync: "legacy",
+  draft_request_advance: "common",
+  draft_match_start: "common",
+  draft_commander_launch: "common",
+  draft_fifo_snapshot: "fifo",
+  draft_fifo_selection_result: "fifo",
+  draft_bo3_sideboard_prompt: "common",
+  draft_bo3_between_games: "common",
+  draft_bo3_sideboard_submit: "common",
+  draft_bo3_intergame_command: "common",
+  draft_bo3_intergame_authorized: "common",
+  draft_bo3_intergame_receipt: "common",
+  draft_bo3_play_draw_prompt: "common",
+  draft_bo3_play_draw_choice: "common",
+  draft_bo3_game_start: "common",
+  draft_bo3_score_update: "common",
+  draft_bo3_match_complete: "common",
+} as const satisfies Record<DraftP2PMessage["type"], DraftMessageFamily>;
+
+const VALID_DRAFT_TYPES: ReadonlySet<string> = new Set(Object.keys(DRAFT_MESSAGE_FAMILY));
+
+type DraftFifoMessageType = {
+  [K in keyof typeof DRAFT_MESSAGE_FAMILY]: (typeof DRAFT_MESSAGE_FAMILY)[K] extends "fifo" ? K : never
+}[keyof typeof DRAFT_MESSAGE_FAMILY];
+
+/** The FIFO family's messages, derived from the family table. */
+export type DraftFifoMessage = Extract<DraftReceivedMessage, { type: DraftFifoMessageType }>;
+
+/** Whether a decoded message belongs to the FIFO family. */
+export function isDraftFifoMessage(msg: DraftReceivedMessage): msg is DraftFifoMessage {
+  return DRAFT_MESSAGE_FAMILY[msg.type] === "fifo";
+}
+
+/**
+ * The refusal a runtime that does not admit FIFO gives a FIFO selection: the
+ * same text core's own refusal carries.
+ */
+// @sync-with: crates/draft-core/src/types.rs
+export const FIFO_UNSUPPORTED_BY_RUNTIME = "FIFO drafting is not supported by this runtime";
 
 const MAX_DRAFT_CARD_INSTANCE_ID_LENGTH = 256;
 const MAX_DRAFT_SUGGESTION_REASON_LENGTH = 1024;
@@ -1157,12 +1280,34 @@ function boundedDeckText(value: unknown, maxBytes: number): value is string {
     && deckTextEncoder.encode(value).length <= maxBytes;
 }
 
+// @sync-with: crates/draft-core/src/types.rs `MAX_DRAFT_ID_BYTES`
+const MAX_DRAFT_ID_BYTES = 128;
+
+/** Core's rule for a session or card id: 1 to 128 UTF-8 bytes and no control character. */
+// @sync-with: crates/draft-core/src/types.rs `valid_draft_id`
+function isDraftId(value: unknown): value is string {
+  return boundedDeckText(value, MAX_DRAFT_ID_BYTES) && value.length > 0 && !/\p{Cc}/u.test(value);
+}
+
+/**
+ * An id core issued, in a FIFO message. A string that holds a lone surrogate is
+ * refused too: no Rust string can hold one. A `requestId` or a `submissionId`
+ * is not such an id. It pairs a reply with its request, core never sees it, and
+ * it keeps the bound it has in every other message.
+ */
+function requireFifoIdentity(value: unknown, field: string, context: string): string {
+  if (!isDraftId(value) || /\p{Cs}/u.test(value)) {
+    throw new Error(`Invalid ${context}: ${field} must be a valid draft id`);
+  }
+  return value;
+}
+
 export function validateDraftDeckExactIntent(raw: Record<string, unknown>): DraftDeckExactIntent {
   const { copySelection, printings } = raw;
   if (copySelection !== undefined && (
     !Array.isArray(copySelection) || copySelection.length > MAX_EXACT_DECK_SLOTS
     || !Array.from(copySelection).every((id) => id === null
-      || (boundedDeckText(id, 128) && id.length > 0 && !/\p{Cc}/u.test(id)))
+      || isDraftId(id))
   )) throw new Error("Invalid draft deck copy selection");
   if (printings !== undefined && (
     !Array.isArray(printings) || printings.length > MAX_OWNER_ART_ROWS
@@ -1320,7 +1465,14 @@ function normalizeArrayField<T>(record: Record<string, unknown>, field: string):
   return value as T[];
 }
 
-function normalizeSeatPublicView(raw: unknown, position: number): SeatPublicView {
+/**
+ * The delivery flow a player view's seats are read under: core's `DraftFlow`.
+ * A legacy seat holds at most one pack; a FIFO seat holds its queue.
+ */
+// @sync-with: crates/draft-core/src/types.rs
+type DraftViewFlow = "LegacyBarrier" | "FifoAsync";
+
+function normalizeSeatPublicView(raw: unknown, position: number, flow: DraftViewFlow): SeatPublicView {
   if (typeof raw !== "object" || raw === null) {
     throw new Error("Invalid draft message: malformed public seat");
   }
@@ -1340,7 +1492,10 @@ function normalizeSeatPublicView(raw: unknown, position: number): SeatPublicView
       `Invalid draft message: seats[${position}].seat_index must equal its position`,
     );
   }
-  if (
+  if (flow === "FifoAsync") {
+    // A FIFO seat's count is its queue length, a `u8` in core's seat view.
+    requireBoundedInt(seat, "active_pack_count", "seats", 0, U8_MAX);
+  } else if (
     !Number.isInteger(seat.active_pack_count)
     || (seat.active_pack_count !== 0 && seat.active_pack_count !== 1)
   ) {
@@ -1362,13 +1517,17 @@ function normalizeSeatPublicView(raw: unknown, position: number): SeatPublicView
   if (!PICK_STATUSES.includes(seat.pick_status as SeatPublicView["pick_status"])) {
     throw new Error("Invalid draft message: pick_status must be a known status");
   }
-  return {
+  const normalized = {
     ...seat,
     seat_index: position,
     active_pack_count: seat.active_pack_count,
     drafted_card_count: seat.drafted_card_count,
     face_up_draft_cards: normalizeArrayField(seat, "face_up_draft_cards"),
   } as SeatPublicView;
+  if (flow === "FifoAsync" && !hasFifoProgress(normalized)) {
+    throw new Error("Invalid draft message: a FIFO seat must publish its progress");
+  }
+  return normalized;
 }
 
 /** v10 → v11: an old-shape entry carries no `instance_ids`. Upgrade it to the
@@ -1678,12 +1837,12 @@ function normalizeSharedStackDecisionView(raw: unknown, context: string): Shared
 /**
  * A drafted card, checked for the two fields every consumer dereferences.
  *
- * Deliberately NOT a full field-by-field check of `DraftCardInstance`: `pool`
- * and `current_pack` have never been validated here either, so a complete one
- * belongs in a change that covers all four rather than half of them. What this
- * does buy is that the two v30 card-bearing payloads cannot deliver entries the
- * pile table and the forced-draw notice will read `undefined` off -- `key` and
- * the rendered name both come from these.
+ * Deliberately NOT a full field-by-field check of `DraftCardInstance`: a legacy
+ * carrier's `pool` and `current_pack` are not validated either, and a FIFO
+ * carrier's cards are all read whole by `readCard`. What this does buy is that
+ * the two v30 card-bearing payloads cannot deliver entries the pile table and
+ * the forced-draw notice will read `undefined` off -- `key` and the rendered
+ * name both come from these.
  */
 function normalizeDraftCardInstance(raw: unknown, context: string): unknown {
   const card = requireObject(raw, context);
@@ -2135,7 +2294,7 @@ function normalizeDraftLogView(raw: unknown, seatBound: number): DraftLogView | 
   return { visibility, seats, cards };
 }
 
-export function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
+export function normalizeDraftPlayerView(raw: unknown, flow: DraftViewFlow): DraftPlayerView {
   if (raw === undefined) {
     throw new Error("Invalid draft message: launch_capability must be a known capability");
   }
@@ -2168,7 +2327,8 @@ export function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
   // many there are. Normalizing the stack before the seats meant the seat count
   // was simply unavailable, which is why `active_seat` could only ever be
   // checked against `u8`.
-  const seats = normalizeArrayField(view, "seats").map(normalizeSeatPublicView);
+  const seats = normalizeArrayField(view, "seats")
+    .map((seat, position) => normalizeSeatPublicView(seat, position, flow));
   // The seat count is the new authority for those references, and unlike
   // `pile_count` it carries no ceiling of its own -- `normalizeArrayField`
   // caps nothing. Keeping the `u8` bound as well means a frame publishing 400
@@ -2300,6 +2460,564 @@ export function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
       ? { draft_log: normalizeDraftLogView(view.draft_log, seatBound) }
       : {}),
   } as unknown as DraftPlayerView;
+}
+
+const FIFO_PLAYER_VIEW_REQUIRED = "Invalid draft message: a FIFO carrier requires a filtered FIFO player view";
+
+/** Reads one field's value as a `T`, or throws an error that names the field. */
+type FieldReader<T> = (value: unknown, field: string) => T;
+
+/**
+ * A reader for every key of `T`, optional keys included. A key `T` gains later
+ * does not compile here until it has a reader.
+ */
+type FieldReaders<T> = { readonly [K in keyof T]-?: FieldReader<T[K]> };
+
+/** Reads a record through its readers. A key without a reader is not carried over. */
+function readRecord<T>(readers: FieldReaders<T>): FieldReader<T> {
+  return (value, field) => {
+    const record = requireObject(value, field);
+    return Object.fromEntries((Object.keys(readers) as (keyof T & string)[])
+      .map((key) => [key, readers[key](record[key], `${field}.${key}`)] as const)
+      .filter(([, read]) => read !== undefined)) as T;
+  };
+}
+
+/** Reads a record tagged by `type`, with the readers of the arm its tag names. */
+function readTagged<T extends { type: string }>(
+  arms: { readonly [K in T["type"]]: FieldReaders<Omit<Extract<T, { type: K }>, "type">> },
+): FieldReader<T> {
+  return (value, field) => {
+    const type = readOneOf(membersOf(arms))(requireObject(value, field).type, `${field}.type`);
+    return { type, ...readRecord(arms[type])(value, field) } as unknown as T;
+  };
+}
+
+function readList<T>(read: FieldReader<T>): FieldReader<T[]> {
+  return (value, field) => {
+    if (!Array.isArray(value)) throw new Error(`Invalid draft message: ${field} must be an array`);
+    return value.map((entry, index) => read(entry, `${field}[${index}]`));
+  };
+}
+
+function readNullable<T>(read: FieldReader<T>): FieldReader<T | null> {
+  return (value, field) => (value === null ? null : read(value, field));
+}
+
+function readOptional<T>(read: FieldReader<T>): FieldReader<T | undefined> {
+  return (value, field) => (value === undefined ? undefined : read(value, field));
+}
+
+function readOneOf<T extends string>(members: Iterable<T>): FieldReader<T> {
+  const known: ReadonlySet<unknown> = new Set(members);
+  return (value, field) => {
+    if (!known.has(value)) throw new Error(`Invalid draft message: ${field} must be a known value`);
+    return value as T;
+  };
+}
+
+/** The keys of a record that must name every member of `T`. */
+function membersOf<T extends string>(members: Readonly<Record<T, unknown>>): T[] {
+  return Object.keys(members) as T[];
+}
+
+const readText: FieldReader<string> = (value, field) => {
+  if (typeof value !== "string") throw new Error(`Invalid draft message: ${field} must be a string`);
+  return value;
+};
+
+/** Reads a session, card or match id under core's rule. */
+const readIdentity: FieldReader<string> = (value, field) => requireFifoIdentity(value, "identity", field);
+
+function readBoundedText(max: number): FieldReader<string> {
+  return (value, field) => requireBoundedString(value, "text", field, max);
+}
+
+const readFlag: FieldReader<boolean> = (value, field) => {
+  if (typeof value !== "boolean") throw new Error(`Invalid draft message: ${field} must be a boolean`);
+  return value;
+};
+
+/** Reads an integer the engine declares unsigned, of at most `max`. */
+function readInteger(max: number): FieldReader<number> {
+  return (value, field) => {
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > max) {
+      throw new Error(`Invalid draft message: ${field} must be an integer in [0, ${max}]`);
+    }
+    return value;
+  };
+}
+
+const readU8 = readInteger(U8_MAX);
+const readU32 = readInteger(U32_MAX);
+/** The engine's `usize` and `u64` fields. */
+const readCount = readInteger(Number.MAX_SAFE_INTEGER);
+
+/** A drafted card: its id under core's rule, its text under the bounds `normalizeDraftLogCardInstance` gives it in the log. */
+const readCard = readRecord<DraftCardInstance>({
+  instance_id: readIdentity,
+  name: requireCardName,
+  set_code: readBoundedText(MAX_DRAFT_PRINTING_FIELD_LENGTH),
+  collector_number: readBoundedText(MAX_DRAFT_PRINTING_FIELD_LENGTH),
+  rarity: readBoundedText(MAX_DRAFT_RARITY_LENGTH),
+  printing: readOptional(normalizeDraftCardPrinting),
+  colors: (value, field) => requireBoundedArray(value, field, MAX_DRAFT_CARD_COLORS)
+    .map((color, index) => readBoundedText(MAX_DRAFT_COLOR_TOKEN_LENGTH)(color, `${field}[${index}]`)),
+  cmc: readU8,
+  type_line: readBoundedText(MAX_DRAFT_TYPE_LINE_LENGTH),
+  land_kind: readOptional(readOneOf(membersOf<DraftWorkspaceLandKind>({ basic: true, nonbasic: true, nonland: true }))),
+  draft_effect: readOptional(readOneOf(["additional_pick"])),
+});
+
+const readPoolGroupKind = readOneOf(membersOf<DraftPoolGroupKind>({
+  white: true, blue: true, black: true, red: true, green: true, multicolor: true, colorless: true,
+  creature: true, instant: true, sorcery: true, enchantment: true, artifact: true, planeswalker: true,
+  land: true, other: true,
+  mythic: true, rare: true, uncommon: true, common: true, rarity_other: true,
+  mana_value0: true, mana_value1: true, mana_value2: true, mana_value3: true, mana_value4: true,
+  mana_value5: true, mana_value6_plus: true,
+}));
+
+const readPoolGroupList = readList(readRecord<DraftPoolGroup>({
+  kind: readPoolGroupKind,
+  total: readCount,
+  cards: readList(readRecord<DraftPoolEntry>({
+    card: readCard,
+    count: readCount,
+    instance_ids: readList(readIdentity),
+  })),
+}));
+
+const readPoolGroups = readRecord<DraftPoolGroups>({
+  color_groups: readPoolGroupList,
+  type_groups: readPoolGroupList,
+  cmc_groups: readPoolGroupList,
+  rarity_groups: readPoolGroupList,
+  type_filter_options: readList(readPoolGroupKind),
+  color_filter_options: readList(readPoolGroupKind),
+  color_counts: readRecord<DraftPoolGroups["color_counts"]>({
+    white: readCount, blue: readCount, black: readCount, red: readCount, green: readCount,
+  }),
+  workspace_capabilities: readRecord<DraftPoolGroups["workspace_capabilities"]>({
+    rarity_group_order: readNullable(readList(readOneOf(VALID_DRAFT_RARITY_GROUP_KINDS))),
+  }),
+  workspace_row_classification: readRecord<DraftPoolGroups["workspace_row_classification"]>({
+    creature_instance_ids: readList(readIdentity),
+    noncreature_instance_ids: readList(readIdentity),
+  }),
+});
+
+const readFifoProgress = readRecord<FifoPlayerView["progress"]>({
+  completed_steps: readCount,
+  round_completed_steps: readCount,
+});
+
+const readFifoRequirements = readRecord<FifoPlayerView["requirements"]>({ picks: readCount, burns: readCount });
+
+const readFifoClock = readRecord<FifoClock>({
+  target: readTagged<FifoClock["target"]>({
+    Pick: { prompt_id: requireFifoPromptId },
+    Review: { next_round: readU8 },
+  }),
+  state: readTagged<FifoClock["state"]>({
+    Running: { deadline_ms: readCount },
+    Frozen: { remaining_ms: readCount },
+  }),
+});
+
+const readFifoRecord = readRecord<FifoPlayerView>({
+  state: readRecord<FifoPlayerView["state"]>({
+    session_id: readIdentity,
+    revision: readCount,
+    paused: readNullable(readRecord<FifoPausedState>({
+      phase: readOneOf(membersOf<FifoPausedState["phase"]>({ Drafting: true, Review: true })),
+      reason: readOneOf(membersOf<FifoPausedState["reason"]>({
+        PlayerDisconnected: true, PausedByHost: true, DisconnectGraceExpired: true,
+      })),
+    })),
+    review_clock: readNullable(readFifoClock),
+  }),
+  progress: readFifoProgress,
+  queue_count: readCount,
+  head: readNullable(readRecord<NonNullable<FifoPlayerView["head"]>>({
+    pack_id: readU32,
+    opening_seat: readU8,
+    round: readU8,
+    original_size: readU8,
+  })),
+  prompt_id: readNullable(requireFifoPromptId),
+  requirements: readFifoRequirements,
+  effects: readNullable(readRecord<NonNullable<FifoPlayerView["effects"]>>({
+    card_instance_ids: readList(readIdentity),
+    requirements: readList(readFifoRequirements),
+  })),
+  clock: readNullable(readFifoClock),
+});
+
+const readSharedStack = readRecord<SharedStackView>({
+  main_stack_remaining: readCount,
+  total_cards: readCount,
+  active_seat: readU8,
+  active_pile: readU8,
+  piles: readList(readRecord<SharedStackPileView>({
+    index: readU8,
+    total: readCount,
+    revealed: readList(readCard),
+    legality: readList(normalizeSharedStackDecisionView),
+  })),
+  decisions: readU32,
+  history: readList(readRecord<SharedStackDecisionRecord>({
+    seat: readU8,
+    pile: readU8,
+    decision: readOneOf(SHARED_STACK_DECISIONS),
+    pile_size: readCount,
+  })),
+  forced_draw: readNullable(readCard),
+});
+
+/** The pick log. Its lists' bounds are the shared normalizer's. */
+const readDraftLog = readRecord<DraftLogView>({
+  visibility: normalizeDraftLogVisibility,
+  seats: readList(readRecord<SeatDraftLogView>({
+    seat_index: readU8,
+    packs: readList(readRecord<DraftLogPackGroupView>({
+      pack_number: readU8,
+      picks: readList(readRecord<DraftLogPickView>({
+        pack_number: readU8,
+        pick_number: readU8,
+        pack_cards: readList(readRecord<DraftLogPackCardView>({ instance_id: readIdentity, picked: readFlag })),
+        picked_instance_ids: readList(readIdentity),
+      })),
+    })),
+  })),
+  cards: (value, field) => Object.fromEntries(Object.entries(requireObject(value, field))
+    .map(([id, card]) => [readIdentity(id, `${field} key`), readCard(card, `${field}[${id}]`)])),
+});
+
+/** Every field of a filtered FIFO player view, to the depth its type states. */
+const readFifoPlayerView = readRecord<DraftPlayerViewFields & FifoPlayerDraftViewArm>({
+  flow: readOneOf(["FifoAsync"]),
+  fifo: readFifoRecord,
+  status: readOneOf(membersOf<DraftStatus>({
+    Lobby: true, Drafting: true, Review: true, Paused: true, Deckbuilding: true, Pairing: true,
+    MatchInProgress: true, RoundComplete: true, Complete: true, Abandoned: true,
+  })),
+  kind: readOneOf(DRAFT_KINDS),
+  source: readOptional((value, field) => normalizeDraftSourceView(requireObject(value, field))),
+  launch_capability: readOneOf(membersOf<DraftLaunchCapability>({ None: true, CommanderMultiplayer: true })),
+  distribution: normalizePackDistribution,
+  commanders_required: readU8,
+  current_pack_number: readU8,
+  pick_number: readU8,
+  pass_direction: readOneOf(membersOf<DraftPlayerView["pass_direction"]>({ Left: true, Right: true })),
+  current_pack: readNullable(readList(readCard)),
+  required_pick_count: readCount,
+  pick_selection_mode: readOneOf(membersOf<DraftPlayerView["pick_selection_mode"]>({ Direct: true, Ordered: true })),
+  pool: readList(readCard),
+  submitted_companion: readOptional(readText),
+  submitted_main_deck: readOptional(readList(readText)),
+  submitted_main_printings: readOptional(readList(readRecord<DeckPrinting>({
+    section: readOneOf(membersOf<DeckSection>({
+      main_deck: true, sideboard: true, commander: true, companion: true, attraction_deck: true, planar_deck: true,
+      scheme_deck: true, contraption_deck: true, signature_spell: true, unknown: true,
+    })),
+    name: requireCardName,
+    count: readU32,
+    printing: normalizeDraftCardPrinting,
+  }))),
+  p2p_deck_submission: readOptional(readOneOf(["NamesOnly"])),
+  draft_effects: readList(readCard),
+  pool_groups: readPoolGroups,
+  sealed_packs: readOptional(readNullable(readList(readList(readCard)))),
+  seats: readList(readRecord<SeatPublicView>({
+    fifo_progress: readOptional(readFifoProgress),
+    seat_index: readU8,
+    display_name: readText,
+    is_bot: readFlag,
+    connected: readFlag,
+    has_submitted_deck: readFlag,
+    pick_status: readOneOf(PICK_STATUSES),
+    active_pack_count: readU8,
+    drafted_card_count: readCount,
+    face_up_draft_cards: readList(readCard),
+  })),
+  cards_per_pack: readU8,
+  pack_sizes: readOptional(readList(readU8)),
+  pack_set_codes: readOptional(readList(readText)),
+  pack_pick_steps: readOptional(readList(readU8)),
+  pick_steps_per_pack: readU8,
+  pack_count: readU8,
+  min_deck_size: readCount,
+  addable_cards: normalizeAddableCards,
+  grantable_commander_fillers: readOptional(normalizeGrantableCommanderFillers),
+  draft_set_codes: readOptional(readNullable(readList(readText))),
+  timer_remaining_ms: readNullable(readU32),
+  standings: readList(readRecord<StandingEntry>({
+    seat_index: readU8,
+    display_name: readText,
+    match_wins: readU8,
+    match_losses: readU8,
+    game_wins: readU8,
+    game_losses: readU8,
+  })),
+  current_round: readU8,
+  next_pairing_round: readU8,
+  tournament_format: readOneOf(membersOf<TournamentFormat>({ Swiss: true, SingleElimination: true })),
+  pod_policy: readOneOf(membersOf<PodPolicy>({ Competitive: true, Casual: true })),
+  pick_clock: readOptional(readOneOf(membersOf<PickClockClassification>({
+    Timed: true, Untimed: true, Inapplicable: true,
+  }))),
+  post_draft_play: readOptional(readOneOf(membersOf<PostDraftPlay>({
+    CompleteImmediately: true, TournamentPairings: true,
+  }))),
+  deck_submission_open: readOptional(readFlag),
+  pairings: readList(readRecord<PairingView>({
+    round: readU8,
+    table: readU8,
+    seat_a: readU8,
+    name_a: readText,
+    seat_b: readU8,
+    name_b: readText,
+    match_id: readIdentity,
+    status: readOneOf(membersOf<PairingStatus>({ Pending: true, InProgress: true, Complete: true })),
+    winner_seat: readNullable(readU8),
+    score_a: readNullable(readU8),
+    score_b: readNullable(readU8),
+  })),
+  match_config: readRecord<MatchConfig>({
+    match_type: readOneOf(membersOf<MatchType>({ Bo1: true, Bo3: true })),
+    loop_detection: readOptional(readTagged<LoopDetectionMode>({ Off: {}, Interactive: {}, Tournament: {} })),
+  }),
+  shared_stack: readOptional(readNullable(readSharedStack)),
+  play_first_chooser: readOptional(readNullable(readU8)),
+  draft_log: readOptional(readNullable(readDraftLog)),
+});
+
+/**
+ * Admits a complete FIFO player view: the arm filtered for one seat, with that
+ * seat's queue, head, prompt, requirements, effects and clock. The shared
+ * normalizer holds the rules between fields and reads every seat under the FIFO
+ * flow; the view returned is the one `readFifoPlayerView` read, so it holds no
+ * field that was not checked. A spectator view, a legacy view, or a FIFO view
+ * with a field missing or of another type is refused.
+ */
+export function normalizeFifoPlayerView(raw: unknown): DraftPlayerViewFields & FifoPlayerDraftViewArm {
+  if (!isPlainRecord(raw) || raw.flow !== "FifoAsync") {
+    throw new Error(FIFO_PLAYER_VIEW_REQUIRED);
+  }
+  if (!isFifoPlayerView(normalizeDraftPlayerView(raw, "FifoAsync"))) {
+    throw new Error(FIFO_PLAYER_VIEW_REQUIRED);
+  }
+  return readFifoPlayerView(raw, "player view");
+}
+
+/**
+ * Decodes the view a FIFO carrier holds, classified before any normalization
+ * like every other carried view. A view the compatibility check admits carries
+ * no FIFO marker, so it does not belong in a FIFO carrier and is refused as
+ * malformed. A marked view the strict normalizer does not admit becomes the
+ * check's refusal instead of a decode error, so the receiver can answer it.
+ */
+function decodeFifoCarriedView(raw: unknown): DraftFifoCarriedView {
+  if (!isPlainRecord(raw)) throw new Error(FIFO_PLAYER_VIEW_REQUIRED);
+  const admission = classifyDraft27Compatibility(raw);
+  if (admission.ok) throw new Error(FIFO_PLAYER_VIEW_REQUIRED);
+  try {
+    return { view: normalizeFifoPlayerView(raw) };
+  } catch {
+    return { refusal: admission.error };
+  }
+}
+
+/** A prompt identity exactly as core serializes it; the host issues every one, from generation 1. */
+function requireFifoPromptId(value: unknown, context: string): FifoPromptId {
+  const prompt = requireExactOwnKeyRecord(value, ["session_id", "seat", "generation"], context);
+  return {
+    session_id: requireFifoIdentity(prompt.session_id, "session_id", context),
+    seat: requireBoundedInt(prompt, "seat", context, 0, U8_MAX),
+    generation: requireBoundedInt(prompt, "generation", context, 1, Number.MAX_SAFE_INTEGER),
+  };
+}
+
+/**
+ * A list of card ids a FIFO frame names. A head pack holds at most `u8` cards
+ * and never outgrows its original size.
+ */
+function requireFifoIdList(value: unknown, field: string, context: string): string[] {
+  if (!Array.isArray(value) || value.length > U8_MAX) {
+    throw new Error(`Invalid ${context}: ${field} must hold at most ${U8_MAX} cards`);
+  }
+  return value.map((cardId, index) => requireFifoIdentity(cardId, `${field}[${index}]`, context));
+}
+
+/**
+ * Bounds the picks of a FIFO selection by the draft-effect cards it uses, as
+ * the native transport does: a pick step some draft kind takes, plus one card
+ * for each draft-effect card. A transport bound, not the count: core alone
+ * knows the session's kind and head pack.
+ */
+// @sync-with: crates/draft-core/src/types.rs `select_pick_count_is_admitted`
+function requireFifoPickCount(picked: readonly string[], effects: readonly string[], context: string): void {
+  const pickStep = picked.length - effects.length;
+  if (pickStep < 1 || pickStep > MAX_CARDS_PER_PICK) {
+    throw new Error(
+      `Invalid ${context}: a pick step holds 1..${MAX_CARDS_PER_PICK} cards, plus one for each draft-effect card`,
+    );
+  }
+}
+
+/** An accepted deck's owner in a FIFO frame. Every copy it names is a card of the FIFO session. */
+function requireFifoDeckOwner(value: unknown, context: string): AcceptedDraftDeckOwner {
+  const owner = validateWireAcceptedDraftDeckOwner(value);
+  for (const id of [...(owner.copySelection ?? []), ...(owner.sideboardCopyIds ?? [])]) {
+    if (id !== null) requireFifoIdentity(id, "acceptedDeckOwner", context);
+  }
+  return owner;
+}
+
+function requireDistinctIds(lists: readonly (readonly string[])[], context: string): void {
+  const ids = lists.flat();
+  if (new Set(ids).size !== ids.length) {
+    throw new Error(`Invalid ${context}: a card may be named once`);
+  }
+}
+
+function validateFifoSelectionOutcome(raw: unknown, promptId: FifoPromptId): DraftFifoSelectionOutcome<DraftFifoCarriedView> {
+  if (!isPlainRecord(raw)) {
+    throw new Error("Invalid FIFO selection result: outcome must be a plain record");
+  }
+  switch (raw.type) {
+    case "Accepted": {
+      const context = "accepted FIFO selection";
+      const outcome = requireExactOwnKeyRecord(raw, ["type", "data"], context);
+      const data = requireExactOwnKeyRecord(outcome.data, ["view", "selection", "hostNowMs"], context);
+      const selection = requireExactOwnKeyRecord(data.selection, [
+        "prompt_id",
+        "seat",
+        "picked_card_instance_ids",
+        "burned_card_instance_ids",
+        "returned_card_instance_ids",
+        "discarded_card_instance_ids",
+      ], context);
+      const selectionPrompt = requireFifoPromptId(selection.prompt_id, context);
+      const seat = requireBoundedInt(selection, "seat", context, 0, U8_MAX);
+      // The accepted selection answers the very prompt this result is bound to.
+      if (!sameDraftPrompt(selectionPrompt, promptId) || seat !== promptId.seat) {
+        throw new Error("Invalid FIFO selection result: the accepted selection must answer its prompt");
+      }
+      const picked = requireFifoIdList(selection.picked_card_instance_ids, "picked_card_instance_ids", context);
+      const burned = requireFifoIdList(selection.burned_card_instance_ids, "burned_card_instance_ids", context);
+      // The cards returned are the selection's draft-effect cards, so the
+      // selection core accepted keeps the bounds of the one it was sent.
+      const returned = requireFifoIdList(selection.returned_card_instance_ids, "returned_card_instance_ids", context);
+      requireDistinctIds([picked, burned, returned], context);
+      requireFifoPickCount(picked, returned, context);
+      // The cards discarded are what the picks and burns left in the pack. A
+      // returned card may be one of them: it joins that remainder first.
+      const discarded = requireFifoIdList(selection.discarded_card_instance_ids, "discarded_card_instance_ids", context);
+      requireDistinctIds([picked, burned, discarded], context);
+      return {
+        type: "Accepted",
+        data: {
+          ...decodeFifoCarriedView(data.view),
+          selection: {
+            prompt_id: selectionPrompt,
+            seat,
+            picked_card_instance_ids: picked,
+            burned_card_instance_ids: burned,
+            returned_card_instance_ids: returned,
+            discarded_card_instance_ids: discarded,
+          },
+          hostNowMs: requireBoundedInt(data, "hostNowMs", context, 0, Number.MAX_SAFE_INTEGER),
+        },
+      };
+    }
+    case "Rejected": {
+      const context = "rejected FIFO selection";
+      const outcome = requireExactOwnKeyRecord(raw, ["type", "data"], context);
+      const data = requireExactOwnKeyRecord(outcome.data, ["reason"], context);
+      if (
+        typeof data.reason !== "string"
+        || data.reason.length === 0
+        || data.reason.length > MAX_DRAFT_SUGGESTION_REASON_LENGTH
+      ) {
+        throw new Error("Invalid rejected FIFO selection: reason must be a bounded string");
+      }
+      return { type: "Rejected", data: { reason: data.reason } };
+    }
+    case "ResultUnsaved": {
+      requireExactOwnKeyRecord(raw, ["type"], "unsaved FIFO selection");
+      return { type: "ResultUnsaved" };
+    }
+    default:
+      throw new Error("Invalid FIFO selection result: unknown outcome");
+  }
+}
+
+/**
+ * Bound an untrusted FIFO-family frame. The envelope is checked exactly; a
+ * carried view that claims FIFO is never a decode error for its FIFO content
+ * (`decodeFifoCarriedView`). Whether a selection is legal is core's.
+ */
+function validateFifoMessage(raw: Record<string, unknown>, type: DraftFifoMessageType): DraftFifoMessage {
+  switch (type) {
+    case "draft_fifo_select": {
+      const context = "FIFO selection";
+      const request = requireExactOwnKeyRecord(raw, ["type", "requestId", "selection"], context);
+      // No `seat`: the host takes the seat from the authenticated session.
+      const selection = requireExactOwnKeyRecord(request.selection, [
+        "prompt_id",
+        "picked_card_instance_ids",
+        "burned_card_instance_ids",
+        "effect_card_instance_ids",
+      ], context);
+      const picked = requireFifoIdList(selection.picked_card_instance_ids, "picked_card_instance_ids", context);
+      const burned = requireFifoIdList(selection.burned_card_instance_ids, "burned_card_instance_ids", context);
+      const effects = requireFifoIdList(selection.effect_card_instance_ids, "effect_card_instance_ids", context);
+      // Picks and burns are disjoint, and a draft-effect card is a pool card,
+      // never a card of the head pack.
+      requireDistinctIds([picked, burned, effects], context);
+      requireFifoPickCount(picked, effects, context);
+      return {
+        type: "draft_fifo_select",
+        requestId: requireDraftCardInstanceId(request.requestId, "requestId", context),
+        selection: {
+          prompt_id: requireFifoPromptId(selection.prompt_id, context),
+          picked_card_instance_ids: picked,
+          burned_card_instance_ids: burned,
+          effect_card_instance_ids: effects,
+        },
+      };
+    }
+    case "draft_fifo_snapshot": {
+      const context = "FIFO snapshot";
+      const hasOwner = Object.prototype.hasOwnProperty.call(raw, "acceptedDeckOwner");
+      const snapshot = requireExactOwnKeyRecord(
+        raw,
+        hasOwner ? ["type", "view", "acceptedDeckOwner", "hostNowMs"] : ["type", "view", "hostNowMs"],
+        context,
+      );
+      const hostNowMs = requireBoundedInt(snapshot, "hostNowMs", context, 0, Number.MAX_SAFE_INTEGER);
+      const acceptedDeckOwner = hasOwner ? requireFifoDeckOwner(snapshot.acceptedDeckOwner, context) : undefined;
+      return {
+        type: "draft_fifo_snapshot",
+        ...decodeFifoCarriedView(snapshot.view),
+        ...(acceptedDeckOwner !== undefined ? { acceptedDeckOwner } : {}),
+        hostNowMs,
+      };
+    }
+    case "draft_fifo_selection_result": {
+      const context = "FIFO selection result";
+      const result = requireExactOwnKeyRecord(raw, ["type", "requestId", "prompt_id", "outcome"], context);
+      const promptId = requireFifoPromptId(result.prompt_id, context);
+      return {
+        type: "draft_fifo_selection_result",
+        requestId: requireDraftCardInstanceId(result.requestId, "requestId", context),
+        prompt_id: promptId,
+        outcome: validateFifoSelectionOutcome(result.outcome, promptId),
+      };
+    }
+  }
 }
 
 function requireWorkspaceState(
@@ -2599,14 +3317,18 @@ function validateDraftMatchStart(raw: Record<string, unknown>): DraftP2PMessage 
   return { type: "draft_match_start", launch: decoded };
 }
 
-/** Validate a parsed object as a DraftP2PMessage. Throws on malformed data. */
-export function validateDraftMessage(raw: unknown): DraftP2PMessage {
+/** Validate a parsed object as a DraftReceivedMessage. Throws on malformed data. */
+export function validateDraftMessage(raw: unknown): DraftReceivedMessage {
   if (typeof raw !== "object" || raw === null || !("type" in raw)) {
     throw new Error("Invalid draft message: missing type field");
   }
   const msg = raw as { type: string };
   if (!VALID_DRAFT_TYPES.has(msg.type)) {
     throw new Error(`Invalid draft message type: ${msg.type}`);
+  }
+  const type = msg.type as DraftP2PMessage["type"];
+  if (DRAFT_MESSAGE_FAMILY[type] === "fifo") {
+    return validateFifoMessage(raw as Record<string, unknown>, type as DraftFifoMessageType);
   }
   if (msg.type === "draft_leave" || msg.type === "draft_leave_ack") {
     const leave = raw as Record<string, unknown>;
@@ -2657,7 +3379,7 @@ export function validateDraftMessage(raw: unknown): DraftP2PMessage {
       type: "draft_deck_submit_ack",
       submissionId,
       ...(acceptedRevision !== undefined ? { acceptedRevision } : {}),
-      view: normalizeDraftPlayerView(acknowledgement.view),
+      view: normalizeDraftPlayerView(acknowledgement.view, "LegacyBarrier"),
       ...(acknowledgement.acceptedDeckOwner === undefined ? {} : {
         acceptedDeckOwner: validateWireAcceptedDraftDeckOwner(acknowledgement.acceptedDeckOwner),
       }),
@@ -2720,7 +3442,7 @@ export function validateDraftMessage(raw: unknown): DraftP2PMessage {
       ...("acceptedDeckOwner" in raw && raw.acceptedDeckOwner !== undefined
         ? { acceptedDeckOwner: validateWireAcceptedDraftDeckOwner(raw.acceptedDeckOwner) }
         : {}),
-      view: normalizeDraftPlayerView(viewMessage.view),
+      view: normalizeDraftPlayerView(viewMessage.view, "LegacyBarrier"),
       ...(workspaceState !== undefined ? { workspaceState } : {}),
     } as DraftP2PMessage;
   }
@@ -2728,7 +3450,8 @@ export function validateDraftMessage(raw: unknown): DraftP2PMessage {
     const lobby = raw as Record<string, unknown>;
     return {
       ...viewMessage,
-      seats: normalizeArrayField(lobby, "seats").map(normalizeSeatPublicView),
+      seats: normalizeArrayField(lobby, "seats")
+        .map((seat, position) => normalizeSeatPublicView(seat, position, "LegacyBarrier")),
     } as DraftP2PMessage;
   }
   return raw as DraftP2PMessage;
@@ -2757,7 +3480,7 @@ export async function encodeDraftWireMessage(msg: DraftP2PMessage): Promise<Uint
   return out;
 }
 
-export async function decodeDraftWireMessage(bytes: Uint8Array): Promise<DraftP2PMessage> {
+export async function decodeDraftWireMessage(bytes: Uint8Array): Promise<DraftReceivedMessage> {
   if (bytes.length < 1) throw new Error("empty draft wire message");
   const version = bytes[0];
   const payload = bytes.subarray(1);
