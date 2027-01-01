@@ -85,6 +85,7 @@ use super::functioning_abilities::{active_static_definitions, static_kind_presen
 use super::game_object::{GameObject, ObjectIncarnationRefExt, PreparedState, PrototypeFormState};
 use super::layers::remove_core_type;
 use super::mana_payment;
+use super::mana_sources::{priority_mana_route, PriorityManaRoute};
 use super::priority;
 use super::quantity::resolve_quantity;
 use super::restrictions;
@@ -21127,6 +21128,7 @@ pub fn handle_adventure_choice_with_payment_mode(
     payment_mode: CastPaymentMode,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    let _submission = priority_payment::Submission::enter(state, object_id);
     let zone = state.objects.get(&object_id).map(|obj| obj.zone);
     // CR 716.3 + CR 601.2a + CR 601.2b: casting a graveyard, library, exile or
     // hand creature face is an ordinary cast whose permission or alternative cost
@@ -22851,6 +22853,7 @@ pub fn handle_casting_variant_choice_with_payment_mode(
     payment_mode: CastPaymentMode,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    let _submission = priority_payment::Submission::enter(state, object_id);
     let obj = state
         .objects
         .get(&object_id)
@@ -24112,6 +24115,7 @@ pub fn handle_cast_spell_with_payment_mode(
     payment_mode: CastPaymentMode,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    let _submission = priority_payment::Submission::enter(state, object_id);
     // CR 601.2a: Validate object identity and zone eligibility. The
     // candidate generator gates these upstream, but defense-in-depth catches
     // stale or illegal actions that bypass the generator (e.g., AI fallback
@@ -26756,6 +26760,7 @@ pub fn legal_target_slots_for_castable_spells(
     };
     let player = *player;
     let probe = PriorityCastProbe::new(state, player);
+    let _response = priority_payment::Response::enter(probe.state());
     object_ids
         .into_iter()
         .map(|object_id| {
@@ -26778,6 +26783,7 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
     object_id: ObjectId,
     probe: Option<&PriorityCastProbe>,
 ) -> Result<Vec<TargetSelectionSlot>, EngineError> {
+    let _response = priority_payment::Response::enter(state);
     if let Some(obj) = state.objects.get(&object_id) {
         // CR 716.3 / CR 721.3 / CR 712.8b: Adventure, Omen, and modal DFC
         // face choices happen before target selection, so no single target-slot
@@ -30964,7 +30970,6 @@ fn exact_cast_payment_mana_successors(
 }
 
 fn exact_mana_action(state: &GameState, selection: &ManaSourceSelection) -> Option<GameAction> {
-    use super::mana_sources::{priority_mana_route, PriorityManaRoute};
     let route = priority_mana_route(state, selection)?;
     let selection = selection.clone();
     Some(match route {
@@ -51035,12 +51040,27 @@ mod card_hold_scratch_tests {
 #[cfg(all(test, feature = "test-support"))]
 mod library_payment_tests {
     use super::*;
-    use crate::ai_support::{legal_actions, legal_actions_full};
+    use crate::ai_support::{
+        candidate_actions, legal_actions, legal_actions_full, AiDecisionContract, FilterPipeline,
+    };
     use crate::game::{
         casting_costs::ReservationVerdict::{self, Exhausted, Rejected, Witness},
+        interaction::{
+            bind_interaction_authority, derive_viewer_interaction, preview_interaction,
+            preview_interaction_with_rejection, submit_interaction,
+            submit_interaction_with_rejection, with_shared_payment_answers,
+        },
+        lifecycle::enter_action_frame,
         perf_counters,
         scenario::{GameRunner, GameScenario, P0, P1},
         scenario_db::GameScenarioDbExt,
+        visibility::filter_state_for_viewer,
+    };
+    use crate::types::format::FormatConfig;
+    use crate::types::interaction::{
+        InteractionOpportunityResponse, InteractionPresentationSurface, InteractionPreviewRequest,
+        InteractionPreviewStatus, InteractionResponse, InteractionRoleCode, InteractionSessionId,
+        InteractionSubmission, PreviewRequestId,
     };
     use crate::types::phase::Phase;
     use priority_payment::WORK;
@@ -51445,6 +51465,279 @@ mod library_payment_tests {
         check(3, &sources, Exhausted, LIMIT);
     }
 
+    const HENGE: Card = ("The Great Henge", Battlefield);
+    const SIGHT: Card = ("Future Sight", Battlefield);
+
+    fn submit_once(r: &mut GameRunner, action: GameAction) -> usize {
+        WORK.set((0, 0, 0));
+        r.act(action).unwrap();
+        assert_one_search()
+    }
+
+    fn assert_one_search() -> usize {
+        let (runs, charged, cutoffs) = WORK.get();
+        assert_eq!((runs, cutoffs), (1, 0));
+        assert!((1..=LIMIT).contains(&charged));
+        charged
+    }
+
+    fn assert_citadel_window(r: &GameRunner, spell: ObjectId) {
+        let state = r.state();
+        assert!(matches!(state.waiting_for, ManaPayment { player: P0, .. }));
+        let pending = state.pending_cast.as_ref().unwrap();
+        assert_eq!(pending.object_id, spell);
+        assert_eq!(pending.payment_mode, CastPaymentMode::Manual);
+        let latch = pending
+            .ability
+            .context
+            .top_of_library_cast_latch
+            .as_ref()
+            .unwrap();
+        assert_eq!(state.objects[&latch.source].name, "Bolas's Citadel");
+    }
+
+    fn citadel_option_index(state: &GameState) -> usize {
+        let WaitingFor::CastingVariantChoice { options, .. } = &state.waiting_for else {
+            panic!("expected both library permissions");
+        };
+        assert_eq!(options.len(), 2);
+        options
+            .iter()
+            .position(|option| {
+                let grant = option.library_permission.as_ref().unwrap();
+                state.objects[&grant.source].name == "Bolas's Citadel"
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn permission_answer_reuses_the_elected_payment() {
+        let (mut r, spell) = setup_spell("Revitalize", Library, 1, TAX, &[HENGE, SIGHT]);
+        let action = cast(&r, spell, CastPaymentMode::Auto);
+        let charged = submit_once(&mut r, action);
+        let index = citadel_option_index(r.state());
+        assert_eq!(
+            submit_once(&mut r, GameAction::ChooseCastingVariant { index }),
+            charged
+        );
+        assert_citadel_window(&r, spell);
+    }
+
+    #[test]
+    fn single_candidate_reuses_the_rejected_creature_payment() {
+        let (mut r, spell) = setup_spell(
+            "Beanstalk Giant",
+            Library,
+            4,
+            Some("Sphere of Resistance"),
+            &[SIGHT],
+        );
+        untap_only(&mut r, |name| name == "Forest");
+        let probe = PriorityCastProbe::new(r.state(), P0);
+        let state = probe.state();
+        let action = cast(&r, spell, CastPaymentMode::Auto);
+        let candidate = candidate_actions(state)
+            .into_iter()
+            .find(|c| c.action == action)
+            .unwrap();
+        let pipeline = FilterPipeline::default_pipeline();
+        WORK.set((0, 0, 0));
+        assert!(pipeline.accepts(state, &candidate));
+        assert_one_search();
+        WORK.set((0, 0, 0));
+        assert!(pipeline.accepts_with_probe(state, &candidate, Some(&probe)));
+        assert_one_search();
+    }
+
+    #[test]
+    fn enumerating_a_banned_creature_reuses_the_adventure_payment() {
+        let name = "Beanstalk Giant";
+        let cards = [
+            ("Bolas's Citadel", Battlefield),
+            HENGE,
+            ("Forest", Library),
+            (name, Library),
+        ];
+        let (mut r, ban) = setup_spell("Conjurer's Ban", Hand, 2, TAX, &cards);
+        untap_only(&mut r, |name| matches!(name, "Swamp" | "Plains"));
+        let outcome = r.cast(ban).choose_option(name).resolve();
+        outcome.assert_hand_drawn(P0, 1);
+        untap_only(&mut r, |name| name == HENGE.0);
+        let state = r.state();
+        let spell = *state.library_of(P0).front().unwrap();
+        let giant = &state.objects[&spell];
+        assert_eq!(giant.name, name);
+        assert!(is_blocked_by_cant_cast_spells(state, P0, Some(giant)));
+        let action = cast(&r, spell, CastPaymentMode::Manual);
+        WORK.set((0, 0, 0));
+        assert!(candidate_actions(state).iter().any(|c| c.action == action));
+        assert_one_search();
+
+        WORK.set((0, 0, 0));
+        let contract = AiDecisionContract::issue(state, P0);
+        assert!(contract.candidates.iter().any(|c| c.action == action));
+        assert_one_search();
+    }
+
+    #[test]
+    fn filtering_permission_answers_searches_once_per_prompt() {
+        let (mut r, spell) = setup_spell("Revitalize", Library, 1, TAX, &[HENGE, SIGHT]);
+        let action = cast(&r, spell, CastPaymentMode::Auto);
+        submit_once(&mut r, action);
+        let state = r.state();
+        let candidates: Vec<_> = candidate_actions(state)
+            .into_iter()
+            .filter(|c| matches!(c.action, GameAction::ChooseCastingVariant { .. }))
+            .collect();
+        assert_eq!(candidates.len(), 2);
+        WORK.set((0, 0, 0));
+        let accepted = FilterPipeline::default_pipeline().apply(state, candidates);
+        assert_eq!(accepted.len(), 2);
+        assert_one_search();
+    }
+
+    #[test]
+    fn opaque_permission_answer_searches_once_per_interaction() {
+        let (mut r, spell) = setup_spell("Revitalize", Library, 1, TAX, &[HENGE, SIGHT]);
+        let action = cast(&r, spell, CastPaymentMode::Auto);
+        submit_once(&mut r, action);
+        bind_interaction_authority(r.state_mut(), InteractionSessionId("library-cast".into()))
+            .unwrap();
+        let state = r.state();
+        let index = citadel_option_index(state).to_string();
+        let filtered = filter_state_for_viewer(state, P0);
+        WORK.set((0, 0, 0));
+        let view = derive_viewer_interaction(state, &filtered, P0);
+        assert_one_search();
+        let [opportunity] = view.opportunities.as_slice() else {
+            panic!("expected one casting prompt");
+        };
+        let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response else {
+            panic!("expected casting choices");
+        };
+        let choice = choices
+            .iter()
+            .find(|choice| {
+                choice.surfaces.iter().any(|surface| {
+                    matches!(
+                        surface,
+                        InteractionPresentationSurface::Value {
+                            role: InteractionRoleCode::OptionIndex,
+                            value,
+                            ..
+                        } if value == &index
+                    )
+                })
+            })
+            .unwrap();
+        let submission = InteractionSubmission {
+            interaction_id: opportunity.interaction_id.clone(),
+            response: InteractionResponse::Choose {
+                choice_id: choice.id.clone(),
+            },
+        };
+        let request = InteractionPreviewRequest {
+            request_id: PreviewRequestId("citadel".into()),
+            interaction_id: submission.interaction_id.clone(),
+            response: submission.response.clone(),
+        };
+        WORK.set((0, 0, 0));
+        let preview = preview_interaction(state, P0, &request);
+        assert_eq!(preview.status, InteractionPreviewStatus::Confirmable);
+        assert_one_search();
+        WORK.set((0, 0, 0));
+        let preview = preview_interaction_with_rejection(state, P0, &request).unwrap();
+        assert_eq!(preview.status, InteractionPreviewStatus::Confirmable);
+        assert_one_search();
+
+        WORK.set((0, 0, 0));
+        with_shared_payment_answers(state, || {
+            let view = derive_viewer_interaction(state, &filtered, P0);
+            assert_eq!(view.opportunities.len(), 1);
+            let preview = preview_interaction(state, P0, &request);
+            assert_eq!(preview.status, InteractionPreviewStatus::Confirmable);
+        });
+        assert_one_search();
+
+        let mut copy = GameRunner::from_state(state.clone());
+        WORK.set((0, 0, 0));
+        submit_interaction(r.state_mut(), P0, submission.clone()).unwrap();
+        assert_one_search();
+        assert_citadel_window(&r, spell);
+
+        WORK.set((0, 0, 0));
+        submit_interaction_with_rejection(copy.state_mut(), P0, submission, 0).unwrap();
+        assert_one_search();
+        assert_citadel_window(&copy, spell);
+    }
+
+    #[test]
+    fn target_preview_reuses_the_library_payment() {
+        let (mut r, spell) = setup_spell("Revitalize", Library, 1, TAX, &[HENGE, SIGHT]);
+        untap_only(&mut r, |name| name == HENGE.0);
+        WORK.set((0, 0, 0));
+        assert!(legal_target_slots_for_castable_spell(r.state(), spell).is_empty());
+        assert_one_search();
+        WORK.set((0, 0, 0));
+        let slots = legal_target_slots_for_castable_spells(r.state(), [spell, spell]);
+        assert!(slots[&spell].is_empty());
+        assert_one_search();
+    }
+
+    #[test]
+    fn a_new_cast_rechecks_the_changed_board() {
+        // Without white mana, adding the printed route only adds a check.
+        let attempt = |sources: &[Card]| {
+            let (mut r, spell) = setup_spell("Revitalize", Library, 1, TAX, sources);
+            untap_only(&mut r, |name| name == HENGE.0);
+            let action = cast(&r, spell, CastPaymentMode::Manual);
+            let charged = submit_once(&mut r, action.clone());
+            assert_citadel_window(&r, spell);
+            r.act(GameAction::CancelCast).unwrap();
+            untap_only(&mut r, |_| false);
+            WORK.set((0, 0, 0));
+            assert!(r.act(action).is_err());
+            assert_eq!(r.state().objects[&spell].zone, Library);
+            let (runs, refused, cutoffs) = WORK.get();
+            assert_eq!((runs, cutoffs), (1, 0));
+            assert!((1..=LIMIT).contains(&refused));
+            (charged, refused)
+        };
+        assert_eq!(attempt(&[HENGE]), attempt(&[HENGE, SIGHT]));
+    }
+
+    #[test]
+    fn split_face_answer_keeps_the_first_cutoff() {
+        let sources = [TALISMAN, ("Sungrass Prairie", Battlefield)];
+        let (mut r, spell) = setup_spell("Bother", Library, 1, TAX, &sources);
+        r.act(cast(&r, spell, CastPaymentMode::Manual)).unwrap();
+        WORK.set((0, 0, 0));
+        r.act(GameAction::ChooseModalFace { back_face: true })
+            .unwrap();
+        assert_eq!(WORK.get(), (1, LIMIT, 1));
+        assert_eq!(r.state().objects[&spell].name, "Fuss");
+        assert_citadel_window(&r, spell);
+    }
+
+    #[test]
+    fn adventure_creature_answer_reuses_the_sole_payable_route() {
+        let (mut r, spell) = setup_spell(
+            "Beanstalk Giant",
+            Library,
+            6,
+            Some("Sphere of Resistance"),
+            &[HENGE, SIGHT],
+        );
+        untap_only(&mut r, |name| name == HENGE.0);
+        let action = cast(&r, spell, CastPaymentMode::Manual);
+        let charged = submit_once(&mut r, action);
+        assert_eq!(
+            submit_once(&mut r, GameAction::ChooseAdventureFace { creature: true }),
+            charged
+        );
+        assert_citadel_window(&r, spell);
+    }
+
     #[test]
     fn standalone_validation_shares_the_offer_with_simulation() {
         let (r, spell) = setup(
@@ -51558,7 +51851,6 @@ mod library_payment_tests {
     // CR 805.5a + CR 810.9a: the teammate casts with the team's three life.
     #[test]
     fn teammate_library_cast_shares_the_priority_budget() {
-        use crate::types::format::FormatConfig;
         let db = crate::test_support::shared_card_db();
         let mut s = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
         s.at_phase(Phase::PreCombatMain)
@@ -51582,7 +51874,6 @@ mod library_payment_tests {
 
     #[test]
     fn trial_installations_stay_private() {
-        use crate::game::lifecycle::enter_action_frame;
         let sources = [("Brass Infiniscope", Battlefield), TALISMAN];
         let (mut r, spell) = setup(Library, 4, TAX, &sources);
         let frame = enter_action_frame();

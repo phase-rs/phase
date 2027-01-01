@@ -1,9 +1,16 @@
 //! Fixed alternative life prices for untargeted library spells at priority.
 use super::*;
+use crate::game::functioning_abilities::{
+    active_replacements, active_trigger_definitions, game_functioning_statics,
+    replacement_functions_in_zone,
+};
+use crate::game::triggers::trigger_definition_functions_in_zone;
 use crate::game::{mana_sources, perf_counters};
+use crate::types::ability::ManaProduction;
 use crate::types::game_state::state_copies_made;
 use crate::types::mana::ManaSourcePenalty;
 use crate::types::replacements::ReplacementEvent;
+use crate::types::triggers::TriggerEventKey;
 use std::collections::VecDeque;
 
 // Keep room for long independent sequences. Branching reducer replays
@@ -21,6 +28,7 @@ thread_local! {
 
 thread_local! {
     static RESPONSE: RefCell<Option<Offers>> = const { RefCell::new(None) };
+    static HANDOFF: RefCell<Option<Offers>> = const { RefCell::new(None) };
     static OFFER: RefCell<Option<Budget>> = const { RefCell::new(None) };
 }
 
@@ -54,14 +62,18 @@ impl Budget {
 type Face = (PlayerId, ObjectId, String);
 
 struct Offers {
-    state: *const GameState,
+    state: Option<*const GameState>,
     budgets: HashMap<Face, Budget>,
     derived: Option<ObjectId>,
 }
 
 impl Offers {
+    fn on_board(&self, state: &GameState) -> bool {
+        self.state.is_some_and(|board| std::ptr::eq(board, state))
+    }
+
     fn includes(&self, state: &GameState, id: ObjectId) -> bool {
-        std::ptr::eq(self.state, state) || self.derived == Some(id)
+        self.on_board(state) || self.derived == Some(id)
     }
 }
 
@@ -75,24 +87,73 @@ pub(crate) struct Response<'a> {
 impl<'a> Response<'a> {
     pub(crate) fn enter(state: &'a GameState) -> Option<Self> {
         RESPONSE.with_borrow_mut(|slot| {
-            if slot.as_ref().is_some_and(|r| std::ptr::eq(r.state, state)) {
+            if slot.as_ref().is_some_and(|r| r.on_board(state)) {
                 return None;
             }
             Some(Self {
                 _state: state,
                 previous: slot.replace(Offers {
-                    state,
+                    state: Some(state),
                     budgets: HashMap::new(),
                     derived: None,
                 }),
             })
         })
     }
+
+    /// Passes what was found for `id` to the next cast handler, and only to it.
+    pub(in crate::game) fn hand_over(self, id: ObjectId) -> Handoff {
+        let mut offers = RESPONSE.take().expect("active payment response");
+        offers.budgets.retain(|(_, object, _), _| *object == id);
+        offers.state = None;
+        offers.derived = Some(id);
+        drop(self);
+        HANDOFF.set(Some(offers));
+        Handoff
+    }
 }
 
 impl Drop for Response<'_> {
     fn drop(&mut self) {
         RESPONSE.set(self.previous.take());
+    }
+}
+
+// Discard unused answers if the reducer returns before the cast handler.
+pub(in crate::game) struct Handoff;
+
+impl Drop for Handoff {
+    fn drop(&mut self) {
+        HANDOFF.set(None);
+    }
+}
+
+// A submission can replace the board while checking the same library object.
+pub(in crate::game) struct Submission(Option<Offers>);
+
+impl Submission {
+    pub(in crate::game) fn enter(state: &GameState, id: ObjectId) -> Option<Self> {
+        let handoff = HANDOFF.take().filter(|offers| offers.derived == Some(id));
+        if OFFER.with_borrow(Option::is_some) {
+            return None;
+        }
+        RESPONSE.with_borrow_mut(|slot| {
+            if slot.as_ref().is_some_and(|r| r.includes(state, id)) {
+                return None;
+            }
+            let offers = handoff.unwrap_or_else(|| Offers {
+                state: None,
+                budgets: HashMap::new(),
+                derived: Some(id),
+            });
+            Some(Self(slot.replace(offers)))
+        })
+    }
+}
+
+impl Drop for Submission {
+    fn drop(&mut self) {
+        RESPONSE.set(self.0.take());
     }
 }
 
@@ -351,7 +412,6 @@ struct Search<'a> {
 // activation on its source can only add to this pool. A fixed life rider
 // still needs its own activation, but doesn't read other taps or mana.
 fn independent_tap(state: &GameState, id: ObjectId, ability: &AbilityDefinition) -> bool {
-    use crate::types::ability::ManaProduction;
     if !matches!(ability.cost, Some(AbilityCost::Tap))
         || !ability.activation_restrictions.is_empty()
         || ability.condition.is_some()
@@ -389,12 +449,6 @@ fn independent_tap(state: &GameState, id: ObjectId, ability: &AbilityDefinition)
 // definitions, including a filter that can't yet pay its activation cost.
 // An observer, choice or competing use keeps the full search.
 fn independent_window(state: &GameState, player: PlayerId) -> bool {
-    use crate::game::functioning_abilities::{
-        active_replacements, active_trigger_definitions, game_functioning_statics,
-        replacement_functions_in_zone,
-    };
-    use crate::game::triggers::trigger_definition_functions_in_zone;
-    use crate::types::triggers::TriggerEventKey;
     if state.players[player.0 as usize]
         .mana_pool
         .units()

@@ -9,7 +9,10 @@ use engine::types::zones::Zone::{self, Battlefield, Graveyard, Hand};
 use engine::types::{
     actions::GameAction,
     events::GameEvent,
-    game_state::{CastPaymentMode, WaitingFor},
+    game_state::{
+        CastPaymentMode, CastingVariant, PersistedGameState, PersistedRestoreFinalization,
+        StackEntryKind, WaitingFor,
+    },
     mana::ManaUnit,
 };
 
@@ -228,7 +231,6 @@ fn healthy_citadel_is_automatic() {
 }
 
 fn round_trip(runner: &mut GameRunner) {
-    use engine::types::game_state::{PersistedGameState, PersistedRestoreFinalization};
     let save = serde_json::to_vec(&PersistedGameState::capture(runner.state().clone())).unwrap();
     let state = serde_json::from_slice::<PersistedGameState>(&save)
         .unwrap()
@@ -264,7 +266,6 @@ fn archive_replaces_talisman_gain() {
 // CR 716.3a + CR 721.3a: the Adventure or Omen face pays its own mana value in life.
 #[test]
 fn adventure_and_omen_spells_use_the_mana_window() {
-    use engine::types::game_state::{CastingVariant, StackEntryKind};
     let spell_face = GameAction::ChooseAdventureFace { creature: false };
     for (name, face, life, variant) in [
         (

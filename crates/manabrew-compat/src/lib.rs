@@ -18,7 +18,9 @@ use engine::game::derived::derive_display_state;
 use engine::game::derived_views::{derive_filtered_views, DerivedViews};
 use engine::game::filter_state_for_viewer;
 use engine::game::game_object::{AttachTarget, GameObject};
-use engine::game::interaction::{derive_viewer_interaction, resolve_interaction_response};
+use engine::game::interaction::{
+    derive_viewer_interaction, resolve_interaction_response, with_shared_payment_answers,
+};
 use engine::game::turn_control;
 use engine::types::ability::TargetRef;
 use engine::types::card::CardFace;
@@ -2446,6 +2448,16 @@ pub fn translate_response(
             viewer: context.deciding_player,
         });
     }
+    with_shared_payment_answers(state, || {
+        translate_authorized_response(output, context, state)
+    })
+}
+
+fn translate_authorized_response(
+    output: PromptOutput,
+    context: &PromptContext,
+    state: &GameState,
+) -> Result<GameAction> {
     if !output_family_matches_waiting(&output, state, context.deciding_player) {
         return Err(AdapterError::IllegalResponseForPrompt {
             response_kind: output_family(&output),
@@ -5026,7 +5038,10 @@ mod tests {
     use engine::game::engine::apply_as_current;
     use engine::game::game_object::BackFaceData;
     use engine::game::interaction::bind_interaction_authority;
+    use engine::game::scenario::{GameScenario, P0, P1};
+    use engine::game::scenario_db::GameScenarioDbExt;
     use engine::game::zones::create_object;
+    use engine::game::{perf_counters, rehydrate_game_from_card_db};
     use engine::types::ability::{
         AbilityCost, CounterTriggerFilter, Effect, EffectKind, ResolvedAbility, TargetFilter,
         TriggerDefinition,
@@ -5035,9 +5050,10 @@ mod tests {
     use engine::types::card_type::CoreType;
     use engine::types::counter::CounterType;
     use engine::types::game_state::{
-        DamageSlot, MulliganDecisionEntry, MulliganDecisionPhase, OutsideGameChoiceEntry,
-        OutsideGameChoiceSource, PayableResource, PendingCast, PendingMulliganAction, PtDirection,
-        StackEntry, TargetEffectDetail, TargetSelectionProgress, TargetSelectionSlot,
+        CastPaymentMode, DamageSlot, MulliganDecisionEntry, MulliganDecisionPhase,
+        OutsideGameChoiceEntry, OutsideGameChoiceSource, PayableResource, PendingCast,
+        PendingMulliganAction, PtDirection, StackEntry, TargetEffectDetail,
+        TargetSelectionProgress, TargetSelectionSlot,
     };
     use engine::types::identifiers::CardId;
     use engine::types::interaction::InteractionSessionId;
@@ -6626,8 +6642,6 @@ mod tests {
     /// accepts.
     #[test]
     fn a_continued_repeated_payment_is_served_as_its_single_answer() {
-        use engine::game::scenario::{GameScenario, P0, P1};
-
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::Untap);
         let vortex = scenario
@@ -6931,6 +6945,90 @@ mod tests {
         )
         .expect("the echoed index resolves back through the engine");
         assert_eq!(action, GameAction::ChooseTopOrBottom { top: true });
+    }
+
+    #[test]
+    fn translating_a_library_permission_shares_payment_searches() {
+        let db = CardDatabase::from_integration_fixture().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain).with_life(P0, 1);
+        let citadel = scenario.add_real_card(P0, "Bolas's Citadel", Zone::Battlefield, &db);
+        scenario.add_real_card(P1, "Thalia, Guardian of Thraben", Zone::Battlefield, &db);
+        let spell = scenario.add_real_card(P0, "Revitalize", Zone::Library, &db);
+        for name in ["The Great Henge", "Future Sight"] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, &db);
+        }
+        let basics = ["Swamp", "Mountain", "Island", "Plains", "Forest"];
+        for name in basics.into_iter().cycle().take(8) {
+            scenario.add_real_card(P0, name, Zone::Battlefield, &db);
+        }
+        let mut runner = scenario.build();
+        rehydrate_game_from_card_db(runner.state_mut(), &db);
+        let card_id = runner.state().objects[&spell].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+        bind_interaction_authority(
+            runner.state_mut(),
+            InteractionSessionId("library-cast".into()),
+        )
+        .unwrap();
+        let state = runner.state();
+        let WaitingFor::CastingVariantChoice { options, .. } = &state.waiting_for else {
+            panic!("expected library permissions");
+        };
+        assert_eq!(options.len(), 2);
+        let index = options
+            .iter()
+            .position(|option| option.library_permission.as_ref().unwrap().source == citadel)
+            .unwrap();
+        let prepared = prepare_snapshot_with_prompt_id(state, P0, "game-a", 42).unwrap();
+        let [opportunity] = prepared.interaction.opportunities.as_slice() else {
+            panic!("expected one casting prompt");
+        };
+        let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response else {
+            panic!("expected casting choices");
+        };
+        let option_index = index.to_string();
+        let position = choices
+            .iter()
+            .position(|choice| {
+                choice.surfaces.iter().any(|surface| {
+                    matches!(
+                        surface,
+                        InteractionPresentationSurface::Value {
+                            role: InteractionRoleCode::OptionIndex,
+                            value,
+                            ..
+                        } if value == &option_index
+                    )
+                })
+            })
+            .unwrap();
+        let context = prepared.prompt_context();
+        let translation_clones = || {
+            perf_counters::reset();
+            let action = translate_response(
+                42,
+                PromptOutput::ChooseFromSelection(ChooseFromSelectionOutput::SelectionDecision {
+                    chosen_indices: vec![position],
+                }),
+                &context,
+                state,
+            )
+            .unwrap();
+            assert_eq!(action, GameAction::ChooseCastingVariant { index });
+            perf_counters::snapshot().state_clone_for_legality
+        };
+        // An outer scope should save no extra copies.
+        let shared = with_shared_payment_answers(state, translation_clones);
+        assert!(shared > 0);
+        assert_eq!(translation_clones(), shared);
     }
 
     /// CR 401.7: for "second from the top or on the bottom" the projected "top"
@@ -9891,9 +9989,7 @@ mod tests {
     /// trailing rollback option is gated on the engine's real legal-action set
     /// offering `GameAction::CancelCast`.
     fn cost_reduction_election_state() -> GameState {
-        use engine::game::scenario::{GameScenario, P0};
         use engine::types::ability::StaticDefinition;
-        use engine::types::game_state::CastPaymentMode;
         use engine::types::statics::{CostModifyMode, CostReductionReach, StaticMode};
 
         let mut scenario = GameScenario::new();
@@ -9957,7 +10053,6 @@ mod tests {
     /// the order matter, and each index answers with that outcome's own order.
     #[test]
     fn an_activation_cost_election_round_trips_through_choose_from_selection() {
-        use engine::game::scenario::{GameScenario, P0};
         use engine::types::ability::{
             AbilityCost, AbilityDefinition, AbilityKind, ControllerRef, Effect, QuantityExpr,
             StaticDefinition, TargetFilter, TypedFilter,

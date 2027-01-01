@@ -4483,6 +4483,7 @@ fn semantic_candidate_actions_with_probe(
     state: &GameState,
     probe: Option<&casting::PriorityCastProbe>,
 ) -> Vec<CandidateAction> {
+    let _response = casting::priority_payment::Response::enter(state);
     let mut actions = candidate_actions_exact(state);
     // The broad enumerator delegates exact-owned states back to
     // `candidate_actions_exact` for broad-only callers, so composing both here

@@ -212,7 +212,7 @@ fn structurally_valid_turn_up_x(state: &GameState, candidate: &CandidateAction) 
 
 /// The card whose cast `action` submits: it casts the card, or picks its face
 /// or casting method at a prompt.
-fn card_being_cast(state: &GameState, action: &GameAction) -> Option<ObjectId> {
+pub(crate) fn card_being_cast(state: &GameState, action: &GameAction) -> Option<ObjectId> {
     match (action, &state.waiting_for) {
         (GameAction::CastSpell { object_id, .. }, _)
         | (
@@ -636,6 +636,7 @@ impl FilterPipeline {
     }
 
     pub fn accepts(&self, state: &GameState, candidate: &CandidateAction) -> bool {
+        let _response = casting::priority_payment::Response::enter(state);
         crate::game::casting::with_untap_witness_search_scope(|| {
             self.filters.iter().all(|f| f.accept(state, candidate))
         })
@@ -647,6 +648,7 @@ impl FilterPipeline {
         candidate: &CandidateAction,
         probe: Option<&casting::PriorityCastProbe>,
     ) -> bool {
+        let _response = casting::priority_payment::Response::enter(state);
         crate::game::casting::with_untap_witness_search_scope(|| {
             self.filters
                 .iter()
@@ -683,6 +685,7 @@ impl FilterPipeline {
     where
         I: IntoIterator<Item = CandidateAction>,
     {
+        let _response = casting::priority_payment::Response::enter(state);
         crate::game::casting::with_untap_witness_search_scope(|| {
             self.apply_with_probe_inner(state, candidates, probe)
         })

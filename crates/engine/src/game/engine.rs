@@ -16819,6 +16819,7 @@ fn dispatch_remaining_action(
             {
                 return Err(EngineError::NotYourPriority);
             }
+            let _submission = casting::priority_payment::Submission::enter(state, *object_id);
             let resolution_permission = casting::current_resolution_cast_permission_index(
                 state, *player, *object_id, *card_id,
             );
