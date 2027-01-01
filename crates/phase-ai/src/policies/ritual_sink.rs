@@ -53,8 +53,9 @@
 //!   they make mana, they do not spend it), and sorcery-speed activations
 //!   count only in our own main phase, mirroring the hand scan.
 //! * Storm/prowess payoffs on our own board (Aetherflux Reservoir, Guttersnipe,
-//!   magecraft, prowess) make the cast itself the payoff, independent of what
-//!   the mana buys. That is the last stand-down.
+//!   magecraft, prowess) whose trigger this cast, from its zone, can fire make
+//!   the cast itself the payoff, independent of what the mana buys. That is the
+//!   last stand-down.
 //!
 //! Perf: the card-local `is_ritual_parts` check and the output fold run first
 //! and exit every non-ritual `CastSpell` candidate before any state read beyond
@@ -65,7 +66,7 @@
 //! together. No `find_legal_targets`, no `feasible_mana_capacity`, no state
 //! clone.
 
-use engine::game::casting::activation_cost_before_target_selection;
+use engine::game::casting::{activation_cost_before_target_selection, cast_origin_for_caster};
 use engine::game::commander::commander_tax;
 use engine::game::game_object::GameObject;
 use engine::game::keywords::has_flash;
@@ -85,7 +86,7 @@ use super::context::PolicyContext;
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use crate::ability_chain::collect_chain_effects;
 use crate::features::mana_ramp::is_ritual_parts;
-use crate::features::spellslinger_prowess::{has_prowess_parts, is_cast_payoff_parts};
+use crate::features::spellslinger_prowess::{has_prowess_parts, is_cast_payoff_for_cast_parts};
 use crate::features::DeckFeatures;
 use crate::zone_eval::available_mana;
 
@@ -162,7 +163,7 @@ impl TacticalPolicy for RitualSinkPolicy {
         // 6. One own-battlefield walk, last and only once 1–5 hold: a
         //    mana-costed activation the ritual could buy, or a payoff that
         //    makes the cast itself the value.
-        if let Some(kind) = battlefield_sink(ctx, reach) {
+        if let Some(kind) = battlefield_sink(ctx, ritual, reach) {
             return neutral(kind);
         }
 
@@ -281,11 +282,21 @@ fn command_zone_has_sink(ctx: &PolicyContext<'_>, reach: u32) -> bool {
 ///   mana cost the ritual could pay: the mana buys an activation rather than a
 ///   card (an X sink, an equip, a Walking Ballista counter).
 /// * `ritual_sink_cast_payoff` — a permanent that pays off the *cast* itself:
-///   prowess (CR 702.108a) or a caster-scoped spell-cast trigger (CR 601.2i),
-///   the Guttersnipe / Aetherflux / magecraft shapes. For those, the ritual's
-///   own cast is value even if the mana it makes is wasted.
-fn battlefield_sink(ctx: &PolicyContext<'_>, reach: u32) -> Option<&'static str> {
+///   prowess (CR 702.108a) or a caster-scoped spell-cast or play-card trigger
+///   (CR 601.2i) that this cast, from its current zone (CR 601.2a), fires: the
+///   Guttersnipe / Aetherflux / magecraft shapes. For those, the ritual's own
+///   cast is value even if the mana it makes is wasted. Klaw, Master of
+///   Sound's "Whenever you play a card from exile" and Fire Lord Zuko's
+///   "Whenever you cast a spell from exile" pay off a Dark Ritual cast from
+///   exile and not one cast from hand.
+fn battlefield_sink(
+    ctx: &PolicyContext<'_>,
+    ritual: &GameObject,
+    reach: u32,
+) -> Option<&'static str> {
     let main_phase = own_main_phase(ctx);
+    // CR 601.2a: the offered cast moves the card from where it is.
+    let origin = cast_origin_for_caster(ctx.state, ritual.id, ctx.ai_player, ritual.zone);
     ctx.state
         .battlefield
         .iter()
@@ -297,10 +308,11 @@ fn battlefield_sink(ctx: &PolicyContext<'_>, reach: u32) -> Option<&'static str>
             }) {
                 Some("ritual_sink_activation")
             } else if has_prowess_parts(&obj.keywords)
-                || is_cast_payoff_parts(
+                || is_cast_payoff_for_cast_parts(
                     obj.trigger_definitions
                         .iter_unchecked()
                         .map(|entry| &entry.definition),
+                    origin,
                 )
             {
                 Some("ritual_sink_cast_payoff")
@@ -393,9 +405,18 @@ mod tests {
     use engine::types::TriggerDefinition;
     use std::sync::Arc;
 
+    use engine::game::scenario::{GameRunner, GameScenario};
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::ability::{
+        CardPlayMode, CastingPermission, Duration, OriginConstraint, PlayFromExileProvenance,
+    };
+    use engine::types::statics::CastFrequency;
+    use engine::types::zones::EtbTapState;
+
     use crate::config::AiConfig;
     use crate::context::AiContext;
     use crate::policies::registry::PolicyRegistry;
+    use crate::test_support::shared_integration_card_db;
 
     const AI: PlayerId = PlayerId(0);
     const OPPONENT: PlayerId = PlayerId(1);
@@ -968,5 +989,276 @@ mod tests {
     #[test]
     fn registry_registers_ritual_sink() {
         assert!(PolicyRegistry::default().has_policy(PolicyId::RitualSink));
+    }
+
+    // ── Real-card boards through the production registry ─────────────────────
+
+    /// CR 601.3: an impulse grant (Prosper, Tome-Bound's Mystic Arcanum: "exile
+    /// the top card of your library. Until the end of your next turn, you may
+    /// play that card.") that lets the AI cast an exiled card. Prosper is not in
+    /// the integration fixture, so the grant is pushed directly.
+    fn impulse_grant() -> CastingPermission {
+        CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
+            provenance: PlayFromExileProvenance::Impulse,
+            duration: Duration::Permanent,
+            granted_to: AI,
+            mode: CardPlayMode::Cast,
+            frequency: CastFrequency::Unlimited,
+            source_id: None,
+            invalidation: None,
+            source_name: None,
+            exiled_by_ability_controller: None,
+            mana_spend_permission: None,
+            card_filter: None,
+            single_use_group: None,
+            single_use: false,
+            cast_cost_modifier: None,
+            alt_ability_cost: None,
+            without_paying_mana_cost: false,
+            land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
+        }
+    }
+
+    /// The reported window on real printed cards: the opponent's end step, an
+    /// untapped Swamp, Dark Ritual in `ritual_zone` (an exiled one carries the
+    /// impulse grant), and `payoff` on the AI's battlefield. Nothing else is in
+    /// the AI's hand or command zone.
+    fn real_board(
+        payoff: Option<&str>,
+        ritual_zone: Zone,
+    ) -> (GameRunner, ObjectId, Option<ObjectId>) {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::End);
+        scenario.add_real_card(AI, "Swamp", Zone::Battlefield, db);
+        let ritual = scenario.add_real_card(AI, "Dark Ritual", ritual_zone, db);
+        let payoff = payoff.map(|name| scenario.add_real_card(AI, name, Zone::Battlefield, db));
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        opponent_end_step(state);
+        if ritual_zone == Zone::Exile {
+            state
+                .objects
+                .get_mut(&ritual)
+                .expect("Dark Ritual exists")
+                .casting_permissions
+                .push(impulse_grant());
+        }
+        // Reach guards: the opponent's end step with the AI holding priority.
+        assert_eq!(state.active_player, OPPONENT);
+        assert_eq!(state.priority_player, AI);
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: AI });
+        (runner, ritual, payoff)
+    }
+
+    /// The `PolicyId::RitualSink` verdict the shared registry returns for the
+    /// engine-offered `CastSpell` of `ritual` (the
+    /// `anti_self_harm::shared_registry_verdicts_for` shape).
+    fn registry_ritual_verdict(state: &GameState, ritual: ObjectId) -> PolicyVerdict {
+        let candidates = engine::ai_support::candidate_actions(state);
+        let candidate = candidates
+            .iter()
+            .find(|c| matches!(c.action, GameAction::CastSpell { object_id, .. } if object_id == ritual))
+            .unwrap_or_else(|| {
+                panic!(
+                    "the engine must offer CastSpell for Dark Ritual {ritual:?}; got {:?}",
+                    candidates.iter().map(|c| &c.action).collect::<Vec<_>>()
+                )
+            })
+            .clone();
+        let config = AiConfig::default();
+        let decision = AiDecisionContext {
+            waiting_for: state.waiting_for.clone(),
+            candidates: candidates.clone(),
+        };
+        let context = AiContext::empty(&config.weights);
+        let ctx = PolicyContext {
+            state,
+            decision: &decision,
+            candidate: &candidate,
+            ai_player: AI,
+            config: &config,
+            context: &context,
+            cast_facts: None,
+            search_depth: crate::policies::context::SearchDepth::Root,
+        };
+        PolicyRegistry::shared()
+            .verdicts(&ctx)
+            .into_iter()
+            .find(|(id, _)| *id == PolicyId::RitualSink)
+            .map(|(_, verdict)| verdict)
+            .expect("the shared registry returns a RitualSink verdict for the ritual cast")
+    }
+
+    fn verdict_kind(verdict: &PolicyVerdict) -> &'static str {
+        match verdict {
+            PolicyVerdict::Score { reason, .. } | PolicyVerdict::Reject { reason } => reason.kind,
+        }
+    }
+
+    /// Probe (reach guard for the real-card rows below): the engine offers the
+    /// Dark Ritual cast from hand, and from exile under the impulse grant, and
+    /// the shared registry's RitualSink policy evaluates it past its class gate.
+    #[test]
+    fn probe_registry_reaches_ritual_sink_for_a_real_dark_ritual() {
+        for zone in [Zone::Hand, Zone::Exile] {
+            let (runner, ritual, _) = real_board(None, zone);
+            let verdict = registry_ritual_verdict(runner.state(), ritual);
+            let kind = verdict_kind(&verdict);
+            println!("probe {zone:?}: CastSpell {ritual:?} -> RitualSink {kind} ({verdict:?})");
+            assert_ne!(kind, "ritual_sink_na", "{zone:?}");
+            assert_rejected(verdict, "ritual_no_sink");
+        }
+    }
+
+    /// The single caster-scoped cast-mode trigger of `mode` on the payoff, with
+    /// every conjunct of the cast-payoff classifier other than its origin
+    /// accepting: caster-scoped, any card, no linked-exile qualifier, not a
+    /// self-sacrifice. The payoff has no activated ability and no prowess, so
+    /// the trigger is the only thing the battlefield walk can credit.
+    fn sole_cast_trigger(
+        state: &GameState,
+        payoff: ObjectId,
+        mode: TriggerMode,
+        origin: OriginConstraint,
+    ) {
+        let obj = &state.objects[&payoff];
+        let matching: Vec<_> = obj
+            .trigger_definitions
+            .iter_unchecked()
+            .map(|entry| &entry.definition)
+            .filter(|t| t.mode == mode)
+            .collect();
+        assert_eq!(matching.len(), 1, "{}: {matching:?}", obj.name);
+        let t = matching[0];
+        assert_eq!(t.spell_cast_origin, origin, "{}", obj.name);
+        assert_eq!(
+            t.valid_target,
+            Some(TargetFilter::Controller),
+            "{}",
+            obj.name
+        );
+        assert_eq!(t.valid_card, None, "{}", obj.name);
+        assert_eq!(t.play_origin_qualifier, None, "{}", obj.name);
+        assert!(
+            !obj.abilities
+                .iter()
+                .any(|a| a.kind == AbilityKind::Activated),
+            "{} has no activated ability",
+            obj.name
+        );
+        assert!(!has_prowess_parts(&obj.keywords), "{}", obj.name);
+    }
+
+    /// CR 601.1a + CR 601.2a: Klaw, Master of Sound's "Whenever you play a card
+    /// from exile" does not fire for a Dark Ritual cast from the hand, so the
+    /// ritual has no sink at the opponent's end step (CR 106.4).
+    #[test]
+    fn klaw_does_not_pay_off_a_hand_cast_dark_ritual() {
+        let (runner, ritual, klaw) = real_board(Some("Klaw, Master of Sound"), Zone::Hand);
+        sole_cast_trigger(
+            runner.state(),
+            klaw.unwrap(),
+            TriggerMode::PlayCard,
+            OriginConstraint::Equals(Zone::Exile),
+        );
+        let verdict = registry_ritual_verdict(runner.state(), ritual);
+        match verdict {
+            PolicyVerdict::Reject { reason } => {
+                assert_eq!(reason.kind, "ritual_no_sink");
+                assert_eq!(reason.facts, vec![("reach", 3)]);
+            }
+            PolicyVerdict::Score { reason, .. } => panic!("expected reject, got {}", reason.kind),
+        }
+    }
+
+    /// CR 601.2a: Shadow of the Goblin's "Whenever you play a land or cast a
+    /// spell from anywhere other than your hand" does not fire for a hand cast.
+    #[test]
+    fn shadow_of_the_goblin_does_not_pay_off_a_hand_cast_dark_ritual() {
+        let (runner, ritual, shadow) = real_board(Some("Shadow of the Goblin"), Zone::Hand);
+        sole_cast_trigger(
+            runner.state(),
+            shadow.unwrap(),
+            TriggerMode::PlayCard,
+            OriginConstraint::NotEquals(Zone::Hand),
+        );
+        assert_rejected(
+            registry_ritual_verdict(runner.state(), ritual),
+            "ritual_no_sink",
+        );
+    }
+
+    /// CR 601.1a: The Endstone's "Whenever you play a land or cast a spell"
+    /// fires for a cast from any zone (Juju Bubble ruling: "It does not matter
+    /// if the card is played from your hand or from somewhere else."), so the
+    /// hand-cast ritual is its payoff.
+    #[test]
+    fn the_endstone_pays_off_a_hand_cast_dark_ritual() {
+        let (runner, ritual, endstone) = real_board(Some("The Endstone"), Zone::Hand);
+        sole_cast_trigger(
+            runner.state(),
+            endstone.unwrap(),
+            TriggerMode::PlayCard,
+            OriginConstraint::Any,
+        );
+        assert_neutral(
+            registry_ritual_verdict(runner.state(), ritual),
+            "ritual_sink_cast_payoff",
+        );
+    }
+
+    /// CR 601.2a + CR 601.3: a Dark Ritual cast from exile under an impulse
+    /// grant is played from exile, so Klaw's trigger pays it off (Prosper,
+    /// Tome-Bound ruling: a "from exile" play trigger is a zone constraint).
+    #[test]
+    fn klaw_pays_off_a_dark_ritual_cast_from_exile() {
+        let (runner, ritual, klaw) = real_board(Some("Klaw, Master of Sound"), Zone::Exile);
+        sole_cast_trigger(
+            runner.state(),
+            klaw.unwrap(),
+            TriggerMode::PlayCard,
+            OriginConstraint::Equals(Zone::Exile),
+        );
+        assert_neutral(
+            registry_ritual_verdict(runner.state(), ritual),
+            "ritual_sink_cast_payoff",
+        );
+    }
+
+    /// CR 601.2a: Fire Lord Zuko's "Whenever you cast a spell from exile" does
+    /// not fire for a Dark Ritual cast from the hand.
+    #[test]
+    fn fire_lord_zuko_does_not_pay_off_a_hand_cast_dark_ritual() {
+        let (runner, ritual, zuko) = real_board(Some("Fire Lord Zuko"), Zone::Hand);
+        sole_cast_trigger(
+            runner.state(),
+            zuko.unwrap(),
+            TriggerMode::SpellCast,
+            OriginConstraint::Equals(Zone::Exile),
+        );
+        assert_rejected(
+            registry_ritual_verdict(runner.state(), ritual),
+            "ritual_no_sink",
+        );
+    }
+
+    /// CR 601.2a + CR 601.3: Fire Lord Zuko's "Whenever you cast a spell from
+    /// exile" fires for a Dark Ritual cast from exile under an impulse grant.
+    #[test]
+    fn fire_lord_zuko_pays_off_a_dark_ritual_cast_from_exile() {
+        let (runner, ritual, zuko) = real_board(Some("Fire Lord Zuko"), Zone::Exile);
+        sole_cast_trigger(
+            runner.state(),
+            zuko.unwrap(),
+            TriggerMode::SpellCast,
+            OriginConstraint::Equals(Zone::Exile),
+        );
+        assert_neutral(
+            registry_ritual_verdict(runner.state(), ritual),
+            "ritual_sink_cast_payoff",
+        );
     }
 }

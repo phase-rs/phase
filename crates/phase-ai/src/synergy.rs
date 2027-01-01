@@ -10,7 +10,9 @@ use engine::types::player::PlayerId;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
-use crate::features::spellslinger_prowess::trigger_only_sacrifices_its_source;
+use crate::features::spellslinger_prowess::{
+    play_origin_admits, trigger_only_sacrifices_its_source, PayoffCast,
+};
 
 /// Pre-computed synergy scores for each card in a deck.
 ///
@@ -263,12 +265,15 @@ fn has_spellcast_trigger(card: &CardFace) -> bool {
         // `PlayCard` trigger ("play a land or cast a spell") fires on casts too.
         // CR 607.2a: a `PlayCard` trigger scoped to cards "exiled with [this
         // object]" fires only for its linked exile, not for an arbitrary spell.
+        // CR 601.2a: one that watches a named origin (Klaw's 'from exile',
+        // Shadow of the Goblin's 'from anywhere other than your hand') pays off
+        // only casts from that origin, which deck density does not supply.
         // CR 701.21a: a trigger that only sacrifices its own source (Juju
         // Bubble) is a drawback, not a spellcast payoff.
         matches!(
             trigger.mode,
             TriggerMode::SpellCast | TriggerMode::SpellCastOrCopy | TriggerMode::PlayCard
-        ) && trigger.play_origin_qualifier.is_none()
+        ) && play_origin_admits(trigger, PayoffCast::AnyCast)
             && !trigger_only_sacrifices_its_source(trigger)
     })
 }
@@ -279,9 +284,9 @@ mod tests {
     use engine::game::zones::create_object;
     use engine::parser::oracle::parse_oracle_text;
     use engine::types::ability::{
-        AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, PtValue, QuantityExpr,
-        SacrificeCost, SacrificeSelection, TargetFilter, TriggerDefinition, TypeFilter,
-        TypedFilter,
+        AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, OriginConstraint, PtValue,
+        QuantityExpr, SacrificeCost, SacrificeSelection, TargetFilter, TriggerDefinition,
+        TypeFilter, TypedFilter,
     };
     use engine::types::card_type::CardType;
     use engine::types::identifiers::CardId;
@@ -769,5 +774,83 @@ mod tests {
         assert_eq!(graph.card_score("Juju Bubble"), 0.0);
         assert_eq!(graph.card_score("Illusory Demon"), 0.0);
         assert_eq!(graph.card_score("Skittering Skirge"), 0.0);
+    }
+
+    /// CR 601.2a: Klaw, Master of Sound's "Whenever you play a card from exile"
+    /// and Shadow of the Goblin's "Whenever you play a land or cast a spell from
+    /// anywhere other than your hand" pay off only casts from a named origin,
+    /// which deck spell density does not supply. The Endstone's unqualified
+    /// "Whenever you play a land or cast a spell" keeps its bonus (CR 601.1a).
+    #[test]
+    fn origin_constrained_play_trigger_is_not_spellcast_synergy() {
+        let face = |oracle: &str, name: &str, card_type: &str| {
+            let parsed = parse_oracle_text(oracle, name, &[], &[card_type.to_string()], &[]);
+            DeckEntry {
+                card: CardFace {
+                    name: name.to_string(),
+                    triggers: parsed.triggers,
+                    ..Default::default()
+                },
+                count: 1,
+            }
+        };
+        let klaw = face(
+            "Deathtouch\nWhenever you play a card from exile, Klaw gains indestructible until end of turn.\nWhenever Klaw deals combat damage to a player, look at the top card of that player's library, then exile it face down. You may play it for as long as it remains exiled. Mana of any type can be spent to cast a spell this way.",
+            "Klaw, Master of Sound",
+            "Creature",
+        );
+        let shadow = face(
+            "Unreliable Visions — At the beginning of your first main phase, discard a card. If you do, draw a card.\nUndying Vengeance — Whenever you play a land or cast a spell from anywhere other than your hand, this enchantment deals 1 damage to each opponent.",
+            "Shadow of the Goblin",
+            "Enchantment",
+        );
+        let endstone = face(
+            "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.",
+            "The Endstone",
+            "Artifact",
+        );
+        // Reach guards: one caster-scoped, any-card `PlayCard` trigger with no
+        // linked-exile qualifier each, so only the cast origin differs.
+        for (entry, origin) in [
+            (&klaw, OriginConstraint::Equals(Zone::Exile)),
+            (&shadow, OriginConstraint::NotEquals(Zone::Hand)),
+            (&endstone, OriginConstraint::Any),
+        ] {
+            let found: Vec<_> = entry
+                .card
+                .triggers
+                .iter()
+                .filter(|t| t.mode == TriggerMode::PlayCard)
+                .collect();
+            assert_eq!(
+                found.len(),
+                1,
+                "{}: {:?}",
+                entry.card.name,
+                entry.card.triggers
+            );
+            let t = found[0];
+            assert_eq!(t.spell_cast_origin, origin, "{}", entry.card.name);
+            assert_eq!(t.valid_target, Some(TargetFilter::Controller));
+            assert_eq!(t.valid_card, None);
+            assert_eq!(t.play_origin_qualifier, None);
+            assert!(!trigger_only_sacrifices_its_source(t));
+        }
+        assert!(has_spellcast_trigger(&endstone.card));
+        assert!(!has_spellcast_trigger(&klaw.card));
+        assert!(!has_spellcast_trigger(&shadow.card));
+
+        let deck = vec![
+            spell_entry("Lightning Bolt"),
+            spell_entry("Opt"),
+            spell_entry("Counterspell"),
+            klaw,
+            shadow,
+            endstone,
+        ];
+        let graph = SynergyGraph::build(&deck);
+        assert!(graph.card_score("The Endstone") > 0.0);
+        assert_eq!(graph.card_score("Klaw, Master of Sound"), 0.0);
+        assert_eq!(graph.card_score("Shadow of the Goblin"), 0.0);
     }
 }
