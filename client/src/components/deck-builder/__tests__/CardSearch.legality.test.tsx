@@ -257,7 +257,7 @@ describe("CardSearch deck-legality defaults and toggle", () => {
     await flushSearch();
 
     expect(searchCardsMock).not.toHaveBeenCalled();
-    expect(onResults).toHaveBeenLastCalledWith([], 0, "Commander|Commander||");
+    expect(onResults).toHaveBeenLastCalledWith([], 0, "Commander|Commander|||pending");
   });
 
   it("withholds Legal results and reports an error when the commander check failed", async () => {
@@ -277,7 +277,7 @@ describe("CardSearch deck-legality defaults and toggle", () => {
     await flushSearch();
 
     expect(searchCardsMock).not.toHaveBeenCalled();
-    expect(onResults).toHaveBeenLastCalledWith([], 0, "Commander|Commander||");
+    expect(onResults).toHaveBeenLastCalledWith([], 0, "Commander|Commander|||failed");
     expect(screen.getByText("Search failed")).toBeInTheDocument();
   });
 
@@ -298,7 +298,7 @@ describe("CardSearch deck-legality defaults and toggle", () => {
     );
 
     await flushSearch();
-    expect(onResults).toHaveBeenLastCalledWith([staleCard], 1, "all|Commander||");
+    expect(onResults).toHaveBeenLastCalledWith([staleCard], 1, "all|Commander|||ready");
     expect(searchCardsMock).toHaveBeenLastCalledWith(
       expect.objectContaining({ colorIdentityWithin: undefined }),
     );
@@ -315,7 +315,7 @@ describe("CardSearch deck-legality defaults and toggle", () => {
         legalColorIdentity={["Red"]}
       />,
     );
-    expect(onResults).toHaveBeenLastCalledWith([], 0, "Commander|Commander|Red|");
+    expect(onResults).toHaveBeenLastCalledWith([], 0, "Commander|Commander|Red||ready");
 
     await flushSearch();
     expect(searchCardsMock).toHaveBeenLastCalledWith(

@@ -5,7 +5,7 @@ import { searchCards } from "../../services/engineRuntime";
 import type { GameFormat, ManaColor } from "../../adapter/types";
 import { DECK_CONSTRUCTION_FORMATS, formatMetadata } from "../../data/formatRegistry";
 import { useSetList } from "../../hooks/useSetList";
-import { hasSearchCriteria } from "./searchFilters";
+import { buildSearchScopeKey, hasSearchCriteria } from "./searchFilters";
 import { MenuSelect } from "../ui/MenuSelect";
 
 const DEBOUNCE_MS = 300;
@@ -50,10 +50,10 @@ export interface CardSearchFilters {
 interface CardSearchProps {
   /**
    * Receives each result batch stamped with the scope key (browse format +
-   * deck format + color identity + wildcards) that produced it. The owner
-   * feeds the stamp back to the tiles, so a tile from a scope that is no
-   * longer active — e.g. an All-cards batch still exiting while Legal is
-   * already active — reports its old scope and its add is refused.
+   * deck format + color identity + wildcards + readiness) that produced it.
+   * The owner feeds the stamp back to the tiles, so a tile from a scope that
+   * is no longer active — e.g. an All-cards batch still exiting while Legal
+   * is already active — reports its old scope and its add is refused.
    */
   onResults: (cards: ScryfallCard[], total: number, scope: string) => void;
   onSearchTrigger?: () => void;
@@ -180,9 +180,12 @@ export function CardSearch({
       cmc: number | undefined,
       sets: string[],
       browseFormat: BrowserLegalityFilter,
-      deckFormatAtSearch: GameFormat | undefined,
       colorIdentityWithin: ManaColor[] | undefined,
       colorIdentityWildcards: number | undefined,
+      // The scope key computed by the scheduling effect. Passed through (not
+      // recomputed here) so batch creation uses the exact same definition as
+      // invalidation: one scope string flows from schedule to stamp.
+      batchScope: string,
     ) => {
       abortRef.current?.abort();
 
@@ -194,15 +197,6 @@ export function CardSearch({
         sets,
         browseFormat,
       };
-
-      // Stamp the batch with the scope that produced it: browse format plus
-      // the deck format it ran under plus the identity filter, mirroring the
-      // effect's scopeKey below. The deck format matters: pinned format-only
-      // browsing (Commander results under an active Modern deck) must stamp
-      // differently from Legal mode under an active Commander deck, or an
-      // exiting tile from the former still matches the latter's key.
-      const batchScope =
-        `${browseFormat}|${deckFormatAtSearch ?? ""}|${colorIdentityWithin?.join(",") ?? ""}|${colorIdentityWildcards ?? ""}`;
 
       if (!hasSearchCriteria(nextFilters)) {
         onResults([], 0, batchScope);
@@ -253,7 +247,7 @@ export function CardSearch({
   const scheduleSearch = useCallback(
     (
       nextFilters: CardSearchFilters,
-      deckFormatAtSearch: GameFormat | undefined,
+      batchScope: string,
       colorIdentityWithin: ManaColor[] | undefined,
       colorIdentityWildcards: number | undefined,
     ) => {
@@ -269,9 +263,9 @@ export function CardSearch({
           nextFilters.cmcMax,
           nextFilters.sets,
           nextFilters.browseFormat,
-          deckFormatAtSearch,
           colorIdentityWithin,
           colorIdentityWildcards,
+          batchScope,
         ),
         DEBOUNCE_MS,
       );
@@ -291,11 +285,21 @@ export function CardSearch({
   const legalPending = Boolean(legalColorIdentityPending) && inLegalMode;
   const legalFailed = Boolean(legalColorIdentityFailed) && inLegalMode;
 
-  // The search scope: browse format plus the deck format it ran under plus
-  // color identity. When it changes, the old results belong to the previous
-  // scope and must stop being actionable at once — the debounce must not
-  // leave them addable from the new scope.
-  const scopeKey = `${filters.browseFormat}|${deckFormat ?? ""}|${colorIdentityKey ?? ""}|${effectiveWildcards ?? ""}`;
+  // The search scope, via the single definition in searchFilters: browse
+  // format plus the deck format it ran under plus the identity filter plus
+  // readiness. When it changes, the old results belong to the previous scope
+  // and must stop being actionable at once — the debounce must not leave
+  // them addable from the new scope. Readiness is part of the key: a ready
+  // search with no commander and a pending search with a stale Piper answer
+  // can otherwise share every other segment.
+  const scopeReadiness = legalFailed ? "failed" as const : legalPending ? "pending" as const : "ready" as const;
+  const scopeKey = buildSearchScopeKey({
+    browseFormat: filters.browseFormat,
+    deckFormat,
+    colorIdentity: effectiveColorIdentity,
+    wildcards: effectiveWildcards,
+    readiness: scopeReadiness,
+  });
   const prevScopeKeyRef = useRef(scopeKey);
 
   useEffect(() => {
@@ -323,7 +327,7 @@ export function CardSearch({
       setError(null);
     }
     prevScopeKeyRef.current = scopeKey;
-    scheduleSearch(filters, deckFormat, stableColorIdentity, effectiveWildcards);
+    scheduleSearch(filters, scopeKey, stableColorIdentity, effectiveWildcards);
   }, [filters, deckFormat, stableColorIdentity, effectiveWildcards, scheduleSearch, legalPending, legalFailed, onResults, scopeKey, t]);
 
   const handleTextChange = (value: string) => {

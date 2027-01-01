@@ -224,11 +224,34 @@ function Harness({
   );
 }
 
-function seedDeck(name: string, main: { name: string; count: number }[], commander: string[]) {
+function seedDeck(
+  name: string,
+  main: { name: string; count: number }[],
+  commander: string[],
+  format: GameFormat = "Commander",
+) {
   localStorage.setItem(
     STORAGE_KEY_PREFIX + name,
-    JSON.stringify({ main, sideboard: [], format: "Commander", commander }),
+    JSON.stringify({ main, sideboard: [], format, commander }),
   );
+}
+
+// The hidden CardSearch owner renders the same status strings inside an
+// aria-hidden container. Header assertions must only see the visible copy.
+async function findVisibleText(
+  text: string | RegExp,
+  waitOptions?: { timeout?: number },
+) {
+  const matches = await screen.findAllByText(text, undefined, waitOptions);
+  const visible = matches.filter((el) => !el.closest('[aria-hidden="true"]'));
+  expect(visible).toHaveLength(1);
+  return visible[0];
+}
+
+function queryVisibleText(text: string | RegExp) {
+  return screen
+    .queryAllByText(text)
+    .filter((el) => !el.closest('[aria-hidden="true"]'));
 }
 
 function mainNames(request: unknown): string[] {
@@ -422,8 +445,9 @@ describe("DeckBuilder scope transitions", () => {
 
   it("a pinned format-only tile cannot add after loading another deck in Legal", async () => {
     // Review round-4 F1: pinned Commander browsing under an active Modern
-    // deck stamps Commander|Modern||. Loading a Commander Mountains deck with
-    // the replacement compat held moves Legal to Commander|Commander||, so
+    // deck stamps Commander|Modern||ready. Loading a Commander Mountains deck
+    // with the replacement compat held moves Legal to pending
+    // Commander|Commander, so
     // the exiting format-only Regal Force tile must not add — even though
     // both stamps share the Commander browse segment. The control click
     // first proves the same tile adds in its original format-only scope.
@@ -529,12 +553,15 @@ describe("DeckBuilder scope transitions", () => {
     await user.click(await screen.findByRole("button", { name: "Discard" }));
     await screen.findByDisplayValue("Piper Red", undefined, { timeout: 8000 });
 
-    // The exiting format-only tile (Commander|Modern||) no longer matches
-    // Legal under the new deck (Commander|Commander||): the guard must see
-    // exactly that mismatch and refuse the add.
+    // The exiting format-only tile (ready Commander|Modern) no longer
+    // matches Legal under the new deck (pending Commander|Commander): the
+    // guard must see exactly that mismatch and refuse the add.
     staleCalls.length = 0;
     fireEvent.click(screen.getByRole("button", { name: /Regal Force/ }));
-    expect(staleCalls.at(-1)).toEqual(["Commander|Modern||", "Commander|Commander||"]);
+    expect(staleCalls.at(-1)).toEqual([
+      "Commander|Modern|||ready",
+      "Commander|Commander|||pending",
+    ]);
 
     // The post-load evaluation fires after the debounce — wait for it to
     // take the held response before resolving with the red scope.
@@ -565,5 +592,95 @@ describe("DeckBuilder scope transitions", () => {
       expect(within(listSurface).getByText("99 Mountain")).toBeInTheDocument();
     });
     expect(within(listSurface).queryByText(/Regal Force/)).toBeNull();
+  });
+
+  it("the results header distinguishes checking, failed, and empty with the panel closed", async () => {
+    // F2 (round-5): the filter panel is closed, so CardSearch's own states
+    // are invisible — the visible results header must surface them.
+    seedDeck("Krenko Deck", [{ name: "Mountain", count: 1 }], ["Krenko, Mob Boss"]);
+    engineMocks.searchCards.mockImplementation(async () => ({ cards: [], total: 0 }));
+    // Hold the initial compatibility evaluation: identity stays pending.
+    let resolveCompat!: (value: DeckCompatibilityResult) => void;
+    compatMock.mockImplementationOnce(
+      () =>
+        new Promise<DeckCompatibilityResult>((resolve) => {
+          resolveCompat = resolve;
+        }),
+    );
+    render(
+      <Harness
+        initialDeckName="Krenko Deck"
+        initialFilters={{ text: "bolt", colors: [], type: "", sets: [], browseFormat: "Commander" }}
+      />,
+    );
+
+    // Pending: the header checks instead of reporting a zero count.
+    await findVisibleText("Searching...");
+    expect(queryVisibleText("0 results")).toHaveLength(0);
+
+    // The compatibility evaluation fires after its debounce: wait for it to
+    // take the held response before resolving.
+    await waitFor(() => {
+      expect(compatMock).toHaveBeenCalled();
+    });
+    // Resolved with a fixed red identity and an empty batch: zero count.
+    act(() => {
+      resolveCompat(fixedNoChoiceAnswer(["Red"]));
+    });
+    await findVisibleText("0 results");
+    expect(queryVisibleText("Searching...")).toHaveLength(0);
+  }, 30000);
+
+  it("the results header surfaces a failed compatibility check with the panel closed", async () => {
+    seedDeck("Krenko Deck", [{ name: "Mountain", count: 1 }], ["Krenko, Mob Boss"]);
+    engineMocks.searchCards.mockImplementation(async () => ({ cards: [], total: 0 }));
+    compatMock.mockRejectedValue(new Error("card database unavailable"));
+    render(
+      <Harness
+        initialDeckName="Krenko Deck"
+        initialFilters={{ text: "bolt", colors: [], type: "", sets: [], browseFormat: "Commander" }}
+      />,
+    );
+
+    // Failed after bounded retries: the header reports the failure, not a
+    // zero count. Retries take ~3.5s alone but slower under a full-file run,
+    // so allow headroom for slow CI.
+    await findVisibleText("Search failed", { timeout: 25000 });
+    expect(queryVisibleText("0 results")).toHaveLength(0);
+  }, 30000);
+
+  it("a pinned restricted result stays actionable without a client predicate", async () => {
+    // F3: pin Vintage browsing under an active Modern deck. The engine
+    // admits restricted Brainstorm; the tile must add (engine membership is
+    // authoritative) while the badge keeps showing Restricted as display.
+    const restrictedBrainstorm: ScryfallCard = {
+      ...BRAINSTORM,
+      legalities: { vintage: "restricted" },
+    };
+    seedDeck("Modern Deck", [{ name: "Mountain", count: 1 }], [], "Modern");
+    compatMock.mockResolvedValue(fixedNoChoiceAnswer([]));
+    engineMocks.searchCards.mockImplementation(async (query: { legalFormat?: string }) =>
+      query.legalFormat === "vintage" ? { cards: [restrictedBrainstorm], total: 1 } : { cards: [], total: 0 },
+    );
+    render(
+      <Harness
+        initialDeckName="Modern Deck"
+        initialFormat="Modern"
+        initialFilters={{ text: "brain", colors: [], type: "", sets: [], browseFormat: "Vintage" }}
+      />,
+    );
+
+    const tile = await screen.findByRole("button", { name: /Brainstorm/ }, { timeout: 8000 });
+    expect(tile).not.toBeDisabled();
+    expect(screen.getByText("Restricted")).toBeInTheDocument();
+
+    fireEvent.click(tile);
+    act(() => {
+      setFiltersRef.current!(() => ({ text: "", colors: [], type: "", sets: [], browseFormat: "all" }));
+    });
+    const listSurface = await screen.findByLabelText("List surface");
+    await waitFor(() => {
+      expect(within(listSurface).getByText("1 Brainstorm")).toBeInTheDocument();
+    });
   });
 });

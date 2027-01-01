@@ -9,7 +9,7 @@ import { CardSearch } from "./CardSearch";
 import type { CardSearchFilters } from "./CardSearch";
 import { hasSearchCriteria } from "./searchFilters";
 import { CardGrid } from "./CardGrid";
-import { isStaleResultScope } from "./searchFilters";
+import { buildSearchScopeKey, isStaleResultScope, type SearchScopeReadiness } from "./searchFilters";
 import { DeckStack } from "./DeckStack";
 import type { DeckEntry } from "../../services/deckParser";
 import { useCardOracleId, useDeckEntryPrinting, useHasAlternatePrintings, type DeckCardTarget } from "./deckGrouping";
@@ -387,26 +387,36 @@ export function DeckBuilder({
   // the one committed render between a filter change and the clear effect,
   // or the debounce window before the replacement search lands). Anything
   // that does not match the current scope is stale.
-  // Mirrors CardSearch's scopeKey: browse format plus the deck format it runs
-  // under plus the identity filter. The identity filter only applies in the
-  // deck's own Legal mode, so other-mode batches stamp (and compare) empty —
-  // but the deck format still differs, so a pinned format-only batch (e.g.
-  // Commander results browsed under an active Modern deck) never matches a
-  // later Legal-mode key for the same browse format.
-  const searchScopeKey = searchFilters.browseFormat === format
-    ? `${searchFilters.browseFormat}|${format}|${(legalColorIdentity ?? []).join(",")}|${legalWildcards ?? ""}`
-    : `${searchFilters.browseFormat}|${format}||`;
+  // The live scope key, via the same definition CardSearch stamps batches
+  // and invalidates with. The identity filter and readiness only apply in the
+  // deck's own Legal mode (mirroring CardSearch's inLegalMode gate), so other
+  // modes stamp empty — but the deck format still differs, so a pinned
+  // format-only batch (e.g. Commander results browsed under an active Modern
+  // deck) never matches a later Legal-mode key for the same browse format.
+  const searchScopeInLegalMode = searchFilters.browseFormat === format;
+  // F2: readiness drives both the live key (an exiting tile cannot add while
+  // Legal is pending or failed) and the visible results header below, so the
+  // two cannot disagree about whether the scope is usable.
+  const searchScopeReadiness: SearchScopeReadiness = !searchScopeInLegalMode
+    ? "ready"
+    : searchColorIdentityFailed
+      ? "failed"
+      : searchColorIdentityPending
+        ? "pending"
+        : "ready";
+  const searchScopeKey = buildSearchScopeKey({
+    browseFormat: searchFilters.browseFormat,
+    deckFormat: format,
+    colorIdentity: searchScopeInLegalMode ? legalColorIdentity : undefined,
+    wildcards: searchScopeInLegalMode ? legalWildcards : undefined,
+    readiness: searchScopeReadiness,
+  });
   const searchScopeRef = useRef(searchScopeKey);
   searchScopeRef.current = searchScopeKey;
   const handleGridAddCard = useCallback((card: ScryfallCard, scope?: string) => {
     if (isStaleResultScope(scope, searchScopeRef.current)) return;
     handleAddCard(card);
   }, [handleAddCard]);
-  // In Legal mode every rendered card already satisfied the engine's full
-  // scope (format legality plus color identity), so the grid renders result
-  // membership instead of re-deriving eligibility client-side.
-  const allResultsEligible = searchFilters.browseFormat === format;
-
   const filterPanel = filtersOpen ? (
     <div
       ref={filterPanelRef}
@@ -553,7 +563,13 @@ export function DeckBuilder({
 
             {searchActive ? (
               <div className="flex items-center gap-2">
-                <span className="text-xs text-slate-400">{t("search.results", { count: searchResults.length })}</span>
+                {searchScopeReadiness === "failed" ? (
+                  <span className="text-xs text-red-400">{t("search.searchFailed")}</span>
+                ) : searchScopeReadiness === "pending" ? (
+                  <span className="text-xs text-slate-400">{t("search.searching")}</span>
+                ) : (
+                  <span className="text-xs text-slate-400">{t("search.results", { count: searchResults.length })}</span>
+                )}
                 <button
                   type="button"
                   onClick={onResetSearch}
@@ -619,7 +635,6 @@ export function DeckBuilder({
                   onCardHover={onCardHover}
                   cardCounts={cardCounts}
                   legalityFormat={searchFilters.browseFormat}
-                  allResultsEligible={allResultsEligible}
                   scopeKey={searchResultsScope ?? searchScopeKey}
                 />
               </div>

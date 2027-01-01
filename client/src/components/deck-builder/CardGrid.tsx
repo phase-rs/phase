@@ -1,6 +1,6 @@
 import { motion, AnimatePresence } from "framer-motion";
 import { useTranslation } from "react-i18next";
-import { scryfallLegalityKey, type ScryfallCard } from "../../services/scryfall";
+import type { ScryfallCard } from "../../services/scryfall";
 import { useCardImage } from "../../hooks/useCardImage";
 import { useLongPress } from "../../hooks/useLongPress";
 import type { BrowserLegalityFilter } from "./CardSearch";
@@ -19,21 +19,6 @@ interface CardGridProps {
   onCardHover?: CardHoverHandler;
   cardCounts?: Map<string, number>;
   legalityFormat?: BrowserLegalityFilter;
-  /**
-   * True in Legal mode: every rendered card already satisfied the engine's
-   * full search scope (format legality plus color identity), so tiles render
-   * result membership instead of re-deriving eligibility client-side.
-   */
-  allResultsEligible?: boolean;
-}
-
-function isFormatLegal(card: ScryfallCard, format: BrowserLegalityFilter): boolean {
-  if (format === "all") return true;
-  const legalityKey = scryfallLegalityKey(format);
-  if (!legalityKey) return true;
-  // CR 100.6: Restricted cards are playable at one copy; validation caps count.
-  const status = card.legalities?.[legalityKey];
-  return status === "legal" || status === "restricted";
 }
 
 export function CardGrid({
@@ -42,7 +27,6 @@ export function CardGrid({
   onCardHover,
   cardCounts,
   legalityFormat = "all",
-  allResultsEligible = false,
   scopeKey,
 }: CardGridProps) {
   return (
@@ -52,7 +36,6 @@ export function CardGrid({
           <CardGridTile
             key={card.id ?? card.name}
             card={card}
-            legal={allResultsEligible || isFormatLegal(card, legalityFormat)}
             count={cardCounts?.get(card.name)}
             legalityFormat={legalityFormat}
             onAddCard={onAddCard}
@@ -67,7 +50,6 @@ export function CardGrid({
 
 interface CardGridTileProps {
   card: ScryfallCard;
-  legal: boolean;
   count: number | undefined;
   legalityFormat: BrowserLegalityFilter;
   onAddCard: (card: ScryfallCard, scope?: string) => void;
@@ -77,7 +59,6 @@ interface CardGridTileProps {
 
 function CardGridTile({
   card,
-  legal,
   count,
   legalityFormat,
   onAddCard,
@@ -90,9 +71,6 @@ function CardGridTile({
     scryfallId: card.id,
     size: "art_crop",
   });
-  const formatLabel = legalityFormat === "all"
-    ? t("grid.allFormats")
-    : legalityFormat.charAt(0).toUpperCase() + legalityFormat.slice(1);
   const hoverInfo = { name: card.name, scryfallId: card.id };
 
   // Touch model (mirrors MobileHandDrawer's DrawerCard): tap adds the card,
@@ -101,12 +79,16 @@ function CardGridTile({
   // (handlers are touch-only; hover still drives the preview).
   const { handlers, firedRef } = useLongPress(() => onCardHover?.(hoverInfo));
 
+  // F3: no client-side eligibility predicate. The engine already filtered
+  // the rendered batch (format legality plus color identity for the active
+  // scope), so membership is authoritative; the scope guard in DeckBuilder
+  // refuses adds from a stale scope. Badges below stay display-only.
   const handleClick = () => {
     if (firedRef.current) {
       firedRef.current = false;
       return;
     }
-    if (legal) onAddCard(card, scope);
+    onAddCard(card, scope);
   };
 
   return (
@@ -120,13 +102,8 @@ function CardGridTile({
       onClick={handleClick}
       {...mouseHoverPreview(onCardHover, hoverInfo)}
       {...handlers}
-      disabled={!legal}
-      title={legal ? t("grid.addCard", { name: card.name }) : t("grid.notLegal", { name: card.name, format: formatLabel })}
-      className={`group relative cursor-pointer overflow-hidden rounded-lg transition-transform hover:scale-105 ${
-        legal
-          ? "ring-2 ring-transparent hover:ring-green-500"
-          : "cursor-not-allowed opacity-60 ring-2 ring-red-600"
-      }`}
+      title={t("grid.addCard", { name: card.name })}
+      className="group relative cursor-pointer overflow-hidden rounded-lg transition-transform hover:scale-105 ring-2 ring-transparent hover:ring-green-500"
     >
       {src ? (
         <img
@@ -142,15 +119,7 @@ function CardGridTile({
         </div>
       )}
 
-      {!legal && (
-        <div className="absolute inset-0 flex items-center justify-center bg-black/50">
-          <span className="rounded bg-red-700 px-2 py-0.5 text-[10px] font-bold text-white">
-            {t("grid.notFormat", { format: formatLabel })}
-          </span>
-        </div>
-      )}
-
-      {/* Legality badge */}
+      {/* Legality badge (display only; eligibility comes from engine membership) */}
       {legalityFormat !== "all" && (
         <div className="absolute left-1 top-1">
           {card.legalities && <LegalityBadge legalities={card.legalities} format={legalityFormat} />}

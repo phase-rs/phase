@@ -796,10 +796,12 @@ mod tests {
     #[test]
     fn legal_format_includes_restricted() {
         // CR 100.6: Restricted cards are playable at one copy, so default
-        // Legal search admits them; validation still caps the count. Ancestral
-        // Recall is itself restricted in Vintage, so the excluded card is
-        // Shahrazad (banned): "Players play a Magic subgame, using their
-        // libraries as their decks."
+        // Legal search admits them; validation still caps the count. Both
+        // fixtures use their actual Oracle text (Brainstorm restricted,
+        // Shahrazad banned in Vintage).
+        // Shahrazad: "Players play a Magic subgame, using their libraries as
+        // their decks. Each player who doesn't win the subgame loses half
+        // their life, rounded up."
         let db = db_from(&[
             (
                 "brainstorm",
@@ -810,7 +812,7 @@ mod tests {
                     0,
                     "Instant",
                     &["Blue"],
-                    "Draw three cards.",
+                    "Draw three cards, then put two cards from your hand on top of your library in any order.",
                     json!({ "vintage": "restricted" }),
                     &["LEA"],
                 ),
@@ -824,7 +826,7 @@ mod tests {
                     0,
                     "Sorcery",
                     &["White"],
-                    "Players play a Magic subgame, using their libraries as their decks.",
+                    "Players play a Magic subgame, using their libraries as their decks. Each player who doesn't win the subgame loses half their life, rounded up.",
                     json!({ "vintage": "banned" }),
                     &["ARN"],
                 ),

@@ -67,7 +67,10 @@ describe("CardGrid legality lens", () => {
     }
   });
 
-  it("a format with a recorded table still greys a card it does not record", () => {
+  it("a pinned batch trusts engine membership: unrecorded cards stay actionable with a display badge", () => {
+    // F3: the engine already admitted this batch for the pinned format, so
+    // the tile must not re-derive eligibility client-side. The badge keeps
+    // showing the record as display data.
     render(
       <CardGrid
         cards={[recordedNowhere, recordedEverywhere]}
@@ -76,18 +79,20 @@ describe("CardGrid legality lens", () => {
       />,
     );
     const buttons = screen.getAllByRole("button");
-    expect(buttons[0]).toBeDisabled();
+    expect(buttons[0]).not.toBeDisabled();
     expect(buttons[1]).not.toBeDisabled();
     expect(screen.getByText("Not Legal")).toBeInTheDocument();
     expect(screen.getByText("Legal")).toBeInTheDocument();
   });
 
-  it("a tile is disabled exactly when the format publishes a legality key the card lacks", () => {
+  it("no tile disables for its badge status across deck-construction formats", () => {
+    // Eligibility is engine membership plus the scope guard — never the
+    // badge. A tile whose record is missing stays clickable.
     for (const entry of DECK_CONSTRUCTION_FORMATS) {
       const { getByRole, unmount } = render(
         <CardGrid cards={[recordedNowhere]} legalityFormat={entry.format} onAddCard={vi.fn()} />,
       );
-      expect(getByRole("button").hasAttribute("disabled")).toBe(entry.legality_key !== null);
+      expect(getByRole("button")).not.toBeDisabled();
       unmount();
     }
   });
@@ -101,21 +106,23 @@ describe("CardGrid legality lens", () => {
       />,
     );
     expect(screen.getByRole("button")).not.toBeDisabled();
+    expect(screen.getByText("Restricted")).toBeInTheDocument();
     expect(screen.queryByText(/Not .* legal/i)).toBeNull();
   });
 
   it("in Legal mode renders engine-filtered membership instead of re-deriving eligibility", () => {
     // The engine already applied the full scope (format + color identity);
-    // the grid must not disable a result the engine returned.
+    // the grid must not disable a result the engine returned, even one the
+    // client-side table would reject.
     render(
       <CardGrid
         cards={[card("Lightning Bolt", { modern: "not_legal" })]}
         legalityFormat="Modern"
         onAddCard={vi.fn()}
-        allResultsEligible
       />,
     );
     expect(screen.getByRole("button")).not.toBeDisabled();
+    expect(screen.getByText("Not Legal")).toBeInTheDocument();
   });
 
   it("reports its render scope on add so a stale tile cannot add from a new scope", () => {
@@ -127,17 +134,16 @@ describe("CardGrid legality lens", () => {
         cards={[card("Raging Goblin", { commander: "legal" })]}
         legalityFormat="Commander"
         onAddCard={onAddCard}
-        allResultsEligible
-        scopeKey="all||"
+        scopeKey="all|Commander|||ready"
       />,
     );
     screen.getByRole("button").click();
     expect(onAddCard).toHaveBeenCalledTimes(1);
-    expect(onAddCard).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Raging Goblin" }), "all||");
+    expect(onAddCard).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Raging Goblin" }), "all|Commander|||ready");
 
-    expect(isStaleResultScope("all||", "Commander|R|")).toBe(true);
-    expect(isStaleResultScope("Commander|R|", "Commander|R|")).toBe(false);
-    expect(isStaleResultScope(undefined, "Commander|R|")).toBe(false);
+    expect(isStaleResultScope("all|Commander|||ready", "Commander|Commander|R||ready")).toBe(true);
+    expect(isStaleResultScope("Commander|Commander|R||ready", "Commander|Commander|R||ready")).toBe(false);
+    expect(isStaleResultScope(undefined, "Commander|Commander|R||ready")).toBe(false);
   });
 
   it("the deck browser's key for each format is the engine-published one", () => {
