@@ -1334,9 +1334,9 @@ fn parse_named_keyword_family(input: &str) -> OracleResult<'_, KeywordKind> {
 }
 
 /// The family a bare, lowercase keyword name stands for, whatever the parameter
-/// of each instance. This is the single authority for family names; each clause
-/// that reads one decides which families it supports. `None` for a name that
-/// neither table reads, such as "toxic" or "morph" (see
+/// of each instance. The "with [keyword]" selector and the loss clause share these
+/// names, and each decides which families it supports. `None` for a name with no
+/// exact family kind here, such as "toxic" or "morph" (see
 /// [`Keyword::bare_parameterized_kind`]).
 pub fn keyword_family_kind(name: &str) -> Option<KeywordKind> {
     all_consuming(parse_named_keyword_family)
