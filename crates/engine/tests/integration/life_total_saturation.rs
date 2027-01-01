@@ -15,16 +15,19 @@
 //! applied to that total (CR 810.9), which stops at the same `i32` limit.
 //! Energy and player counters keep refusing a total past `u32::MAX`.
 
+use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
-use engine::game::players::team_life_total;
+use engine::game::players::{displayed_life_total, team_life_total};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::EffectKind;
+use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{
+    ActionDisposition, ActionResult, CastPaymentMode, GameState, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::log::{GameLogEntry, LogSegment};
@@ -105,8 +108,8 @@ const LUMINESCENT_RAIN: &str =
 const BEACON_OF_IMMORTALITY: &str = "Double target player's life total. Shuffle Beacon of \
                                      Immortality into its owner's library.";
 
-/// The second team's first seat in a four-player Two-Headed Giant game.
 const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
 fn mana(color: ManaType) -> ManaUnit {
     ManaUnit::new(color, ObjectId(9_999), false, Vec::new())
@@ -155,16 +158,12 @@ fn exsanguinate_reports_each_loss_before_the_combined_gain_and_restores_its_deno
     let opposing_secret = scenario.add_real_card(P2, "Lightning Bolt", Zone::Hand, db);
     scenario.with_mana_pool(P0, mana_pool(ManaType::Black, 4));
     let mut runner = scenario.build();
-    let outcome = runner.cast(spell).x(2).resolve();
+    runner.cast(spell).x(2).commit();
+    let result = resolve_committed_spell(&mut runner, spell);
     assert_eq!(
-        life_changes(outcome.events()),
-        [
-            (P2, -2, Some(28)),
-            (PlayerId(3), -2, Some(26)),
-            (P0, 4, Some(34)),
-        ]
+        life_changes(&result.events),
+        [(P2, -2, Some(28)), (P3, -2, Some(26)), (P0, 4, Some(34))]
     );
-    assert!(is_priority(runner.state()) && runner.state().stack.is_empty());
     let saved = serde_json::to_vec(&engine::types::game_state::PersistedGameState::capture(
         runner.state().clone(),
     ))
@@ -174,7 +173,7 @@ fn exsanguinate_reports_each_loss_before_the_combined_gain_and_restores_its_deno
         .into_game_state()
         .unwrap();
     for state in [runner.state(), &restored] {
-        for viewer in [Some(P0), Some(P1), Some(P2), Some(PlayerId(3)), None] {
+        for viewer in [Some(P0), Some(P1), Some(P2), Some(P3), None] {
             let wire = serde_json::to_value(engine::game::derived_views::ClientGameStateRef::wrap(
                 state, viewer,
             ))
@@ -200,6 +199,118 @@ fn exsanguinate_reports_each_loss_before_the_combined_gain_and_restores_its_deno
             }
         }
     }
+    assert_life_and_damage_rows(
+        &result,
+        &[
+            life_row(P2, -2, total_tail(None, 28)),
+            life_row(P3, -2, total_tail(None, 26)),
+            life_row(P0, 4, total_tail(None, 34)),
+        ],
+    );
+}
+
+/// CR 810.9 + CR 904.13b: the heroes share a pool; the archenemy does not.
+#[test]
+fn exsanguinate_logs_shared_hero_totals_and_an_individual_archenemy_arrow() {
+    let db = crate::support::shared_card_db().expect("required integration fixture");
+    let mut scenario = GameScenario::new_with_format(FormatConfig::archenemy_commander(), 3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .with_life(P0, 60)
+        .with_life(P1, 30)
+        .with_life(P2, 30);
+    let spell = scenario.add_real_card(P0, "Exsanguinate", Zone::Hand, db);
+    scenario.with_mana_pool(P0, mana_pool(ManaType::Black, 4));
+    let mut runner = scenario.build();
+    assert_eq!(
+        [P1, P2].map(|seat| displayed_life_total(runner.state(), seat)),
+        [Some(60), Some(60)]
+    );
+
+    runner.cast(spell).x(2).commit();
+    let result = resolve_committed_spell(&mut runner, spell);
+
+    assert_eq!(
+        life_changes(&result.events),
+        [(P1, -2, Some(58)), (P2, -2, Some(56)), (P0, 4, Some(64))]
+    );
+    assert_eq!(
+        [P1, P2, P0].map(|seat| displayed_life_total(runner.state(), seat)),
+        [Some(56), Some(56), Some(64)]
+    );
+    assert_life_and_damage_rows(
+        &result,
+        &[
+            life_row(P1, -2, total_tail(None, 58)),
+            life_row(P2, -2, total_tail(None, 56)),
+            life_row(P0, 4, total_tail(Some(60), 64)),
+        ],
+    );
+}
+
+fn duel_exsanguinate(p0_start: i32, p1_start: i32, x: u32) -> (GameRunner, ActionResult) {
+    let db = crate::support::shared_card_db().expect("required integration fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P0, p0_start).with_life(P1, p1_start);
+    if p1_start < 0 {
+        scenario.add_real_card(P1, "Platinum Angel", Zone::Battlefield, db);
+    }
+    let spell = scenario.add_real_card(P0, "Exsanguinate", Zone::Hand, db);
+    scenario.with_mana_pool(P0, mana_pool(ManaType::Black, x as usize + 2));
+    let mut runner = scenario.build();
+    runner.cast(spell).x(x).commit();
+    let result = resolve_committed_spell(&mut runner, spell);
+    (runner, result)
+}
+
+fn assert_exsanguinate_arrows(p1_start: i32, p1_end: i32) {
+    let (runner, result) = duel_exsanguinate(20, p1_start, 3);
+    assert_eq!(
+        life_changes(&result.events),
+        [(P1, -3, Some(p1_end)), (P0, 3, Some(23))]
+    );
+    assert_eq!([runner.life(P1), runner.life(P0)], [p1_end, 23]);
+    assert_life_and_damage_rows(
+        &result,
+        &[
+            life_row(P1, -3, total_tail(Some(p1_start), p1_end)),
+            life_row(P0, 3, total_tail(Some(20), 23)),
+        ],
+    );
+}
+
+#[test]
+fn exsanguinate_logs_ordinary_loss_and_gain_arrows() {
+    assert_exsanguinate_arrows(34, 31);
+}
+
+#[test]
+fn exsanguinate_logs_an_arrow_with_a_capped_old_total() {
+    assert_exsanguinate_arrows(i32::MAX, i32::MAX - 3);
+}
+
+#[test]
+fn exsanguinate_logs_only_the_destinations_at_both_storage_caps() {
+    let (runner, result) = duel_exsanguinate(i32::MAX - 1, i32::MIN + 1, 2);
+    assert_eq!(
+        life_changes(&result.events),
+        [(P1, -2, Some(i32::MIN)), (P0, 2, Some(i32::MAX))]
+    );
+    assert_eq!([runner.life(P1), runner.life(P0)], [i32::MIN, i32::MAX]);
+    // CR 101.2 + CR 704.5a: Platinum Angel prevents the game loss, not the life loss.
+    assert!(runner
+        .state()
+        .players
+        .iter()
+        .all(|seat| !seat.is_eliminated));
+    assert_life_and_damage_rows(
+        &result,
+        &[
+            life_row(P1, -2, total_tail(None, i32::MIN)),
+            life_row(P0, 2, total_tail(None, i32::MAX)),
+        ],
+    );
 }
 
 /// Elenda: "As long as your life total is greater than your starting life total,
@@ -730,52 +841,102 @@ fn the_edit_authority_saturates_life_and_keeps_energy_and_player_counters_checke
 /// game (CR 704.5a). The control (5, 20) swaps by 15.
 #[test]
 fn exchanging_life_totals_across_the_whole_range_lands_exactly() {
-    let Some(db) = crate::support::shared_card_db() else {
-        return;
-    };
-    for (p0_start, p1_start) in [(i32::MIN, i32::MAX), (5, 20)] {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        scenario.with_life(P0, p0_start);
-        scenario.with_life(P1, p1_start);
-        scenario.add_real_card(P0, "Platinum Angel", Zone::Battlefield, db);
-        let conduit = scenario.add_real_card(P0, "Soul Conduit", Zone::Battlefield, db);
-        scenario.with_mana_pool(P0, mana_pool(ManaType::Colorless, 6));
-        let mut runner = scenario.build();
-
-        let outcome = runner
-            .activate(conduit, 0)
-            .target_players(&[P0, P1])
-            .try_resolve()
-            .expect("Soul Conduit's exchange resolves");
-        assert!(
-            runner.state().objects[&conduit].tapped,
-            "reach guard: Soul Conduit paid its {{T}} cost"
-        );
-
-        let gained = p1_start.abs_diff(p0_start);
-        let loss = i32::try_from(gained).map_or(-i32::MAX, |gained| -gained);
-        let gain = i32::try_from(gained).unwrap_or(i32::MAX);
-        assert_eq!(
-            life_changes(outcome.events()),
-            vec![(P0, gain, Some(p1_start)), (P1, loss, Some(p0_start))],
-            "({p0_start}, {p1_start})"
-        );
-        assert_eq!(runner.life(P0), p1_start);
-        assert_eq!(runner.life(P1), p0_start);
-        assert_eq!(runner.state().players[0].life_gained_this_turn, gained);
-        assert_eq!(runner.state().players[1].life_lost_this_turn, gained);
-        if p0_start == i32::MIN {
-            assert!(
-                won_by(runner.state(), P0),
-                "P1 at i32::MIN loses; got {:?}",
-                runner.state().waiting_for
-            );
-        } else {
-            assert!(runner.state().stack.is_empty());
-            assert!(is_priority(runner.state()));
-        }
+    for (p0_start, p1_start, amount, gained) in
+        [(i32::MIN, i32::MAX, i32::MAX, u32::MAX), (5, 20, 15, 15)]
+    {
+        resolve_soul_conduit_exchange(p0_start, p1_start, amount, gained);
     }
+}
+
+/// CR 701.12c: the exchanged totals are interior even when the event amounts clamp.
+#[test]
+fn soul_conduit_logs_only_the_destinations_when_both_amounts_clamp() {
+    let result = resolve_soul_conduit_exchange(-2, i32::MAX - 1, i32::MAX, 2_147_483_648);
+    assert_life_and_damage_rows(
+        &result,
+        &[
+            life_row(P0, i32::MAX, total_tail(None, i32::MAX - 1)),
+            life_row(P1, -i32::MAX, total_tail(None, -2)),
+        ],
+    );
+}
+
+fn resolve_soul_conduit_exchange(
+    p0_start: i32,
+    p1_start: i32,
+    reported_amount: i32,
+    exact_amount: u32,
+) -> ActionResult {
+    let db = crate::support::shared_card_db().expect("required integration fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P0, p0_start).with_life(P1, p1_start);
+    scenario.add_real_card(P0, "Platinum Angel", Zone::Battlefield, db);
+    let conduit = scenario.add_real_card(P0, "Soul Conduit", Zone::Battlefield, db);
+    scenario.with_mana_pool(P0, mana_pool(ManaType::Colorless, 6));
+    let mut runner = scenario.build();
+
+    act_applied(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: conduit,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    for (slot, player) in [P0, P1].into_iter().enumerate() {
+        let WaitingFor::TargetSelection {
+            player: chooser,
+            selection,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected Soul Conduit's target slot {slot}");
+        };
+        assert_eq!(*chooser, P0);
+        assert_eq!(selection.current_slot, slot);
+        let target = TargetRef::Player(player);
+        assert!(selection.current_legal_targets.contains(&target));
+        act_applied(
+            &mut runner,
+            GameAction::ChooseTarget {
+                target: Some(target),
+            },
+        );
+    }
+    if matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        act_applied(&mut runner, GameAction::PassPriority);
+    }
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, conduit);
+    assert!(runner.state().objects[&conduit].tapped);
+    assert_eq!(runner.state().objects[&conduit].zone, Zone::Battlefield);
+
+    let result = resolve_on_priority_pass(&mut runner);
+    assert_eq!(
+        life_changes(&result.events),
+        [
+            (P0, reported_amount, Some(p1_start)),
+            (P1, -reported_amount, Some(p0_start)),
+        ]
+    );
+    assert_eq!([runner.life(P0), runner.life(P1)], [p1_start, p0_start]);
+    assert_eq!(
+        runner.state().players[0].life_gained_this_turn,
+        exact_amount
+    );
+    assert_eq!(runner.state().players[1].life_lost_this_turn, exact_amount);
+    assert!(runner.state().stack.is_empty());
+    if p0_start < 0 {
+        assert!(
+            won_by(runner.state(), P0),
+            "{:?}",
+            runner.state().waiting_for
+        );
+    } else {
+        assert!(is_priority(runner.state()));
+    }
+    result
 }
 
 /// Angel of Grace ("{4}{W}{W}, Exile this card from your graveyard: Your life
@@ -1404,55 +1565,172 @@ fn a_doubled_gain_past_i32_max_settles_in_full_and_that_much_reads_the_clamp() {
     assert!(is_priority(runner.state()));
 }
 
-/// Every log entry's segments joined into one line.
-fn log_lines(entries: &[GameLogEntry]) -> Vec<String> {
-    entries
+fn act_applied(runner: &mut GameRunner, action: GameAction) -> ActionResult {
+    let result = runner.act(action).expect("fixture action is legal");
+    assert_eq!(result.disposition, ActionDisposition::Applied);
+    result
+}
+
+fn resolve_on_priority_pass(runner: &mut GameRunner) -> ActionResult {
+    // CR 117.4: pass with every holding seat, without merging action results.
+    for _ in 0..16 {
+        assert!(
+            is_priority(runner.state()),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        let result = act_applied(runner, GameAction::PassPriority);
+        if runner.state().stack.is_empty() {
+            return result;
+        }
+        assert!(!result.events.iter().any(is_life_or_damage_event));
+        assert_life_and_damage_rows(&result, &[]);
+    }
+    panic!("the stack did not resolve within 16 priority passes");
+}
+
+fn resolve_committed_spell(runner: &mut GameRunner, spell: ObjectId) -> ActionResult {
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].id, spell);
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+    let result = resolve_on_priority_pass(runner);
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+    assert!(is_priority(runner.state()));
+    result
+}
+
+fn is_life_or_damage_event(event: &GameEvent) -> bool {
+    matches!(
+        event,
+        GameEvent::LifeChanged { .. }
+            | GameEvent::DamageDealt { .. }
+            | GameEvent::CombatDamageDealtToPlayer { .. }
+            | GameEvent::PlayerCounterChanged {
+                counter_kind: PlayerCounterKind::Poison,
+                ..
+            }
+    )
+}
+
+fn player_hits(events: &[GameEvent]) -> Vec<(ObjectId, PlayerId, u32, bool)> {
+    events
         .iter()
-        .map(|entry| {
-            entry
-                .segments
-                .iter()
-                .map(|segment| match segment {
-                    LogSegment::Text(text) | LogSegment::Mana(text) | LogSegment::Keyword(text) => {
-                        text.clone()
-                    }
-                    LogSegment::CardName { name, .. } | LogSegment::PlayerName { name, .. } => {
-                        name.clone()
-                    }
-                    LogSegment::Number(n) => n.to_string(),
-                    LogSegment::Zone(zone) => format!("{zone:?}"),
-                })
-                .collect()
+        .filter_map(|event| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Player(player),
+                amount,
+                is_combat,
+                ..
+            } => Some((*source_id, *player, *amount, *is_combat)),
+            _ => None,
         })
         .collect()
 }
 
-/// The log lines of every event from `before` to the runner's current state,
-/// and whether any segment holds a negative number.
-fn log_since(events: &[GameEvent], before: &GameState, runner: &GameRunner) -> (Vec<String>, bool) {
-    let entries = engine::game::log::resolve_log_entries(events, before, runner.state());
-    let negative = entries.iter().any(|entry| {
-        entry
-            .segments
-            .iter()
-            .any(|segment| matches!(segment, LogSegment::Number(n) if *n < 0))
-    });
-    (log_lines(&entries), negative)
+fn life_and_damage_rows(entries: &[GameLogEntry]) -> impl Iterator<Item = &[LogSegment]> {
+    entries.iter().filter_map(|entry| {
+        let segments = entry.segments.as_slice();
+        // The verb and unit, not the amount, target, or suffix, select candidate rows.
+        match segments {
+            [_, LogSegment::Text(verb), _, LogSegment::Text(unit), ..]
+                if (matches!(verb.as_str(), " loses " | " gains ") && unit == " life")
+                    || (verb == " deals "
+                        && matches!(unit.as_str(), " damage to " | " combat damage to "))
+                    || (verb == " is dealt " && unit == " combat damage by ")
+                    || matches!(unit.as_str(), " poison counter" | " poison counters") =>
+            {
+                Some(segments)
+            }
+            _ => None,
+        }
+    })
 }
 
-/// The lines of `lines` that report damage to a player, and those that report
-/// a life loss.
-fn damage_and_loss_lines(lines: &[String]) -> (Vec<&String>, Vec<&String>) {
-    (
-        lines
-            .iter()
-            .filter(|line| line.contains(" damage to "))
-            .collect(),
-        lines
-            .iter()
-            .filter(|line| line.contains(" loses ") && line.ends_with(" life"))
-            .collect(),
-    )
+fn assert_life_and_damage_rows(result: &ActionResult, expected: &[Vec<LogSegment>]) {
+    let actual: Vec<_> = life_and_damage_rows(&result.log_entries).collect();
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "published life/damage rows: {actual:?}"
+    );
+    for (actual, expected) in actual.into_iter().zip(expected) {
+        let prefix_len = if matches!(expected.get(4), Some(LogSegment::PlayerName { .. })) {
+            5
+        } else {
+            4
+        };
+        assert_eq!(
+            actual.get(..prefix_len),
+            Some(&expected[..prefix_len]),
+            "published row prefix"
+        );
+        assert_eq!(
+            &actual[prefix_len..],
+            &expected[prefix_len..],
+            "published row suffix after {:?}",
+            &expected[..prefix_len]
+        );
+    }
+}
+
+fn words(text: &str) -> LogSegment {
+    LogSegment::Text(text.to_string())
+}
+
+fn player_name(player_id: PlayerId) -> LogSegment {
+    LogSegment::PlayerName {
+        name: format!("Player {}", player_id.0 + 1),
+        player_id,
+    }
+}
+
+fn total_tail(old: Option<i32>, new: i32) -> impl Iterator<Item = LogSegment> {
+    [words(" (")]
+        .into_iter()
+        .chain(
+            old.into_iter()
+                .flat_map(|old| [LogSegment::Number(old), words(" → ")]),
+        )
+        .chain([LogSegment::Number(new), words(")")])
+}
+
+fn life_row(
+    player: PlayerId,
+    amount: i32,
+    tail: impl IntoIterator<Item = LogSegment>,
+) -> Vec<LogSegment> {
+    [
+        player_name(player),
+        words(if amount < 0 { " loses " } else { " gains " }),
+        LogSegment::Number(amount.abs()),
+        words(" life"),
+    ]
+    .into_iter()
+    .chain(tail)
+    .collect()
+}
+
+fn damage_row(
+    source: (ObjectId, &str),
+    target: PlayerId,
+    amount: i32,
+    unit: &str,
+    tail: impl IntoIterator<Item = LogSegment>,
+) -> Vec<LogSegment> {
+    [
+        LogSegment::CardName {
+            name: source.1.to_string(),
+            object_id: source.0,
+        },
+        words(" deals "),
+        LogSegment::Number(amount),
+        words(unit),
+        player_name(target),
+    ]
+    .into_iter()
+    .chain(tail)
+    .collect()
 }
 
 /// CR 120.3a: Fling ("As an additional cost to cast this spell, sacrifice a
@@ -1466,9 +1744,7 @@ fn damage_and_loss_lines(lines: &[String]) -> (Vec<&String>, Vec<&String>) {
 /// Angel keeps P1 in the game at `i32::MIN`.
 #[test]
 fn fling_under_bloodletter_logs_the_damage_and_the_doubled_loss() {
-    let Some(db) = crate::support::shared_card_db() else {
-        return;
-    };
+    let db = crate::support::shared_card_db().expect("required integration fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_real_card(P0, "Bloodletter of Aclazotz", Zone::Battlefield, db);
@@ -1490,28 +1766,33 @@ fn fling_under_bloodletter_logs_the_damage_and_the_doubled_loss() {
         Some(i32::MAX),
         "reach guard: Ouroboroid's power reads the cap"
     );
-    let before = runner.state().clone();
 
-    let outcome = runner
+    runner
         .cast(fling)
         .target_player(P1)
         .sacrifice_with(&[ouroboroid])
-        .try_resolve()
-        .expect("Fling resolves");
-    let events = outcome.events().to_vec();
+        .commit();
+    assert_eq!(runner.state().objects[&ouroboroid].zone, Zone::Graveyard);
+    let result = resolve_committed_spell(&mut runner, fling);
 
     assert_eq!(runner.life(P1), i32::MIN);
     assert_eq!(runner.state().players[1].life_lost_this_turn, 4_294_967_294);
-    let (lines, negative) = log_since(&events, &before, &runner);
-    let (damage, losses) = damage_and_loss_lines(&lines);
-    assert_eq!(damage.len(), 1, "one damage row: {lines:?}");
-    assert!(
-        damage[0].contains(" deals 2147483647 damage to "),
-        "{lines:?}"
+    assert!(!runner.state().players[1].is_eliminated);
+    assert_eq!(
+        life_changes(&result.events),
+        [(P1, -i32::MAX, Some(i32::MIN))]
     );
-    assert_eq!(losses.len(), 1, "one life-loss row: {lines:?}");
-    assert!(losses[0].ends_with(" loses 2147483647 life"), "{lines:?}");
-    assert!(!negative, "no negative number in any segment: {lines:?}");
+    assert_eq!(
+        player_hits(&result.events),
+        [(fling, P1, i32::MAX as u32, false)]
+    );
+    assert_life_and_damage_rows(
+        &result,
+        &[
+            life_row(P1, -i32::MAX, total_tail(None, i32::MIN)),
+            damage_row((fling, "Fling"), P1, i32::MAX, " damage to ", []),
+        ],
+    );
 }
 
 /// Furnace of Rath ("If a source would deal damage to a permanent or player,
@@ -1521,63 +1802,296 @@ fn fling_under_bloodletter_logs_the_damage_and_the_doubled_loss() {
 /// both rows are logged (CR 120.3a: the loss differs from the damage).
 #[test]
 fn furnace_and_bloodletter_log_both_rows() {
-    let Some(db) = crate::support::shared_card_db() else {
-        return;
-    };
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    scenario.add_real_card(P0, "Furnace of Rath", Zone::Battlefield, db);
-    scenario.add_real_card(P0, "Bloodletter of Aclazotz", Zone::Battlefield, db);
-    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
-    scenario.with_mana_pool(P0, vec![mana(ManaType::Red)]);
-    let mut runner = scenario.build();
-    let before = runner.state().clone();
-
-    let outcome = runner
-        .cast(shock)
-        .target_player(P1)
-        .try_resolve()
-        .expect("Shock resolves");
-    let events = outcome.events().to_vec();
-
+    let (runner, result, shock) = furnace_shock(20, true);
     assert_eq!(runner.life(P1), 12);
-    let (lines, _) = log_since(&events, &before, &runner);
-    let (damage, losses) = damage_and_loss_lines(&lines);
-    assert_eq!(damage.len(), 1, "{lines:?}");
-    assert!(damage[0].contains(" deals 4 damage to "), "{lines:?}");
-    assert_eq!(losses.len(), 1, "{lines:?}");
-    assert!(losses[0].ends_with(" loses 8 life"), "{lines:?}");
+    assert_eq!(life_changes(&result.events), [(P1, -8, Some(12))]);
+    assert_life_and_damage_rows(
+        &result,
+        &[
+            life_row(P1, -8, total_tail(Some(20), 12)),
+            damage_row((shock, "Shock"), P1, 4, " damage to ", []),
+        ],
+    );
 }
 
 /// Furnace of Rath alone: Shock at P1 deals 4 damage and P1 loses 4 life. The
 /// loss repeats the damage (CR 120.3a), so the log shows only the damage row.
 #[test]
 fn furnace_alone_hides_the_equal_loss_row() {
-    let Some(db) = crate::support::shared_card_db() else {
-        return;
-    };
+    let (runner, result, shock) = furnace_shock(20, false);
+    assert_eq!(runner.life(P1), 16);
+    assert_eq!(life_changes(&result.events), [(P1, -4, Some(16))]);
+    assert_life_and_damage_rows(
+        &result,
+        &[damage_row(
+            (shock, "Shock"),
+            P1,
+            4,
+            " damage to ",
+            total_tail(Some(20), 16),
+        )],
+    );
+}
+
+/// CR 120.3a + CR 614.6: the doubled hit causes life loss even when storage caps it.
+#[test]
+fn furnace_shock_logs_the_destination_limit_without_a_separate_loss() {
+    let (runner, result, shock) = furnace_shock(i32::MIN + 1, false);
+    assert_eq!(life_changes(&result.events), [(P1, -4, Some(i32::MIN))]);
+    assert_eq!(runner.life(P1), i32::MIN);
+    assert_eq!(runner.state().players[1].life_lost_this_turn, 4);
+    assert!(!runner.state().players[1].is_eliminated);
+    assert_life_and_damage_rows(
+        &result,
+        &[damage_row(
+            (shock, "Shock"),
+            P1,
+            4,
+            " damage to ",
+            total_tail(None, i32::MIN),
+        )],
+    );
+}
+
+fn furnace_shock(p1_start: i32, bloodletter: bool) -> (GameRunner, ActionResult, ObjectId) {
+    let db = crate::support::shared_card_db().expect("required integration fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P1, p1_start);
     scenario.add_real_card(P0, "Furnace of Rath", Zone::Battlefield, db);
+    if bloodletter {
+        scenario.add_real_card(P0, "Bloodletter of Aclazotz", Zone::Battlefield, db);
+    }
+    if p1_start < 0 {
+        scenario.add_real_card(P1, "Platinum Angel", Zone::Battlefield, db);
+    }
     let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
     scenario.with_mana_pool(P0, vec![mana(ManaType::Red)]);
     let mut runner = scenario.build();
-    let before = runner.state().clone();
+    runner.cast(shock).target_player(P1).commit();
+    let result = resolve_committed_spell(&mut runner, shock);
+    assert_eq!(player_hits(&result.events), [(shock, P1, 4, false)]);
+    (runner, result, shock)
+}
 
-    let outcome = runner
-        .cast(shock)
-        .target_player(P1)
-        .try_resolve()
-        .expect("Shock resolves");
-    let events = outcome.events().to_vec();
-
-    assert!(
-        life_changes(&events).contains(&(P1, -4, Some(16))),
-        "reach guard: P1 loses 4 life: {events:?}"
+/// CR 120.3a + CR 810.4 + CR 810.9: each Flame Rift hit affects one seat,
+/// but the first hit to each team reports an intermediate value of its shared pool.
+#[test]
+fn flame_rift_logs_each_hits_own_shared_life_reading() {
+    let db = crate::support::shared_card_db().expect("required integration fixture");
+    let mut scenario = two_headed_giant();
+    let rift = scenario.add_real_card(P0, "Flame Rift", Zone::Hand, db);
+    scenario.with_mana_pool(P0, vec![mana(ManaType::Red), mana(ManaType::Colorless)]);
+    let mut runner = scenario.build();
+    let seats = [P0, P1, P2, P3];
+    assert_eq!(
+        seats.map(|seat| team_life_total(runner.state(), seat)),
+        [30; 4]
     );
-    let (lines, _) = log_since(&events, &before, &runner);
-    let (damage, losses) = damage_and_loss_lines(&lines);
-    assert_eq!(damage.len(), 1, "{lines:?}");
-    assert!(damage[0].contains(" deals 4 damage to "), "{lines:?}");
-    assert!(losses.is_empty(), "the equal loss row is hidden: {lines:?}");
+
+    runner.cast(rift).commit();
+    let result = resolve_committed_spell(&mut runner, rift);
+
+    let mut events = result
+        .events
+        .iter()
+        .filter(|event| is_life_or_damage_event(event));
+    let mut hit_seats = [false; 4];
+    let mut pools = [30; 2];
+    let expected: [Vec<LogSegment>; 4] = std::array::from_fn(|_| {
+        let Some(GameEvent::LifeChanged {
+            player_id,
+            amount: -4,
+            new_total,
+            damage_source,
+            ..
+        }) = events.next()
+        else {
+            panic!(
+                "each Flame Rift hit needs one preceding loss: {:?}",
+                result.events
+            );
+        };
+        let seat = usize::from(player_id.0);
+        assert!(!hit_seats[seat], "duplicate hit to {player_id:?}");
+        hit_seats[seat] = true;
+        assert_eq!(damage_source.0, Some(rift));
+        let pool = &mut pools[seat / 2];
+        *pool -= 4;
+        assert_eq!(new_total.total(), Some(*pool));
+        assert!(
+            matches!(
+                events.next(),
+                Some(GameEvent::DamageDealt {
+                    source_id,
+                    target: TargetRef::Player(target),
+                    amount: 4,
+                    is_combat: false,
+                    ..
+                }) if *source_id == rift && target == player_id
+            ),
+            "Flame Rift must hit the seat whose loss just settled: {player_id:?}"
+        );
+        damage_row(
+            (rift, "Flame Rift"),
+            *player_id,
+            4,
+            " damage to ",
+            total_tail(None, *pool),
+        )
+    });
+    assert_eq!(
+        events.next(),
+        None,
+        "only one loss and one hit for each seat"
+    );
+    assert_eq!(
+        seats.map(|seat| team_life_total(runner.state(), seat)),
+        [22; 4]
+    );
+    assert_life_and_damage_rows(&result, &expected);
+}
+
+/// CR 120.3a + CR 702.164c: toxic adds poison to the ordinary life loss.
+/// CR 702.90b: infect deals poison instead of causing a life loss.
+/// CR 120.4c + CR 614.6: Vorinclex doubles both poison placements.
+#[test]
+fn combat_logs_the_toxic_reading_but_not_an_infect_reading() {
+    let db = crate::support::shared_card_db().expect("required integration fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(P1, 20);
+    let skull = scenario.add_real_card(P0, "Bilious Skulldweller", Zone::Battlefield, db);
+    let elf = scenario.add_real_card(P0, "Glistener Elf", Zone::Battlefield, db);
+    let vorinclex =
+        scenario.add_real_card(P0, "Vorinclex, Monstrous Raider", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    assert!(runner.state().objects[&skull].has_keyword(&Keyword::Toxic(1)));
+    assert!(runner.state().objects[&elf].has_keyword(&Keyword::Infect));
+
+    runner.advance_to_combat();
+    let WaitingFor::DeclareAttackers {
+        player,
+        valid_attacker_ids,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected declare attackers, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert!(valid_attacker_ids.contains(&skull) && valid_attacker_ids.contains(&elf));
+    let attack = runner
+        .declare_attackers(&[
+            (skull, AttackTarget::Player(P1)),
+            (elf, AttackTarget::Player(P1)),
+        ])
+        .unwrap();
+    assert_eq!(attack.disposition, ActionDisposition::Applied);
+    let mut results = vec![attack];
+    let finished = |state: &GameState| {
+        matches!(state.phase, Phase::EndCombat | Phase::PostCombatMain)
+            && is_priority(state)
+            && state.stack.is_empty()
+    };
+    for _ in 0..16 {
+        if finished(runner.state()) {
+            break;
+        }
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareBlockers {
+                player,
+                valid_blocker_ids,
+                ..
+            } => {
+                assert_eq!(*player, P1);
+                assert!(valid_blocker_ids.is_empty());
+                GameAction::DeclareBlockers {
+                    assignments: vec![],
+                }
+            }
+            prompt => panic!("unexpected combat prompt: {prompt:?}"),
+        };
+        results.push(act_applied(&mut runner, action));
+    }
+
+    assert!(finished(runner.state()), "{:?}", runner.state().waiting_for);
+    assert_eq!(runner.life(P1), 19);
+    assert_eq!(runner.state().players[1].poison_counters, 4);
+    let mut combat = None;
+    for result in &results {
+        if result.events.iter().any(is_life_or_damage_event) {
+            assert!(
+                combat.replace(result).is_none(),
+                "unexpected life, poison or damage outside the combat batch"
+            );
+        } else {
+            assert_life_and_damage_rows(result, &[]);
+        }
+    }
+    let combat = combat.expect("combat damage was applied");
+    assert_eq!(life_changes(&combat.events), [(P1, -1, Some(19))]);
+    assert_eq!(
+        player_hits(&combat.events),
+        [(skull, P1, 1, true), (elf, P1, 1, true)]
+    );
+    let relevant: Vec<_> = combat
+        .events
+        .iter()
+        .filter(|event| {
+            is_life_or_damage_event(event)
+                || matches!(event, GameEvent::ReplacementApplied { source_id, event_type }
+                    if *source_id == vorinclex && event_type == "AddCounter")
+        })
+        .collect();
+    assert!(
+        matches!(
+            relevant.as_slice(),
+            [
+                GameEvent::LifeChanged { damage_source, .. },
+                GameEvent::ReplacementApplied { .. },
+                GameEvent::PlayerCounterChanged {
+                    player: P1, counter_kind: PlayerCounterKind::Poison, delta: 2,
+                },
+                GameEvent::DamageDealt { .. },
+                GameEvent::ReplacementApplied { .. },
+                GameEvent::PlayerCounterChanged {
+                    player: P1, counter_kind: PlayerCounterKind::Poison, delta: 2,
+                },
+                GameEvent::DamageDealt { .. },
+                GameEvent::CombatDamageDealtToPlayer {
+                    player_id: P1, source_amounts, total_damage: 2, ..
+                },
+            ] if damage_source.0 == Some(skull)
+                && source_amounts.as_slice() == [(skull, 1), (elf, 1)]
+        ),
+        "expected the ordered life, replacement, poison, damage and aggregate events: {relevant:?}"
+    );
+
+    let poison_row = || {
+        vec![
+            player_name(P1),
+            words(" gets "),
+            LogSegment::Number(2),
+            words(" poison counters"),
+        ]
+    };
+    assert_life_and_damage_rows(
+        combat,
+        &[
+            poison_row(),
+            damage_row(
+                (skull, "Bilious Skulldweller"),
+                P1,
+                1,
+                " combat damage to ",
+                total_tail(Some(20), 19),
+            ),
+            poison_row(),
+            damage_row((elf, "Glistener Elf"), P1, 1, " combat damage to ", []),
+        ],
+    );
 }
