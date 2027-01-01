@@ -1053,6 +1053,13 @@ pub fn apply_resolved_ledger_edit(
                 );
             }
         }
+        ResolvedLedgerEdit::CardMilled { card } => {
+            if !state.cards_milled_this_turn.insert(*card) {
+                return Err(ResolvedLedgerEditReplayInvariantError::CardAlreadyMilled(
+                    *card,
+                ));
+            }
+        }
         ResolvedLedgerEdit::CoinFlip {
             edit: ResolvedCoinFlipLedgerEdit::SetBegun { flipper },
         } => {

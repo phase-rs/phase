@@ -7216,6 +7216,7 @@ fn prop_reads_creature_pt(prop: &FilterProp) -> bool {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::MilledThisTurn
         | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
@@ -11445,8 +11446,9 @@ fn parse_zone_change_origin_zone(input: &str) -> nom::IResult<&str, Zone, Oracle
     .parse(input)
 }
 
-/// CR 400.7: The "that (were|was) put there from …" provenance
-/// clause shared by the affirmative form ("… from your library this turn" —
+/// CR 400.7: The "that (were|was) milled this turn" (CR 701.17a) and "that
+/// (were|was) put there from …" provenance clauses, the latter
+/// shared by the affirmative form ("… from your library this turn" —
 /// Kagha, Shadow Archdruid; The Fourteenth Doctor) and the negated form
 /// ("… from anywhere other than the battlefield this turn" — Banon, the
 /// Returners' Leader).
@@ -11472,6 +11474,22 @@ pub(crate) fn parse_graveyard_pool_provenance_suffix(
 ) -> Option<(Vec<FilterProp>, usize)> {
     let trimmed = input.trim_start();
     let offset = input.len() - trimmed.len();
+
+    // CR 701.17a: "milled" names the keyword action, not the library→graveyard
+    // move, so it has its own predicate. The time phrase is required for the same
+    // reason as in the forms below.
+    if let Ok((rest, _)) = (
+        tag::<_, _, OracleError<'_>>("that "),
+        alt((tag("were "), tag("was "))),
+        tag("milled this turn"),
+    )
+        .parse(trimmed)
+    {
+        return Some((
+            vec![FilterProp::MilledThisTurn],
+            offset + trimmed.len() - rest.len(),
+        ));
+    }
 
     // The negated form is tried first — its "from anywhere other
     // than " head strictly extends the affirmative "from " head, so the
@@ -27497,6 +27515,29 @@ mod tests {
             rest.trim().is_empty(),
             "expected empty remainder, got: {rest:?}"
         );
+    }
+
+    /// CR 701.17a: "that was milled this turn" needs its time phrase and is its own predicate.
+    #[test]
+    fn graveyard_pool_milled_this_turn_suffix() {
+        let parse = |text| parse_graveyard_pool_provenance_suffix(text, Some(Zone::Graveyard));
+        for text in [" that was milled this turn", " that were milled this turn"] {
+            assert_eq!(
+                parse(text),
+                Some((vec![FilterProp::MilledThisTurn], text.len()))
+            );
+        }
+        assert_eq!(parse(" that were milled"), None);
+        assert_eq!(parse(" that were milled this way"), None);
+
+        let (filter, rest) = parse_type_phrase_folding(
+            "creature card in a graveyard that was milled this turn onto the battlefield",
+        );
+        assert_eq!(rest.trim_start(), "onto the battlefield");
+        let TargetFilter::Typed(tf) = filter else {
+            panic!("expected a typed filter, got {filter:?}");
+        };
+        assert!(tf.properties.contains(&FilterProp::MilledThisTurn));
     }
 
     #[test]

@@ -642,7 +642,6 @@ per-player target announcement.
 - Strongarm Tactics
 - Sweet-Gum Recluse
 - Tariel, Reckoner of Souls
-- Tato Farmer
 - Teferi's Response
 - Tenuous Truce
 - The Black Gate

@@ -542,6 +542,7 @@ fn fold_role(command: &ResolvedRulesCommand) -> FoldRole {
             | L::PlayerActionRecorded { .. }
             | L::DamageDealt { .. }
             | L::CreatureFought { .. }
+            | L::CardMilled { .. }
             | L::CommanderZoneReturnDeclined { .. }
             | L::TrackedSet { .. }
             | L::CoinFlip { .. }

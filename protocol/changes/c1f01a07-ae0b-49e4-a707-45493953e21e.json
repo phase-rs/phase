@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "FilterProp gains MilledThisTurn, GameState gains cards_milled_this_turn and ResolvedLedgerEdit gains CardMilled (CR 701.17a); an older peer cannot decode the new filter variant"
+}

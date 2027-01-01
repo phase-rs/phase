@@ -20,9 +20,9 @@
 //! A printed pool qualifier the parser cannot model must DECLINE the
 //! whole permission — dropping it would offer the entire graveyard, which is
 //! strictly more permissive than the printed instruction.
-//! CR 701.17a: milling is specifically from the TOP of a library, so "milled
-//! this turn" is not the same predicate as a library→graveyard zone change and
-//! is deliberately NOT approximated by one (Raul, Trouble Shooter stays a gap).
+//! CR 701.17a: milling is a keyword action, so "milled this turn" (Raul,
+//! Trouble Shooter) is not the same predicate as a library→graveyard zone change
+//! and has its own filter, `FilterProp::MilledThisTurn`.
 
 use engine::game::casting::{
     graveyard_lands_playable_by_permission, spell_objects_available_to_cast,
@@ -49,12 +49,11 @@ among cards in your graveyard that were put there from your library this turn.";
 
 /// Raul, Trouble Shooter — a DISCRIMINATING sibling. Shares Banon's anchor and
 /// frequency but qualifies the pool by a keyword ACTION (CR 701.17a mill), not a
-/// zone-change origin. It must stay unsupported; if it ever parses, the pool
-/// predicate has been approximated rather than modeled.
+/// zone-change origin, so it must not lower to one.
 const RAUL_ORACLE: &str = "Once during each of your turns, you may cast a spell from among cards \
 in your graveyard that were milled this turn.\n{T}: Each player mills a card.";
 
-/// Eye of Duskmantle — the second DISCRIMINATING sibling, and the one that
+/// Eye of Duskmantle — the unsupported DISCRIMINATING sibling, the one that
 /// measures the qualifier slot is closed by DEFAULT rather than by a list of
 /// recognised shapes.
 ///
@@ -247,34 +246,55 @@ fn assert_refused_by_the_static_parser(parsed: &ParsedAbilities, line: &str) {
     );
 }
 
-/// CR 701.17a: the silent-drop guard.
-///
-/// Raul's pool qualifier ("that were milled this turn") is printed but not
-/// modeled. It must leave the permission UNPARSED. The failure this pins is not
-/// hypothetical: the first cut of the anchor widening parsed Raul into a
-/// `GraveyardCastPermission` with an EMPTY property set, i.e. a permission over
-/// his entire graveyard, while every existing test stayed green.
+/// CR 701.17a: Raul's pool is the cards milled this turn, which is neither his whole
+/// graveyard nor every card that went there from his library.
 #[test]
-fn raul_unmodeled_pool_qualifier_declines_instead_of_offering_the_whole_graveyard() {
+fn raul_pool_qualifier_lowers_to_milled_this_turn() {
     let parsed = parse(RAUL_ORACLE, "Raul, Trouble Shooter");
+    let def = graveyard_permission(&parsed);
+
+    assert!(
+        matches!(
+            def.mode,
+            StaticMode::GraveyardCastPermission {
+                frequency: CastFrequency::OncePerTurn,
+                play_mode: engine::types::ability::CardPlayMode::Cast,
+                ..
+            }
+        ),
+        "Raul prints a once-per-turn CAST permission, got {:?}",
+        def.mode
+    );
+    let props = properties_of(def.affected.as_ref().expect("permission must scope a pool"));
+    assert!(props.contains(&FilterProp::MilledThisTurn), "{props:?}");
+    assert!(
+        !props
+            .iter()
+            .any(|prop| matches!(prop, FilterProp::ZoneChangedThisTurn { .. })),
+        "milling isn't a library-to-graveyard move; got {props:?}"
+    );
+}
+
+/// CR 701.17a: a milled pool with no time phrase is refused, as the filter reads only this
+/// turn's mills. No card prints one; the nearest is Raul, Trouble Shooter.
+#[test]
+fn milled_pool_without_a_time_phrase_declines() {
+    let line = "Once during each of your turns, you may cast a spell from among cards in your \
+                graveyard that were milled.";
+    let parsed = parse(line, "Synthetic Timeless Milled Pool");
 
     assert!(
         !parsed
             .statics
             .iter()
             .any(|def| matches!(def.mode, StaticMode::GraveyardCastPermission { .. })),
-        "an unmodeled pool qualifier must DECLINE the permission, not emit one whose \
-         pool is the whole graveyard; got {:?}",
+        "got {:?}",
         parsed.statics
     );
-    assert_refused_by_the_static_parser(
-        &parsed,
-        "Once during each of your turns, you may cast a spell from among cards in your \
-         graveyard that were milled this turn.",
-    );
+    assert_refused_by_the_static_parser(&parsed, line);
 }
 
-/// CR 118.9: the second silent-drop guard, on a qualifier shape the
+/// CR 118.9: the silent-drop guard, on a qualifier shape the
 /// first cut did not even recognise as a qualifier.
 ///
 /// Eye of Duskmantle must stay unsupported. Two clauses would be dropped if it

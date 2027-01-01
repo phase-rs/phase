@@ -1671,7 +1671,6 @@ face = [
   { key = "taskmaster, mercenary mimic", class = "missing_effect", clauses = ["At the beginning of your first main phase, until your next turn, Taskmaster becomes a copy of up to one target creature on the battlefield or creature card in a graveyard,", "except his name is Taskmaster, Mercenary Mimic and he's a legendary Human Mercenary Villain creature."] },
   # Manual: the cast permission goes to a revealed card that was not chosen, so the exiled instant or sorcery can't be cast.
   { key = "taster of wares", class = "wrong_object", clauses = ["If an instant or sorcery card is exiled this way, you may cast it for as long as you control this creature, and mana of any type can be spent to cast that spell."] },
-  { key = "tato farmer", class = "dropped_qualifier", clauses = ["{T}: Put target land card in a graveyard that was milled this turn onto the battlefield tapped under your control."] },
   { key = "tatsumasa, the dragon's fang", class = "trigger_wrong", clauses = ["Return Tatsumasa to the battlefield under its owner's control when that token dies."] },
   { key = "taunt", class = "wrong_duration", clauses = ["During target player's next turn, creatures that player controls attack you if able."] },
   { key = "tawnos's tinkering", class = "condition_wrong", clauses = ["If it isn't a creature, it becomes a 0/0 creature in addition to its other types."] },
@@ -1739,7 +1738,6 @@ face = [
   { key = "the many deeds of belzenlok", class = "wrong_object", clauses = ["Copy its chapter I ability.", "Copy its chapter II ability.", "Copy its chapter III ability."] },
   { key = "the masamune", class = "missing_effect", clauses = ["and must be blocked if able.", "Equipped creature has \"If a creature dying causes a triggered ability of this creature or an emblem you own to trigger, that ability triggers an additional time.\""] },
   { key = "the master, multiplied", class = "dropped_qualifier", clauses = ["Triggered abilities you control can't cause you to sacrifice or exile creature tokens you control."] },
-  { key = "the master, transcendent", class = "dropped_qualifier", clauses = ["{T}: Put target creature card in a graveyard that was milled this turn onto the battlefield under your control."] },
   { key = "the mighty will fall", class = "dropped_qualifier", clauses = ["When you set this scheme in motion, choose an opponent with the highest life total among your opponents."] },
   { key = "the misty stepper", class = "missing_effect", clauses = ["You may have The Misty Stepper enter as a copy of a creature you control, except its name is The Misty Stepper and it has its other abilities."] },
   { key = "the moonbase", class = "wrong_zone", clauses = ["Whenever chaos ensues, for each opponent, choose up to one target creature card in that player's graveyard.", "Put those cards onto the battlefield face down under your control.", "They're 2/2 Cyberman artifact creatures."] },
