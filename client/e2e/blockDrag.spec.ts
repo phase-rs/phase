@@ -385,16 +385,35 @@ test("desktop 1920x1080: the right button pressed during the drag, then the left
   await mouse.down("right");
   await mouse.move(to);
   await aim(page, true);
+  // The chorded lift sends the captured blocker a real click. The record listens first, at the window.
+  await page.evaluate(() => {
+    const seen: object[] = [];
+    Object.assign(window, { __clicks: seen });
+    window.addEventListener("click", (event) => seen.push({
+      pointerId: Reflect.get(event, "pointerId"), pointerType: Reflect.get(event, "pointerType"),
+      button: event.button, buttons: event.buttons, detail: event.detail, trusted: event.isTrusted,
+      onBlocker: event.target instanceof Element && event.target.closest('[data-permanent-card="101"]') !== null,
+    }), true);
+  });
   await mouse.up("left");
+  expect(await page.evaluate(() => Reflect.get(window, "__clicks"))).toEqual(
+    [{ pointerId: 1, pointerType: "mouse", button: 0, buttons: 2, detail: 1, trusted: true, onBlocker: true }],
+  );
   await aim(page, false);
   await mouse.up("right");
   await noBlockStaged(page);
+  // The card used that click up and picked nothing; the next ordinary click picks it.
+  await expect(pickPrompt(page)).toHaveCount(0);
+  await click(page, BEARS);
+  await expect(pickPrompt(page)).toBeVisible();
 });
 
 test("desktop 1920x1080: the left button lifted under the right one before any drag stages nothing", async ({ page }) => {
   const { mouse, to } = await chordStart(page);
   await mouse.down("right");
   await mouse.up("left");
+  // The lift on the spot is an ordinary click, as without any drag: it picks the blocker.
+  await expect(pickPrompt(page)).toBeVisible();
   await mouse.move(to);
   await aim(page, false);
   await mouse.up("right");
@@ -405,6 +424,7 @@ test("desktop 1920x1080: the left button pressed again under the right one does 
   const { mouse, to } = await chordStart(page);
   await mouse.down("right");
   await mouse.up("left");
+  await expect(pickPrompt(page)).toBeVisible();
   await mouse.down("left");
   await mouse.move(to);
   await aim(page, false);

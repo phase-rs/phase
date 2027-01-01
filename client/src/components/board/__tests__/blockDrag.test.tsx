@@ -368,6 +368,56 @@ describe("a button pressed while the pointer is still", () => {
   });
 });
 
+describe("a drag only adds, and only what is offered", () => {
+  function dragOnto(attacker: number) {
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(attacker));
+    press(blocker);
+    move(blocker, 40);
+    act(() => { move(window, 200); });
+    expect(mainLine()).not.toBeNull();
+    act(() => { release(window, 200); });
+  }
+
+  it.each([
+    { name: "keeps the block it holds and adds the second", capacity: 2, rooms: [2, 1], after: [ATTACKER_A, ATTACKER_B] },
+    { name: "leaves a full blocker's block where it is", capacity: 1, rooms: [1], after: [ATTACKER_A] },
+  ])("$name", ({ capacity, rooms, after }) => {
+    setupBoard({
+      prompt: blockerPrompt({ block_capacities: { [BLOCKER]: capacity }, block_draft_rooms: { [BLOCKER]: rooms } }),
+      rooms: { [BLOCKER]: rooms },
+    });
+    renderCards();
+    act(() => { toggleBlock(useUiStore.getState().blockOffer, BLOCKER, ATTACKER_A); });
+    expect(held(BLOCKER)).toEqual([ATTACKER_A]);
+
+    dragOnto(ATTACKER_B);
+    expect(held(BLOCKER)).toEqual(after);
+  });
+
+  it("stages nothing on an attacker the engine does not offer this blocker", () => {
+    setupBoard({ prompt: blockerPrompt({ valid_block_targets: { [BLOCKER]: [ATTACKER_A] } }) });
+    renderCards();
+    dragOnto(ATTACKER_B);
+    expect(held(BLOCKER)).toEqual([]);
+  });
+
+  it("stages nothing on an attacker that came under the pointer after the line showed none", () => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => null);
+    press(blocker);
+    move(blocker, 40);
+    act(() => { move(window, 200); });
+    expect(mainLine()?.getAttribute("stroke")).toBe("#e2e8f0");
+
+    stubUnder(() => cardEl(ATTACKER_A));
+    act(() => { release(window, 200); });
+    expect(held(BLOCKER)).toEqual([]);
+  });
+});
+
 describe("the long-press timer and the drag", () => {
   it("positive control: a still mouse press still opens inspection after 500 ms", () => {
     vi.useFakeTimers();
@@ -377,6 +427,8 @@ describe("the long-press timer and the drag", () => {
     // Red if useLongPress's setTimeout(fire, ...) no longer arms the hold.
     act(() => { vi.advanceTimersByTime(500); });
     expect(useUiStore.getState().inspectedObjectId).toBe(BLOCKER);
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(mainLine()).toBeNull();
   });
 
   it("starts a drag on a move before the timer and never opens inspection", () => {
@@ -656,6 +708,8 @@ describe("declaring blockers while a drag is held", () => {
     act(() => { move(window, 200); });
     expect(mainLine()?.getAttribute("stroke")).toBe("#38bdf8");
     await tabTo(button);
+    // Only Escape ends a drag: tabbing leaves it held.
+    expect(mainLine()).not.toBeNull();
     await user.keyboard("{Enter}");
     expect(submitAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: pairs } }, 0);
     // Red if dispatchBlockers does not mark the offer before it dispatches.
@@ -720,7 +774,8 @@ describe("declaring blockers while a drag is held", () => {
     await act(async () => { fireEvent.click(confirm); });
     // Red if dispatchBlockers stops returning early for the offer it is sending: the second send would wait its
     // turn and go out once the first is over.
-    await act(async () => { fireEvent.click(confirm); });
+    act(() => { toggleBlock(useUiStore.getState().blockOffer, BLOCKER, ATTACKER_B); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (2)" })); });
     await act(async () => { refuse(new Error("Worker refused the declaration")); });
     expect(submitAction).toHaveBeenCalledTimes(1);
   });
@@ -829,9 +884,11 @@ describe("presses and pointers that never drag", () => {
     press(blocker);
     move(blocker, 40);
     act(() => { move(window, 200); });
+    expect(mainLine()?.getAttribute("stroke")).toBe("#38bdf8");
     // Red if useAimDrag stops checking the primary button, on the lift or on a move.
     act(() => { end(); });
     expect(mainLine()).toBeNull();
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
     expect(held(BLOCKER)).toEqual([]);
   });
 
@@ -983,16 +1040,16 @@ describe("presses and pointers that never drag", () => {
     const blocker = cardEl(BLOCKER);
     const attacker = cardEl(ATTACKER_A);
 
-    fireEvent.click(blocker);
+    fireEvent.click(blocker, { detail: 1 });
     expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
 
-    fireEvent.click(attacker);
+    fireEvent.click(attacker, { detail: 1 });
     expect(held(BLOCKER)).toEqual([ATTACKER_A]);
     expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
 
     // Red if PermanentCard's click branch stops dispatching to combatClickHandler
     // or applyBlockClick/toggleBlock stops removing the held edge.
-    fireEvent.click(attacker);
+    fireEvent.click(attacker, { detail: 1 });
     expect(held(BLOCKER)).toEqual([]);
     expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
   });
@@ -1040,6 +1097,13 @@ describe("what ends a held drag from outside", () => {
   });
 
   // Red if useAimDrag's fresh() stops watching the pending undo.
+  it("layout edit turned on", () => {
+    startDrag();
+    act(() => { useUiStore.setState({ flexEditMode: true }); });
+    expectEndedWithNothingStaged();
+    act(() => { useUiStore.setState({ flexEditMode: false }); });
+  });
+
   it("a pending undo", () => {
     startDrag();
     act(() => { useGameStore.setState({ pendingUndoId: 1 }); });
@@ -1070,8 +1134,7 @@ describe("what ends a held drag from outside", () => {
     act(() => {
       view.rerender(<>{[ATTACKER_A, ATTACKER_B].map((id) => <PermanentCard key={id} objectId={id} />)}</>);
     });
-    expect(useUiStore.getState().pendingBlocker).toBeNull();
-    expect(mainLine()).toBeNull();
+    expectEndedWithNothingStaged();
   });
 });
 
@@ -1079,7 +1142,8 @@ describe("piles, exile ghosts and replayed presses", () => {
   // A collapsed pile with a picker: its click only opens the picker.
   it("a pile whose click opens its picker is not a drag source", () => {
     setupBoard();
-    render(<PermanentCard objectId={BLOCKER} coveredIds={[BLOCKER, 102]} onPrimaryClickOverride={() => {}} />);
+    const openPicker = vi.fn();
+    render(<PermanentCard objectId={BLOCKER} coveredIds={[BLOCKER, 102]} onPrimaryClickOverride={openPicker} />);
     const pile = cardEl(BLOCKER);
     stubUnder(() => null);
 
@@ -1088,6 +1152,12 @@ describe("piles, exile ghosts and replayed presses", () => {
     act(() => { move(pile, 40); });
     expect(useUiStore.getState().pendingBlocker).toBeNull();
     expect(mainLine()).toBeNull();
+
+    // Its click still opens the picker.
+    press(pile);
+    release(pile, 10);
+    fireEvent.click(pile, { detail: 1 });
+    expect(openPicker).toHaveBeenCalledTimes(1);
   });
 
   it("a pile whose click opens its picker is not a drop target", () => {
@@ -1101,9 +1171,11 @@ describe("piles, exile ghosts and replayed presses", () => {
 
     press(blocker);
     move(blocker, 40);
+    expect(mainLine()).not.toBeNull();
     // Red if blockTargetAt stops refusing [data-click-opens].
     act(() => { release(window, 200); });
     expect(held(BLOCKER)).toEqual([]);
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
   });
 
   it("a press on an exile ghost does not drag its host", () => {
@@ -1184,8 +1256,10 @@ describe("piles, exile ghosts and replayed presses", () => {
 
     press(blocker);
     move(blocker, 40);
+    expect(mainLine()).not.toBeNull();
     // Red if blockTargetAt stops refusing a card's controls.
     act(() => { release(window, 200); });
     expect(held(BLOCKER)).toEqual([]);
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
   });
 });
