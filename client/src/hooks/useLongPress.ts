@@ -59,8 +59,9 @@ export function useLongPress(
   // started the press whose timer fired.
   const pointerTypeRef = useRef("mouse");
   const dragRef = useRef<DragPress | null>(null);
-  // A drag's own lift must not click its card. The browser sends that click in the same task as the lift, so the
-  // swallow is armed only until the next timer. Apart from the hold's own bit.
+  // A drag's own lift must not click its card. Only that click follows the lift with no pointer event in between:
+  // every other real click has a pointer event of its own first, and the keyboard's and a script's carry `detail` 0.
+  // Apart from the hold's own bit.
   const dragClick = useRef(false);
   const stopDragClick = useRef<(() => void) | null>(null);
 
@@ -68,23 +69,26 @@ export function useLongPress(
    *  button only a `pointermove`. */
   const watchDragLift = useCallback((pointerId: number) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const unlisten = () => {
+    const later = ["pointerdown", "pointerup", "pointermove", "pointercancel"] as const;
+    const stop = () => {
       window.removeEventListener("pointerup", lift, true);
       window.removeEventListener("pointermove", lift, true);
-    };
-    const lift = (event: PointerEvent) => {
-      if (event.pointerId !== pointerId || event.buttons & 1) return;
-      unlisten();
-      dragClick.current = true;
-      timer = setTimeout(() => { dragClick.current = false; });
-    };
-    window.addEventListener("pointerup", lift, true);
-    window.addEventListener("pointermove", lift, true);
-    stopDragClick.current = () => {
-      unlisten();
+      for (const type of later) window.removeEventListener(type, stop, true);
       clearTimeout(timer);
       dragClick.current = false;
     };
+    const lift = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId || event.buttons & 1) return;
+      window.removeEventListener("pointerup", lift, true);
+      window.removeEventListener("pointermove", lift, true);
+      dragClick.current = true;
+      // Added now, so the lift itself does not reach them.
+      for (const type of later) window.addEventListener(type, stop, true);
+      timer = setTimeout(stop);
+    };
+    window.addEventListener("pointerup", lift, true);
+    window.addEventListener("pointermove", lift, true);
+    stopDragClick.current = stop;
   }, []);
 
   useEffect(() => () => stopDragClick.current?.(), []);
@@ -246,11 +250,10 @@ export function useLongPress(
       firedRef.current = false;
       return true;
     },
-    /** Takes the click of a drag's own lift, once. That is a mouse click: a finger's or a pen's tap that runs
-     *  before the disarming timer passes, as does the keyboard's. */
-    consumeDragClick(event: React.MouseEvent, pointerType: string | undefined) {
-      if (!dragClick.current || event.detail === 0 || pointerType === "touch" || pointerType === "pen") return false;
-      dragClick.current = false;
+    /** Takes the click of a drag's own lift, once. */
+    consumeDragClick(event: React.MouseEvent) {
+      if (!dragClick.current || event.detail === 0) return false;
+      stopDragClick.current?.();
       return true;
     },
     /** Drops a press still waiting on its delay, for a surface that stops

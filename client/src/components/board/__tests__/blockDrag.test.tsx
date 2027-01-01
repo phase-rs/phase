@@ -534,6 +534,47 @@ describe("the drag uses up only its own click", () => {
     expect(clickHandler).toHaveBeenCalledTimes(3);
   });
 
+  it("takes the drag's click although the card last saw a finger, whose click a marker stopped", () => {
+    setupBoard();
+    const clickHandler = vi.fn();
+    useUiStore.setState({ combatClickHandler: clickHandler });
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => null);
+    const finger = { ...mouse, pointerId: 2, pointerType: "touch" };
+
+    press(blocker, finger);
+    fireEvent.pointerUp(blocker, { ...finger, clientX: 10, clientY: 10 });
+    press(blocker);
+    move(blocker, 40);
+    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
+    // The left button lifts under the held middle one: a move, then the click on the card.
+    act(() => { fireEvent.pointerMove(window, { ...mouse, clientX: 10, clientY: 10, buttons: 4 }); });
+    act(() => { fireEvent.click(blocker, { detail: 1 }); });
+    expect(clickHandler).not.toHaveBeenCalled();
+  });
+
+  it("a second left press and lift in the same chord reaches the card before the timer", () => {
+    vi.useFakeTimers();
+    setupBoard();
+    const clickHandler = vi.fn();
+    useUiStore.setState({ combatClickHandler: clickHandler });
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => null);
+    const chord = (buttons: number) =>
+      act(() => { fireEvent.pointerMove(window, { ...mouse, clientX: 10, clientY: 10, buttons }); });
+
+    press(blocker);
+    move(blocker, 40);
+    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
+    chord(4);
+    chord(5);
+    chord(4);
+    act(() => { fireEvent.click(blocker, { detail: 1 }); });
+    expect(clickHandler).toHaveBeenCalledExactlyOnceWith(BLOCKER);
+  });
+
   it("leaves the context menu alone while a drag is held", () => {
     setupBoard();
     renderCards();
@@ -673,10 +714,14 @@ describe("declaring blockers while a drag is held", () => {
     toggleBlock(useUiStore.getState().blockOffer, BLOCKER, ATTACKER_A);
     renderBoard();
     const confirm = screen.getByRole("button", { name: "Confirm Blockers (1)" });
+    let refuse!: (error: Error) => void;
+    submitAction.mockReturnValueOnce(new Promise<SubmitResult>((_, fail) => { refuse = fail; }));
 
     await act(async () => { fireEvent.click(confirm); });
-    // Red if dispatchBlockers stops returning early for the offer it is sending.
+    // Red if dispatchBlockers stops returning early for the offer it is sending: the second send would wait its
+    // turn and go out once the first is over.
     await act(async () => { fireEvent.click(confirm); });
+    await act(async () => { refuse(new Error("Worker refused the declaration")); });
     expect(submitAction).toHaveBeenCalledTimes(1);
   });
 });

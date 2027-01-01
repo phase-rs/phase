@@ -1162,7 +1162,7 @@ export const PermanentCard = memo(function PermanentCard({
 
   const handleClick = (e: React.MouseEvent) => {
     const pointerType = takePointerType(e);
-    if (consumeDragClick(e, pointerType)) return;
+    if (consumeDragClick(e)) return;
     if (longPressFired.current) { longPressFired.current = false; return; }
     if (useUiStore.getState().debugInteractionMode) {
       e.stopPropagation();
