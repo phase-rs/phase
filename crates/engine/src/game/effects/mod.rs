@@ -1025,8 +1025,8 @@ fn player_control_count_compares_in_trigger_context(
 /// `candidates` controls, in the order given and including the players who
 /// control none. One battlefield traversal covers every candidate.
 ///
-/// Each permanent is evaluated with its own controller as the filter's "you"
-/// (CR 109.5), which is the context a count for that one candidate uses.
+/// Each permanent is evaluated with its own controller as the filter context's
+/// controller, the same context a count for that one candidate uses.
 pub(crate) fn control_count_tally(
     state: &GameState,
     candidates: impl IntoIterator<Item = PlayerId>,

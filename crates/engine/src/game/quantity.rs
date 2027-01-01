@@ -12052,7 +12052,8 @@ pub(crate) fn possessed_tracked_set_member(
 /// CR 109.4 + CR 109.5: "each [player class] who controls [comparator] [count]
 /// [filter]" — the remaining players in `relation` whose matching-permanent count
 /// compares to `count`, in `state.players` order. The threshold is resolved once
-/// and the battlefield is traversed at most once, however many players there are.
+/// and the players' permanents are tallied in at most one battlefield traversal,
+/// however many players there are.
 pub(crate) fn players_by_control_count(
     state: &GameState,
     relation: PlayerRelation,
