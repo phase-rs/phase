@@ -1,10 +1,13 @@
 //! Emrakul, the World Anew: the madness cost printed as a count, the cast trigger's "target
 //! player" and the leaves-the-battlefield sacrifice, driven through `apply()`; and the
 //! spell-scoped protection of Emrakul, the World Anew, Emrakul, the Aeons Torn and Devoted
-//! Caretaker.
+//! Caretaker; and Emrakul, the World Anew's protection from permanents that were cast this turn.
+
+use std::collections::HashMap;
 
 use engine::game::casting::legal_target_slots_for_castable_spell;
 use engine::game::combat::AttackTarget;
+use engine::game::game_object::AttachTarget;
 use engine::game::keywords::{
     all_preventing_protection_qualities, protection_source, ProtectionSourceRef,
 };
@@ -14,8 +17,8 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::game_state::{
-    AlternativeCastKeyword, CastOfferKind, CastPaymentMode, CastingVariant, StackEntryKind,
-    WaitingFor,
+    AlternativeCastKeyword, CastOfferKind, CastPaymentMode, CastingVariant, GameState,
+    StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -798,7 +801,7 @@ fn a_departed_spell_source_is_still_a_spell() {
     assert_eq!(state.objects[&shock].zone, Zone::Graveyard);
     assert_ne!(state.objects[&shock].incarnation, incarnation);
     let source = protection_source(state, Some(shock), Some(incarnation));
-    let ProtectionSourceRef::Lki(lki) = source else {
+    let ProtectionSourceRef::Lki(lki, _) = source else {
         panic!("the departed spell must be read from its exit record");
     };
     assert_eq!(lki.zone, Some(Zone::Stack));
@@ -1103,4 +1106,674 @@ fn modal_spell_with_only_a_protected_creature_is_not_castable() {
 
     let (runner, act) = board(0);
     assert!(!can_cast(&runner, act));
+}
+
+// ---------------------------------------------------------------------------
+// Protection from permanents that were cast this turn (CR 702.16a + CR 400.7),
+// a separate ability from "protection from spells" (CR 702.16g).
+// ---------------------------------------------------------------------------
+
+// Verbatim Oracle text of the other cards.
+const RAGING_GOBLIN: &str =
+    "Haste (This creature can attack and {T} as soon as it comes under your control.)";
+const SPECTRAL_SAILOR: &str = "Flash (You may cast this spell any time you could cast an instant.)\nFlying\n{3}{U}: Draw a card.";
+const FLAMETONGUE_KAVU: &str = "When this creature enters, it deals 4 damage to target creature.";
+const CLOUDSHIFT: &str = "Exile target creature you control, then return that card to the battlefield under your control.";
+const ELVISH_PIPER: &str =
+    "{G}, {T}: You may put a creature card from your hand onto the battlefield.";
+const DOUBLE_MAJOR: &str = "Copy target creature spell you control, except it isn't legendary if the spell is legendary. (A copy of a creature spell becomes a token.)";
+const CACKLING_COUNTERPART: &str =
+    "Create a token that's a copy of target creature you control.\nFlashback {5}{U}{U}";
+const CLONE: &str =
+    "You may have this creature enter as a copy of any creature on the battlefield.";
+const GOBLIN_CHAINWHIRLER: &str = "First strike\nWhen this creature enters, it deals 1 damage to each opponent and each creature and planeswalker they control.";
+const MURDER: &str = "Destroy target creature.";
+const GOBLIN_ARSONIST: &str =
+    "When this creature dies, you may have it deal 1 damage to any target.";
+const BONESPLITTER: &str = "Equipped creature gets +2/+0.\nEquip {1}";
+const SIGARDAS_AID: &str = "You may cast Aura and Equipment spells as though they had flash.\nWhenever an Equipment you control enters, you may attach it to target creature you control.";
+const SOUL_SUMMONS: &str = "Manifest the top card of your library. (Put it onto the battlefield face down as a 2/2 creature. Turn it face up any time for its mana cost if it's a creature card.)";
+
+/// Emrakul on the battlefield, not cast, with its printed mana cost.
+fn printed_emrakul(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_creature(player, "Emrakul, the World Anew", 12, 12)
+        .from_oracle_text_with_keywords(&["Flying", "Protection", "Madness"], EMRAKUL)
+        .as_legendary()
+        .with_mana_cost(ManaCost::generic(12))
+        .id()
+}
+
+fn bears(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario.add_creature(player, "Grizzly Bears", 2, 2).id()
+}
+
+/// A creature card in P0's hand whose cast is free.
+fn hand_creature(
+    scenario: &mut GameScenario,
+    name: &str,
+    (power, toughness): (i32, i32),
+    keywords: &[&str],
+    text: &str,
+) -> ObjectId {
+    scenario
+        .add_creature_to_hand(P0, name, power, toughness)
+        .from_oracle_text_with_keywords(keywords, text)
+        .with_mana_cost(ManaCost::generic(0))
+        .id()
+}
+
+/// An instant or sorcery card in P0's hand whose cast is free.
+fn hand_spell(scenario: &mut GameScenario, name: &str, is_instant: bool, text: &str) -> ObjectId {
+    scenario
+        .add_spell_to_hand_from_oracle(P0, name, is_instant, text)
+        .with_mana_cost(ManaCost::generic(0))
+        .id()
+}
+
+fn bonesplitter(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_artifact_to_hand_from_oracle(P0, "Bonesplitter", BONESPLITTER)
+        .with_subtypes(vec!["Equipment"])
+        .from_oracle_text_with_keywords(&["Equip"], BONESPLITTER)
+        .with_mana_cost(ManaCost::generic(0))
+        .id()
+}
+
+/// Library cards, so that the turn-crossing rows can draw.
+fn stock_libraries(scenario: &mut GameScenario) {
+    for player in [P0, P1] {
+        for _ in 0..3 {
+            scenario.add_card_to_library_top(player, "Forest");
+        }
+    }
+}
+
+/// Pass priority and decline combat until `done`. Never answers any other choice.
+#[track_caller]
+fn walk(runner: &mut GameRunner, done: impl Fn(&GameState) -> bool) {
+    for _ in 0..200 {
+        if done(runner.state()) {
+            return;
+        }
+        match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner
+                    .declare_attackers(&[])
+                    .expect("attacking is optional");
+            }
+            WaitingFor::DeclareBlockers { .. } => {
+                runner.declare_blockers(&[]).expect("blocking is optional");
+            }
+            other => panic!("walk stopped at {other:?}"),
+        }
+    }
+    panic!("walk never reached its goal");
+}
+
+fn settled(state: &GameState) -> bool {
+    state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { .. })
+}
+
+fn next_p0_main(state: &GameState) -> bool {
+    state.turn_number == 4 && state.phase == Phase::PreCombatMain && state.waiting_for == PRIORITY
+}
+
+fn asks_trigger_target(state: &GameState) -> bool {
+    matches!(state.waiting_for, WaitingFor::TriggerTargetSelection { .. })
+}
+
+fn asks_optional_effect(state: &GameState) -> bool {
+    matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. })
+}
+
+/// Cast `spell`, choosing `pick` if the engine asks for a target.
+#[track_caller]
+fn cast_at(runner: &mut GameRunner, spell: ObjectId, pick: Option<ObjectId>) {
+    start_cast(runner, spell);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        let pick = pick.expect("a targeted cast names its target");
+        choose(runner, TargetRef::Object(pick));
+    }
+}
+
+/// The legal targets of the triggered ability's target prompt.
+#[track_caller]
+fn trigger_targets(runner: &GameRunner) -> Vec<TargetRef> {
+    let WaitingFor::TriggerTargetSelection {
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected a trigger target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    target_slots[selection.current_slot].legal_targets.clone()
+}
+
+#[track_caller]
+fn block_options(runner: &GameRunner) -> HashMap<ObjectId, Vec<ObjectId>> {
+    let WaitingFor::DeclareBlockers {
+        valid_block_targets,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected the blocker prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    valid_block_targets.clone()
+}
+
+fn attached_to(runner: &GameRunner, id: ObjectId) -> Option<AttachTarget> {
+    runner.state().objects[&id].attached_to
+}
+
+/// P0 casts Raging Goblin against P1's Emrakul.
+fn goblin_board() -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = main_phase();
+    stock_libraries(&mut scenario);
+    let emrakul = printed_emrakul(&mut scenario, P1);
+    let goblin = hand_creature(
+        &mut scenario,
+        "Raging Goblin",
+        (1, 1),
+        &["Haste"],
+        RAGING_GOBLIN,
+    );
+    let mut runner = scenario.build();
+    cast_at(&mut runner, goblin, None);
+    walk(&mut runner, settled);
+    (runner, emrakul, goblin)
+}
+
+/// The Goblin attacks and Emrakul blocks it.
+#[track_caller]
+fn goblin_attacks_into_emrakul(runner: &mut GameRunner, emrakul: ObjectId, goblin: ObjectId) {
+    walk(runner, |s| {
+        matches!(
+            s.waiting_for,
+            WaitingFor::DeclareAttackers { player: P0, .. }
+        )
+    });
+    runner
+        .declare_attackers(&[(goblin, AttackTarget::Player(P1))])
+        .expect("haste lets the Goblin attack");
+    walk(runner, |s| {
+        matches!(s.waiting_for, WaitingFor::DeclareBlockers { .. })
+    });
+    runner
+        .declare_blockers(&[(emrakul, goblin)])
+        .expect("Emrakul blocks the Goblin");
+    walk(runner, |s| {
+        s.phase == Phase::PostCombatMain && matches!(s.waiting_for, WaitingFor::Priority { .. })
+    });
+    assert_eq!(zone_of(runner, goblin), Zone::Graveyard);
+    assert_eq!(runner.state().players[1].life, 20);
+}
+
+// CR 702.16e: combat damage.
+#[test]
+fn combat_damage_from_a_creature_cast_this_turn_is_prevented() {
+    let (mut runner, emrakul, goblin) = goblin_board();
+    goblin_attacks_into_emrakul(&mut runner, emrakul, goblin);
+    assert_eq!(damage_on(&runner, emrakul), 0);
+}
+
+// The quality expires with the turn.
+#[test]
+fn combat_damage_from_a_creature_cast_on_an_earlier_turn_is_dealt() {
+    let (mut runner, emrakul, goblin) = goblin_board();
+    walk(&mut runner, next_p0_main);
+    goblin_attacks_into_emrakul(&mut runner, emrakul, goblin);
+    assert_eq!(damage_on(&runner, emrakul), 1);
+}
+
+// CR 702.16f: blocking.
+#[test]
+fn a_creature_cast_this_turn_cannot_block_emrakul() {
+    let mut scenario = main_phase();
+    stock_libraries(&mut scenario);
+    let emrakul = printed_emrakul(&mut scenario, P0);
+    let old = scenario
+        .add_creature(P1, "Spectral Sailor", 1, 1)
+        .from_oracle_text_with_keywords(&["Flash", "Flying"], SPECTRAL_SAILOR)
+        .id();
+    let new = scenario
+        .add_creature_to_hand(P1, "Spectral Sailor", 1, 1)
+        .from_oracle_text_with_keywords(&["Flash", "Flying"], SPECTRAL_SAILOR)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    let attacks = [(emrakul, AttackTarget::Player(P1))];
+    let blockers_asked =
+        |s: &GameState| matches!(s.waiting_for, WaitingFor::DeclareBlockers { .. });
+    let attack_asked = |s: &GameState| {
+        matches!(
+            s.waiting_for,
+            WaitingFor::DeclareAttackers { player: P0, .. }
+        )
+    };
+
+    walk(&mut runner, attack_asked);
+    runner.declare_attackers(&attacks).expect("Emrakul attacks");
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    start_cast(&mut runner, new);
+    walk(&mut runner, settled);
+    walk(&mut runner, blockers_asked);
+
+    let options = block_options(&runner);
+    assert!(options[&old].contains(&emrakul), "{options:?}");
+    assert!(
+        !options.get(&new).is_some_and(|a| a.contains(&emrakul)),
+        "{options:?}"
+    );
+    assert!(runner.declare_blockers(&[(new, emrakul)]).is_err());
+    runner
+        .declare_blockers(&[(old, emrakul)])
+        .expect("the old Sailor blocks");
+
+    walk(&mut runner, |s| s.turn_number == 4 && attack_asked(s));
+    runner.declare_attackers(&attacks).expect("Emrakul attacks");
+    walk(&mut runner, blockers_asked);
+    let options = block_options(&runner);
+    assert!(options[&new].contains(&emrakul), "{options:?}");
+    runner
+        .declare_blockers(&[(new, emrakul)])
+        .expect("the Sailor blocks on a later turn");
+}
+
+// CR 702.16b + CR 400.7: targeting, before and after the source becomes a new object.
+#[test]
+fn an_etb_of_a_cast_creature_cannot_target_emrakul_but_can_after_a_blink() {
+    let mut scenario = main_phase();
+    let emrakul = printed_emrakul(&mut scenario, P1);
+    let mine = [bears(&mut scenario, P0), bears(&mut scenario, P0)];
+    let kavu = hand_creature(
+        &mut scenario,
+        "Flametongue Kavu",
+        (4, 2),
+        &[],
+        FLAMETONGUE_KAVU,
+    );
+    let cloudshift = hand_spell(&mut scenario, "Cloudshift", true, CLOUDSHIFT);
+    let mut runner = scenario.build();
+
+    cast_at(&mut runner, kavu, None);
+    walk(&mut runner, asks_trigger_target);
+    assert_lists(&trigger_targets(&runner), &mine, emrakul);
+    choose(&mut runner, TargetRef::Object(mine[0]));
+    walk(&mut runner, settled);
+
+    cast_at(&mut runner, cloudshift, Some(kavu));
+    walk(&mut runner, asks_trigger_target);
+    let legal = trigger_targets(&runner);
+    assert!(legal.contains(&TargetRef::Object(emrakul)), "{legal:?}");
+    choose(&mut runner, TargetRef::Object(emrakul));
+    walk(&mut runner, settled);
+    assert_eq!(damage_on(&runner, emrakul), 4);
+}
+
+// Guard: a permanent put onto the battlefield was not cast.
+#[test]
+fn a_creature_put_onto_the_battlefield_can_target_emrakul() {
+    let mut scenario = main_phase();
+    let emrakul = printed_emrakul(&mut scenario, P1);
+    let piper = scenario
+        .add_creature_from_oracle(P0, "Elvish Piper", 1, 1, ELVISH_PIPER)
+        .id();
+    let kavu = hand_creature(
+        &mut scenario,
+        "Flametongue Kavu",
+        (4, 2),
+        &[],
+        FLAMETONGUE_KAVU,
+    );
+    scenario.with_mana_pool(P0, mana(ManaType::Green, 1));
+    let mut runner = scenario.build();
+
+    activate(&mut runner, piper);
+    walk(&mut runner, asks_optional_effect);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("put the creature onto the battlefield");
+    walk(&mut runner, asks_trigger_target);
+    assert_eq!(zone_of(&runner, kavu), Zone::Battlefield);
+    let legal = trigger_targets(&runner);
+    assert!(legal.contains(&TargetRef::Object(emrakul)), "{legal:?}");
+    choose(&mut runner, TargetRef::Object(emrakul));
+    walk(&mut runner, settled);
+    assert_eq!(damage_on(&runner, emrakul), 4);
+}
+
+// CR 608.3f + CR 707.10: a copy of a permanent spell was not cast.
+#[test]
+fn a_copy_of_a_creature_spell_was_not_cast() {
+    let mut scenario = main_phase();
+    let emrakul = printed_emrakul(&mut scenario, P1);
+    let mine = [bears(&mut scenario, P0), bears(&mut scenario, P0)];
+    let kavu = hand_creature(
+        &mut scenario,
+        "Flametongue Kavu",
+        (4, 2),
+        &[],
+        FLAMETONGUE_KAVU,
+    );
+    let major = hand_spell(&mut scenario, "Double Major", true, DOUBLE_MAJOR);
+    let mut runner = scenario.build();
+
+    cast_at(&mut runner, kavu, None);
+    cast_at(&mut runner, major, Some(kavu));
+    walk(&mut runner, asks_trigger_target);
+    assert_ne!(zone_of(&runner, kavu), Zone::Battlefield);
+    let legal = trigger_targets(&runner);
+    assert!(legal.contains(&TargetRef::Object(emrakul)), "{legal:?}");
+    choose(&mut runner, TargetRef::Object(mine[0]));
+
+    walk(&mut runner, asks_trigger_target);
+    assert_eq!(zone_of(&runner, kavu), Zone::Battlefield);
+    assert_lists(&trigger_targets(&runner), &mine[1..], emrakul);
+    choose(&mut runner, TargetRef::Object(mine[1]));
+    walk(&mut runner, settled);
+}
+
+// CR 111.1 + CR 110.1: a token copy of a cast creature was not cast.
+#[test]
+fn a_token_copy_of_a_cast_creature_was_not_cast() {
+    let mut scenario = main_phase();
+    let emrakul = printed_emrakul(&mut scenario, P1);
+    let mine = [bears(&mut scenario, P0), bears(&mut scenario, P0)];
+    let kavu = hand_creature(
+        &mut scenario,
+        "Flametongue Kavu",
+        (4, 2),
+        &[],
+        FLAMETONGUE_KAVU,
+    );
+    let counterpart = hand_spell(
+        &mut scenario,
+        "Cackling Counterpart",
+        true,
+        CACKLING_COUNTERPART,
+    );
+    let mut runner = scenario.build();
+
+    cast_at(&mut runner, kavu, None);
+    walk(&mut runner, asks_trigger_target);
+    assert_lists(&trigger_targets(&runner), &mine, emrakul);
+    choose(&mut runner, TargetRef::Object(mine[0]));
+    walk(&mut runner, settled);
+
+    cast_at(&mut runner, counterpart, Some(kavu));
+    walk(&mut runner, asks_trigger_target);
+    let legal = trigger_targets(&runner);
+    assert!(legal.contains(&TargetRef::Object(emrakul)), "{legal:?}");
+    choose(&mut runner, TargetRef::Object(mine[1]));
+    walk(&mut runner, settled);
+}
+
+// The cast stamp survives a pause for an as-enters choice.
+#[test]
+fn a_clone_cast_this_turn_cannot_target_emrakul() {
+    let mut scenario = main_phase();
+    let emrakul = printed_emrakul(&mut scenario, P1);
+    let grizzly = bears(&mut scenario, P0);
+    let kavu = scenario
+        .add_creature_from_oracle(P0, "Flametongue Kavu", 4, 2, FLAMETONGUE_KAVU)
+        .id();
+    let clone = hand_creature(&mut scenario, "Clone", (0, 0), &[], CLONE);
+    let mut runner = scenario.build();
+
+    cast_at(&mut runner, clone, None);
+    walk(&mut runner, |s| {
+        matches!(s.waiting_for, WaitingFor::ReplacementChoice { .. })
+    });
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("enter as a copy");
+    if asks_optional_effect(runner.state()) {
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("accept the copy");
+    }
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::CopyTargetChoice { .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    choose(&mut runner, TargetRef::Object(kavu));
+    walk(&mut runner, asks_trigger_target);
+    assert_eq!(zone_of(&runner, clone), Zone::Battlefield);
+    assert_eq!(runner.state().objects[&clone].name, "Flametongue Kavu");
+    assert_lists(&trigger_targets(&runner), &[grizzly], emrakul);
+}
+
+// CR 608.2h: damage from a source that has left the battlefield.
+#[test]
+fn damage_from_a_departed_creature_cast_this_turn_is_prevented() {
+    let mut scenario = main_phase();
+    let emrakul = printed_emrakul(&mut scenario, P1);
+    let grizzly = bears(&mut scenario, P1);
+    let whirler = hand_creature(
+        &mut scenario,
+        "Goblin Chainwhirler",
+        (3, 3),
+        &["First strike"],
+        GOBLIN_CHAINWHIRLER,
+    );
+    let murder = hand_spell(&mut scenario, "Murder", true, MURDER);
+    let mut runner = scenario.build();
+
+    cast_at(&mut runner, whirler, None);
+    walk(&mut runner, |s| {
+        s.objects[&whirler].zone == Zone::Battlefield
+            && !s.stack.is_empty()
+            && s.waiting_for == PRIORITY
+    });
+    cast_at(&mut runner, murder, Some(whirler));
+    walk(&mut runner, |s| s.objects[&whirler].zone == Zone::Graveyard);
+    assert_eq!(runner.state().stack.len(), 1);
+    walk(&mut runner, settled);
+
+    assert_eq!(damage_on(&runner, emrakul), 0);
+    assert_eq!(damage_on(&runner, grizzly), 1);
+    assert_eq!(runner.state().players[1].life, 19);
+}
+
+// CR 608.2h + CR 702.16b: targeting by a source that has left the battlefield.
+#[test]
+fn a_dies_trigger_of_a_creature_cast_this_turn_cannot_target_emrakul() {
+    let mut scenario = main_phase();
+    let emrakul = printed_emrakul(&mut scenario, P1);
+    let grizzly = bears(&mut scenario, P1);
+    let arsonist = hand_creature(
+        &mut scenario,
+        "Goblin Arsonist",
+        (1, 1),
+        &[],
+        GOBLIN_ARSONIST,
+    );
+    let murder = hand_spell(&mut scenario, "Murder", true, MURDER);
+    let mut runner = scenario.build();
+
+    cast_at(&mut runner, arsonist, None);
+    walk(&mut runner, settled);
+    cast_at(&mut runner, murder, Some(arsonist));
+    walk(&mut runner, asks_trigger_target);
+    assert_eq!(zone_of(&runner, arsonist), Zone::Graveyard);
+    let legal = trigger_targets(&runner);
+    assert!(legal.contains(&TargetRef::Player(P1)), "{legal:?}");
+    assert_lists(&legal, &[grizzly], emrakul);
+}
+
+// CR 702.16c-d: an Equipment cast this turn cannot be moved onto Emrakul.
+#[test]
+fn an_equipment_cast_this_turn_cannot_equip_emrakul() {
+    let mut scenario = main_phase();
+    stock_libraries(&mut scenario);
+    let emrakul = printed_emrakul(&mut scenario, P0);
+    let mine = [bears(&mut scenario, P0), bears(&mut scenario, P0)];
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    let splitter = bonesplitter(&mut scenario);
+    let mut runner = scenario.build();
+
+    cast_at(&mut runner, splitter, None);
+    walk(&mut runner, settled);
+    activate(&mut runner, splitter);
+    assert_lists(&prompt_targets(&runner), &mine, emrakul);
+    choose(&mut runner, TargetRef::Object(mine[0]));
+    walk(&mut runner, settled);
+    assert_eq!(
+        attached_to(&runner, splitter),
+        Some(AttachTarget::Object(mine[0]))
+    );
+
+    walk(&mut runner, next_p0_main);
+    activate(&mut runner, splitter);
+    let legal = prompt_targets(&runner);
+    assert!(legal.contains(&TargetRef::Object(emrakul)), "{legal:?}");
+    choose(&mut runner, TargetRef::Object(emrakul));
+    walk(&mut runner, settled);
+    assert_eq!(
+        attached_to(&runner, splitter),
+        Some(AttachTarget::Object(emrakul))
+    );
+}
+
+// CR 702.16c-d + CR 701.3a: attaching at resolution.
+#[test]
+fn sigardas_aid_cannot_attach_a_new_equipment_to_emrakul() {
+    for onto_emrakul in [true, false] {
+        let mut scenario = main_phase();
+        scenario.add_enchantment_from_oracle(P0, "Sigarda's Aid", SIGARDAS_AID);
+        let emrakul = printed_emrakul(&mut scenario, P0);
+        let grizzly = bears(&mut scenario, P0);
+        let splitter = bonesplitter(&mut scenario);
+        let mut runner = scenario.build();
+        let host = if onto_emrakul { emrakul } else { grizzly };
+
+        cast_at(&mut runner, splitter, None);
+        walk(&mut runner, asks_trigger_target);
+        choose(&mut runner, TargetRef::Object(host));
+        walk(&mut runner, asks_optional_effect);
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("attach it");
+        walk(&mut runner, settled);
+
+        assert_eq!(zone_of(&runner, splitter), Zone::Battlefield);
+        assert_eq!(
+            attached_to(&runner, splitter),
+            (!onto_emrakul).then_some(AttachTarget::Object(grizzly))
+        );
+    }
+}
+
+/// P0 manifests Emrakul and equips the face-down 2/2 with a Bonesplitter cast
+/// this turn.
+fn manifested_emrakul_with_bonesplitter() -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = main_phase();
+    stock_libraries(&mut scenario);
+    let emrakul = scenario
+        .add_creature_to_library_top(P0, "Emrakul, the World Anew", 12, 12)
+        .from_oracle_text_with_keywords(&["Flying", "Protection", "Madness"], EMRAKUL)
+        .as_legendary()
+        .with_mana_cost(ManaCost::generic(12))
+        .id();
+    bears(&mut scenario, P0);
+    for _ in 0..13 {
+        scenario.add_basic_land(P0, ManaColor::Green);
+    }
+    let summons = hand_spell(&mut scenario, "Soul Summons", false, SOUL_SUMMONS);
+    let splitter = bonesplitter(&mut scenario);
+    let mut runner = scenario.build();
+
+    cast_at(&mut runner, summons, None);
+    walk(&mut runner, settled);
+    let manifested = &runner.state().objects[&emrakul];
+    assert_eq!(manifested.zone, Zone::Battlefield);
+    assert!(manifested.face_down);
+    assert_eq!(
+        (
+            manifested.power(Reader::Outside),
+            manifested.toughness(Reader::Outside),
+        ),
+        (Some(2), Some(2))
+    );
+
+    cast_at(&mut runner, splitter, None);
+    walk(&mut runner, settled);
+    activate(&mut runner, splitter);
+    choose(&mut runner, TargetRef::Object(emrakul));
+    walk(&mut runner, settled);
+    assert_eq!(
+        attached_to(&runner, splitter),
+        Some(AttachTarget::Object(emrakul))
+    );
+    (runner, emrakul, splitter)
+}
+
+#[track_caller]
+fn turn_emrakul_face_up(runner: &mut GameRunner, emrakul: ObjectId) {
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: emrakul,
+            x: Some(0),
+        })
+        .expect("pay the mana cost to turn Emrakul face up");
+    let object = &runner.state().objects[&emrakul];
+    assert!(!object.face_down);
+    assert_eq!(object.name, "Emrakul, the World Anew");
+    assert_eq!(runner.state().waiting_for, PRIORITY);
+}
+
+// CR 702.16d + CR 704.5n: an illegally attached Equipment becomes unattached.
+#[test]
+fn an_equipment_cast_this_turn_falls_off_emrakul_turned_face_up() {
+    let (mut runner, emrakul, splitter) = manifested_emrakul_with_bonesplitter();
+    turn_emrakul_face_up(&mut runner, emrakul);
+    assert_eq!(attached_to(&runner, splitter), None);
+    assert_eq!(zone_of(&runner, splitter), Zone::Battlefield);
+    assert!(!runner.state().objects[&emrakul]
+        .attachments
+        .contains(&splitter));
+    assert_eq!(
+        runner.state().objects[&emrakul].power(Reader::Outside),
+        Some(12)
+    );
+}
+
+// Control for the row above: on a later turn the same Equipment stays.
+#[test]
+fn an_equipment_cast_earlier_stays_on_emrakul_turned_face_up() {
+    let (mut runner, emrakul, splitter) = manifested_emrakul_with_bonesplitter();
+    walk(&mut runner, next_p0_main);
+    turn_emrakul_face_up(&mut runner, emrakul);
+    assert_eq!(
+        attached_to(&runner, splitter),
+        Some(AttachTarget::Object(emrakul))
+    );
+    assert_eq!(
+        runner.state().objects[&emrakul].power(Reader::Outside),
+        Some(14)
+    );
 }

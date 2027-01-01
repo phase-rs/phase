@@ -674,12 +674,20 @@ function isOnStackProperty(prop: unknown): boolean {
   return type === "InZone" && zone === "Stack";
 }
 
+/** A caster-scoped "cast this turn" property has no printed form here. */
+function isCastThisTurnByAnyoneProperty(prop: unknown): boolean {
+  if (!prop || typeof prop !== "object") return false;
+  const { type, caster } = prop as { type?: unknown; caster?: unknown };
+  return type === "CastThisTurn" && caster === undefined;
+}
+
 /**
  * CR 702.16a: a typed protection quality prints the engine-provided property
  * and type words inside localized controller and protection templates. A shape
  * with no printed form here (a mana-value filter) prints nothing. A spell
  * quality (CR 112.1) prints the type line in the singular inside the localized
- * "spells" template.
+ * "spells" template. "Cast this turn" by any player is a localized relative
+ * clause around the type line.
  */
 function formatProtectionFilter(filter: unknown): string {
   if (!filter || typeof filter !== "object") return "";
@@ -692,9 +700,14 @@ function formatProtectionFilter(filter: unknown): string {
   if (typed.type !== "Typed") return "";
   const words: string[] = [];
   let spells = false;
+  let castThisTurn = false;
   for (const prop of typed.properties ?? []) {
     if (isOnStackProperty(prop)) {
       spells = true;
+      continue;
+    }
+    if (isCastThisTurnByAnyoneProperty(prop)) {
+      castThisTurn = true;
       continue;
     }
     const word = formatProtectionProperty(prop);
@@ -716,10 +729,13 @@ function formatProtectionFilter(filter: unknown): string {
     const plural = typeLine.endsWith("y") ? `${typeLine.slice(0, -1)}ies` : `${typeLine}s`;
     words.push(spells ? typeLine : plural);
   }
-  const base = spells
+  let base = spells
     ? i18n.t("game:keywordDetail.protectionSpells", { quality: words.join(" ") }).trim()
     : words.join(" ");
   if (!base) return "";
+  if (castThisTurn) {
+    base = i18n.t("game:keywordDetail.protectionCastThisTurn", { quality: base }).trim();
+  }
   let quality = base;
   if (typed.controller === "You") {
     quality = i18n.t("game:keywordDetail.protectionYouControl", { quality: base }).trim();

@@ -3750,7 +3750,7 @@ fn parse_spell_subject(input: &str) -> OracleResult<'_, (TargetFilter, Option<Du
     }
     if cast_this_turn {
         properties.push(FilterProp::CastThisTurn {
-            caster: ControllerRef::You,
+            caster: Some(ControllerRef::You),
         });
     }
     Ok((

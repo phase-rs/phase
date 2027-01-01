@@ -3038,6 +3038,7 @@
     "protectionOpponentsControl": "{{quality}}, die deine Gegner kontrollieren",
     "protectionFrom": "vor {{quality}}",
     "protectionSpells": "{{quality}} Zaubersprüchen",
+    "protectionCastThisTurn": "{{quality}}, die in diesem Zug gewirkt wurden",
     "selfManaCost": "seine Manakosten",
     "selfManaValue": "sein Manawert",
     "manaCostReduced": "seine Manakosten, verringert um {{reduction}}",

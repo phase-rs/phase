@@ -999,6 +999,27 @@ mod zone_owner_migration_tests {
     }
 
     /// Only the parameterized form is ever written, and it round-trips.
+    /// `CastThisTurn` with a caster keeps its wire form; without one the
+    /// field is omitted.
+    #[test]
+    fn cast_this_turn_caster_is_optional_on_the_wire() {
+        for (prop, wire) in [
+            (
+                FilterProp::CastThisTurn {
+                    caster: Some(ControllerRef::You),
+                },
+                serde_json::json!({ "type": "CastThisTurn", "caster": "You" }),
+            ),
+            (
+                FilterProp::CastThisTurn { caster: None },
+                serde_json::json!({ "type": "CastThisTurn" }),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&prop).unwrap(), wire);
+            assert_eq!(serde_json::from_value::<FilterProp>(wire).unwrap(), prop);
+        }
+    }
+
     #[test]
     fn parameterized_zone_owner_round_trips_and_is_the_only_written_form() {
         let owner = ZoneOwner::Each(PerPlayerScope::TargetedPlayers);
@@ -8240,10 +8261,11 @@ pub enum FilterProp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         owner: Option<ControllerRef>,
     },
-    /// CR 601.2i + CR 707.10: the candidate was cast by the scoped player
-    /// in the current turn's journal; an uncast spell copy does not qualify.
+    /// CR 601.2i + CR 707.10: the candidate was cast this turn by the scoped
+    /// player (`None` = by any player); an uncast spell copy does not qualify.
     CastThisTurn {
-        caster: ControllerRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caster: Option<ControllerRef>,
     },
     /// CR 508.1b: Matches attacking creatures, optionally scoped by which player
     /// the creature is attacking.
@@ -14424,7 +14446,9 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
             }
             AttachmentReferent::Source | AttachmentReferent::Recipient => false,
         },
-        FilterProp::CastThisTurn { caster: controller }
+        FilterProp::CastThisTurn {
+            caster: Some(controller),
+        }
         | FilterProp::ProtectorMatches { controller }
         | FilterProp::Owned { controller }
         | FilterProp::MostPrevalentCreatureTypeIn {
@@ -14517,6 +14541,7 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::WasDealtDamageThisTurn
         | FilterProp::EnteredThisTurn
         | FilterProp::ControlledContinuouslySinceTurnBegan
+        | FilterProp::CastThisTurn { caster: None }
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
@@ -33389,6 +33414,9 @@ fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
         // CR 112.1: "spell" is a source that is on the stack (or is being
         // announced there), which the source itself answers.
         FilterProp::InZone { zone: Zone::Stack } => ProtectionSourceRead::SourceIntrinsic,
+        // CR 400.7: "cast this turn", by anyone, is a fact about the source's
+        // own incarnation.
+        FilterProp::CastThisTurn { caster: None } => ProtectionSourceRead::SourceIntrinsic,
         // Everything below reads state the protection check does not hold
         // (counters and keywords need last-known information, CR 608.2h; the
         // rest read the zone, combat, attachments, the granting object or

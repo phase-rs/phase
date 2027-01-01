@@ -4010,6 +4010,11 @@ pub fn parse_protection_target(s: &str) -> ProtectionTarget {
             if let Some(filter) = parse_protection_spell_filter(&lower) {
                 return ProtectionTarget::Filter(TargetFilter::Typed(filter));
             }
+            // CR 702.16a + CR 400.7: protection from permanents that were cast
+            // this turn.
+            if let Some(filter) = parse_protection_cast_permanent_filter(&lower) {
+                return ProtectionTarget::Filter(TargetFilter::Typed(filter));
+            }
             ProtectionTarget::CardType(lower)
         }
     }
@@ -4100,6 +4105,26 @@ fn parse_protection_mana_value_filter(s: &str) -> Option<TypedFilter> {
         comparator,
         value: QuantityExpr::Fixed { value: n as i32 },
     }]))
+}
+
+/// CR 702.16a + CR 110.1: Parse "permanents that were cast this turn" into a
+/// `TypedFilter`. All-consuming: any other noun or qualifier stays unsupported.
+fn parse_protection_cast_permanent_filter(s: &str) -> Option<TypedFilter> {
+    type E<'a> = nom::error::Error<&'a str>;
+
+    all_consuming((
+        tag::<_, _, E<'_>>("permanents "),
+        tag("that were cast this turn"),
+        opt(tag(".")),
+    ))
+    .parse(s)
+    .ok()?;
+
+    Some(TypedFilter {
+        type_filters: vec![TypeFilter::Permanent],
+        controller: None,
+        properties: vec![FilterProp::CastThisTurn { caster: None }],
+    })
 }
 
 /// CR 702.16a + CR 112.1: Parse "spells", "instant spells", "sorcery spells"
@@ -5953,6 +5978,27 @@ mod tests {
                 parse_protection_target(text),
                 ProtectionTarget::CardType(text.to_string()),
                 "{text:?} is not fully understood and must stay raw"
+            );
+        }
+    }
+
+    /// CR 702.16a: "permanents that were cast this turn" (Emrakul, the World
+    /// Anew); another noun stays raw.
+    #[test]
+    fn parse_protection_target_cast_this_turn_permanents() {
+        assert_eq!(
+            parse_protection_target("permanents that were cast this turn"),
+            ProtectionTarget::Filter(TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Permanent],
+                controller: None,
+                properties: vec![FilterProp::CastThisTurn { caster: None }],
+            }))
+        );
+        for text in ["permanents", "creatures that were cast this turn"] {
+            assert_eq!(
+                parse_protection_target(text),
+                ProtectionTarget::CardType(text.to_string()),
+                "{text:?}"
             );
         }
     }

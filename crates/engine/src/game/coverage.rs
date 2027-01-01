@@ -988,7 +988,10 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 });
             }
             FilterProp::CastThisTurn { caster } => {
-                parts.push(format!("cast this turn ({})", fmt_controller(caster)))
+                let caster = caster
+                    .as_ref()
+                    .map_or_else(|| "any player".to_string(), fmt_controller);
+                parts.push(format!("cast this turn ({caster})"))
             }
             FilterProp::Attacking { defender, scope } => {
                 let attacker = match defender {
@@ -33014,8 +33017,7 @@ mod typed_protection_fence_tests {
             .contains_key(TAG),
             "an opponent-controller quality is not team-aware and must stay flagged"
         );
-        // Reach guard: a face with a quality that stays raw text is still
-        // flagged. "Permanents that were cast this turn" is not read yet.
+        // CR 702.16g: both of Emrakul's qualities are typed.
         let emrakul = parsed_face(
             // Printed keyword line of Emrakul, the World Anew.
             "Cast-This-Turn Quality Face",
@@ -33024,9 +33026,23 @@ mod typed_protection_fence_tests {
             &["Creature"],
             &["Eldrazi"],
         );
+        for protection in [
+            filter_keyword(
+                TypedFilter::default().properties(vec![FilterProp::InZone { zone: Zone::Stack }]),
+            ),
+            filter_keyword(
+                TypedFilter::new(TypeFilter::Permanent)
+                    .properties(vec![FilterProp::CastThisTurn { caster: None }]),
+            ),
+        ] {
+            assert!(
+                emrakul.keywords.contains(&protection), // allow-raw-authority: test reads the parsed face's keyword list, not a live object
+                "production parse must retain {protection:?}"
+            );
+        }
         assert!(
-            features_of(&emrakul).contains_key(TAG),
-            "a cast-this-turn quality is not read by the matcher and must stay flagged"
+            !features_of(&emrakul).contains_key(TAG),
+            "a cast-this-turn quality is read by the matcher and must not be flagged"
         );
         // CR 112.1: spell-scoped qualities are read from the source's zone.
         for (name, oracle, keywords, subtypes) in [

@@ -609,8 +609,13 @@ fn protection_filter_text(filter: &TargetFilter) -> Option<String> {
     };
     let on_stack = FilterProp::InZone { zone: Zone::Stack };
     let spells = typed.properties.contains(&on_stack);
+    let cast_this_turn = FilterProp::CastThisTurn { caster: None };
     let mut words = Vec::new();
-    for prop in typed.properties.iter().filter(|prop| **prop != on_stack) {
+    for prop in typed
+        .properties
+        .iter()
+        .filter(|prop| **prop != on_stack && **prop != cast_this_turn)
+    {
         words.push(protection_property_text(prop)?);
     }
     let type_line = TypedFilter {
@@ -626,6 +631,13 @@ fn protection_filter_text(filter: &TargetFilter) -> Option<String> {
     }
     if spells {
         words.push("spells".to_string());
+    }
+    // The relative clause follows the noun it restricts.
+    if typed.properties.contains(&cast_this_turn) {
+        if words.is_empty() {
+            return None;
+        }
+        words.push("that were cast this turn".to_string());
     }
     match &typed.controller {
         None => {}
@@ -1114,6 +1126,14 @@ mod protection_quality_text_tests {
                     properties: vec![FilterProp::InZone { zone: Zone::Stack }],
                 },
                 "Protection from sorcery spells",
+            ),
+            (
+                TypedFilter {
+                    type_filters: vec![TypeFilter::Permanent],
+                    controller: None,
+                    properties: vec![FilterProp::CastThisTurn { caster: None }],
+                },
+                "Protection from permanents that were cast this turn",
             ),
             (
                 TypedFilter {

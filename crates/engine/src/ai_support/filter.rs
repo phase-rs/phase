@@ -3032,7 +3032,7 @@ mod tests {
     fn filterprop_classifier_partition() {
         assert!(!filterprop_reads_only_candidate_fp(
             &FilterProp::CastThisTurn {
-                caster: crate::types::ability::ControllerRef::You,
+                caster: Some(crate::types::ability::ControllerRef::You),
             }
         ));
         assert!(!filterprop_reads_only_candidate_fp(

@@ -3038,6 +3038,7 @@
     "protectionOpponentsControl": "{{quality}} que vos adversaires contrôlent",
     "protectionFrom": "contre {{quality}}",
     "protectionSpells": "sorts {{quality}}",
+    "protectionCastThisTurn": "{{quality}} qui ont été lancés ce tour-ci",
     "selfManaCost": "son coût de mana",
     "selfManaValue": "sa valeur de mana",
     "manaCostReduced": "son coût de mana réduit de {{reduction}}",

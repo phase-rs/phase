@@ -5719,6 +5719,7 @@ impl<'a> TargetingProtectionSource<'a> {
                             reference.incarnation,
                         )
                         .unwrap_or(&latched.lki),
+                        Some(reference),
                     )
                 }
             };

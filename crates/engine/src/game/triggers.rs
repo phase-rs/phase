@@ -23233,7 +23233,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
 
         // ---- Nested player predicates and controller scopes: recurse. ----
         FilterProp::ControllerMatches { player } => player_filter_binding_diverges(player, reader),
-        FilterProp::CastThisTurn { caster: controller }
+        FilterProp::CastThisTurn { caster: Some(controller) }
         | FilterProp::Owned { controller } | FilterProp::ProtectorMatches { controller } => {
             controller_ref_binding_diverges(controller, reader)
         }
@@ -23433,6 +23433,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         | FilterProp::DealtDamageThisTurn { .. }
         | FilterProp::EnteredThisTurn
         | FilterProp::ControlledContinuouslySinceTurnBegan
+        | FilterProp::CastThisTurn { caster: None }
         | FilterProp::ZoneChangedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn

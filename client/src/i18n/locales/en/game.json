@@ -3082,6 +3082,7 @@
     "protectionOpponentsControl": "{{quality}} your opponents control",
     "protectionFrom": "from {{quality}}",
     "protectionSpells": "{{quality}} spells",
+    "protectionCastThisTurn": "{{quality}} that were cast this turn",
     "selfManaCost": "its mana cost",
     "selfManaValue": "its mana value",
     "manaCostReduced": "its mana cost reduced by {{reduction}}",

@@ -5608,9 +5608,17 @@ mod tests {
                 )
             )))
         );
+        // CR 702.16g: the second quality is its own protection ability.
         assert!(
-            keywords.contains(&Keyword::Protection(ProtectionTarget::CardType(
-                "permanents that were cast this turn".to_string()
+            keywords.contains(&Keyword::Protection(ProtectionTarget::Filter(
+                crate::types::ability::TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::new(
+                        crate::types::ability::TypeFilter::Permanent
+                    )
+                    .properties(vec![
+                        crate::types::ability::FilterProp::CastThisTurn { caster: None }
+                    ])
+                )
             )))
         );
     }
