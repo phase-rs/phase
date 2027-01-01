@@ -3,7 +3,9 @@
 //! Each of these cards used to stamp the restriction on itself, so the printed
 //! subject attacked, blocked or activated freely.
 //!
-//! Every Oracle text below is verbatim MTGJSON text of the named card.
+//! Every Oracle text below is verbatim MTGJSON text of the named card. The host
+//! with both a {T} and a non-{T} ability is Skyshroud Elf; some tests make its
+//! body an artifact creature or a flyer so that the restriction applies to it.
 
 use engine::game::combat::AttackTarget;
 use engine::game::scenario::{CardBuilder, GameRunner, GameScenario, P0, P1};
@@ -15,18 +17,20 @@ use engine::types::phase::Phase;
 
 const STASIS_COCOON: &str = "Enchant artifact\nEnchanted artifact can't attack or block, and its activated abilities can't be activated.";
 const SERRA_BESTIARY: &str = "Enchant creature\nAt the beginning of your upkeep, sacrifice this Aura unless you pay {W}{W}.\nEnchanted creature can't attack or block, and its activated abilities with {T} in their costs can't be activated.";
-const KATABATIC_WINDS: &str = "Phasing\nCreatures with flying can't attack or block, and their activated abilities with {T} in their costs can't be activated.";
+const KATABATIC_WINDS: &str = "Phasing (This phases in or out before you untap during each of your untap steps. While it's phased out, it's treated as though it doesn't exist.)\nCreatures with flying can't attack or block, and their activated abilities with {T} in their costs can't be activated.";
 const DETAINMENT_SPELL: &str = "Enchant creature\nEnchanted creature's activated abilities can't be activated.\n{1}{W}: Attach this Aura to target creature.";
 const STUPEFYING_TOUCH: &str = "Enchant creature\nWhen this Aura enters, draw a card.\nEnchanted creature's activated abilities can't be activated.";
 const HOBBLE: &str = "Enchant creature\nWhen this Aura enters, draw a card.\nEnchanted creature can't attack.\nEnchanted creature can't block if it's black.";
 const KIRTARS_DESIRE: &str = "Enchant creature\nEnchanted creature can't attack.\nThreshold \u{2014} Enchanted creature can't block as long as there are seven or more cards in your graveyard.";
 
-const TAP_AND_PLAIN: &str = "{T}: You gain 1 life.\n{0}: You gain 1 life.";
+const SKYSHROUD_ELF: &str = "{T}: Add {G}.\n{1}: Add {R} or {W}.";
 
 fn scenario() -> GameScenario {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_card_to_library_top(P0, "Plains");
+    // Pays Skyshroud Elf's {1}.
+    scenario.add_basic_land(P0, ManaColor::Red);
     scenario
 }
 
@@ -90,7 +94,7 @@ fn pinger<'a>(
     player: engine::types::player::PlayerId,
     name: &str,
 ) -> CardBuilder<'a> {
-    scenario.add_creature_from_oracle(player, name, 1, 1, TAP_AND_PLAIN)
+    scenario.add_creature_from_oracle(player, name, 1, 1, SKYSHROUD_ELF)
 }
 
 #[test]
@@ -139,7 +143,7 @@ fn serra_bestiary_stops_only_abilities_with_a_tap_cost() {
         !may_activate(&runner, host, 0),
         "{{T}} ability is prohibited"
     );
-    assert!(may_activate(&runner, host, 1), "{{0}} ability is not");
+    assert!(may_activate(&runner, host, 1), "{{1}} ability is not");
 }
 
 #[test]
