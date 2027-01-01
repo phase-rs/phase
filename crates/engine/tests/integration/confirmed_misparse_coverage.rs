@@ -1588,6 +1588,12 @@ fn chaos_mutation_census_row_is_retired() {
     assert_released_census_row_retired("chaos mutation", MisparseClass::WrongZone);
 }
 
+/// Runtime witnesses live in `rain_of_riches_mana_source_ordinal.rs`.
+#[test]
+fn rain_of_riches_census_row_is_retired() {
+    assert_released_census_row_retired("rain of riches", MisparseClass::DroppedQualifier);
+}
+
 /// Runtime witnesses live in `census_release_counter_cards.rs`.
 #[test]
 fn counter_card_census_rows_are_retired() {
@@ -1644,6 +1650,19 @@ fn cost_card_census_rows_are_retired() {
         ("storm, force of nature", MisparseClass::WrongDuration),
         ("tardis", MisparseClass::WrongDuration),
         ("thelon's curse", MisparseClass::DroppedQualifier),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `census_release_damage_cards_c.rs`.
+#[test]
+fn damage_card_c_census_rows_are_retired() {
+    for (key, class) in [
+        ("manticore of the gauntlet", MisparseClass::TargetWrong),
+        ("spirit en-kor", MisparseClass::WrongDuration),
+        ("vine snare", MisparseClass::TargetWrong),
+        ("wall of souls", MisparseClass::TargetWrong),
     ] {
         assert_released_census_row_retired(key, class);
     }
