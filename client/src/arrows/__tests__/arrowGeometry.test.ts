@@ -239,7 +239,7 @@ describe("chooseBow", () => {
   });
 
   it("counts nothing for a box without an area", () => {
-    const labels: Label[] = [[200, 250, 10, 10], [218, 250, 24, 10], [188, 250, 0, 0]]
+    const labels: Label[] = [[200, 250, 10, 10], [218, 250, 24, 10], [193.25, 250, 0, 0]]
       .map(([x, y, width, height], index) => ({ x, y, width, height, turn: 0, ids: [String(index)] }));
     expect(chooseBow({ x: 200, y: 400 }, { x: 200, y: 100 }, labels, [], [])).toBeCloseTo(0.3 * fullBow(300));
   });
@@ -285,6 +285,7 @@ describe("chooseBow", () => {
     ["0.6 px into an upright name", { x: 207.4, y: 355, width: 16, height: 70, turn: 0 }, -0.3],
     ["0.6 px into a turned name", { x: 207.4, y: 355, width: 70, height: 16, turn: Math.PI / 2 }, -0.3],
     ["0.4 px into an upright name", { x: 207.6, y: 355, width: 16, height: 70, turn: 0 }, 0],
+    ["0.4 px into a turned name", { x: 207.6, y: 355, width: 70, height: 16, turn: Math.PI / 2 }, 0],
   ])("takes a straight arrow running %s for crossing it only past half a pixel", (_, box, choice) => {
     const label: Label = { ...box, ids: ["7"] };
     expect(chooseBow({ x: 200, y: 300 }, { x: 200, y: 400 }, [label], [], [])).toBeCloseTo(choice * fullBow(100));
@@ -328,7 +329,8 @@ describe("chooseBow", () => {
     const chosen = chooseBow(from, tip, [narrow, beside], [], []);
     expect(chosen).toBeCloseTo(0.3 * fullBow(600));
     expect(crossed(0, [narrow, beside])).toEqual([narrow]);
-    expect(crossed(chosen, [narrow, beside])).toHaveLength(0);
+    // The second is passed by less than the graze: what counts of it is half a pixel in from each side.
+    expect(crossed(chosen, [narrow, { ...beside, width: beside.width - 1, height: beside.height - 1 }])).toHaveLength(0);
   });
 
   it("needs the deeper step when the first one still crosses the name", () => {

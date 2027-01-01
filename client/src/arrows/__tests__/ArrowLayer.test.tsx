@@ -411,6 +411,8 @@ describe("ArrowLayer", () => {
     settle();
     expect(tip("101->p1").x - tip("100->p1").x).toBeGreaterThanOrEqual(12);
     expect(Math.hypot(tip("21:31").x - tip("20:30").x, tip("21:31").y - tip("20:30").y)).toBeGreaterThanOrEqual(12);
+    // Each comes from a card of its own, so none is made to fan out.
+    for (const key of ["100->p1", "101->p1"]) expect(bend(key), key).toBeCloseTo(0, 5);
   });
 
   it("lines up blocks from below and from beside in one row, so they don't cross at the tip", () => {
