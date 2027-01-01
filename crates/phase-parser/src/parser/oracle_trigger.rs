@@ -1080,6 +1080,20 @@ pub(crate) fn parse_trigger_lines_at_index_ir(
         )];
     }
 
+    // CR 601.1a + CR 603.2: "play a land or cast a spell" is one trigger event ("playing a card"),
+    // so a condition the PlayCard subject parser claims is one definition. The or-event
+    // splitter would otherwise cut it at " or cast", and the land half would lose any shared tail
+    // (Shadow of the Goblin's "from anywhere other than your hand", #13260). An owner-named origin
+    // (`Err`) also stays whole, so the single-line route reports it as Unknown.
+    if parse_play_card_trigger_subject(&cond_lower).is_some() {
+        return vec![parse_trigger_line_with_index_ir(
+            text,
+            card_name,
+            base_trigger_index,
+            ctx,
+        )];
+    }
+
     // CR 603.2: "<actor> cast(s) <spell> or activate(s) an ability" names two
     // trigger events (a spell cast and an activation), so it lowers to one
     // definition per event, each with its own printed index and its own share
@@ -29792,6 +29806,10 @@ struct PlayCardSubject {
 ///
 /// The explicit "play a land or cast a spell" form shares the unlinked
 /// second-person parser, including its played-card and zone qualifiers.
+///
+/// It is also the guard that stops the compound trigger splitters in
+/// `parse_trigger_lines_at_index_ir`: a condition it reads in full stays one
+/// definition.
 fn parse_play_card_trigger_subject(lower: &str) -> Option<Result<PlayCardSubject, &str>> {
     let (after_prefix, _) = alt((tag::<_, _, OracleError<'_>>("whenever "), tag("when ")))
         .parse(lower)

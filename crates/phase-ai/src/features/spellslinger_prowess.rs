@@ -31,15 +31,16 @@
 
 use engine::game::DeckEntry;
 use engine::types::ability::{
-    AbilityDefinition, AbilityKind, ChosenColorBy, Effect, FilterProp, TargetFilter,
-    TriggerConstraint, TriggerDefinition, TypeFilter,
+    AbilityDefinition, AbilityKind, ChosenColorBy, Effect, FilterProp, OriginConstraint,
+    PlayOriginQualifier, TargetFilter, TriggerConstraint, TriggerDefinition, TypeFilter,
 };
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
 use engine::types::keywords::Keyword;
 use engine::types::triggers::TriggerMode;
+use engine::types::zones::Zone;
 
-use crate::ability_chain::collect_chain_effects;
+use crate::ability_chain::{collect_chain_effects, collect_scoped_effects, AbilityScope};
 use crate::features::commitment;
 use crate::features::control::is_card_draw_parts;
 
@@ -67,9 +68,11 @@ pub struct SpellslingerProwessFeature {
     pub instant_sorcery_count: u32,
     /// Cards with `Keyword::Prowess`. CR 702.108a.
     pub prowess_count: u32,
-    /// Cast-payoff triggers: SpellCast/SpellCastOrCopy/SpellAbilityCast/
-    /// SpellAbilityCopy scoped to the caster (valid_target = None or Controller)
-    /// with a valid_card filter that permits Instant/Sorcery (or unset).
+    /// Cast-payoff triggers, as `is_cast_payoff_parts` classifies them:
+    /// SpellCast/SpellCastOrCopy/SpellAbilityCast/SpellAbilityCopy, or an
+    /// origin-unconstrained PlayCard (CR 601.1a), scoped to the caster
+    /// (valid_target = None or Controller) with a valid_card filter that
+    /// permits Instant/Sorcery (or unset).
     /// CR 601.2i + CR 603.1. Includes magecraft-shaped triggers.
     pub cast_payoff_count: u32,
     /// Cast triggers with the fire-time `TriggerConstraint::NthSpellThisTurn`.
@@ -253,26 +256,99 @@ pub(crate) fn has_prowess_parts(keywords: &[Keyword]) -> bool {
 /// Parts-based cast-payoff classifier. CR 601.2i + CR 603.1 + CR 707.10.
 ///
 /// Qualifies when ALL of:
-/// 1. `mode` is in `{SpellCast, SpellCastOrCopy, SpellAbilityCast, SpellAbilityCopy}`.
+/// 1. `mode` is in `{SpellCast, SpellCastOrCopy, SpellAbilityCast, SpellAbilityCopy, PlayCard}`
+///    (CR 601.1a: playing a card includes casting it), and its play origin
+///    admits the cast (`play_origin_admits`): at deck time an origin-constrained
+///    `PlayCard` trigger (Klaw, Shadow of the Goblin) and a linked-exile one
+///    (CR 607.2a) are not payoffs.
 /// 2. `valid_target` is `None` or `Some(Controller)` — caster-scoped only.
 ///    Opponent-scoped triggers (Esper Sentinel shape) are NOT your payoffs.
 /// 3. `valid_card` is `None` (any spell) OR matches Instant/Sorcery via filter walk.
+/// 4. the trigger does more than sacrifice its own source (CR 701.21a: Juju
+///    Bubble's and Illusory Demon's trigger is a drawback the cast sets off,
+///    not a payoff; see `trigger_only_sacrifices_its_source`).
 pub(crate) fn is_cast_payoff_parts<'a>(
     triggers: impl IntoIterator<Item = &'a TriggerDefinition>,
 ) -> bool {
-    triggers.into_iter().any(trigger_is_cast_payoff)
+    triggers
+        .into_iter()
+        .any(|t| trigger_is_cast_payoff(t, PayoffCast::AnyCast))
 }
 
-fn trigger_is_cast_payoff(t: &TriggerDefinition) -> bool {
+/// Live twin of [`is_cast_payoff_parts`]: whether a trigger pays off the offered cast from `origin`.
+pub(crate) fn is_cast_payoff_for_cast_parts<'a>(
+    triggers: impl IntoIterator<Item = &'a TriggerDefinition>,
+    origin: Option<Zone>,
+) -> bool {
+    triggers
+        .into_iter()
+        .any(|t| trigger_is_cast_payoff(t, PayoffCast::From(origin)))
+}
+
+/// Which cast a cast-payoff classification answers for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PayoffCast {
+    /// Deck-time: no particular cast, so only an origin-unconstrained play trigger pays it off.
+    AnyCast,
+    /// Live: the offered cast, from this `cast_origin_for_caster` origin (CR 601.2a).
+    From(Option<Zone>),
+}
+
+/// CR 601.1a + CR 601.2a + CR 607.2a: whether a trigger's play/cast-origin
+/// qualification admits `cast`. A linked-exile `PlayCard` trigger
+/// ("exiled with this creature", Voltaic Visionary) admits none: no zone
+/// proves the link. Live, a trigger with a cast-origin constraint ("from
+/// exile": Klaw, Master of Sound; Fire Lord Zuko. "from anywhere other than
+/// your hand": Shadow of the Goblin) admits only a cast from a matching
+/// origin, as the runtime matcher does. At deck time no origin is named, so
+/// an origin-constrained `PlayCard` trigger admits nothing; other cast modes
+/// keep their deck-time credit (pre-existing, not changed here).
+pub(crate) fn play_origin_admits(t: &TriggerDefinition, cast: PayoffCast) -> bool {
+    match t.play_origin_qualifier {
+        None => {}
+        Some(PlayOriginQualifier::ExiledWithSource) => return false,
+    }
+    match cast {
+        PayoffCast::AnyCast => {
+            if t.mode != TriggerMode::PlayCard {
+                return true;
+            }
+            match t.spell_cast_origin {
+                OriginConstraint::Any => true,
+                OriginConstraint::Equals(_)
+                | OriginConstraint::NotEquals(_)
+                | OriginConstraint::OneOf(_) => false,
+            }
+        }
+        PayoffCast::From(origin) => t.spell_cast_origin.matches_cast_origin(origin),
+    }
+}
+
+fn trigger_is_cast_payoff(t: &TriggerDefinition, cast: PayoffCast) -> bool {
     // 1. Mode must be a spell-cast trigger shape.
+    // CR 601.1a: "playing a card" includes casting it as a spell, so a
+    // `PlayCard` trigger ("play a land or cast a spell") pays off casts too.
     let mode_ok = matches!(
         t.mode,
         TriggerMode::SpellCast
             | TriggerMode::SpellCastOrCopy
             | TriggerMode::SpellAbilityCast
             | TriggerMode::SpellAbilityCopy
+            | TriggerMode::PlayCard
     );
     if !mode_ok {
+        return false;
+    }
+    // CR 601.2a + CR 607.2a: a trigger that watches a named origin (Klaw,
+    // Master of Sound's "from exile") pays off only a cast from that origin,
+    // and one scoped to cards "exiled with [this object]" (Voltaic Visionary)
+    // only its linked exile.
+    if !play_origin_admits(t, cast) {
+        return false;
+    }
+    // CR 701.21a: a trigger whose only instruction sacrifices its own source
+    // (Juju Bubble, Illusory Demon) is a cost the cast imposes, not a payoff.
+    if trigger_only_sacrifices_its_source(t) {
         return false;
     }
 
@@ -286,6 +362,30 @@ fn trigger_is_cast_payoff(t: &TriggerDefinition) -> bool {
         None => true,
         Some(filter) => filter_matches_instant_or_sorcery(filter),
     }
+}
+
+/// CR 701.21a + CR 603.2: the trigger's every instruction, in every branch
+/// (`AbilityScope::Potential`, the deck-time walk), sacrifices the object
+/// that has it — "When you play a card, sacrifice this artifact" (Juju
+/// Bubble), "When you cast a spell, sacrifice this creature" (Illusory
+/// Demon). The event it watches only costs its controller the permanent, so
+/// it is never a payoff for that event. A sacrifice that buys something
+/// ("you may sacrifice this creature. If you do, draw a card", Dreamcatcher)
+/// has another instruction and is not this shape.
+pub(crate) fn trigger_only_sacrifices_its_source(t: &TriggerDefinition) -> bool {
+    t.execute.as_deref().is_some_and(|execute| {
+        collect_scoped_effects(execute, AbilityScope::Potential)
+            .into_iter()
+            .all(|effect| {
+                matches!(
+                    effect,
+                    Effect::Sacrifice {
+                        target: TargetFilter::SelfRef,
+                        ..
+                    }
+                )
+            })
+    })
 }
 
 /// True if the face has an Nth-spell-this-turn cast trigger.
@@ -409,9 +509,11 @@ fn filter_can_target_player(filter: &TargetFilter) -> bool {
 mod tests {
     use super::*;
     use engine::game::DeckEntry;
+    use engine::parser::oracle::parse_oracle_text;
     use engine::types::ability::{
-        AbilityDefinition, AbilityKind, ControllerRef, DigSource, Effect, FilterProp, QuantityExpr,
-        TargetFilter, TriggerDefinition, TypedFilter,
+        AbilityCondition, AbilityDefinition, AbilityKind, ControllerRef, DigSource, Effect,
+        FilterProp, OriginConstraint, QuantityExpr, SacrificeSelection, TargetFilter,
+        TriggerDefinition, TypedFilter,
     };
     use engine::types::card::CardFace;
     use engine::types::card_type::{CardType, CoreType};
@@ -678,6 +780,397 @@ mod tests {
         let f = detect(&[entry(c, 2)]);
         assert_eq!(f.cast_payoff_count, 0);
         assert!(!f.payoff_names.iter().any(|i| i == "Esper Sentinel Shape"));
+    }
+
+    /// CR 601.1a: "playing a card" includes casting it as a spell, so The
+    /// Endstone's parsed `PlayCard` trigger ("play a land or cast a spell") is a
+    /// cast payoff, like Inexorable Tide's parsed `SpellCast` trigger. Voltaic
+    /// Visionary's linked-exile `PlayCard` trigger is not (CR 607.2a).
+    #[test]
+    fn parsed_play_card_trigger_is_cast_payoff() {
+        let tide = parse_oracle_text(
+            "Whenever you cast a spell, proliferate. (Choose any number of permanents and/or players, then give each another counter of each kind already there.)",
+            "Inexorable Tide",
+            &[],
+            &["Enchantment".to_string()],
+            &[],
+        );
+        assert!(tide
+            .triggers
+            .iter()
+            .any(|t| t.mode == TriggerMode::SpellCast));
+        assert!(is_cast_payoff_parts(&tide.triggers));
+
+        let endstone = parse_oracle_text(
+            "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.",
+            "The Endstone",
+            &[],
+            &["Artifact".to_string()],
+            &[],
+        );
+        let play_card: Vec<_> = endstone
+            .triggers
+            .iter()
+            .filter(|t| t.mode == TriggerMode::PlayCard)
+            .collect();
+        assert_eq!(play_card.len(), 1, "got {:?}", endstone.triggers);
+        assert!(is_cast_payoff_parts(play_card));
+
+        // CR 607.2a: Voltaic Visionary's `PlayCard` trigger is scoped to cards
+        // exiled with it, so it is not a cast payoff. The reach guard pins the
+        // shape every earlier check accepts: caster-scoped, any card.
+        let visionary = parse_oracle_text(
+            "{T}: This creature deals 2 damage to you. Exile the top card of your library. You may play that card this turn. Activate only as a sorcery.\nWhen you play a card exiled with this creature, transform this creature.",
+            "Voltaic Visionary",
+            &[],
+            &["Creature".to_string()],
+            &["Human".to_string(), "Wizard".to_string()],
+        );
+        let linked: Vec<_> = visionary
+            .triggers
+            .iter()
+            .filter(|t| t.mode == TriggerMode::PlayCard)
+            .collect();
+        assert_eq!(linked.len(), 1, "got {:?}", visionary.triggers);
+        assert_eq!(linked[0].valid_target, Some(TargetFilter::Controller));
+        assert_eq!(linked[0].valid_card, None);
+        assert_eq!(
+            linked[0].play_origin_qualifier,
+            Some(engine::types::ability::PlayOriginQualifier::ExiledWithSource)
+        );
+        assert!(!trigger_is_cast_payoff(linked[0], PayoffCast::AnyCast));
+        assert!(!is_cast_payoff_parts(&visionary.triggers));
+    }
+
+    /// Parses `oracle` into a face of `core_type`, the shape `detect` reads.
+    fn parsed_face(oracle: &str, name: &str, core_type: CoreType) -> CardFace {
+        let parsed = engine::parser::oracle::parse_oracle_text(
+            oracle,
+            name,
+            &[],
+            &[format!("{core_type:?}")],
+            &[],
+        );
+        CardFace {
+            triggers: parsed.triggers,
+            ..face(name, vec![core_type])
+        }
+    }
+
+    const JUJU_BUBBLE: &str = "Cumulative upkeep {1} (At the beginning of your upkeep, put an age counter on this permanent, then sacrifice it unless you pay its upkeep cost for each age counter on it.)\nWhen you play a card, sacrifice this artifact.\n{2}: You gain 1 life.";
+    const ILLUSORY_DEMON: &str = "Flying\nWhen you cast a spell, sacrifice this creature.";
+    const THE_ENDSTONE: &str = "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.";
+    const DREAMCATCHER: &str = "Whenever you cast a Spirit or Arcane spell, you may sacrifice this creature. If you do, draw a card.";
+
+    /// The one trigger of `mode` on `face`, caster-scoped, any card, no origin
+    /// qualifier, whose instruction sacrifices its own source: the shape every
+    /// check before the self-sacrifice exclusion accepts.
+    fn self_sacrifice_trigger(face: &CardFace, mode: TriggerMode) -> &TriggerDefinition {
+        let matching: Vec<_> = face.triggers.iter().filter(|t| t.mode == mode).collect();
+        assert_eq!(matching.len(), 1, "{}: got {:?}", face.name, face.triggers);
+        let t = matching[0];
+        assert_eq!(
+            t.valid_target,
+            Some(TargetFilter::Controller),
+            "{}",
+            face.name
+        );
+        assert_eq!(t.valid_card, None, "{}", face.name);
+        assert_eq!(t.play_origin_qualifier, None, "{}", face.name);
+        assert!(
+            matches!(
+                t.execute.as_deref().map(|e| &*e.effect),
+                Some(Effect::Sacrifice {
+                    target: TargetFilter::SelfRef,
+                    ..
+                })
+            ),
+            "{}: got {:?}",
+            face.name,
+            t.execute
+        );
+        t
+    }
+
+    /// CR 701.21a: Juju Bubble's "When you play a card, sacrifice this
+    /// artifact." and Illusory Demon's "When you cast a spell, sacrifice this
+    /// creature." only move their own source to the graveyard, so the cast they
+    /// watch costs their controller the permanent and pays nothing off. The
+    /// Endstone's "Whenever you play a land or cast a spell, draw a card." is a
+    /// cast payoff (CR 601.1a).
+    #[test]
+    fn self_sacrifice_cast_trigger_is_not_a_cast_payoff() {
+        let juju = parsed_face(JUJU_BUBBLE, "Juju Bubble", CoreType::Artifact);
+        let demon = parsed_face(ILLUSORY_DEMON, "Illusory Demon", CoreType::Creature);
+        let endstone = parsed_face(THE_ENDSTONE, "The Endstone", CoreType::Artifact);
+        self_sacrifice_trigger(&juju, TriggerMode::PlayCard);
+        self_sacrifice_trigger(&demon, TriggerMode::SpellCast);
+        assert!(endstone
+            .triggers
+            .iter()
+            .any(|t| t.mode == TriggerMode::PlayCard && t.play_origin_qualifier.is_none()));
+
+        let f = detect(&[entry(juju, 4), entry(demon, 4), entry(endstone, 1)]);
+        assert_eq!(f.payoff_names, vec!["The Endstone".to_string()]);
+        assert_eq!(f.cast_payoff_count, 1);
+        assert!(!f.payoff_names.iter().any(|n| n == "Juju Bubble"));
+        assert!(!f.payoff_names.iter().any(|n| n == "Illusory Demon"));
+    }
+
+    /// CR 701.21a: the predicate holds for a trigger whose only instruction
+    /// sacrifices its source (Juju Bubble, Illusory Demon), and not for The
+    /// Endstone's draw or Dreamcatcher's "you may sacrifice this creature. If
+    /// you do, draw a card.", whose sacrifice buys a card.
+    #[test]
+    fn trigger_only_sacrifices_its_source_keeps_a_sacrifice_that_buys_something() {
+        let juju = parsed_face(JUJU_BUBBLE, "Juju Bubble", CoreType::Artifact);
+        let demon = parsed_face(ILLUSORY_DEMON, "Illusory Demon", CoreType::Creature);
+        let endstone = parsed_face(THE_ENDSTONE, "The Endstone", CoreType::Artifact);
+        let dreamcatcher = parsed_face(DREAMCATCHER, "Dreamcatcher", CoreType::Creature);
+        assert!(trigger_only_sacrifices_its_source(self_sacrifice_trigger(
+            &juju,
+            TriggerMode::PlayCard
+        )));
+        assert!(trigger_only_sacrifices_its_source(self_sacrifice_trigger(
+            &demon,
+            TriggerMode::SpellCast
+        )));
+        let endstone_play = endstone
+            .triggers
+            .iter()
+            .find(|t| t.mode == TriggerMode::PlayCard)
+            .expect("The Endstone parses a PlayCard trigger");
+        assert!(!trigger_only_sacrifices_its_source(endstone_play));
+        let dreamcatcher_cast: Vec<_> = dreamcatcher
+            .triggers
+            .iter()
+            .filter(|t| t.mode == TriggerMode::SpellCast)
+            .collect();
+        assert_eq!(
+            dreamcatcher_cast.len(),
+            1,
+            "got {:?}",
+            dreamcatcher.triggers
+        );
+        assert_dreamcatcher_shape(dreamcatcher_cast[0]);
+        assert!(!trigger_only_sacrifices_its_source(dreamcatcher_cast[0]));
+    }
+
+    /// Dreamcatcher's "Whenever you cast a Spirit or Arcane spell, you may
+    /// sacrifice this creature. If you do, draw a card." as parsed: an optional
+    /// caster-scoped cast trigger over Spirit or Arcane, an optional sacrifice of
+    /// itself (CR 701.21a), and a draw conditioned on that sacrifice (CR 608.2c:
+    /// "if you do").
+    fn assert_dreamcatcher_shape(t: &TriggerDefinition) {
+        assert_eq!(t.mode, TriggerMode::SpellCast);
+        assert_eq!(t.valid_target, Some(TargetFilter::Controller));
+        let subtype = |name: &str| {
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![TypeFilter::Subtype(name.to_string())],
+                ..TypedFilter::default()
+            })
+        };
+        assert_eq!(
+            t.valid_card,
+            Some(TargetFilter::Or {
+                filters: vec![subtype("Spirit"), subtype("Arcane")],
+            }),
+        );
+        assert!(t.optional, "the trigger-level 'you may'");
+        let execute = t
+            .execute
+            .as_deref()
+            .expect("Dreamcatcher's trigger has an effect");
+        assert!(execute.optional, "the sacrifice is optional");
+        assert!(
+            matches!(
+                &*execute.effect,
+                Effect::Sacrifice {
+                    target: TargetFilter::SelfRef,
+                    count: SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 }),
+                    ..
+                }
+            ),
+            "got {:?}",
+            execute.effect
+        );
+        let draw = execute
+            .sub_ability
+            .as_deref()
+            .expect("the 'if you do' draw");
+        assert!(
+            matches!(
+                &*draw.effect,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                }
+            ),
+            "got {:?}",
+            draw.effect
+        );
+        assert_eq!(draw.condition, Some(AbilityCondition::effect_performed()));
+    }
+
+    const KLAW_MASTER_OF_SOUND: &str = "Deathtouch\nWhenever you play a card from exile, Klaw gains indestructible until end of turn.\nWhenever Klaw deals combat damage to a player, look at the top card of that player's library, then exile it face down. You may play it for as long as it remains exiled. Mana of any type can be spent to cast a spell this way.";
+    const SHADOW_OF_THE_GOBLIN: &str = "Unreliable Visions — At the beginning of your first main phase, discard a card. If you do, draw a card.\nUndying Vengeance — Whenever you play a land or cast a spell from anywhere other than your hand, this enchantment deals 1 damage to each opponent.";
+
+    /// The one `PlayCard` trigger on `face`, caster-scoped, any card, with no
+    /// linked-exile qualifier: every conjunct but the cast origin accepts it.
+    fn sole_play_card_trigger(face: &CardFace) -> &TriggerDefinition {
+        let found: Vec<_> = face
+            .triggers
+            .iter()
+            .filter(|t| t.mode == TriggerMode::PlayCard)
+            .collect();
+        assert_eq!(found.len(), 1, "{}: got {:?}", face.name, face.triggers);
+        let t = found[0];
+        assert_eq!(
+            t.valid_target,
+            Some(TargetFilter::Controller),
+            "{}",
+            face.name
+        );
+        assert_eq!(t.valid_card, None, "{}", face.name);
+        assert_eq!(t.play_origin_qualifier, None, "{}", face.name);
+        assert!(!trigger_only_sacrifices_its_source(t), "{}", face.name);
+        t
+    }
+
+    /// CR 601.2a: Klaw, Master of Sound's "Whenever you play a card from exile"
+    /// and Shadow of the Goblin's "Whenever you play a land or cast a spell from
+    /// anywhere other than your hand" pay off only casts from a named origin,
+    /// which a deck-time walk cannot supply, so neither is a spellslinger
+    /// payoff. The Endstone's unqualified trigger is (CR 601.1a).
+    #[test]
+    fn origin_constrained_play_trigger_is_not_a_deck_cast_payoff() {
+        let klaw = parsed_face(
+            KLAW_MASTER_OF_SOUND,
+            "Klaw, Master of Sound",
+            CoreType::Creature,
+        );
+        let shadow = parsed_face(
+            SHADOW_OF_THE_GOBLIN,
+            "Shadow of the Goblin",
+            CoreType::Enchantment,
+        );
+        let endstone = parsed_face(THE_ENDSTONE, "The Endstone", CoreType::Artifact);
+        assert_eq!(
+            sole_play_card_trigger(&klaw).spell_cast_origin,
+            OriginConstraint::Equals(Zone::Exile)
+        );
+        assert_eq!(
+            sole_play_card_trigger(&shadow).spell_cast_origin,
+            OriginConstraint::NotEquals(Zone::Hand)
+        );
+        assert_eq!(
+            sole_play_card_trigger(&endstone).spell_cast_origin,
+            OriginConstraint::Any
+        );
+
+        let f = detect(&[entry(klaw, 4), entry(shadow, 4), entry(endstone, 1)]);
+        assert_eq!(f.payoff_names, vec!["The Endstone".to_string()]);
+        assert_eq!(f.cast_payoff_count, 1);
+    }
+
+    const VOLTAIC_VISIONARY: &str = "{T}: This creature deals 2 damage to you. Exile the top card of your library. You may play that card this turn. Activate only as a sorcery.\nWhen you play a card exiled with this creature, transform this creature.";
+    const FIRE_LORD_ZUKO: &str = "Firebending X, where X is Fire Lord Zuko's power. (Whenever this creature attacks, add X {R}. This mana lasts until end of combat.)\nWhenever you cast a spell from exile and whenever a permanent you control enters from exile, put a +1/+1 counter on each creature you control.";
+
+    /// CR 601.1a + CR 601.2a + CR 607.2a + CR 400.11: origin compatibility on
+    /// the parsed real triggers. Klaw, Master of Sound ("from exile") and
+    /// Shadow of the Goblin ("from anywhere other than your hand") admit only a
+    /// matching live cast and nothing at deck time; The Endstone admits every
+    /// cast; Voltaic Visionary's linked exile admits none; Fire Lord Zuko's
+    /// `SpellCast` "from exile" is origin-checked live and keeps its
+    /// pre-existing deck-time credit.
+    #[test]
+    fn origin_constrained_play_trigger_pays_off_only_a_matching_cast() {
+        let klaw = parsed_face(
+            KLAW_MASTER_OF_SOUND,
+            "Klaw, Master of Sound",
+            CoreType::Creature,
+        );
+        let shadow = parsed_face(
+            SHADOW_OF_THE_GOBLIN,
+            "Shadow of the Goblin",
+            CoreType::Enchantment,
+        );
+        let endstone = parsed_face(THE_ENDSTONE, "The Endstone", CoreType::Artifact);
+        let visionary = parsed_face(VOLTAIC_VISIONARY, "Voltaic Visionary", CoreType::Creature);
+        let zuko = parsed_face(FIRE_LORD_ZUKO, "Fire Lord Zuko", CoreType::Creature);
+        let klaw_t = sole_play_card_trigger(&klaw);
+        let shadow_t = sole_play_card_trigger(&shadow);
+        let endstone_t = sole_play_card_trigger(&endstone);
+        let visionary_t: Vec<_> = visionary
+            .triggers
+            .iter()
+            .filter(|t| t.mode == TriggerMode::PlayCard)
+            .collect();
+        assert_eq!(visionary_t.len(), 1, "got {:?}", visionary.triggers);
+        let visionary_t = visionary_t[0];
+        assert_eq!(
+            visionary_t.play_origin_qualifier,
+            Some(PlayOriginQualifier::ExiledWithSource)
+        );
+        let zuko_t: Vec<_> = zuko
+            .triggers
+            .iter()
+            .filter(|t| t.mode == TriggerMode::SpellCast)
+            .collect();
+        assert_eq!(zuko_t.len(), 1, "got {:?}", zuko.triggers);
+        let zuko_t = zuko_t[0];
+        assert_eq!(
+            zuko_t.spell_cast_origin,
+            OriginConstraint::Equals(Zone::Exile)
+        );
+        assert_eq!(zuko_t.valid_target, Some(TargetFilter::Controller));
+        assert_eq!(zuko_t.valid_card, None);
+
+        let live = |zone| PayoffCast::From(zone);
+        // Klaw: "from exile".
+        assert!(play_origin_admits(klaw_t, live(Some(Zone::Exile))));
+        assert!(!play_origin_admits(klaw_t, live(Some(Zone::Hand))));
+        assert!(!play_origin_admits(klaw_t, PayoffCast::AnyCast));
+        // Shadow: "from anywhere other than your hand"; `None` is another
+        // player's hand or outside the game (CR 400.11), not your hand.
+        assert!(play_origin_admits(shadow_t, live(Some(Zone::Graveyard))));
+        assert!(!play_origin_admits(shadow_t, live(Some(Zone::Hand))));
+        assert!(play_origin_admits(shadow_t, live(None)));
+        assert!(!play_origin_admits(shadow_t, PayoffCast::AnyCast));
+        // The Endstone: any origin.
+        for cast in [
+            live(Some(Zone::Hand)),
+            live(Some(Zone::Exile)),
+            live(None),
+            PayoffCast::AnyCast,
+        ] {
+            assert!(play_origin_admits(endstone_t, cast), "{cast:?}");
+            assert!(!play_origin_admits(visionary_t, cast), "{cast:?}");
+        }
+        // Fire Lord Zuko's `SpellCast` "from exile".
+        assert!(play_origin_admits(zuko_t, live(Some(Zone::Exile))));
+        assert!(!play_origin_admits(zuko_t, live(Some(Zone::Hand))));
+        assert!(play_origin_admits(zuko_t, PayoffCast::AnyCast));
+
+        // The live payoff walk over the whole face.
+        assert!(is_cast_payoff_for_cast_parts(
+            &klaw.triggers,
+            Some(Zone::Exile)
+        ));
+        assert!(!is_cast_payoff_for_cast_parts(
+            &klaw.triggers,
+            Some(Zone::Hand)
+        ));
+        assert!(is_cast_payoff_for_cast_parts(
+            &endstone.triggers,
+            Some(Zone::Hand)
+        ));
+        assert!(!is_cast_payoff_for_cast_parts(
+            &zuko.triggers,
+            Some(Zone::Hand)
+        ));
+        assert!(!is_cast_payoff_parts(&klaw.triggers));
+        assert!(!is_cast_payoff_parts(&shadow.triggers));
     }
 
     #[test]
