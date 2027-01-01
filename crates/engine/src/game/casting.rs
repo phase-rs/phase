@@ -30771,17 +30771,23 @@ pub(super) fn pay_by_hand(
         is_open: false,
     };
     let signature = |board: &GameState| mana_window_signature(board, player, &asked);
-    let mut seen = HashSet::from([signature(&first)]);
+    let life_on = |board: &GameState| super::players::team_life_total(board, player);
+    // A board that was seen with as much life gives nothing new: Blood Celebrant ("{B}, Pay 1 life:
+    // Add one mana of any color.") could go on until no life is left.
+    let mut most_life = HashMap::from([(signature(&first), life_on(&first))]);
     let mut boards = std::collections::VecDeque::from([first]);
     while let Some(board) = boards.pop_front() {
-        if seen.len() >= MANA_WINDOW_BOARDS {
+        if most_life.len() >= MANA_WINDOW_BOARDS {
             walk.is_open = true;
             break;
         }
         for after in after_each_mana_ability(&board, player, spell_id, &mut walk) {
-            if !seen.insert(signature(&after)) {
+            let life = life_on(&after);
+            let seen_with = most_life.entry(signature(&after)).or_insert(i32::MIN);
+            if *seen_with >= life {
                 continue;
             }
+            *seen_with = life;
             for (answer, bill) in answers.iter_mut().zip(bills) {
                 if *answer == Open {
                     match auto_tap_leaves_life(&after, player, spell_id, bill) {
@@ -30878,7 +30884,13 @@ fn mana_window_signature(
         .map(|id| {
             let object = &board.objects[id];
             let counters: u32 = object.counters(Reader::Bookkeeping).values().sum();
-            (same_sources_first(board, *id).0, object.tapped, counters)
+            (
+                same_sources_first(board, *id).0,
+                object.tapped,
+                counters,
+                // Death's Shadow grows with less life, and Selvala adds mana for it.
+                object.power(Reader::Rule),
+            )
         })
         .collect();
     permanents.sort_unstable();
@@ -30895,15 +30907,15 @@ fn mana_window_signature(
         })
         .collect();
     mana.sort_unstable();
-    let life = super::players::team_life_total(board, player);
+    // Corrupted Grafstone reads the colors of the cards there.
+    let mut graveyard: Vec<_> = owner.graveyard.iter().copied().collect();
+    graveyard.sort_unstable();
     (
         permanents,
         mana,
-        life,
         owner.energy,
-        // Corrupted Grafstone reads the colors of the cards there.
         owner.hand.clone(),
-        owner.graveyard.clone(),
+        graveyard,
     )
 }
 

@@ -1116,6 +1116,9 @@ fn where_the_search_for_mana_ends_early_the_spell_stays_offered() {
     // Two lands make two mana, and "{1}, {T}: Add one mana of any color." never makes more of it.
     let mut sources = vec!["Trinisphere", "Wastes", "Forest", "Chromatic Star"];
     assert!(board("Dismember", &sources, 20).offer().is_none());
+    // Blood Celebrant ("{B}, Pay 1 life: Add one mana of any color.") can do it again and again.
+    let celebrant = ["Trinisphere", "Blood Celebrant", "Swamp", "Forest"];
+    assert!(board("Gut Shot", &celebrant, 20).offer().is_none());
     // With many such sources the engine doesn't try every order. Then it offers the spell, as it
     // would for the cost before the announcement, and the player can take it back.
     sources.extend([
