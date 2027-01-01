@@ -37993,6 +37993,49 @@ fn turn_window_play_grant_lowers_each_class_clause() {
     }
 }
 
+/// CR 508.5 + CR 603.4: Robber of the Rich's whole line hoists the hand-size
+/// intervening-if, exiles from the defending player's library and grants the
+/// windowed any-color cast, with nothing left unimplemented.
+#[test]
+fn robber_of_the_rich_exiles_the_defending_players_library() {
+    let def = crate::parser::oracle_trigger::parse_trigger_line(
+        "Whenever this creature attacks, if defending player has more cards in hand than you, exile the top card of their library. During any turn you attacked with a Rogue, you may cast that card and you may spend mana as though it were mana of any color to cast that spell.",
+        "Robber of the Rich",
+    );
+    assert!(def.condition.is_some(), "{def:?}");
+    let execute = def.execute.as_ref().expect("trigger body");
+    let Effect::ExileTop { player, .. } = &*execute.effect else {
+        panic!("expected ExileTop, got {:?}", execute.effect);
+    };
+    assert_eq!(
+        *player,
+        TargetFilter::DefendingPlayer {
+            reading: crate::types::ability::AttackRelationReading::Current
+        }
+    );
+    let grant = execute.sub_ability.as_ref().expect("cast grant");
+    assert!(
+        matches!(
+            &*grant.effect,
+            Effect::GrantCastingPermission {
+                permission: CastingPermission::PlayFromExile {
+                    mode: crate::types::ability::CardPlayMode::Cast,
+                    play_window: Some(_),
+                    mana_spend_permission: Some(
+                        crate::types::ability::ManaSpendPermission::AnyColor
+                    ),
+                    ..
+                },
+                ..
+            }
+        ),
+        "{:?}",
+        grant.effect
+    );
+    // allow-noncombinator: test assertion over a Debug-formatted definition.
+    assert!(!format!("{def:?}").contains("Unimplemented"), "{def:?}");
+}
+
 /// CR 601.3 + CR 611.2a (issue #11990): once the window condition is
 /// recognized, a remainder that is not "you may play/cast that card/those
 /// cards" fails closed rather than reaching the resolution-time split. Derived
