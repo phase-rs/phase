@@ -5198,24 +5198,37 @@ fn parse_they_possess_count_ge(input: &str) -> OracleResult<'_, StaticCondition>
 /// plus the life-total suffix family ("N or less life" / "N or more life")
 /// used by Ezio Auditore da Firenze's combat-damage trigger. Graveyard
 /// variants will compose in here as more cards exercise them.
+///
+/// The subject may also be "[the] defending player" (CR 508.5), rechecked on
+/// resolution under CR 603.4.
 fn parse_that_player_has_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
     // CR 115.1 + CR 603.4: "that/target player/opponent has" decomposes the
     // reference axis ("that" vs. "target") from the subject noun
     // ("player" vs. "opponent"). "That" binds to the scoped event/iteration
     // player; "target" binds to the first player target of the ability.
+    // CR 508.5: "[the] defending player has" binds to the source attacker's
+    // live attack relation.
     let (rest, player) = alt((
-        value(
-            PlayerScope::ScopedPlayer,
+        preceded(
             tag::<_, _, OracleError<'_>>("that "),
+            value(
+                PlayerScope::ScopedPlayer,
+                alt((tag("player "), tag("opponent "))),
+            ),
         ),
-        value(PlayerScope::Target, tag::<_, _, OracleError<'_>>("target ")),
+        preceded(
+            tag("target "),
+            value(PlayerScope::Target, alt((tag("player "), tag("opponent ")))),
+        ),
+        value(
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            (opt(tag("the ")), tag("defending player ")),
+        ),
     ))
     .parse(input)?;
-    let (rest, _) = alt((
-        tag::<_, _, OracleError<'_>>("player has "),
-        tag::<_, _, OracleError<'_>>("opponent has "),
-    ))
-    .parse(rest)?;
+    let (rest, _) = tag::<_, _, OracleError<'_>>("has ").parse(rest)?;
 
     if let Some((rest, cond)) = parse_hand_size_predicate(rest, player.clone()) {
         return Ok((rest, cond));
@@ -15992,6 +16005,40 @@ mod tests {
             }
             _ => panic!("expected QuantityComparison"),
         }
+    }
+
+    /// CR 508.5 + CR 603.4: "defending player has", with and without "the".
+    #[test]
+    fn test_parse_condition_defending_player_has_more_cards() {
+        for text in [
+            "if defending player has more cards in hand than you",
+            "if the defending player has more cards in hand than you",
+        ] {
+            let (rest, c) = parse_condition(text).unwrap();
+            assert_eq!(rest, "", "{text}");
+            let StaticCondition::QuantityComparison {
+                lhs, comparator, ..
+            } = c
+            else {
+                panic!("expected QuantityComparison, got {c:?}");
+            };
+            assert_eq!(
+                lhs,
+                QuantityExpr::Ref {
+                    qty: QuantityRef::HandSize {
+                        player: PlayerScope::DefendingPlayer {
+                            reading: AttackRelationReading::Current,
+                        },
+                    },
+                },
+            );
+            assert_eq!(comparator, Comparator::GT);
+        }
+        // "no cards with ..." is a different predicate and stays unparsed.
+        assert!(!matches!(
+            parse_condition("if defending player has no cards with the chosen name in their hand"),
+            Ok(("", _))
+        ));
     }
 
     /// CR 603.2b + CR 603.4 + CR 102.1: "if that player has no cards in hand" — the
