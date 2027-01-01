@@ -1700,6 +1700,17 @@ fn damage_card_a_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `census_release_enduring.rs`.
+#[test]
+fn enduring_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("enduring courage", MisparseClass::TargetWrong),
+        ("enduring innocence", MisparseClass::WrongPlayer),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
 /// Runtime witnesses live in `face_a_dilemma.rs`, `dilemma_real_cards.rs`,
 /// `dilemma_history_readers.rs`, `prototype_resolution_cast.rs`, and
 /// `tell_me_what_you_see_etb.rs`.

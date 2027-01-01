@@ -49,12 +49,12 @@ use crate::types::ability::{
     effect_stack_target_declaration_matching, is_any_target_filter, payer_is_declared_target,
     AbilityCondition, AbilityDefinition, AbilityKind, AbilityUseTally, AdditionalCostOrigin,
     AttachCardinality, AttachSelection, CastManaObjectScope, CastManaSpentMetric, CastVariantPaid,
-    CoinFlipFilter, CoinFlipResult, Comparator, ControllerRef, CostCategory, CountScope,
-    DamageChannel, DieResultFilter, DieResultTally, DigSource, Duration, Effect,
-    EffectOutcomeSignal, FilterProp, GuessOutcome, LibraryPosition, ObjectProperty, ObjectScope,
-    ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr, QuantityRef, SharedQuality,
-    SpentColor, StaticCondition, TargetChoiceTiming, TargetFilter, TargetSelectionMode, TypeFilter,
-    TypedFilter,
+    CoinFlipFilter, CoinFlipResult, Comparator, ContinuousModification, ControllerRef,
+    CostCategory, CountScope, DamageChannel, DieResultFilter, DieResultTally, DigSource, Duration,
+    Effect, EffectOutcomeSignal, FilterProp, GuessOutcome, LibraryPosition, ObjectProperty,
+    ObjectScope, ParsedCondition, PlayerScope, PtStat, PtValueScope, QuantityExpr, QuantityRef,
+    SharedQuality, SpentColor, StaticCondition, StaticDefinition, TargetChoiceTiming, TargetFilter,
+    TargetSelectionMode, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::{CounterMatch, CounterType};
@@ -4615,20 +4615,19 @@ pub(super) fn try_parse_type_setting(text: &str) -> Option<AbilityDefinition> {
 
     let type_name = type_name.trim();
     let capitalized = format!("{}{}", type_name[..1].to_uppercase(), &type_name[1..]);
-    CoreType::from_str(&capitalized).ok()?;
+    let core_type = CoreType::from_str(&capitalized).ok()?;
 
-    let mut remove_types = Vec::new();
-    if capitalized != "Creature" {
-        remove_types.push("Creature".to_string());
-    }
-
-    let effect = Effect::Animate {
-        power: None,
-        toughness: None,
-        types: vec![capitalized],
-        remove_types,
-        target: TargetFilter::None,
-        keywords: vec![],
+    // CR 205.1a: the new card type replaces every existing card type; only the
+    // subtypes correlated with the new type and the supertypes remain.
+    let effect = Effect::GenericEffect {
+        static_abilities: vec![StaticDefinition::continuous()
+            .affected(TargetFilter::SelfRef)
+            .modifications(vec![ContinuousModification::SetCardTypes {
+                core_types: vec![core_type],
+            }])],
+        duration: Some(Duration::Permanent),
+        target: None,
+        end_cost: None,
     };
 
     let mut def = AbilityDefinition::new(AbilityKind::Spell, effect);

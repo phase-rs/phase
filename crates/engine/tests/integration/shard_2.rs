@@ -327,6 +327,7 @@ mod census_release_counter_cards;
 mod census_release_damage_cards_a;
 mod census_release_damage_cards_b;
 mod census_release_damage_cards_c;
+mod census_release_enduring;
 mod census_release_energy_damage;
 mod census_release_hand_exile;
 mod census_release_hand_token_cards;

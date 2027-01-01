@@ -10175,8 +10175,8 @@ fn node_with_entry_modifications(
                 effect::snapshot_transient_modifications(state, node, &static_def.modifications)
             })
             .collect(),
-        // CR 205.1a + CR 613.1d: the Enduring cycle's "It's an enchantment. (It's not a
-        // creature.)" returns the dying source itself.
+        // CR 613.1d: an `Animate` rider applies with the entry when it names the moved
+        // object, as an untargeted one under a self-return does.
         Effect::Animate { target, .. } => {
             if animate_names_moved_objects(target, source) {
                 animate::animate_modifications(state, node)
@@ -92584,10 +92584,9 @@ mod with_entry_effect_tests {
         assert_eq!(derive(&other_set), None);
     }
 
-    /// Enduring Innocence: "When Enduring Innocence dies, if it was a creature, return it to the
-    /// battlefield under its owner's control. It's an enchantment. (It's not a creature.)" An
-    /// `Animate` with no target binds the resolving source, which a self-return moves, so the
-    /// carried list is the resolver's own builder (CR 205.1a + CR 613.1d).
+    /// Synthetic: an `Animate` with no target binds the resolving source, which a self-return
+    /// moves, so the carried list is the resolver's own builder (CR 613.1d). The Enduring cycle
+    /// itself parses as a `SetCardTypes` `GenericEffect`.
     #[test]
     fn enduring_animate_under_self_return_is_carried() {
         let animate = with_entry(Effect::Animate {
@@ -92616,11 +92615,9 @@ mod with_entry_effect_tests {
         assert_eq!(view(&instruction), EntrantAbilities::Retained);
     }
 
-    /// Honor the Past: "Return target creature card with mana value 6 or less from your
-    /// graveyard to the battlefield. It's an artifact. (It's no longer a creature.)" parses as an
-    /// untargeted `Animate`, which `animate::resolve_animate_targets` binds to the resolving
-    /// source, not the returned card (a pre-existing parse defect). The rider installs nothing on
-    /// the entrant, so nothing is carried.
+    /// Synthetic: an untargeted `Animate` after a targeted return binds the resolving source, not
+    /// the returned card (`animate::resolve_animate_targets`). The rider installs nothing on the
+    /// entrant, so nothing is carried.
     #[test]
     fn untargeted_animate_under_targeted_return_is_not_carried() {
         let instruction = chained(

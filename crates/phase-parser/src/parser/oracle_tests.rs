@@ -48144,3 +48144,45 @@ fn compound_destroy_keeps_source_relative_block_restrictions() {
         );
     }
 }
+
+/// CR 205.1a: "It's an enchantment." on a self-return replaces the card types, carried with the
+/// entry (CR 611.2e) and bound to the returned card through `forward_result`.
+#[test]
+fn enduring_return_sets_the_card_type() {
+    use crate::types::ability::{ContinuousEffectOnset, ContinuousModification, Duration};
+    use crate::types::card_type::CoreType;
+
+    let parsed = parse(
+        "When Enduring Courage dies, if it was a creature, return it to the battlefield under its owner's control. It's an enchantment. (It's not a creature.)",
+        "Enduring Courage",
+        &[],
+        &["Enchantment", "Creature"],
+        &["Dog", "Glimmer"],
+    );
+    let [trigger] = parsed.triggers.as_slice() else {
+        panic!("expected the dies trigger: {parsed:#?}");
+    };
+    let execute = trigger.execute.as_deref().expect("return");
+    assert!(execute.forward_result, "{execute:#?}");
+    let rider = execute.sub_ability.as_deref().expect("type rider");
+    assert_eq!(rider.entry_onset, ContinuousEffectOnset::WithEntry);
+    let Effect::GenericEffect {
+        static_abilities,
+        target: None,
+        duration: Some(Duration::Permanent),
+        ..
+    } = rider.effect.as_ref()
+    else {
+        panic!("expected a permanent type-setting effect: {rider:#?}");
+    };
+    let [static_def] = static_abilities.as_slice() else {
+        panic!("expected one static: {static_abilities:#?}");
+    };
+    assert_eq!(static_def.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        static_def.modifications,
+        [ContinuousModification::SetCardTypes {
+            core_types: vec![CoreType::Enchantment],
+        }]
+    );
+}
