@@ -1543,7 +1543,8 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
 
   it("draws no valid aim on a pile that the drag itself turns into a picker", () => {
     const { container } = renderBoard(blockersPrompt());
-    const blocker = container.querySelector('[data-permanent-card="100"]')!;
+    // Foriysian Brigade: it may block the pile's face, Scute Swarm 11.
+    const blocker = container.querySelector('[data-permanent-card="101"]')!;
     const face = container.querySelector('[data-permanent-card="11"]')!;
     expect(face).not.toHaveAttribute("data-click-opens");
     Object.defineProperty(document, "elementFromPoint", { value: () => face, configurable: true });

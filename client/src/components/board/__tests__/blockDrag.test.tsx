@@ -990,7 +990,7 @@ describe("presses and pointers that never drag", () => {
 
   it("a finger's tap delivered after the drag's lift picks its card, and the drag's own click is still used up", () => {
     setupBoard();
-    renderCards();
+    renderBoard();
     const blocker = cardEl(BLOCKER);
     stubUnder(() => null);
     const click = (pointerId: number, pointerType: string) => act(() => {
