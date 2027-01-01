@@ -1,7 +1,6 @@
 //! Instance-scoped barriers observe bootstrap, resync ownership and publication
 //! lease boundaries in the real socket path; unarmed hooks never delay work.
 
-use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -19,8 +18,6 @@ pub(crate) struct Hooks {
     bootstrap: Arc<Mutex<Option<Arc<BootstrapGate>>>>,
     cutover: Arc<Mutex<Option<Arc<BootstrapGate>>>>,
     terminal_prepare: Arc<Mutex<Option<Arc<BootstrapGate>>>>,
-    reconnect_queued: Arc<Mutex<Option<Arc<BootstrapGate>>>>,
-    identity_read: Arc<Mutex<Option<Arc<BootstrapGate>>>>,
     quota_flush: Arc<Mutex<Option<Arc<BootstrapGate>>>>,
     parser_work: Arc<Mutex<Option<Arc<ParserWork>>>>,
     hello_accept: Arc<Mutex<Option<Arc<BootstrapGate>>>>,
@@ -313,48 +310,6 @@ impl Hooks {
         let gate = Arc::new(BootstrapGate::default());
         *self.terminal_prepare.lock() = Some(gate.clone());
         gate
-    }
-
-    pub(crate) fn arm_reconnect_queued(&self) -> Arc<BootstrapGate> {
-        let gate = Arc::new(BootstrapGate::default());
-        *self.reconnect_queued.lock() = Some(gate.clone());
-        gate
-    }
-
-    /// Awaits `lock`, reporting an armed gate once the lock is queued for.
-    pub(crate) async fn await_reconnect_lock<T>(&self, lock: impl Future<Output = T>) -> T {
-        let gate = self.reconnect_queued.lock().take();
-        let Some(gate) = gate else {
-            return lock.await;
-        };
-        let mut lock = Box::pin(lock);
-        let polled = std::future::poll_fn(|cx| match Future::poll(lock.as_mut(), cx) {
-            Poll::Pending => Poll::Ready(None),
-            Poll::Ready(value) => Poll::Ready(Some(value)),
-        })
-        .await;
-        match polled {
-            Some(value) => value,
-            None => {
-                gate.entered.notify_one();
-                gate.release.notified().await;
-                lock.await
-            }
-        }
-    }
-
-    pub(crate) fn arm_identity_read(&self) -> Arc<BootstrapGate> {
-        let gate = Arc::new(BootstrapGate::default());
-        *self.identity_read.lock() = Some(gate.clone());
-        gate
-    }
-
-    pub(crate) async fn before_identity_read(&self) {
-        let gate = self.identity_read.lock().take();
-        if let Some(gate) = gate {
-            gate.entered.notify_one();
-            gate.release.notified().await;
-        }
     }
 
     pub(crate) fn arm_quota_flush(&self) -> Arc<BootstrapGate> {

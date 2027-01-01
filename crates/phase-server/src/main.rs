@@ -7556,24 +7556,6 @@ async fn session_holds_active_key(
     }
 }
 
-/// What a returning token's early step on its game's lock left it with.
-enum EarlyPlace<L> {
-    Holds(OwnedMutexGuard<GameSession>),
-    Queued(L),
-}
-
-/// Polls `lease` once, so that it takes its place in the lock's queue without
-/// being waited for. A `Ready` result holds the lock and must not be polled again.
-async fn take_queue_place<F: std::future::Future>(
-    mut lease: std::pin::Pin<&mut F>,
-) -> std::task::Poll<F::Output> {
-    // A used-up task budget would return Pending before the place is taken.
-    tokio::task::unconstrained(std::future::poll_fn(|cx| {
-        std::task::Poll::Ready(lease.as_mut().poll(cx))
-    }))
-    .await
-}
-
 /// The seat's credential, provided its game would still admit it
 /// ([`session_holds_active_key`], which is what `Reconnect` checks too).
 async fn current_hosted_seat_credential(
@@ -25067,31 +25049,6 @@ async fn handle_client_message(
                 let _ = socket.enqueue_reply(msg);
                 return;
             }
-            // After the socket-authority checks, a token indexed to the
-            // requested game takes a queue place before the identity read. If
-            // that read rejects the key, the request drops its place without
-            // awaiting it.
-            let early_handle = {
-                let mgr = state.lock().await;
-                if mgr.game_for_token(&player_token) == Some(game_code.as_str()) {
-                    mgr.session(&game_code)
-                } else {
-                    None
-                }
-            };
-            let early_place = match early_handle {
-                Some(handle) => {
-                    let mut lease = Box::pin(handle.lock_owned());
-                    let polled = take_queue_place(lease.as_mut()).await;
-                    Some(match polled {
-                        std::task::Poll::Ready(session) => EarlyPlace::Holds(session),
-                        std::task::Poll::Pending => EarlyPlace::Queued(lease),
-                    })
-                }
-                None => None,
-            };
-            #[cfg(test)]
-            context.socket_hooks.before_identity_read().await;
             match game_db.load_active_full_key(&game_code) {
                 Ok(Some(active_key)) if active_key == full_key => {}
                 Ok(_) => {
@@ -25139,20 +25096,9 @@ async fn handle_client_message(
                 // the attached seat's, so this game *is* the attached game
                 // wherever `full_seat()` is `Some`.
                 //
-                // The identity read may have run before this guard was held,
-                // so the active key is re-read under it.
-                let session = match early_place {
-                    Some(EarlyPlace::Holds(session)) => Ok(session),
-                    Some(EarlyPlace::Queued(lease)) => {
-                        #[cfg(test)]
-                        let session = context.socket_hooks.await_reconnect_lock(lease).await;
-                        #[cfg(not(test))]
-                        let session = lease.await;
-                        Ok(session)
-                    }
-                    None => lock_session(state, &game_code).await,
-                };
-                let session = match session {
+                // The identity check above ran before this guard, so the game
+                // may have been retired while the return waited for it.
+                let session = match lock_session(state, &game_code).await {
                     Ok(session)
                         if !session_holds_active_key(state, game_db, &session, &full_key).await =>
                     {
@@ -47385,111 +47331,6 @@ mod issue_4548_full_create_tests {
         server.abort();
     }
 
-    /// An indexed token takes its game's lease before the identity read, so a sweep for the guest's lapse defers.
-    #[tokio::test]
-    async fn an_indexed_return_holds_its_game_before_the_identity_read_and_the_sweep_defers() {
-        let (url, server, _dir, app) = spawn_full_mode_server().await;
-        timed(server, async {
-            let mut room = host_room(&url, 2, true, None).await;
-            let mut guest = connect_and_hello(url.clone()).await;
-            let ServerMessage::GameStarted { .. } =
-                send_and_reply(&mut guest, &password_join(&room.code, None, None)).await
-            else {
-                panic!("expected the guest's GameStarted");
-            };
-            app.sessions.lock().await.reconnect.grace_period = UNLAPSING_FULL_GRACE;
-            drop(guest);
-            await_seat_departed(&app, &room.code, 1).await;
-            lapse_full_seat(&app, &room.code, PlayerId(1)).await;
-            let guest_lapse = app
-                .sessions
-                .lock()
-                .await
-                .reconnect
-                .absence(&room.code, PlayerId(1))
-                .expect("the guest's lapse");
-            drop(room.host.take().expect("host socket"));
-            await_seat_departed(&app, &room.code, 0).await;
-
-            super::game_submission_tests::no_save_pending(&app).await;
-            let identity = app.context.socket_hooks.arm_identity_read();
-            let mut returning = connect_and_hello(url.clone()).await;
-            send_test_message(&mut returning, &room.reconnect(), false).await;
-            tokio::time::timeout(Duration::from_secs(20), identity.entered.notified())
-                .await
-                .expect("the identity read");
-            let handle = app
-                .sessions
-                .lock()
-                .await
-                .session(&room.code)
-                .expect("session");
-            assert!(
-                handle.try_lock().is_err(),
-                "reach: the return holds the game's lease before its identity read"
-            );
-            assert_eq!(
-                app.game_db.load_active_full_key(&room.code).unwrap(),
-                Some(room.full_key.clone())
-            );
-
-            assert!(
-                app.sessions
-                    .lock()
-                    .await
-                    .reconnect
-                    .check_expired()
-                    .contains(&room.code),
-                "reach: the game is the sweep's candidate"
-            );
-            full_grace_sweep(&app).await;
-            assert!(
-                app.sessions.lock().await.contains_game(&room.code),
-                "the sweep defers to the leased game"
-            );
-            assert!(app
-                .game_db
-                .full_terminal_display(&room.code, None)
-                .unwrap()
-                .is_none());
-            assert_eq!(
-                app.sessions
-                    .lock()
-                    .await
-                    .reconnect
-                    .absence(&room.code, PlayerId(1)),
-                Some(guest_lapse),
-                "the guest's lapse is unchanged by the deferred sweep"
-            );
-
-            identity.release.notify_one();
-            let ServerMessage::GameStarted {
-                your_player,
-                full_key,
-                ..
-            } = settled_reply(&mut returning).await
-            else {
-                panic!("expected the reconnect's GameStarted");
-            };
-            assert_eq!(your_player, PlayerId(0));
-            assert_eq!(full_key.as_ref(), Some(&room.full_key));
-            assert!(
-                lock_session(&app.sessions, &room.code)
-                    .await
-                    .expect("session")
-                    .connected[0]
-            );
-            assert!(app
-                .sessions
-                .lock()
-                .await
-                .reconnect
-                .absence(&room.code, PlayerId(0))
-                .is_none());
-        })
-        .await;
-    }
-
     /// A waiting room's retire half rechecks a fresh post-return absence and retires only after its own real cutoff.
     #[tokio::test]
     async fn a_waiting_rooms_retire_rechecks_the_hosts_fresh_absence_before_retiring() {
@@ -47649,233 +47490,6 @@ mod issue_4548_full_create_tests {
             assert!(!app.connections.lock().await.contains_key(&room.code));
             assert!(!app.lobby.lock().await.lobby().has_game(&room.code));
             assert!(!snapshot_lists(&url, build_commit(), &room.code).await);
-        })
-        .await;
-    }
-
-    /// A token the registry does not index to the game takes no place in its queue before the identity read.
-    #[tokio::test]
-    async fn an_unindexed_token_takes_no_lease_before_the_identity_read() {
-        let (url, server, _dir, app) = spawn_full_mode_server().await;
-        timed(server, async {
-            let room = host_room(&url, 2, true, None).await;
-            let handle = app
-                .sessions
-                .lock()
-                .await
-                .session(&room.code)
-                .expect("session");
-            super::game_submission_tests::no_save_pending(&app).await;
-            let identity = app.context.socket_hooks.arm_identity_read();
-            let mut sock = connect_and_hello(url.clone()).await;
-            send_test_message(
-                &mut sock,
-                &ClientMessage::Reconnect {
-                    game_code: room.code.clone(),
-                    player_token: "not-an-indexed-token".to_string(),
-                    full_key: room.full_key.clone(),
-                },
-                false,
-            )
-            .await;
-            tokio::time::timeout(Duration::from_secs(20), identity.entered.notified())
-                .await
-                .expect("the identity read");
-            assert!(handle.try_lock().is_ok(), "the game's lease is free");
-            identity.release.notify_one();
-            assert_eq!(
-                refusal(settled_reply(&mut sock).await),
-                "Invalid player token"
-            );
-
-            let other = host_room(&url, 2, true, None).await;
-            let ClientMessage::Reconnect {
-                player_token: other_token,
-                ..
-            } = other.reconnect()
-            else {
-                panic!("expected a Reconnect frame");
-            };
-            super::game_submission_tests::no_save_pending(&app).await;
-            let identity = app.context.socket_hooks.arm_identity_read();
-            let mut sock = connect_and_hello(url.clone()).await;
-            send_test_message(
-                &mut sock,
-                &ClientMessage::Reconnect {
-                    game_code: room.code.clone(),
-                    player_token: other_token,
-                    full_key: room.full_key.clone(),
-                },
-                false,
-            )
-            .await;
-            tokio::time::timeout(Duration::from_secs(20), identity.entered.notified())
-                .await
-                .expect("the identity read for another game's token");
-            assert!(
-                handle.try_lock().is_ok(),
-                "another game's token takes no place here"
-            );
-            identity.release.notify_one();
-            assert_eq!(
-                refusal(settled_reply(&mut sock).await),
-                "Invalid player token"
-            );
-        })
-        .await;
-    }
-
-    /// A known token with an outdated lifetime is refused while the game is held; the current lifetime queues for it.
-    #[tokio::test]
-    async fn an_outdated_lifetime_is_refused_while_the_game_is_held_and_the_current_one_queues() {
-        let (url, server, _dir, app) = spawn_full_mode_server().await;
-        timed(server, async {
-            let mut room = host_room(&url, 2, true, None).await;
-            let mut guest = connect_and_hello(url.clone()).await;
-            let ServerMessage::GameStarted { .. } =
-                send_and_reply(&mut guest, &password_join(&room.code, None, None)).await
-            else {
-                panic!("expected the guest's GameStarted");
-            };
-            drop(room.host.take().expect("host socket"));
-            await_seat_departed(&app, &room.code, 0).await;
-
-            let handle = app
-                .sessions
-                .lock()
-                .await
-                .session(&room.code)
-                .expect("session");
-            super::game_submission_tests::no_save_pending(&app).await;
-            let holder = handle.clone().lock_owned().await;
-            let ClientMessage::Reconnect {
-                game_code,
-                player_token,
-                mut full_key,
-            } = room.reconnect()
-            else {
-                panic!("expected a Reconnect frame");
-            };
-            full_key.generation += 1;
-            let mut outdated = connect_and_hello(url.clone()).await;
-            let reply = send_and_reply(
-                &mut outdated,
-                &ClientMessage::Reconnect {
-                    game_code,
-                    player_token,
-                    full_key,
-                },
-            )
-            .await;
-            assert_eq!(
-                refusal(reply),
-                "Reconnect session identity is no longer current"
-            );
-            assert!(handle.try_lock().is_err(), "the holder still has the game");
-
-            let queued = app.context.socket_hooks.arm_reconnect_queued();
-            let mut returning = connect_and_hello(url.clone()).await;
-            send_test_message(&mut returning, &room.reconnect(), false).await;
-            tokio::time::timeout(Duration::from_secs(20), queued.entered.notified())
-                .await
-                .expect("the current lifetime's queued return");
-            drop(holder);
-            queued.release.notify_one();
-            let ServerMessage::GameStarted { your_player, .. } =
-                settled_reply(&mut returning).await
-            else {
-                panic!("expected the reconnect's GameStarted");
-            };
-            assert_eq!(your_player, PlayerId(0));
-        })
-        .await;
-    }
-
-    /// The early step takes its place even when the task has used up its budget.
-    #[tokio::test]
-    async fn the_early_queue_place_is_taken_with_the_task_budget_used_up() {
-        tokio::spawn(async {
-            let game = Arc::new(tokio::sync::Mutex::new(()));
-            let holder = game.clone().lock_owned().await;
-            let mut lease = std::pin::pin!(game.clone().lock_owned());
-            while tokio::task::coop::has_budget_remaining() {
-                tokio::task::coop::consume_budget().await;
-            }
-            assert!(take_queue_place(lease.as_mut()).await.is_pending());
-            drop(holder);
-            assert!(
-                game.clone().try_lock_owned().is_err(),
-                "the released lease goes to the queued return"
-            );
-            drop(lease.await);
-        })
-        .await
-        .expect("the budget task");
-    }
-
-    /// A return parked before its identity read keeps its place: a released game goes to it and the sweep defers.
-    #[tokio::test]
-    async fn a_contended_return_keeps_its_place_across_the_identity_read() {
-        let (url, server, _dir, app) = spawn_full_mode_server().await;
-        timed(server, async {
-            let mut room = host_room(&url, 2, true, None).await;
-            let mut guest = connect_and_hello(url.clone()).await;
-            let ServerMessage::GameStarted { .. } =
-                send_and_reply(&mut guest, &password_join(&room.code, None, None)).await
-            else {
-                panic!("expected the guest's GameStarted");
-            };
-            app.sessions.lock().await.reconnect.grace_period = UNLAPSING_FULL_GRACE;
-            drop(guest);
-            await_seat_departed(&app, &room.code, 1).await;
-            lapse_full_seat(&app, &room.code, PlayerId(1)).await;
-            drop(room.host.take().expect("host socket"));
-            await_seat_departed(&app, &room.code, 0).await;
-
-            let handle = app
-                .sessions
-                .lock()
-                .await
-                .session(&room.code)
-                .expect("session");
-            super::game_submission_tests::no_save_pending(&app).await;
-            let holder = handle.clone().lock_owned().await;
-            let identity = app.context.socket_hooks.arm_identity_read();
-            let mut returning = connect_and_hello(url.clone()).await;
-            send_test_message(&mut returning, &room.reconnect(), false).await;
-            tokio::time::timeout(Duration::from_secs(20), identity.entered.notified())
-                .await
-                .expect("the identity read, reached while the game is held");
-            drop(holder);
-            assert!(
-                handle.try_lock().is_err(),
-                "the released game goes to the queued return"
-            );
-
-            assert!(
-                app.sessions
-                    .lock()
-                    .await
-                    .reconnect
-                    .check_expired()
-                    .contains(&room.code),
-                "reach: the game is the sweep's candidate"
-            );
-            full_grace_sweep(&app).await;
-            assert!(app.sessions.lock().await.contains_game(&room.code));
-            assert!(app
-                .game_db
-                .full_terminal_display(&room.code, None)
-                .unwrap()
-                .is_none());
-
-            identity.release.notify_one();
-            let ServerMessage::GameStarted { your_player, .. } =
-                settled_reply(&mut returning).await
-            else {
-                panic!("expected the reconnect's GameStarted");
-            };
-            assert_eq!(your_player, PlayerId(0));
         })
         .await;
     }
@@ -49473,10 +49087,9 @@ mod game_submission_tests {
                     .await
                     .session(&game_code)
                     .expect("session");
-                no_save_pending(&app).await;
                 let guard = handle.lock().await;
                 let full_key = guard.full_runtime.as_ref().expect("runtime").key.clone();
-                let queued = app.context.socket_hooks.arm_reconnect_queued();
+                let baseline = Arc::strong_count(&handle);
                 send_test_message(
                     &mut seat,
                     &ClientMessage::Reconnect {
@@ -49487,8 +49100,10 @@ mod game_submission_tests {
                     false,
                 )
                 .await;
-                // The return has passed the identity check and waits for the game.
-                queued.entered.notified().await;
+                // The return has passed the identity check and waits here.
+                while Arc::strong_count(&handle) <= baseline {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
                 match retirement {
                     Retirement::None => {}
                     Retirement::FullKeyRetired => app
@@ -49500,7 +49115,6 @@ mod game_submission_tests {
                     }
                 }
                 drop(guard);
-                queued.release.notify_one();
                 match (retirement, recv_server_message(&mut seat).await) {
                     (Retirement::None, ServerMessage::GameStarted { .. }) => {}
                     (
