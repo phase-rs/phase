@@ -828,6 +828,38 @@ pub(crate) fn installed_acquired_pair(
     None
 }
 
+/// CR 607.5 + CR 613.1f: maps each donor pair encountered in one new grant to
+/// the stored `granted_pair_index` slot. This is the single writer convention
+/// for both transient snapshots and static provider expansion: slot zero is
+/// stored as `None` (the omitted-field wire form), later slots as `Some(n)`.
+#[derive(Debug, Default)]
+pub(crate) struct AcquiredPairSlotAllocator {
+    groups: Vec<Option<crate::game::game_object::GrantedExileOrigin>>,
+}
+
+impl AcquiredPairSlotAllocator {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn assign_slot(
+        &mut self,
+        source: &crate::game::game_object::GameObject,
+        definition: &crate::types::ability::AbilityDefinition,
+    ) -> Option<u64> {
+        let membership = installed_acquired_pair(source, definition);
+        let pair_index = match self.groups.iter().position(|key| *key == membership) {
+            Some(index) => index as u64,
+            None => {
+                let index = self.groups.len() as u64;
+                self.groups.push(membership);
+                index
+            }
+        };
+        (pair_index != 0).then_some(pair_index)
+    }
+}
+
 /// CR 607.1a + CR 607.2a + CR 607.5 + CR 602.2a: bind the exile-supplier
 /// identity of an activated ability from the source object as it exists at
 /// announcement, before any cost moves it or removes its abilities. A printed

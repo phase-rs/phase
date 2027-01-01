@@ -10497,8 +10497,7 @@ fn expand_granted_activated_abilities(
             let Some(provider) = state.objects.get(&provider_id) else {
                 continue;
             };
-            let mut pair_groups: Vec<Option<crate::game::game_object::GrantedExileOrigin>> =
-                Vec::new();
+            let mut pair_slots = crate::game::exile_links::AcquiredPairSlotAllocator::new();
             for ability in provider.abilities.iter() {
                 if ability.kind != crate::types::ability::AbilityKind::Activated {
                     continue;
@@ -10517,18 +10516,8 @@ fn expand_granted_activated_abilities(
                 // ability_index) enforcement in `game/restrictions.rs` applies it.
                 // Guard against duplicating an identical restriction the provider
                 // already prints. `None` (every other grant) leaves it uncapped.
-                let membership =
-                    crate::game::exile_links::installed_acquired_pair(provider, ability);
-                let pair_index = match pair_groups.iter().position(|key| *key == membership) {
-                    Some(index) => index as u64,
-                    None => {
-                        let index = pair_groups.len() as u64;
-                        pair_groups.push(membership);
-                        index
-                    }
-                };
                 let mut donated = ability.clone();
-                donated.granted_pair_index = (pair_index != 0).then_some(pair_index);
+                donated.granted_pair_index = pair_slots.assign_slot(provider, ability);
                 if let Some(restriction) = cap {
                     if !donated.activation_restrictions.contains(restriction) {
                         donated.activation_restrictions.push(restriction.clone());

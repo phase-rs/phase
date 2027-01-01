@@ -1076,3 +1076,110 @@ fn experiment_kraj_static_grant_keeps_each_donor_pair() {
         assert_eq!(zone_of(&runner, touch), Zone::Exile);
     }
 }
+
+#[test]
+fn experiment_kraj_separately_acquired_touch_untaps_keep_independent_once_budgets() {
+    const KRAJ_ORACLE: &str =
+        "Experiment Kraj has all activated abilities of each other creature with a +1/+1 counter on it.\n{T}: Put a +1/+1 counter on target creature.";
+    let db = shared_card_db().expect("the integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            blue_mana(),
+            blue_mana(),
+            blue_mana(),
+            blue_mana(),
+            blue_mana(),
+            green_mana(),
+            green_mana(),
+            green_mana(),
+        ],
+    );
+    let quicksilver = scenario.add_real_card(P0, "Quicksilver Elemental", Zone::Battlefield, db);
+    let kraj = scenario
+        .add_creature_from_oracle(P0, "Experiment Kraj", 4, 6, KRAJ_ORACLE)
+        .id();
+    let touch = scenario.add_real_card(P0, "Touch of Vitae", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    let kraj_counter = ability_index(&runner, kraj, |effect, _| {
+        matches!(effect, Effect::PutCounter { .. })
+    });
+    runner
+        .activate(kraj, kraj_counter)
+        .target_object(quicksilver)
+        .resolve();
+    assert!(runner.state().objects[&kraj].tapped);
+
+    runner.cast(touch).target_object(quicksilver).resolve();
+    assert_eq!(zone_of(&runner, touch), Zone::Graveyard);
+
+    let printed_gain = ability_index(&runner, quicksilver, |effect, provenance| {
+        matches!(effect, Effect::GainActivatedAbilitiesOfTarget { .. })
+            && matches!(provenance, AbilityProvenance::Characteristic(_))
+    });
+    runner
+        .activate(quicksilver, printed_gain)
+        .target_object(quicksilver)
+        .resolve();
+
+    let object = &runner.state().objects[&kraj];
+    let untaps: Vec<(usize, Option<u64>)> = object
+        .abilities
+        .iter()
+        .enumerate()
+        .filter(|(_, definition)| {
+            matches!(
+                &*definition.effect,
+                Effect::SetTapState {
+                    state: engine::types::ability::TapStateChange::Untap,
+                    ..
+                }
+            )
+        })
+        .map(|(index, definition)| (index, definition.granted_pair_index))
+        .collect();
+    assert_eq!(
+        untaps.len(),
+        2,
+        "Kraj must receive both separately acquired Touch untap abilities, got {:?}",
+        object.abilities
+    );
+    assert_ne!(
+        untaps[0].1, untaps[1].1,
+        "the provider copies must occupy distinct acquisition pair slots"
+    );
+
+    runner.activate(kraj, untaps[0].0).resolve();
+    assert!(!runner.state().objects[&kraj].tapped);
+
+    runner
+        .activate(kraj, kraj_counter)
+        .target_object(quicksilver)
+        .resolve();
+    assert!(runner.state().objects[&kraj].tapped);
+
+    runner.activate(kraj, untaps[1].0).resolve();
+    assert!(
+        !runner.state().objects[&kraj].tapped,
+        "CR 113.2c + CR 602.5c: the second copied Touch untap keeps its own once-only budget"
+    );
+
+    for (index, pair_index) in untaps {
+        let result = runner.act(GameAction::ActivateAbility {
+            source_id: kraj,
+            ability_index: index,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        });
+        assert!(
+            matches!(
+                result,
+                Err(engine::game::engine::EngineError::ActionNotAllowed(ref message))
+                    if message.contains("OnlyOnce")
+            ),
+            "each Touch untap copy may be activated only once (pair slot {pair_index:?}), got {result:?}"
+        );
+    }
+}
