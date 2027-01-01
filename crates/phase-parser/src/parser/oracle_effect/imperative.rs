@@ -36400,7 +36400,7 @@ mod tests {
     }
 
     /// CR 609.7b: "by sources you don't control" lowers to a
-    /// controller-axis source filter (`ControllerRef::Opponent`) via the shared
+    /// controller-axis source filter (`not_controlled_by_you`) via the shared
     /// replacement-side source grammar — a self source (you control) is NOT
     /// matched (Comeuppance / Channel Harm).
     #[test]

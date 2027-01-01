@@ -337,7 +337,7 @@ fn opponent_damage_to_your_creature_not_prevented() {
 ///
 /// Driven through the real damage pipeline by resolving a P0-controlled
 /// `DealDamage` from a P0 creature to P0. Revert-failing: dropping the
-/// `ControllerRef::Opponent` source filter (Gap B) makes the shield prevent
+/// `not_controlled_by_you` source filter (Gap B) makes the shield prevent
 /// everything, and P0 would lose no life.
 #[test]
 fn your_own_source_damage_to_you_not_prevented() {

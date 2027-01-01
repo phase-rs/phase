@@ -195,7 +195,7 @@ fn conditional_then_it_deals_variant_reads_boosted_power() {
 }
 
 /// Real-card confirmation (Bite Down on Crime — the printed fight sentences,
-/// "you don't control" == Opponent recipient). The boost head and the "It
+/// "you don't control" recipient). The boost head and the "It
 /// deals" clause are SEPARATE sentences with no condition; the boosted 3/3
 /// (1 base + 2) deals 3 to the opponent's 6/6 and takes 0. Discriminates
 /// boosted source power (3) from the recipient's own power (6). Proves the

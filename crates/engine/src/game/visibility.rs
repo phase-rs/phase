@@ -6109,7 +6109,7 @@ fn viewer_may_look_at_face_down(
         // continuous effect (it grants a look permission, it does not modify
         // characteristics or change control), its affected set stays dynamic — we
         // re-evaluate the affected filter (e.g. "you don't control" =
-        // `ControllerRef::Opponent`) against that latched controller on each query.
+        // `not_controlled_by_you`) against that latched controller on each query.
         // A later control change of the source must not reinterpret who the looker
         // may see. `from_source` would derive `source_controller` from the current
         // object and silently rebind "you" to the new controller.
@@ -16975,7 +16975,7 @@ mod tests {
     /// resolution. CR 611.2c: as a rules-modifying continuous effect its affected
     /// set stays dynamic, so it keeps re-evaluating against that latched "you". The
     /// duration-bound look permission ("you may look at face-down creatures you
-    /// don't control") must keep evaluating its `ControllerRef::Opponent` filter
+    /// don't control") must keep evaluating its `not_controlled_by_you` filter
     /// against the original looker even after Lumbering Laundry changes
     /// controller, so the original looker keeps seeing the same opponents'
     /// face-down creatures for the rest of the turn.

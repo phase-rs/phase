@@ -59665,7 +59665,7 @@ fn one_sided_fight_dealdamage_keeps_fresh_opponent_recipient() {
 /// boosted creature (targets[0] at runtime), so the amount is coerced
 /// Source → Power{Anaphoric} (resolved to targets[0] by the runtime
 /// one-sided-fight fallback), NOT Power{Source} (which would read the spell
-/// source, power 0). The recipient ("you don't control" == Opponent) is
+/// source, power 0). The recipient ("you don't control") is
 /// preserved.
 #[test]
 fn one_sided_fight_power_source_variant() {
