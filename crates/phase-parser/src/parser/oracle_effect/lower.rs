@@ -55,9 +55,9 @@ use crate::types::ability::{
     AttackSubject, CardTypeSetSource, CastCostModifier, CastFromZoneDriver,
     CastPermissionConstraint, CastingPermission, ChoiceType, CoinFlipFilter, CoinFlipResult,
     CoinFlipRun, CombatHistoryScope, Comparator, ConjureSource, ContinuousEffectOnset,
-    ContinuousModification, ControllerRef, CountBinding, DamageChannel, DamageSource,
-    DelayedTriggerCondition, Duration, Effect, EffectScope, ExiledSpellRider, FilterProp,
-    GameRestriction, LibraryInstructionActor, LibraryPosition, LingeringCastBudget,
+    ContinuousModification, ControllerRef, CopyRetargetPermission, CountBinding, DamageChannel,
+    DamageSource, DelayedTriggerCondition, Duration, Effect, EffectScope, ExiledSpellRider,
+    FilterProp, GameRestriction, LibraryInstructionActor, LibraryPosition, LingeringCastBudget,
     MultiTargetSpec, NameStickerSet, ObjectProperty, ObjectScope, PermissionGrantee, PlayerFilter,
     PlayerRelation, PreventionAmount, PreventionScope, PropertyAggregate, PtValue, QuantityExpr,
     QuantityRef, RepeatForTiming, ResolutionCastPool, RestrictionPlayerScope, RestrictionScope,
@@ -5685,6 +5685,60 @@ pub(super) fn bind_cast_of_created_card_copy(defs: &mut [AbilityDefinition]) {
         }
         if publishes_chain_created_referent(&def.effect) {
             creator_is_card_copy = matches!(*def.effect, Effect::CreateCardCopyByName { .. });
+        }
+    }
+}
+
+/// CR 707.12 + CR 608.2g: cast "the copy" of "[exile a card] and copy it. You may
+/// cast the copy." (Kaervek, the Punisher; Demilich) while the ability resolves.
+/// The copy exists only during this resolution (CR 704.5e), and is cast for its
+/// costs, so the paid offer carries the "may" (CR 608.2d). As a grant for later,
+/// the cast would name the exiled card instead of its copy.
+///
+/// The `CopySpell` keeps `ParentTarget`, the card that this resolution exiled.
+/// `ExiledBySource` reads the cards recorded as exiled with the source: none for
+/// Kaervek and Demilich, and the first one for a source that records them, which
+/// from the second resolution on is an earlier card (Wizard's Spellbook).
+///
+/// Every field is listed, so that a new one decides here whether it belongs to
+/// this class.
+pub(super) fn bind_cast_of_exiled_card_copy(defs: &mut [AbilityDefinition]) {
+    for index in 1..defs.len() {
+        let (before, after) = defs.split_at_mut(index);
+        let (copy, cast) = (&before[index - 1], &mut after[0]);
+        let copies_the_card = matches!(
+            &*copy.effect,
+            Effect::CopySpell {
+                target: TargetFilter::ParentTarget,
+                retarget: CopyRetargetPermission::KeepOriginalTargets,
+                copier: None,
+                additional_modifications,
+                starting_loyalty_from_casualty_sacrifice: false,
+            } if additional_modifications.is_empty()
+        ) && copy.repeat_for.is_none();
+        if !copies_the_card || cast.condition.is_some() {
+            continue;
+        }
+        if let Effect::CastFromZone {
+            target: TargetFilter::ParentTarget,
+            without_paying_mana_cost: false,
+            mode: crate::types::ability::CardPlayMode::Cast,
+            cast_transformed: false,
+            alt_ability_cost: None,
+            constraint: None,
+            duration: None,
+            mana_spend_permission: None,
+            additional_cost: None,
+            cast_cost_modifier: None,
+            driver:
+                driver @ (CastFromZoneDriver::DuringResolution
+                | CastFromZoneDriver::LingeringPermission {
+                    budget: LingeringCastBudget::PerObject,
+                }),
+        } = &mut *cast.effect
+        {
+            *driver = CastFromZoneDriver::DuringResolution;
+            cast.optional = false;
         }
     }
 }

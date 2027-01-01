@@ -52,8 +52,8 @@ use super::lower::{
     attach_graveyard_redirect_rider_to_prior_free_cast_from_zones,
     attach_graveyard_redirect_rider_to_prior_graveyard_cast_grant,
     attach_land_enters_tapped_to_previous_play_from_exile, bind_cast_of_created_card_copy,
-    bind_source_antecedent_in_delayed_payload, cast_cost_modifier_rider,
-    chain_references_chosen_card, clone_would_transplant_gated_referent,
+    bind_cast_of_exiled_card_copy, bind_source_antecedent_in_delayed_payload,
+    cast_cost_modifier_rider, chain_references_chosen_card, clone_would_transplant_gated_referent,
     consolidate_die_and_coin_defs, definition_targets_self_source,
     effect_publishes_revealed_subject, ensure_remember_card_after_object_choice,
     exclude_created_tokens_from_other_population, exclude_this_way_cards_from_other_linked_pile,
@@ -5669,6 +5669,10 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // before the fold below, which looks for a `CopySpell` head and must not see
     // a rewritten one.
     bind_cast_of_created_card_copy(&mut defs);
+
+    // CR 707.12 + CR 608.2g: "[exile a card] and copy it. You may cast the copy."
+    // casts the copy for its costs as the ability resolves.
+    bind_cast_of_exiled_card_copy(&mut defs);
 
     // CR 707.12: "Copy [a card]. You may cast the copy ..." is not a stack
     // copy (CR 707.10). It creates a card copy in the source zone, then casts

@@ -53053,45 +53053,187 @@ fn linked_exile_paid_cast_stays_lingering() {
     );
 }
 
-/// CR 608.2g + CR 707.12 (gate-exclusion shape; pre-existing engine lowering,
-/// out of scope): "the copy" anaphor in a same-chain-exile cast is excluded
-/// structurally even though a prior clause exiled a card, so Kaervek the
-/// Punisher and Nashi, Moon's Legacy stay lingering.
+/// Every definition node of a parsed card that copies a card or casts one from a zone, in printed
+/// order: granted triggers and die results are included.
+fn copy_and_cast_nodes(
+    (name, oracle, types, subtypes): (&str, &str, &[&str], &[&str]),
+) -> Vec<AbilityDefinition> {
+    let [types, subtypes] = [types, subtypes].map(|words| {
+        words
+            .iter()
+            .map(|word| word.to_string())
+            .collect::<Vec<_>>()
+    });
+    let parsed = parse_oracle_text(oracle, name, &[], &types, &subtypes);
+    let mut found = Vec::new();
+    let mut collect = |node: DefinitionNode<'_>| {
+        if let DefinitionNode::Ability(def) = node {
+            if matches!(
+                *def.effect,
+                Effect::CopySpell { .. }
+                    | Effect::CastFromZone { .. }
+                    | Effect::CastCopyOfCard { .. }
+            ) {
+                found.push(def.clone());
+            }
+        }
+        std::ops::ControlFlow::<()>::Continue(())
+    };
+    for ability in &parsed.abilities {
+        let _ = nodes::visit_ability_def(ability, &mut collect);
+    }
+    for trigger in &parsed.triggers {
+        let _ = nodes::visit_trigger(trigger, &mut collect);
+    }
+    for static_def in &parsed.statics {
+        let _ = nodes::visit_static(static_def, &mut collect);
+    }
+    found
+}
+
+/// CR 608.2g + CR 707.12: "[exile a card] and copy it. You may cast the copy." casts the copy as
+/// the ability resolves. The paid offer carries the "may" (CR 608.2d). The costs that Blue Mage's
+/// Cane ({3}) and the second result of Wizard's Spellbook ({1}) print are not parsed.
 #[test]
-fn copy_spell_cast_anaphor_stays_lingering_in_same_chain_exile() {
-    let cases = [
+fn paid_cast_of_the_copy_of_an_exiled_card_resolves_during_resolution() {
+    let cards: [(&str, &str, &[&str], &[&str]); 7] = [
         (
             "Kaervek, the Punisher",
             "Whenever you commit a crime, exile up to one target black card from your graveyard and copy it. You may cast the copy. If you do, you lose 2 life. (Targeting opponents, anything they control, and/or cards in their graveyards is a crime. Copies of permanent spells become tokens.)",
-            &["Creature"][..],
-            &["Human", "Warlock"][..],
+            &["Creature"],
+            &["Human", "Warlock"],
+        ),
+        (
+            "Demilich",
+            "This spell costs {U} less to cast for each instant and sorcery spell you've cast this turn.\nWhenever this creature attacks, exile up to one target instant or sorcery card from your graveyard. Copy it. You may cast the copy.\nYou may cast this card from your graveyard by exiling four instant and/or sorcery cards from your graveyard in addition to paying its other costs.",
+            &["Creature"],
+            &["Skeleton", "Wizard"],
+        ),
+        (
+            "Founding the Third Path",
+            "Read ahead (Choose a chapter and start with that many lore counters. Add one after your draw step. Skipped chapters don't trigger. Sacrifice after III.)\nI — You may cast an instant or sorcery spell with mana value 1 or 2 from your hand without paying its mana cost.\nII — Target player mills four cards.\nIII — Exile target instant or sorcery card from your graveyard. Copy it. You may cast the copy.",
+            &["Enchantment"],
+            &["Saga"],
+        ),
+        (
+            "Jacob Frye",
+            "Partner with Evie Frye (When this creature enters, target player may put Evie into their hand from their library, then shuffle.)\nWhenever one or more Assassins you control deal combat damage to a player, exile up to one target Assassin card or card with freerunning from your graveyard. If you do, copy it. You may cast the copy.",
+            &["Creature"],
+            &["Human", "Assassin"],
+        ),
+        (
+            "Wizard's Spellbook",
+            "{T}: Exile target instant or sorcery card from a graveyard. Roll a d20. Activate only as a sorcery.\n1—9 | Copy that card. You may cast the copy.\n10—19 | Copy that card. You may cast the copy by paying {1} rather than paying its mana cost.\n20 | Copy each card exiled with this artifact. You may cast any number of the copies without paying their mana costs.",
+            &["Artifact"],
+            &["Book"],
+        ),
+        (
+            "Blue Mage's Cane",
+            "Job select\nEquipped creature gets +0/+2, is a Wizard in addition to its other types, and has \"Whenever this creature attacks, exile up to one target instant or sorcery card from defending player's graveyard. If you do, copy it. You may cast the copy by paying {3} rather than paying its mana cost.\"\nSpirit of the Whalaqee — Equip {2}",
+            &["Artifact"],
+            &["Equipment"],
         ),
         (
             "Nashi, Moon's Legacy",
             "Menace, ward {1}\nWhenever Nashi attacks, exile up to one target legendary or Rat card from your graveyard and copy it. You may cast the copy. (You still pay its costs. A copy of a permanent spell becomes a token.)",
-            &["Creature"][..],
-            &["Rat", "Shaman"][..],
+            &["Creature"],
+            &["Rat", "Shaman"],
         ),
     ];
-    for (name, oracle, types, subtypes) in cases {
-        let types: Vec<String> = types.iter().map(|s| s.to_string()).collect();
-        let subtypes: Vec<String> = subtypes.iter().map(|s| s.to_string()).collect();
-        let parsed = parse_oracle_text(oracle, name, &[], &types, &subtypes);
-        let mut casts = Vec::new();
-        for ability in &parsed.abilities {
-            collect_cast_from_zone_defs(ability, &mut casts);
+    for card in cards {
+        let name = card.0;
+        let found = copy_and_cast_nodes(card);
+        let casts: Vec<_> = found
+            .iter()
+            .filter(|def| {
+                matches!(
+                    *def.effect,
+                    Effect::CopySpell {
+                        target: TargetFilter::ParentTarget,
+                        ..
+                    }
+                )
+            })
+            .map(|copy| copy.sub_ability.as_deref().expect("the cast"))
+            .collect();
+        let pairs = if name == "Wizard's Spellbook" { 2 } else { 1 };
+        assert_eq!(casts.len(), pairs, "{name}: {found:?}");
+        for cast in casts {
+            assert!(
+                matches!(
+                    *cast.effect,
+                    Effect::CastFromZone {
+                        target: TargetFilter::ParentTarget,
+                        without_paying_mana_cost: false,
+                        mode: Cast,
+                        driver: DuringResolution,
+                        ..
+                    }
+                ),
+                "{name}: {:?}",
+                cast.effect
+            );
+            assert!(!cast.optional, "{name}: the offer is the may");
+            assert_eq!(cast.sub_link, SubAbilityLink::SequentialSibling, "{name}");
         }
-        for trigger in &parsed.triggers {
-            if let Some(execute) = trigger.execute.as_deref() {
-                collect_cast_from_zone_defs(execute, &mut casts);
-            }
-        }
-        assert_eq!(
-            casts.len(),
-            1,
-            "{name}: reach guard — exactly one CastFromZone in the card, got {casts:?}"
-        );
-        let cast = &casts[0];
+    }
+}
+
+/// Casts of a copy that are not "[exile a card] and copy it. You may cast the copy." keep their
+/// shape: a card named by choice (Garth One-Eye), a free cast (Isochron Scepter), several copies
+/// (The Tale of Tamiyo), and a paid cast of a card that is not copied (Jadzi).
+#[test]
+fn other_casts_around_a_copy_keep_their_shape() {
+    let garth = copy_and_cast_nodes((
+        "Garth One-Eye",
+        "{T}: Choose a card name that hasn't been chosen from among Disenchant, Braingeyser, Terror, Shivan Dragon, Regrowth, and Black Lotus. Create a copy of the card with the chosen name. You may cast the copy. (You still pay its costs.)",
+        &["Creature"],
+        &["Human", "Wizard"],
+    ));
+    let scepter = copy_and_cast_nodes((
+        "Isochron Scepter",
+        "Imprint — When this artifact enters, you may exile an instant card with mana value 2 or less from your hand.\n{2}, {T}: You may copy the exiled card. If you do, you may cast the copy without paying its mana cost.",
+        &["Artifact"],
+        &[],
+    ));
+    let tamiyo = copy_and_cast_nodes((
+        "The Tale of Tamiyo",
+        "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after IV.)\nI, II, III — Mill two cards. If two cards that share a card type were milled this way, draw a card and repeat this process.\nIV — Exile any number of target instant, sorcery, and/or Tamiyo planeswalker cards from your graveyard. Copy them. You may cast any number of the copies.",
+        &["Enchantment"],
+        &["Saga"],
+    ));
+    let jadzi = copy_and_cast_nodes((
+        "Jadzi, Oracle of Arcavios",
+        "Discard a card: Return Jadzi to its owner's hand.\nMagecraft — Whenever you cast or copy an instant or sorcery spell, reveal the top card of your library. If it's a nonland card, you may cast it by paying {1} rather than paying its mana cost. If it's a land card, put it onto the battlefield.",
+        &["Creature"],
+        &["Human", "Wizard"],
+    ));
+    let lingering = CastFromZoneDriver::PER_OBJECT_LINGERING;
+    for (name, found, expected_target, free, expected_driver) in [
+        (
+            "Garth",
+            garth,
+            TargetFilter::LastCreated,
+            false,
+            DuringResolution,
+        ),
+        (
+            "Scepter",
+            scepter,
+            TargetFilter::ParentTarget,
+            true,
+            DuringResolution,
+        ),
+        ("Tamiyo", tamiyo, TargetFilter::Any, false, lingering),
+        ("Jadzi", jadzi, TargetFilter::ParentTarget, false, lingering),
+    ] {
+        let casts: Vec<_> = found
+            .iter()
+            .filter(|def| matches!(*def.effect, Effect::CastFromZone { .. }))
+            .collect();
+        let [cast] = casts[..] else {
+            panic!("{name}: one cast expected: {found:?}");
+        };
         let Effect::CastFromZone {
             target,
             without_paying_mana_cost,
@@ -53102,50 +53244,9 @@ fn copy_spell_cast_anaphor_stays_lingering_in_same_chain_exile() {
             unreachable!("filtered above");
         };
         assert_eq!(
-            *driver,
-            CastFromZoneDriver::PER_OBJECT_LINGERING,
-            "{name}: gate-exclusion shape — copy cast stays lingering"
-        );
-        assert!(!*without_paying_mana_cost, "{name}: paid cast");
-        assert!(
-            cast.optional,
-            "{name}: gate-exclusion shape — optional stays true"
-        );
-        assert_eq!(
-            *target,
-            TargetFilter::ParentTarget,
-            "{name}: the copy anaphor keeps ParentTarget"
-        );
-
-        let mut node = parsed
-            .triggers
-            .iter()
-            .find_map(|trigger| trigger.execute.as_deref())
-            .expect("trigger body");
-        let mut saw_exile = false;
-        let mut saw_copy = false;
-        let mut saw_cast_after_both = false;
-        loop {
-            match &*node.effect {
-                Effect::ChangeZone {
-                    destination: Zone::Exile,
-                    ..
-                } => saw_exile = true,
-                Effect::CopySpell { .. } => saw_copy = true,
-                Effect::CastFromZone { .. } => {
-                    saw_cast_after_both = saw_exile && saw_copy;
-                    break;
-                }
-                _ => {}
-            }
-            match node.sub_ability.as_deref() {
-                Some(next) => node = next,
-                None => break,
-            }
-        }
-        assert!(
-            saw_cast_after_both,
-            "{name}: reach guard — a prior exile + CopySpell must precede the cast in the same chain (saw_exile={saw_exile}, saw_copy={saw_copy})"
+            (target, *without_paying_mana_cost, *driver, cast.optional),
+            (&expected_target, free, expected_driver, true),
+            "{name}"
         );
     }
 }

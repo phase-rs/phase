@@ -141,7 +141,17 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// and Mages' Contest also require targets (CR 601.2c). Earlier recordings
 /// skipped bidding and cast these spells without targets. `ReplayPlayer`
 /// rejects them at the first changed cast, offer, priority stop, or bid.
-pub const REPLAY_FORMAT_VERSION: u32 = LIFE_AUCTION_FORMAT_VERSION;
+/// Version 25 creates the copy of a card that the same ability exiled, and casts it for its
+/// costs while that ability resolves ("exile … card from your graveyard and copy it. You may
+/// cast the copy", Kaervek, the Punisher; CR 707.12, CR 608.2g). Earlier formats made no copy,
+/// let the exiled card itself be cast later, and asked even when no card had been chosen.
+/// `ReplayPlayer` rejects such a recording at the step that resolves the ability, whatever the
+/// answer was.
+pub const REPLAY_FORMAT_VERSION: u32 = PAID_CARD_COPY_FORMAT_VERSION;
+
+/// First format version in which the copy of a card that the same ability exiled is cast for
+/// its costs during the resolution.
+pub const PAID_CARD_COPY_FORMAT_VERSION: u32 = 25;
 
 /// First format version with life auctions and their targets.
 pub const LIFE_AUCTION_FORMAT_VERSION: u32 = 24;

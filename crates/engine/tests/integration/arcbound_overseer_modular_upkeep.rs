@@ -320,8 +320,8 @@ fn blade_of_the_swarm_cannot_target_a_card_exiled_face_down() {
     assert_eq!(offered_trigger_targets(&mut runner, Some(1)), face_up);
 }
 
-// CR 702.1d + CR 115.1d: only the exile clause's targets are checked; "copy it.
-// You may cast the copy." is a separate misparse.
+// CR 702.1d + CR 115.1d: only the exile clause's targets are checked;
+// `paid_copy_of_an_exiled_card` casts the copy.
 #[test]
 fn jacob_frye_exile_targets_need_freerunning_or_assassin() {
     let mut scenario = GameScenario::new();

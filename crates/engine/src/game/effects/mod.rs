@@ -34495,6 +34495,36 @@ fn synchronous_search_delivery_player(
     ))
 }
 
+/// CR 707.12 + CR 608.2c: resolves `cast`, "You may cast the copy.", after `ability` has copied
+/// the card that this ability exiled. "The copy" is the object that `ability` created, never the
+/// exiled card, which `ability` still has as its target. Without a copy there is nothing to cast,
+/// and only the instructions after the cast are followed.
+#[inline(never)]
+fn resolve_cast_of_exiled_card_copy(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    cast: &ResolvedAbility,
+    effect_context_object: Option<&CostPaidObjectSnapshot>,
+    events: &mut Vec<GameEvent>,
+    events_before: usize,
+    depth: u32,
+) -> Result<ResolutionProgress, EffectError> {
+    let copy = copy_spell::exiled_card_copies(&events[events_before..]).next();
+    let mut next = match copy {
+        Some(copy) => {
+            let mut cast = cast.clone();
+            cast.set_unpinned_targets(vec![TargetRef::Object(copy)]);
+            cast
+        }
+        None => match next_independent_instruction(cast.sub_ability.as_deref()) {
+            Some(later) => later.clone(),
+            None => return Ok(ResolutionProgress::Complete),
+        },
+    };
+    apply_parent_chain_context(&mut next, ability, effect_context_object, state);
+    resolve_ability_chain_step(state, &next, events, depth + 1)
+}
+
 /// One full pass of an ability's resolution chain — the parent effect (with its
 /// `repeat_for` count loop) and the entire `sub_ability` chain. This is one
 /// "process" for the purposes of "repeat this process" (CR 608.2c). Extracted
@@ -40524,6 +40554,16 @@ fn resolve_chain_body(
                 state,
             );
             progress = resolve_ability_chain_step(state, &sub_with_context, events, depth + 1)?;
+        } else if copy_spell::copies_exiled_target_to_cast(ability) {
+            progress = resolve_cast_of_exiled_card_copy(
+                state,
+                ability,
+                sub,
+                effect_context_object.as_ref(),
+                events,
+                events_before,
+                depth,
+            )?;
         } else if !ability.targets.is_empty()
             && (sub.targets.is_empty()
                 || sub
