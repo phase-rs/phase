@@ -7,7 +7,7 @@ import { carryControlGlow } from "../../../animation/controlGlow.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { processRemoteUpdate, undoLastAction } from "../../../game/dispatch.ts";
 import type * as Dispatch from "../../../game/dispatch.ts";
-import { SEAT_COLORS } from "../../../hooks/useSeatColor.ts";
+import { getSeatColor, SEAT_COLORS } from "../../../hooks/useSeatColor.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { buildEngineAdapterMock, mockLocalPosition } from "../../../test/factories/engineAdapterFactory.ts";
@@ -390,6 +390,58 @@ describe("mutate", () => {
     act(() => vi.advanceTimersByTime(150));
     expect(glow()).toBeNull();
   });
+
+  // The control ring always wins: gold shows only where there would be no ring for a change of controller.
+  const seat = (controller: number) => getSeatColor(controller, [1, 2, 0]);
+  const merged = (controller: number) => board(gemrazer.controlledBy(controller)).build();
+  const steps = {
+    merge: () => publish(merged(0), [{ ...merge }]),
+    "control change": () => publish(board(bear.controlledBy(1)).build(), [change(0, 1)]),
+    "merge, then control change in one step": () => publish(merged(1), [{ ...merge }, change(0, 1)]),
+    "control change, then merge in one step": () => publish(merged(1), [change(0, 1), { ...merge }]),
+    "control there and back": () => publish(board(bear).build(), [change(0, 1), change(1, 0)]),
+    "control there and back with a merge": () => publish(merged(0), [change(0, 1), { ...merge }, change(1, 0)]),
+    "merge after control went there and back": () => {
+      publish(board(bear).build(), [change(0, 1), change(1, 0)]);
+      act(() => vi.advanceTimersByTime(50));
+      publish(merged(0), [{ ...merge }]);
+    },
+  };
+  const rings = {
+    no: () => show(board(bear).build()),
+    "the gold": () => {
+      show(board(bear).build());
+      publish(merged(0), [{ ...merge }]);
+    },
+    "the control": () => {
+      show(board(bear.controlledBy(1)).build());
+      publish(board(bear).build(), [change(1, 0)]);
+    },
+  };
+  // "kept" is the ring that was already running; the others are a new one, or none.
+  const expected: Record<keyof typeof steps, Record<keyof typeof rings, "kept" | "none" | "gold" | "seat">> = {
+    merge: { no: "gold", "the gold": "gold", "the control": "kept" },
+    "control change": { no: "seat", "the gold": "seat", "the control": "seat" },
+    "merge, then control change in one step": { no: "seat", "the gold": "seat", "the control": "seat" },
+    "control change, then merge in one step": { no: "seat", "the gold": "seat", "the control": "seat" },
+    "control there and back": { no: "none", "the gold": "kept", "the control": "kept" },
+    "control there and back with a merge": { no: "gold", "the gold": "gold", "the control": "kept" },
+    "merge after control went there and back": { no: "gold", "the gold": "gold", "the control": "kept" },
+  };
+
+  it.each(Object.entries(expected).flatMap(([step, row]) => Object.entries(row).map(([ring, result]) =>
+    ({ step: step as keyof typeof steps, ring: ring as keyof typeof rings, result }))))(
+    "with $ring ring running, $step shows $result", ({ step, ring, result }) => {
+      rings[ring]();
+      const running = glow();
+      expect(running === null).toBe(ring === "no");
+      act(() => vi.advanceTimersByTime(100));
+      steps[step]();
+      if (result === "none") return expect(glow()).toBeNull();
+      if (result === "kept") return expect(glow()).toBe(running);
+      expect(glow()).not.toBe(running);
+      expect(glow()).toHaveStyle({ color: result === "gold" ? "#ffd66e" : seat(1) });
+    });
 
   it.each([
     { kind: "undo", end: () => useGameStore.setState({ pendingUndoId: 1 }) },
