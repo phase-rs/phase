@@ -381,8 +381,14 @@ describe("a drag only adds, and only what is offered", () => {
 
   it("stages nothing on an attacker shown in the battlefield drawer, and the one on the board as ever", () => {
     setupBoard();
-    renderCards();
-    cardEl(ATTACKER_B).setAttribute("data-battlefield-drawer", "1");
+    // As the drawer stands in the page: a panel around its cards.
+    render(
+      <>
+        <PermanentCard objectId={BLOCKER} />
+        <PermanentCard objectId={ATTACKER_A} />
+        <div data-battlefield-drawer="1"><PermanentCard objectId={ATTACKER_B} /></div>
+      </>,
+    );
     dragOnto(ATTACKER_B, "#e2e8f0");
     expect(held(BLOCKER)).toEqual([]);
     dragOnto(ATTACKER_A, "#38bdf8");
