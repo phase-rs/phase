@@ -11566,9 +11566,9 @@ mod tests {
     /// R4g: a Cackling Counterpart token copy of Nicol Bolas, the Ravager is a double-faced
     /// token (CR 707.8a), but his `{4}{U}{B}{R}` ("Exile Nicol Bolas, then return him to the
     /// battlefield transformed under his owner's control.") only exiles it: a token that has
-    /// left the battlefield can't come back onto it (CR 111.8; the Ravager ruling: "It won't
-    /// return to the battlefield at all."). Nothing enters, so a controlled Arisen is no
-    /// duplicate (CR 704.5j).
+    /// left the battlefield can't come back onto it (CR 111.8: "A token that has left the
+    /// battlefield can't move to another zone or come back onto the battlefield."). Nothing
+    /// enters, so a controlled Arisen is no duplicate (CR 704.5j).
     #[test]
     fn a_token_copy_of_nicol_bolas_cannot_return_beside_a_controlled_arisen() {
         let (state, arisen, token) = counterpart_token_board(
