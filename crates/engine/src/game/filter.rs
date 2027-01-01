@@ -5801,8 +5801,10 @@ fn stack_entry_controller_matches(
 /// phased-out exclusion that [`matches_target_filter`] applies at its choke
 /// point. Phasing-in is one of the rare "rules and effects that specifically
 /// mention phased-out permanents," so a mass phase-in must be able to match the
-/// very permanents the choke point normally hides. Every other aspect of the
-/// filter (controller scope, type, etc.) is evaluated exactly as usual.
+/// very permanents the choke point normally hides. The source of an ability still
+/// on the stack is another (CR 113.7a), see [`damage_source_matches_filter`]. Every
+/// other aspect of the filter (controller scope, type, etc.) is evaluated exactly
+/// as usual.
 pub fn matches_target_filter_including_phased_out(
     state: &GameState,
     object_id: ObjectId,
@@ -8727,9 +8729,10 @@ pub(crate) fn damage_source_matches_filter(
             .is_some_and(|object| object.incarnation == incarnation)
     });
     if is_live {
-        // CR 108.4a: a card dealing damage from a graveyard is its owner's, whoever
-        // controlled the permanent it was.
-        return filter_inner_with_lookup(state, source_id, filter, ctx, ControllerLookup::LiveOnly);
+        // CR 702.26d: an object that phased out is still the one dealing the damage. Live
+        // information only (CR 108.4a): a card dealing damage from a graveyard is its
+        // owner's, whoever controlled the permanent it was.
+        return matches_target_filter_including_phased_out(state, source_id, filter, ctx);
     }
     let Some((incarnation, lki)) = source_incarnation.and_then(|incarnation| {
         exit_lki_for_incarnation(state, source_id, incarnation).map(|lki| (incarnation, lki))

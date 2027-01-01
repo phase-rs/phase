@@ -13,6 +13,7 @@ vi.mock("../../../hooks/useGameDispatch", () => ({ useGameDispatch: () => dispat
 
 const PYROMANCER = 10;
 const PENDING_ABILITY = 101;
+const ARCBOND_TRIGGER = 102;
 
 function renderChoice(options: number[]) {
   const waitingFor: WaitingFor = {
@@ -32,6 +33,15 @@ function renderChoice(options: number[]) {
             kind_label: "Activated ability",
             ability_description: "Prodigal Pyromancer deals 1 damage to any target.",
           },
+          [ARCBOND_TRIGGER]: {
+            source_name: "Arcbond",
+            kind_label: "Triggered ability",
+            ability_description: "It deals that much damage to each other creature and each player.",
+          },
+        },
+        departed_damage_source_names: {
+          [PENDING_ABILITY]: "Prodigal Pyromancer",
+          [ARCBOND_TRIGGER]: "Grizzly Bears",
         },
       },
     });
@@ -71,4 +81,15 @@ it("tells the returned card apart from the source that left", () => {
     PYROMANCER,
     PENDING_ABILITY,
   ]);
+});
+
+it("names the creature that another card's ability has deal the damage", () => {
+  renderChoice([PENDING_ABILITY, ARCBOND_TRIGGER]);
+
+  fireEvent.click(screen.getByRole("button", { name: /^Grizzly Bears.*Arcbond.*Triggered ability/ }));
+  expect(dispatch).toHaveBeenCalledWith({
+    type: "ChooseDamageSource",
+    data: { source: ARCBOND_TRIGGER },
+  });
+  expect(screen.getAllByText("Prodigal Pyromancer")).toHaveLength(1);
 });

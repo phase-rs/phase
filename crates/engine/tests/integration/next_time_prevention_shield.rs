@@ -11,7 +11,7 @@
 use std::collections::HashSet;
 
 use engine::game::combat::AttackTarget;
-use engine::game::derived_views::derive_views;
+use engine::game::derived_views::{derive_filtered_views, derive_views};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -1998,6 +1998,144 @@ fn a_source_returned_to_hand_is_chosen_through_its_ability() {
     let events = resolve_top(&mut runner);
     assert_eq!(prevented(&events), 1);
     assert_eq!(runner.life(P0), 20);
+}
+
+/// CR 400.2 + CR 608.2h: two sources that left for the same hand keep their names for the
+/// opponent who chooses between them. The cards in that hand stay hidden.
+#[test]
+fn two_sources_returned_to_hand_are_told_apart_by_name() {
+    let db = shared_card_db().expect("the committed card fixture");
+    let names = ["Prodigal Pyromancer", "Prodigal Sorcerer"];
+    let mut scenario = board();
+    let sources = names.map(|name| scenario.add_real_card(P1, name, Zone::Battlefield, db));
+    let evacuation = scenario.add_real_card(P1, "Evacuation", Zone::Hand, db);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Pay No Heed", true, PAY_NO_HEED)
+        .id();
+    let mut runner = scenario.build();
+    start_main_of(&mut runner, P1);
+    let pending = sources.map(|source| {
+        announce(&mut runner, P1, source);
+        let target = Some(TargetRef::Player(P0));
+        act(&mut runner, GameAction::ChooseTarget { target });
+        runner.state().stack.back().expect("the ability").id
+    });
+    add_mana(&mut runner, P1, ManaType::Blue, 5);
+    runner.cast(evacuation).commit();
+    resolve_top(&mut runner);
+    for source in sources {
+        assert_eq!(zone_of(&runner, source), Zone::Hand);
+    }
+
+    give_priority(&mut runner, P0);
+    runner.cast(spell).commit();
+    resolve_top(&mut runner);
+    let offered = offered_sources(&runner);
+    let seen = filter_state_for_viewer(runner.state(), P0);
+    let views = derive_filtered_views(runner.state(), &seen, Some(P0));
+    for ((name, source), ability) in names.into_iter().zip(sources).zip(pending) {
+        assert!(offered.contains(&ability) && !offered.contains(&source));
+        assert_eq!(views.departed_damage_source_names[&ability], name);
+        assert_eq!(views.stack_entry_details[&ability].source_name, name);
+        assert_eq!(seen.objects[&source].name, "Hidden Card");
+    }
+    choose_source(&mut runner, pending[0]);
+    assert_eq!(prevented(&resolve_top(&mut runner)), 0, "the Sorcerer");
+    assert_eq!(prevented(&resolve_top(&mut runner)), 1, "the Pyromancer");
+    assert_eq!(runner.life(P0), 19);
+}
+
+/// CR 609.7a: "any object referred to by an object on the stack": the creature that Arcbond's
+/// waiting trigger has deal the damage can be chosen once it has died, or has left and come
+/// back (CR 400.7), and is the one that is stopped.
+#[test]
+fn a_departed_creature_that_a_trigger_names_can_be_chosen() {
+    let db = shared_card_db().expect("the committed card fixture");
+    for returned in [false, true] {
+        for chooses_dealer in [true, false] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let name = ["Grizzly Bears", "Hill Giant"][usize::from(returned)];
+            let creature = scenario.add_real_card(P1, name, Zone::Battlefield, db);
+            let other = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+            let [arcbond, shock, cloudshift] = ["Arcbond", "Shock", "Cloudshift"]
+                .map(|name| scenario.add_real_card(P1, name, Zone::Hand, db));
+            let spell = scenario
+                .add_spell_to_hand_from_oracle(P0, "Pay No Heed", true, PAY_NO_HEED)
+                .id();
+            let mut runner = scenario.build();
+            start_main_of(&mut runner, P1);
+            add_mana(&mut runner, P1, ManaType::Red, 4);
+            add_mana(&mut runner, P1, ManaType::White, 1);
+
+            for cast in [arcbond, shock] {
+                runner.cast(cast).target_object(creature).commit();
+                resolve_top(&mut runner);
+            }
+            let trigger = runner.state().stack.back().expect("the trigger").id;
+            if returned {
+                runner.cast(cloudshift).target_object(creature).commit();
+                resolve_top(&mut runner);
+                assert_eq!(zone_of(&runner, creature), Zone::Battlefield);
+            } else {
+                assert_eq!(zone_of(&runner, creature), Zone::Graveyard);
+            }
+
+            give_priority(&mut runner, P0);
+            runner.cast(spell).commit();
+            resolve_top(&mut runner);
+            let offered = offered_sources(&runner);
+            assert!(offered.contains(&trigger));
+            assert_eq!(offered.contains(&creature), returned);
+            assert!(!offered.contains(&arcbond));
+            let seen = filter_state_for_viewer(runner.state(), P0);
+            let views = derive_filtered_views(runner.state(), &seen, Some(P0));
+            assert_eq!(views.departed_damage_source_names[&trigger], name);
+            assert_eq!(views.stack_entry_details[&trigger].source_name, "Arcbond");
+
+            let decoy = if returned { creature } else { other };
+            choose_source(&mut runner, if chooses_dealer { trigger } else { decoy });
+            resolve_top(&mut runner);
+            let dealt = if chooses_dealer { 0 } else { 2 };
+            assert_eq!(runner.life(P0), 20 - dealt as i32);
+            assert_eq!(runner.life(P1), 20 - dealt as i32);
+            assert_eq!(damage_on(&runner, other), dealt);
+        }
+    }
+}
+
+/// CR 702.26d: a source that phases out with its ability on the stack is still the red object
+/// dealing the damage, for a shield against a color and for one against a chosen source.
+#[test]
+fn a_phased_out_source_keeps_its_color() {
+    let db = shared_card_db().expect("the committed card fixture");
+    for (color, left) in [("Red", 20), ("Blue", 19), ("Circle", 20)] {
+        let mut scenario = board();
+        let avacyn = avacyn(&mut scenario);
+        let circle = circle_red(&mut scenario);
+        let pyromancer = scenario.add_real_card(P1, "Prodigal Pyromancer", Zone::Battlefield, db);
+        let slip_out = scenario.add_real_card(P1, "Slip Out the Back", Zone::Hand, db);
+        let mut runner = scenario.build();
+        start_main_of(&mut runner, P1);
+        announce(&mut runner, P1, pyromancer);
+        let target = Some(TargetRef::Player(P0));
+        act(&mut runner, GameAction::ChooseTarget { target });
+        add_mana(&mut runner, P1, ManaType::Blue, 1);
+        runner.cast(slip_out).target_object(pyromancer).commit();
+        resolve_top(&mut runner);
+        assert!(runner.state().objects[&pyromancer].is_phased_out());
+
+        if color == "Circle" {
+            shield_against(&mut runner, circle, 1, pyromancer);
+        } else {
+            activate_avacyn(&mut runner, avacyn, 1, TargetRef::Player(P0));
+            resolve_top(&mut runner);
+            choose_color(&mut runner, color);
+        }
+        let events = resolve_top(&mut runner);
+        assert_eq!(prevented(&events) == 1, left == 20, "{color}");
+        assert_eq!(runner.life(P0), left, "{color}");
+    }
 }
 
 /// CR 111.7 + CR 609.7a: a token that has ceased to exist can still be chosen. There is no

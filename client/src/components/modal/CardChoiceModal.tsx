@@ -1487,8 +1487,16 @@ function CopyOrderChoiceModal({ choices }: { choices: ObjectId[] }) {
 }
 
 // One spell or ability on the stack, described by the engine, for a choice that
-// names stack entries.
-function StackEntryButton({ id, onChoose }: { id: ObjectId; onChoose: () => void }) {
+// names stack entries. `name` is what the entry stands for, if not its own source.
+function StackEntryButton({
+  id,
+  name,
+  onChoose,
+}: {
+  id: ObjectId;
+  name?: string;
+  onChoose: () => void;
+}) {
   const { t } = useTranslation("game");
   const { contextLabels } = useTriggerContext(t);
   const derived = useGameStore((s) => s.gameState?.derived);
@@ -1504,7 +1512,8 @@ function StackEntryButton({ id, onChoose }: { id: ObjectId; onChoose: () => void
       })}
       onClick={onChoose}
     >
-      <span>{row?.source_name || t("cardChoice.spellCopyOrder.unknownEntry")}</span>
+      <span>{name || row?.source_name || t("cardChoice.spellCopyOrder.unknownEntry")}</span>
+      {name && row && name !== row.source_name && <span className="text-sm">{row.source_name}</span>}
       {row && <span className="text-xs">
         {live?.ability_kind ? formatStackAbilityKind(live.ability_kind, t) : row.kind_label}
       </span>}
@@ -3849,6 +3858,7 @@ function DamageSourceModal({ data }: { data: DamageSourceChoice["data"] }) {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
+  const departedNames = useGameStore((s) => s.gameState?.derived?.departed_damage_source_names);
   const hoverProps = useInspectHoverProps();
 
   if (!objects) return null;
@@ -3862,8 +3872,12 @@ function DamageSourceModal({ data }: { data: DamageSourceChoice["data"] }) {
         {data.options.map((id, index) => {
           const choose = () => dispatch({ type: "ChooseDamageSource", data: { source: id } });
           const obj = objects[id];
-          // The departed source of an ability on the stack: no card is that object any more.
-          if (!obj) return <StackEntryButton key={id} id={id} onChoose={choose} />;
+          // A departed source, through an ability on the stack: no card is that object any more.
+          if (!obj) {
+            return (
+              <StackEntryButton key={id} id={id} name={departedNames?.[id]} onChoose={choose} />
+            );
+          }
           return (
             <motion.button
               key={id}

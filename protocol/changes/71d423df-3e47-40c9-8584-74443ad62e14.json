@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "The chosen damage source records which object of its id was chosen, and an ability on the stack can stand for its departed source in the choice."
+  "reason": "The chosen damage source records which object of its id was chosen, an ability on the stack can stand for the departed source that deals its damage in the choice, and the derived views name those sources."
 }

@@ -36,6 +36,7 @@ use crate::game::combat_damage::{
     normal_assignment_total, ExcessRoute,
 };
 use crate::game::effects::become_copy::definition_retains_activated_this_ability;
+use crate::game::effects::choose_damage_source::departed_damage_source_options;
 use crate::game::effects::deal_damage::CombatDamageForecast;
 use crate::game::effects::token::materialize_catalog_token_payload;
 use crate::game::filter::{exit_lki_for_incarnation, matches_target_filter, FilterContext};
@@ -3110,6 +3111,14 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub departed_copy_order_details: HashMap<ObjectId, DepartedCopyOrderDisplay>,
 
+    /// CR 609.7a + CR 608.2h: the last name of each source that the open damage source
+    /// choice offers through an ability on the stack, keyed by that ability's id. The
+    /// ability may be another card's ("that creature ... deals that much damage"). Read
+    /// from the authoritative state, since a viewer's state forgets what a card now in a
+    /// hidden zone was; it was public when it left.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub departed_damage_source_names: BTreeMap<ObjectId, String>,
+
     /// CR 701.20a: the cards each stack entry keeps revealed ("If revealing a
     /// card causes a triggered ability to trigger, the card remains revealed
     /// until that triggered ability leaves the stack"), by name, keyed by the
@@ -5102,7 +5111,8 @@ fn derive_views_with_authority(
     // (no spells/abilities in flight).
     if !state.stack.is_empty() {
         views.stack_display_groups = stack_display_groups(state);
-        views.stack_entry_details = stack_entry_details(state);
+        views.stack_entry_details = stack_entry_details(state, authority);
+        views.departed_damage_source_names = departed_damage_source_names(authority);
     }
     views.stack_revealed_cards = stack_revealed_card_names(state);
     views.public_pile_back_catalog_names =
@@ -6593,16 +6603,35 @@ fn departed_copy_order_details(
         .collect()
 }
 
-fn stack_entry_details(state: &GameState) -> HashMap<ObjectId, StackEntryDisplay> {
-    state
-        .stack
-        .iter()
-        .map(|entry| (entry.id, stack_entry_detail(state, entry)))
+fn departed_damage_source_names(authority: &GameState) -> BTreeMap<ObjectId, String> {
+    let WaitingFor::DamageSourceChoice { options, .. } = &authority.waiting_for else {
+        return BTreeMap::new();
+    };
+    departed_damage_source_options(authority, options)
+        .into_iter()
+        .filter_map(|(option, source)| {
+            Some((option, departed_name(authority, source)?.to_string()))
+        })
         .collect()
 }
 
-fn stack_entry_detail(state: &GameState, entry: &StackEntry) -> StackEntryDisplay {
-    let source = stack_row_source(state, entry);
+fn stack_entry_details(
+    state: &GameState,
+    authority: &GameState,
+) -> HashMap<ObjectId, StackEntryDisplay> {
+    state
+        .stack
+        .iter()
+        .map(|entry| (entry.id, stack_entry_detail(state, authority, entry)))
+        .collect()
+}
+
+fn stack_entry_detail(
+    state: &GameState,
+    authority: &GameState,
+    entry: &StackEntry,
+) -> StackEntryDisplay {
+    let source = stack_row_source(state, authority, entry);
     let effective_ability = effective_stack_ability(state, entry);
     let (kind_label, ability_kind, ability_description) = match &entry.kind {
         StackEntryKind::Spell { ability, .. } => (
@@ -6914,7 +6943,7 @@ fn choice_source(state: &GameState, filtered: &GameState) -> Option<ChoiceSource
     if matches!(&entry.kind, StackEntryKind::ActivatedAbility { .. }) {
         super::filter::name_value(&state.objects.get(&asking)?.name)?;
     }
-    let source = stack_row_source(filtered, entry);
+    let source = stack_row_source(filtered, state, entry);
     // CR 400.7 + CR 113.7a: a successor cannot stand in for the original source.
     match &entry.kind {
         StackEntryKind::TriggeredAbility {
@@ -6959,23 +6988,40 @@ impl StackRowSource<'_> {
     }
 }
 
-/// CR 113.7a + CR 608.2h: the name an activated ability's source last had, once that object
-/// has left and its card may be a new object (CR 400.7) or no longer exist (a token). `None`
-/// while it is still there, where the exit left no record, and for a nameless source.
-fn departed_activated_source_name<'a>(state: &'a GameState, entry: &StackEntry) -> Option<&'a str> {
-    let StackEntryKind::ActivatedAbility { ability, .. } = &entry.kind else {
-        return None;
-    };
-    let source = ObjectIncarnationRef::of(entry.source_id, ability.announced_source_incarnation?);
-    if source.is_current(state) {
+/// CR 608.2h: the name `source` last had, once that object has left and its card may be a
+/// new object (CR 400.7) or no longer exist (a token). `None` while it is still there, where
+/// the exit left no record, and for a nameless source. The name was public when it left, but
+/// a viewer's state no longer has it once the card is hidden, so `authority` answers.
+fn departed_name(authority: &GameState, source: ObjectIncarnationRef) -> Option<&str> {
+    if source.is_current(authority) {
         return None;
     }
-    exit_lki_for_incarnation(state, source.object_id, source.incarnation)
+    exit_lki_for_incarnation(authority, source.object_id, source.incarnation)
         .map(|lki| lki.name.as_str())
         .filter(|name| !name.is_empty())
 }
 
-fn stack_row_source<'a>(state: &'a GameState, entry: &StackEntry) -> StackRowSource<'a> {
+/// CR 113.7a: [`departed_name`] of an activated ability's source. A triggered ability keeps
+/// its source's name itself.
+fn departed_activated_source_name<'a>(
+    authority: &'a GameState,
+    entry: &StackEntry,
+) -> Option<&'a str> {
+    let StackEntryKind::ActivatedAbility { ability, .. } = &entry.kind else {
+        return None;
+    };
+    let incarnation = ability.announced_source_incarnation?;
+    departed_name(
+        authority,
+        ObjectIncarnationRef::of(entry.source_id, incarnation),
+    )
+}
+
+fn stack_row_source<'a>(
+    state: &'a GameState,
+    authority: &'a GameState,
+    entry: &StackEntry,
+) -> StackRowSource<'a> {
     let mut live = None;
     let live_art = |object| {
         (
@@ -7021,7 +7067,7 @@ fn stack_row_source<'a>(state: &'a GameState, entry: &StackEntry) -> StackRowSou
         | StackEntryKind::KeywordAction { .. }
         | StackEntryKind::CombatDamage { .. } => {
             live = state.objects.get(&entry.source_id);
-            let name = departed_activated_source_name(state, entry)
+            let name = departed_activated_source_name(authority, entry)
                 .or_else(|| live.map(|object| object.name.as_str()));
             // The card's art goes only with the name it has now.
             let (printing, printed_ref) = live

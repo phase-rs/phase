@@ -5572,6 +5572,11 @@ export interface DerivedViews {
     Pick<StackEntryDisplay, "source_name" | "kind_label" | "ability_description">
   >;
   /**
+   * CR 609.7a: the last name of each departed source that the open damage source
+   * choice offers through an ability on the stack, keyed by that ability's id.
+   */
+  departed_damage_source_names?: Record<string, string>;
+  /**
    * CR 701.20a: the card names each stack entry keeps revealed, keyed by stack
    * entry id. Engine-authored and deliberately unindexed (CR 401.2): a revealed
    * card that sits in a library stays a hidden object, so this is the only

@@ -22,6 +22,7 @@ use crate::game::quantity::{
     resolve_quantity_with_targets_and_recipient, resolve_quantity_with_targets_slice,
 };
 use crate::game::replacement::{self, ReplacementResult};
+use crate::game::targeting::StackTriggerContext;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     names_resolution_chosen_recipient, quantity_expr_uses_recipient, AwaitedDamageRecipient,
@@ -44,8 +45,8 @@ use crate::types::game_state::{
     prevented_shares, CombatPreventionTally, DamageIntercept, DamageRecord, DistributionScope,
     DrainStatus, EventLosses, GameState, HeldBatchRider, PendingContinuation,
     PendingDamagePostCounter, PendingLifelinkGain, PendingPlayerScopeSacrificeCompletion,
-    PreventedDamageEntry, ReplacementChoiceKind, ResidentDrainPolicy, RiderTiming, StackEntryKind,
-    TriggerSourceRead, WaitingFor,
+    PreventedDamageEntry, ReplacementChoiceKind, ResidentDrainPolicy, RiderTiming, StackEntry,
+    StackEntryKind, TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::{DamageDeliveryOwnerId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, KeywordKind, MatchedProtectionQuality};
@@ -8294,6 +8295,21 @@ fn single_damage_source(
     ability: &ResolvedAbility,
     damage_source: Option<DamageSource>,
 ) -> Option<DamageContext> {
+    single_damage_source_for_event(
+        state,
+        ability,
+        damage_source,
+        state.current_trigger_event.as_ref(),
+    )
+}
+
+/// [`single_damage_source`] for an ability whose trigger event is `trigger_event`.
+fn single_damage_source_for_event(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    damage_source: Option<DamageSource>,
+    trigger_event: Option<&GameEvent>,
+) -> Option<DamageContext> {
     match damage_source {
         // CR 120.1 + CR 608.2b: "Target creature deals damage..." — the chosen
         // subject is the damage source, not the ability source. No subject
@@ -8305,9 +8321,7 @@ fn single_damage_source(
         // deals damage..." inside a triggered ability binds the damage source to the
         // triggering event object, pinning its event incarnation for departed-source LKI.
         Some(DamageSource::TriggeringSource) => Some(
-            state
-                .current_trigger_event
-                .as_ref()
+            trigger_event
                 .and_then(|event| {
                     let id = crate::game::targeting::extract_source_from_event(event)?;
                     let pinned = crate::game::targeting::event_context_incarnation(
@@ -8333,9 +8347,7 @@ fn single_damage_source(
         // event incarnation for departed-source LKI (e.g., Pain for All when the
         // damaged creature dies from lethal damage before the trigger resolves).
         Some(DamageSource::EventTarget) => Some(
-            state
-                .current_trigger_event
-                .as_ref()
+            trigger_event
                 .and_then(|event| {
                     let id = crate::game::targeting::extract_target_object_from_event(event)?;
                     let pinned = crate::game::targeting::event_target_incarnation_for_state(
@@ -8369,6 +8381,57 @@ fn single_damage_source(
             unreachable!("EachTarget handled by resolve_each_target_power_damage")
         }
     }
+}
+
+/// CR 609.7a + CR 608.2h: the objects that will deal the damage of `entry`, an ability waiting
+/// on the stack, each as the incarnation its damage carries (CR 400.7). One that its trigger
+/// event or an earlier instruction names ("it deals that much damage", Arcbond) comes first.
+/// The ability's own source is left out where only such objects deal damage. A target that
+/// deals damage is a permanent, or deals none once it has left (CR 608.2b).
+pub(super) fn waiting_damage_sources(
+    state: &GameState,
+    entry: &StackEntry,
+) -> Vec<ObjectIncarnationRef> {
+    fn reference(context: DamageContext) -> Option<ObjectIncarnationRef> {
+        let incarnation = context.source_incarnation?;
+        Some(ObjectIncarnationRef::of(context.source_id, incarnation))
+    }
+    fn collect_named(
+        state: &GameState,
+        node: &ResolvedAbility,
+        event: Option<&GameEvent>,
+        named: &mut Vec<ObjectIncarnationRef>,
+    ) {
+        match named_damage_dealer(&node.effect) {
+            Some(
+                dealer @ Some(
+                    DamageSource::TriggeringSource
+                    | DamageSource::EventTarget
+                    | DamageSource::Referent { .. },
+                ),
+            ) => named.extend(
+                single_damage_source_for_event(state, node, dealer, event).and_then(reference),
+            ),
+            Some(None | Some(DamageSource::Target | DamageSource::EachTarget)) | None => {}
+        }
+        for (_, child) in node.child_links() {
+            collect_named(state, child, event, named);
+        }
+    }
+
+    let Some(ability) = entry.ability() else {
+        return Vec::new();
+    };
+    let event = StackTriggerContext::for_entry(state, entry).event;
+    let mut sources = Vec::new();
+    collect_named(state, ability, event, &mut sources);
+    let own_source_deals = crate::game::triggers::any_reachable_link(ability, &|node| {
+        named_damage_dealer(&node.effect) == Some(None)
+    });
+    if own_source_deals || sources.is_empty() {
+        sources.extend(reference(damage_context_from_ability(state, ability)));
+    }
+    sources
 }
 
 /// Candidate generation and resolution-time ranking each own one prompt
