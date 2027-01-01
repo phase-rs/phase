@@ -69,6 +69,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "arcane heist",
     "ash barrens",
     "bake into a pie",
+    "bebop & rocksteady",
     "bloodthirster",
     "breeches, brazen plunderer",
     "case of the gateway express",
