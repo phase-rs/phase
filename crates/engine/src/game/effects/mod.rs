@@ -99,6 +99,7 @@ mod arrange_library_top;
 pub mod arrange_planar_deck;
 pub mod attach;
 pub mod attractions;
+pub(crate) mod auction;
 pub mod awaken;
 pub mod become_blocked;
 pub mod become_copy;
@@ -8231,6 +8232,7 @@ pub(super) fn waits_for_instruction_choice(waiting_for: &WaitingFor) -> bool {
             ..
         }
         | WaitingFor::PairChoice { .. }
+        | WaitingFor::AuctionBid { .. }
         // CR 608.2c: the "if you win" rider reads the result after the contest settles.
         | WaitingFor::PhysicalContest { .. }
         | WaitingFor::TimeTravelChoice { .. }
@@ -8758,6 +8760,7 @@ fn effect_enters_battlefield(effect: &Effect) -> bool {
         | Effect::LoseAllPlayerCounters { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -9426,6 +9429,7 @@ impl MovedObjectsSource {
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -9916,6 +9920,7 @@ fn effect_may_name_moved_objects(effect: &Effect, source: MovedObjectsSource) ->
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -10357,6 +10362,7 @@ fn node_with_entry_modifications(
         | Effect::PayCost { .. }
         | Effect::PhaseIn { .. }
         | Effect::PhaseOut { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Planeswalk
         | Effect::Populate
@@ -12973,6 +12979,7 @@ fn audit_later_instruction(effect: &Effect) -> LaterInstructionAudit<'_> {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -14198,6 +14205,7 @@ fn effect_fields_read_filter_population(
                     .is_some_and(|(filter, _)| has_filter(filter))
         }
         Effect::Discover { player, .. } => has_filter(player),
+        Effect::BidLife { bidders, .. } => has_player(bidders),
         Effect::PhysicalContest { contestant, .. } => has_filter(contestant),
         Effect::Heist { target, .. } => has_filter(target),
         Effect::PutAtLibraryPosition {
@@ -18881,6 +18889,9 @@ fn resolve_effect_node(
                 },
             })
         }
+        Effect::BidLife { bidders, opening } => {
+            auction::resolve(state, ability, bidders, *opening, events)
+        }
         Effect::Clash => {
             let clash = clash::resolve(state, ability, events)?;
             Ok(finish_clash_resolution(state, ability, clash))
@@ -19097,6 +19108,9 @@ fn resolve_legacy_effect(
         Effect::EndTheTurn => end_the_turn::resolve(state, ability, events),
         Effect::EndCombatPhase => end_combat_phase::resolve(state, ability, events),
         Effect::Populate => populate::resolve(state, ability, events),
+        Effect::BidLife { .. } => {
+            unreachable!("native auction dispatch precedes the legacy adapter")
+        }
         Effect::Clash => unreachable!("native Clash dispatch precedes the legacy adapter"),
         Effect::DealDamage { .. }
         | Effect::DamageAll { .. }
@@ -23845,6 +23859,7 @@ fn drive_empty_reciprocal_producer(
                 purpose: ZoneOpponentChooserPurpose::BindReciprocalConsume,
                 outside_game_subset: None,
                 suspended_vote: None,
+                suspended_auction: None,
             });
             return Ok(Some(ResolutionProgress::Waiting));
         }
