@@ -14,6 +14,7 @@ use engine::game::life_safety::{preview_candidate_life_safety, CandidateLifeSafe
 use engine::game::mana_abilities;
 use engine::game::object_reads::Reader;
 use engine::game::quantity::resolve_quantity;
+use engine::game::replacement::{replace_event, ReplacementResult};
 #[cfg(test)]
 use engine::game::scenario::GameScenario;
 #[cfg(test)]
@@ -37,6 +38,7 @@ use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, WardCost};
 use engine::types::phase::Phase;
+use engine::types::proposed_event::ProposedEvent;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 
@@ -581,6 +583,75 @@ fn legendary_entrant_name(source: &GameObject, face: EntryFace) -> Option<&str> 
         .then_some(name)
 }
 
+/// The face a card moving itself onto the battlefield enters with (CR 712.11a).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReturnFace {
+    /// Front face up (CR 712.11).
+    FrontUp,
+    /// Put onto the battlefield "transformed": back face up.
+    BackUp,
+}
+
+/// How a legend-rule entrant reaches the battlefield, as far as
+/// [`card_move_still_enters`] reads it.
+///
+/// CR 614.6 + CR 614.12: a card moving itself onto the battlefield is the entry the
+/// engine's replacement pipeline can send elsewhere; a cast (CR 608.3a: the spell's
+/// permanent, with its cast provenance), a token copy, a transform in place and an
+/// exile-then-return are not read here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntrantArrival {
+    /// The source card itself moves from its current zone to the battlefield.
+    CardMove(ReturnFace),
+    /// Any other entrant: counted as it enters.
+    Unprobed,
+}
+
+/// CR 704.5j: the legendary permanent a candidate adds, by name, and how it arrives.
+#[derive(Debug, Clone, Copy)]
+struct LegendEntrant<'a> {
+    name: &'a str,
+    arrival: EntrantArrival,
+}
+
+/// The arrival of the entrant `effect` puts onto the battlefield with `face` up: a
+/// `ChangeZone` reported as [`EntryFace::Current`] or [`EntryFace::Back`] is the
+/// off-battlefield self-return arm of [`own_permanent_entry`], the card's own move.
+fn entrant_arrival(effect: &Effect, face: EntryFace) -> EntrantArrival {
+    if !matches!(effect, Effect::ChangeZone { .. }) {
+        return EntrantArrival::Unprobed;
+    }
+    match face {
+        EntryFace::Current => EntrantArrival::CardMove(ReturnFace::FrontUp),
+        EntryFace::Back => EntrantArrival::CardMove(ReturnFace::BackUp),
+        EntryFace::Transformed | EntryFace::ReturnedTransformed => EntrantArrival::Unprobed,
+    }
+}
+
+/// CR 614.6 + CR 614.12: whether `source` still enters the battlefield when its own
+/// ability moves it there with `face` up. The engine's replacement pipeline reads the
+/// entry as the permanent would exist on the battlefield (a transformed entry's back
+/// face) and applies every replacement that applies, on a copy of the state, as
+/// `combat_ai::zone_after_death` does. A replaced entry that ends anywhere else never
+/// happens (Containment Priest: "If a nontoken creature would enter and it wasn't
+/// cast, exile it instead."). An entry the pipeline would leave to a player's choice
+/// (CR 616.1) is still counted.
+fn card_move_still_enters(state: &GameState, source: &GameObject, face: ReturnFace) -> bool {
+    let mut entry =
+        ProposedEvent::zone_change(source.id, source.zone, Zone::Battlefield, Some(source.id));
+    if let ProposedEvent::ZoneChange {
+        enter_transformed, ..
+    } = &mut entry
+    {
+        *enter_transformed = matches!(face, ReturnFace::BackUp);
+    }
+    match replace_event(&mut state.clone(), entry, &mut Vec::new()) {
+        ReplacementResult::Execute(ProposedEvent::ZoneChange { to, .. }) => to == Zone::Battlefield,
+        ReplacementResult::Prevented => false,
+        ReplacementResult::Execute(_) | ReplacementResult::NeedsChoice(_) => true,
+    }
+}
+
 /// CR 704.5j: the name of the legendary permanent this candidate puts onto the
 /// battlefield, or `None` when the candidate adds no legendary permanent built
 /// from its source. The name and supertype are read from the face that enters
@@ -604,30 +675,40 @@ fn legendary_entrant_name(source: &GameObject, face: EntryFace) -> Option<&str> 
 fn legend_rule_entrant<'a>(
     ctx: &PolicyContext<'a>,
     activated: Option<(&AbilityDefinition, &[&Effect])>,
-) -> Option<&'a str> {
+) -> Option<LegendEntrant<'a>> {
     let source = ctx.source_object()?;
     match &ctx.candidate.action {
-        GameAction::CastSpell { .. } => legendary_entrant_name(source, EntryFace::Current),
+        GameAction::CastSpell { .. } => {
+            legendary_entrant_name(source, EntryFace::Current).map(|name| LegendEntrant {
+                name,
+                arrival: EntrantArrival::Unprobed,
+            })
+        }
         GameAction::ActivateAbility { .. } => {
             let (ability, effects) = activated?;
             effects
                 .iter()
                 .copied()
-                .find_map(|effect| match own_permanent_entry(effect, source)? {
-                    // CR 608.2c: "Then if …, transform ~" or an "Otherwise" leg may not
-                    // happen, so a self-transform is judged only in the unconditional
-                    // chain, on a node with no condition of its own.
-                    EntryFace::Transformed => {
-                        unconditional_node(ability, effect).map(|_| EntryFace::Transformed)
-                    }
-                    EntryFace::ReturnedTransformed => {
-                        let node = unconditional_node(ability, effect)?;
-                        (source.owner == ctx.ai_player && returns_its_source(ability, node))
-                            .then_some(EntryFace::ReturnedTransformed)
-                    }
-                    face @ (EntryFace::Current | EntryFace::Back) => Some(face),
+                .find_map(|effect| {
+                    let face = match own_permanent_entry(effect, source)? {
+                        // CR 608.2c: "Then if …, transform ~" or an "Otherwise" leg may not
+                        // happen, so a self-transform is judged only in the unconditional
+                        // chain, on a node with no condition of its own.
+                        EntryFace::Transformed => {
+                            unconditional_node(ability, effect).map(|_| EntryFace::Transformed)
+                        }
+                        EntryFace::ReturnedTransformed => {
+                            let node = unconditional_node(ability, effect)?;
+                            (source.owner == ctx.ai_player && returns_its_source(ability, node))
+                                .then_some(EntryFace::ReturnedTransformed)
+                        }
+                        face @ (EntryFace::Current | EntryFace::Back) => Some(face),
+                    }?;
+                    Some((face, entrant_arrival(effect, face)))
                 })
-                .and_then(|face| legendary_entrant_name(source, face))
+                .and_then(|(face, arrival)| {
+                    legendary_entrant_name(source, face).map(|name| LegendEntrant { name, arrival })
+                })
         }
         GameAction::PassPriority
         | GameAction::ChooseMeldPair { .. }
@@ -1192,7 +1273,7 @@ fn score_pre_cast(ctx: &PolicyContext<'_>, whiff: Option<BurnWhiff>) -> f64 {
     // enumeration) and its root effects are walked once; the copy check and the
     // entrant share both. A source with no legendary face skips the lookup
     // (`has_a_legendary_face`).
-    let compared_name = ctx
+    let compared = ctx
         .source_object()
         .filter(|source| has_a_legendary_face(source))
         .and_then(|source| {
@@ -1206,26 +1287,35 @@ fn score_pre_cast(ctx: &PolicyContext<'_>, whiff: Option<BurnWhiff>) -> f64 {
                     .card_types
                     .supertypes
                     .contains(&Supertype::Legendary)
-                    .then_some(source.name.as_str())
+                    .then_some(LegendEntrant {
+                        name: source.name.as_str(),
+                        arrival: EntrantArrival::Unprobed,
+                    })
             } else {
                 legend_rule_entrant(ctx, shared)
             }
         });
-    let legend_penalty = compared_name
-        .and_then(|name| {
-            ctx.state
-                .battlefield_phased_in_ids()
-                .into_iter()
-                .any(|id| {
-                    ctx.state.objects.get(&id).is_some_and(|o| {
-                        o.controller == ctx.ai_player
-                            && o.card_types.supertypes.contains(&Supertype::Legendary)
-                            && o.name == name
-                    }) && !engine::game::sba::legend_rule_exempt(ctx.state, id)
-                })
-                .then_some(ctx.penalties().wasted_cast_penalty)
+    // CR 614.6: a card's own move that collides is then read through the engine's
+    // replacement pipeline (`card_move_still_enters`); an entry a replacement sends
+    // elsewhere never happens, so it adds no duplicate. The read runs only after the
+    // scan has found a same-name partner.
+    let legend_penalty = compared
+        .filter(|entrant| {
+            ctx.state.battlefield_phased_in_ids().into_iter().any(|id| {
+                ctx.state.objects.get(&id).is_some_and(|o| {
+                    o.controller == ctx.ai_player
+                        && o.card_types.supertypes.contains(&Supertype::Legendary)
+                        && o.name == entrant.name
+                }) && !engine::game::sba::legend_rule_exempt(ctx.state, id)
+            })
         })
-        .unwrap_or(0.0);
+        .filter(|entrant| match entrant.arrival {
+            EntrantArrival::CardMove(face) => ctx
+                .source_object()
+                .is_some_and(|source| card_move_still_enters(ctx.state, source, face)),
+            EntrantArrival::Unprobed => true,
+        })
+        .map_or(0.0, |_| ctx.penalties().wasted_cast_penalty);
 
     let effects = ctx.effects();
 
@@ -11754,8 +11844,10 @@ mod tests {
     }
 
     /// A legend `oracle` card on P0's battlefield (when `controls_one`) and in P0's graveyard,
-    /// with `mana` floating: the AntiSelfHarm delta of the engine's offer of the graveyard
-    /// card's graveyard-zone activation, and the scaled legend penalty.
+    /// with `mana` floating and, when `opposing` names one, that real card on P1's
+    /// battlefield: the AntiSelfHarm delta of the engine's offer of the graveyard card's
+    /// graveyard-zone activation, and the scaled legend penalty.
+    #[allow(clippy::too_many_arguments)]
     fn graveyard_legend_activation_delta(
         name: &str,
         (power, toughness): (i32, i32),
@@ -11763,9 +11855,14 @@ mod tests {
         oracle: &str,
         mana: &[ManaType],
         controls_one: bool,
+        opposing: Option<&str>,
         pick: impl Fn(&AbilityDefinition) -> bool,
     ) -> (f64, f64) {
+        let db = crate::test_support::shared_integration_card_db();
         let (state, graveyard_card) = legend_priority_state(mana, |scenario| {
+            if let Some(opposing) = opposing {
+                scenario.add_real_card(PlayerId(1), opposing, Zone::Battlefield, db);
+            }
             if controls_one {
                 scenario
                     .add_creature(PlayerId(0), name, power, toughness)
@@ -11800,12 +11897,32 @@ mod tests {
                 TRI_SENTINEL,
                 &[ManaType::Colorless; 7],
                 controls_one,
+                None,
                 |a| is_root_change_zone_self(a, Zone::Battlefield, false),
             )
         };
         let (duplicate, penalty) = unearth(true);
         assert_close(duplicate, penalty, "unearthing a duplicate legend");
         assert_eq!(unearth(false).0, 0.0, "unearthing the only Tri-Sentinel");
+    }
+
+    /// T5: the R5b unearth under an opposing Containment Priest ("If a nontoken creature would
+    /// enter and it wasn't cast, exile it instead."). The graveyard card was not cast, so the
+    /// entry is replaced and never happens (CR 614.6): no second Tri-Sentinel enters.
+    #[test]
+    fn unearthing_a_controlled_legend_under_an_opposing_containment_priest_is_not_a_duplicate() {
+        let (delta, penalty) = graveyard_legend_activation_delta(
+            "Tri-Sentinel, Act of Vengeance",
+            (7, 7),
+            &["Flying", "Menace", "Trample", "Unearth"],
+            TRI_SENTINEL,
+            &[ManaType::Colorless; 7],
+            true,
+            Some("Containment Priest"),
+            |a| is_root_change_zone_self(a, Zone::Battlefield, false),
+        );
+        assert!(penalty < 0.0, "the legend penalty is live on this board");
+        assert_eq!(delta, 0.0, "the unearthed Tri-Sentinel is exiled instead");
     }
 
     /// R6: embalming Temmet makes a legendary token copy of it (CR 702.128a + CR 707.2).
@@ -11825,6 +11942,7 @@ mod tests {
                     ManaType::Colorless,
                 ],
                 controls_one,
+                None,
                 |a| {
                     matches!(
                         &*a.effect,
@@ -11841,11 +11959,57 @@ mod tests {
         assert_eq!(embalm(false).0, 0.0, "embalming the only Temmet");
     }
 
+    /// T6: the R6 embalm under an opposing Containment Priest ("If a nontoken creature would
+    /// enter and it wasn't cast, exile it instead."). An Embalm token is a token
+    /// (CR 702.128a), so Priest does not apply and the token copy still collides (CR 704.5j).
+    #[test]
+    fn embalming_a_controlled_legend_under_an_opposing_containment_priest_is_still_penalised() {
+        let (delta, penalty) = graveyard_legend_activation_delta(
+            "Temmet, Vizier of Naktamun",
+            (2, 2),
+            &["Embalm"],
+            TEMMET,
+            &[
+                ManaType::White,
+                ManaType::Blue,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+            ],
+            true,
+            Some("Containment Priest"),
+            |a| {
+                matches!(
+                    &*a.effect,
+                    Effect::CopyTokenOf {
+                        target: TargetFilter::SelfRef,
+                        ..
+                    }
+                )
+            },
+        );
+        assert_close(delta, penalty, "embalming Temmet under Containment Priest");
+    }
+
     /// R10: real Garland, Knight of Cornelia in P0's graveyard with {3}{B}{B}{R}{R} floating, a
     /// second real Garland on P0's battlefield (transformed to Chaos, the Endless when
     /// `chaos`), and the AntiSelfHarm delta of the engine's offer of the graveyard Garland's
     /// return, with the scaled legend penalty.
     fn garland_return_delta(chaos: bool) -> (f64, f64) {
+        let (state, _, _, candidate) = garland_return_board(chaos, None);
+        (
+            anti_self_harm_registry_delta(&state, &candidate),
+            scaled_legend_penalty(&state),
+        )
+    }
+
+    /// The R10 board, with the real `opposing` card on P1's battlefield when it names one:
+    /// the state, the graveyard Garland, its return's activation index, and the engine's
+    /// offer of that return.
+    fn garland_return_board(
+        chaos: bool,
+        opposing: Option<&str>,
+    ) -> (GameState, ObjectId, usize, CandidateAction) {
         let db = crate::test_support::shared_integration_card_db();
         let (mut state, (garland, battlefield)) = legend_priority_state(
             &[
@@ -11870,6 +12034,9 @@ mod tests {
                     Zone::Graveyard,
                     db,
                 );
+                if let Some(opposing) = opposing {
+                    scenario.add_real_card(PlayerId(1), opposing, Zone::Battlefield, db);
+                }
                 (garland, battlefield)
             },
         );
@@ -11903,10 +12070,37 @@ mod tests {
                 && is_root_change_zone_self(a, Zone::Battlefield, true)
         });
         let candidate = offered_activation(&state, garland, index);
-        (
-            anti_self_harm_registry_delta(&state, &candidate),
-            scaled_legend_penalty(&state),
-        )
+        (state, garland, index, candidate)
+    }
+
+    /// The battlefield objects named `name` in `state`.
+    fn battlefield_named(state: &GameState, name: &str) -> Vec<ObjectId> {
+        state
+            .battlefield
+            .iter()
+            .copied()
+            .filter(|id| state.objects[id].name == name)
+            .collect()
+    }
+
+    /// CR 704.5j: the engine asks P0 which legend named `name` to keep, among `expected`.
+    fn assert_choose_legend(state: &GameState, name: &str, expected: &[ObjectId]) {
+        let WaitingFor::ChooseLegend {
+            player,
+            legend_name,
+            candidates,
+        } = &state.waiting_for
+        else {
+            panic!(
+                "the legend rule asks which {name} to keep: {:?}",
+                state.waiting_for
+            );
+        };
+        assert_eq!(*player, PlayerId(0));
+        assert_eq!(legend_name, name);
+        for id in expected {
+            assert!(candidates.contains(id), "{id:?} is a legend-rule candidate");
+        }
     }
 
     /// R10a: Garland returns transformed, back face up as the legendary Chaos, the Endless
@@ -11916,6 +12110,92 @@ mod tests {
         let (delta, penalty) = garland_return_delta(true);
         assert!(delta < 0.0, "the transformed return is penalised");
         assert_close(delta, penalty, "Garland returning beside Chaos");
+        // The engine's own resolution: Garland enters as Chaos beside the other Chaos, and the
+        // legend rule asks P0 which to keep (CR 704.5j).
+        let (state, garland, index, _) = garland_return_board(true, None);
+        let mut runner = GameRunner::from_state(state);
+        let outcome = runner.activate(garland, index).resolve();
+        assert_eq!(outcome.zone_of(garland), Zone::Battlefield);
+        assert_eq!(outcome.state().objects[&garland].name, "Chaos, the Endless");
+        let chaos = battlefield_named(outcome.state(), "Chaos, the Endless");
+        assert_eq!(chaos.len(), 2, "two Chaos are on the battlefield");
+        assert_choose_legend(outcome.state(), "Chaos, the Endless", &chaos);
+    }
+
+    /// T1: the R10a return under an opposing Containment Priest ("If a nontoken creature would
+    /// enter and it wasn't cast, exile it instead."). The graveyard Garland was not cast, and
+    /// the entry is read as the Chaos that would enter (CR 614.12), so it is exiled instead:
+    /// the entry never happens (CR 614.6) and no second Chaos enters.
+    #[test]
+    fn returning_garland_transformed_under_an_opposing_containment_priest_is_not_a_duplicate() {
+        let (state, garland, index, candidate) =
+            garland_return_board(true, Some("Containment Priest"));
+        assert!(scaled_legend_penalty(&state) < 0.0);
+        assert_eq!(
+            anti_self_harm_registry_delta(&state, &candidate),
+            0.0,
+            "the returning Garland is exiled instead"
+        );
+        let mut runner = GameRunner::from_state(state);
+        let outcome = runner.activate(garland, index).resolve();
+        assert_eq!(outcome.zone_of(garland), Zone::Exile);
+        assert_eq!(
+            battlefield_named(outcome.state(), "Chaos, the Endless").len(),
+            1,
+            "only the Chaos already there is on the battlefield"
+        );
+        assert!(matches!(
+            outcome.final_waiting_for(),
+            WaitingFor::Priority { .. }
+        ));
+    }
+
+    /// T3: the R10a return under an opposing Thalia, Heretic Cathar ("Creatures and nonbasic
+    /// lands your opponents control enter tapped."). That replacement modifies the entry
+    /// (CR 614.1d) and Chaos still enters, so the collision stands (CR 704.5j).
+    #[test]
+    fn an_opposing_thalia_taps_garland_but_the_return_is_still_a_duplicate() {
+        let (state, garland, index, candidate) =
+            garland_return_board(true, Some("Thalia, Heretic Cathar"));
+        assert_close(
+            anti_self_harm_registry_delta(&state, &candidate),
+            scaled_legend_penalty(&state),
+            "Garland returning tapped beside Chaos",
+        );
+        let mut runner = GameRunner::from_state(state);
+        let outcome = runner.activate(garland, index).resolve();
+        assert_eq!(outcome.zone_of(garland), Zone::Battlefield);
+        assert!(outcome.state().objects[&garland].tapped, "Thalia taps it");
+        let chaos = battlefield_named(outcome.state(), "Chaos, the Endless");
+        assert_eq!(chaos.len(), 2);
+        assert_choose_legend(outcome.state(), "Chaos, the Endless", &chaos);
+    }
+
+    /// T4: casting Garland beside a controlled Garland under an opposing Containment Priest.
+    /// Priest "won't affect any creatures that were cast" (its ruling), so the spell's
+    /// permanent enters (CR 608.3a) and collides (CR 704.5j).
+    #[test]
+    fn casting_garland_under_an_opposing_containment_priest_is_still_penalised() {
+        let db = crate::test_support::shared_integration_card_db();
+        let (state, hand) = legend_priority_state(&[ManaType::Black, ManaType::Red], |scenario| {
+            scenario.add_real_card(
+                PlayerId(0),
+                "Garland, Knight of Cornelia",
+                Zone::Battlefield,
+                db,
+            );
+            scenario.add_real_card(PlayerId(1), "Containment Priest", Zone::Battlefield, db);
+            scenario.add_real_card(PlayerId(0), "Garland, Knight of Cornelia", Zone::Hand, db)
+        });
+        let candidate = offered_candidate(
+            &state,
+            |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == hand),
+        );
+        assert_close(
+            anti_self_harm_registry_delta(&state, &candidate),
+            scaled_legend_penalty(&state),
+            "casting a second Garland under Containment Priest",
+        );
     }
 
     /// R10b: the same return beside a front-face Garland: Chaos, the Endless enters under a
