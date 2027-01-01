@@ -112,26 +112,39 @@ fn x_of_zero_changes_nothing() {
 /// creature that enters later in the turn keeps its printed size.
 #[test]
 fn a_creature_entering_later_is_unaffected() {
-    let mut board = board(2);
-    let _ = board.runner.cast(board.fallout).x(2).resolve();
-    let late = engine::game::zones::create_object(
-        board.runner.state_mut(),
-        engine::types::identifiers::CardId(0),
-        P1,
-        "Late".to_string(),
-        Zone::Battlefield,
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        [ManaType::Black; 4]
+            .into_iter()
+            .chain([ManaType::Green; 4])
+            .map(|mana| ManaUnit::new(mana, ObjectId(0), false, vec![]))
+            .collect(),
     );
-    {
-        let object = board.runner.state_mut().objects.get_mut(&late).unwrap();
-        object.base_card_types.core_types = vec![engine::types::card_type::CoreType::Creature];
-        object.card_types = object.base_card_types.clone();
-        object.set_copiable_base_power(Some(4));
-        object.set_copiable_base_toughness(Some(4));
-    }
-    engine::game::layers::evaluate_layers(board.runner.state_mut());
+    let dreadmaw = scenario
+        .add_creature(P1, "Colossal Dreadmaw", 6, 6)
+        .trample()
+        .id();
+    let baloth = scenario
+        .add_creature_to_hand(P0, "Rumbling Baloth", 4, 4)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}{G}{G}"))
+        .id();
+    let fallout = scenario
+        .add_spell_to_hand_from_oracle(P0, "Nuclear Fallout", false, NUCLEAR_FALLOUT)
+        .with_mana_cost(parse_mtgjson_mana_cost("{X}{B}{B}"))
+        .id();
 
-    assert_eq!(pt(&board.runner, late), (Some(4), Some(4)));
-    assert_eq!(pt(&board.runner, board.large), (Some(2), Some(2)));
+    let mut runner = scenario.build();
+    let _ = runner.cast(fallout).x(2).resolve();
+    assert_eq!(pt(&runner, dreadmaw), (Some(2), Some(2)));
+
+    runner
+        .cast(baloth)
+        .resolve()
+        .assert_zone(&[baloth], Zone::Battlefield);
+    assert_eq!(pt(&runner, baloth), (Some(4), Some(4)));
+    assert_eq!(pt(&runner, dreadmaw), (Some(2), Some(2)));
 }
 
 /// CR 514.2: "until end of turn" ends in the cleanup step; the rad counters stay.
