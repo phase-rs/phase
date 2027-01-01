@@ -5245,13 +5245,16 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
 
     const start = adapter.initializeGame();
     await secondSetupEntered.promise;
-    const guest1Setup = (await guest1.getSentMessages()).find(
+    const setupFor = async (guest: typeof guest1) => (await guest.getSentMessages()).find(
       (message) => (message as { type?: string }).type === "game_setup",
-    ) as { state: GameState; events: GameEvent[] } | undefined;
-    expect(guest1Setup).toMatchObject({
+    );
+    // No guest hears of the game until every guest's first view has been read.
+    expect(await setupFor(guest1)).toBeUndefined();
+    releaseSecondSetup.resolve();
+    await vi.waitFor(async () => expect(await setupFor(guest1)).toMatchObject({
       state: { label: "initial-viewer-1" },
       events: [initialEvent],
-    });
+    }));
 
     (mockSubmitAction as unknown as { mockResolvedValueOnce: (value: unknown) => void }).mockResolvedValueOnce({
       events: [actionEvent],
@@ -5266,7 +5269,6 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(mockSubmitAction).toHaveBeenCalledWith({ type: "PassPriority" }, 1);
     viewerState = postActionState;
 
-    releaseSecondSetup.resolve();
     await Promise.all([start, guestAction]);
 
     const guest2Messages = await guest2.getSentMessages();
@@ -5279,8 +5281,8 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(setupIndex).toBeGreaterThanOrEqual(0);
     expect(updateIndex).toBeGreaterThan(setupIndex);
     expect(guest2Messages[setupIndex]).toMatchObject({
-      state: { label: "post-action-viewer-2" },
-      events: [],
+      state: { label: "initial-viewer-2" },
+      events: [initialEvent],
     });
     expect(guest2Messages[setupIndex]).not.toHaveProperty("logEntries");
     expect(guest2Messages[updateIndex]).toMatchObject({
