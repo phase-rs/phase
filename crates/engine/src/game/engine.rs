@@ -30605,29 +30605,38 @@ mod resolving_carrier_settle_tests {
             let state = runner.state_mut();
             let mut losses = Vec::new();
             for _ in 0..8 {
-                let WaitingFor::Priority { player } = state.waiting_for else {
-                    panic!(
-                        "unexpected wait before Vision Skeins resolves: {:?}",
-                        state.waiting_for
-                    );
-                };
                 // CR 805.5b (F8-class driver): one seat's pass never passes for the
                 // team, so each beat passes the next unpassed member of the
                 // holding team — re-passing the parked holder would stall the
                 // window and Vision Skeins would never resolve.
-                let seat = crate::game::topology::next_team_passer(state, player);
+                let (seat, action) = match &state.waiting_for {
+                    WaitingFor::Priority { player } => (
+                        crate::game::topology::next_team_passer(state, *player),
+                        GameAction::PassPriority,
+                    ),
+                    // CR 805.6a: each team draws in seat order.
+                    WaitingFor::NamedChoice {
+                        player, options, ..
+                    } => (
+                        *player,
+                        GameAction::ChooseOption {
+                            choice: options[0].clone(),
+                        },
+                    ),
+                    other => panic!("unexpected wait before Vision Skeins resolves: {other:?}"),
+                };
                 let raw = super::apply_action_boundary_core(
                     state,
                     seat,
                     seat,
-                    GameAction::PassPriority,
+                    action,
                     None,
                     true,
                     super::AnswerJournal::Record,
                 )
                 .expect("normal priority pass reaches the production action boundary");
                 let parked = match &raw.result.waiting_for {
-                    WaitingFor::Priority { .. } => false,
+                    WaitingFor::Priority { .. } | WaitingFor::NamedChoice { .. } => false,
                     WaitingFor::ReplacementChoice {
                         player, candidates, ..
                     } => {
@@ -30671,11 +30680,24 @@ mod resolving_carrier_settle_tests {
                 event,
                 GameEvent::ZoneChanged { object_id, to: Zone::Hand, .. } if *object_id == imp
             )));
-            losses.extend(answer.events.iter().filter_map(|event| match event {
-                GameEvent::PlayerLost { player_id, .. } => Some(*player_id),
-                _ => None,
-            }));
-            assert_eq!(losses, [P0, P1]);
+            let mut lost = |events: &[GameEvent]| {
+                losses.extend(events.iter().filter_map(|event| match event {
+                    GameEvent::PlayerLost { player_id, .. } => Some(*player_id),
+                    _ => None,
+                }));
+                losses.clone()
+            };
+            let mut all_lost = lost(&answer.events);
+            // After P1's dredge the other team still orders its draws, and the loss waits.
+            if chooser == P1 {
+                assert!(all_lost.is_empty());
+                assert!(state.players.iter().all(|seat| !seat.is_eliminated));
+                let choice = GameAction::ChooseOption {
+                    choice: p2.0.to_string(),
+                };
+                all_lost = lost(&super::apply(state, p2, choice).expect("P2's team").events);
+            }
+            assert_eq!(all_lost, [P0, P1]);
             assert!(state.players[0].is_eliminated && state.players[1].is_eliminated);
             assert!(!state.players[2].is_eliminated && !state.players[3].is_eliminated);
             assert!(
