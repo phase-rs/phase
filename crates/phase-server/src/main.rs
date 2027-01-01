@@ -8664,9 +8664,10 @@ fn a_seat_still_in_has_lapsed(
 /// decides ([`grace_terminal_winner`], under `rules`), read under the game
 /// lease that builds the terminal's artifact, so the terminal is the lapse's
 /// durable record. Each such game is marked ([`GameSession::terminal_write`])
-/// until its attempt is over, so a return into it waits, holding nothing. A
-/// lifetime bound to a server-hosted tournament that the store no longer holds
-/// active, with no terminal, is recorded for its rehost.
+/// until its attempt is over, so a Full reconnect into it waits, holding
+/// nothing; the draft's own attach does not read the mark. A lifetime bound to a
+/// server-hosted tournament that the store no longer holds active, with no
+/// terminal, is recorded for its rehost.
 async fn prepare_disconnect_terminals(
     state: &SharedState,
     game_db: &SharedGameDb,
@@ -48332,7 +48333,7 @@ mod issue_4548_full_create_tests {
         .await;
     }
 
-    /// A return into a marked game waits, and is let in once the sending half of the mark drops without a result.
+    /// A return into a marked game waits without holding it, waits again on a newer mark, and is let in once no mark is left.
     #[tokio::test]
     async fn a_dropped_mark_wakes_the_waiting_return() {
         let (url, server, _dir, app) = spawn_full_mode_server().await;
@@ -48360,8 +48361,25 @@ mod issue_4548_full_create_tests {
                 .await
                 .expect("the return waits on the mark");
 
+            // A newer mark, set before the return takes the game again.
+            let (rewriting, pending) = tokio::sync::watch::channel(());
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                lock_session(&app.sessions, &room.code),
+            )
+            .await
+            .expect("the waiting return holds nothing")
+            .unwrap()
+            .terminal_write = Some(pending);
             drop(writing);
+            let queued_again = app.context.socket_hooks.arm_reconnect_queued();
             queued.release.notify_one();
+            tokio::time::timeout(Duration::from_secs(20), queued_again.entered.notified())
+                .await
+                .expect("the return waits on the newer mark");
+
+            drop(rewriting);
+            queued_again.release.notify_one();
             let ServerMessage::GameStarted { your_player, .. } =
                 settled_reply(&mut returning).await
             else {
