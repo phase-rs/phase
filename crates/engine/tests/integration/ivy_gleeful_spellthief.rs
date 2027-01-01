@@ -7,7 +7,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{CopyRetargetPermission, Effect, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
-use engine::types::events::{GameEvent, PlayerActionKind};
+use engine::types::events::{GameEvent, PlayerActionKind, StackResolutionOutcome};
 use engine::types::game_state::{
     AutoMayChoice, CastingVariant, MayTriggerAutoChoiceScope, PersistedGameState,
     PersistedRestoreFinalization, StackEntryKind, WaitingFor,
@@ -127,6 +127,79 @@ fn growth(staffs: usize) -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId)
     r.cast(spell).target_object(bears).commit();
     offer(&mut r, ivy);
     (r, ivy, spell, bears, drake)
+}
+
+// CR 603.3b: P1's Ivy trigger resolves before P0's Cowardice trigger for Wind Drake.
+#[test]
+fn ivy_copy_triggers_cowardice() {
+    let db = shared_card_db().unwrap();
+    let (mut s, ivy, drake) = board(P1);
+    let cowardice = s.add_real_card(P0, "Cowardice", Zone::Battlefield, db);
+    let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    let mut r = s.build();
+    r.cast(growth).target_object(drake).commit();
+    let stack = &r.state().stack;
+    assert_eq!(stack.len(), 3);
+    assert_eq!(stack[1].source_id, cowardice);
+    let original_trigger = stack[1].id;
+    assert_eq!((stack[2].source_id, stack[2].controller), (ivy, P1));
+    r.resolve_top();
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::OptionalEffectChoice { player: P1, source_id, .. } if source_id == ivy)
+    );
+    let events = r
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap()
+        .events;
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+    let copies: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::SpellCopied {
+                object_id,
+                original_id,
+                controller: P1,
+                ..
+            } if *original_id == growth => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    let [copy] = copies[..] else {
+        panic!("expected one Growth copy")
+    };
+    assert_eq!(targets(&r, copy), [TargetRef::Object(ivy)]);
+    let stack = &r.state().stack;
+    assert_eq!(stack.len(), 4);
+    assert_eq!(
+        [stack[0].id, stack[1].id, stack[2].id],
+        [growth, original_trigger, copy]
+    );
+    assert_eq!(stack[3].source_id, cowardice);
+    assert!(matches!(
+        &stack[3].kind,
+        StackEntryKind::TriggeredAbility {
+            trigger_event: Some(GameEvent::BecomesTarget {
+                source_id, target: TargetRef::Object(id), ..
+            }),
+            ..
+        } if *source_id == copy && *id == ivy
+    ));
+    r.resolve_top();
+    assert!(r.state().players[1].hand.contains(&ivy));
+    assert_eq!(r.state().stack.back().unwrap().id, copy);
+    // CR 608.2b: The copy loses its only target.
+    let mut resolved = Vec::new();
+    for _ in 0..3 {
+        resolved.extend(r.pass_holding_team().unwrap());
+    }
+    assert!(resolved.iter().any(|e| matches!(
+        e,
+        GameEvent::StackResolved {
+            object_id,
+            outcome: StackResolutionOutcome::AllTargetsIllegal,
+        } if *object_id == copy
+    )));
+    finish(&mut r);
 }
 
 // CR 707.10: The trigger controller owns the copy and the original is unchanged.
@@ -577,7 +650,7 @@ fn mutate_checks_copy_owner() {
             refused(&mut r, ivy, spell);
         }
         merge(&mut r, P1, spell, drake);
-        // The popped spell settles at the next priority boundary.
+        // CR 500.2: the merge settled the spell, so these passes end the main phase.
         for _ in 0..3 {
             r.pass_holding_team().unwrap();
         }
