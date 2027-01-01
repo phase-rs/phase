@@ -1426,6 +1426,9 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             FilterProp::Targets { filter } => {
                 parts.push(format!("targets {}", fmt_target(filter)));
             }
+            FilterProp::CastWithManaFrom { filter } => {
+                parts.push(format!("cast with mana from {}", fmt_target(filter)));
+            }
             FilterProp::Named { name } => parts.push(format!("named \"{name}\"")),
             FilterProp::IsChosenColor { chosen_by } => parts.push(
                 match chosen_by {

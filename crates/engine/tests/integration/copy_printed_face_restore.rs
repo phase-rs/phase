@@ -552,7 +552,7 @@ fn mutate_pre_stamp_reload_splits_into_the_original_cards() {
             side: MergeSide::Top,
         })
         .unwrap();
-    // The stack is already empty, but the popped spell still needs settlement.
+    // CR 500.2: the merge settled the spell, so these passes end the main phase.
     runner.act(GameAction::PassPriority).unwrap();
     runner.act(GameAction::PassPriority).unwrap();
     assert_settled(&runner);

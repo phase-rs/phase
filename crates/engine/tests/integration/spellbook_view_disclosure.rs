@@ -209,7 +209,7 @@ fn mutate_over(runner: &mut GameRunner, gemrazer: ObjectId, target: ObjectId) {
             side: MergeSide::Top,
         })
         .unwrap();
-    // The stack is already empty, but the popped spell still needs settlement.
+    // CR 500.2: the merge settled the spell, so these passes end the main phase.
     runner.act(GameAction::PassPriority).unwrap();
     runner.act(GameAction::PassPriority).unwrap();
     assert!(matches!(

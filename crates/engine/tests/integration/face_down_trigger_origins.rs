@@ -1243,8 +1243,7 @@ fn face_down_pile(side: MergeSide) -> (Board, ObjectId) {
         .act(GameAction::ChooseMutateMergeSide { side })
         .expect("choose the side");
     board.settle();
-    // A save right after the choice is refused for another reason: the spell is
-    // still recorded as resolving until a player passes priority.
+    // CR 608.3d: the merge settled the spell, so the save would load without this pass too.
     board.runner.pass_holding_team().expect("priority passes");
     assert_eq!(board.state().objects[&token].merged_components.len(), 2);
     (board, token)
