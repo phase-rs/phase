@@ -30,7 +30,7 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::log::{GameLogEntry, LogSegment};
+use engine::types::log::{GameLogEntry, LogCategory, LogSegment};
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::{PlayerCounterKind, PlayerId};
@@ -1629,29 +1629,37 @@ fn player_hits(events: &[GameEvent]) -> Vec<(ObjectId, PlayerId, u32, bool)> {
         .collect()
 }
 
-fn life_and_damage_rows(entries: &[GameLogEntry]) -> impl Iterator<Item = &[LogSegment]> {
-    entries.iter().filter_map(|entry| {
-        let segments = entry.segments.as_slice();
-        // The verb and unit, not the amount, target, or suffix, select candidate rows.
-        match segments {
-            [_, LogSegment::Text(verb), _, LogSegment::Text(unit), ..]
-                if (matches!(verb.as_str(), " loses " | " gains ") && unit == " life")
-                    || (verb == " deals "
-                        && matches!(unit.as_str(), " damage to " | " combat damage to "))
-                    || (verb == " is dealt " && unit == " combat damage by ")
-                    || matches!(unit.as_str(), " poison counter" | " poison counters") =>
-            {
-                Some(segments)
-            }
-            // DamagePrevented puts the unit immediately after the amount.
-            [_, LogSegment::Text(unit), ..] if unit == " damage to " => Some(segments),
-            _ => None,
+fn life_and_damage_row(entry: &GameLogEntry) -> Option<&[LogSegment]> {
+    let segments = entry.segments.as_slice();
+    // The verb and unit, not the amount, target, or suffix, select candidate rows.
+    match segments {
+        [_, LogSegment::Text(verb), _, LogSegment::Text(unit), ..]
+            if (matches!(verb.as_str(), " loses " | " gains ") && unit == " life")
+                || (verb == " deals "
+                    && matches!(unit.as_str(), " damage to " | " combat damage to "))
+                || (verb == " is dealt " && unit == " combat damage by ")
+                || matches!(unit.as_str(), " poison counter" | " poison counters") =>
+        {
+            Some(segments)
         }
-    })
+        // DamagePrevented puts the unit immediately after the amount.
+        [_, LogSegment::Text(unit), ..] if unit == " damage to " => Some(segments),
+        _ => None,
+    }
 }
 
 fn assert_life_and_damage_rows(result: &ActionResult, expected: &[Vec<LogSegment>]) {
-    let actual: Vec<_> = life_and_damage_rows(&result.log_entries).collect();
+    assert_exact_log_rows(
+        result.log_entries.iter().filter_map(life_and_damage_row),
+        expected,
+    );
+}
+
+fn assert_exact_log_rows<'a>(
+    actual: impl Iterator<Item = &'a [LogSegment]>,
+    expected: &[Vec<LogSegment>],
+) {
+    let actual: Vec<_> = actual.collect();
     assert_eq!(
         actual.len(),
         expected.len(),
@@ -1678,8 +1686,17 @@ fn assert_life_and_damage_rows(result: &ActionResult, expected: &[Vec<LogSegment
 }
 
 fn assert_damage_spell_rows(result: &ActionResult, expected: &[Vec<LogSegment>]) {
-    assert_life_and_damage_rows(result, expected);
+    let life_rows = result
+        .log_entries
+        .iter()
+        .filter(|entry| entry.category == LogCategory::Life)
+        .map(|entry| entry.segments.as_slice());
+    assert_exact_log_rows(life_rows, expected);
     for entry in &result.log_entries {
+        assert!(
+            entry.category == LogCategory::Life || life_and_damage_row(entry).is_none(),
+            "unexpected life/damage row outside the Life category: {entry:?}"
+        );
         if entry
             .segments
             .iter()
