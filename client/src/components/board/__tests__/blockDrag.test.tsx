@@ -104,6 +104,7 @@ function setupBoard(options: {
     blockSubmissionOffer: null,
     combatClickHandler: null,
     flexEditMode: false,
+    helpSheetOpen: false,
   });
   seedBlockRooms(options.rooms ?? { [BLOCKER]: [2, 1] });
 }
@@ -659,6 +660,7 @@ describe("the pick after a drag", () => {
     "a new offer": { end: () => useGameStore.setState({ rewindCount: 1 }), gone: true },
     "an Undo request": { end: () => useGameStore.setState({ pendingUndoId: 1 }) },
     "layout edit": { end: () => useUiStore.setState({ flexEditMode: true }) },
+    "the help sheet": { end: () => useUiStore.getState().setHelpSheetOpen(true) },
     "Reset Blocks": { end: () => useUiStore.setState({ blockerAssignments: new Map(), pendingBlocker: null }), gone: true },
     "a staged block": { end: () => release(window, 200), staged: true },
   };
@@ -698,6 +700,10 @@ describe("a card that moves under a still pointer", () => {
   const BLUE = "#38bdf8";
   const GREY = "#e2e8f0";
   let under: Element | null = null;
+  const popup = document.createElement("div");
+  // Marked as the real marker popup is: its arrival wakes no measuring of the board.
+  popup.setAttribute("data-arrow-overlay", "");
+  afterEach(() => popup.remove());
 
   /** A drag from the blocker, held still on the first attacker with its line blue. */
   async function aim() {
@@ -716,7 +722,7 @@ describe("a card that moves under a still pointer", () => {
   it.each([
     // Nothing tells the drag: each frame asks what is under the pointer.
     { name: "the card scrolled, laid out or animated away", takes: () => null },
-    { name: "a popup opened over the point", takes: () => document.body.appendChild(document.createElement("div")) },
+    { name: "a popup opened over the point", takes: () => document.body.appendChild(popup) },
   ])("greys the line after $name, and the release stages nothing", async ({ takes }) => {
     await aim();
     under = takes();
@@ -787,6 +793,12 @@ describe("a card that moves under a still pointer", () => {
       under = cardEl(ATTACKER_A);
       act(() => { move(window, 202); });
       expect(step()).toBe(1);
+      // A move greys the line while a frame is planned: that frame asks nothing.
+      under = null;
+      act(() => { move(window, 203); });
+      expect(step()).toBe(0);
+      under = cardEl(ATTACKER_A);
+      act(() => { move(window, 202); });
       act(() => { release(window, 202); });
       expect(step()).toBe(0);
     } finally {
@@ -1140,6 +1152,16 @@ describe("presses and pointers that never drag", () => {
       name: "layout edit on and off",
       close: () => useUiStore.setState({ flexEditMode: true }),
       reopen: () => useUiStore.setState({ flexEditMode: false }),
+    },
+    {
+      name: "the help sheet opened and shut",
+      close: () => useUiStore.getState().setHelpSheetOpen(true),
+      reopen: () => useUiStore.getState().setHelpSheetOpen(false),
+    },
+    {
+      name: "a lost capture",
+      close: () => window.dispatchEvent(new PointerEvent("lostpointercapture", { pointerId: 1, pointerType: "mouse" })),
+      reopen: () => {},
     },
   ])("$name while the button is down ends the press's chance to drag", ({ close, reopen }) => {
     setupBoard();

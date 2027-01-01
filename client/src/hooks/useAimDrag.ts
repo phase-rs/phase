@@ -78,6 +78,8 @@ export function useAimDrag(options: AimOptions) {
     let check: number | null = null;
     const recheck = () => {
       check = null;
+      // A move since the frame was planned may have greyed the line.
+      if (!accepted(shown)) return;
       if (latest.current.accepts(pointer) === shown) watch();
       else { shown = null; setLine({ from, to: pointer, valid: false }); }
     };

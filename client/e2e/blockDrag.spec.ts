@@ -270,6 +270,15 @@ for (const seats of [2, 4]) {
 
     const from = await centreOf(page, BEARS);
     const to = await centreOf(page, LIONS);
+    // Capture lost before the drag starts: the press ends, and no later move of it starts one.
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 1, from.y);
+    await card(page, BEARS).evaluate((element) => element.releasePointerCapture(1));
+    await page.mouse.move(to.x, to.y, { steps: 12 });
+    await expect(pickPrompt(page)).toHaveCount(0);
+    await page.mouse.up();
+
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
     await page.mouse.move(to.x, to.y, { steps: 12 });

@@ -45,7 +45,7 @@ function blockTargetAt(point: AimPoint, blocker: ObjectId): ObjectId | null {
 /** Whether a press or a drag made under `offer` may still act on the board. */
 function boardOpen(ui: ReturnType<typeof useUiStore.getState>, offer: BlockOffer): boolean {
   return ui.blockOffer === offer && isLiveBlockOffer(offer) && !ui.debugInteractionMode && !ui.flexEditMode
-    && !blockOfferIsSubmitting(offer);
+    && !ui.helpSheetOpen && !blockOfferIsSubmitting(offer);
 }
 
 interface BlockDragProps {
@@ -105,13 +105,17 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
       unsubscribe();
       window.removeEventListener("keydown", escape, true);
       window.removeEventListener("blur", end);
+      window.removeEventListener("lostpointercapture", lost, true);
       document.removeEventListener("visibilitychange", end);
     };
     const escape = (key: KeyboardEvent) => { if (key.key === "Escape") end(); };
+    const press = event.pointerId;
+    const lost = (e: PointerEvent) => { if (e.pointerId === press) end(); };
     const unsubscribe = useUiStore.subscribe((ui) => { if (!boardOpen(ui, offer)) end(); });
     waiting.current = end;
     window.addEventListener("keydown", escape, true);
     window.addEventListener("blur", end);
+    window.addEventListener("lostpointercapture", lost, true);
     document.addEventListener("visibilitychange", end);
 
     const start = (move: ReactPointerEvent): boolean => {
