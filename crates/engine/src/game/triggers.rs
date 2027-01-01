@@ -17021,6 +17021,7 @@ pub(crate) fn seed_event_referent_pins(
                 | Effect::ExileFromTopUntil { .. }
                 | Effect::RevealUntil { .. }
                 | Effect::Discover { .. }
+                | Effect::BidLife { .. }
                 | Effect::PhysicalContest { .. }
                 | Effect::Heist { .. }
                 | Effect::HeistExile

@@ -2901,6 +2901,7 @@ fn list_slot_verb(kind: EffectKind) -> EffectKind {
         | EffectKind::ExileFaceDownPile
         | EffectKind::RevealUntil
         | EffectKind::Discover
+        | EffectKind::BidLife
         | EffectKind::PhysicalContest
         | EffectKind::Heist
         | EffectKind::HeistExile

@@ -1429,6 +1429,7 @@ fn is_census_publisher(effect: &Effect) -> bool {
         | Effect::GivePlayerCounter { .. }
         | Effect::LoseAllPlayerCounters { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
