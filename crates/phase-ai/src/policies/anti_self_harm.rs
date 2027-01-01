@@ -40,6 +40,7 @@ use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 
+use crate::ability_chain::{collect_scoped_nodes, AbilityScope};
 use crate::card_value::intrinsic_value;
 use crate::cast_facts::{collect_definition_effects, collect_definition_effects_with, ModeWalk};
 use crate::damage_reflection::opponent_creature_reflection_penalty;
@@ -555,6 +556,10 @@ enum EntryFace {
     /// CR 701.27a + CR 701.27c: the battlefield source itself, turned over by the
     /// ability so its other face is up: the same permanent, under that face's name.
     Transformed,
+    /// CR 400.7 + CR 712.11a: the battlefield source, exiled by the ability and
+    /// returned to the battlefield transformed: a new object, back face up, under
+    /// its owner's control (the parse drops "under its owner's control").
+    ReturnedTransformed,
 }
 
 /// CR 704.5j: the name of the legendary permanent `source` enters as with `face` up,
@@ -565,7 +570,7 @@ enum EntryFace {
 fn legendary_entrant_name(source: &GameObject, face: EntryFace) -> Option<&str> {
     let (name, card_types) = match face {
         EntryFace::Current => (source.name.as_str(), &source.card_types),
-        EntryFace::Back | EntryFace::Transformed => source
+        EntryFace::Back | EntryFace::Transformed | EntryFace::ReturnedTransformed => source
             .back_face
             .as_ref()
             .map(|back| (back.name.as_str(), &back.card_types))?,
@@ -591,6 +596,10 @@ fn legendary_entrant_name(source: &GameObject, face: EntryFace) -> Option<&str> 
 /// - An activation that transforms its own battlefield source (CR 701.27a) makes
 ///   the source show its other face. That face is the entrant when the transform
 ///   is unconditional (CR 608.2c).
+/// - An activation that exiles its battlefield source and returns it transformed
+///   puts a new object onto the battlefield back face up (CR 400.7 + CR 712.11a),
+///   under its owner's control. Its back face is the AI's entrant when the return
+///   is unconditional (CR 608.2c), returns the source, and the AI owns the source.
 fn legend_rule_entrant<'a>(ctx: &PolicyContext<'a>) -> Option<&'a str> {
     let source = ctx.source_object()?;
     match &ctx.candidate.action {
@@ -605,6 +614,11 @@ fn legend_rule_entrant<'a>(ctx: &PolicyContext<'a>) -> Option<&'a str> {
                     // chain, on a node with no condition of its own.
                     EntryFace::Transformed => {
                         unconditional_node(&ability, effect).map(|_| EntryFace::Transformed)
+                    }
+                    EntryFace::ReturnedTransformed => {
+                        let node = unconditional_node(&ability, effect)?;
+                        (source.owner == ctx.ai_player && returns_its_source(&ability, node))
+                            .then_some(EntryFace::ReturnedTransformed)
                     }
                     face @ (EntryFace::Current | EntryFace::Back) => Some(face),
                 })
@@ -757,21 +771,70 @@ fn legend_rule_entrant<'a>(ctx: &PolicyContext<'a>) -> Option<&'a str> {
     }
 }
 
+/// CR 608.2c: whether the return-transformed `node`, a node of `ability`'s
+/// unconditional chain, returns the ability's source. A `SelfRef` return names the
+/// source. A `ParentTarget` return ("then return him") names what its parent node
+/// acted on, so it is the source when that parent, also in the unconditional
+/// chain with no condition of its own, exiles the source.
+fn returns_its_source(ability: &AbilityDefinition, node: &AbilityDefinition) -> bool {
+    if !matches!(
+        &*node.effect,
+        Effect::ChangeZone {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ) {
+        return true;
+    }
+    collect_scoped_nodes(ability, AbilityScope::Unconditional)
+        .into_iter()
+        .find(|parent| {
+            parent
+                .sub_ability
+                .as_deref()
+                .is_some_and(|sub| std::ptr::eq(sub, node))
+        })
+        .is_some_and(|parent| {
+            parent.condition.is_none()
+                && matches!(
+                    &*parent.effect,
+                    Effect::ChangeZone {
+                        destination: Zone::Exile,
+                        target: TargetFilter::SelfRef,
+                        ..
+                    }
+                )
+        })
+}
+
 /// The face of `source` that `effect`, in an ability of `source`, puts onto the
 /// battlefield under the ability's controller as a permanent built from `source`
 /// (the card itself, or a token copy of it), or the face it turns its battlefield
-/// source to (a self-transform), or `None` when it does neither.
+/// source to (a self-transform), or `None` when it does neither. A battlefield
+/// source's return transformed is reported as [`EntryFace::ReturnedTransformed`];
+/// [`legend_rule_entrant`] decides whether it returns the source, under the AI.
 fn own_permanent_entry(effect: &Effect, source: &GameObject) -> Option<EntryFace> {
     match effect {
+        // CR 400.7 + CR 712.11a: a battlefield source exiled and returned
+        // transformed ("Exile ~, then return it/him to the battlefield transformed")
+        // is a new object that enters back face up, so its back face's name can
+        // match a legend the AI already controls. A `ParentTarget` return is the
+        // source only when its parent exiled the source (`returns_its_source`).
+        Effect::ChangeZone {
+            destination: Zone::Battlefield,
+            target: TargetFilter::SelfRef | TargetFilter::ParentTarget,
+            enters_under: None,
+            enter_transformed: true,
+            ..
+        } if source.zone == Zone::Battlefield => Some(EntryFace::ReturnedTransformed),
         // CR 702.84a: Unearth / graveyard self-return puts the card onto the
         // battlefield, under the ability's controller (CR 110.2a). A battlefield
-        // source's return is a new object (CR 400.7); untransformed, its only
-        // same-name partner is the source, which has left; a transformed
-        // battlefield return is not judged here (the AI already controlling the
-        // back face's legend is the unjudged case); a self-transform, which is the
-        // same permanent rather than a new one (CR 701.27c), is judged by its own
-        // arm below. CR 712.11a: a transformed return enters back face up, so the
-        // back face's name and supertype are compared.
+        // source's untransformed return is a new object (CR 400.7) with the same
+        // face up; its only same-name partner is the source, which has left. A
+        // self-transform, which is the same permanent rather than a new one
+        // (CR 701.27c), is judged by its own arm below. CR 712.11a: a transformed
+        // return enters back face up, so the back face's name and supertype are
+        // compared.
         Effect::ChangeZone {
             destination: Zone::Battlefield,
             target: TargetFilter::SelfRef,
@@ -2727,7 +2790,6 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::ability_chain::{collect_scoped_nodes, AbilityScope};
     use crate::choose_action_with_session_diagnostic;
     use crate::config::{create_config, AiConfig, AiDifficulty, Platform};
     use crate::policies::effect_classify::targeted_player_impact_in_with_bound_parent_target;
@@ -10968,6 +11030,220 @@ mod tests {
             gateway_delta(true),
             gateway_delta(false),
             "the conditional transform is not judged"
+        );
+    }
+
+    /// True when `ability` is an activated ability whose root exiles its source and whose
+    /// next node returns `returned` to the battlefield transformed with no controller of its
+    /// own (the parse drops "under its owner's control"): the parse-shape reach-guard of the
+    /// exile-and-return-transformed rows.
+    fn is_exile_then_return_transformed(
+        ability: &AbilityDefinition,
+        returned: &TargetFilter,
+    ) -> bool {
+        ability.kind == AbilityKind::Activated
+            && is_root_change_zone_self(ability, Zone::Exile, false)
+            && ability.sub_ability.as_deref().is_some_and(|sub| {
+                matches!(
+                    &*sub.effect,
+                    Effect::ChangeZone {
+                        destination: Zone::Battlefield,
+                        target,
+                        enter_transformed: true,
+                        enters_under: None,
+                        ..
+                    } if target == returned
+                )
+            })
+    }
+
+    /// R4: real `front` on the battlefield, owned by `owner` and controlled by P0, with `mana`
+    /// floating for its activation that exiles it and returns it transformed, beside a second
+    /// P0 `front` transformed into `back` when `partner`; the AntiSelfHarm delta of the engine's
+    /// offer of the activation, with the scaled legend penalty.
+    fn returned_transformed_delta(
+        front: &str,
+        back: &str,
+        returned: TargetFilter,
+        mana: &[ManaType],
+        partner: bool,
+        owner: PlayerId,
+    ) -> (f64, f64) {
+        let db = crate::test_support::shared_integration_card_db();
+        let (mut state, (source, other)) = legend_priority_state(mana, |scenario| {
+            let source = scenario.add_real_card(owner, front, Zone::Battlefield, db);
+            let other =
+                partner.then(|| scenario.add_real_card(PlayerId(0), front, Zone::Battlefield, db));
+            (source, other)
+        });
+        state.objects.get_mut(&source).unwrap().controller = PlayerId(0);
+        if let Some(other) = other {
+            // CR 701.27a: the engine's transform turns the second card over to its back face.
+            engine::game::transform::transform_permanent(&mut state, other, &mut Vec::new())
+                .unwrap();
+            assert_shows_legend(&state, other, back);
+        }
+        assert_shows_legend(&state, source, front);
+        assert_other_face_is_legend(&state, source, back);
+        let index = legend_activation_index(&state, source, |a| {
+            is_exile_then_return_transformed(a, &returned)
+        });
+        let candidate = offered_activation(&state, source, index);
+        (
+            anti_self_harm_registry_delta(&state, &candidate),
+            scaled_legend_penalty(&state),
+        )
+    }
+
+    const TERRA_TRANCE_MANA: [ManaType; 6] = [
+        ManaType::Red,
+        ManaType::Green,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ];
+
+    const BOLAS_RETURN_MANA: [ManaType; 7] = [
+        ManaType::Blue,
+        ManaType::Black,
+        ManaType::Red,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ];
+
+    fn terra_trance_delta(partner: bool, owner: PlayerId) -> (f64, f64) {
+        returned_transformed_delta(
+            "Terra, Magical Adept",
+            "Esper Terra",
+            TargetFilter::SelfRef,
+            &TERRA_TRANCE_MANA,
+            partner,
+            owner,
+        )
+    }
+
+    fn bolas_return_delta(partner: bool) -> (f64, f64) {
+        returned_transformed_delta(
+            "Nicol Bolas, the Ravager",
+            "Nicol Bolas, the Arisen",
+            TargetFilter::ParentTarget,
+            &BOLAS_RETURN_MANA,
+            partner,
+            PlayerId(0),
+        )
+    }
+
+    /// R4a: Terra, Magical Adept's Trance exiles Terra and returns it transformed: a new object
+    /// (CR 400.7) that enters back face up as Esper Terra (CR 712.11a). Beside a controlled
+    /// Esper Terra that is a second legend with that name, so the legend rule puts one into the
+    /// graveyard (CR 704.5j).
+    #[test]
+    fn terras_trance_beside_a_controlled_esper_terra_is_a_legend_rule_duplicate() {
+        let (delta, penalty) = terra_trance_delta(true, PlayerId(0));
+        assert!(
+            delta < 0.0,
+            "the return transformed into a controlled legend is penalised"
+        );
+        assert_close(delta, penalty, "Terra's Trance beside Esper Terra");
+    }
+
+    /// R4b: with no other Esper Terra controlled, the Trance makes no duplicate (CR 704.5j).
+    #[test]
+    fn terras_trance_with_no_other_esper_terra_is_not_a_duplicate() {
+        let (delta, _) = terra_trance_delta(false, PlayerId(0));
+        assert_eq!(delta, 0.0, "no other Esper Terra is controlled");
+    }
+
+    /// R4c: Nicol Bolas, the Ravager's `{4}{U}{B}{R}` exiles him, then returns "him" — the card
+    /// its parent exiled, the ability's source (CR 608.2c) — transformed, as Nicol Bolas, the
+    /// Arisen (CR 400.7 + CR 712.11a). Beside a controlled Arisen that is a legend-rule
+    /// duplicate (CR 704.5j).
+    #[test]
+    fn nicol_bolas_returning_beside_a_controlled_arisen_is_a_legend_rule_duplicate() {
+        let (delta, penalty) = bolas_return_delta(true);
+        assert!(
+            delta < 0.0,
+            "the exiled source returned transformed into a controlled legend is penalised"
+        );
+        assert_close(delta, penalty, "Nicol Bolas returning beside the Arisen");
+    }
+
+    /// R4d: with no other Arisen controlled, the return makes no duplicate (CR 704.5j).
+    #[test]
+    fn nicol_bolas_returning_with_no_other_arisen_is_not_a_duplicate() {
+        let (delta, _) = bolas_return_delta(false);
+        assert_eq!(delta, 0.0, "no other Nicol Bolas, the Arisen is controlled");
+    }
+
+    /// R4e: an opponent-owned Terra the AI controls returns "under its owner's control"
+    /// (CR 110.2), so the Esper Terra that enters is the opponent's and the AI's own Esper
+    /// Terra is no duplicate (CR 704.5j).
+    #[test]
+    fn an_opponent_owned_terras_trance_returns_it_to_its_owner() {
+        let (delta, _) = terra_trance_delta(true, PlayerId(1));
+        assert_eq!(delta, 0.0, "the returned Esper Terra is its owner's");
+    }
+
+    /// R4f: Jace, Vryn's Prodigy exiles and returns himself only "if there are five or more
+    /// cards in your graveyard", decided at resolution (CR 608.2c), so the activation is not
+    /// judged: a controlled Jace, Telepath Unbound changes nothing.
+    #[test]
+    fn jace_vryns_prodigys_conditional_return_is_not_judged() {
+        let db = crate::test_support::shared_integration_card_db();
+        let jace_delta = |telepath: bool| {
+            let (mut state, (jace, partner)) = legend_priority_state(&[], |scenario| {
+                scenario.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Library, db);
+                let jace = scenario.add_real_card(
+                    PlayerId(0),
+                    "Jace, Vryn's Prodigy",
+                    Zone::Battlefield,
+                    db,
+                );
+                let partner = telepath.then(|| {
+                    scenario.add_real_card(
+                        PlayerId(0),
+                        "Jace, Vryn's Prodigy",
+                        Zone::Battlefield,
+                        db,
+                    )
+                });
+                (jace, partner)
+            });
+            if let Some(partner) = partner {
+                // CR 701.27a: the engine's transform turns the second Jace into the Telepath.
+                engine::game::transform::transform_permanent(&mut state, partner, &mut Vec::new())
+                    .unwrap();
+                assert_shows_legend(&state, partner, "Jace, Telepath Unbound");
+            }
+            assert_other_face_is_legend(&state, jace, "Jace, Telepath Unbound");
+            let index = legend_activation_index(&state, jace, |a| {
+                a.kind == AbilityKind::Activated
+                    // Node reach-guard: the ParentTarget return transformed carries its own
+                    // condition.
+                    && collect_scoped_nodes(a, AbilityScope::Unconditional)
+                        .iter()
+                        .any(|node| {
+                            matches!(
+                                &*node.effect,
+                                Effect::ChangeZone {
+                                    destination: Zone::Battlefield,
+                                    target: TargetFilter::ParentTarget,
+                                    enter_transformed: true,
+                                    ..
+                                }
+                            ) && node.condition.is_some()
+                        })
+            });
+            let candidate = offered_activation(&state, jace, index);
+            anti_self_harm_registry_delta(&state, &candidate)
+        };
+        assert_eq!(
+            jace_delta(true),
+            jace_delta(false),
+            "the conditional return is not judged"
         );
     }
 
