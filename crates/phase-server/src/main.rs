@@ -472,9 +472,9 @@ async fn run_background_reaper(
 /// game's naming the winner its lapse decides, under the game's lease),
 /// removes and delivers, and finally settles each retired lifetime's draft
 /// pairing by its key from the terminal that lifetime committed. Each
-/// lock is taken and released before the next, except that a game no draft
-/// binding names keeps its lease from the terminal's decision through its
-/// commit and failure branches. Its two halves are extracted
+/// lock is taken and released before the next. A game no draft binding names
+/// keeps its lease from the terminal's decision through its commit and failure
+/// branches. Its two halves are extracted
 /// for the same stated reason [`reap_expired_disconnects`] is: the sweep and
 /// its regression tests must share the production code path, not a
 /// description of it.
@@ -25175,9 +25175,8 @@ async fn handle_client_message(
                 // the attached seat's, so this game *is* the attached game
                 // wherever `full_seat()` is `Some`.
                 //
-                // The identity check above may have run before this guard for
-                // a token the registry did not index to this game; the active
-                // key is re-read under it either way.
+                // The identity read may have run before this guard was held,
+                // so the active key is re-read under it.
                 let session = match (early_poll, early_lease) {
                     // A completed future is not polled again.
                     (Some(std::task::Poll::Ready(session)), _) => Ok(session),
@@ -47634,15 +47633,9 @@ mod issue_4548_full_create_tests {
                 .await
                 .expect("the failed commit's lifetime read");
             queued_b.release.notify_one();
-            assert!(
-                tokio::time::timeout(
-                    Duration::from_secs(1),
-                    recv_server_message(&mut returning_b_again)
-                )
+            tokio::time::timeout(Duration::from_secs(20), queued_b.still_waiting.notified())
                 .await
-                .is_err(),
-                "the return stays out while the failed commit is still being classified"
-            );
+                .expect("the return still waits while the failed commit is being classified");
             read_release.send(()).expect("the parked read");
             sweep_b.await.expect("sweep");
             assert!(
@@ -47708,7 +47701,7 @@ mod issue_4548_full_create_tests {
         .await;
     }
 
-    /// An indexed token takes its game's lease before the identity read, so a sweep for its lapsed grace defers.
+    /// An indexed token takes its game's lease before the identity read, so a sweep for the guest's lapse defers.
     #[tokio::test]
     async fn an_indexed_return_holds_its_game_before_the_identity_read_and_the_sweep_defers() {
         let (url, server, _dir, app) = spawn_full_mode_server().await;
@@ -47756,6 +47749,15 @@ mod issue_4548_full_create_tests {
                 Some(room.full_key.clone())
             );
 
+            assert!(
+                app.sessions
+                    .lock()
+                    .await
+                    .reconnect
+                    .check_expired()
+                    .contains(&room.code),
+                "reach: the game is the sweep's candidate"
+            );
             full_grace_sweep(&app).await;
             assert!(
                 app.sessions.lock().await.contains_game(&room.code),
@@ -47998,6 +48000,37 @@ mod issue_4548_full_create_tests {
             assert!(handle.try_lock().is_ok(), "the game's lease is free");
             identity.release.notify_one();
             refusal(settled_reply(&mut sock).await);
+
+            let other = host_room(&url, 2, true, None).await;
+            let ClientMessage::Reconnect {
+                player_token: other_token,
+                ..
+            } = other.reconnect()
+            else {
+                panic!("expected a Reconnect frame");
+            };
+            super::game_submission_tests::no_save_pending(&app).await;
+            let identity = app.context.socket_hooks.arm_identity_read();
+            let mut sock = connect_and_hello(url.clone()).await;
+            send_test_message(
+                &mut sock,
+                &ClientMessage::Reconnect {
+                    game_code: room.code.clone(),
+                    player_token: other_token,
+                    full_key: room.full_key.clone(),
+                },
+                false,
+            )
+            .await;
+            tokio::time::timeout(Duration::from_secs(20), identity.entered.notified())
+                .await
+                .expect("the identity read for another game's token");
+            assert!(
+                handle.try_lock().is_ok(),
+                "another game's token takes no place here"
+            );
+            identity.release.notify_one();
+            refusal(settled_reply(&mut sock).await);
         })
         .await;
     }
@@ -48129,6 +48162,15 @@ mod issue_4548_full_create_tests {
                 "the released game goes to the queued return"
             );
 
+            assert!(
+                app.sessions
+                    .lock()
+                    .await
+                    .reconnect
+                    .check_expired()
+                    .contains(&room.code),
+                "reach: the game is the sweep's candidate"
+            );
             full_grace_sweep(&app).await;
             assert!(app.sessions.lock().await.contains_game(&room.code));
             assert!(app
@@ -48181,12 +48223,15 @@ mod issue_4548_full_create_tests {
             tokio::time::timeout(Duration::from_secs(20), parked.entered.notified())
                 .await
                 .expect("the sweep's parked commit");
-            let other = if parked.parked_key() == room_a.full_key {
-                &room_b.code
+            let (held, other) = if parked.parked_key() == room_a.full_key {
+                (&room_a.code, &room_b.code)
             } else {
-                &room_a.code
+                assert_eq!(parked.parked_key(), room_b.full_key);
+                (&room_b.code, &room_a.code)
             };
             {
+                let handle = app.sessions.lock().await.session(held).expect("session");
+                assert!(handle.try_lock().is_err(), "the parked game is held");
                 let handle = app.sessions.lock().await.session(other).expect("session");
                 assert!(
                     handle.try_lock().is_ok(),
@@ -48202,18 +48247,20 @@ mod issue_4548_full_create_tests {
         .await;
     }
 
-    /// A game a draft binding names is written with its lease and the shared draft guard free, whether the binding names its lifetime, an older one, or yields no lapse rule.
+    /// A game a draft binding names is written with its lease and the shared draft guard free, whether the binding names its lifetime, another one, only its code, or yields no lapse rule.
     #[tokio::test]
     async fn a_draft_bound_games_terminal_commit_releases_its_lease() {
         #[derive(Clone, Copy, Debug)]
         enum Binding {
             Current,
-            OlderLifetime,
+            OtherLifetime,
+            CodeOnly,
             WithoutRule,
         }
         for case in [
             Binding::Current,
-            Binding::OlderLifetime,
+            Binding::OtherLifetime,
+            Binding::CodeOnly,
             Binding::WithoutRule,
         ] {
             let (url, server, _dir, app) = spawn_fifo_server().await;
@@ -48233,12 +48280,18 @@ mod issue_4548_full_create_tests {
                     let draft = drafts.sessions.get_mut(&pod.code).expect("the pod");
                     match case {
                         Binding::Current => {}
-                        Binding::OlderLifetime => {
-                            let mut older = key.clone();
-                            older.generation += 1;
+                        Binding::OtherLifetime => {
+                            let mut other = key.clone();
+                            other.generation += 1;
                             draft.active_matches.insert(
                                 target.match_id.clone(),
-                                server_core::persist::MatchBinding::Lifetime(older),
+                                server_core::persist::MatchBinding::Lifetime(other),
+                            );
+                        }
+                        Binding::CodeOnly => {
+                            draft.active_matches.insert(
+                                target.match_id.clone(),
+                                server_core::persist::MatchBinding::GameCode(game.clone()),
                             );
                         }
                         Binding::WithoutRule => draft
@@ -48295,7 +48348,7 @@ mod issue_4548_full_create_tests {
                 assert_eq!(terminal_key, key);
                 assert_eq!(
                     display.winner,
-                    matches!(case, Binding::Current).then_some(PlayerId(1)),
+                    matches!(case, Binding::Current | Binding::CodeOnly).then_some(PlayerId(1)),
                     "{case:?}"
                 );
                 assert_eq!(app.game_db.load_active_full_key(&game).unwrap(), None);
