@@ -413,6 +413,108 @@ fn a_paused_counter_replacement_on_a_resolving_trigger_restores_with_bare_record
     );
 }
 
+/// CR 608.2h + CR 616.1 + CR 702.51c: a counter replacement on an unrelated
+/// resolving spell must not exempt a different pending triggered ability's bare
+/// convoke record from restore refusal. Battlegrowth pauses on its own
+/// `CounterAdditions` frame while the Loxodon trigger below it still needs its
+/// record; the save must refuse instead of loading and dropping the Loxodon
+/// counters. The same bare record is trusted only when the Loxodon trigger itself
+/// owns the paused counter continuation (the test above).
+#[test]
+fn an_unrelated_counter_replacement_does_not_exempt_a_pending_bare_convoke_record() {
+    let db = shared_card_db().expect("printed integration cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let convoker = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Winding Constrictor", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Branching Evolution", Zone::Battlefield, db);
+    let loxodon = scenario.add_real_card(P0, "Venerated Loxodon", Zone::Hand, db);
+    let battlegrowth = scenario.add_real_card(P0, "Battlegrowth", Zone::Hand, db);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    scenario.add_basic_land(P0, ManaColor::Green);
+    let mut runner = scenario.build();
+
+    // The printed {4}{W} becomes {1}{W}: the Constrictor pays the generic {1}
+    // and a white land pays the colored {W}.
+    let cost = ManaCost::Cost {
+        shards: vec![ManaCostShard::White],
+        generic: 1,
+    };
+    {
+        let object = runner.state_mut().objects.get_mut(&loxodon).unwrap();
+        object.mana_cost = cost.clone();
+        object.base_mana_cost = cost;
+    }
+    runner.cast(loxodon).convoke_with(&[convoker]).commit();
+    resolve_one(&mut runner); // the spell resolves; its enters trigger is on the stack
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, loxodon);
+
+    // Cast Battlegrowth on the Constrictor while the Loxodon trigger is still
+    // pending, and pause on Battlegrowth's own counter-replacement order.
+    runner.cast(battlegrowth).target_object(convoker).commit();
+    resolve_one(&mut runner);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "reach: Battlegrowth paused on its counter-replacement order"
+    );
+
+    let current = serde_json::to_value(runner.state()).unwrap();
+    let mut older = current.clone();
+    to_bare_convoke_ids(&mut older);
+
+    // The bare Loxodon record belongs to a different pending ability than the
+    // paused counter continuation, so the save must be refused explicitly.
+    assert_eq!(
+        restore(older),
+        Err(PersistedRestoreError::LegacyConvokeRecordNotRestorable {
+            object_id: loxodon
+        }),
+        "the old-format save must be refused because the Loxodon trigger is not the active counter continuation"
+    );
+
+    // The current-format save restores and both counter events resolve for four
+    // each: Battlegrowth on the Constrictor and the latched Loxodon trigger.
+    let mut restored = GameRunner::from_state(restore(current).expect("the current save restores"));
+    eprintln!(
+        "DBG after restore stack={} lox rec={:?}",
+        restored.state().stack.len(),
+        restored
+            .state()
+            .objects
+            .get(&loxodon)
+            .map(|o| o.convoked_creatures.clone())
+    );
+    for _ in 0..16 {
+        if matches!(
+            restored.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ) {
+            restored
+                .act(GameAction::ChooseReplacement { index: 0 })
+                .unwrap();
+        } else if restored.state().stack.is_empty() {
+            break;
+        } else {
+            restored.act(GameAction::PassPriority).unwrap();
+        }
+        if restored.state().stack.is_empty() {
+            break;
+        }
+    }
+    eprintln!("DBG final conv={}", plus_ones(restored.state(), convoker));
+    assert_eq!(
+        plus_ones(restored.state(), convoker),
+        8,
+        "both counter events must apply: Battlegrowth and the latched Loxodon trigger"
+    );
+}
+
 /// CR 113.7a + CR 702.51c + CR 400.7: a pending trigger outlives its source
 /// blinking. The trigger's latched source carries the convoke snapshot the live
 /// re-entered object no longer has, so the checked-restore guard must read the
@@ -451,8 +553,16 @@ fn a_pending_trigger_after_its_source_blinks_refuses_bare_via_the_latched_source
     let mut older = current.clone();
     to_bare_convoke_ids(&mut older);
 
+    // The re-entered Loxodon is a new incarnation with no convoke record of its own.
+    assert!(
+        runner.state().objects[&loxodon]
+            .convoked_creatures
+            .is_empty(),
+        "the re-entered Loxodon has no convoke record"
+    );
+
     // The current (typed) save restores, keeping the pending trigger intact.
-    let restored = GameRunner::from_state(restore(current).expect("the current save restores"));
+    let mut restored = GameRunner::from_state(restore(current).expect("the current save restores"));
     assert_eq!(restored.state().stack.len(), 2);
     assert!(
         restored
@@ -463,10 +573,86 @@ fn a_pending_trigger_after_its_source_blinks_refuses_bare_via_the_latched_source
         "the current save keeps the original trigger pending"
     );
 
-    // The old-format save is refused: the latched source is the only record and
-    // it is unreadable in bare form.
-    assert!(
-        restore(older).is_err(),
+    // Resolve the re-entry trigger first: its source has no convoke record, so it
+    // adds nothing, while the latched original still credits the convokers.
+    let mut passes = 0;
+    while restored.state().stack.len() == 2 && passes < 4 {
+        restored.act(GameAction::PassPriority).unwrap();
+        passes += 1;
+    }
+    assert_eq!(
+        restored.state().stack.len(),
+        1,
+        "the re-entry trigger resolves first"
+    );
+    assert_eq!(
+        bears.map(|id| plus_ones(restored.state(), id)),
+        [0, 0],
+        "the re-entry trigger must not credit the returned Loxodon's convoke record"
+    );
+    let mut passes = 0;
+    while !restored.state().stack.is_empty() && passes < 4 {
+        restored.act(GameAction::PassPriority).unwrap();
+        passes += 1;
+    }
+    assert!(restored.state().stack.is_empty());
+    assert_eq!(
+        bears.map(|id| plus_ones(restored.state(), id)),
+        [1, 1],
+        "the latched original trigger credits the convokers"
+    );
+
+    // The old-format save is refused exactly: the latched source is the only
+    // record and it is unreadable in bare form.
+    assert_eq!(
+        restore(older),
+        Err(PersistedRestoreError::LegacyConvokeRecordNotRestorable { object_id: loxodon }),
         "the old-format save refuses when the latched source is the sole record"
+    );
+}
+
+#[test]
+fn zz_debug_stack_frames() {
+    let db = shared_card_db().expect("printed integration cards");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears =
+        [(); 2].map(|()| scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db));
+    scenario.add_creature_from_oracle(P0, "Winding Constrictor", 2, 3, WINDING_CONSTRICTOR);
+    scenario.add_enchantment_from_oracle(P0, "Branching Evolution", BRANCHING_EVOLUTION);
+    let loxodon = scenario.add_real_card(P0, "Venerated Loxodon", Zone::Hand, db);
+    for _ in 0..4 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    let mut runner = scenario.build();
+    let cost = ManaCost::Cost {
+        shards: vec![ManaCostShard::White],
+        generic: 1,
+    };
+    {
+        let object = runner.state_mut().objects.get_mut(&loxodon).unwrap();
+        object.mana_cost = cost.clone();
+        object.base_mana_cost = cost;
+    }
+    runner.cast(loxodon).convoke_with(&[bears[0]]).commit();
+    resolve_one(&mut runner);
+    resolve_one(&mut runner);
+    eprintln!(
+        "STACK: {}",
+        runner
+            .state()
+            .resolution_stack
+            .iter()
+            .map(|f| match f {
+                engine::types::resolution::ResolutionFrame::CounterAdditions(_) =>
+                    "CounterAdditions".to_string(),
+                engine::types::resolution::ResolutionFrame::AbilityContinuation(_) =>
+                    "AbilityContinuation".to_string(),
+                engine::types::resolution::ResolutionFrame::SpellResolution(_) =>
+                    "SpellResolution".to_string(),
+                other => format!("{:?}", std::mem::discriminant(other)),
+            })
+            .collect::<Vec<_>>()
+            .join(" | ")
     );
 }

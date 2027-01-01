@@ -29564,23 +29564,39 @@ impl GameState {
             .in_flight_activation_roots()
             .filter(|(pending, _)| bare(&pending.convoked_creatures))
             .map(|(pending, _)| pending.object_id);
-        // CR 608.2h + CR 616.1: once a replacement choice has paused resolution,
-        // the convoked recipients have already been selected from this record,
-        // so it is no longer a pending read and must not trigger refusal. The typed
-        // counter continuation (CounterAdditions frame) is the authoritative signal
-        // that recipients were already bound; a paused ability alone is not enough,
-        // because the choice may belong to a resolving triggered ability rather than
-        // the spell-resolution frame.
-        let counter_choice_paused = self
-            .resolution_stack
-            .iter()
-            .any(|frame| matches!(frame, ResolutionFrame::CounterAdditions(_)));
+        // Triggered abilities on the stack (not yet resolving) that have bare
+        // convoke records in their latched trigger_source. These are StackEntry
+        // items, not GameObjects in Zone::Stack.
+        let on_stack_triggers = self.stack.iter().filter_map(|entry| {
+            entry.ability().and_then(|ability| {
+                ability
+                    .trigger_source
+                    .as_ref()
+                    .and_then(|source| bare(&source.convoked_creatures).then_some(entry.source_id))
+            })
+        });
+
+        // CR 608.2h + CR 616.1: the innermost counter-additions continuation, if
+        // the resolution stack is paused on one. Its recipients are already
+        // bound from the convoker record, so that one source is no longer a
+        // pending read. Only that source is exempt; any other pending ability
+        // lower on the stack still needs its record, because an unrelated
+        // `CounterAdditions` frame must not launder an unreadable legacy record
+        // past the guard.
+        let frames: Vec<&ResolutionFrame> = self.resolution_stack.iter().collect();
+        let active_owner_source = frames.iter().rev().find_map(|frame| match frame {
+            ResolutionFrame::CounterAdditions(queue) => queue
+                .completion
+                .as_ref()
+                .map(|completion| completion.source_id),
+            _ => None,
+        });
         let entering = self
             .resolution_stack
             .iter()
             .filter_map(|frame| match frame {
                 ResolutionFrame::SpellResolution(pending) if bare(&pending.convoked_creatures) => {
-                    if counter_choice_paused {
+                    if Some(pending.object_id) == active_owner_source {
                         None
                     } else {
                         Some(pending.object_id)
@@ -29588,11 +29604,15 @@ impl GameState {
                 }
                 _ => None,
             });
-        let mut found = on_stack.chain(being_cast).chain(entering).find(|id| {
-            self.objects.get(id).is_some_and(|object| {
-                object_reads_filter_population(object, &names_convoked_source)
-            })
-        });
+        let mut found = on_stack
+            .chain(being_cast)
+            .chain(on_stack_triggers)
+            .chain(entering)
+            .find(|id| {
+                self.objects.get(id).is_some_and(|object| {
+                    object_reads_filter_population(object, &names_convoked_source)
+                })
+            });
 
         // An ability already on its way to resolve reads its latched source or the live one.
         self.for_each_persisted_ability_carrier(&mut |source_id, ability| {
@@ -29604,9 +29624,10 @@ impl GameState {
                     .objects
                     .get(&source_id)
                     .is_some_and(|source| bare(&source.convoked_creatures));
+            let is_active = Some(source_id) == active_owner_source;
             if found.is_none()
                 && recorded_bare
-                && !counter_choice_paused
+                && !is_active
                 && resolving_chain_reads_filter_population(ability, &names_convoked_source)
             {
                 found = Some(source_id);
