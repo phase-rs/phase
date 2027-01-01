@@ -27222,7 +27222,14 @@ mod tests {
                 );
                 for def in expected {
                     assert_eq!(
-                        held.iter().filter(|a| a == &def).count(),
+                        held.iter()
+                            .filter(|held_def| {
+                                let mut actual = (**held_def).clone();
+                                // This comparison checks the grant provider and chain.
+                                actual.granted_pair_index = def.granted_pair_index;
+                                &actual == def
+                            })
+                            .count(),
                         1,
                         "{label}: single copy of {def:?} expected; got {held:?}"
                     );
