@@ -921,13 +921,15 @@ export function GamePage() {
     navigate("/");
   }, [navigate, sourceParam, draftIdParam]);
 
+  const handleResumeFailed = useCallback((reason: string) => {
+    navigate("/setup", {
+      state: { setupError: reason },
+      replace: navigationType !== "PUSH",
+    });
+  }, [navigate, navigationType]);
+
   const handleCardDataMissing = useCallback(() => {
     setShowCardDataMissing(true);
-  }, []);
-
-  const [resumeResetReason, setResumeResetReason] = useState<string | null>(null);
-  const handleResumeReset = useCallback((reason: string) => {
-    setResumeResetReason(reason);
   }, []);
 
   const routesWsEvents = mode === "ai" || mode === "online" || mode === "spectate";
@@ -974,10 +976,10 @@ export function GamePage() {
       }
       onCardDataMissing={handleCardDataMissing}
       onNoDeck={handleNoDeck}
+      onResumeFailed={handleResumeFailed}
       onDraftMatchReturn={({ cleanup, destinationVisit }) => navigate(DRAFT_POD_PATH, {
         state: { draftRoomCleanup: cleanup, draftDestinationVisit: destinationVisit },
       })}
-      onResumeReset={handleResumeReset}
     >
       <GamePageContent
         gameId={gameId}
@@ -992,8 +994,6 @@ export function GamePage() {
         connectionLostExit={nativeMatchLost ? "draftSeat" : "menu"}
         showCardDataMissing={showCardDataMissing}
         onDismissCardDataMissing={() => setShowCardDataMissing(false)}
-        resumeResetReason={resumeResetReason}
-        onDismissResumeReset={() => setResumeResetReason(null)}
         showConcedeDialog={showConcedeDialog}
         onShowConcedeDialog={() => setShowConcedeDialog(true)}
         onHideConcedeDialog={() => setShowConcedeDialog(false)}
@@ -1056,8 +1056,6 @@ interface GamePageContentProps {
   connectionLostExit: ConnectionLostExit;
   showCardDataMissing: boolean;
   onDismissCardDataMissing: () => void;
-  resumeResetReason: string | null;
-  onDismissResumeReset: () => void;
   showConcedeDialog: boolean;
   onShowConcedeDialog: () => void;
   onHideConcedeDialog: () => void;
@@ -1140,8 +1138,6 @@ function GamePageContent({
   connectionLostExit,
   showCardDataMissing,
   onDismissCardDataMissing,
-  resumeResetReason,
-  onDismissResumeReset,
   showConcedeDialog,
   onShowConcedeDialog,
   onHideConcedeDialog,
@@ -2006,7 +2002,6 @@ function GamePageContent({
     preferencesOpen == null &&
     boardContextMenu == null &&
     !showCardDataMissing &&
-    resumeResetReason == null &&
     !showConcedeDialog &&
     disconnectChoice == null &&
     pauseReason == null &&
@@ -2027,7 +2022,6 @@ function GamePageContent({
     preferencesOpen == null &&
     boardContextMenu == null &&
     !showCardDataMissing &&
-    resumeResetReason == null &&
     !showConcedeDialog &&
     disconnectChoice == null &&
     pauseReason == null &&
@@ -2050,7 +2044,6 @@ function GamePageContent({
     preferencesOpen == null &&
     boardContextMenu == null &&
     !showCardDataMissing &&
-    resumeResetReason == null &&
     !showConcedeDialog &&
     disconnectChoice == null &&
     pauseReason == null &&
@@ -2715,29 +2708,6 @@ function GamePageContent({
               </div>
             </div>
           )}
-
-          {/* Resume-failed banner */}
-          <AnimatePresence>
-            {resumeResetReason && (
-              <motion.div
-                className="game-board-center-x fixed top-4 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg bg-amber-950 px-4 py-3 shadow-2xl ring-1 ring-amber-700/50"
-                initial={{ opacity: 0, y: -20 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -20 }}
-                transition={{ duration: 0.25 }}
-              >
-                <span className="text-sm text-amber-200">
-                  {t("gamePage.resumeReset.message", { reason: resumeResetReason })}
-                </span>
-                <button
-                  onClick={onDismissResumeReset}
-                  className="rounded bg-amber-800 px-2.5 py-1 text-xs font-semibold text-amber-100 transition hover:bg-amber-700"
-                >
-                  {t("gamePage.actions.ok")}
-                </button>
-              </motion.div>
-            )}
-          </AnimatePresence>
 
           {/* Overlay layers */}
           <DebugPanel
@@ -4231,7 +4201,10 @@ export function GameOverScreen({
     // the config the engine actually played with, on the same router-state
     // channel `GameSetupPage` uses to start a game.
     navigate(`/game/${newId}?${params.toString()}`, {
-      state: { formatConfig: gameState?.format_config, freshAiGameId: mode === "ai" ? newId : undefined },
+      state: {
+        formatConfig: gameState?.format_config,
+        freshAiGameId: seatMode === "ai" || seatMode === "local" ? newId : undefined,
+      },
     });
   };
 

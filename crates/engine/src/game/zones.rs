@@ -1640,6 +1640,11 @@ fn retire_cast_counterprohibition_on_stack_exit(object: &mut GameObject, from: Z
     if from != Zone::Stack || to == Zone::Stack {
         return;
     }
+    retire_cast_counterprohibition(object);
+}
+
+/// Remove a cast-bound prohibition, keeping one the object's own text prints.
+pub(crate) fn retire_cast_counterprohibition(object: &mut GameObject) {
     if cast_counterprohibition(object).is_some() {
         object
             .static_definitions
