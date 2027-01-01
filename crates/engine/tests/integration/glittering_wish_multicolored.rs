@@ -1,5 +1,5 @@
 //! Wishes offer the cards outside the game that have the quality they name.
-//! CR 709.4 + CR 712.6a: a split card counts as both halves, a double-faced card
+//! CR 709.4 + CR 712.8a: a split card counts as both halves, a double-faced card
 //! as its front face.
 
 use std::sync::Arc;
@@ -73,15 +73,15 @@ fn glittering_wish_offers_exactly_the_multicolored_cards() {
     );
 }
 
-/// CR 709.4c + CR 712.6a: Destined // Lead is an instant and a sorcery. Bala Ged
-/// Sanctuary is the land face of a card whose front face is a sorcery.
+/// CR 709.4c + CR 712.8a: Destined // Lead is an instant and a sorcery. Bala Ged
+/// Sanctuary has a sorcery front face. Search for Blex has a creature front face.
 #[test]
 fn burning_wish_reads_the_whole_card() {
     assert_eq!(
         offered(
             "Burning Wish",
             "You may reveal a sorcery card you own from outside the game and put it into your hand. Exile Burning Wish.",
-            &["Pyroclasm", "Destined // Lead", "Bala Ged Sanctuary", "Lightning Bolt"],
+            &["Pyroclasm", "Destined // Lead", "Bala Ged Sanctuary", "Search for Blex", "Lightning Bolt"],
         ),
         ["Pyroclasm", "Destined", "Bala Ged Sanctuary"]
     );

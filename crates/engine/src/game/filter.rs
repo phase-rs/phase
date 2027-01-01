@@ -5857,7 +5857,7 @@ pub(crate) fn matches_target_filter_against_face(face: &CardFace, filter: &Targe
     )
 }
 
-/// CR 709.4b + CR 709.4c + CR 710.2 + CR 712.6a + CR 716.4: the characteristics a card
+/// CR 709.4b + CR 709.4c + CR 710.2 + CR 712.8a + CR 715.4: the characteristics a card
 /// has while it is not on the stack or the battlefield, as one face: a split card's
 /// combined mana cost and card types, or the front face of a double-faced, flip or
 /// adventurer card. They are recorded by `DeckEntry::from_resolved_face`; a face without
