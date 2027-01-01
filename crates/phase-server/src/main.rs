@@ -47561,7 +47561,7 @@ mod issue_4548_full_create_tests {
             queued_a.release.notify_one();
             assert_eq!(
                 refusal(settled_reply(&mut returning_a).await),
-                "Reconnect session identity is no longer current"
+                format!("Game not found: {}", room_a.code)
             );
 
             drop(returning_b);
@@ -48227,16 +48227,33 @@ mod issue_4548_full_create_tests {
                     .expect("the return waits on the mark");
                 returns.push((returning, queued));
             }
+            let first = usize::from(parked.parked_key() == room_b.full_key);
+            let mut second_write = park_first_terminal_commit(&app);
             parked.release();
-            for (mut returning, queued) in returns {
-                queued.release.notify_one();
-                let reply = settled_reply(&mut returning).await;
-                assert!(
-                    matches!(reply, ServerMessage::Error { .. }),
-                    "a return into an ended game is refused: {reply:?}"
-                );
-            }
+            tokio::time::timeout(Duration::from_secs(20), second_write.entered.notified())
+                .await
+                .expect("the second game's parked commit");
+            let mut returns = returns.into_iter();
+            let (a, b) = (returns.next().unwrap(), returns.next().unwrap());
+            let ((mut early, early_gate), (mut late, late_gate)) =
+                if first == 0 { (a, b) } else { (b, a) };
+            let code = [&room_a.code, &room_b.code][first];
+            assert!(
+                app.sessions.lock().await.contains_game(code),
+                "reach: the first game's result is committed and it is not yet retired"
+            );
+            early_gate.release.notify_one();
+            assert_eq!(
+                refusal(settled_reply(&mut early).await),
+                "Reconnect session identity is no longer current"
+            );
+            second_write.release();
             sweep.await.expect("sweep");
+            late_gate.release.notify_one();
+            assert!(matches!(
+                settled_reply(&mut late).await,
+                ServerMessage::Error { .. }
+            ));
             for code in [&room_a.code, &room_b.code] {
                 assert!(!app.sessions.lock().await.contains_game(code));
             }
