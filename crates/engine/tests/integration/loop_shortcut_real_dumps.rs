@@ -1770,7 +1770,8 @@ fn sprout_swarm_in_hand(state: &GameState, owner: PlayerId) -> Option<ObjectId> 
 /// CR 117.1a + CR 117.3b + CR 733.2a: in P2's upkeep P0 casts Sprout Swarm with buyback,
 /// convoking a Saproling for {G} (Witherbloom's affinity takes the generic to {0}); after it
 /// resolves P2 and P3 pass, and P0 is offered the loop with six Saprolings.
-fn sprout_upkeep_offer(state: GameState) -> GameState {
+fn sprout_upkeep_offer() -> GameState {
+    let state = sprout_upkeep();
     assert_eq!(state.active_player, P2);
     assert_eq!(state.phase, Phase::Upkeep);
     assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
@@ -1819,8 +1820,8 @@ fn sprout_upkeep_offer(state: GameState) -> GameState {
 /// CR 733.2c + CR 117.3b + CR 702.27a: a take of `count` from the offer makes `count` more
 /// Saprolings, returns Sprout Swarm to P0's hand each time, and ends where the active player,
 /// P2, has priority in P2's upkeep; the state there.
-fn assert_sprout_upkeep_take(save: GameState, count: u32) -> GameState {
-    let mut state = sprout_upkeep_offer(save);
+fn assert_sprout_upkeep_take(count: u32) -> GameState {
+    let mut state = sprout_upkeep_offer();
     apply(
         &mut state,
         P0,
@@ -1863,27 +1864,22 @@ fn assert_sprout_upkeep_take(save: GameState, count: u32) -> GameState {
 
 #[test]
 fn sprout_swarm_in_another_players_upkeep_takes_five() {
-    assert_sprout_upkeep_take(sprout_upkeep(), 5);
+    assert_sprout_upkeep_take(5);
 }
 
 #[test]
 fn sprout_swarm_in_another_players_upkeep_takes_the_offered_count() {
-    assert_sprout_upkeep_take(sprout_upkeep(), MAX_SHORTCUT_CYCLES_MIRROR);
+    assert_sprout_upkeep_take(MAX_SHORTCUT_CYCLES_MIRROR);
 }
 
 /// CR 733.2a + CR 500.5: the take of five shows P0's loop — its Tokens badge and its tapped
 /// Saprolings as the pile — until P2's upkeep ends, and then every ∞ display on the dump is gone,
-/// the mark the save carried included. The pile is the class that the take makes, so the save's own
-/// Saprolings are in it only under the name that new ones have (CR 111.4).
+/// the mark the save carried included.
 #[test]
 fn sprout_upkeep_take_announces_the_loop_until_the_step_ends() {
     use engine::game::derived_views::{derive_views, UnboundedFamily, UnboundedFamilyView};
 
-    let older_names = assert_sprout_upkeep_take(sprout_upkeep(), 5);
-    assert_eq!(derive_views(&older_names, Some(P0)).unbounded_pile.len(), 5);
-
-    let save = crate::combo_infinite_pile::with_saprolings_named_now(sprout_upkeep());
-    let mut state = assert_sprout_upkeep_take(save, 5);
+    let mut state = assert_sprout_upkeep_take(5);
     let views = derive_views(&state, Some(P0));
     assert_eq!(views.unbounded_pile.len(), 10);
     assert!(views.unbounded_families.contains(&UnboundedFamilyView {

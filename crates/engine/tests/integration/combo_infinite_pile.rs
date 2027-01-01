@@ -110,22 +110,12 @@ fn saved_before_offer() -> GameState {
     state
 }
 
-/// The board of a capture as it would be if its game were played now. The ∞ pile holds the class that a
-/// take makes, and a captured "Saproling" isn't one of it: new ones are "Saproling Token" (CR 111.4).
-pub(crate) fn with_saprolings_named_now(mut state: GameState) -> GameState {
-    let saprolings: Vec<ObjectId> = (state.battlefield.iter().copied())
-        .filter(|id| {
-            let object = &state.objects[id];
-            object.is_token && object.name == "Saproling"
-        })
-        .collect();
-    assert!(!saprolings.is_empty());
-    for id in saprolings {
-        let object = state.objects.get_mut(&id).expect("on the battlefield");
-        object.name = "Saproling Token".to_string();
-        object.base_name = object.name.clone();
-    }
-    state
+/// The save as production loads it. Its Saprolings take today's name, "Saproling Token" (CR 111.4), so
+/// they are of the class that a take makes.
+fn loaded_before_offer() -> GameState {
+    engine::types::game_state::PersistedGameState::capture(saved_before_offer())
+        .into_game_state()
+        .expect("the save loads")
 }
 
 /// One real Sprout Swarm cycle (buyback, convoking P0's lowest untapped Saproling), back to P0's
@@ -242,7 +232,7 @@ fn drive_all_accept_n(state: &mut GameState, n: u32) {
 
 #[test]
 fn real_4p_object_growth_accept_writes_infinite_pile() {
-    let mut state = recast_to_offer(with_saprolings_named_now(saved_before_offer()));
+    let mut state = recast_to_offer(loaded_before_offer());
 
     // Precondition: the loaded state IS the real object-growth offer, recast context intact.
     assert!(

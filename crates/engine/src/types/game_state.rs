@@ -27530,7 +27530,35 @@ impl GameState {
         self.stored_face_cleanup_rules = StoredFaceCleanupRules::default();
         self.solved_trigger_rules = SolvedTriggerRules::default();
         self.token_name_rules = TokenNameRules::default();
+        self.settle_token_names_of_an_older_save();
         self.settle_marks_of_an_older_save();
+    }
+
+    /// CR 111.4 + CR 201.2a: an unnamed token from an older save takes the name that the next token of
+    /// its kind gets, so the two share it. A token with a printed identity copies a card and keeps that
+    /// card's name (CR 707.2).
+    fn settle_token_names_of_an_older_save(&mut self) {
+        let renamed: Vec<(ObjectId, String)> = self
+            .objects
+            .iter()
+            .filter(|(_, object)| object.is_token && object.base_printed_ref.is_none())
+            .filter_map(|(id, object)| {
+                TokenNameRules::of_an_older_save(
+                    &object.base_name,
+                    &object.base_card_types.subtypes,
+                )
+                .map(|name| (*id, name))
+            })
+            .collect();
+        for (id, name) in renamed {
+            if let Some(object) = self.objects.get_mut(&id) {
+                // A copy effect on the token gives it another name, which stays.
+                if object.name == object.base_name {
+                    object.name = name.clone();
+                }
+                object.base_name = name;
+            }
+        }
     }
 
     /// For both places where a saved object comes into the game: loading, and cancelling a cast

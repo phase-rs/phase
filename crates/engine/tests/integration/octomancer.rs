@@ -15,7 +15,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AdditionalCostOrigin, Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, StackEntryKind, WaitingFor};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -824,6 +824,70 @@ fn maelstrom_pulse_destroys_the_gift_octopus_and_fishers_octopus_together() {
         assert_eq!(name, "Octopus Token");
         assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
         assert_eq!(runner.state().objects[&talent].zone, Zone::Battlefield);
+    }
+}
+
+/// CR 111.4 + CR 201.2a: the unnamed tokens of a game saved by an older version, which named them by
+/// their subtypes alone, take today's names when it is loaded. So Maelstrom Pulse at the gift also
+/// destroys the saved Octopus. Names that an effect or a copied card gives stay.
+#[test]
+fn an_older_saves_unnamed_tokens_share_their_name_with_new_ones() {
+    let mut scenario = main_phase(2);
+    let octomancer = octomancer_in_hand(&mut scenario);
+    let pulse = scenario.add_real_card(P0, "Maelstrom Pulse", Zone::Hand, card_db());
+    for color in [ManaColor::Black, ManaColor::Green, ManaColor::Black] {
+        scenario.add_basic_land(P0, color);
+    }
+    let mut creature = |name: &str, subtypes: Vec<&str>| {
+        scenario
+            .add_creature(P1, name, 2, 2)
+            .with_subtypes(subtypes)
+            .id()
+    };
+    let octopus = creature("Octopus", vec!["Octopus"]);
+    let army = creature("Goblin Army", vec!["Army", "Goblin"]);
+    let walker = creature("Walker", vec!["Zombie"]);
+    let card = creature("Octopus", vec!["Octopus"]);
+    let copied = scenario.add_real_card(P1, "Assembly-Worker", Zone::Battlefield, card_db());
+    let mut runner = scenario.build();
+    for token in [octopus, army, walker, copied] {
+        let object = runner.state_mut().objects.get_mut(&token).unwrap();
+        object.is_token = true;
+    }
+
+    let saved = serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    let loaded = serde_json::from_value::<PersistedGameState>(saved)
+        .unwrap()
+        .into_game_state()
+        .expect("the save loads");
+
+    for (id, name) in [
+        (octopus, "Octopus Token"),
+        (army, "Goblin Army Token"),
+        (walker, "Walker"),
+        (copied, "Assembly-Worker"),
+        (card, "Octopus"),
+    ] {
+        let object = &loaded.objects[&id];
+        assert_eq!((&*object.name, &*object.base_name), (name, name));
+    }
+
+    let mut runner = GameRunner::from_state(loaded);
+    cast(&mut runner, octomancer, Some(P1), &[]);
+    all_pass(&mut runner);
+    all_pass(&mut runner);
+    let gift = tokens_of(&runner, P1, "Octopus")
+        .into_iter()
+        .find(|&id| id != octopus)
+        .expect("the gift");
+    cast(&mut runner, pulse, None, &[gift]);
+    all_pass(&mut runner);
+    assert_settled(&runner);
+    let battlefield = &runner.state().battlefield;
+    assert!(!battlefield.contains(&gift));
+    assert!(!battlefield.contains(&octopus));
+    for id in [army, walker, copied, card] {
+        assert!(battlefield.contains(&id));
     }
 }
 

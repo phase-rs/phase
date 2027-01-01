@@ -89,6 +89,19 @@ impl TokenNameRules {
             Self::SubtypesOnly => unnamed,
         }
     }
+
+    /// Today's name of a token that an older version named `name`, or `None` when its effect or the
+    /// card it copies named it. Older versions wrote the subtypes alone, and amass wrote "Goblin Army"
+    /// for the subtypes Army and Goblin, so the order of the words doesn't count.
+    pub fn of_an_older_save(name: &str, subtypes: &[String]) -> Option<String> {
+        let words = |text: &str| {
+            let mut words: Vec<String> = text.split(' ').map(str::to_string).collect();
+            words.sort_unstable();
+            words
+        };
+        (!subtypes.is_empty() && words(name) == words(&unnamed_token_name(subtypes)))
+            .then(|| Self::default().name("", &[name.to_string()]))
+    }
 }
 
 /// CR 509.4: whether a token's entry-blocking attacker is already specified
@@ -467,6 +480,32 @@ mod tests {
                 players: vec![PlayerId(1), PlayerId(2), PlayerId(3)]
             }
         );
+    }
+
+    /// CR 111.4: a saved token named by its subtypes alone gets today's name, and no other does.
+    #[test]
+    fn only_an_unnamed_token_of_an_older_save_is_renamed() {
+        let rows: [(&str, &[&str], Option<&str>); 7] = [
+            ("Octopus", &["Octopus"], Some("Octopus Token")),
+            (
+                "Goblin Army",
+                &["Army", "Goblin"],
+                Some("Goblin Army Token"),
+            ),
+            ("Time Lord", &["Time Lord"], Some("Time Lord Token")),
+            ("Octopus Token", &["Octopus"], None),
+            ("Walker", &["Zombie"], None),
+            ("Warrior", &["Elf", "Warrior"], None),
+            ("Token", &[], None),
+        ];
+        for (name, subtypes, expected) in rows {
+            let subtypes: Vec<String> = subtypes.iter().map(|s| s.to_string()).collect();
+            assert_eq!(
+                TokenNameRules::of_an_older_save(name, &subtypes).as_deref(),
+                expected,
+                "{name}"
+            );
+        }
     }
 
     /// CR 111.4: an unnamed token is its subtype(s) plus "Token"; a name the effect gives is kept.
