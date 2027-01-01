@@ -1000,11 +1000,11 @@ fn experiment_kraj_static_grant_keeps_each_donor_pair() {
             .abilities
             .iter()
             .enumerate()
-            .filter_map(|(index, definition)| {
-                (definition.granting_object == Some(provider)
-                    && matches!(&*definition.effect, Effect::CastFromZone { .. }))
-                .then(|| (index, definition.granted_pair_index.unwrap_or(0)))
+            .filter(|(_, definition)| {
+                definition.granting_object == Some(provider)
+                    && matches!(&*definition.effect, Effect::CastFromZone { .. })
             })
+            .map(|(index, definition)| (index, definition.granted_pair_index.unwrap_or(0)))
             .collect();
         assert_eq!(
             casts.len(),
