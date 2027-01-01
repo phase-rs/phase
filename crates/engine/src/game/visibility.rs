@@ -16975,7 +16975,7 @@ mod tests {
     /// resolution. CR 611.2c: as a rules-modifying continuous effect its affected
     /// set stays dynamic, so it keeps re-evaluating against that latched "you". The
     /// duration-bound look permission ("you may look at face-down creatures you
-    /// don't control") must keep evaluating its `not_controlled_by_you` filter
+    /// don't control") must keep evaluating its `ControllerRef::Opponent` filter
     /// against the original looker even after Lumbering Laundry changes
     /// controller, so the original looker keeps seeing the same opponents'
     /// face-down creatures for the rest of the turn.
