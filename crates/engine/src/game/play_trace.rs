@@ -1299,6 +1299,7 @@ fn classify(action: &GameAction, prompt: &WaitingFor) -> Choice {
         | GameAction::ChooseStartingPlayer { .. }
         | GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChooseOption { .. }
+        | GameAction::SubmitBid { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
         | GameAction::SubmitPilePartition { .. }
@@ -1379,7 +1380,8 @@ fn answer_optionality(prompt: &WaitingFor, answer: Answer) -> AnswerOptionality 
     match prompt {
         WaitingFor::Priority { .. } => Optional,
         // CR 603.5 + CR 608.2d: "may" instructions and decline-able offers.
-        WaitingFor::OptionalEffectChoice { .. }
+        WaitingFor::AuctionBid { high: Some(_), .. }
+        | WaitingFor::OptionalEffectChoice { .. }
         | WaitingFor::OpponentMayChoice { .. }
         | WaitingFor::ResolutionOptionalPaymentChoice { .. }
         | WaitingFor::RepeatDecision { .. }
@@ -1453,12 +1455,15 @@ fn answer_optionality(prompt: &WaitingFor, answer: Answer) -> AnswerOptionality 
         WaitingFor::DigChoice {
             up_to, keep_count, ..
         } => optional_if(*up_to || *keep_count == 0),
-        // CR 701.23b: a search for a stated quality need not find.
+        // CR 701.23b: a search of a hidden zone for a stated quality need not find. A search for
+        // several described cards need not either, in a graveyard too (see
+        // `selection_matches_each_filter`).
         WaitingFor::SearchChoice {
             up_to,
             allows_partial_find,
+            constraint,
             ..
-        } => optional_if(*up_to || *allows_partial_find),
+        } => optional_if(*up_to || *allows_partial_find || constraint.permits_partial_find()),
         WaitingFor::OutsideGameChoice { up_to, .. }
         | WaitingFor::ChooseFromZoneChoice { up_to, .. } => optional_if(*up_to),
         // A floored "discard one or more" prompt cannot be
@@ -1556,6 +1561,7 @@ fn answer_optionality(prompt: &WaitingFor, answer: Answer) -> AnswerOptionality 
         | WaitingFor::ClashChooseOpponent { .. }
         | WaitingFor::ChooseFromZoneOpponentChooser { .. }
         | WaitingFor::ChooseAnnouncingOpponent { .. }
+        | WaitingFor::AuctionBid { high: None, .. }
         | WaitingFor::VoteChoice { .. }
         | WaitingFor::SeparatePilesChooseOpponent { .. }
         | WaitingFor::SeparatePilesPartition { .. }
@@ -3087,6 +3093,22 @@ mod tests {
         }
     }
 
+    /// A one-card `SearchChoice` whose graveyard match rules out `allows_partial_find`.
+    fn search_choice(constraint: crate::types::ability::SearchSelectionConstraint) -> WaitingFor {
+        WaitingFor::SearchChoice {
+            player: PlayerId(0),
+            library_owner: Some(PlayerId(0)),
+            cards: vec![ObjectId(1)],
+            count: 1,
+            reveal: false,
+            up_to: false,
+            allows_partial_find: false,
+            constraint,
+            ordering_hint: Default::default(),
+            split: None,
+        }
+    }
+
     /// A three-card graveyard-to-hand `EffectZoneChoice`, exact or "up to" with floor `min_count`.
     fn effect_zone_choice(count: usize, min_count: usize, up_to: bool) -> WaitingFor {
         WaitingFor::EffectZoneChoice {
@@ -3500,6 +3522,21 @@ mod tests {
                 Mandatory,
             ),
             ("discard two cards", discard_choice(false, 0), Mandatory),
+            (
+                "find a card for one description",
+                search_choice(crate::types::ability::SearchSelectionConstraint::None),
+                Mandatory,
+            ),
+            // Journey for the Elixir: each described card may be left unfound.
+            (
+                "find a card for each of several descriptions",
+                search_choice(
+                    crate::types::ability::SearchSelectionConstraint::MatchEachFilter {
+                        filters: vec![TargetFilter::Any, TargetFilter::Any],
+                    },
+                ),
+                Optional,
+            ),
             ("return a card", effect_zone_choice(1, 0, false), Mandatory),
             ("up to one card", effect_zone_choice(1, 0, true), Optional),
             (
@@ -3552,6 +3589,7 @@ mod tests {
             optional: false,
             decline_runs_continuation: false,
             cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
+            purpose: crate::types::game_state::RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,
         };
         let may = WaitingFor::OptionalEffectChoice {

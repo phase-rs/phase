@@ -2518,6 +2518,13 @@ fn format_segments_inner(
             player_seg(state, *new_controller),
         ],
 
+        GameEvent::EffectResolved {
+            kind: EffectKind::BidLife,
+            source_id,
+            ..
+        } => {
+            vec![text("Bidding ends for "), card_seg(state, *source_id)]
+        }
         GameEvent::EffectResolved { source_id, .. } => {
             vec![card_seg(state, *source_id), text("'s effect resolves")]
         }

@@ -715,8 +715,12 @@
   "badges": {
     "hordeRulesAriaLabel": "Reglas del mazo de la Horda",
     "monarch": "Monarca",
+    "monarchAnnouncement": "{{name}} es ahora el monarca.",
+    "monarchAnnouncementSelf": "Ahora eres el monarca.",
     "monarchTooltip": "El Monarca — roba una carta extra al final del turno",
     "initiative": "Iniciativa",
+    "initiativeAnnouncement": "{{name}} tiene la iniciativa.",
+    "initiativeAnnouncementSelf": "Tienes la iniciativa.",
     "initiativeTooltip": "Tiene la Iniciativa — se aventura en la Ciudad Baja al inicio del mantenimiento",
     "cityBlessing": "Bendición de la ciudad",
     "cityBlessingTooltip": "Bendición de la ciudad — controla diez o más permanentes (Ascender)",
@@ -1771,6 +1775,10 @@
       "subtitleReveal": "Elige una carta para revelar, o rechaza",
       "subtitleChoose": "Elige una carta",
       "subtitleRevealAnyNumber": "Elige cualquier cantidad de cartas para revelar",
+      "subtitleRevealCount_one": "Elige {{count}} carta para revelar",
+      "subtitleRevealCount_few": "Elige {{count}} cartas para revelar",
+      "subtitleRevealCount_many": "Elige {{count}} cartas para revelar",
+      "subtitleRevealCount_other": "Elige {{count}} cartas para revelar",
       "subtitleChooseCount": "Elige {{count}} cartas"
     },
     "search": {
@@ -2329,7 +2337,9 @@
     "prototypeEyebrow": "Prototipo",
     "prototypeNormalLabel": "Lanzar normalmente",
     "prototypeAltLabel": "Lanzar con Prototipo",
-    "prototypeSubtitle": "Lanza {{name}} normalmente, o paga su coste de Prototipo para lanzarla con su fuerza, resistencia y color menores.",
+    "prototypeSubtitle": "Lanza {{name}} normalmente, o lánzala como hechizo prototipo con su coste de maná, fuerza y resistencia menores y su color.",
+    "resolutionBaseManaCost": "Coste de maná base:",
+    "resolutionTotalNote": "Los aumentos y reducciones de coste pueden cambiar el total que pagas.",
     "spectacleEyebrow": "Espectáculo",
     "spectacleNormalLabel": "Lanzar normalmente",
     "spectacleAltLabel": "Lanzar con Espectáculo",
@@ -2745,6 +2755,7 @@
     "unitCounter": "contador {{counter}}",
     "unitDamage": "de daño",
     "unitLife": "de vida",
+    "unitPrevention": "de daño a prevenir",
     "title": "Distribuir {{total}} {{unit}}",
     "subtitle": "Asigna al menos 1 {{unit}} a cada objetivo. Restante: {{remaining}}",
     "subtitleAnyNumber": "Asigna al menos 1 {{unit}} a cada uno que elijas, entre cualquier número de ellos. Restante: {{remaining}}"
@@ -2971,6 +2982,13 @@
       "lookAtTopPlayer_many": "Mirar {{count}} cartas superiores de la biblioteca de {{player}}",
       "lookAtTopPlayer_other": "Mirar {{count}} cartas superiores de la biblioteca de {{player}}"
     },
+    "searchQuestion": "¿Buscar en tu biblioteca?",
+    "searchPlayerQuestion": "¿Buscar en la biblioteca de {{player}}?",
+    "searchBasicQuestion": "¿Buscar una tierra básica en tu biblioteca?",
+    "searchBasicPlayerQuestion": "¿Buscar una tierra básica en la biblioteca de {{player}}?",
+    "search": "Buscar en tu biblioteca",
+    "searchPlayer": "Buscar en la biblioteca de {{player}}",
+    "dontSearch": "No buscar",
     "shuffleQuestion": "¿Barajar tu biblioteca?",
     "shufflePlayerQuestion": "¿Barajar la biblioteca de {{player}}?",
     "keepOrder": "Mantener este orden",
@@ -3229,6 +3247,17 @@
     "reportTitle": "WaitingFor no gestionado: {{type}}",
     "reportWhatHappened": "**Qué pasó**\n_describe brevemente qué estabas haciendo_\n\n**Diagnóstico**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Subasta de vidas",
+    "opening": "Elige tu puja inicial",
+    "substitute": "Elige la puja inicial de {{player}}",
+    "high": "Puja más alta: {{amount}} de {{player}}",
+    "outstanding": "Falta la respuesta de: {{players}}",
+    "minimum": "Puja al menos {{min}}",
+    "cannotRaise": "No se puede superar esta puja.",
+    "bid": "Pujar",
+    "decline": "Pasar"
+  },
   "voteChoice": {
     "subjectName": "Jugador {{number}}",
     "titleLabel": "Etiquetar jugador",
@@ -3429,6 +3458,8 @@
     "waitingFor": "Esperando a <player/>",
     "waitingForReason": "Esperando a <player/> — {{reason}}",
     "reason": {
+      "openingBid": "eligiendo la puja inicial",
+      "bidding": "pujando (máxima: {{amount}})",
       "declareAttackers": "declarando atacantes",
       "declareBlockers": "declarando bloqueadores",
       "assigningDamage": "asignando daño de combate",
@@ -3445,6 +3476,8 @@
       "thinking": "decidiendo"
     },
     "seat": {
+      "openingBid": "Eligiendo la puja inicial",
+      "bidding": "Pujando (máxima: {{amount}})",
       "declareAttackers": "Atacando",
       "declareBlockers": "Bloqueando",
       "assigningDamage": "Asignando daño",

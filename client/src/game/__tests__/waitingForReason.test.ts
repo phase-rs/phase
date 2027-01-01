@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 
 import type { GameState, Phase, WaitingFor } from "../../adapter/types";
 import {
+  auctionBidWaitingForFactory,
   buildGameState,
   buildManaPaymentWaitingFor,
   buildPriorityWaitingFor,
@@ -55,6 +56,12 @@ describe("waitingForReason", () => {
   it("returns null when nothing is pending or the game is over", () => {
     expect(waitingForReason(null, null)).toBeNull();
     expect(waitingForReason(wf("GameOver"), gs("End"))).toBeNull();
+  });
+
+  it("reports the opening or the public high bid while waiting for a bidder", () => {
+    expect(waitingForReason(auctionBidWaitingForFactory.build(), null)?.id).toBe("openingBid");
+    const standing = auctionBidWaitingForFactory.withData({ high: { bidder: 1, amount: 0 } }).build();
+    expect(waitingForReason(standing, null)).toEqual({ id: "bidding", params: { amount: 0 } });
   });
 
   it("maps common decision variants to their reason keys", () => {

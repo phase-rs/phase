@@ -753,8 +753,12 @@
   },
   "badges": {
     "monarch": "統治者",
+    "monarchAnnouncement": "現在の統治者は{{name}}です。",
+    "monarchAnnouncementSelf": "現在の統治者はあなたです。",
     "monarchTooltip": "統治者 — ターン終了時に追加のカードを1枚引く",
     "initiative": "イニシアチブ",
+    "initiativeAnnouncement": "{{name}}がイニシアチブを持っています。",
+    "initiativeAnnouncementSelf": "あなたがイニシアチブを持っています。",
     "initiativeTooltip": "イニシアチブを持つ — アップキープ開始時に地下街へ踏み入れる",
     "cityBlessing": "都市の祝福",
     "cityBlessingTooltip": "都市の祝福 — パーマネントを10個以上コントロール（昇殿）",
@@ -1815,6 +1819,10 @@
       "subtitleReveal": "公開するカードを選択するか、断る",
       "subtitleChoose": "カードを選択",
       "subtitleRevealAnyNumber": "公開するカードを好きな枚数選択",
+      "subtitleRevealCount_one": "公開するカードを{{count}}枚選択",
+      "subtitleRevealCount_few": "公開するカードを{{count}}枚選択",
+      "subtitleRevealCount_many": "公開するカードを{{count}}枚選択",
+      "subtitleRevealCount_other": "公開するカードを{{count}}枚選択",
       "subtitleChooseCount": "{{count}}枚のカードを選択"
     },
     "search": {
@@ -2373,7 +2381,9 @@
     "prototypeEyebrow": "試作",
     "prototypeNormalLabel": "通常どおり唱える",
     "prototypeAltLabel": "試作で唱える",
-    "prototypeSubtitle": "{{name}}を通常どおり唱えるか、試作コストを支払って、より小さいパワー、タフネス、色で唱える。",
+    "prototypeSubtitle": "{{name}}を通常どおり唱えるか、より小さいマナ・コスト、パワー、タフネスと、その色を持つ試作された呪文として唱える。",
+    "resolutionBaseManaCost": "基本のマナ・コスト：",
+    "resolutionTotalNote": "コストの増加や軽減によって、支払う総コストは変わることがある。",
     "spectacleEyebrow": "絢爛",
     "spectacleNormalLabel": "通常どおり唱える",
     "spectacleAltLabel": "絢爛で唱える",
@@ -2789,6 +2799,7 @@
     "unitCounter": "{{counter}}カウンター",
     "unitDamage": "ダメージ",
     "unitLife": "ライフ",
+    "unitPrevention": "点のダメージ軽減",
     "title": "{{total}}{{unit}}を分配",
     "subtitle": "各対象に少なくとも1{{unit}}を割り当ててください。残り：{{remaining}}",
     "subtitleAnyNumber": "任意の数を選び、選んだそれぞれに少なくとも1{{unit}}を割り当ててください。残り：{{remaining}}"
@@ -3015,6 +3026,13 @@
       "lookAtTopPlayer_many": "{{player}}のライブラリーの一番上から{{count}}枚を見る",
       "lookAtTopPlayer_other": "{{player}}のライブラリーの一番上から{{count}}枚を見る"
     },
+    "searchQuestion": "あなたのライブラリーを探しますか？",
+    "searchPlayerQuestion": "{{player}}のライブラリーを探しますか？",
+    "searchBasicQuestion": "あなたのライブラリーから基本土地を探しますか？",
+    "searchBasicPlayerQuestion": "{{player}}のライブラリーから基本土地を探しますか？",
+    "search": "あなたのライブラリーを探す",
+    "searchPlayer": "{{player}}のライブラリーを探す",
+    "dontSearch": "探さない",
     "shuffleQuestion": "あなたのライブラリーを切り直しますか？",
     "shufflePlayerQuestion": "{{player}}のライブラリーを切り直しますか？",
     "keepOrder": "この順番を維持する",
@@ -3255,6 +3273,17 @@
     "reportTitle": "未処理のWaitingFor：{{type}}",
     "reportWhatHappened": "**何が起きたか**\n_何をしていたかを簡潔に説明_\n\n**診断**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "ライフの競り",
+    "opening": "最初の入札額を決めてください",
+    "substitute": "{{player}}の最初の入札額を決めてください",
+    "high": "最高入札額：{{amount}}（{{player}}）",
+    "outstanding": "回答待ち：{{players}}",
+    "minimum": "{{min}}以上の数を入力してください",
+    "cannotRaise": "これ以上高い額は入札できません。",
+    "bid": "入札する",
+    "decline": "パスする"
+  },
   "voteChoice": {
     "subjectName": "プレイヤー{{number}}",
     "titleLabel": "プレイヤーにラベルを付ける",
@@ -3411,6 +3440,8 @@
     "waitingFor": "<player/>を待機中",
     "waitingForReason": "<player/>を待機中 — {{reason}}",
     "reason": {
+      "openingBid": "最初の入札額を選択中",
+      "bidding": "入札中（最高額：{{amount}}）",
       "declareAttackers": "攻撃クリーチャーを指定中",
       "declareBlockers": "ブロック・クリーチャーを指定中",
       "assigningDamage": "戦闘ダメージを割り振り中",
@@ -3427,6 +3458,8 @@
       "thinking": "判断中"
     },
     "seat": {
+      "openingBid": "最初の入札額を選択中",
+      "bidding": "入札中（最高額：{{amount}}）",
       "declareAttackers": "攻撃クリーチャーを指定中",
       "declareBlockers": "ブロック・クリーチャーを指定中",
       "assigningDamage": "ダメージを割り振り中",

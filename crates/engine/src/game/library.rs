@@ -296,6 +296,14 @@ fn settle_library_shuffle(
     events: &mut Vec<GameEvent>,
 ) {
     state.advance_library_knowledge_epoch(player);
+    // CR 701.20e + CR 701.24a: a look at a card ends when it is shuffled away, so nobody
+    // sees where it went (Knowledge Exploitation's find, when it isn't cast).
+    if !state.private_look_ids.is_empty() {
+        state.private_look_ids.retain(|id| !shuffled.contains(id));
+        if state.private_look_ids.is_empty() {
+            state.private_look_player = None;
+        }
+    }
     let holder = state.zone_storage_seat(crate::types::zones::Zone::Library, player);
     state.arranged_libraries_this_resolution.remove(&holder);
 

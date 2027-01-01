@@ -267,8 +267,10 @@ pub(crate) fn selection_matches_each_filter(
     // A short (or empty) selection is legal as long as every chosen card can
     // claim a distinct, matching, unused filter slot — leftover slots stay
     // unfilled. Over-selection (more cards than slots) is still illegal.
-    // For a non-search "and/or" choice the short set is legal because of the
-    // printed "and/or" (CR 608.2d), not CR 701.23b.
+    // CR 701.23b does not cover a public zone. There an "and/or" choice may
+    // still name fewer descriptions (CR 608.2d), and a search for several
+    // described cards may find any, all or none of them (ruling on Nissa's
+    // Encouragement, 2017-07-14).
     if chosen.len() > filters.len() {
         return false;
     }
@@ -437,9 +439,11 @@ fn search_filter_has_stated_quality(filter: &TargetFilter) -> bool {
 
 /// CR 701.23b: a search of a hidden zone for a stated quality needn't find a card there.
 /// CR 400.2: a graveyard is public, so a match in it must be found.
-/// One flag is enough because every multi-zone search that parses with a stated quality and an
-/// exact count has count 1 (Doomsday's five cards state no quality; Agency Outfitter prints two
-/// named cards but parses as one, and keeps its row).
+/// One flag is enough because every multi-zone search for one description with a stated quality
+/// and an exact count has count 1 (Doomsday's five cards state no quality). This flag does not
+/// bound a search for several descriptions: its `MatchEachFilter` constraint lets any of them stay
+/// unfilled, also with a match in the graveyard (ruling on Nissa's Encouragement, 2017-07-14: "You
+/// can find any or all of the cards listed", even none).
 fn allows_partial_find(filter: &TargetFilter, zones: &[Zone], graveyard_match: bool) -> bool {
     !graveyard_match
         && zones
@@ -732,6 +736,32 @@ fn search_participants(
     let library_prohibited = source_zones.contains(&Zone::Library)
         && is_library_search_prohibited(state, searcher, searched_zone_owner, cause_controller);
     Some((searcher, searched_zone_owner, library_prohibited))
+}
+
+/// CR 608.2b + CR 608.2h: the caster fallback is not evidence of a bound referent.
+pub(in crate::game) fn offered_search_participants(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<(PlayerId, PlayerId)> {
+    let Effect::SearchLibrary {
+        target_player,
+        source_zones,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    let (searcher, owner, prohibited) =
+        search_participants(state, ability, target_player.as_ref(), source_zones)?;
+    let bound = match target_player {
+        None => ability.controller,
+        Some(TargetFilter::Player) => known_search_library_owner(ability)?,
+        Some(TargetFilter::ParentTargetController) => {
+            crate::game::ability_utils::parent_target_controller(ability, state)?
+        }
+        Some(_) => return None,
+    };
+    (!prohibited && owner == bound).then_some((searcher, owner))
 }
 
 pub(super) fn optional_search_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {

@@ -34,7 +34,7 @@ use crate::types::ability::{
     ChoiceType, ChosenGroupId, Comparator, ControllerRef, DamageChannel, DelayedTriggerCondition,
     DigRestOrder, DigRestRemainder, DigSource, Duration, Effect, EffectOutcomeSignal, EffectScope,
     FilterProp, InstructionJoin, LibraryPosition, MultiTargetSpec, PlayerFilter, PlayerScope,
-    QuantityExpr, QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality,
+    PreventionAmount, QuantityExpr, QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality,
     SharedQualityRelation, SiblingCondition, StaticCondition, SubAbilityLink, TapStateChange,
     TargetChoiceTiming, TargetFilter, TypedFilter,
 };
@@ -65,7 +65,7 @@ use super::lower::{
     gate_reflexive_rider_on_declined_optional_target, inherit_this_way_cause_from_antecedent,
     is_exile_until_hit_bottom_cleanup, is_land_enters_tapped_rider,
     is_linked_exile_cast_bottom_cleanup, is_stable_branch_amount, is_won_flip_count,
-    nest_whenever_this_turn_token_cleanup_delayed_trigger,
+    multi_target_for_distribute_among, nest_whenever_this_turn_token_cleanup_delayed_trigger,
     normalize_exile_until_hit_bottom_cleanup, normalize_linked_exile_cast_bottom_cleanup,
     order_source_damage_prevention_disabled_before_its_damage,
     parse_controlled_by_different_players_target_constraint,
@@ -2838,6 +2838,7 @@ fn optional_decline_exile_origin(
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -5337,6 +5338,18 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             }
         }
 
+        if let Some(body) = current_defs.first_mut() {
+            if let Some(antecedent) =
+                env.resolve(&defs, AntecedentSelector::LastEmitted, None, OnMiss::Ignore)
+            {
+                restate_divided_prevention(
+                    body,
+                    &defs[antecedent],
+                    clause_ir.source.fragment().unwrap_or_default(),
+                );
+            }
+        }
+
         // CR 608.2c: this clause's definitions begin here. A nested delayed
         // payload relocation records exactly this range for the post-loop pass.
         let nest_base = defs.len();
@@ -6474,6 +6487,52 @@ fn bind_instead_body_to_antecedent(body: &mut AbilityDefinition, antecedent: &Ab
     if rewrite_counter_instead_target_from_antecedent(&mut body.effect, &antecedent.effect) {
         body.target_choice_timing = antecedent.target_choice_timing;
     }
+}
+
+/// CR 608.2c + CR 702.33g: "prevent the next 6 damage this way instead" (Pollen
+/// Remedy) restates the divided prevention before it with a new amount, so the
+/// override declares its own targets and division.
+fn restate_divided_prevention(
+    body: &mut AbilityDefinition,
+    antecedent: &AbilityDefinition,
+    source: &str,
+) {
+    if body.condition != Some(AbilityCondition::AdditionalCostPaidInstead)
+        || antecedent.distribute.is_none()
+    {
+        return;
+    }
+    let Effect::PreventDamage {
+        amount: amount @ PreventionAmount::Next(n),
+        amount_dynamic: None,
+        ..
+    } = body.effect.as_ref()
+    else {
+        return;
+    };
+    if !scan_contains_phrase(&source.to_lowercase(), "damage this way") {
+        return;
+    }
+    let (restated, Ok(value)) = (*amount, i32::try_from(*n)) else {
+        return;
+    };
+    let mut effect = antecedent.effect.clone();
+    let Effect::PreventDamage {
+        amount,
+        amount_dynamic,
+        ..
+    } = effect.as_mut()
+    else {
+        return;
+    };
+    *amount = restated;
+    *amount_dynamic = None;
+    body.effect = effect;
+    body.distribute = antecedent.distribute.clone();
+    body.target_choice_timing = antecedent.target_choice_timing;
+    body.multi_target = Some(multi_target_for_distribute_among(&QuantityExpr::Fixed {
+        value,
+    }));
 }
 
 /// CR 608.2c + CR 614.15: a bounded move ("return up to two ...") and a mass move
@@ -9098,6 +9157,53 @@ mod arena_tests {
             Effect::GenericEffect { target: None, .. }
         ));
         assert_eq!(chain_nodes(base).len(), 4);
+    }
+
+    #[test]
+    fn paid_instead_restates_only_a_divided_prevention() {
+        let instant = |name: &str, text: &str| {
+            crate::parser::oracle::parse_oracle_text(text, name, &[], &["Instant".into()], &[])
+        };
+        let pollen = instant(
+            "Pollen Remedy",
+            "Kicker—Sacrifice a land. (You may sacrifice a land in addition to any other costs as you cast this spell.)\nPrevent the next 3 damage that would be dealt this turn to any number of targets, divided as you choose. If this spell was kicked, prevent the next 6 damage this way instead.",
+        );
+        let base = &pollen.abilities[0];
+        let kicked = base.sub_ability.as_deref().unwrap();
+        assert_eq!(
+            kicked.condition,
+            Some(AbilityCondition::AdditionalCostPaidInstead)
+        );
+        let mut restated = base.effect.clone();
+        let Effect::PreventDamage { amount, .. } = restated.as_mut() else {
+            panic!("expected a prevention, got {:?}", base.effect);
+        };
+        assert_eq!(*amount, PreventionAmount::Next(3));
+        *amount = PreventionAmount::Next(6);
+        assert_eq!(kicked.effect, restated);
+        assert_eq!(base.multi_target, Some(MultiTargetSpec::fixed(0, 3)));
+        assert_eq!(kicked.multi_target, Some(MultiTargetSpec::fixed(0, 6)));
+        assert!(base.distribute.is_some());
+        assert_eq!(kicked.distribute, base.distribute);
+
+        let orim = instant(
+            "Orim's Touch",
+            "Kicker {1} (You may pay an additional {1} as you cast this spell.)\nPrevent the next 2 damage that would be dealt to any target this turn. If this spell was kicked, prevent the next 4 damage that would be dealt to that permanent or player this turn instead.",
+        );
+        let kicked = orim.abilities[0].sub_ability.as_deref().unwrap();
+        assert_eq!(
+            kicked.condition,
+            Some(AbilityCondition::AdditionalCostPaidInstead)
+        );
+        assert!(matches!(
+            kicked.effect.as_ref(),
+            Effect::PreventDamage {
+                amount: PreventionAmount::Next(4),
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ));
+        assert_eq!(kicked.distribute, None);
     }
 
     #[test]
