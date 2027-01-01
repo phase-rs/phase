@@ -806,6 +806,242 @@ pub fn p1p1(state: &GameState, object: ObjectId) -> u32 {
         .unwrap_or(0)
 }
 
+/// Shared printed-card setup and public-action drivers for the damage census.
+pub mod damage_census {
+    use super::{assert_complete, shared_card_db};
+    use engine::game::combat::AttackTarget;
+    use engine::game::object_reads::Reader;
+    use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::actions::GameAction;
+    use engine::types::counter::CounterType;
+    use engine::types::events::GameEvent;
+    use engine::types::game_state::{CastPaymentMode, WaitingFor};
+    use engine::types::identifiers::ObjectId;
+    use engine::types::mana::{ManaType, ManaUnit};
+    use engine::types::phase::Phase;
+    use engine::types::zones::Zone;
+    use engine::types::{PlayerId, TargetRef};
+
+    pub const P2: PlayerId = PlayerId(2);
+
+    pub fn card(s: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
+        s.add_real_card(
+            player,
+            name,
+            zone,
+            shared_card_db().expect("printed fixture"),
+        )
+    }
+
+    pub fn fund(s: &mut GameScenario, player: PlayerId) {
+        let mana = [
+            ManaType::White,
+            ManaType::Blue,
+            ManaType::Black,
+            ManaType::Red,
+            ManaType::Green,
+            ManaType::Colorless,
+        ]
+        .into_iter()
+        .flat_map(|kind| (0..12).map(move |_| ManaUnit::new(kind, ObjectId(0), false, vec![])))
+        .collect();
+        s.with_mana_pool(player, mana);
+    }
+
+    pub fn table() -> GameScenario {
+        funded_table(GameScenario::new())
+    }
+
+    fn funded_table(mut s: GameScenario) -> GameScenario {
+        s.at_phase(Phase::PreCombatMain);
+        fund(&mut s, P0);
+        fund(&mut s, P1);
+        s
+    }
+
+    pub fn zone(r: &GameRunner, id: ObjectId) -> Zone {
+        r.state().objects[&id].zone
+    }
+
+    pub fn activation(source_id: ObjectId, ability_index: usize) -> GameAction {
+        GameAction::ActivateAbility {
+            source_id,
+            ability_index,
+            payment_mode: CastPaymentMode::Auto,
+        }
+    }
+
+    pub fn choose(r: &mut GameRunner, target: TargetRef) {
+        r.act(GameAction::ChooseTarget {
+            target: Some(target),
+        })
+        .expect("choose the legal target");
+    }
+
+    pub fn three() -> GameScenario {
+        let mut s = funded_table(GameScenario::new_n_player(3, 42));
+        fund(&mut s, P2);
+        s
+    }
+
+    pub fn exact<T: PartialEq + std::fmt::Debug>(actual: &[T], expected: &[T]) {
+        assert_eq!(actual.len(), expected.len(), "{actual:?} vs {expected:?}");
+        for item in expected {
+            assert!(actual.contains(item), "{item:?} missing from {actual:?}");
+        }
+    }
+
+    pub fn start(r: &mut GameRunner, object_id: ObjectId) {
+        r.act(GameAction::CastSpell {
+            object_id,
+            card_id: r.state().objects[&object_id].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce spell");
+    }
+
+    pub fn targets(r: &GameRunner, expected: &[TargetRef], optional: bool) {
+        let slots = match &r.state().waiting_for {
+            WaitingFor::TriggerTargetSelection {
+                player: P0,
+                target_slots,
+                ..
+            }
+            | WaitingFor::TargetSelection {
+                player: P0,
+                target_slots,
+                ..
+            } => target_slots,
+            other => panic!("expected P0's targets, got {other:?}"),
+        };
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].optional, optional);
+        exact(&slots[0].legal_targets, expected);
+    }
+
+    pub fn priority(r: &mut GameRunner, who: PlayerId) {
+        for _ in 0..r.state().players.len() {
+            if matches!(r.state().waiting_for, WaitingFor::Priority { player } if player == who) {
+                return;
+            }
+            r.pass_holding_team().expect("rotate priority");
+        }
+        panic!("no priority for {who:?}");
+    }
+
+    /// Everyone passes once. The events of that one round tell what resolved in it.
+    pub fn round(r: &mut GameRunner) -> Vec<GameEvent> {
+        (0..r.state().players.len())
+            .flat_map(|_| r.pass_holding_team().expect("pass around the table"))
+            .collect()
+    }
+
+    pub fn next_main(r: &mut GameRunner) {
+        let turn = r.state().turn_number;
+        // Empty attacks are automatic when nobody can attack. Stop at the first
+        // main phase of the next turn even if no declaration prompt appeared.
+        for _ in 0..32 {
+            if r.state().turn_number != turn && r.state().phase == Phase::PreCombatMain {
+                break;
+            }
+            match r.state().waiting_for {
+                WaitingFor::Priority { .. } => {
+                    r.pass_holding_team().expect("advance to next main");
+                }
+                WaitingFor::DeclareAttackers { player, .. } => {
+                    assert_eq!(player, r.state().active_player);
+                    r.declare_attackers(&[]).unwrap();
+                }
+                ref other => panic!("unexpected prompt before next main: {other:?}"),
+            }
+        }
+        assert_eq!(r.state().turn_number, turn + 1);
+        assert_eq!(r.state().phase, Phase::PreCombatMain);
+        assert_complete(r.state());
+    }
+
+    pub fn tap(r: &mut GameRunner, land: ObjectId) {
+        let (_, _, actions) = engine::ai_support::legal_actions_full(r.state());
+        let action = actions[&land]
+            .iter()
+            .find(|a| matches!(a, GameAction::TapLandForMana { .. }))
+            .unwrap()
+            .clone();
+        r.act(action).unwrap();
+    }
+
+    pub fn finish(r: &mut GameRunner) {
+        r.advance_until_stack_empty();
+        assert_complete(r.state());
+    }
+
+    pub fn marked(r: &GameRunner, id: ObjectId) -> u32 {
+        r.state().objects[&id].damage_marked(Reader::Outside)
+    }
+
+    pub fn attack(r: &mut GameRunner, attackers: &[ObjectId], defender: PlayerId) {
+        r.advance_to_combat();
+        let attacks: Vec<_> = attackers
+            .iter()
+            .map(|&id| (id, AttackTarget::Player(defender)))
+            .collect();
+        r.declare_attackers(&attacks).unwrap();
+        round(r);
+        assert!(
+            matches!(r.state().waiting_for, WaitingFor::DeclareBlockers { player, .. } if player == defender),
+            "{:?}",
+            r.state().waiting_for
+        );
+    }
+
+    pub fn end_combat(r: &mut GameRunner) {
+        r.combat_damage();
+        assert_complete(r.state());
+        assert_eq!(r.state().phase, Phase::EndCombat);
+    }
+
+    pub fn count(r: &GameRunner, id: ObjectId, kind: CounterType) -> u32 {
+        r.state().objects[&id]
+            .counters(Reader::Outside)
+            .get(&kind)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    pub fn stats(r: &GameRunner, id: ObjectId) -> (i32, i32) {
+        let o = &r.state().objects[&id];
+        (
+            o.power(Reader::Outside).unwrap(),
+            o.toughness(Reader::Outside).unwrap(),
+        )
+    }
+
+    pub fn hand(r: &GameRunner, seat: usize, expected: &[ObjectId]) {
+        exact(
+            &r.state().players[seat]
+                .hand
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            expected,
+        );
+    }
+
+    pub fn decide(r: &mut GameRunner, accept: bool) {
+        assert!(
+            matches!(
+                r.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { player: P0, .. }
+            ),
+            "{:?}",
+            r.state().waiting_for
+        );
+        r.act(GameAction::DecideOptionalEffect { accept }).unwrap();
+    }
+}
+
 pub fn assert_complete(state: &GameState) {
     assert!(
         state.stack.is_empty(),
