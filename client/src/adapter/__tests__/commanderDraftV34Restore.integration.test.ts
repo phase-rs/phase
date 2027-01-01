@@ -17,7 +17,9 @@ vi.mock("@wasm/draft", async (importOriginal) => {
 import { loadSavedDeck } from "../../constants/storage";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import * as connection from "../../network/connection";
-import { decodeDraftWireMessage, encodeDraftWireMessage, type DraftP2PMessage } from "../../network/draftProtocol";
+import {
+  decodeDraftWireMessage, encodeDraftWireMessage, type DraftP2PMessage, type DraftReceivedMessage,
+} from "../../network/draftProtocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import {
   getDraftStore,
@@ -60,7 +62,7 @@ class LinkedDraftConnection extends FakeDataConnection {
     void this.other?.simulateData(bytes);
   }
 
-  async draftMessages(): Promise<DraftP2PMessage[]> {
+  async draftMessages(): Promise<DraftReceivedMessage[]> {
     return Promise.all(this.sentRaw.map(decodeDraftWireMessage));
   }
 }
@@ -71,7 +73,7 @@ class LinkedDraftConnection extends FakeDataConnection {
  * (re-encoded on the real wire format) before delivery. Order is preserved.
  */
 class RewritingDraftConnection extends LinkedDraftConnection {
-  rewrite?: (message: DraftP2PMessage) => DraftP2PMessage | null;
+  rewrite?: (message: DraftReceivedMessage) => DraftP2PMessage | null;
   private delivery: Promise<void> = Promise.resolve();
 
   override send(bytes: unknown): void {
