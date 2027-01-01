@@ -1,5 +1,6 @@
 pub(crate) mod animation;
 pub(super) mod assembly;
+pub(super) mod auction;
 pub mod become_copy_except;
 pub mod conditions;
 pub mod counter;
@@ -51856,6 +51857,7 @@ fn rebind_event_context_amount_counts(effect: &mut Effect, gate_qty: &QuantityRe
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Cascade
         | Effect::Ripple { .. }
@@ -54276,7 +54278,9 @@ fn parse_ability_ir_with_damage_context(
     // commas would otherwise split it into a head the parser cannot model and
     // two orphaned steps. Recognized in BOTH lowering modes: the sentence is a
     // whole printed spell ability, so it must win wherever a card body enters.
-    if let Some(body) = parse_open_booster_pack_ir(text, kind, ctx) {
+    if let Some(body) =
+        auction::parse(text, kind, ctx).or_else(|| parse_open_booster_pack_ir(text, kind, ctx))
+    {
         return AbilityIr {
             source_text: text.to_string(),
             body,
