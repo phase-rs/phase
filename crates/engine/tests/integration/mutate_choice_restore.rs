@@ -182,17 +182,38 @@ fn gemrazer_merged_onto(host_name: &str, ornithopters: usize) -> (GameRunner, Ve
 /// mutate abilities go on the stack, so a save with them waiting loads.
 /// CR 702.140d + CR 702.140e: Gemrazer on top of Gemrazer has both cards'
 /// abilities, and one merge triggers each of them.
+/// CR 603.3b: P0 puts those two abilities on the stack in the order they choose.
 #[test]
 fn a_game_saved_with_the_mutate_trigger_on_the_stack_loads() {
     for (host_name, triggers) in [("Grizzly Bears", 1), ("Gemrazer", 2)] {
         let (mut runner, ornithopters) = gemrazer_merged_onto(host_name, 3);
         let (chosen, spared) = ornithopters.split_at(triggers);
         assert!(runner.state().resolving_stack_entry.is_none());
+        if triggers > 1 {
+            let waiting_for = &runner.state().waiting_for;
+            assert!(
+                matches!(
+                    waiting_for,
+                    WaitingFor::OrderTriggers { player: P0, triggers: offered }
+                        if offered.len() == triggers
+                ),
+                "{host_name}: expected {triggers} triggers to order, got {waiting_for:?}"
+            );
+            runner
+                .act(GameAction::OrderTriggers {
+                    order: (0..triggers).collect(),
+                })
+                .unwrap();
+        }
         for &target in chosen {
-            assert!(matches!(
-                runner.state().waiting_for,
-                WaitingFor::TriggerTargetSelection { player: P0, .. }
-            ));
+            let waiting_for = &runner.state().waiting_for;
+            assert!(
+                matches!(
+                    waiting_for,
+                    WaitingFor::TriggerTargetSelection { player: P0, .. }
+                ),
+                "{host_name}: expected a target choice, got {waiting_for:?}"
+            );
             runner
                 .act(GameAction::ChooseTarget {
                     target: Some(TargetRef::Object(target)),
