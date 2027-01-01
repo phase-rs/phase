@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { drawnPart } from "../arrowGeometry.ts";
 import { ArrowDrawing, arrowSize } from "../arrowLook.ts";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -22,6 +23,23 @@ describe("arrowSize", () => {
     expect(sizes[3]).toBeLessThan(sizes[2]);
     expect(sizes[5]).toBeCloseTo(0.65);
   });
+});
+
+it("ends a straight arrow's shaft under its head, straight along the way it came", () => {
+  const plane = document.createElementNS("http://www.w3.org/2000/svg", "g");
+  const drawing = new ArrowDrawing(plane, "attack");
+  const curve = { from: { x: 0, y: 0 }, bend: { x: 150, y: 200 }, tip: { x: 300, y: 400 } };
+  const look = { size: 1, blocked: false, concerning: true };
+  const shaft = () => plane.querySelector("[data-arrow-line]")!.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
+  drawing.draw(curve, curve, null, look);
+  const [, , bendX, bendY, endX, endY] = shaft();
+  // 8.4 px short of the tip: the head's length less its notch and half a width, at 3.5 px wide.
+  expect(endX).toBeCloseTo(300 - 8.4 * 0.6);
+  expect(endY).toBeCloseTo(400 - 8.4 * 0.8);
+  expect(bendX * 400 - bendY * 300).toBeCloseTo(0);
+  // Nothing has come out yet: a line of no length, not one with no numbers.
+  drawing.draw(curve, drawnPart(curve, 0), null, look);
+  expect(shaft()).toEqual([0, 0, 0, 0, 0, 0]);
 });
 
 it("is weaker along the way than where it leaves its card and at its tip", () => {

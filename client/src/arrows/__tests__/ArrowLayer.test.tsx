@@ -988,7 +988,14 @@ describe("ArrowLayer", () => {
         ["shown", true, (stage) => { stage.place(0); settle(); }],
         ["never on the page", false, () => { settle(); }],
         ["lost for less than a quarter second", true, (stage) => { stage.place(0); settle(); stage.remove(0); frames5(); }],
-        ["lost for longer", false, (stage) => { stage.place(0); settle(); stage.remove(0); frames30(); }],
+        ["lost for longer", false, (stage) => {
+          stage.place(0);
+          settle();
+          expect(strength("7-0"), "the sibling shows first").toBeGreaterThan(0);
+          stage.remove(0);
+          frames30();
+          expect(strength("7-0"), "it is still there, not to be seen").toBe(0);
+        }],
         ["back after being lost", true, (stage) => { stage.place(0); settle(); stage.remove(0); frames30(); stage.back(0); frame(); }],
         ["leaving", false, (stage) => { stage.place(0); settle(); stage.show({ dropped: true }); }],
         ["wanted again before it has left", true, (stage) => { stage.place(0); settle(); stage.show({ dropped: true }); frame(); stage.show({}); }],
@@ -1046,7 +1053,12 @@ describe("ArrowLayer", () => {
       lose: () => void;
     }) => void]>([
       ["to be seen", true, () => {}],
-      ["faded away", false, ({ lose }) => { lose(); for (let i = 0; i < 30; i++) frame(); }],
+      ["faded away", false, ({ lose }) => {
+        expect(strength("1-2"), "the arrow across the way shows first").toBeGreaterThan(0);
+        lose();
+        for (let i = 0; i < 30; i++) frame();
+        expect(strength("1-2"), "it is still there, not to be seen").toBe(0);
+      }],
       ["hidden along with all the others", true, ({ show }) => {
         show({ focus: true });
         settle();
@@ -1151,6 +1163,33 @@ describe("ArrowLayer", () => {
       // The straight route between those same ends would have gone through the name.
       const straight = (t: number) => ({ x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t });
       expect(Array.from({ length: 501 }, (_, i) => straight(i / 500)).some((point) => inside(point, nameBox))).toBe(true);
+    });
+
+    it("draws its line along the curve its bend was chosen by", () => {
+      const host = place("objectId", 20, 500, 250);
+      // The first name asks for a bend; the second begins where that bend just reaches it.
+      for (const box of [new DOMRect(575, 327, 10, 12), new DOMRect(589.15, 327, 10, 12)]) {
+        const name = host.appendChild(document.createElement("span"));
+        name.dataset.cardLabel = "";
+        boxes.set(name, box);
+      }
+      spell();
+      settle();
+      const [from, to] = [start("7-0"), tip("7-0")];
+      expect(Math.abs(bend("7-0"))).toBeCloseTo(0.3 * fullBow(Math.hypot(to.x - from.x, to.y - from.y)), 5);
+      const line = arrow("7-0")!.querySelector("[data-arrow-line]")!.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
+      const drawn = Array.from({ length: 2001 }, (_, i) => {
+        const [t, rest] = [i / 2000, 1 - i / 2000];
+        return {
+          x: rest * rest * line[0] + 2 * rest * t * line[2] + t * t * line[4],
+          y: rest * rest * line[1] + 2 * rest * t * line[3] + t * t * line[5],
+        };
+      });
+      // Half a pixel into a name is free, and the line comes that near and no further.
+      const beside = drawn.filter(({ y }) => y >= 327.5 && y <= 338.5);
+      const furthest = Math.max(...beside.map(({ x }) => x));
+      expect(furthest).toBeGreaterThan(589.4);
+      expect(furthest).toBeLessThan(589.65);
     });
   });
 

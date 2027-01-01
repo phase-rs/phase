@@ -1,3 +1,4 @@
+import { polygonOf } from "../animation/tileShape.ts";
 import type { LiveRect } from "../hooks/useLiveElementRects.ts";
 
 export interface Point {
@@ -427,11 +428,10 @@ function shownParts(label: Box, cover: LiveRect | null): Point[][] {
   const [xs, ys] = [shape.map(({ x }) => x), shape.map(({ y }) => y)];
   if (!cover || Math.max(...xs) <= cover.left || Math.min(...xs) >= cover.left + cover.width
     || Math.max(...ys) <= cover.top || Math.min(...ys) >= cover.top + cover.height) return [shape];
-  const [l, t, r, b] = [cover.left, cover.top, cover.left + cover.width, cover.top + cover.height];
-  // Twelve sides inside the round outline, three to a corner, clockwise.
-  const [k, q] = [PANEL_CORNER, PANEL_CORNER * (1 - Math.SQRT1_2)];
-  const outline = [[l, t + k], [l + q, t + q], [l + k, t], [r - k, t], [r - q, t + q], [r, t + k],
-    [r, b - k], [r - q, b - q], [r - k, b], [l + k, b], [l + q, b - q], [l, b - k]];
+  // The outline is nowhere further inside the round corner than GRAZE, so a name under it
+  // never counts.
+  const { left, top, width, height } = cover;
+  const outline = polygonOf({ x: left + width / 2, y: top + height / 2, w: width, h: height, angleDeg: 0, radius: PANEL_CORNER });
   return outline.flatMap(([x, y], i) => {
     const [nextX, nextY] = outline[(i + 1) % outline.length];
     const beyond = (point: Point) => (nextY - y) * (point.x - x) - (nextX - x) * (point.y - y);

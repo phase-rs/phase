@@ -317,6 +317,18 @@ describe("chooseBow", () => {
     expect(chooseBow(from, tip, [label], [], [], panel)).toBeCloseTo(-0.3 * fullBow(600));
   });
 
+  it.each([
+    ["under the round of the corner", 570, 287.6, false],
+    ["past the round of the corner", 571.5, 291, true],
+  ])("counts a name only where the line passes it in sight: %s", (_, startX, nameY, counts) => {
+    // The panel's bottom left corner is at (500, 300), and only there does the straight line
+    // pass through the name: 0.6 px inside the arc, or 2 px outside it.
+    const label: Label = { x: 517.5, y: nameY, width: 65, height: 14, turn: 0, ids: ["7"] };
+    const panel = { left: 500, top: 80, width: 160, height: 220 };
+    const bow = chooseBow({ x: startX, y: 180 }, { x: startX - 216, y: 540 }, [label], [], [], panel);
+    expect(bow !== 0).toBe(counts);
+  });
+
   it("keeps clear of a name that shows in a round corner of the stack panel", () => {
     // The panel's bottom left corner is at (500, 250); the straight arrow crosses the name above it.
     const label: Label = { x: 526, y: 252, width: 50, height: 18, turn: 0, ids: ["7"] };

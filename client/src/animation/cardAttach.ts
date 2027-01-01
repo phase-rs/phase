@@ -6,7 +6,7 @@ import type { GameEvent, GameState, ObjectId, ViewerInteraction } from "../adapt
 import { usePreferencesStore } from "../stores/preferencesStore.ts";
 import { tileEffectPace } from "./cardTurn.ts";
 import type { TileBox } from "./tilePose.ts";
-import { roundedBoxPath, type Shape } from "./tileShape.ts";
+import { polygonOf, roundedBoxPath, type Polygon, type Shape } from "./tileShape.ts";
 
 const TRAVEL_MS = 300;
 const RISE_MS = 170;
@@ -93,29 +93,6 @@ export function plainAttach(
   }
   if (entering !== (oldZone === "Stack") || (entering && detached)) return null;
   return { id, host };
-}
-
-/** A convex outline, its points clockwise on screen. */
-type Polygon = [number, number][];
-
-/** A rounded box as a polygon, each corner in `CORNER_STEPS` straight pieces. */
-const CORNER_STEPS = 4;
-const CORNERS = [[1, -1, -90], [1, 1, 0], [-1, 1, 90], [-1, -1, 180]];
-function polygonOf({ x, y, w, h, angleDeg, radius }: Shape): Polygon {
-  const angle = (angleDeg * Math.PI) / 180;
-  const cos = Math.cos(angle);
-  const sin = Math.sin(angle);
-  const r = Math.min(radius, w / 2, h / 2);
-  const polygon: Polygon = [];
-  for (const [sx, sy, from] of CORNERS) {
-    for (let step = 0; step <= CORNER_STEPS; step++) {
-      const turn = ((from + (90 * step) / CORNER_STEPS) * Math.PI) / 180;
-      const dx = sx * (w / 2 - r) + r * Math.cos(turn);
-      const dy = sy * (h / 2 - r) + r * Math.sin(turn);
-      polygon.push([x + dx * cos - dy * sin, y + dx * sin + dy * cos]);
-    }
-  }
-  return polygon;
 }
 
 /** The part of `polygon` on one side of the line through `a` and `b`: inside a clockwise outline, or outside it. */

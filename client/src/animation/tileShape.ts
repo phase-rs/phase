@@ -11,6 +11,29 @@ export interface Shape extends TileBox {
   radius: number;
 }
 
+/** A convex outline, its points clockwise on screen. */
+export type Polygon = [number, number][];
+
+/** A rounded box as a polygon, each corner in `CORNER_STEPS` straight pieces. */
+const CORNER_STEPS = 4;
+const CORNERS = [[1, -1, -90], [1, 1, 0], [-1, 1, 90], [-1, -1, 180]];
+export function polygonOf({ x, y, w, h, angleDeg, radius }: Shape): Polygon {
+  const angle = (angleDeg * Math.PI) / 180;
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const r = Math.min(radius, w / 2, h / 2);
+  const polygon: Polygon = [];
+  for (const [sx, sy, from] of CORNERS) {
+    for (let step = 0; step <= CORNER_STEPS; step++) {
+      const turn = ((from + (90 * step) / CORNER_STEPS) * Math.PI) / 180;
+      const dx = sx * (w / 2 - r) + r * Math.cos(turn);
+      const dy = sy * (h / 2 - r) + r * Math.sin(turn);
+      polygon.push([x + dx * cos - dy * sin, y + dx * sin + dy * cos]);
+    }
+  }
+  return polygon;
+}
+
 /** Something of a card's that paints outside its tile's box. */
 export interface TilePart {
   element: Element;
