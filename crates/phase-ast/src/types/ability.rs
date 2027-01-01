@@ -1854,6 +1854,14 @@ pub enum FreeEntry {
     Number { min: u32, max: u32 },
 }
 
+/// CR 608.2c: the controller's opening bid in a life auction, either printed
+/// ("a bid of 1") or announced on resolution ("a bid of any number").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BidOpening {
+    Fixed(u32),
+    ControllerChooses,
+}
+
 impl Serialize for ChoiceType {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -13143,6 +13151,7 @@ pub fn instruction_object_reach(effect: &Effect) -> InstructionObjectReach<'_> {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -18554,6 +18563,7 @@ impl Effect {
             | Effect::LoseAllPlayerCounters { .. }
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::PutAtLibraryPosition { .. }
             | Effect::ChooseDrawnThisTurnPayOrTopdeck { .. }
@@ -18867,6 +18877,7 @@ pub fn indicated_action_commit(effect: &Effect) -> IndicatedActionCommit {
         | Effect::LoseAllPlayerCounters { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::PutAtLibraryPosition { .. }
         | Effect::ChooseDrawnThisTurnPayOrTopdeck { .. }
@@ -29773,6 +29784,12 @@ pub enum Effect {
         )]
         player: TargetFilter,
     },
+    /// CR 608.2c: an ascending life auction. The payoff chain refers to
+    /// the winning player through ScopedPlayer and their revealed number.
+    BidLife {
+        bidders: PlayerFilter,
+        opening: BidOpening,
+    },
     /// "You and [player] have a [staring | breath-holding] contest" (Eye to Eye,
     /// Mouth to Mouth). The resolving ability's controller and `contestant` take
     /// part in a real-time sustained-clicking adaptation of the physical contest
@@ -36418,6 +36435,7 @@ impl Effect {
             | Effect::ProliferateTarget { .. }
             | Effect::Populate
             | Effect::Clash
+            | Effect::BidLife { .. }
             // A contestant is a player, never a copied stack object.
             | Effect::PhysicalContest { .. }
             | Effect::Behold { .. }
@@ -36863,6 +36881,7 @@ impl Effect {
             | Effect::Intensify { .. }
             | Effect::DraftFromSpellbook { .. }
             | Effect::ChooseOneOf { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             // Digital-only Alchemy (no CR entry): the boon installer and the
             // note resolve their slot as operand, never as a donor.
@@ -37391,6 +37410,7 @@ impl Effect {
             | Effect::Behold { .. }
             | Effect::EndTheTurn
             | Effect::EndCombatPhase
+            | Effect::BidLife { .. }
             | Effect::Vote { .. }
             | Effect::Cleanup { .. }
             | Effect::SearchOutsideGame { .. }
@@ -37954,6 +37974,7 @@ impl Effect {
             | Effect::Behold { .. }
             | Effect::EndTheTurn
             | Effect::EndCombatPhase
+            | Effect::BidLife { .. }
             | Effect::Vote { .. }
             | Effect::Cleanup { .. }
             | Effect::SearchOutsideGame { .. }
@@ -38399,7 +38420,7 @@ impl Effect {
             // library." Either way the card stays in its own library.
             Effect::Clash => false,
             // No card moves: the contest is a real-time click race between two players.
-            Effect::PhysicalContest { .. } => false,
+            Effect::PhysicalContest { .. } | Effect::BidLife { .. } => false,
 
             // CR 701.24a: shuffling randomizes "the cards within it" — a reorder,
             // not a move. `Effect::Shuffle` carries a player filter and no
@@ -38987,6 +39008,7 @@ impl Effect {
             | Effect::PayCost { .. }
             | Effect::PhaseIn { .. }
             | Effect::PhaseOut { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Planeswalk
             | Effect::PreventDamage { .. }
@@ -39669,6 +39691,7 @@ macro_rules! define_effect_quantity_walk {
             | Effect::ProliferateTarget { .. }
             | Effect::Populate
             | Effect::Clash
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Behold { .. }
             | Effect::EndTheTurn
@@ -40114,6 +40137,7 @@ macro_rules! define_nested_definition_walk {
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -40407,6 +40431,7 @@ impl Effect {
             | Effect::CreateEmblem { .. }
             | Effect::CreateBoon { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -40686,6 +40711,7 @@ impl Effect {
             | Effect::CreateEmblem { .. }
             | Effect::CreateBoon { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -40954,6 +40980,7 @@ pub fn effect_variant_name(effect: &Effect) -> &str {
         Effect::ExileFromTopUntil { .. } => "ExileFromTopUntil",
         Effect::RevealUntil { .. } => "RevealUntil",
         Effect::Discover { .. } => "Discover",
+        Effect::BidLife { .. } => "BidLife",
         Effect::PhysicalContest { .. } => "PhysicalContest",
         Effect::Heist { .. } => "Heist",
         Effect::HeistExile => "HeistExile",
@@ -41221,6 +41248,7 @@ pub enum EffectKind {
     ExileFaceDownPile,
     RevealUntil,
     Discover,
+    BidLife,
     PhysicalContest,
     Heist,
     HeistExile,
@@ -41519,6 +41547,7 @@ impl From<&Effect> for EffectKind {
             Effect::ExileFaceDownPile { .. } => EffectKind::ExileFaceDownPile,
             Effect::RevealUntil { .. } => EffectKind::RevealUntil,
             Effect::Discover { .. } => EffectKind::Discover,
+            Effect::BidLife { .. } => EffectKind::BidLife,
             Effect::PhysicalContest { .. } => EffectKind::PhysicalContest,
             Effect::Heist { .. } => EffectKind::Heist,
             Effect::HeistExile => EffectKind::HeistExile,

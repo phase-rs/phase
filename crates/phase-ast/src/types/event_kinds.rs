@@ -93,10 +93,9 @@ pub enum PlayerActionKind {
     Draw,
     /// CR 701.9a: A player actually discarded at least one card.
     Discard,
-    /// A player chose one or more modes for a spell or ability. The
-    /// face-a-dilemma rule (absent from the pinned rules edition) counts one
-    /// action per mode-choice announcement, not per mode. CR 700.2a, CR 700.2b,
-    /// and CR 700.2e govern who chooses the modes.
+    /// CR 700.17: A player faced a dilemma by choosing one or more modes for a
+    /// spell or ability: one action per mode-choice announcement, not per mode.
+    /// CR 700.2a, CR 700.2b, and CR 700.2e govern who chooses the modes.
     FaceDilemma,
 }
 
