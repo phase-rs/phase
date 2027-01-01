@@ -4404,7 +4404,8 @@ fn parse_unique_property_lead_tail(input: &str) -> OracleResult<'_, StaticCondit
 /// is grammatical coupling, not a CR-defined rule. Used by Selvala, Heart of
 /// the Wilds' ETB draw gate.
 ///
-/// Outputs `StaticCondition::QuantityComparison` with:
+/// Outputs a `StaticCondition::Or`: no other object exists, or a
+/// `QuantityComparison` holds with:
 /// - LHS `QuantityRef::Power|Toughness|ObjectManaValue { scope:
 ///   ObjectScope::EventSource }` — the triggering object's current property.
 /// - RHS `QuantityRef::Aggregate { function: Max|Min, property, filter }`
@@ -4684,12 +4685,12 @@ fn parse_you_control_superlative_object_condition(
     ))
 }
 
-/// Build the `StaticCondition::QuantityComparison` for a superlative-comparison
-/// condition once all parts have been parsed.
+/// Build the condition for a superlative comparison once all parts have been
+/// parsed: no other object exists, or the property comparison holds.
 ///
-/// `filter` is the population for the aggregate side; this function attaches
-/// `FilterProp::OtherThanTriggerObject` so the runtime aggregate resolver
-/// excludes the triggering object (CR 603.4 + CR 109.3).
+/// `filter` is the population for both arms; this function attaches
+/// `FilterProp::OtherThanTriggerObject` so the runtime resolver excludes the
+/// triggering object (CR 608.2c + CR 608.2h).
 fn build_superlative_comparison(
     filter: TargetFilter,
     property: ObjectProperty,
@@ -4713,11 +4714,25 @@ fn build_superlative_comparison(
             "ManaSymbolCount is aggregated via QuantityRef::Aggregate, not a per-object scope"
         ),
     };
-    let aggregate_filter = attach_other_than_trigger_object(filter);
-    StaticCondition::QuantityComparison {
-        lhs: QuantityExpr::Ref { qty: lhs_qty },
-        comparator,
-        rhs: population_extreme(aggregate, property, aggregate_filter),
+    let others = attach_other_than_trigger_object(filter);
+    StaticCondition::Or {
+        conditions: vec![
+            // An empty population has no extreme to compare with.
+            StaticCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount {
+                        filter: others.clone(),
+                    },
+                },
+                comparator: Comparator::EQ,
+                rhs: QuantityExpr::Fixed { value: 0 },
+            },
+            StaticCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref { qty: lhs_qty },
+                comparator,
+                rhs: population_extreme(aggregate, property, others),
+            },
+        ],
     }
 }
 
@@ -28896,6 +28911,35 @@ mod tests {
         assert_eq!(unchanged, TargetFilter::Player);
     }
 
+    /// The comparison arm of "no other object, or <comparison>"; both arms must
+    /// read the same population.
+    fn superlative_comparison(c: StaticCondition) -> StaticCondition {
+        let StaticCondition::Or { conditions } = &c else {
+            panic!("expected Or, got {c:?}");
+        };
+        let [StaticCondition::QuantityComparison {
+            lhs:
+                QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount { filter: counted },
+                },
+            comparator: Comparator::EQ,
+            rhs: QuantityExpr::Fixed { value: 0 },
+        }, comparison @ StaticCondition::QuantityComparison {
+            rhs:
+                QuantityExpr::Ref {
+                    qty: QuantityRef::PropertyAggregate(aggregate),
+                },
+            ..
+        }] = conditions.as_slice()
+        else {
+            panic!("expected an empty-population arm and a comparison, got {conditions:?}");
+        };
+        assert!(
+            matches!(aggregate.source(), CardTypeSetSource::Objects { filter } if filter == counted)
+        );
+        comparison.clone()
+    }
+
     /// CR 208.1 + CR 603.4 + CR 109.3: Selvala-class superlative-comparison
     /// gate — "its power is greater than each other creature's power" must
     /// emit a `QuantityComparison` whose RHS is an aggregate (Max, Power)
@@ -28906,7 +28950,7 @@ mod tests {
             parse_inner_condition("its power is greater than each other creature's power.")
                 .unwrap();
         assert_eq!(rest, ".");
-        match c {
+        match superlative_comparison(c) {
             StaticCondition::QuantityComparison {
                 lhs,
                 comparator,
@@ -28955,7 +28999,7 @@ mod tests {
     fn parse_inner_condition_superlative_each_other_power_less_than() {
         let (_rest, c) =
             parse_inner_condition("its power is less than each other creature's power.").unwrap();
-        match c {
+        match superlative_comparison(c) {
             StaticCondition::QuantityComparison {
                 comparator,
                 rhs:
@@ -29030,7 +29074,7 @@ mod tests {
             "its toughness is greater than or equal to each other creature's toughness.",
         )
         .unwrap();
-        match c {
+        match superlative_comparison(c) {
             StaticCondition::QuantityComparison {
                 comparator,
                 lhs:
@@ -29060,7 +29104,7 @@ mod tests {
         let (_rest, c) =
             parse_inner_condition("it has the greatest power among creatures on the battlefield.")
                 .unwrap();
-        match c {
+        match superlative_comparison(c) {
             StaticCondition::QuantityComparison {
                 comparator,
                 rhs:
@@ -29491,7 +29535,7 @@ mod tests {
             "it has the greatest power or is tied for greatest power among creatures on the battlefield.",
         )
         .unwrap();
-        match c {
+        match superlative_comparison(c) {
             StaticCondition::QuantityComparison { comparator, .. } => {
                 assert_eq!(comparator, Comparator::GE);
             }

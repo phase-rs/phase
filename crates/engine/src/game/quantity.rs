@@ -5044,7 +5044,8 @@ pub(super) fn linked_activation_x(
 /// semantic, not a numbered CR.
 ///
 /// The `OtherThanTriggerObject` exclusion drops the trigger id by SET MEMBERSHIP
-/// (`retain`): it only excludes the trigger when it actually appears in the
+/// (`retain`), unless that object left and returned as a new one (CR 400.7).
+/// It only excludes the trigger when it actually appears in the
 /// matched set, so a trigger object that matches the filter predicate but lies
 /// outside the filter's zone is not wrongly decremented. The `Aggregate` resolver
 /// delegates here for its population, so count and aggregate share this exclusion.
@@ -5560,10 +5561,18 @@ pub(crate) fn object_count_matching_candidate_ids(
     // An entry during another trigger's resolution belongs to the explicit
     // event from `resolve_quantity_for_trigger_check`.
     if filter_contains_other_than_trigger_object(filter) {
-        let triggering_id = current_or_detection_trigger_event(state)
-            .and_then(|e| crate::game::targeting::extract_source_from_event(&e))
+        let event = current_or_detection_trigger_event(state);
+        let triggering_id = event
+            .as_ref()
+            .and_then(crate::game::targeting::extract_source_from_event)
             .unwrap_or(source_id);
-        ids.retain(|&id| id != triggering_id);
+        // CR 400.7: a triggering object that left and returned is a new object,
+        // one of the others.
+        let returned = event
+            .as_ref()
+            .and_then(|e| crate::game::targeting::event_recorded_pin(e, triggering_id))
+            .is_some_and(|pin| !pin.is_current(state));
+        ids.retain(|&id| returned || id != triggering_id);
     }
     ids
 }
@@ -30159,9 +30168,13 @@ mod tests {
         });
         let entry = |id| GameEvent::ZoneChanged {
             object_id: id,
-            from: None,
+            from: Some(Zone::Stack),
             to: Zone::Battlefield,
-            record: Box::new(ZoneChangeRecord::test_minimal(id, None, Zone::Battlefield)),
+            record: Box::new(ZoneChangeRecord::test_minimal(
+                id,
+                Some(Zone::Stack),
+                Zone::Battlefield,
+            )),
         };
         state.current_trigger_event = Some(entry(large));
         let entrant_power = QuantityExpr::Ref {
@@ -30195,6 +30208,43 @@ mod tests {
         assert_eq!(read(&greatest_other, None), 1);
     }
 
+    /// CR 400.7: an entrant that left and returned is one of the "other" creatures.
+    #[test]
+    fn other_than_trigger_object_counts_a_returned_entrant() {
+        let mut state = GameState::new_two_player(42);
+        let [entrant, source] = [10, 11].map(|card| {
+            let id = create_object(
+                &mut state,
+                CardId(card),
+                PlayerId(0),
+                "Creature".to_string(),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            id
+        });
+        let mut record =
+            ZoneChangeRecord::test_minimal(entrant, Some(Zone::Stack), Zone::Battlefield);
+        record.entered_incarnation = Some(state.objects[&entrant].incarnation);
+        state.current_trigger_event = Some(GameEvent::ZoneChanged {
+            object_id: entrant,
+            from: Some(Zone::Stack),
+            to: Zone::Battlefield,
+            record: Box::new(record),
+        });
+        let others = QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount {
+                filter: TargetFilter::Typed(
+                    TypedFilter::creature().properties(vec![FilterProp::OtherThanTriggerObject]),
+                ),
+            },
+        };
+        assert_eq!(resolve_quantity(&state, &others, PlayerId(0), source), 1);
+        state.objects.get_mut(&entrant).unwrap().bump_incarnation();
+        assert_eq!(resolve_quantity(&state, &others, PlayerId(0), source), 2);
+    }
+
     /// CR 603.4: a checked damage event supplies the amount and the damaged
     /// creature ahead of the enclosing trigger's own count, total and event.
     #[test]
@@ -30214,11 +30264,11 @@ mod tests {
             .set_toughness(Some(7));
         state.current_trigger_event = Some(GameEvent::ZoneChanged {
             object_id: damaged,
-            from: None,
+            from: Some(Zone::Stack),
             to: Zone::Battlefield,
             record: Box::new(ZoneChangeRecord::test_minimal(
                 damaged,
-                None,
+                Some(Zone::Stack),
                 Zone::Battlefield,
             )),
         });

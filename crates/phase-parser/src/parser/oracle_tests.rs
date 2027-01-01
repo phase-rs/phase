@@ -47502,7 +47502,7 @@ fn printed_draw_exclusions_reach_the_intended_optional_node() {
             // CR 603.4 + CR 603.5: an "if" after the effect is checked on resolution.
             "Selvala, Heart of the Wilds" => {
                 assert!(trigger["condition"].is_null());
-                assert_eq!(node["condition"]["type"], "QuantityCheck");
+                assert_eq!(node["condition"]["type"], "Or");
             }
             "Sygg, River Cutthroat" => assert!(trigger["condition"].is_object()),
             _ => {}

@@ -57033,6 +57033,40 @@ fn exiled_source_counter_guard(
     conditions::parse_exiled_source_counter_guard(text)
 }
 
+/// CR 608.2c + CR 608.2k: a later "If its <stat> is N or ..." reads the object the
+/// trigger event names (Emperor Apatzec Intli IV), unless an earlier instruction
+/// supplies a nearer one.
+fn event_object_threshold_guard(
+    text: &str,
+    clauses: &[ClauseIr],
+    ctx: &ParseContext,
+) -> Option<(AbilityCondition, String)> {
+    use crate::types::ability::InstructionObjectReach;
+
+    if !ctx.in_trigger
+        || !subject_binds_it_to_event_object(ctx.subject.as_ref())
+        || subject::trigger_subject_is_player(ctx)
+        || clauses.is_empty()
+        || !clauses.iter().all(|clause| {
+            let effect = &clause.parsed.effect;
+            clause.parsed.sub_ability.is_none()
+                && (matches!(
+                    effect.target_filter(),
+                    Some(TargetFilter::ParentTarget | TargetFilter::TriggeringSource)
+                ) || matches!(
+                    instruction_object_reach(effect),
+                    InstructionObjectReach::NoObject
+                ))
+        })
+    {
+        return None;
+    }
+    let (head, body) = conditions::split_leading_conditional(text)?;
+    let lower = head.to_lowercase();
+    let phrase = conditions::parse_leading_conditional_prefix(&lower)?;
+    Some((conditions::parse_event_object_threshold(phrase)?, body))
+}
+
 // Keep the intermediate condition values out of the recursive parser's debug stack frame.
 #[inline(never)]
 fn strip_chain_leading_conditional(
@@ -57062,6 +57096,7 @@ fn strip_chain_leading_conditional(
     }
     if let Some((condition, body)) = strip_scoped_discard_rider(text, clauses)
         .or_else(|| strip_chosen_name_reveal_gate(text, clauses, next_sentence))
+        .or_else(|| event_object_threshold_guard(text, clauses, ctx))
     {
         return (
             Some(LeadingCondition::Ordinary(

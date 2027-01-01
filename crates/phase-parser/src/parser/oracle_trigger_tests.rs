@@ -39837,13 +39837,24 @@ fn trigger_post_effect_if_selvala_power_greater_than_each_other() {
     // CR 603.4: an "if" that trails the effect does not gate the trigger.
     assert!(def.condition.is_none(), "got {:?}", def.condition);
     let execute = def.execute.expect("Selvala trigger must have an execute");
-    let Some(AbilityCondition::QuantityCheck {
+    let Some(AbilityCondition::Or { conditions }) = &execute.condition else {
+        panic!("expected Or, got {:?}", execute.condition);
+    };
+    // No other creature, or the comparison.
+    let [AbilityCondition::QuantityCheck {
+        lhs:
+            QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount { filter: counted },
+            },
+        comparator: Comparator::EQ,
+        rhs: QuantityExpr::Fixed { value: 0 },
+    }, AbilityCondition::QuantityCheck {
         lhs,
         comparator,
         rhs,
-    }) = &execute.condition
+    }] = conditions.as_slice()
     else {
-        panic!("expected QuantityCheck, got {:?}", execute.condition);
+        panic!("expected two QuantityChecks, got {conditions:?}");
     };
     // LHS: the triggering creature's power.
     assert_eq!(*comparator, Comparator::GT);
@@ -39871,6 +39882,7 @@ fn trigger_post_effect_if_selvala_power_greater_than_each_other() {
     let CardTypeSetSource::Objects { filter } = aggregate.source() else {
         panic!("expected object source, got {:?}", aggregate.source());
     };
+    assert_eq!(filter, counted);
     let TargetFilter::Typed(tf) = filter else {
         panic!("expected Typed creature filter, got {filter:?}");
     };
@@ -39929,6 +39941,81 @@ fn trigger_post_effect_its_power_threshold_gates_the_instruction() {
             "{card}"
         );
     }
+}
+
+/// SHAPE, CR 608.2c + CR 608.2k: with no nearer object, "its" in a later sentence
+/// names the entrant. The runtime tests are in `nested_entry_trigger_event`.
+#[test]
+fn trigger_later_sentence_thresholds_read_the_event_object() {
+    let def = parse_trigger_line(
+        "Whenever another creature you control enters, that creature perpetually gains haste if its power is 4 or greater. If its toughness is 4 or greater, you gain 4 life. If its mana value is 4 or greater, seek a creature card.",
+        "Emperor Apatzec Intli IV",
+    );
+    let four = || QuantityExpr::Fixed { value: 4 };
+    let reads_entrant = |prop| {
+        Some(AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Typed(TypedFilter::default().properties(vec![prop])),
+            use_lki: false,
+            subject_slot: None,
+            subject: ObjectScope::EventSource,
+        })
+    };
+    let life = def.execute.unwrap().sub_ability.unwrap();
+    assert!(matches!(*life.effect, Effect::GainLife { .. }));
+    assert_eq!(
+        life.condition,
+        reads_entrant(FilterProp::PtComparison {
+            stat: PtStat::Toughness,
+            scope: PtValueScope::Current,
+            comparator: Comparator::GE,
+            value: four(),
+        })
+    );
+    let seek = life.sub_ability.unwrap();
+    assert!(matches!(*seek.effect, Effect::Seek { .. }));
+    assert_eq!(
+        seek.condition,
+        reads_entrant(FilterProp::Cmc {
+            comparator: Comparator::GE,
+            value: four(),
+        })
+    );
+
+    // "its" names the returned or revealed card.
+    let wyll = parse_trigger_line(
+        "When this creature specializes, you may sacrifice another creature or an artifact. When you do, return target creature card from your graveyard to the battlefield. It gains haste. If its mana value is 4 or greater, sacrifice it at the beginning of your next end step.",
+        "Wyll of the Celestial Pact",
+    );
+    let mut node = wyll.execute.unwrap();
+    while let Some(next) = node.sub_ability.take() {
+        node = next;
+    }
+    assert_eq!(
+        node.condition,
+        Some(AbilityCondition::QuantityCheck {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectManaValue {
+                    scope: ObjectScope::Recipient,
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: four(),
+        })
+    );
+    let friendship = parse_trigger_line(
+        "Whenever a nontoken creature you control dies, reveal cards from the top of your library until you reveal a creature card. If its mana value is less than or equal to the number of lands you control, put it onto the battlefield. Otherwise, put it into your hand. Put the rest on the bottom of your library in a random order. This ability triggers only once each turn.",
+        "Part in Friendship",
+    )
+    .execute
+    .unwrap();
+    assert!(friendship.condition.is_none());
+    assert!(matches!(
+        *friendship.effect,
+        Effect::RevealUntil {
+            kept_destination_if: Some(_),
+            ..
+        }
+    ));
 }
 
 #[test]

@@ -3843,6 +3843,10 @@ enum ReferentSurface {
     /// ("that spell was all colors", Jenson Carthalion, Druid Exile). Possession ("had") and
     /// event outcomes ("was kicked", "is countered this way") are not claimed.
     SpellCopula,
+    /// "its power|toughness|mana value is N or less|greater", claimed only where the caller
+    /// has proved that "its" names the trigger event's object
+    /// ([`parse_event_object_threshold`]; Emperor Apatzec Intli IV).
+    ItsFixedThreshold,
 }
 
 /// The noun of a demonstrative referent whose binding depends on the clause context.
@@ -4049,6 +4053,37 @@ fn parse_referent_predicate(
                     predicate: ReferentPredicate::Filter(filter),
                     noun: Some(ReferentNoun::Spell),
                 },
+            ))
+        }
+        ReferentSurface::ItsFixedThreshold => {
+            let (rest, filter) = preceded(
+                tag("its "),
+                alt((
+                    map(
+                        (
+                            parse_reflexive_pt_stat,
+                            preceded(tag("is "), parse_or_threshold),
+                        ),
+                        |(stat, (comparator, value))| {
+                            stat_threshold_filter(stat, comparator, QuantityExpr::Fixed { value })
+                        },
+                    ),
+                    map(
+                        preceded(tag("mana value is "), parse_mana_value_or_threshold),
+                        |(comparator, value)| {
+                            mana_value_filter(comparator, QuantityExpr::Fixed { value })
+                        },
+                    ),
+                )),
+            )
+            .parse(input)?;
+            Ok((
+                rest,
+                ReferentClause::filter(
+                    filter,
+                    ReferentPolarity::Affirmative,
+                    ReferentTense::Present,
+                ),
             ))
         }
         ReferentSurface::Supertype => {
@@ -4459,6 +4494,16 @@ fn parse_referent_noun_condition_text(
         | ObjectScope::SpecificObject { .. } => LeadingConditionRoute::General,
     };
     Some((lower_referent_clause(clause, subject), route))
+}
+
+/// CR 608.2c + CR 608.2k: "its <stat> is N or ..." read of the object the trigger event
+/// names. The caller proves that no earlier instruction supplies a nearer object.
+pub(super) fn parse_event_object_threshold(head: &str) -> Option<AbilityCondition> {
+    let (_, clause) =
+        all_consuming(|input| parse_referent_predicate(input, ReferentSurface::ItsFixedThreshold))
+            .parse(head)
+            .ok()?;
+    Some(lower_referent_clause(clause, ObjectScope::EventSource))
 }
 
 /// CR 608.2c + CR 400.7: target-anaphoric reflexive object-property gate — the
@@ -12796,10 +12841,7 @@ mod tests {
             &format!("its controller may draw a card {comparison}"),
             &mut trigger,
         );
-        assert!(matches!(
-            guard,
-            Some(AbilityCondition::QuantityCheck { .. })
-        ));
+        assert!(matches!(guard, Some(AbilityCondition::Or { .. })));
         assert_eq!(instruction, "its controller may draw a card");
 
         let targeted = format!("destroy target creature {comparison}");
@@ -22175,6 +22217,16 @@ mod referent_owner_tests {
             "that spell was all colors",
             ReferentSurface::SpellCopula,
         ),
+        (
+            "Emperor Apatzec Intli IV",
+            "its toughness is 4 or greater",
+            ReferentSurface::ItsFixedThreshold,
+        ),
+        (
+            "Emperor Apatzec Intli IV",
+            "its mana value is 4 or greater",
+            ReferentSurface::ItsFixedThreshold,
+        ),
     ];
 
     fn owner_condition(text: &str, surface: ReferentSurface) -> Option<AbilityCondition> {
@@ -22214,7 +22266,8 @@ mod referent_owner_tests {
                 | ReferentSurface::PastNounQuality
                 | ReferentSurface::ItsStat
                 | ReferentSurface::NounManaValue
-                | ReferentSurface::SpellCopula => continue,
+                | ReferentSurface::SpellCopula
+                | ReferentSurface::ItsFixedThreshold => continue,
             };
             assert_eq!(entry, Some(expected), "{card}: router entry for {clause:?}");
         }

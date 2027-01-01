@@ -3,6 +3,7 @@
 
 use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
+use engine::game::effects::attach::attach_to;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -26,6 +27,15 @@ fn fund(r: &mut GameRunner, color: ManaType, n: usize) {
             .mana_pool
             .add(ManaUnit::new(color, ObjectId(0), false, vec![]));
     }
+}
+
+/// Casts a spell for `n` mana of one color, leaving it on the stack.
+fn cast_for(r: &mut GameRunner, spell: ObjectId, color: ManaType, n: usize, on: Option<ObjectId>) {
+    fund(r, color, n);
+    match on {
+        Some(target) => r.cast(spell).target_object(target).commit(),
+        None => r.cast(spell).commit(),
+    };
 }
 
 fn pass_both(r: &mut GameRunner) {
@@ -226,4 +236,179 @@ fn witch_maw_nephilim_checks_its_power_on_resolution() {
             pumped
         );
     }
+}
+
+/// CR 608.2c: with no other creature on the battlefield the comparison holds.
+#[test]
+fn selvala_offers_the_draw_when_no_other_creature_remains() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Forest", "Island"]);
+    let selvala = card(&mut s, P1, "Selvala, Heart of the Wilds", Zone::Battlefield);
+    let ornithopter = card(&mut s, P0, "Ornithopter", Zone::Hand);
+    let unsummon = card(&mut s, P0, "Unsummon", Zone::Hand);
+    let mut r = s.build();
+    let top_card = r.state().library_of(P0)[0];
+    cast_for(&mut r, ornithopter, ManaType::Blue, 0, None);
+    pass_both(&mut r);
+    assert_stack(&r, &[selvala]);
+    cast_for(&mut r, unsummon, ManaType::Blue, 1, Some(selvala));
+    pass_both(&mut r);
+    assert_eq!(r.state().objects[&selvala].zone, Zone::Hand);
+    assert_stack(&r, &[selvala]);
+    pass_both(&mut r);
+    decide(&mut r, true);
+    assert_stack(&r, &[]);
+    assert!(r.state().players[0].hand.contains(&top_card));
+}
+
+/// CR 400.7 + CR 608.2h: a blinked entrant is a new object. The first trigger compares
+/// the departed Courser's last known power with the returned 3/3.
+#[test]
+fn selvala_compares_a_blinked_entrant_with_the_creature_it_became() {
+    for pumped in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain)
+            .with_library_top(P0, &["Forest", "Island", "Swamp"]);
+        let selvala = card(&mut s, P1, "Selvala, Heart of the Wilds", Zone::Battlefield);
+        let courser = card(&mut s, P0, "Nessian Courser", Zone::Hand);
+        let growth = card(&mut s, P0, "Giant Growth", Zone::Hand);
+        let ephemerate = card(&mut s, P0, "Ephemerate", Zone::Hand);
+        let mut r = s.build();
+        cast_for(&mut r, courser, ManaType::Green, 3, None);
+        pass_both(&mut r);
+        assert_stack(&r, &[selvala]);
+        if pumped {
+            cast_for(&mut r, growth, ManaType::Green, 1, Some(courser));
+            pass_both(&mut r);
+        }
+        cast_for(&mut r, ephemerate, ManaType::White, 1, Some(courser));
+        pass_both(&mut r);
+        assert_stack(&r, &[selvala, selvala]);
+        pass_both(&mut r);
+        decide(&mut r, true);
+        assert_stack(&r, &[selvala]);
+        let hand = r.state().players[0].hand.len();
+        pass_both(&mut r);
+        if pumped {
+            decide(&mut r, true);
+        }
+        assert_stack(&r, &[]);
+        assert_eq!(
+            r.state().players[0].hand.len(),
+            hand + usize::from(pumped),
+            "pumped: {pumped}"
+        );
+    }
+}
+
+/// CR 608.2c + CR 608.2h: each of Emperor Apatzec Intli IV's sentences reads the entrant,
+/// as it last existed if it has left.
+#[test]
+fn emperor_apatzec_reads_the_entrant_in_every_sentence() {
+    let growth = ("Giant Growth", ManaType::Green);
+    let unsummon = ("Unsummon", ManaType::Blue);
+    // (entrant, color, mana, responses, (haste, life gained, creature card sought))
+    for (name, color, mana, responses, expected) in [
+        ("Ornithopter", ManaType::Blue, 0, vec![], (false, 0, false)),
+        ("Onakke Ogre", ManaType::Red, 3, vec![], (true, 0, false)),
+        ("Yoked Ox", ManaType::White, 1, vec![], (false, 4, false)),
+        ("Hill Giant", ManaType::Red, 4, vec![], (false, 0, true)),
+        (
+            "Hill Giant",
+            ManaType::Red,
+            4,
+            vec![unsummon],
+            (false, 0, true),
+        ),
+        (
+            "Ornithopter",
+            ManaType::Blue,
+            0,
+            vec![growth, unsummon],
+            (false, 4, false),
+        ),
+    ] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let emperor = card(&mut s, P0, "Emperor Apatzec Intli IV", Zone::Battlefield);
+        let bears = card(&mut s, P0, "Grizzly Bears", Zone::Library);
+        let entrant = card(&mut s, P0, name, Zone::Hand);
+        let spells: Vec<_> = responses
+            .iter()
+            .map(|&(spell, color)| (card(&mut s, P0, spell, Zone::Hand), color))
+            .collect();
+        let mut r = s.build();
+        let life = r.state().players[0].life;
+        cast_for(&mut r, entrant, color, mana, None);
+        pass_both(&mut r);
+        assert_stack(&r, &[emperor]);
+        for (spell, color) in spells {
+            cast_for(&mut r, spell, color, 1, Some(entrant));
+            pass_both(&mut r);
+            assert_stack(&r, &[emperor]);
+        }
+        pass_both(&mut r);
+        assert_stack(&r, &[]);
+        let seen = (
+            r.state().objects[&entrant].has_keyword(&Keyword::Haste),
+            r.state().players[0].life - life,
+            r.state().objects[&bears].zone == Zone::Hand,
+        );
+        assert_eq!(seen, expected, "{name}, responses: {responses:?}");
+    }
+}
+
+/// CR 107.1b: a lone attacker has the greatest power even when that power is negative.
+#[test]
+fn strength_testing_hammer_draws_for_a_lone_creature_with_negative_power() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Forest", "Island", "Swamp", "Plains"]);
+    let hammer = card(&mut s, P0, "Strength-Testing Hammer", Zone::Battlefield);
+    let rumbler = card(&mut s, P0, "Char-Rumbler", Zone::Battlefield);
+    let befuddles = [(); 2].map(|()| card(&mut s, P0, "Befuddle", Zone::Hand));
+    let mut r = s.build();
+    attach_to(r.state_mut(), hammer, rumbler);
+    r.advance_to_combat();
+    r.declare_attackers(&[(rumbler, AttackTarget::Player(P1))])
+        .unwrap();
+    assert_stack(&r, &[hammer]);
+    for befuddle in befuddles {
+        cast_for(&mut r, befuddle, ManaType::Blue, 3, Some(rumbler));
+        pass_both(&mut r);
+    }
+    assert_eq!(r.state().objects[&rumbler].power(Reader::Outside), Some(-9));
+    assert_stack(&r, &[hammer]);
+    let hand = r.state().players[0].hand.len();
+    pass_both(&mut r);
+    assert_stack(&r, &[]);
+    // At most +6 from the die.
+    assert!(r.state().objects[&rumbler].power(Reader::Outside) < Some(0));
+    assert_eq!(r.state().players[0].hand.len(), hand + 1);
+}
+
+/// CR 603.3b: each Hammer's bonus can change the other's comparison, so their
+/// controller orders the two triggers.
+#[test]
+fn two_strength_testing_hammers_prompt_for_trigger_order() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let hammers = [(); 2].map(|()| card(&mut s, P0, "Strength-Testing Hammer", Zone::Battlefield));
+    let bears = [(); 2].map(|()| card(&mut s, P0, "Grizzly Bears", Zone::Battlefield));
+    let mut r = s.build();
+    for (hammer, bear) in hammers.into_iter().zip(bears) {
+        attach_to(r.state_mut(), hammer, bear);
+    }
+    r.advance_to_combat();
+    r.declare_attackers(&bears.map(|bear| (bear, AttackTarget::Player(P1))))
+        .unwrap();
+    assert!(
+        matches!(
+            &r.state().waiting_for,
+            WaitingFor::OrderTriggers { player: P0, triggers } if triggers.len() == 2
+        ),
+        "{:?}",
+        r.state().waiting_for
+    );
 }
