@@ -2178,17 +2178,15 @@ impl ColdManualWindowPresence {
         // Choice producers (non-tap / choice-required abilities) are the ones
         // that can be activated during the payment window.
         for (object_id, index) in player_choice_mana_abilities_for_payment(state, player) {
-            let Some(ability) = state.objects.get(&object_id).and_then(|obj| obj.abilities.get(index))
+            let Some(ability) = state
+                .objects
+                .get(&object_id)
+                .and_then(|obj| obj.abilities.get(index))
             else {
                 continue;
             };
             if !player_choice_mana_ability_passes_screen(
-                state,
-                player,
-                object_id,
-                index,
-                ability,
-                &gates,
+                state, player, object_id, index, ability, &gates,
             ) {
                 continue;
             }
@@ -2203,8 +2201,10 @@ impl ColdManualWindowPresence {
             if obj.zone != Zone::Battlefield || obj.controller != player {
                 continue;
             }
-            for (index, ability) in obj.abilities.iter().enumerate() {
-                if ability.kind != AbilityKind::Activated || !mana_abilities::is_mana_ability(ability) {
+            for ability in obj.abilities.iter() {
+                if ability.kind != AbilityKind::Activated
+                    || !mana_abilities::is_mana_ability(ability)
+                {
                     continue;
                 }
                 if has_tap_component(&ability.cost) && obj.tapped {

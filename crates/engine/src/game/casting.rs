@@ -37088,7 +37088,7 @@ enum CostPayabilityVerdict {
 
 fn cold_manual_window_is_inconclusive(
     state: &GameState,
-    player: PlayerId,
+    _player: PlayerId,
     source_id: ObjectId,
     cost: &AbilityCost,
     presence: super::mana_sources::ColdManualWindowPresence,
@@ -37103,21 +37103,21 @@ fn cold_manual_window_is_inconclusive(
         return true;
     }
     if presence.life_gain_mana_source.has_other_than(source_id) {
-            let potential_life_colors = if super::functioning_abilities::static_kind_present(
-                state,
-                crate::types::statics::StaticModeKind::PayLifeAsColoredMana,
-            ) {
-                crate::types::mana::LifePaymentColors::ALL
-            } else {
-                crate::types::mana::LifePaymentColors::EMPTY
-            };
-            if mana_ability_window_routes(cost)
-                .iter()
-                .any(|route| activation_cost_pays_life(route, potential_life_colors))
-            {
-                return true;
-            }
+        let potential_life_colors = if super::functioning_abilities::static_kind_present(
+            state,
+            crate::types::statics::StaticModeKind::PayLifeAsColoredMana,
+        ) {
+            crate::types::mana::LifePaymentColors::ALL
+        } else {
+            crate::types::mana::LifePaymentColors::EMPTY
+        };
+        if mana_ability_window_routes(cost)
+            .iter()
+            .any(|route| activation_cost_pays_life(route, potential_life_colors))
+        {
+            return true;
         }
+    }
     false
 }
 
@@ -37564,8 +37564,6 @@ struct WindowBoardKey {
 fn window_board_key(state: &GameState) -> WindowBoardKey {
     use std::hash::{Hash, Hasher};
 
-    #[cfg(feature = "test-support")]
-    crate::game::perf_counters::record_window_witness_identity_pass();
     let loop_digest = state.loop_fingerprint();
     let mut h = std::collections::hash_map::DefaultHasher::new();
     state.state_revision.hash(&mut h);
@@ -37900,16 +37898,15 @@ fn with_root_entry<R>(
     state: &GameState,
     read: impl FnOnce(&mut WindowBoardEntry) -> R,
 ) -> Option<R> {
-    let (store, root_key) = ACTIVE_WINDOW_SCOPE.with(|scope| {
-        let scope = scope.borrow();
-        let active = scope.as_ref().filter(|active| {
-            active
-                .boards
-                .iter()
-                .any(|board| std::ptr::eq(*board, state))
-        })?;
-        Some((std::sync::Arc::clone(&active.store), active.root_key))
-    })?;
+    let root_key = window_board_key(state);
+    let store = ACTIVE_WINDOW_SCOPE
+        .with(|scope| {
+            let scope = scope.borrow();
+            scope
+                .as_ref()
+                .map(|active| std::sync::Arc::clone(&active.store))
+        })
+        .unwrap_or_else(|| std::sync::Arc::clone(&state.manual_window_cache.0));
     let mut store = store
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -38108,6 +38105,8 @@ pub(crate) fn window_witness_snapshot_scope(root: &GameState) -> WindowWitnessSn
     });
     if !nested {
         let root_key = window_board_key(root);
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_window_witness_identity_pass();
         {
             let mut store = root.manual_window_cache.lock_store();
             let _ = store.get_or_insert_mut(root_key);
@@ -54315,7 +54314,8 @@ mod card_hold_scratch_tests {
             .iter()
             .find_map(|ability| match &*ability.effect {
                 Effect::Mana {
-                    produced: phase_parser::types::ability::ManaProduction::AnyOneColor { count, .. },
+                    produced:
+                        phase_parser::types::ability::ManaProduction::AnyOneColor { count, .. },
                     ..
                 } => Some(count.clone()),
                 _ => None,
