@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import { movedPastPanStart } from "../game/cardGesture/release.ts";
 import { useGameStore } from "../stores/gameStore.ts";
 import { newCardGestureHoldOwner, useUiStore } from "../stores/uiStore.ts";
-import { cardsInMotion, watchBoardMotion } from "./useLiveElementRects.ts";
 
 export interface AimPoint { readonly x: number; readonly y: number }
 export interface AimLine { readonly from: AimPoint; readonly to: AimPoint; readonly valid: boolean }
@@ -74,19 +73,16 @@ export function useAimDrag(options: AimOptions) {
         useUiStore.getState().releaseCardGestureHold(owner);
       }
     };
-    // A card can move under a still pointer: the line then stops saying the release would take it. Only a move takes
-    // another.
+    // While a shown release holds the line valid, ask once a frame what is under the still pointer: the line greys as
+    // soon as that changes. Only a move takes another target.
     let check: number | null = null;
     const recheck = () => {
       check = null;
-      if (!accepted(shown)) return;
-      if (latest.current.accepts(pointer) !== shown) { shown = null; setLine({ from, to: pointer, valid: false }); }
-      else if (cardsInMotion()) wake();
+      if (latest.current.accepts(pointer) === shown) watch();
+      else { shown = null; setLine({ from, to: pointer, valid: false }); }
     };
-    let unwatch: (() => void) | null = null;
-    const wake = () => { if (unwatch && check === null && accepted(shown)) check = requestAnimationFrame(recheck); };
+    const watch = () => { if (sameAsShown && check === null && accepted(shown)) check = requestAnimationFrame(recheck); };
     const detach = () => {
-      unwatch?.();
       if (check !== null) cancelAnimationFrame(check);
       if (scrollFrame !== null) cancelAnimationFrame(scrollFrame);
       window.removeEventListener("pointermove", move, true);
@@ -142,11 +138,9 @@ export function useAimDrag(options: AimOptions) {
         if (scroll) scrollFrame = requestAnimationFrame(scrollAtEdge);
       }
       if (e.cancelable) e.preventDefault();
-      const was = shown;
       shown = latest.current.accepts(pointer);
       setLine({ from, to: pointer, valid: accepted(shown) });
-      // A new target may already be in motion, with no further event to come.
-      if (shown !== was) wake();
+      watch();
     };
     const up = (e: PointerEvent) => {
       if (!mine(e)) return;
@@ -199,8 +193,7 @@ export function useAimDrag(options: AimOptions) {
       setLine({ from, to: pointer, valid: accepted(shown) });
     }
     cancelRef.current = cancel;
-    if (sameAsShown) unwatch = watchBoardMotion({ wake, wakeAnimated: wake, wakeSettled: wake });
-    wake();
+    watch();
     window.addEventListener("pointermove", move, { capture: true, passive: false });
     window.addEventListener("pointerup", up, true);
     window.addEventListener("pointercancel", pointerCancel, true);

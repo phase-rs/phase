@@ -226,6 +226,8 @@ describe("dragging a blocker onto an attacker", () => {
     expect(edge?.getAttribute("stroke-width")).toBe("10");
     expect(edge?.getAttribute("opacity")).toBe("0.72");
     expect(edge?.getAttribute("stroke-dasharray")).toBeNull();
+    // Marked as an arrow overlay, so drawing it wakes no measuring of the board.
+    expect(edge?.closest("[data-arrow-overlay]")).not.toBeNull();
 
     // Moving over an offered attacker turns the line valid (solid sky blue).
     act(() => { move(window, 200); });
@@ -639,7 +641,7 @@ describe("the drag uses up only its own click", () => {
 });
 
 // Every way a drag ends, from every pick there can be before it. A drag that stages nothing leaves that pick; one that
-// stages, or outlives its offer, leaves none. Where no lift is seen, the next click is main's: it toggles the pick.
+// stages, outlives its offer or is reset, leaves none. Where no lift is seen, the next click is main's: it toggles the pick.
 describe("the pick after a drag", () => {
   const OTHER = 150;
   const STARTS = { "nothing picked": null, "this picked": BLOCKER, "another picked": OTHER } as const;
@@ -654,6 +656,9 @@ describe("the pick after a drag", () => {
     },
     "a release on nothing": { end: () => { stubUnder(() => null); move(window, 300); release(window, 300); } },
     "a new offer": { end: () => useGameStore.setState({ rewindCount: 1 }), gone: true },
+    "an Undo request": { end: () => useGameStore.setState({ pendingUndoId: 1 }) },
+    "layout edit": { end: () => useUiStore.setState({ flexEditMode: true }) },
+    "Reset Blocks": { end: () => useUiStore.setState({ blockerAssignments: new Map(), pendingBlocker: null }), gone: true },
     "a staged block": { end: () => release(window, 200), staged: true },
   };
 
@@ -693,8 +698,6 @@ describe("a card that moves under a still pointer", () => {
   const GREY = "#e2e8f0";
   let under: Element | null = null;
 
-  afterEach(() => { Reflect.deleteProperty(document, "getAnimations"); });
-
   /** A drag from the blocker, held still on the first attacker with its line blue. */
   async function aim() {
     setupBoard();
@@ -709,24 +712,13 @@ describe("a card that moves under a still pointer", () => {
     expect(mainLine()?.getAttribute("stroke")).toBe(BLUE);
   }
 
-  const scroll = () => { document.body.dispatchEvent(new Event("scroll")); };
-  const layout = () => { cardEl(BLOCKER).parentElement?.classList.toggle("moved"); };
-  const animating = () => {
-    const running = { playState: "running", effect: { getComputedTiming: () => ({ endTime: 300 }), target: null } };
-    Object.defineProperty(document, "getAnimations", { value: () => [running], configurable: true });
-  };
-
   it.each([
-    { name: "a scroll", move: async () => { under = null; scroll(); } },
-    { name: "a layout change", move: async () => { under = null; layout(); } },
-    {
-      // The card is still under the pointer when the only event comes, and leaves later with no other.
-      name: "a running animation",
-      move: async () => { animating(); scroll(); await frames(); under = null; },
-    },
-  ])("greys the line after $name, and the release stages nothing", async ({ move: moveCard }) => {
+    // Nothing tells the drag: each frame asks what is under the pointer.
+    { name: "the card scrolled, laid out or animated away", takes: () => null },
+    { name: "a popup opened over the point", takes: () => document.body.appendChild(document.createElement("div")) },
+  ])("greys the line after $name, and the release stages nothing", async ({ takes }) => {
     await aim();
-    await act(moveCard);
+    under = takes();
     await frames();
     expect(mainLine()?.getAttribute("stroke")).toBe(GREY);
     act(() => { release(window, 200); });
@@ -736,7 +728,6 @@ describe("a card that moves under a still pointer", () => {
   it("does not take the attacker that slid under until the pointer moves", async () => {
     await aim();
     under = cardEl(ATTACKER_B);
-    await act(async () => { scroll(); });
     await frames();
     expect(mainLine()?.getAttribute("stroke")).toBe(GREY);
     act(() => { release(window, 200); });
@@ -747,7 +738,6 @@ describe("a card that moves under a still pointer", () => {
     under = cardEl(ATTACKER_A);
     act(() => { move(window, 200); });
     under = cardEl(ATTACKER_B);
-    await act(async () => { scroll(); });
     await frames();
     act(() => { move(window, 201); });
     expect(mainLine()?.getAttribute("stroke")).toBe(BLUE);
@@ -755,60 +745,53 @@ describe("a card that moves under a still pointer", () => {
     expect(held(BLOCKER)).toEqual([ATTACKER_B]);
   });
 
-  it("greys the line when the pointer moved onto a card already in motion", async () => {
-    await aim();
-    under = null;
-    act(() => { move(window, 300); });
-    await frames();
-    animating();
+  it("greys the line when the drag started on the card and it left before any further move", async () => {
+    setupBoard();
+    renderCards();
     under = cardEl(ATTACKER_A);
-    act(() => { move(window, 200); });
-    // The card is still under the pointer at the first checks, and leaves later with no event.
-    await frames();
+    stubUnder(() => under);
+    press(cardEl(BLOCKER));
+    act(() => { move(cardEl(BLOCKER), 40); });
     expect(mainLine()?.getAttribute("stroke")).toBe(BLUE);
     under = null;
     await frames();
     expect(mainLine()?.getAttribute("stroke")).toBe(GREY);
   });
 
-  it("greys the line when the drag started on a card already in motion", async () => {
-    setupBoard();
-    renderCards();
-    under = cardEl(ATTACKER_A);
-    stubUnder(() => under);
-    animating();
-    // No mutation announces anything, so only the drag's own start can plan the first check.
-    const observer = window.MutationObserver;
-    Reflect.set(window, "MutationObserver", undefined);
+  it("asks at most once a frame while the line is blue, and nothing while it is grey or after the drag", async () => {
+    // Frames run by hand. Only the drag asks the page what is under a point.
+    const planned = new Map<number, FrameRequestCallback>();
+    let id = 0;
+    const request = vi.spyOn(window, "requestAnimationFrame").mockImplementation((run) => { planned.set(++id, run); return id; });
+    const cancel = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((n) => { planned.delete(n); });
+    const step = () => {
+      const run = [...planned.values()];
+      planned.clear();
+      const before = vi.mocked(document.elementFromPoint).mock.calls.length;
+      act(() => { run.forEach((frame) => frame(0)); });
+      return vi.mocked(document.elementFromPoint).mock.calls.length - before;
+    };
     try {
+      setupBoard();
+      renderCards();
+      under = cardEl(ATTACKER_A);
+      stubUnder(() => under);
       press(cardEl(BLOCKER));
       act(() => { move(cardEl(BLOCKER), 40); });
-      await frames();
-      expect(mainLine()?.getAttribute("stroke")).toBe(BLUE);
+      act(() => { move(window, 200); });
+      act(() => { move(window, 201); });
+      expect([step(), step()]).toEqual([1, 1]);
       under = null;
-      await frames();
-      expect(mainLine()?.getAttribute("stroke")).toBe(GREY);
+      expect([step(), step()]).toEqual([1, 0]);
+      under = cardEl(ATTACKER_A);
+      act(() => { move(window, 202); });
+      expect(step()).toBe(1);
+      act(() => { release(window, 202); });
+      expect(step()).toBe(0);
     } finally {
-      Reflect.set(window, "MutationObserver", observer);
+      request.mockRestore();
+      cancel.mockRestore();
     }
-  });
-
-  it("asks once more when its own line is redrawn without a shaft", async () => {
-    await aim();
-    const asked = vi.mocked(document.elementFromPoint).mock.calls.length;
-    // A few pixels from its origin the arrow is its head alone: two nodes leave the page, and no card moves.
-    act(() => { move(window, 5, 0); });
-    await frames();
-    expect(edgeLine()).toBeNull();
-    expect(document.elementFromPoint).toHaveBeenCalledTimes(asked + 1);
-  });
-
-  it("asks nothing further of a still board", async () => {
-    await aim();
-    const asked = vi.mocked(document.elementFromPoint).mock.calls.length;
-    await frames();
-    await frames();
-    expect(document.elementFromPoint).toHaveBeenCalledTimes(asked);
   });
 });
 
@@ -825,7 +808,11 @@ describe("declaring blockers while a drag is held", () => {
   it.each([
     { button: "Confirm Blockers (1)", staged: true },
     { button: "Tap Again: Block with None", staged: false },
-  ])("ends a held drag on keyboard $button, and the failed declaration can be sent again", async ({ button, staged }) => {
+  ].flatMap((row) => [
+    { ...row, pick: "nothing", picked: null },
+    { ...row, pick: "the dragged blocker", picked: BLOCKER },
+    { ...row, pick: "another blocker", picked: 150 },
+  ]))("ends a held drag on keyboard $button with $pick picked before, and the failed declaration can be sent again", async ({ button, staged, picked }) => {
     setupBoard({ rooms: { [BLOCKER]: [2, 1] } });
     const { submitAction } = adapter();
     let reject!: (error: Error) => void;
@@ -833,6 +820,7 @@ describe("declaring blockers while a drag is held", () => {
     const user = userEvent.setup();
     if (staged) toggleBlock(useUiStore.getState().blockOffer, BLOCKER, ATTACKER_A);
     renderBoard();
+    act(() => { useUiStore.setState({ pendingBlocker: picked }); });
     const blocker = cardEl(BLOCKER);
     stubUnder((x) => (x >= 150 ? cardEl(ATTACKER_B) : null));
     const pairs = staged ? [[BLOCKER, ATTACKER_A]] : [];
@@ -860,7 +848,8 @@ describe("declaring blockers while a drag is held", () => {
     expect(submitAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: pairs } }, 0);
     // Red if dispatchBlockers does not mark the offer before it dispatches.
     expect(mainLine()).toBeNull();
-    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    // The send's fence ends the drag and keeps the pick.
+    expect(useUiStore.getState().pendingBlocker).toBe(picked);
     act(() => { release(window, 200); });
     expect(held(BLOCKER)).toEqual(draft);
 

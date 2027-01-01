@@ -85,9 +85,8 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
     },
     onEnd: () => {
       const ui = useUiStore.getState();
-      if (ui.pendingBlocker !== objectId) return;
-      // A drag that stages nothing leaves the pick as it was.
-      ui.setPendingBlocker(dragged.current && boardOpen(ui, dragged.current) ? before.current : null);
+      // A drag that stages nothing leaves the pick as it was. A replaced decision clears it (useBindBlockOffer).
+      if (ui.pendingBlocker === objectId) ui.setPendingBlocker(before.current);
     },
   });
 
