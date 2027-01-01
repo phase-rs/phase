@@ -26,8 +26,10 @@ use crate::game::speed::effective_speed;
 use crate::game::targeting::StackTriggerContext;
 use crate::game::targeting::TriggeringSpell;
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::Comparator;
 use crate::types::ability::EventOccurrence;
 use crate::types::ability::LifeGainBasis;
+use crate::types::ability::PlayerRelation;
 use crate::types::ability::{
     filter_recipient_read, quantity_ref_object_scope_read, AbilityCondition, AbilityCost,
     AbilityDefinition, AggregateFunction, BasicLandType, CardTypeSetSource, CastManaObjectScope,
@@ -12047,6 +12049,35 @@ pub(crate) fn possessed_tracked_set_member(
     })
 }
 
+/// CR 109.4 + CR 109.5: "each [player class] who controls [comparator] [count]
+/// [filter]" — the remaining players in `relation` whose matching-permanent count
+/// compares to `count`, in `state.players` order. The threshold is resolved once
+/// and the players' permanents are tallied in at most one battlefield traversal,
+/// however many players there are.
+pub(crate) fn players_by_control_count(
+    state: &GameState,
+    relation: PlayerRelation,
+    filter: &TargetFilter,
+    comparator: Comparator,
+    count: &QuantityExpr,
+    controller: PlayerId,
+    source_id: ObjectId,
+) -> impl Iterator<Item = PlayerId> {
+    let threshold = resolve_quantity(state, count, controller, source_id);
+    let candidates = state
+        .players
+        .iter()
+        .filter(|p| {
+            !p.is_eliminated
+                && crate::game::players::matches_relation(state, p.id, controller, relation)
+        })
+        .map(|p| p.id);
+    crate::game::effects::control_count_tally(state, candidates, filter, source_id, None)
+        .into_iter()
+        .filter(move |(_, controlled)| comparator.evaluate(*controlled, threshold))
+        .map(|(player, _)| player)
+}
+
 /// Count players matching a PlayerFilter relative to the controller: the
 /// length of `player_count_matching_ids`.
 pub(crate) fn resolve_player_count(
@@ -12055,6 +12086,27 @@ pub(crate) fn resolve_player_count(
     controller: PlayerId,
     ctx: QuantityContext,
 ) -> i32 {
+    // A control-count question needs no list of the players who meet it.
+    if let PlayerFilter::ControlsCount {
+        relation,
+        filter,
+        comparator,
+        count,
+    } = filter
+    {
+        return usize_to_i32_saturating(
+            players_by_control_count(
+                state,
+                *relation,
+                filter,
+                *comparator,
+                count,
+                controller,
+                ctx.source,
+            )
+            .count(),
+        );
+    }
     usize_to_i32_saturating(player_count_matching_ids(state, filter, controller, ctx).len())
 }
 
@@ -12110,6 +12162,27 @@ pub(crate) fn player_count_matching_ids(
             .unwrap_or_default();
         defenders.sort();
         return defenders;
+    }
+
+    // One battlefield traversal answers for every player, so this is not asked
+    // player by player in the loop below.
+    if let PlayerFilter::ControlsCount {
+        relation,
+        filter,
+        comparator,
+        count,
+    } = filter
+    {
+        return players_by_control_count(
+            state,
+            *relation,
+            filter,
+            *comparator,
+            count,
+            controller,
+            source_id,
+        )
+        .collect();
     }
 
     let mut counted_containers = HashSet::new();
@@ -12295,29 +12368,8 @@ pub(crate) fn player_count_matching_ids(
                     | PlayerFilter::DeclaredPlayers { .. }
                     | PlayerFilter::GrantingObjectCaster
                     | PlayerFilter::ChosenPlayer { .. } => false,
-                    // CR 109.4 + CR 109.5: "each [player class] who controls
-                    // [comparator] [count] [filter]" — count candidates that
-                    // satisfy both the `relation` predicate and the
-                    // controlled-permanent count comparison. Mirrors the arm
-                    // in `effects::mod::matches_player_scope` (the two copies
-                    // must stay in sync).
-                    PlayerFilter::ControlsCount {
-                        relation,
-                        filter,
-                        comparator,
-                        count,
-                    } => {
-                        let threshold = resolve_quantity(state, count, controller, source_id);
-                        crate::game::players::matches_relation(state, p.id, controller, *relation)
-                            && crate::game::effects::player_control_count_compares(
-                                state,
-                                p.id,
-                                filter,
-                                *comparator,
-                                threshold,
-                                source_id,
-                            )
-                    }
+                    // Handled by the early return above; unreachable here.
+                    PlayerFilter::ControlsCount { .. } => false,
                     // CR 402.1 / 119.1 / 122.1f / 404.1: "each [player class]
                     // whose [scalar attr] [comparator] [value]" — count
                     // candidates satisfying both the `relation` predicate and
@@ -21565,9 +21617,9 @@ mod tests {
 
     /// CR 109.4 + CR 109.5: `resolve_player_count` for
     /// `PlayerFilter::ControlsCount` counts candidates by the controlled-permanent
-    /// count comparison. Kept in sync with `effects::matches_player_scope`'s
-    /// identical arm. `{ EQ, Fixed(0) }` ≡ old `ControlsNone`; `{ GE, Fixed(1) }`
-    /// ≡ old `Controls`.
+    /// count comparison, sharing `effects::control_count_tally` with
+    /// `effects::matches_player_scope`. `{ EQ, Fixed(0) }` ≡ old `ControlsNone`;
+    /// `{ GE, Fixed(1) }` ≡ old `Controls`.
     #[test]
     fn resolve_player_count_controls_permanent_presence() {
         use crate::types::ability::{Comparator, PlayerRelation, TypeFilter, TypedFilter};
@@ -21776,6 +21828,171 @@ mod tests {
             resolve_quantity(&state, &at_least_two_more, PlayerId(0), ObjectId(1)),
             1,
             "only P2 (3 lands >= 1+2) qualifies; P1 (2 lands) does not"
+        );
+    }
+
+    /// CR 109.4 + CR 109.5: one tally of the battlefield answers exactly what a
+    /// separate count for each player answers, for every relation, comparator and
+    /// threshold, in free-for-all and team games, with a player who has left the
+    /// game, a phased-out permanent (CR 702.26b) and a permanent its owner doesn't
+    /// control.
+    #[test]
+    fn control_count_tally_matches_a_separate_count_for_each_player() {
+        use crate::game::effects::matches_player_scope;
+        use crate::game::filter::{matches_target_filter, FilterContext};
+        use crate::game::game_object::{PhaseOutCause, PhaseStatus};
+        use crate::game::perf_counters::{
+            control_count_traversals, reset_control_count_traversals,
+        };
+        use crate::game::players::matches_relation;
+        use crate::types::ability::{
+            Comparator, ControllerRef, FilterProp, PlayerRelation, TypeFilter, TypedFilter,
+        };
+        use crate::types::format::FormatConfig;
+
+        let land = || TypedFilter::new(TypeFilter::Land);
+        let filters = [
+            TargetFilter::Typed(land()),
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature)),
+            // "you" is the player being counted, never the source's controller.
+            TargetFilter::Typed(land().controller(ControllerRef::You)),
+            TargetFilter::Typed(land().controller(ControllerRef::Opponent)),
+            TargetFilter::Typed(land().properties(vec![FilterProp::Owned {
+                controller: ControllerRef::You,
+            }])),
+            TargetFilter::Typed(land().properties(vec![FilterProp::Another])),
+        ];
+        let comparators = &[
+            Comparator::GT,
+            Comparator::LT,
+            Comparator::GE,
+            Comparator::LE,
+            Comparator::EQ,
+            Comparator::NE,
+        ];
+        let relations = &[
+            PlayerRelation::Controller,
+            PlayerRelation::Opponent,
+            PlayerRelation::All,
+        ];
+
+        let mut list_sizes = HashSet::new();
+        for format in [
+            FormatConfig::free_for_all(),
+            FormatConfig::two_headed_giant(),
+        ] {
+            for eliminated in [None, Some(PlayerId(2))] {
+                let mut state = GameState::new(format.clone(), 4, 42);
+                let mut add = |owner: u8, controller: u8, core: CoreType| {
+                    let card = CardId(state.objects.len() as u64 + 1000);
+                    let id = create_object(
+                        &mut state,
+                        card,
+                        PlayerId(owner),
+                        "Permanent".to_string(),
+                        Zone::Battlefield,
+                    );
+                    let object = state.objects.get_mut(&id).unwrap();
+                    object.controller = PlayerId(controller);
+                    object.card_types.core_types.push(core);
+                    id
+                };
+                // P0: the source and one more land. P1: one of their own lands, one
+                // of P0's and a phased-out one. P2: four lands. P3: a creature only.
+                let source = add(0, 0, CoreType::Land);
+                add(0, 0, CoreType::Land);
+                add(1, 1, CoreType::Land);
+                add(0, 1, CoreType::Land);
+                let phased_out = add(1, 1, CoreType::Land);
+                for _ in 0..4 {
+                    add(2, 2, CoreType::Land);
+                }
+                add(3, 3, CoreType::Creature);
+                state.objects.get_mut(&phased_out).unwrap().phase_status = PhaseStatus::PhasedOut {
+                    cause: PhaseOutCause::Directly,
+                };
+                if let Some(player) = eliminated {
+                    state.players[usize::from(player.0)].is_eliminated = true;
+                }
+
+                for (filter, relation, comparator, threshold) in filters.iter().flat_map(|f| {
+                    relations.iter().flat_map(move |r| {
+                        comparators
+                            .iter()
+                            .flat_map(move |c| (0..=5).map(move |t| (f, *r, *c, t)))
+                    })
+                }) {
+                    for controller in [PlayerId(0), PlayerId(1)] {
+                        let separate: Vec<PlayerId> = state
+                            .players
+                            .iter()
+                            .filter(|p| {
+                                !p.is_eliminated
+                                    && matches_relation(&state, p.id, controller, relation)
+                            })
+                            .filter(|p| {
+                                let ctx = FilterContext::from_source_with_controller(source, p.id);
+                                let count = state
+                                    .battlefield
+                                    .iter()
+                                    .filter(|id| {
+                                        state.objects[*id].controller == p.id
+                                            && matches_target_filter(&state, **id, filter, &ctx)
+                                    })
+                                    .count();
+                                comparator.evaluate(count as i32, threshold)
+                            })
+                            .map(|p| p.id)
+                            .collect();
+                        list_sizes.insert(separate.len());
+
+                        let player_filter = PlayerFilter::ControlsCount {
+                            relation,
+                            filter: filter.clone(),
+                            comparator,
+                            count: Box::new(QuantityExpr::Fixed { value: threshold }),
+                        };
+                        let case = format!(
+                            "{:?} without {eliminated:?}, {controller:?}: {player_filter:?}",
+                            format.format
+                        );
+                        let ctx = QuantityContext::new(source);
+                        reset_control_count_traversals();
+                        assert_eq!(
+                            resolve_player_count(&state, &player_filter, controller, ctx.clone()),
+                            separate.len() as i32,
+                            "{case}"
+                        );
+                        assert_eq!(control_count_traversals(), 1, "{case}");
+                        assert_eq!(
+                            player_count_matching_ids(&state, &player_filter, controller, ctx),
+                            separate,
+                            "{case}"
+                        );
+                        let in_scope: Vec<PlayerId> = state
+                            .players
+                            .iter()
+                            .filter(|p| !p.is_eliminated)
+                            .filter(|p| {
+                                matches_player_scope(
+                                    &state,
+                                    p.id,
+                                    &player_filter,
+                                    controller,
+                                    source,
+                                )
+                            })
+                            .map(|p| p.id)
+                            .collect();
+                        assert_eq!(in_scope, separate, "{case}");
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            list_sizes,
+            HashSet::from([0, 1, 2, 3, 4]),
+            "reach guard: the cases range from nobody to everybody"
         );
     }
 

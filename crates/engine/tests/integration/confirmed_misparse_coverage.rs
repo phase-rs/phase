@@ -1726,6 +1726,14 @@ fn massacre_girl_census_row_is_retired() {
     assert_released_census_row_retired("massacre girl", MisparseClass::WrongDuration);
 }
 
+/// Runtime witnesses live in `an_opponent_controls_threshold.rs`.
+#[test]
+fn an_opponent_controls_threshold_census_rows_are_retired() {
+    for key in ["avatar of fury", "tectonic edge", "walking dream"] {
+        assert_released_census_row_retired(key, MisparseClass::ConditionWrong);
+    }
+}
+
 /// Runtime witnesses live in `census_release_energy_damage.rs`.
 #[test]
 fn energy_damage_card_census_rows_are_retired() {

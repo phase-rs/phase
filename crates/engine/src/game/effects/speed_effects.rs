@@ -349,27 +349,16 @@ pub(crate) fn players_for_filter(
             filter,
             comparator,
             count,
-        } => {
-            let threshold =
-                crate::game::quantity::resolve_quantity(state, count, controller, source_id);
-            state
-                .players
-                .iter()
-                .filter(|player| !player.is_eliminated)
-                .filter(|player| {
-                    crate::game::players::matches_relation(state, player.id, controller, *relation)
-                        && crate::game::effects::player_control_count_compares(
-                            state,
-                            player.id,
-                            filter,
-                            *comparator,
-                            threshold,
-                            source_id,
-                        )
-                })
-                .map(|player| player.id)
-                .collect()
-        }
+        } => crate::game::quantity::players_by_control_count(
+            state,
+            *relation,
+            filter,
+            *comparator,
+            count,
+            controller,
+            source_id,
+        )
+        .collect(),
         // CR 402.1 / 119.1 / 122.1f / 404.1: "each [player class] whose [scalar
         // attr] [comparator] [value]" — candidates satisfying both `relation`
         // and the per-candidate scalar comparison. `attr` is read for each
