@@ -204,6 +204,26 @@ pub fn preferred_blocker_search_nodes() -> u64 {
 
 #[cfg(feature = "test-support")]
 thread_local! {
+    static PLAYER_TRANSIENT_SCANS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Counts every walk of the full transient-effect list for the rules players hold
+/// (`static_abilities::player_scoped_transient_effects`). Target enumeration reads
+/// the held hexproof bypasses through one walk, so this counter must not grow with
+/// the number of candidate permanents.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_player_transient_scan() {
+    PLAYER_TRANSIENT_SCANS.with(|count| count.set(count.get() + 1));
+}
+
+/// Walks of the transient-effect list for player-held rules on this thread.
+#[cfg(feature = "test-support")]
+pub fn player_transient_scans() -> u64 {
+    PLAYER_TRANSIENT_SCANS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
     static DEFENDER_WALK_RUNS: Cell<u64> = const { Cell::new(0) };
     static DECLARED_PERFORMANCE_REQUESTS: Cell<u64> = const { Cell::new(0) };
     static DECLARED_PERFORMANCES: Cell<u64> = const { Cell::new(0) };

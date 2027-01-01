@@ -94,15 +94,16 @@ pub(crate) fn parse_targeting_bypass_tail(
     Ok((i, (beneficiary, quality)))
 }
 
-/// CR 702.11e + CR 609.4 + CR 702.21a: Parse the "[subject] can be the targets
+/// CR 609.4 + CR 702.11d + CR 702.21a: Parse the "[subject] can be the targets
 /// of spells and abilities[ you control] as though they didn't have hexproof[.
 /// Ward abilities of those creatures don't trigger]" static pair (Nowhere to
 /// Run, Glaring Spotlight), or with a leading player subject: "Your opponents and
 /// [subject] can be ..." (Kaya, Bane of the Dead).
 ///
 /// Sentence 1 → `StaticMode::IgnoreHexproof` scoped to `<subject>` via the
-/// definition's `affected` filter (CR 702.11e — the bypass lets the matched
-/// permanents be targeted as though they had no hexproof). The optional "you
+/// definition's `affected` filter (CR 609.4 — the matched permanents can be
+/// targeted as though they had no hexproof, which includes "hexproof from [quality]",
+/// CR 702.11d). The optional "you
 /// control" qualifier restricts the beneficiary (`bypass_beneficiary`). A leading
 /// "your opponents and " adds the opponents themselves to the subject, which lifts
 /// hexproof on a player (CR 702.11c). Optional sentence 2

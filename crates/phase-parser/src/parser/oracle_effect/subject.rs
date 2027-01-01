@@ -3045,7 +3045,7 @@ fn try_parse_can_attack_with_defender(
     })
 }
 
-/// CR 702.11e + CR 702.18a + CR 609.4: "[Duration,] [subject] can be the target[s]
+/// CR 609.4 + CR 702.11d + CR 702.18a: "[Duration,] [subject] can be the target[s]
 /// of spells and abilities [you control] as though it/they didn't have
 /// hexproof/shroud".
 ///

@@ -2,6 +2,7 @@ use crate::game::game_object::{ObjectIdentityBindingExt, ObjectIncarnationRefExt
 use crate::game::keywords::ProtectionSourceRef;
 use crate::game::static_abilities::{
     cant_be_targeted_grants, transient_cant_be_targeted_prohibits, CantBeTargetedGrant,
+    HeldHexproofBypasses,
 };
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
@@ -418,6 +419,7 @@ fn player_is_legal_target_from(
     player: PlayerId,
     controller: PlayerId,
     source: TargetingProtectionSource<'_>,
+    held_bypasses: &HeldHexproofBypasses<'_>,
 ) -> bool {
     crate::game::players::player_exists_for_choice(state, player)
         && !super::static_abilities::player_cannot_be_targeted_from(
@@ -427,6 +429,7 @@ fn player_is_legal_target_from(
             source.characteristics,
             source.name,
             source.stack_ability_controller,
+            held_bypasses,
         )
 }
 
@@ -548,6 +551,9 @@ fn find_legal_targets_with_context(
 
     let protection_source =
         TargetingProtectionSource::from_context(state, source_controller, source_id, target_ctx);
+    // Shared by every player and permanent candidate below, so the held hexproof
+    // bypasses are discovered once per enumeration.
+    let held_bypasses = HeldHexproofBypasses::new(state);
 
     // CR 102.1 + CR 115.1 + CR 601.2c: a player-PREDICATE target filter denotes a
     // PLAYER population, so its legal set is enumerated over seats — never over
@@ -566,8 +572,13 @@ fn find_legal_targets_with_context(
     // targeting exclusions), exactly as the `Typed` player branch below.
     if denotes_player_predicate_target(filter) {
         for player in &state.players {
-            if !player_is_legal_target_from(state, player.id, source_controller, protection_source)
-            {
+            if !player_is_legal_target_from(
+                state,
+                player.id,
+                source_controller,
+                protection_source,
+                &held_bypasses,
+            ) {
                 continue;
             }
             // CR 115.7d + CR 603.2: a trigger-relative predicate reads the
@@ -609,11 +620,23 @@ fn find_legal_targets_with_context(
 
     // Check if filter could match players
     if matches!(filter, TargetFilter::Any | TargetFilter::Player) || is_any_other_target {
-        add_players(state, &mut targets, source_controller, protection_source);
+        add_players(
+            state,
+            &mut targets,
+            source_controller,
+            protection_source,
+            &held_bypasses,
+        );
     }
 
     if let TargetFilter::SpecificPlayer { id } = filter {
-        if player_is_legal_target_from(state, *id, source_controller, protection_source) {
+        if player_is_legal_target_from(
+            state,
+            *id,
+            source_controller,
+            protection_source,
+            &held_bypasses,
+        ) {
             targets.push(TargetRef::Player(*id));
         }
         return targets;
@@ -646,6 +669,7 @@ fn find_legal_targets_with_context(
                     player.id,
                     source_controller,
                     protection_source,
+                    &held_bypasses,
                 ) {
                     continue;
                 }
@@ -702,7 +726,8 @@ fn find_legal_targets_with_context(
     // Target-invariant player-scoped hexproof bypass (CR 702.11b):
     // hoisted ONCE per enumeration and threaded into every `can_target` call below, so the
     // O(battlefield) player-scoped scan runs once rather than once per candidate target.
-    let source = BattlefieldTargetingSource::new(state, source_controller, protection_source);
+    let source =
+        BattlefieldTargetingSource::new(state, source_controller, protection_source, held_bypasses);
 
     let explicit_zones = extract_explicit_zones(filter);
 
@@ -859,7 +884,12 @@ fn has_legal_target_with_context(
     // `find_legal_targets_with_context`).
     let protection_source =
         TargetingProtectionSource::from_context(state, source_controller, source_id, target_ctx);
-    let source = BattlefieldTargetingSource::new(state, source_controller, protection_source);
+    let source = BattlefieldTargetingSource::new(
+        state,
+        source_controller,
+        protection_source,
+        HeldHexproofBypasses::new(state),
+    );
 
     let explicit_zones = extract_explicit_zones(filter);
     if !explicit_zones.is_empty() {
@@ -5639,6 +5669,7 @@ fn add_players(
     targets: &mut Vec<TargetRef>,
     source_controller: PlayerId,
     protection_source: TargetingProtectionSource<'_>,
+    held_bypasses: &HeldHexproofBypasses<'_>,
 ) {
     // CR 115.1: one authority for player-target legality — existence (CR 800.4:
     // multiplayer games continue after players leave, + CR 102.1: a player is one of the
@@ -5647,7 +5678,13 @@ fn add_players(
     // CR 702.16b protection). CR 608.2b's illegal-target fizzle still applies on
     // resolution; this is the announcement-time legal set.
     for player in &state.players {
-        if !player_is_legal_target_from(state, player.id, source_controller, protection_source) {
+        if !player_is_legal_target_from(
+            state,
+            player.id,
+            source_controller,
+            protection_source,
+            held_bypasses,
+        ) {
             continue;
         }
         targets.push(TargetRef::Player(player.id));
@@ -5766,6 +5803,7 @@ struct BattlefieldTargetingSource<'a> {
     controller: PlayerId,
     protection: TargetingProtectionSource<'a>,
     ignores_hexproof: bool,
+    held_bypasses: HeldHexproofBypasses<'a>,
     cant_be_targeted: Vec<CantBeTargetedGrant<'a>>,
 }
 
@@ -5774,6 +5812,7 @@ impl<'a> BattlefieldTargetingSource<'a> {
         state: &'a GameState,
         controller: PlayerId,
         protection: TargetingProtectionSource<'a>,
+        held_bypasses: HeldHexproofBypasses<'a>,
     ) -> Self {
         Self {
             controller,
@@ -5781,6 +5820,7 @@ impl<'a> BattlefieldTargetingSource<'a> {
             ignores_hexproof: crate::game::static_abilities::player_ignores_hexproof(
                 state, controller,
             ),
+            held_bypasses,
             cant_be_targeted: cant_be_targeted_grants(state),
         }
     }
@@ -5815,7 +5855,12 @@ pub(crate) fn pinned_battlefield_target_is_legal(
         characteristics,
         name: None,
     };
-    let source = BattlefieldTargetingSource::new(state, controller, protection);
+    let source = BattlefieldTargetingSource::new(
+        state,
+        controller,
+        protection,
+        HeldHexproofBypasses::new(state),
+    );
     target.is_current(state)
         && battlefield_target_is_legal(state, target.object_id, filter, &ctx, &source)
 }
@@ -5854,6 +5899,7 @@ fn can_target(
         TargetingProtectionSource::from_context(state, source_controller, source_id, &context);
     let source = BattlefieldTargetingSource {
         ignores_hexproof: source_ignores_hexproof,
+        held_bypasses: HeldHexproofBypasses::new(state),
         controller: source_controller,
         protection,
         cant_be_targeted: cant_be_targeted_grants(state),
@@ -5956,10 +6002,16 @@ fn can_target_from(
     //     may be targeted as though they had no hexproof. Whose spells and
     //     abilities benefit depends on its `bypass_beneficiary` (CR 609.4):
     //     unqualified (Nowhere to Run) opens the permanents to ANY player; a "you
-    //     control" qualifier restricts the bypass to the rule's "you". This half is
-    //     per-object and per-source-controller and stays inside the loop.
+    //     control" qualifier restricts the bypass to the rule's "you". The subject
+    //     and condition are checked per object, inside the loop; the rules players
+    //     hold are collected once per enumeration in `source.held_bypasses`.
     let ignores_hexproof = source.ignores_hexproof
-        || crate::game::static_abilities::target_ignores_hexproof(state, obj.id, source_controller);
+        || crate::game::static_abilities::target_ignores_hexproof(
+            state,
+            obj.id,
+            source_controller,
+            &source.held_bypasses,
+        );
     // CR 702.11b + CR 102.3: Hexproof on a permanent prevents targeting by opponents.
     if !ignores_hexproof
         && obj.has_keyword(&Keyword::Hexproof)
@@ -5968,7 +6020,7 @@ fn can_target_from(
         return false;
     }
     // CR 702.11d + CR 102.3: "Hexproof from [quality]" prevents targeting by opponents' sources
-    // with the matching quality. CR 702.11e: IgnoreHexproof bypasses this.
+    // with the matching quality. CR 609.4: IgnoreHexproof bypasses this too.
     if !ignores_hexproof && super::players::is_opponent(state, obj.controller, source_controller) {
         for kw in &obj.keywords {
             if let Keyword::HexproofFrom(ref filter) = kw {
@@ -7471,7 +7523,7 @@ mod tests {
 
     #[test]
     fn ignore_hexproof_lets_controller_target_opponents_hexproof_creature() {
-        // CR 702.11e: while the targeting player has an active "ignore hexproof"
+        // CR 609.4: while the targeting player has an active "ignore hexproof"
         // grant with no subject filter, opponents' hexproof permanents are legal
         // targets.
         let (mut state, _c0, c1) = setup_with_creatures();

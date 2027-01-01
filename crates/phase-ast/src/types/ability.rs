@@ -49072,7 +49072,7 @@ pub struct StaticDefinition {
     /// `static_definitions`, never on serialized `base_static_definitions`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_object: Option<crate::types::identifiers::ObjectId>,
-    /// CR 702.11e + CR 609.4 + CR 109.5: For an object-scoped `IgnoreHexproof`
+    /// CR 609.4 + CR 109.5: For an object-scoped `IgnoreHexproof`
     /// static (one carrying an `affected` filter), which players' spells and
     /// abilities receive the "as though it didn't have hexproof" targeting
     /// permission — the beneficiary of the bypass, resolved relative to the

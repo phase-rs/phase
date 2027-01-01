@@ -1,4 +1,5 @@
 use crate::game::object_reads::Reader;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -1144,6 +1145,8 @@ fn player_scoped_transient_effects(
     state: &GameState,
     player: Option<PlayerId>,
 ) -> impl Iterator<Item = &TransientContinuousEffect> {
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_player_transient_scan();
     state.transient_continuous_effects.iter().filter(move |tce| {
         matches!(tce.affected, TargetFilter::SpecificPlayer { id } if player.is_none_or(|p| id == p))
             && crate::game::layers::transient_effect_is_live(state, tce)
@@ -1848,10 +1851,10 @@ pub fn player_wins_first_coin_flip_set_each_turn(state: &GameState, player_id: P
     )
 }
 
-/// CR 702.11b + CR 702.11e: Check if `player_id` may target permanents as though
-/// they didn't have hexproof, including "hexproof from [quality]" variants
-/// (CR 702.11e: an "as though it didn't have hexproof" effect also defeats
-/// hexproof-from-quality). This is the grant with no subject filter: a
+/// CR 609.4 + CR 702.11b + CR 702.11d: Check if `player_id` may target permanents as
+/// though they didn't have hexproof, including "hexproof from [quality]" variants
+/// (CR 702.11d: "a 'hexproof from [quality]' ability is a hexproof ability", so the
+/// "as though" of CR 609.4 covers it). This is the grant with no subject filter: a
 /// battlefield `IgnoreHexproof` static with NO `affected` filter, or a per-player
 /// transient `AddStaticMode { IgnoreHexproof }`.
 ///
@@ -1861,7 +1864,7 @@ pub fn player_wins_first_coin_flip_set_each_turn(state: &GameState, player_id: P
 /// target `player_id` chooses. Those are evaluated per target by
 /// [`target_ignores_hexproof`] and [`player_hexproof_is_bypassed`].
 pub fn player_ignores_hexproof(state: &GameState, player_id: PlayerId) -> bool {
-    // CR 702.11b + CR 702.11e existence gate: with no functioning `IgnoreHexproof`
+    // CR 609.4 + CR 702.11b existence gate: with no functioning `IgnoreHexproof`
     // static on the board, no player-scoped hexproof-bypass grant is possible, so skip the
     // O(battlefield) scan entirely (the O(1) presence index is precise post-flush; before
     // the first flush it is conservatively all-present and this falls through to the exact
@@ -1887,7 +1890,33 @@ pub fn player_ignores_hexproof(state: &GameState, player_id: PlayerId) -> bool {
         || transient_grants_static_mode_to_player(state, player_id, &StaticMode::IgnoreHexproof)
 }
 
-/// CR 609.4 + CR 702.11b + CR 702.11e: every live `IgnoreHexproof` rule that serves
+/// The live `IgnoreHexproof` rules players hold through transient effects (Detection
+/// Tower), as (source, "you", definition). One target enumeration shares one value, so
+/// the transient-effect list is walked at most once however many candidates there are,
+/// and not at all when no candidate asks. Read only by [`hexproof_bypasses_for`].
+pub(crate) struct HeldHexproofBypasses<'a> {
+    state: &'a GameState,
+    live: OnceCell<Vec<(ObjectId, PlayerId, &'a StaticDefinition)>>,
+}
+
+impl<'a> HeldHexproofBypasses<'a> {
+    pub(crate) fn new(state: &'a GameState) -> Self {
+        Self {
+            state,
+            live: OnceCell::new(),
+        }
+    }
+
+    fn live(&self) -> &[(ObjectId, PlayerId, &StaticDefinition)] {
+        self.live.get_or_init(|| {
+            player_scoped_transient_grant_definitions(self.state, None)
+                .filter(|(_, _, def)| matches!(def.mode, StaticMode::IgnoreHexproof))
+                .collect()
+        })
+    }
+}
+
+/// CR 609.4 + CR 702.11b + CR 702.11d: every live `IgnoreHexproof` rule that serves
 /// a spell or ability `source_controller` controls, as (source, "you", definition).
 ///
 /// Two sources, in this order:
@@ -1897,7 +1926,8 @@ pub fn player_ignores_hexproof(state: &GameState, player_id: PlayerId) -> bool {
 ///     abilities are suppressed and a phased-out source.
 ///   - held: a static a player holds until a duration ends (Detection Tower). "You"
 ///     is the player who activated the ability (CR 109.5). The rule changes no
-///     characteristics, so its subject stays a live filter (CR 611.2c).
+///     characteristics, so its subject stays a live filter (CR 611.2c). `held`
+///     collects these once per enumeration.
 ///
 /// The definition's `bypass_beneficiary` decides which players the bypass serves:
 ///   - `None` (Nowhere to Run: "... can be the targets of spells and abilities as
@@ -1911,11 +1941,12 @@ pub fn player_ignores_hexproof(state: &GameState, player_id: PlayerId) -> bool {
 ///
 /// Each reader still has to match the definition's `affected` subject against its
 /// own candidate and evaluate the definition's `condition` for it.
-fn hexproof_bypasses_for(
-    state: &GameState,
+fn hexproof_bypasses_for<'a>(
+    state: &'a GameState,
     source_controller: PlayerId,
-) -> impl Iterator<Item = (ObjectId, PlayerId, &StaticDefinition)> {
-    // CR 702.11b + CR 702.11e existence gate: with no functioning `IgnoreHexproof`
+    held: &'a HeldHexproofBypasses<'_>,
+) -> impl Iterator<Item = (ObjectId, PlayerId, &'a StaticDefinition)> {
+    // CR 609.4 + CR 702.11b existence gate: with no functioning `IgnoreHexproof`
     // static on the board, no printed bypass is possible, so skip the O(battlefield)
     // scan. Precise post-flush; conservatively all-present before the first flush,
     // where it falls through to the exact scan.
@@ -1928,9 +1959,10 @@ fn hexproof_bypasses_for(
         .flatten();
     // CR 611.2a: the presence index covers functioning objects only, so the held
     // rules are read outside its gate.
-    let held = player_scoped_transient_grant_definitions(state, None);
-    printed.chain(held).filter(move |(_, controller, def)| {
-        matches!(def.mode, StaticMode::IgnoreHexproof)
+    printed
+        .chain(held.live().iter().copied())
+        .filter(move |(_, controller, def)| {
+            matches!(def.mode, StaticMode::IgnoreHexproof)
             // CR 609.4 + CR 109.5: honor the "you control" beneficiary qualifier.
             && ignore_hexproof_beneficiary_allows(
                 state,
@@ -1938,26 +1970,29 @@ fn hexproof_bypasses_for(
                 *controller,
                 source_controller,
             )
-    })
+        })
 }
 
-/// CR 702.11b + CR 702.11e + CR 609.4: Whether an `IgnoreHexproof` rule naming its
+/// CR 609.4 + CR 702.11b + CR 702.11d: Whether an `IgnoreHexproof` rule naming its
 /// subject makes the permanent `target_id` targetable, by a spell or ability
-/// `source_controller` controls, as though it had no hexproof (CR 702.11e extends
-/// the bypass to hexproof-from-quality). [`hexproof_bypasses_for`] decides which
-/// rules are live and whom they serve.
+/// `source_controller` controls, as though it had no hexproof. The card's text sets
+/// which permanents the subject covers: creatures (Glaring Spotlight, Detection
+/// Tower) or all permanents (Kaya, Bane of the Dead). "Hexproof from [quality]" is
+/// ignored too, because it is a hexproof ability (CR 702.11d).
+/// [`hexproof_bypasses_for`] decides which rules are live and whom they serve.
 ///
 /// CR 604.1 + CR 613.1: each rule is gated through
 /// `static_condition_matches_context` with `target_id: Some(target_id)`, so an "as
 /// long as ..." condition is honored, and a condition that references the would-be
 /// target (the recipient) is evaluated against that target. The form with no
 /// subject (`affected = None`) is handled by [`player_ignores_hexproof`].
-pub fn target_ignores_hexproof(
+pub(crate) fn target_ignores_hexproof(
     state: &GameState,
     target_id: ObjectId,
     source_controller: PlayerId,
+    held: &HeldHexproofBypasses<'_>,
 ) -> bool {
-    hexproof_bypasses_for(state, source_controller).any(|(source_id, controller, def)| {
+    hexproof_bypasses_for(state, source_controller, held).any(|(source_id, controller, def)| {
         def.affected.as_ref().is_some_and(|filter| {
             matches_target_filter(
                 state,
@@ -1990,8 +2025,9 @@ fn player_hexproof_is_bypassed(
     state: &GameState,
     player_id: PlayerId,
     source_controller: PlayerId,
+    held: &HeldHexproofBypasses<'_>,
 ) -> bool {
-    hexproof_bypasses_for(state, source_controller).any(|(source_id, controller, def)| {
+    hexproof_bypasses_for(state, source_controller, held).any(|(source_id, controller, def)| {
         def.affected.as_ref().is_some_and(|filter| {
             crate::game::filter::player_matches_target_filter_in_context(
                 state,
@@ -2396,6 +2432,7 @@ pub fn player_cannot_be_targeted_by_with_source_name(
         source,
         source_name,
         None,
+        &HeldHexproofBypasses::new(state),
     )
 }
 
@@ -2406,6 +2443,7 @@ pub(crate) fn player_cannot_be_targeted_from(
     source: crate::game::keywords::ProtectionSourceRef<'_>,
     source_name: Option<&str>,
     stack_ability_controller: Option<PlayerId>,
+    held_bypasses: &HeldHexproofBypasses<'_>,
 ) -> bool {
     // CR 702.18a: shroud on a player — can't be the target of spells or abilities
     // from any player.
@@ -2426,7 +2464,7 @@ pub(crate) fn player_cannot_be_targeted_from(
     if crate::game::players::is_opponent(state, player_id, source_controller)
         && (player_has_hexproof(state, player_id)
             || player_has_hexproof_from_source(state, player_id, source))
-        && !player_hexproof_is_bypassed(state, player_id, source_controller)
+        && !player_hexproof_is_bypassed(state, player_id, source_controller, held_bypasses)
     {
         return true;
     }

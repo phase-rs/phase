@@ -1,8 +1,9 @@
 //! CR 609.4 + CR 702.11: a hexproof bypass whose subject names players as well as
 //! permanents, printed as a static (Kaya, Bane of the Dead) or held until end of turn
 //! (Detection Tower). Every row reads target legality from the
-//! production `TargetSelection` slots, drives the spell to resolution, or, for
-//! ward, inspects the stack after the spell is cast.
+//! production `TargetSelection` slots or the target enumeration behind them, drives
+//! the spell to resolution, or, for ward, inspects the stack after a target the
+//! bypass opened is chosen.
 //!
 //! REVERT-FAIL: without the held branch of the bypass collector no Detection Tower row
 //! offers a hexproof target; without the player half no row offers a hexproof opponent;
@@ -10,9 +11,11 @@
 //! offers Lotus Field.
 
 use engine::game::keywords::has_keyword;
+use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::static_abilities::player_has_hexproof;
-use engine::types::ability::TargetRef;
+use engine::game::targeting::find_legal_targets;
+use engine::types::ability::{TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -541,7 +544,8 @@ fn protection_stays_closed() {
     assert_offered(&legal, &[object(bogle), object(bears)], &[object(knight)]);
 }
 
-/// CR 702.21a: ward is a triggered ability and still triggers.
+/// CR 609.4 + CR 702.21a: the bypass applies only to choosing the target. A creature it
+/// opens still becomes the target of the spell, so its ward triggers.
 #[test]
 fn ward_still_triggers() {
     let mut scenario = table(2);
@@ -550,9 +554,28 @@ fn ward_still_triggers() {
         .add_creature(P1, "Waterfall Aerialist", 3, 1)
         .from_oracle_text_with_keywords(&["Flying", "Ward"], WATERFALL_AERIALIST)
         .id();
+    let veil = spell(
+        &mut scenario,
+        P1,
+        "Snakeskin Veil",
+        true,
+        ManaColor::Green,
+        SNAKESKIN_VEIL,
+    );
     let bolt = bolt(&mut scenario, P0);
     let mut runner = scenario.build();
+    pass_priority_to(&mut runner, P1);
+    runner.cast(veil).target_object(aerialist).resolve();
+    assert_settled(&runner);
+    pass_priority_to(&mut runner, P0);
+
+    let before = offered_for_spell(&mut runner, bolt);
+    assert_offered(&before, &[player(P0)], &[object(aerialist)]);
+
     activate_tower(&mut runner, tower);
+    let after = offered_for_spell(&mut runner, bolt);
+    assert_offered(&after, &[player(P0), object(aerialist)], &[]);
+
     runner.cast(bolt).target_object(aerialist).commit();
     let stack = &runner.state().stack;
     assert_eq!(stack.len(), 2, "the Bolt and the ward trigger: {stack:?}");
@@ -561,6 +584,63 @@ fn ward_still_triggers() {
         Some(aerialist),
         "ward is on top"
     );
+}
+
+/// P1 controls `bogles` hexproof creatures, and P1's Veil of Summer has resolved, so a
+/// player holds effects that are not hexproof bypasses. Returns the walks of the
+/// transient-effect list that one enumeration for P0's Lightning Bolt makes, before and
+/// after the Tower resolves.
+fn transient_walks_per_enumeration(bogles: usize) -> [u64; 2] {
+    let mut scenario = table(2);
+    let tower = tower(&mut scenario);
+    let bogles: Vec<_> = (0..bogles).map(|_| bogle(&mut scenario, P1)).collect();
+    let veil = spell(
+        &mut scenario,
+        P1,
+        "Veil of Summer",
+        true,
+        ManaColor::Green,
+        VEIL_OF_SUMMER,
+    );
+    let bolt = bolt(&mut scenario, P0);
+    let mut runner = scenario.build();
+    pass_priority_to(&mut runner, P1);
+    runner.cast(veil).resolve();
+    pass_priority_to(&mut runner, P0);
+    let player_held = runner
+        .state()
+        .transient_continuous_effects
+        .iter()
+        .filter(|effect| matches!(effect.affected, TargetFilter::SpecificPlayer { id } if id == P1))
+        .count();
+    assert!(player_held > 0, "Veil of Summer gives P1 an effect to walk");
+
+    // The enumeration alone: the cast around it also derives costs and layers.
+    let walks = |runner: &GameRunner| {
+        let before = perf_counters::player_transient_scans();
+        let legal = find_legal_targets(runner.state(), &TargetFilter::Any, P0, bolt);
+        (perf_counters::player_transient_scans() - before, legal)
+    };
+    let (closed, legal) = walks(&runner);
+    let all: Vec<_> = bogles.iter().copied().map(object).collect();
+    assert_offered(&legal, &[player(P0)], &all);
+
+    activate_tower(&mut runner, tower);
+    let (open, legal) = walks(&runner);
+    assert_offered(&legal, &all, &[]);
+    assert_offered(&offered_for_spell(&mut runner, bolt), &all, &[]);
+    [closed, open]
+}
+
+/// The bypasses players hold are discovered once per enumeration, not once per
+/// candidate: 40 candidates cost the same walks as 4, with and without a live bypass.
+/// Revert guard: collecting them inside `target_ignores_hexproof` adds one walk per
+/// candidate.
+#[test]
+fn held_bypass_discovery_does_not_grow_with_candidates() {
+    let few = transient_walks_per_enumeration(4);
+    assert!(few.iter().all(|walks| *walks > 0), "the counter is reached");
+    assert_eq!(transient_walks_per_enumeration(40), few);
 }
 
 /// Kaya's printed static: P0's Lightning Bolt targets P1, who has Witchbane Orb. With
