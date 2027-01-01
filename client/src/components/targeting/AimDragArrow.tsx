@@ -27,11 +27,11 @@ export function BlockAimArrow({ line }: { line: AimLine | null }) {
   const color = line.valid ? "#38bdf8" : "#e2e8f0";
   const edge = { stroke: "#0b1220", opacity: line.valid ? 0.5 : 0.72 };
   const angle = Math.atan2(line.to.y - line.from.y, line.to.x - line.from.x);
-  // The shaft stops inside the head, so its square end never shows past the tip.
-  const back = Math.min(14.4, Math.hypot(line.to.x - line.from.x, line.to.y - line.from.y) * 0.6);
+  // The shaft stops inside the head. An arrow no longer than its head is the head alone.
+  const long = Math.hypot(line.to.x - line.from.x, line.to.y - line.from.y) > 23.4;
   const shaft = {
     x1: line.from.x, y1: line.from.y,
-    x2: line.to.x - Math.cos(angle) * back, y2: line.to.y - Math.sin(angle) * back,
+    x2: line.to.x - Math.cos(angle) * 14.4, y2: line.to.y - Math.sin(angle) * 14.4,
   };
   const head = {
     d: "M0 0L-23.4 -13.2L-17.4 0L-23.4 13.2Z",
@@ -39,9 +39,9 @@ export function BlockAimArrow({ line }: { line: AimLine | null }) {
   };
   return createPortal(
     <svg aria-hidden className="pointer-events-none fixed inset-0 z-[150] h-full w-full overflow-visible">
-      <line {...shaft} {...edge} strokeWidth="10" strokeLinecap="round" />
+      {long && <line {...shaft} {...edge} strokeWidth="10" strokeLinecap="round" />}
       <path {...head} {...edge} fill={edge.stroke} strokeWidth="4" strokeLinejoin="round" />
-      <line {...shaft} stroke={color} strokeWidth="6" strokeDasharray={line.valid ? undefined : "10 8"} />
+      {long && <line {...shaft} stroke={color} strokeWidth="6" strokeDasharray={line.valid ? undefined : "10 8"} />}
       <path {...head} fill={color} />
     </svg>, document.body,
   );

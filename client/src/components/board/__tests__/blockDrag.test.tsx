@@ -891,8 +891,9 @@ describe("what ends a held drag from outside", () => {
     {
       name: "a hidden tab",
       interrupt: () => {
-        vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+        const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
         document.dispatchEvent(new Event("visibilitychange"));
+        hidden.mockRestore();
       },
     },
     {
