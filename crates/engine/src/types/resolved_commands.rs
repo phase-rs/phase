@@ -17,10 +17,10 @@ use crate::game::perf_counters;
 use crate::game::triggers::{ConsumedTriggerEventOccurrence, PendingTriggerContext};
 
 use super::ability::{
-    AdditionalCostInstancePayment, CastTimingPermission, CastVariantPaid, ChosenAttribute,
-    CoinFlipResult, ContinuousModification, CopiableValues, CostPaidObjectSnapshot,
-    GameRestriction, KickerVariant, ReplacementDefinition, ResolvedAbility, ThisWayCause,
-    TriggerDefinitionRef,
+    AdditionalCostInstancePayment, CastTimingPermission, CastVariantPaid, CastingPermission,
+    ChosenAttribute, CoinFlipResult, ContinuousModification, CopiableValues,
+    CostPaidObjectSnapshot, GameRestriction, KickerVariant, ReplacementDefinition, ResolvedAbility,
+    ThisWayCause, TriggerDefinitionRef,
 };
 use super::actions::GameAction;
 use super::card::TokenImageRef;
@@ -165,6 +165,8 @@ pub enum ResolvedObjectStatus {
     /// CR 702.2b + CR 704.5h: The creature was dealt damage by a source with
     /// deathtouch since state-based actions were last checked.
     DealtDeathtouchDamage,
+    /// CR 723.3a: The permanent's prepared designation.
+    Prepared,
 }
 
 /// One in-place edit of an extant object, each with an optimistic old-value precondition.
@@ -1035,6 +1037,16 @@ pub enum ObjectProvenanceEdit {
     /// CR 613.7m: the simultaneous battlefield entry a permanent took part in, named by the
     /// lowest timestamp among its entrants.
     EntryGroup { old: Option<u64>, new: Option<u64> },
+    /// CR 608.2c: the player who exiled the card.
+    ExiledBy {
+        old: Option<PlayerId>,
+        new: Option<PlayerId>,
+    },
+    /// CR 611.2a: the permissions effects have given to play or cast the card.
+    CastingPermissions {
+        old: Vec<CastingPermission>,
+        new: Vec<CastingPermission>,
+    },
 }
 
 impl ObjectProvenanceEdit {
@@ -1045,6 +1057,8 @@ impl ObjectProvenanceEdit {
             Self::PlayedFrom { old, new } => old == new,
             Self::Discarded { old, new } => old == new,
             Self::EntryGroup { old, new } => old == new,
+            Self::ExiledBy { old, new } => old == new,
+            Self::CastingPermissions { old, new } => old == new,
         }
     }
 }
@@ -1496,6 +1510,14 @@ pub enum ResolvedTurnTally {
     },
     /// CR 701.9a: the cards this player discarded this turn.
     CardsDiscarded {
+        player: PlayerId,
+    },
+    /// CR 606.3: the loyalty abilities of this permanent activated this turn.
+    PermanentLoyalty {
+        object: ObjectIncarnationRef,
+    },
+    /// CR 606.3: the loyalty abilities this player activated this turn.
+    PlayerLoyalty {
         player: PlayerId,
     },
 }

@@ -457,6 +457,109 @@ fn kiki_jiki_confirms_with_deceiver_exarch_and_with_pestermite() {
     }
 }
 
+/// CR 733.2a: Pestermite's "you may tap or untap target permanent" is asked by a new copy each
+/// repetition, copied by Kiki-Jiki or under Splinter Twin; a take still applies all but the
+/// repetitions it measures and reaches what performing them reaches.
+#[test]
+fn a_tap_or_untap_prompt_does_not_make_a_take_perform() {
+    let Some(db) = shared_card_db() else { return };
+    let (mut kiki, copier, pestermite) = kiki_copy_board("Pestermite").expect("the board");
+    while !is_offer(kiki.state()) {
+        kiki_activates(&mut kiki, copier, &kiki_score(copier, pestermite));
+    }
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let enchanted = scenario.add_real_card(P0, "Pestermite", Zone::Battlefield, db);
+    let mut twin = scenario.build();
+    twin.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let aura = place(twin.state_mut(), P0, "Splinter Twin", db);
+    attach_to(twin.state_mut(), aura, enchanted);
+    engine::game::public_state::finalize_public_state(twin.state_mut());
+    while !is_offer(twin.state()) {
+        kiki_activates(&mut twin, enchanted, &kiki_score(enchanted, enchanted));
+    }
+
+    for (label, runner) in [("Kiki-Jiki", kiki), ("Splinter Twin", twin)] {
+        let offer = runner.state();
+        assert!(is_offer(offer), "{label}: {:?}", offer.waiting_for);
+        let (taken, counted) = take_both_ways(offer, 24);
+        assert!(counted.applied >= 20, "{label}: {counted:?}");
+        assert_eq!(
+            tokens(&taken, P0).len(),
+            tokens(offer, P0).len() + 24,
+            "{label}"
+        );
+    }
+}
+
+/// CR 601.2h + CR 733.2a: Gravecrawler ("You may cast this card from your graveyard as long as you
+/// control a Zombie."), Pitiless Plunderer ("Whenever another creature you control dies, create a
+/// Treasure token.") and Carrion Feeder ("Sacrifice a creature: Put a +1/+1 counter on this
+/// creature."), {B} paid by six Swamps and then by the Treasures they left. Mishra's Bauble, used
+/// once in between, sets two of those as far apart as two repetitions' are, and a take still finds
+/// each by its place among P0's sources.
+#[test]
+fn treasures_a_repetition_apart_by_chance_do_not_make_a_take_perform() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Pitiless Plunderer", Zone::Battlefield, db);
+    let feeder = scenario.add_real_card(P0, "Carrion Feeder", Zone::Battlefield, db);
+    let crawler = scenario.add_real_card(P0, "Gravecrawler", Zone::Battlefield, db);
+    let bauble = scenario.add_real_card(P0, "Mishra's Bauble", Zone::Battlefield, db);
+    for _ in 0..6 {
+        scenario.add_real_card(P0, "Swamp", Zone::Battlefield, db);
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+    let sacrifices = ability(runner.state(), feeder, false);
+    let looks = ability(runner.state(), bauble, false);
+    let recast = [crawler];
+    let score = names(&recast);
+    for _ in 0..60 {
+        let state = runner.state();
+        if is_offer(state) {
+            break;
+        }
+        if state.objects[&bauble].zone == Zone::Battlefield && tokens(state, P0).len() == 3 {
+            activate(&mut runner, bauble, looks);
+        } else if state.objects[&crawler].zone == Zone::Battlefield {
+            activate(&mut runner, feeder, sacrifices);
+        } else {
+            cast(&mut runner, crawler, Vec::new(), CastPaymentMode::Auto);
+        }
+        settle(&mut runner, &score);
+    }
+    let offer = runner.state();
+    assert!(is_offer(offer), "reach: {:?}", offer.waiting_for);
+    assert_eq!(
+        offer.objects[&bauble].zone,
+        Zone::Graveyard,
+        "reach: the Bauble was used"
+    );
+    let (taken, counted) = take_both_ways(offer, 24);
+    let stride = (taken.next_object_id - offer.next_object_id) / 24;
+    let left = tokens(&taken, P0);
+    let spent: Vec<u64> = (tokens(offer, P0).iter())
+        .filter(|treasure| !left.contains(treasure))
+        .map(|treasure| treasure.0)
+        .collect();
+    assert!(
+        spent.iter().any(|id| spent.contains(&(id + stride)))
+            && spent.iter().any(|id| {
+                spent
+                    .iter()
+                    .filter(|next| *next > id)
+                    .min()
+                    .is_some_and(|next| *next != id + stride)
+            }),
+        "reach: {spent:?} are not all {stride} apart"
+    );
+    assert!(counted.performed <= 4, "{counted:?}");
+    assert_eq!(counted.performed + counted.applied, 24, "{counted:?}");
+}
+
 /// CR 602.2 + CR 733.2a: Phyrexian Altar recurring Gravecrawler beside Samwise Gamgee ("Whenever
 /// another nontoken creature you control enters, create a Food token.") grows Foods whose "{2},
 /// {T}, Sacrifice this token: You gain 3 life." the period never activates, so it is offered.
@@ -13894,7 +13997,7 @@ fn ghostly_flicker_offer() -> GameState {
 /// Untap enchanted creature."). Ludevic's Abomination's 13 toughness is both reads' greatest, so a
 /// repetition gains 13 life and floats 13 - 3 - 1 = 9 mana. "Those cards" is the tracked set each
 /// Flicker publishes, journaled with the repetition, so the period certifies with nothing left
-/// differing; every repetition reads an extremum, so a take of 8 performs each one.
+/// differing.
 #[test]
 fn a_ghostly_flicker_period_journals_its_tracked_set_and_certifies() {
     use engine::analysis::repetition_delta::{
@@ -13941,7 +14044,7 @@ fn a_ghostly_flicker_period_journals_its_tracked_set_and_certifies() {
     }
 
     let (taken, counted) = take_both_ways(&offer, 8);
-    assert_eq!(counted.applied, 0);
+    assert_eq!(counted.applied, 5);
     assert_eq!(taken.players[0].life, offer.players[0].life + 104);
     assert_eq!(
         taken.players[0].mana_pool.total(),

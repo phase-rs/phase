@@ -1746,8 +1746,8 @@ pub(crate) fn perform_observed<'p>(
                     break;
                 }
                 // CR 608.2h: an extremum a measured repetition evaluated was answered once there,
-                // and advancing would hold that answer while its candidates move, so the window
-                // is refused.
+                // and advancing would hold that answer while its candidates move, so the window's
+                // delta is kept with that read unstated.
                 let mut reads = [first_read, second_read];
                 let mut slid = false;
                 loop {
@@ -1760,8 +1760,10 @@ pub(crate) fn perform_observed<'p>(
                         continue 'segments;
                     }
                     let mut learning = false;
-                    if reads == [false, false] {
-                        let answer = if draws_between(&s0, state) {
+                    let read = reads.contains(&true);
+                    let draws = draws_between(&s0, state);
+                    if !(read && draws) {
+                        let answer = if draws {
                             groups.measure([&s0, &s1, state], orders, run.count.repetitions() - 2)
                         } else {
                             certify(
@@ -1769,6 +1771,10 @@ pub(crate) fn perform_observed<'p>(
                                 |frame| repetition.normalize(frame),
                                 repetition.holder(),
                             )
+                            .and_then(|delta| match read {
+                                true => delta.past_an_extremum(),
+                                false => Some(delta),
+                            })
                             .map_or(GroupAnswer::Refused, GroupAnswer::Certified)
                         };
                         match answer {

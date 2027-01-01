@@ -4561,19 +4561,23 @@ fn drive_dockside_sabertooth(db: &CardDatabase) -> Option<Driven> {
 /// creatures you control" (Ancient Brontodon, 9) against Staff of Domination's "{3}, {T}: Untap
 /// target creature" and "{1}: Untap this artifact": nine against five, +4.
 fn drive_selvala_staff(db: &CardDatabase) -> Option<Driven> {
+    selvala_staff_board(db, &["Ancient Brontodon"])?.played()
+}
+
+/// [`drive_selvala_staff`]'s board with `creatures` beside Selvala.
+fn selvala_staff_board(db: &CardDatabase, creatures: &[&str]) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
-    for card in [
-        "Selvala, Heart of the Wilds",
-        "Staff of Domination",
-        "Ancient Brontodon",
-        "Forest",
-    ] {
+    for card in ["Selvala, Heart of the Wilds", "Staff of Domination"]
+        .iter()
+        .chain(creatures)
+        .chain(&["Forest"])
+    {
         put(&mut sc, db, P0, card, Zone::Battlefield)?;
     }
-    played(
-        finish(sc),
-        OFFER_STOP,
-        |s| {
+    Some(Board {
+        runner: finish(sc),
+        stop: OFFER_STOP,
+        play: |s| {
             if let WaitingFor::ChooseManaColor {
                 choice: ManaChoicePrompt::AnyCombination { count, .. },
                 ..
@@ -4604,8 +4608,10 @@ fn drive_selvala_staff(db: &CardDatabase) -> Option<Driven> {
             }
             None
         },
-        |s, a| names_card(s, a, "Selvala, Heart of the Wilds") + chooses_color(a, ManaType::Green),
-    )
+        score: |s, a| {
+            names_card(s, a, "Selvala, Heart of the Wilds") + chooses_color(a, ManaType::Green)
+        },
+    })
 }
 
 /// Faeburrow Elder "{T}: For each color among permanents you control, add one mana of that color"
@@ -6844,6 +6850,9 @@ fn drake_earthcraft_play(s: &GameState, pick: IslandPick) -> Option<GameAction> 
 mod tests {
     use super::*;
     use crate::analysis::loop_check::ShortcutResponse;
+    use crate::analysis::repetition_delta::repetition_state_diff;
+    use crate::game::perf_counters::{take_cost_records, TakeCostRecord};
+    use crate::game::period_batch::PerformEveryRepetition;
     use crate::game::period_confirm::confirm_for_tests;
     use crate::types::events::{GameEvent, PlayerActionKind};
     use crate::types::game_state::LibrarySearchMemory;
@@ -7526,4 +7535,235 @@ mod tests {
         }
         handed_back(restored.state());
     }
+
+    /// `n` repetitions taken from `offer` and accepted, applied in closed form where that holds and
+    /// each performed when `every`.
+    fn taken(offer: &GameState, n: u32, every: bool) -> (GameState, TakeCostRecord) {
+        let _every = every.then(PerformEveryRepetition::enter);
+        let take = responded(offer, n, ShortcutResponse::Accept);
+        let record = take_cost_records().pop().expect("the take is recorded");
+        assert_eq!((record.count, record.delivered), (n, n), "every: {every}");
+        (take.state().clone(), record)
+    }
+
+    /// CR 733.2a + CR 733.2c: a take of `n` performs at most four repetitions, applies the rest,
+    /// and ends where performing each of them does; the state it ends in.
+    fn applied_as_performed(offer: &GameState, n: u32) -> GameState {
+        let (state, record) = taken(offer, n, false);
+        let performed = record.cycles.len();
+        assert!(
+            performed <= 4 && record.applied as usize == n as usize - performed,
+            "performed {performed}, applied {}",
+            record.applied
+        );
+        let (every, record) = taken(offer, n, true);
+        assert_eq!(record.applied, 0, "each repetition is performed");
+        assert_eq!(repetition_state_diff(&state, &every), vec![]);
+        state
+    }
+
+    /// The offer frame of the row named `name`.
+    fn row_offer(name: &str) -> GameState {
+        let row = (CORPUS.iter().find(|row| row.name == name)).expect("the row is in the corpus");
+        let RowSpec::Driven { driver, .. } = &row.spec else {
+            panic!("{name} is driven");
+        };
+        offer_frame(db(), MAIN, *driver).expect("the row is offered")
+    }
+
+    fn mana(state: &GameState, color: ManaType) -> usize {
+        state.players[0].mana_pool.count_color(color)
+    }
+
+    /// A take of 24 from the row's offer, [`applied_as_performed`]; `gain` is the mana the cards
+    /// make each repetition beyond what they spend.
+    fn a_row_applies(name: &str, gain: Option<(ManaType, usize)>) {
+        let offer = row_offer(name);
+        let state = applied_as_performed(&offer, 24);
+        if let Some((color, each)) = gain {
+            assert_eq!(mana(&state, color), mana(&offer, color) + 24 * each);
+        }
+    }
+
+    #[test]
+    fn appa_airbending_aang_applies() {
+        a_row_applies(
+            "Doc Aurlock, Grizzled Genius + Aang, Swift Savior + Appa, Steadfast Guardian",
+            None,
+        );
+    }
+
+    /// Seven Islands untapped for seven {U} against Deadeye Navigator's {1}{U}.
+    #[test]
+    fn palinchron_blinked_by_deadeye_navigator_applies() {
+        a_row_applies("Palinchron + Deadeye Navigator", Some((ManaType::Blue, 5)));
+    }
+
+    /// Nine {G} for a power of nine against {G}, {3} and {1}.
+    #[test]
+    fn selvala_untapped_by_staff_of_domination_applies() {
+        a_row_applies(
+            "Selvala, Heart of the Wilds + Staff of Domination",
+            Some((ManaType::Green, 4)),
+        );
+    }
+
+    #[test]
+    fn saheeli_copying_felidar_guardian_applies() {
+        a_row_applies("Felidar Guardian + Saheeli Rai", None);
+    }
+
+    /// Two Swamps return untapped each time.
+    #[test]
+    fn worldgorger_dragon_under_animate_dead_applies() {
+        a_row_applies(
+            "Worldgorger Dragon + Animate Dead",
+            Some((ManaType::Black, 2)),
+        );
+    }
+
+    /// Two {C} against Sol Ring's {1}.
+    #[test]
+    fn sol_ring_returned_by_tidespout_tyrant_applies() {
+        a_row_applies(
+            "Tidespout Tyrant + Sol Ring + Ornithopter",
+            Some((ManaType::Colorless, 1)),
+        );
+    }
+
+    #[test]
+    fn abdel_adrian_exiling_restoration_angel_applies() {
+        a_row_applies("Abdel Adrian + Restoration Angel + Ephemerate", None);
+    }
+
+    /// Five {R} against Seething Song's {2}{R}.
+    #[test]
+    fn blazing_firesinger_blinked_by_displacer_kitten_applies() {
+        a_row_applies(
+            "Displacer Kitten + Blazing Firesinger",
+            Some((ManaType::Red, 2)),
+        );
+    }
+
+    #[test]
+    fn spawn_sacrificed_to_spawning_pit_applies() {
+        a_row_applies("Pitiless Plunderer + Spawning Pit + Doubling Season", None);
+    }
+
+    #[test]
+    fn karmic_guide_exiled_by_abdel_adrian_applies() {
+        a_row_applies(
+            "Carrion Feeder + Karmic Guide + Abdel Adrian, Gorion's Ward",
+            None,
+        );
+    }
+
+    #[test]
+    fn shrieking_drake_beside_new_soldiers_applies() {
+        a_row_applies(
+            "Shrieking Drake + Earthcraft + Torens, Fist of the Angels",
+            None,
+        );
+    }
+
+    /// CR 601.2h: a Treasure sacrificed for its mana is found by its place among the payer's
+    /// sources, so a take spends the ones P0 had before it.
+    #[test]
+    fn a_treasure_from_before_the_take_is_spent_by_its_place() {
+        let offer = row_offer("Dockside Extortionist + Temur Sabertooth");
+        let state = applied_as_performed(&offer, 24);
+        let before = on_bf(&offer, "Treasure");
+        let left = on_bf(&state, "Treasure");
+        assert!(
+            before.iter().any(|treasure| !left.contains(treasure)),
+            "{before:?} {left:?}"
+        );
+    }
+
+    /// The Sol Ring P0 taps and Tidespout Tyrant returns: the older of the two.
+    fn looped_ring(state: &GameState) -> Option<ObjectId> {
+        (state.objects.values())
+            .filter(|object| object.name == "Sol Ring")
+            .map(|object| object.id)
+            .min()
+    }
+
+    /// CR 601.2h: a Sol Ring Tidespout Tyrant returns was tapped, not sacrificed, for its mana, so
+    /// each repetition names that same Ring beside an untapped one.
+    #[test]
+    fn a_returned_source_is_the_same_card_each_time() {
+        let mut sc = scenario(db(), 30).expect("the board");
+        for card in ["Tidespout Tyrant", "Sol Ring", "Sol Ring"] {
+            put(&mut sc, db(), P0, card, Zone::Battlefield).expect("in the fixture");
+        }
+        put(&mut sc, db(), P0, "Ornithopter", Zone::Hand).expect("in the fixture");
+        let (offer, _) = offered_at(Board {
+            runner: finish(sc),
+            stop: OFFER_STOP,
+            play: |s| {
+                if !idle(s) {
+                    return None;
+                }
+                let ring = looped_ring(s)?;
+                let object = &s.objects[&ring];
+                (object.zone == Zone::Battlefield && !object.tapped)
+                    .then(|| ab_id(s, ring, is_mana))
+                    .flatten()
+                    .or_else(|| cast(s, Zone::Hand, "Ornithopter"))
+                    .or_else(|| {
+                        (object.zone == Zone::Hand && pool(s) >= 1).then(|| cast_id(s, ring))
+                    })
+            },
+            score: |s, a| {
+                names_id(a, looped_ring(s)) * 2 + names_card(s, a, "Ornithopter")
+                    - names_card(s, a, "Tidespout Tyrant") * 5
+            },
+        });
+        let state = applied_as_performed(&offer, 24);
+        let rings = |state: &GameState| {
+            (state.objects.values())
+                .filter(|object| object.name == "Sol Ring")
+                .map(|object| (object.id, object.incarnation))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let (before, after) = (rings(&offer), rings(&state));
+        assert_eq!(after.len(), 2, "both Rings are still there");
+        let ring = looped_ring(&offer).expect("the looped Ring");
+        for (id, incarnation) in before {
+            assert_eq!(after[&id] == incarnation, id != ring, "{id:?}");
+        }
+        assert_eq!(pool(&state), pool(&offer) + 24);
+    }
+
+    /// CR 608.2h: Selvala's greatest power is read again each repetition: beside Impervious
+    /// Greatwurm (16/16) Wake Thrasher ("Whenever a permanent you control becomes untapped, this
+    /// creature gets +1/+1 until end of turn.") grows by two until its own power is the greatest,
+    /// and the loop is offered to there.
+    #[test]
+    fn a_growing_power_ends_the_offer_where_it_becomes_the_greatest() {
+        let board = |creatures: &[&str]| {
+            selvala_staff_board(db(), creatures).expect("the cards are in the fixture")
+        };
+        assert_eq!(offered_at(board(&["Ancient Brontodon"])).1, 1000);
+        let (offer, count) = offered_at(board(&["Impervious Greatwurm", "Wake Thrasher"]));
+        let thrasher = on_bf(&offer, "Wake Thrasher")[0];
+        let power = offer.objects[&thrasher]
+            .power(Reader::Outside)
+            .expect("a creature");
+        assert_eq!(
+            untapped(&offer, "Selvala, Heart of the Wilds"),
+            0,
+            "reach: a repetition untaps Selvala before she makes mana"
+        );
+        assert_eq!(count as i32, (17 - power) / 2, "from a power of {power}");
+        let (state, record) = taken(&offer, count, false);
+        assert!(record.applied > 0, "{record:?}");
+        assert_eq!(
+            state.objects[&thrasher].power(Reader::Outside),
+            Some(power + 2 * count as i32)
+        );
+        let (every, _) = taken(&offer, count, true);
+        assert_eq!(repetition_state_diff(&state, &every), vec![]);
+    }
+
 }

@@ -40,7 +40,7 @@ use crate::game::triggers::{
 };
 use crate::game::{filter, layers, lethal_damage, quantity};
 use crate::types::ability::{
-    ActivatedAbilityGrant, BattlefieldArrival, CharacteristicSetRef, Comparator,
+    ActivatedAbilityGrant, BattlefieldArrival, CastingPermission, CharacteristicSetRef, Comparator,
     CopyEffectInstanceRef, CostPaidObjectRecord, CostPaidObjectSnapshot, Effect,
     ForwardedResultContext, GameRestriction, GrantedActivationManaSpending,
     GrantedActivationPaymentSnapshot, KeywordAction, NotedManaPayment, PendingForwardedZoneResult,
@@ -1533,6 +1533,8 @@ pub(crate) struct Marks {
 pub(crate) struct Strides {
     numeric: BTreeMap<Allocator, u64>,
     interaction_serial: u64,
+    /// How far below the window lie the older names that move a stride each repetition too.
+    trailing: Rc<BTreeSet<(Allocator, u64)>>,
 }
 
 impl Marks {
@@ -1614,6 +1616,7 @@ impl Strides {
         Some(Self {
             numeric,
             interaction_serial: serial_steps(&a.interaction_serial, &b.interaction_serial)?,
+            trailing: Rc::default(),
         })
     }
 
@@ -1624,6 +1627,56 @@ impl Strides {
         let strides = Self::measure(s1, s2)?;
         (Self::measure(s0, s1)?.numeric == strides.numeric).then_some(strides)
     }
+
+    /// These strides with the trailing names: those older than the window from `start` that the
+    /// second slice holds one stride higher in the same place, less any as far below the window as
+    /// a name that stays will lie in a later repetition.
+    fn trailed(self, slices: [&RepetitionSlice; 2], start: &Marks) -> Self {
+        let mut moving = BTreeSet::new();
+        let mut staying = BTreeSet::new();
+        for (first, second) in slices[0].entries.iter().zip(&slices[1].entries) {
+            let (first, second) = (names(first), names(second));
+            if first.len() != second.len() {
+                continue;
+            }
+            for (&(allocator, was), &(_, is)) in first.iter().zip(&second) {
+                let stride = self.numeric[&allocator];
+                let Some(below) = start.numeric[&allocator]
+                    .saturating_sub(stride)
+                    .checked_sub(was)
+                    .filter(|&below| below > 0)
+                else {
+                    continue;
+                };
+                match is.checked_sub(was) {
+                    Some(0) => staying.insert((allocator, below)),
+                    Some(moved) if moved == stride => moving.insert((allocator, below)),
+                    _ => false,
+                };
+            }
+        }
+        moving.retain(|&(allocator, below)| {
+            let stride = self.numeric[&allocator];
+            !staying
+                .range((allocator, 0)..=(allocator, below))
+                .any(|&(_, stays)| (below - stays) % stride == 0)
+        });
+        Self {
+            trailing: Rc::new(moving),
+            ..self
+        }
+    }
+}
+
+/// The names one journal entry holds, in walk order.
+fn names(entry: &Arc<ResolvedCommandJournalEntry>) -> Vec<(Allocator, u64)> {
+    let mut names = Vec::new();
+    entry.clone().operands(&mut |operand| match operand {
+        Operand::Id(allocator, value) => names.push((allocator, *value)),
+        Operand::Object(id, _) => names.push((Allocator::Object, id.0)),
+        _ => {}
+    });
+    names
 }
 
 /// One draw a re-based repetition makes in place of its template's: the result and the live
@@ -1642,6 +1695,7 @@ pub(crate) struct Draw {
 pub(crate) struct Rebase {
     moves: BTreeMap<Allocator, (u64, u64)>,
     correspondence: BTreeMap<(Allocator, u64), u64>,
+    trailing: Rc<BTreeSet<(Allocator, u64)>>,
     draws: Option<Vec<Draw>>,
 }
 
@@ -1662,6 +1716,7 @@ impl Rebase {
                 })
                 .collect::<Option<_>>()?,
             correspondence: BTreeMap::new(),
+            trailing: Rc::clone(&strides.trailing),
             draws: None,
         })
     }
@@ -1680,6 +1735,7 @@ impl Rebase {
                 })
                 .collect(),
             correspondence: BTreeMap::new(),
+            trailing: Rc::clone(&strides.trailing),
             draws: None,
         }
     }
@@ -1719,19 +1775,21 @@ impl Rebase {
                     ))
                 })
                 .collect::<Option<_>>()?,
+            trailing: Rc::default(),
             draws: Some(draws),
         })
     }
 
     /// An allocator operand in the window, minted by the template or carried into it, moves by
-    /// the offset; a smaller one names something older and stays. `None` on overflow.
+    /// the offset, as does a trailing one; any other smaller one names something older and stays.
+    /// `None` on overflow.
     pub(crate) fn advance(&self, allocator: Allocator, value: &mut u64) -> Option<()> {
         if let Some(&live) = self.correspondence.get(&(allocator, *value)) {
             *value = live;
             return Some(());
         }
         let (low, offset) = self.moves[&allocator];
-        if *value >= low {
+        if *value >= low || self.trailing.contains(&(allocator, low - *value)) {
             *value = value.checked_add(offset)?;
         }
         Some(())
@@ -2998,10 +3056,40 @@ impl AdvanceOperands for ResolvedObjectProvenanceCommand {
                     f(Operand::Id(Allocator::Timestamp, timestamp));
                 }
             }
+            ObjectProvenanceEdit::CastingPermissions { old, new } => {
+                old.operands(f);
+                new.operands(f);
+            }
             ObjectProvenanceEdit::PlayedFrom { old: _, new: _ }
-            | ObjectProvenanceEdit::Discarded { old: _, new: _ } => {}
+            | ObjectProvenanceEdit::Discarded { old: _, new: _ }
+            | ObjectProvenanceEdit::ExiledBy { old: _, new: _ } => {}
         }
         cause.operands(f);
+    }
+}
+
+impl AdvanceOperands for CastingPermission {
+    fn operands(&mut self, f: &mut impl FnMut(Operand<'_>)) {
+        match self {
+            Self::ExileWithAltCost {
+                source_id,
+                single_use_group,
+                ..
+            }
+            | Self::PlayFromExile {
+                source_id,
+                single_use_group,
+                ..
+            } => {
+                source_id.operands(f);
+                single_use_group.operands(f);
+            }
+            Self::ExileWithAltAbilityCost { source_id, .. } => source_id.operands(f),
+            Self::AdventureCreature
+            | Self::WarpExile { .. }
+            | Self::Plotted { .. }
+            | Self::Foretold { .. } => {}
+        }
     }
 }
 
@@ -3472,7 +3560,10 @@ impl AdvanceOperands for ResolvedTurnTally {
             // CR 400.7: the tapped incarnation, an exact object reference.
             Self::ObjectTapped { object } => object.operands(f),
             Self::CounterPlacement { object } => object.operands(f),
-            Self::ManaSpentOnSpells { player: _ } | Self::CardsDiscarded { player: _ } => {}
+            Self::PermanentLoyalty { object } => object.operands(f),
+            Self::ManaSpentOnSpells { player: _ }
+            | Self::CardsDiscarded { player: _ }
+            | Self::PlayerLoyalty { player: _ } => {}
         }
     }
 }
@@ -5621,6 +5712,7 @@ impl AdvanceOperands for WaitingFor {
                 trigger_event.operands(f);
                 trigger_events.operands(f);
                 target_slots.operands(f);
+                f(Operand::Offered(target_slots));
                 selection.operands(f);
                 source_id.operands(f);
             }
@@ -5669,6 +5761,7 @@ impl AdvanceOperands for WaitingFor {
             } => {
                 pending_cast.operands(f);
                 target_slots.operands(f);
+                f(Operand::Offered(target_slots));
                 selection.operands(f);
             }
             WaitingFor::ChooseManaColor {
@@ -5778,7 +5871,7 @@ impl AdvanceOperands for WaitingFor {
             WaitingFor::EffectZoneChoice {
                 player: _,
                 cards,
-                count: _,
+                count,
                 min_count: _,
                 up_to: _,
                 source_id,
@@ -5809,6 +5902,8 @@ impl AdvanceOperands for WaitingFor {
                 entry_withheld,
             } => {
                 cards.operands(f);
+                f(Operand::Offered(cards));
+                f(Operand::Offered(count));
                 source_id.operands(f);
                 if let Some(EntryWithheldPick {
                     cards,
@@ -5853,16 +5948,23 @@ impl AdvanceOperands for WaitingFor {
             WaitingFor::ChooseOneOfBranch {
                 player: _,
                 controller: _,
-                source_id: _,
+                source_id,
                 branches: _,
                 branch_descriptions: _,
-                parent_occurrences: _,
-                context: _,
-                continuation: _,
+                parent_occurrences: ParentTargetOccurrences { targets, pins },
+                context,
+                continuation,
                 replacement_applied: _,
                 remaining_players: _,
                 trigger_context,
-            } => trigger_context.operands(f),
+            } => {
+                source_id.operands(f);
+                targets.operands(f);
+                pins.operands(f);
+                context.operands(f);
+                continuation.operands(f);
+                trigger_context.operands(f);
+            }
             // CR 733.2a: a shortcut's game choices are the answers; what negotiation offers is taken.
             WaitingFor::LoopShortcut { .. }
             | WaitingFor::RespondToShortcut { .. }
@@ -6194,17 +6296,23 @@ impl AdvanceOperands for TargetSelectionSlot {
             effect_kind: _,
             effect_detail: _,
         } = self;
-        offered_targets(legal_targets, f);
+        // The prompt offers its slots whole, since how many it opens can follow what it offers.
+        scanned_targets(legal_targets, f);
     }
 }
 
-/// A target list: its elements are offered, and kept in the battlefield scan's order.
-fn offered_targets(targets: &mut Vec<TargetRef>, f: &mut impl FnMut(Operand<'_>)) {
+/// A target list kept in the battlefield scan's order.
+fn scanned_targets(targets: &mut Vec<TargetRef>, f: &mut impl FnMut(Operand<'_>)) {
     f(Operand::ListOpen);
     f(Operand::List(ListCarrier {
         order: ListOrder::Battlefield,
         list: targets,
     }));
+}
+
+/// [`scanned_targets`], its elements offered.
+fn offered_targets(targets: &mut Vec<TargetRef>, f: &mut impl FnMut(Operand<'_>)) {
+    scanned_targets(targets, f);
     f(Operand::Offered(targets));
 }
 
@@ -6389,6 +6497,7 @@ impl AdvanceOperands for PendingManaAbility {
         chosen_sacrificed_battlefield.operands(f);
         cost_paid_object.operands(f);
         batch_siblings.operands(f);
+        f(Operand::Offered(batch_siblings));
     }
 }
 
@@ -6510,6 +6619,16 @@ impl AdvanceOperands for CostResume {
     }
 }
 
+/// An ability announced inside a prompt, its activation record as the prompt shows it.
+fn announced_operands(ability: &mut ResolvedAbility, f: &mut impl FnMut(Operand<'_>)) {
+    let record = ability.activation_record.take();
+    ability.operands(f);
+    ability.activation_record = record;
+    if let Some(record) = ability.activation_record.as_deref_mut() {
+        offered_activation_record(record, f);
+    }
+}
+
 /// An activation's record inside a prompt: its source's last known information is what the
 /// prompt shows, so it is offered, not advanced.
 fn offered_activation_record(
@@ -6597,20 +6716,14 @@ impl AdvanceOperands for PendingCast {
             activation_phyrexian_intent: _,
             restore_face_down_in_origin_zone: _,
         } = self;
-        if let Some(record) = activation_trigger_collection
+        if let Some(announced) = activation_trigger_collection
             .as_deref_mut()
             .and_then(|collection| collection.announced_ability_mut())
-            .and_then(|ability| ability.activation_record.as_deref_mut())
         {
-            f(Operand::Offered(&mut record.source_lki));
+            announced_operands(announced, f);
         }
         object_id.operands(f);
-        let record = ability.activation_record.take();
-        ability.operands(f);
-        ability.activation_record = record;
-        if let Some(record) = ability.activation_record.as_deref_mut() {
-            offered_activation_record(record, f);
-        }
+        announced_operands(ability, f);
         convoked_creatures.operands(f);
         delved_cards.operands(f);
         pinned_pool_units.operands(f);
@@ -7753,7 +7866,9 @@ fn positional_cards(slice: &RepetitionSlice, start: &GameState) -> (Vec<Position
         }
         let landing = slice.entries.iter().find_map(|entry| match &entry.command {
             Some(ResolvedRulesCommand::ZoneChange(command))
-                if command.object.object_id == id && command.from == Zone::Battlefield =>
+                if command.object.object_id == id
+                    && command.from == Zone::Battlefield
+                    && command.cause == node.identity =>
             {
                 Some(command.to)
             }
@@ -9152,8 +9267,22 @@ impl Measured {
         let first = slice_between(s0, s1)?;
         let mut slice = slice_between(s1, s2)?;
         edit(&mut slice);
-        let strides = Strides::steady(frames)?;
-        let (cards, start_rows) = positional_cards(&first, s0);
+        let strides = Strides::steady(frames)?.trailed([&first, &slice], &Marks::of(s0));
+        let (mut cards, start_rows) = positional_cards(&first, s0);
+        // CR 601.2h: a sacrificed source the loop itself makes is named by its mint, which its
+        // changed place among the payer's sources tells from an old one a stride away by chance.
+        let stride = strides.numeric[&Allocator::Object];
+        let next = positional_cards(&slice, s1).0;
+        if stride > 0 && next.len() == cards.len() {
+            let mut next = next.iter();
+            cards.retain(|card| {
+                next.next().is_some_and(|next| {
+                    card.order != PositionOrder::ManaSources
+                        || next.id.0 != card.id.0 + stride
+                        || next.index == card.index
+                })
+            });
+        }
         let len0 = s0.zone_changes_this_turn.len();
         // The one-stride lookback: the repetition before `s0` moved as many records as this one.
         let lookback = s1
@@ -10018,6 +10147,7 @@ impl Law {
         Some(Strides {
             numeric,
             interaction_serial: at(self.serial)?,
+            trailing: Rc::default(),
         })
     }
 
@@ -12723,6 +12853,16 @@ fn grouped_walk(
 }
 
 impl CertifiedDelta {
+    /// CR 608.2h: this delta, measured over a repetition that evaluated an extremum, with that
+    /// read left unstated; `None` under a law that cannot mark one.
+    pub(crate) fn past_an_extremum(mut self) -> Option<Self> {
+        match &mut self.stride {
+            Stride::Steady { segment, .. } => segment.unstated = true,
+            Stride::Grouped(_) | Stride::Occurrences(_) => return None,
+        }
+        Some(self)
+    }
+
     /// Whether a condition a repetition reads states no comparison
     /// ([`crate::game::ability_scan::ComparatorRead::Unstated`]).
     pub(crate) fn reads_unstated(&self) -> bool {
@@ -15095,6 +15235,142 @@ mod tests {
             (tap(45, 14), counter(5, 2)),
             "an off-stride minted id"
         );
+    }
+
+    /// A name older than the window moves when the second slice holds it one stride higher in the
+    /// same place; one held twice stays, also in the later repetition where it lies as far below
+    /// the window as the moving one did.
+    #[test]
+    fn an_older_name_moves_when_two_slices_show_it_moving() {
+        let (s1, s2) = stride_frames();
+        let start = Marks::of(&s1);
+        let strides = Strides::measure(&s1, &s2).expect("every mark moved forward");
+        let window = 37;
+        assert_eq!(
+            start.numeric[&Allocator::Object] - strides.numeric[&Allocator::Object],
+            window,
+            "reach: the first window's lowest object"
+        );
+        let slice = |tapped: [u64; 2], ordinal| RepetitionSlice {
+            entries: tapped
+                .into_iter()
+                .map(|object| {
+                    assert!(object < window, "reach: {object} is older than the window");
+                    Arc::new(ResolvedCommandJournalEntry {
+                        ordinal: ResolvedCommandOrdinal(ordinal),
+                        node: RulesExecutionNodeRef::Proposal(ResolvedCommandOrdinal(ordinal)),
+                        command: Some(ResolvedRulesCommand::ObjectEdit(tap(object, ordinal))),
+                    })
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let measured = |first, second| {
+            (strides.clone()).trailed([&slice(first, 10), &slice(second, 14)], &start)
+        };
+        let named = |strides: &Strides, repetitions, mut object: u64| {
+            let marks = start.advanced(strides, repetitions).expect("no overflow");
+            Rebase::steady(&marks, strides)
+                .advance(Allocator::Object, &mut object)
+                .expect("no overflow");
+            object
+        };
+
+        let moving = measured([30, 5], [33, 5]);
+        assert_eq!(*moving.trailing, BTreeSet::from([(Allocator::Object, 7)]));
+        assert_eq!([30, 5, 29].map(|id| named(&moving, 0, id)), [33, 5, 29]);
+        assert_eq!([33, 5].map(|id| named(&moving, 1, id)), [36, 5]);
+
+        // 33 lies 4 below the window here and 7 below it one repetition on.
+        let crossing = measured([30, 33], [33, 33]);
+        assert_eq!(named(&crossing, 1, 33), 33);
+        assert!(crossing.trailing.is_empty(), "{:?}", crossing.trailing);
+    }
+
+    /// CR 608.2h: a delta measured over an extremum is kept unstated where each repetition is the
+    /// last one advanced, and refused under a grouped or a multiplying law.
+    #[test]
+    fn an_extremum_leaves_only_a_steady_delta_and_leaves_it_unstated() {
+        let state = GameState::new_two_player(7);
+        let footprint = Footprint::of(&state, 0);
+        let past = |stride| {
+            CertifiedDelta {
+                start: Marks::of(&state),
+                start_lengths: JournalLengths::of(&state.resolved_rules_journal),
+                settles: Settles::AtEachPoint,
+                budget: Default::default(),
+                stride,
+            }
+            .past_an_extremum()
+        };
+        let steady = Stride::Steady {
+            template: Default::default(),
+            template_marks: Marks::of(&state),
+            positional: Vec::new(),
+            carried: Vec::new(),
+            pool: Vec::new(),
+            prefix: Vec::new(),
+            strides: Strides::measure(&state, &state).expect("no mark moves"),
+            plan: Vec::new(),
+            leaf: GrowthLeaf::Constant,
+            segment: Segment::default(),
+        };
+        assert!(past(steady).is_some_and(|delta| delta.reads_unstated()));
+
+        let grouped = Stride::Grouped(GroupedDelta {
+            groups: Rc::from([]),
+            orders: 0,
+            predecessor: Predecessor::of(footprint.clone(), &state).expect("one turn"),
+            repetition: 1,
+        });
+        assert!(past(grouped).is_none());
+
+        let nowhere = Places {
+            entries: Vec::new(),
+            nodes: Vec::new(),
+            settles: Vec::new(),
+        };
+        let template = Template {
+            law: Law {
+                start: BTreeMap::new(),
+                added: BTreeMap::new(),
+                carried: BTreeMap::new(),
+                drawn: BTreeMap::new(),
+                fit: BTreeMap::new(),
+                serial: (0, 0),
+                subjects: Vec::new(),
+            },
+            laid: Laid {
+                members: Vec::new(),
+                places: nowhere.clone(),
+                items: Vec::new(),
+                anchors: (0, 0),
+            },
+            records: Default::default(),
+            places: nowhere,
+            stepped: footprint.clone(),
+            start: state.clone(),
+            start_footprint: footprint.clone(),
+        };
+        let multiplying = Stride::Occurrences(OccurrenceDelta {
+            remainder: Default::default(),
+            predecessor: footprint,
+            law: OccurrenceLaw::SelfMultiplying {
+                objects: ObjectLaw {
+                    first: 1,
+                    factor: 2,
+                    remainder: 0,
+                    member: 1,
+                },
+                template,
+                anchors: (0, 0),
+                leaf: TriggerDefinition::new(crate::types::triggers::TriggerMode::ChangesZone),
+                controller: PlayerId(0),
+                count: 1,
+                factor: 2,
+            },
+        });
+        assert!(past(multiplying).is_none());
     }
 
     /// An effect a repetition installs advances its id and its termination group by their

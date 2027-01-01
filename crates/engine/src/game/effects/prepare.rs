@@ -8,11 +8,12 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{CopyChoiceMode, GameState, WaitingFor};
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
+use crate::types::resolved_commands::ResolvedObjectStatus;
 use crate::types::zones::Zone;
 
 use crate::game::casting;
 use crate::game::engine::{PriorityAnnouncementFacadeAccess, PriorityPrincipal};
-use crate::game::game_object::{GameObject, PhaseStatus, PreparedState};
+use crate::game::game_object::{GameObject, PhaseStatus};
 use crate::game::printed_cards::{apply_back_face_to_object, effective_prepare_face};
 
 /// An engine-authored prepared-copy announcement for the Priority preflight.
@@ -246,13 +247,9 @@ fn unprepare_object_inner(
     events: &mut Vec<GameEvent>,
     retain_linked_copy: bool,
 ) {
-    let Some(obj) = state.objects.get_mut(&object_id) else {
-        return;
-    };
-    if obj.prepared.is_none() {
+    if !set_prepared(state, object_id, false) {
         return;
     }
-    obj.prepared = None;
     events.push(GameEvent::BecameUnprepared { object_id });
     if !retain_linked_copy {
         remove_linked_prepared_copy_if_idle(state, object_id);
@@ -272,19 +269,28 @@ pub fn prepare_object(state: &mut GameState, object_id: ObjectId, events: &mut V
     if !has_prepare_face(state, object_id) {
         return;
     }
-    let Some(obj) = state.objects.get_mut(&object_id) else {
+    let Some(controller) = state.objects.get(&object_id).map(|obj| obj.controller) else {
         return;
     };
-    if obj.prepared.is_some() {
+    if !set_prepared(state, object_id, true) {
         return;
     }
-    obj.prepared = Some(PreparedState);
-    let controller = obj.controller;
     if synthesize_prepared_copy_object(state, object_id, controller).is_err() {
-        state.objects.get_mut(&object_id).unwrap().prepared = None;
+        set_prepared(state, object_id, false);
         return;
     }
     events.push(GameEvent::BecamePrepared { object_id });
+}
+
+/// Gives or takes the designation; whether it changed.
+fn set_prepared(state: &mut GameState, object_id: ObjectId, prepared: bool) -> bool {
+    crate::game::object_state::resolve_and_apply_object_edit(
+        state,
+        object_id,
+        ResolvedObjectStatus::Prepared,
+        prepared,
+    )
+    .unwrap_or(false)
 }
 
 /// CR 601.2c / CR 723.3c: After pushing a freshly cast prepare/paradigm copy
@@ -825,6 +831,7 @@ mod tests {
     use super::*;
     use crate::ai_support::legal_actions;
     use crate::game::ability_utils::build_target_slots;
+    use crate::game::game_object::PreparedState;
     use crate::game::zones::create_object;
     use crate::parser::oracle_effect::parse_effect;
     use crate::types::ability::{

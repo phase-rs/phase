@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use crate::analysis::repetition_delta::{position_eq, PositionEq};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::layers::ExitLayersFlush;
-use crate::types::ability::{EffectKind, InstructionJoin, StaticDefinition};
+use crate::types::ability::{CastingPermission, EffectKind, InstructionJoin, StaticDefinition};
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 pub(crate) use crate::types::game_state::LibraryReorderOperation;
@@ -4849,6 +4849,25 @@ pub(crate) fn resolve_and_apply_object_provenance(
         .expect("resolved object provenance must have a live journal cause");
 }
 
+/// CR 611.2a: gives `object_id`'s current occurrence one more permission to be played or cast.
+pub(crate) fn grant_casting_permission(
+    state: &mut GameState,
+    object_id: ObjectId,
+    permission: CastingPermission,
+) {
+    let Some(object) = state.objects.get(&object_id) else {
+        return;
+    };
+    let old = object.casting_permissions.clone();
+    let mut new = old.clone();
+    new.push(permission);
+    resolve_and_apply_object_provenance(
+        state,
+        object_id,
+        ObjectProvenanceEdit::CastingPermissions { old, new },
+    );
+}
+
 /// Installs one already-resolved provenance stamp verbatim.
 pub fn apply_resolved_object_provenance(
     state: &mut GameState,
@@ -4896,6 +4915,18 @@ pub fn apply_resolved_object_provenance(
                 return Err(mismatch());
             }
             object.entry_group = *new;
+        }
+        ObjectProvenanceEdit::ExiledBy { old, new } => {
+            if object.exiled_by != *old {
+                return Err(mismatch());
+            }
+            object.exiled_by = *new;
+        }
+        ObjectProvenanceEdit::CastingPermissions { old, new } => {
+            if object.casting_permissions != *old {
+                return Err(mismatch());
+            }
+            object.casting_permissions.clone_from(new);
         }
     }
     Ok(())

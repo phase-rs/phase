@@ -495,6 +495,12 @@ pub(crate) fn turn_tally_count(state: &GameState, tally: &ResolvedTurnTally) -> 
         ResolvedTurnTally::CardsDiscarded { player } => {
             state.cards_discarded_this_turn_by_player.get(player)
         }
+        ResolvedTurnTally::PermanentLoyalty { object } => (state.objects.get(&object.object_id))
+            .filter(|_| object.is_current(state))
+            .map(|object| &object.loyalty_activations_this_turn),
+        ResolvedTurnTally::PlayerLoyalty { player } => {
+            state.loyalty_abilities_activated_this_turn.get(player)
+        }
     };
     count.copied().unwrap_or(0)
 }
@@ -975,6 +981,25 @@ pub fn apply_resolved_ledger_edit(
                 ResolvedTurnTally::CardsDiscarded { player } => {
                     store_turn_tally(
                         &mut state.cards_discarded_this_turn_by_player,
+                        *player,
+                        next,
+                    );
+                }
+                ResolvedTurnTally::PermanentLoyalty { object } => {
+                    if !object.is_current(state) {
+                        return Err(ResolvedLedgerEditReplayInvariantError::TurnTallyMismatch {
+                            tally: tally.clone(),
+                            expected: *expected_old,
+                            found,
+                        });
+                    }
+                    if let Some(object) = state.objects.get_mut(&object.object_id) {
+                        object.loyalty_activations_this_turn = next;
+                    }
+                }
+                ResolvedTurnTally::PlayerLoyalty { player } => {
+                    store_turn_tally(
+                        &mut state.loyalty_abilities_activated_this_turn,
                         *player,
                         next,
                     );
