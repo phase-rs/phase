@@ -5700,9 +5700,18 @@ fn land_mana_options(
         }
     };
     let aura_bonus = taps_for_mana_aura_bonus_indexed(state, object_id, controller, sources);
+    #[expect(clippy::disallowed_methods, reason = "measures the work")]
+    let produced = options.iter().map(produced_len).max().unwrap_or(0);
     for (trigger_ref, aura_choices) in aura_bonus {
         // aura_choices: [ManaType; N] where N=1 for Fixed, N=5 for any-color.
         // Cross-product: replace each option with N options (one per choice).
+        // Every row copies the land's own mana, and the caller compares the rows of a land
+        // with each other.
+        let rows = options.len() * aura_choices.len();
+        let steps = rows.saturating_mul(rows).saturating_mul(produced);
+        if !super::casting::priority_payment::charge(steps) {
+            return Vec::new();
+        }
         options = options
             .into_iter()
             .flat_map(|opt| {
@@ -5742,6 +5751,11 @@ fn land_mana_options(
     }
 
     with_taps_for_mana_echo_options(state, controller, options, sources)
+}
+
+// How many mana a row lists.
+fn produced_len(option: &ManaSourceOption) -> usize {
+    option.atomic_combination.as_ref().map_or(1, Vec::len)
 }
 
 /// CR 106.3 + CR 106.12a + CR 608.2d: each firing echo chooses one of the
@@ -5815,6 +5829,14 @@ fn with_taps_for_mana_echo_options(
                         (mana_type, ordinal)
                     })
                     .collect();
+                // Every row copies the land's mana and the choices made so far.
+                let copied = rows.first().map_or(0, |(_, row)| {
+                    produced_len(row) + row.taps_for_mana_overrides.len()
+                });
+                let steps = (rows.len() * choices.len()).saturating_mul(copied);
+                if !super::casting::priority_payment::charge(steps) {
+                    return Vec::new();
+                }
                 let mut seen = std::collections::HashSet::new();
                 let mut next = Vec::new();
                 for (counts, row) in rows {

@@ -8,7 +8,7 @@ use crate::game::triggers::trigger_definition_functions_in_zone;
 use crate::game::{mana_sources, perf_counters};
 use crate::types::ability::ManaProduction;
 use crate::types::game_state::state_copies_made;
-use crate::types::mana::ManaSourcePenalty;
+use crate::types::mana::{ManaPool, ManaSourcePenalty};
 use crate::types::replacements::ReplacementEvent;
 use crate::types::triggers::TriggerEventKey;
 use std::collections::VecDeque;
@@ -19,9 +19,18 @@ use std::collections::VecDeque;
 // cut short, so its copies can run past the limit once.
 const TOTAL_WORK: usize = 512;
 const BRANCH_WORK: usize = 96;
+// Steps that the payment checks and the mana options of one offer's search may take. They
+// copy no game state, but checks grow with the price and the kinds of floating mana, and
+// options with the Auras on a land and the mana it adds.
+const PAYMENT_STEPS: usize = 1 << 20;
 
 #[cfg(all(test, feature = "test-support"))]
 thread_local! {
+    pub(super) static PAYMENT_LIMIT: Cell<usize> = const { Cell::new(PAYMENT_STEPS) };
+    // Steps charged to searches, and charges refused by the limit.
+    pub(super) static PAYMENT_WORK: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    // Convoke, improvise, waterbend and delve checks, also outside a search.
+    pub(super) static TAP_CHECKS: Cell<usize> = const { Cell::new(0) };
     // Searches, copies made in them, and searches that ended as unknown.
     pub(super) static WORK: Cell<(usize, usize, usize)> = const { Cell::new((0, 0, 0)) };
 }
@@ -42,6 +51,7 @@ struct Proposal {
 struct Budget {
     // Copies made by finished searches, and the count the running one began at.
     spent: usize,
+    payment_steps: usize,
     running_from: Option<u64>,
     limit: usize,
     exhausted: bool,
@@ -201,6 +211,7 @@ impl<'a> Scope<'a> {
                     })
                     .unwrap_or_else(|| Budget {
                         spent: 0,
+                        payment_steps: 0,
                         running_from: None,
                         limit: TOTAL_WORK,
                         exhausted: false,
@@ -226,17 +237,62 @@ impl Drop for Scope<'_> {
     }
 }
 
+/// Charges one check of whether `pool`, with taps or delve, can pay `cost` to the
+/// running search. `false` ends that search as unknown, like running out of copies.
+/// Other checks stay exact.
+pub(super) fn charge_tap_check(pool: &ManaPool, cost: &ManaCost) -> bool {
+    #[cfg(all(test, feature = "test-support"))]
+    TAP_CHECKS.set(TAP_CHECKS.get() + 1);
+    charge_payment(pool, cost)
+}
+
+// Each unit of the price can read each kind of mana in the pool.
+fn charge_payment(pool: &ManaPool, cost: &ManaCost) -> bool {
+    // The taps add at most one kind per mana type.
+    let kinds = pool.shapes().count() + ManaType::ALL.len();
+    charge(kinds.saturating_mul(cost.mana_value() as usize + 1))
+}
+
+/// Charges work that copies no game state to the running search. `false` ends that
+/// search as unknown. Outside a search nothing is charged.
+pub(in crate::game) fn charge(steps: usize) -> bool {
+    OFFER.with_borrow_mut(|slot| {
+        let Some(b) = slot.as_mut().filter(|b| b.running_from.is_some()) else {
+            return true;
+        };
+        #[cfg(all(test, feature = "test-support"))]
+        let limit = PAYMENT_LIMIT.get();
+        #[cfg(not(all(test, feature = "test-support")))]
+        let limit = PAYMENT_STEPS;
+        let allowed = !b.exhausted && steps <= limit - b.payment_steps;
+        if allowed {
+            b.payment_steps += steps;
+        }
+        b.exhausted |= !allowed;
+        #[cfg(all(test, feature = "test-support"))]
+        {
+            let (spent, refused) = PAYMENT_WORK.get();
+            PAYMENT_WORK.set(if allowed {
+                (spent + steps, refused)
+            } else {
+                (spent, refused + 1)
+            });
+        }
+        allowed
+    })
+}
+
 fn with_budget<T>(f: impl FnOnce(&mut Budget) -> T) -> T {
     OFFER.with_borrow_mut(|slot| f(slot.as_mut().expect("payment offer scope")))
 }
 
 // Searches on trial boards share work but never reuse the original board's answers.
-struct Running {
+pub(super) struct Running {
     nested: bool,
 }
 
 impl Running {
-    fn enter() -> Self {
+    pub(super) fn enter() -> Self {
         with_budget(|b| {
             let nested = b.running_from.is_some();
             b.running_from.get_or_insert_with(state_copies_made);
@@ -551,13 +607,21 @@ impl Search<'_> {
         with_budget(|b| b.limit = b.limit.min(b.work() + BRANCH_WORK));
     }
 
-    // `None` ends the search as unknown.
-    fn copy(state: &GameState) -> Option<Box<GameState>> {
+    // `None` ends the search as unknown. Each trial can check the payment, so it is
+    // charged for that as well.
+    fn copy(&self, state: &GameState) -> Option<Box<GameState>> {
         let affordable = with_budget(|b| {
             b.exhausted |= b.work() >= b.limit;
             !b.exhausted
         });
-        affordable.then(|| {
+        let pool = &state
+            .players
+            .iter()
+            .find(|p| p.id == self.player)?
+            .mana_pool;
+        let pending = state.pending_cast.as_deref();
+        let cost = pending.map_or(&self.prepared.mana_cost, |p| &p.cost);
+        (affordable && charge_payment(pool, cost)).then(|| {
             perf_counters::record_state_clone_for_legality();
             Box::new(state.clone())
         })
@@ -565,7 +629,7 @@ impl Search<'_> {
 
     fn walk(&mut self, state: &GameState, price: &AbilityCost) -> Option<CastPaymentMode> {
         let announcement = state.next_spell_announcement + 1;
-        let mut root = Self::copy(state)?;
+        let mut root = self.copy(state)?;
         let prepared = self.prepared.clone();
         let mut events = Vec::new();
         let wait = continue_with_prepared(&mut root, self.player, prepared, &mut events).ok()?;
@@ -626,7 +690,7 @@ impl Search<'_> {
             }
             // A failed pass leaves the node available for activation even
             // when the mana pool already covers the tax.
-            let mut trial = Self::copy(&node)?;
+            let mut trial = self.copy(&node)?;
             let mut events = Vec::new();
             if let Ok(wait) =
                 casting_costs::finalize_mana_payment(&mut trial, self.player, &mut events)
@@ -650,7 +714,7 @@ impl Search<'_> {
             });
             let listed = sources.iter().filter_map(|s| exact_mana_action(&node, s));
             for action in listed.chain(rowless) {
-                let mut next = Self::copy(&node)?;
+                let mut next = self.copy(&node)?;
                 next.in_flight_spell_trigger_carrier = None;
                 if let Ok(result) = apply_for_seat_with_mode(
                     &mut next,

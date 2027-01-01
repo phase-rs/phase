@@ -415,6 +415,12 @@ pub(crate) fn produce_mana_with_attributes_from_source_quality(
     use crate::game::replacement::{self, ReplacementResult};
     use crate::types::proposed_event::ProposedEvent;
 
+    // A search for a payment ends here instead of adding more mana than it may. Each event
+    // is compared with the events before it when the action settles, also the events of
+    // replacements.
+    if !super::casting::priority_payment::charge(events.len() + 1) {
+        return Vec::new();
+    }
     let proposed =
         ProposedEvent::produce_mana_with_context(source_id, player_id, mana_type, tapped_for_mana);
     let (final_mana_type, final_count) = match replacement::replace_event(state, proposed, events) {
@@ -430,6 +436,10 @@ pub(crate) fn produce_mana_with_attributes_from_source_quality(
         // the original type so mana production is never silently dropped.
         _ => (mana_type, 1),
     };
+    let count = final_count as usize;
+    if !super::casting::priority_payment::charge(count.saturating_mul(events.len() + count)) {
+        return Vec::new();
+    }
 
     // CR 107.4h + CR 106.3: mana produced by a snow source is snow mana (payable for {S}).
     let source_is_snow = super::mana_sources::source_is_snow(state, source_id);
@@ -3595,20 +3605,7 @@ fn pay_cost_with_demand_and_choices_from(
         }
     }
 
-    // CR 107.4b + CR 601.2b/h: Generic mana can be paid with any type of mana,
-    // except for generic pips constrained by a "Spend only [colors] mana on X" restriction.
-    let (restricted_x_types, restricted_x_count) = match spell {
-        Some(PaymentContext::Spell(meta)) => {
-            if let Some(colors) = &meta.spend_only_on_x_colors {
-                let types: Vec<ManaType> = colors.iter().copied().map(ManaType::from).collect();
-                let count = (generic).min(meta.spend_only_on_x_generic_count) as usize;
-                (types, count)
-            } else {
-                (Vec::new(), 0)
-            }
-        }
-        _ => (Vec::new(), 0),
-    };
+    let (restricted_x_types, restricted_x_count) = restricted_x_generic(spell, generic);
 
     for _ in 0..restricted_x_count {
         let unit = spend_restricted_x_generic_eligible(
@@ -5006,6 +5003,22 @@ fn spend_any_for_required_colors(
     }) {
         return Some(unit);
     }
+    // CR 702.51a + CR 609.4b: a creature tapped for a color pays only that color or {1},
+    // but real mana of that color could still pay another one. So the creature goes first.
+    if let Some(unit) = spend_selected(pool, |pool| {
+        required_colors
+            .iter()
+            .filter(|&&color| color != ManaType::Colorless)
+            .find_map(|&color| {
+                pool.first_where(|unit| {
+                    unit.is_convoke_payment()
+                        && unit.color == color
+                        && spell_permits_unit(spell, unit)
+                })
+            })
+    }) {
+        return Some(unit);
+    }
     if quality_demand.snow > 0 {
         // CR 609.4b + CR 107.4h: a permitted off-color unit can pay this
         // requirement without changing its actual type or Snow provenance.
@@ -5044,6 +5057,24 @@ fn spend_any_for_required_colors(
     }
 
     spend_any_eligible(pool, spell, demand, pins)
+}
+
+/// CR 107.4b + CR 601.2b/h: Generic mana can be paid with any type of mana, except for
+/// generic pips constrained by a "Spend only [colors] mana on X" restriction. Returns those
+/// colors and how many of the `generic` pips they constrain.
+pub(super) fn restricted_x_generic(
+    spell: Option<&PaymentContext<'_>>,
+    generic: u32,
+) -> (Vec<ManaType>, usize) {
+    let Some(PaymentContext::Spell(meta)) = spell else {
+        return (Vec::new(), 0);
+    };
+    let Some(colors) = &meta.spend_only_on_x_colors else {
+        return (Vec::new(), 0);
+    };
+    let types = colors.iter().copied().map(ManaType::from).collect();
+    let count = generic.min(meta.spend_only_on_x_generic_count) as usize;
+    (types, count)
 }
 
 /// CR 601.2b / CR 601.2h: Spend mana for a generic pip that is restricted to specific colors
