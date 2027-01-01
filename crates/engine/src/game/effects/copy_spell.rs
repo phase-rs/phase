@@ -26,6 +26,26 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    if copies_exiled_target_to_cast(ability) {
+        let card = match ability.live_object_targets(state).as_slice() {
+            [TargetRef::Object(card)] => state.objects.get(card).map(|card| (card.id, card.zone)),
+            _ => None,
+        };
+        let controller = resolve_copy_controller(state, ability);
+        match card {
+            // CR 707.10: a spell or ability is copied on the stack.
+            Some((_, Zone::Stack)) => {}
+            // CR 800.4d: no copy is created for a player who has left the game.
+            Some((card, Zone::Exile)) if crate::game::players::is_alive(state, controller) => {
+                return copy_exiled_card(state, ability, card, events);
+            }
+            // CR 608.2c: no card was exiled, or it is elsewhere, so there is nothing to copy.
+            _ => {
+                emit_copy_resolved(ability.source_id, events);
+                return Ok(());
+            }
+        }
+    }
     if let Some(card) = card_copied_to_be_cast(state, ability) {
         return copy_exiled_card(state, ability, card, events);
     }
@@ -77,10 +97,52 @@ pub fn resolve(
     Ok(())
 }
 
+/// CR 707.12: whether `copy` is "copy it" and `next` is "You may cast the copy.", for its costs,
+/// during the same resolution (Kaervek, the Punisher; Demilich). "It" is the ability's target,
+/// which an earlier instruction exiled.
+pub(crate) fn pays_to_cast_copy_of_target(copy: &Effect, next: &Effect) -> bool {
+    matches!(
+        copy,
+        Effect::CopySpell {
+            target: TargetFilter::ParentTarget,
+            additional_modifications,
+            ..
+        } if additional_modifications.is_empty()
+    ) && casts_the_copy(next)
+        && matches!(
+            next,
+            Effect::CastFromZone {
+                without_paying_mana_cost: false,
+                ..
+            }
+        )
+}
+
+/// [`pays_to_cast_copy_of_target`] for a resolving instruction and the one after it.
+pub(crate) fn copies_exiled_target_to_cast(ability: &ResolvedAbility) -> bool {
+    ability
+        .sub_ability
+        .as_deref()
+        .is_some_and(|next| pays_to_cast_copy_of_target(&ability.effect, &next.effect))
+}
+
+/// CR 608.2g: whether an instruction that follows a copy casts that copy during the resolution.
+fn casts_the_copy(next: &Effect) -> bool {
+    matches!(
+        next,
+        Effect::CastFromZone {
+            target: TargetFilter::ParentTarget,
+            driver,
+            ..
+        } if driver.is_during_resolution()
+    )
+}
+
 /// CR 707.12: the exiled card that an instruction copies for its controller to cast the copy
 /// ("You may copy the exiled card. If you do, you may cast the copy …", Spellbinder, Isochron
-/// Scepter). Such a copy is a copy of a card, not of a spell: it is created in exile, where the
-/// card is, and becomes a spell only if the next instruction casts it.
+/// Scepter). The card that the ability itself exiled ("copy it") is found by [`resolve`]
+/// ([`copies_exiled_target_to_cast`]). Such a copy is a copy of a card, not of a spell: it is
+/// created in exile, where the card is, and becomes a spell only if the next instruction casts it.
 ///
 /// `None` keeps the CR 707.10 route, which puts the copy onto the stack: a spell or ability
 /// on the stack is copied there, and so is a card whose copy the next instruction does not
@@ -97,20 +159,14 @@ fn card_copied_to_be_cast(state: &GameState, ability: &ResolvedAbility) -> Optio
     else {
         return None;
     };
-    let casts_the_copy = ability.sub_ability.as_deref().is_some_and(|next| {
-        matches!(
-            &next.effect,
-            Effect::CastFromZone {
-                target: TargetFilter::ParentTarget,
-                driver,
-                ..
-            } if driver.is_during_resolution()
-        )
-    });
+    let next_casts_the_copy = ability
+        .sub_ability
+        .as_deref()
+        .is_some_and(|next| casts_the_copy(&next.effect));
     // CR 400.7: the stale-referent guard of `prepare` owns a delayed copy whose card moved on.
     // CR 800.4d: its departed-player guard owns a copy for a player who has left the game, which
     // isn't created in any zone.
-    if !casts_the_copy
+    if !next_casts_the_copy
         || !additional_modifications.is_empty()
         || ability.pinned_object_targets_all_stale(state)
         || !crate::game::players::is_alive(state, resolve_copy_controller(state, ability))
@@ -5536,6 +5592,142 @@ mod tests {
                 made,
                 "card in {zone:?}: {events:?}"
             );
+        }
+    }
+
+    /// CR 707.12 + CR 608.2c: "Copy it. You may cast the copy." with no card to copy makes no copy.
+    /// It doesn't copy the spell on the stack instead (Kaervek, the Punisher above the spell that
+    /// committed the crime).
+    #[test]
+    fn no_card_to_copy_leaves_the_stack_alone() {
+        use crate::types::ability::{CardPlayMode, CastFromZoneDriver, SubAbilityLink};
+
+        let source_id = ObjectId(5);
+        let card_id = ObjectId(10);
+        let copy_ability = |targets| {
+            let mut gain_life = ResolvedAbility::new(
+                Effect::GainLife {
+                    amount: QuantityExpr::Fixed { value: 1 },
+                    player: TargetFilter::Controller,
+                },
+                vec![],
+                source_id,
+                PlayerId(0),
+            );
+            gain_life.sub_link = SubAbilityLink::SequentialSibling;
+            ResolvedAbility::new(
+                Effect::CopySpell {
+                    target: TargetFilter::ParentTarget,
+                    retarget: CopyRetargetPermission::KeepOriginalTargets,
+                    copier: None,
+                    additional_modifications: vec![],
+                    starting_loyalty_from_casualty_sacrifice: false,
+                },
+                targets,
+                source_id,
+                PlayerId(0),
+            )
+            .sub_ability(
+                ResolvedAbility::new(
+                    Effect::CastFromZone {
+                        target: TargetFilter::ParentTarget,
+                        without_paying_mana_cost: false,
+                        mode: CardPlayMode::Cast,
+                        cast_transformed: false,
+                        alt_ability_cost: None,
+                        constraint: None,
+                        duration: None,
+                        driver: CastFromZoneDriver::DuringResolution,
+                        mana_spend_permission: None,
+                        additional_cost: None,
+                        cast_cost_modifier: None,
+                    },
+                    vec![],
+                    source_id,
+                    PlayerId(0),
+                )
+                .sub_ability(gain_life),
+            )
+        };
+
+        let card_target = vec![TargetRef::Object(card_id)];
+        for (targets, zone, has_left, made) in [
+            (vec![], Zone::Exile, false, 0),
+            (card_target.clone(), Zone::Graveyard, false, 0),
+            // CR 800.4d: the copy would be owned by a player who has left the game.
+            (card_target.clone(), Zone::Exile, true, 0),
+            (card_target, Zone::Exile, false, 1),
+        ] {
+            let mut state = GameState::new_two_player(42);
+            state.players[0].is_eliminated = has_left;
+            push_spell(
+                &mut state,
+                ObjectId(20),
+                CardId(2),
+                PlayerId(0),
+                "Lightning Bolt",
+                ResolvedAbility::new(
+                    Effect::DealDamage {
+                        amount: QuantityExpr::Fixed { value: 3 },
+                        target: TargetFilter::Any,
+                        damage_source: None,
+                        excess: None,
+                    },
+                    vec![TargetRef::Player(PlayerId(1))],
+                    ObjectId(20),
+                    PlayerId(0),
+                ),
+                CastingVariant::Normal,
+            );
+            let mut card = GameObject::new(
+                card_id,
+                CardId(1),
+                PlayerId(0),
+                "Divination".to_string(),
+                zone,
+            );
+            card.card_types.core_types.push(CoreType::Sorcery);
+            card.abilities = std::sync::Arc::new(vec![AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 2 },
+                    target: TargetFilter::Controller,
+                },
+            )]);
+            state.objects.insert(card_id, card);
+            let objects = state.objects.len();
+
+            let ability = copy_ability(targets);
+            let mut chain = state.clone();
+
+            let mut events = Vec::new();
+            resolve(&mut state, &ability, &mut events).expect("nothing is missing");
+
+            let stack: Vec<_> = state.stack.iter().map(|entry| entry.id).collect();
+            assert_eq!(stack, [ObjectId(20)], "card in {zone:?}");
+            assert_eq!(exiled_card_copies(&events).count(), made);
+            assert_eq!(state.objects.len(), objects + made);
+
+            // Without a copy, the card isn't offered instead, and the next instruction is followed.
+            if made == 0 && !has_left {
+                let (waiting, life) = (chain.waiting_for.clone(), chain.players[0].life);
+                let mut events = Vec::new();
+                crate::game::effects::resolve_ability_chain(&mut chain, &ability, &mut events, 0)
+                    .expect("resolves");
+                assert_eq!(chain.waiting_for, waiting, "card in {zone:?}");
+                assert_eq!(chain.players[0].life, life + 1);
+                assert!(chain.objects[&card_id].casting_permissions.is_empty());
+                let tried = |event: &GameEvent| {
+                    matches!(
+                        event,
+                        GameEvent::EffectResolved {
+                            kind: EffectKind::CastFromZone,
+                            ..
+                        }
+                    )
+                };
+                assert!(!events.iter().any(tried), "{events:?}");
+            }
         }
     }
 }

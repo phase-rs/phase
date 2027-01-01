@@ -44652,8 +44652,7 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // THIS chain exiled (Chandra, Torch of Defiance; Vaan, Street Thief;
         // Evolving Door) — is also cast as the granting ability resolves. The
         // typed anaphor gate below keeps copy, spell, and plural-pronoun forms
-        // out (P3/P4 pin the pre-existing linked-exile/copy-cast lowerings
-        // unchanged; see Out of scope).
+        // out.
         //
         // CR 608.2g + CR 608.2c: "one of those [N] cards" picks ONE card from the
         // batch an earlier instruction of this resolution produced (Invasion of
@@ -44677,8 +44676,8 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
         // remains exiled", "this turn"), a qualifier, a copy anaphor, a plural
         // pronoun, or a cast of a spell/copy is not this shape and keeps its
         // existing lowering (only stated-lifetime grants derive lingering from
-        // CR 611.2a; linked-exile and copy-cast routes are pre-existing engine
-        // behavior, out of scope, pinned unchanged by P3/P4).
+        // CR 611.2a). "The copy" of a card that this chain exiled is bound once
+        // the whole chain is known (`lower::bind_cast_of_exiled_card_copy`).
         let bare_anaphor_end = all_consuming((multispace0, opt(tag::<_, _, E>("."))))
             .parse(after_anaphor)
             .is_ok();

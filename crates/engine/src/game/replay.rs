@@ -10,6 +10,7 @@
 //! game from turn 1 every time.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -25,6 +26,7 @@ use crate::types::ability::{
     CharacteristicSetRef, ChoiceType, Comparator, ContinuousModification, Effect, EffectKind,
     PlayerScope, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
 };
+use crate::types::ability_visit::{nodes, DefinitionNode};
 use crate::types::actions::GameAction;
 use crate::types::events::{
     CoinFlipReading, EventObjectSnapshot, GameEvent, StackResolutionOutcome,
@@ -45,7 +47,7 @@ use crate::types::replay::{
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, COPIED_CARD_DATA_FORMAT_VERSION,
     EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXILE_CARD_COPY_FORMAT_VERSION,
     EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION, LIFE_AUCTION_FORMAT_VERSION,
-    OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+    OWNED_PRIORITY_PASS_FORMAT_VERSION, PAID_CARD_COPY_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
     SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
     STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
@@ -61,7 +63,10 @@ use super::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, resolve_deck_list_with_accepted_registrations,
 };
 use super::effects::cast_copy_of_card::departed_player_had_card_to_copy;
-use super::effects::copy_spell::{copied_no_linked_card, exiled_card_copies};
+use super::effects::copy_spell::{
+    copied_no_linked_card, copies_exiled_target_to_cast, exiled_card_copies,
+    pays_to_cast_copy_of_target,
+};
 use super::effects::flip_coin::pays_wins_together;
 use super::effects::token::is_intrinsic_equip_grant;
 use super::engine::{
@@ -464,6 +469,7 @@ impl ReplayPlayer {
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
             let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
+            let paid_copiers_before = paid_card_copiers(self.log.format_version, &state);
             let replay_action = |before: &mut GameState| {
                 apply_recorded(before, recorded)
                     .ok()
@@ -497,6 +503,13 @@ impl ReplayPlayer {
             reject_legacy_unrevealed_sheets(self.log.format_version, &state, recorded.seq)?;
             reject_pre_exile_card_copy_recording(
                 self.log.format_version,
+                &applied.events,
+                recorded.seq,
+            )?;
+            reject_pre_paid_card_copy_recording(
+                self.log.format_version,
+                &paid_copiers_before,
+                &state,
                 &applied.events,
                 recorded.seq,
             )?;
@@ -605,6 +618,7 @@ impl ReplayPlayer {
                     TargetlessRerun::capture(self.log.format_version, &state);
                 let stack_exit_before =
                     StackExitReplayStep::capture(self.log.format_version, &state);
+                let paid_copiers_before = paid_card_copiers(self.log.format_version, &state);
                 let replay_boundary = |before: &mut GameState| {
                     resolve_all_ready_prefix(before, boundary.requester)
                         .ok()
@@ -622,6 +636,13 @@ impl ReplayPlayer {
                     })?;
                 reject_pre_exile_card_copy_recording(
                     self.log.format_version,
+                    &fast_forward.events,
+                    recorded.seq,
+                )?;
+                reject_pre_paid_card_copy_recording(
+                    self.log.format_version,
+                    &paid_copiers_before,
+                    &state,
                     &fast_forward.events,
                     recorded.seq,
                 )?;
@@ -720,6 +741,106 @@ fn reject_pre_exile_card_copy_recording(
             "recording predates replay format version {EXILE_CARD_COPY_FORMAT_VERSION}: {changed}"
         ),
     })
+}
+
+/// CR 707.12 + CR 608.2g: whether `def` has "copy it. You may cast the copy." for the copy's
+/// costs ([`pays_to_cast_copy_of_target`]), die results included.
+fn has_paid_card_copy(def: &AbilityDefinition) -> bool {
+    let mut find = |node: DefinitionNode<'_>| match node {
+        DefinitionNode::Ability(copy)
+            if copy
+                .sub_ability
+                .as_deref()
+                .is_some_and(|next| pays_to_cast_copy_of_target(&copy.effect, &next.effect)) =>
+        {
+            ControlFlow::Break(())
+        }
+        _ => ControlFlow::Continue(()),
+    };
+    nodes::visit_ability_def(def, &mut find).is_break()
+}
+
+/// The sources of the abilities on the stack, or resolving, that have such an instruction. A
+/// source that was granted the ability (Blue Mage's Cane) can lose it before it resolves. Empty
+/// for a recording that needs no check.
+fn paid_card_copiers(format_version: Option<u32>, state: &GameState) -> HashSet<ObjectId> {
+    if format_version.is_none_or(|version| version >= PAID_CARD_COPY_FORMAT_VERSION) {
+        return HashSet::new();
+    }
+    let copies = |ability: &ResolvedAbility| {
+        std::iter::successors(Some(ability), |node| node.sub_ability.as_deref()).any(|node| {
+            copies_exiled_target_to_cast(node)
+                || matches!(&node.effect, Effect::RollDie { results, .. }
+                    if results.iter().any(|branch| has_paid_card_copy(&branch.effect)))
+        })
+    };
+    let entries = state.stack.iter().chain(&state.resolving_stack_entry);
+    entries
+        .filter(|entry| entry.ability().is_some_and(copies))
+        .map(|entry| entry.source_id)
+        .collect()
+}
+
+/// CR 707.12 + CR 608.2g: formats before `PAID_CARD_COPY_FORMAT_VERSION` made no copy for "copy
+/// it. You may cast the copy." (Kaervek, the Punisher), and let the exiled card itself be cast
+/// later. They asked "You may cast the copy" even without a target. The step that resolves such an
+/// ability is refused, whether it made a copy or had no card: its completions follow each other.
+/// An ability that didn't resolve because its target had become illegal replays, and so do the
+/// free casts of a copy (Spellbinder).
+fn reject_pre_paid_card_copy_recording(
+    format_version: Option<u32>,
+    copiers_before: &HashSet<ObjectId>,
+    after: &GameState,
+    events: &[GameEvent],
+    index: u32,
+) -> Result<(), ReplayError> {
+    if format_version.is_none_or(|version| version >= PAID_CARD_COPY_FORMAT_VERSION) {
+        return Ok(());
+    }
+    let has_ability = |source: &ObjectId| {
+        copiers_before.contains(source)
+            || after.objects.get(source).is_some_and(|object| {
+                let live = object.trigger_definitions.iter_all();
+                live.map(|trigger| &trigger.definition)
+                    .chain(object.base_trigger_definitions.iter())
+                    .filter_map(|trigger| trigger.execute.as_deref())
+                    .chain(object.abilities.iter())
+                    .chain(object.base_abilities.iter())
+                    .any(has_paid_card_copy)
+            })
+    };
+    let changed = events.windows(2).any(|pair| {
+        matches!(
+            pair,
+            [
+                GameEvent::EffectResolved {
+                    kind: EffectKind::CopySpell,
+                    source_id: source,
+                    subject: Some(_),
+                } | GameEvent::EffectResolved {
+                    kind: EffectKind::ChangeZone,
+                    source_id: source,
+                    ..
+                },
+                GameEvent::EffectResolved {
+                    kind: EffectKind::CastFromZone,
+                    source_id: cast,
+                    ..
+                },
+            ] if source == cast && has_ability(source)
+        )
+    });
+    if changed {
+        return Err(ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version {PAID_CARD_COPY_FORMAT_VERSION}: the \
+                 copy of a card that the ability exiled was not made, and the exiled card itself \
+                 could be cast (CR 707.12)"
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// CR 800.4a: whether `action` is the concession of a player who has further copies of cards to
@@ -2367,15 +2488,15 @@ mod tests {
         TriggerDefinitionOccurrenceRef,
     };
     use crate::types::actions::{
-        GameAction, MulliganChoice, ResolveAllConsentDecision, ResolveAllScope,
+        CastChoice, GameAction, MulliganChoice, ResolveAllConsentDecision, ResolveAllScope,
     };
     use crate::types::counter::CounterType;
     use crate::types::events::GameEvent;
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{
-        AutoPassMode, CastPaymentMode, CompanionDeclaration, ExileLink, ExileLinkKind,
-        ProductionOverride, StackEntry, StackEntryKind, StackResolutionPolicy, TurnBoundary,
-        WaitingFor,
+        AutoMayChoice, AutoPassMode, CastPaymentMode, CompanionDeclaration, ExileLink,
+        ExileLinkKind, ProductionOverride, StackEntry, StackEntryKind, StackResolutionPolicy,
+        TurnBoundary, WaitingFor,
     };
     use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
     use crate::types::mana::{
@@ -4930,11 +5051,8 @@ mod tests {
         }
     }
 
-    /// CR 707.12: Elite Arcanist ("{X}, {T}: Copy the exiled card. You may cast the copy without
-    /// paying its mana cost. X is the mana value of the exiled card.") copies the card without
-    /// asking, so a Resolve All boundary makes the copy.
-    #[test]
-    fn a_copy_of_an_exiled_card_is_refused_inside_a_resolve_all_boundary() {
+    /// Elite Arcanist's ability, which copies an exiled Shock, in a Resolve All boundary.
+    fn elite_arcanist_in_a_resolve_all_boundary() -> (GameState, ReplayLog) {
         let db = shared_card_db();
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
@@ -4958,8 +5076,15 @@ mod tests {
         runner
             .act(GameAction::ChooseX { value: 1 })
             .expect("Shock's mana value");
+        resolve_all_with_a_boundary(&runner)
+    }
 
-        let (initial, mut log) = resolve_all_with_a_boundary(&runner);
+    /// CR 707.12: Elite Arcanist ("{X}, {T}: Copy the exiled card. You may cast the copy without
+    /// paying its mana cost. X is the mana value of the exiled card.") copies the card without
+    /// asking, so a Resolve All boundary makes the copy.
+    #[test]
+    fn a_copy_of_an_exiled_card_is_refused_inside_a_resolve_all_boundary() {
+        let (initial, mut log) = elite_arcanist_in_a_resolve_all_boundary();
         let mut current = player_from(&initial, log.clone());
         let after = current.seek(1).expect("the current format replays");
         assert!(
@@ -4974,6 +5099,293 @@ mod tests {
             &mut player_from(&initial, log),
             EXILE_CARD_COPY_FORMAT_VERSION,
         );
+    }
+
+    /// Casts `spell` from the hand of the player with priority, at `target`.
+    fn cast_at(runner: &mut GameRunner, spell: ObjectId, target: TargetRef) {
+        let card_id = runner.state().objects[&spell].card_id;
+        let cast = GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        };
+        runner.act(cast).expect("cast the spell");
+        if let WaitingFor::TargetSelection { .. } = runner.state().waiting_for {
+            let target = Some(target);
+            let chosen = runner.act(GameAction::ChooseTarget { target });
+            chosen.expect("target");
+        }
+    }
+
+    /// P0's `attacker` attacks P1, who controls no creature. Passes priority until its ability
+    /// asks for a target, and exiles `card`.
+    fn attack_and_exile(runner: &mut GameRunner, attacker: ObjectId, card: Option<ObjectId>) {
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(attacker, AttackTarget::Player(PlayerId(1)))])
+            .expect("attack");
+        while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            runner.act(GameAction::PassPriority).expect("pass priority");
+        }
+        let target = card.map(TargetRef::Object);
+        let chosen = runner.act(GameAction::ChooseTarget { target });
+        chosen.expect("choose the card, or none");
+    }
+
+    /// P0's Lightning Bolt at P1 is a crime, and Kaervek's ability above it exiles Vampire
+    /// Nighthawk, or has no target.
+    fn kaervek_above_the_crime(exile: bool) -> GameState {
+        let db = shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for land in ["Mountain", "Swamp", "Swamp", "Swamp"] {
+            scenario.add_real_card(PlayerId(0), land, Zone::Battlefield, db);
+        }
+        let name = "Kaervek, the Punisher";
+        scenario.add_real_card(PlayerId(0), name, Zone::Battlefield, db);
+        let card = scenario.add_real_card(PlayerId(0), "Vampire Nighthawk", Zone::Graveyard, db);
+        let bolt = scenario.add_real_card(PlayerId(0), "Lightning Bolt", Zone::Hand, db);
+        let mut runner = scenario.build();
+        cast_at(&mut runner, bolt, TargetRef::Player(PlayerId(1)));
+        let target = exile.then_some(TargetRef::Object(card));
+        let chosen = runner.act(GameAction::ChooseTarget { target });
+        chosen.expect("choose the card, or none");
+        before_the_last_pass(runner)
+    }
+
+    /// P0 passes, so that P1's pass resolves the top of the stack.
+    fn before_the_last_pass(mut runner: GameRunner) -> GameState {
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+        let state = runner.state().clone();
+        assert!(
+            matches!(
+                state.waiting_for,
+                WaitingFor::Priority {
+                    player: PlayerId(1)
+                }
+            ),
+            "{:?}",
+            state.waiting_for
+        );
+        state
+    }
+
+    /// A recording in which P1 passes, which resolves the top of the stack, and P0 then takes
+    /// `actions`.
+    fn resolves_then(actions: &[GameAction]) -> ReplayLog {
+        let mut log = ReplayLog::new(two_player_header(5));
+        log.push_action(PlayerId(1), GameAction::PassPriority);
+        for action in actions {
+            log.push_action(PlayerId(0), action.clone());
+        }
+        log
+    }
+
+    /// The current format replays `log`, and the step that resolves the ability ends at the offer
+    /// of the copy. The format before is refused at that step.
+    fn assert_changed_at_the_offer(initial: &GameState, mut log: ReplayLog) {
+        let mut current = player_from(initial, log.clone());
+        let after = current.seek(1).expect("the current format replays");
+        let WaitingFor::CastOffer {
+            kind: CastOfferKind::GraveyardPaidCast { hit_card, .. },
+            ..
+        } = &after.waiting_for
+        else {
+            panic!("expected the offer: {:?}", after.waiting_for);
+        };
+        assert!(after.objects[hit_card].is_copy);
+        current.seek(current.len()).expect("the rest replays");
+
+        log.format_version = Some(PAID_CARD_COPY_FORMAT_VERSION - 1);
+        assert_refused_at_version(
+            &mut player_from(initial, log),
+            PAID_CARD_COPY_FORMAT_VERSION,
+        );
+    }
+
+    /// CR 707.12: Kaervek, the Punisher ("… copy it. You may cast the copy. If you do, you lose 2
+    /// life."). The step that makes the copy is refused, whatever P0 does next.
+    #[test]
+    fn older_replay_refuses_the_paid_cast_of_an_exiled_cards_copy() {
+        let initial = kaervek_above_the_crime(true);
+        let offer = |choice| GameAction::GraveyardPaidCastChoice { choice };
+        for actions in [
+            vec![offer(CastChoice::Cast), GameAction::PassPriority],
+            vec![offer(CastChoice::Decline)],
+            vec![],
+        ] {
+            assert_changed_at_the_offer(&initial, resolves_then(&actions));
+        }
+
+        // A format that made no copy of any exiled card is refused for that first.
+        let mut log = resolves_then(&[]);
+        log.format_version = Some(EXILE_CARD_COPY_FORMAT_VERSION - 1);
+        assert_refused_at_version(
+            &mut player_from(&initial, log),
+            EXILE_CARD_COPY_FORMAT_VERSION,
+        );
+    }
+
+    /// CR 115.6: older formats asked about the cast although no card had been chosen. Kaervek,
+    /// and Jacob Frye, whose "If you do, copy it" is then false.
+    #[test]
+    fn older_replay_refuses_the_question_without_a_card() {
+        let db = shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let jacob = scenario.add_real_card(PlayerId(0), "Jacob Frye", Zone::Battlefield, db);
+        scenario.add_real_card(PlayerId(0), "Royal Assassin", Zone::Graveyard, db);
+        let mut runner = scenario.build();
+        attack_and_exile(&mut runner, jacob, None);
+
+        for initial in [kaervek_above_the_crime(false), before_the_last_pass(runner)] {
+            let mut log = resolves_then(&[]);
+            let mut current = player_from(&initial, log.clone());
+            let after = current.seek(1).expect("the current format replays");
+            assert!(
+                matches!(after.waiting_for, WaitingFor::Priority { .. }),
+                "{:?}",
+                after.waiting_for
+            );
+            assert_eq!(after.stack.len() + 1, initial.stack.len());
+
+            log.format_version = Some(PAID_CARD_COPY_FORMAT_VERSION - 1);
+            assert_refused_at_version(
+                &mut player_from(&initial, log),
+                PAID_CARD_COPY_FORMAT_VERSION,
+            );
+        }
+    }
+
+    /// Demilich's attack trigger, which exiles Divination, resolves inside a Resolve All boundary.
+    #[test]
+    fn older_replay_refuses_the_paid_copy_inside_a_resolve_all_boundary() {
+        let db = shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let demilich = scenario.add_real_card(PlayerId(0), "Demilich", Zone::Battlefield, db);
+        let card = scenario.add_real_card(PlayerId(0), "Divination", Zone::Graveyard, db);
+        let mut runner = scenario.build();
+        attack_and_exile(&mut runner, demilich, Some(card));
+        let (initial, log) = resolve_all_with_a_boundary(&runner);
+        assert_changed_at_the_offer(&initial, log);
+    }
+
+    /// Blue Mage's Cane grants the ability to the equipped creature, which has lost it once P1's
+    /// Doom Blade has destroyed it.
+    #[test]
+    fn older_replay_refuses_the_paid_copy_of_a_granted_ability() {
+        let db = shared_card_db();
+        for destroyed in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            for _ in 0..2 {
+                scenario.add_real_card(PlayerId(0), "Island", Zone::Battlefield, db);
+                scenario.add_real_card(PlayerId(1), "Swamp", Zone::Battlefield, db);
+            }
+            let bears = scenario.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, db);
+            let name = "Blue Mage's Cane";
+            let cane = scenario.add_real_card(PlayerId(0), name, Zone::Battlefield, db);
+            let card = scenario.add_real_card(PlayerId(1), "Divination", Zone::Graveyard, db);
+            let blade = scenario.add_real_card(PlayerId(1), "Doom Blade", Zone::Hand, db);
+            let mut runner = scenario.build();
+            runner.activate(cane, 0).target_object(bears).resolve();
+            attack_and_exile(&mut runner, bears, Some(card));
+            if destroyed {
+                runner.act(GameAction::PassPriority).expect("P0 passes");
+                cast_at(&mut runner, blade, TargetRef::Object(bears));
+                runner.resolve_top();
+                assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
+                assert_eq!(runner.state().stack.len(), 1);
+            }
+            let initial = before_the_last_pass(runner);
+            assert_changed_at_the_offer(&initial, resolves_then(&[]));
+        }
+    }
+
+    /// The free casts of a copied card did not change in `PAID_CARD_COPY_FORMAT_VERSION`. Elite
+    /// Arcanist stops at its question. Spellbinder ("you may copy the exiled card. If you do, you
+    /// may cast the copy without paying its mana cost") goes on, with a remembered "yes", to the
+    /// cast in the same step.
+    #[test]
+    fn older_replay_keeps_the_free_cast_of_an_exiled_cards_copy() {
+        let (initial, mut log) = elite_arcanist_in_a_resolve_all_boundary();
+        log.format_version = Some(PAID_CARD_COPY_FORMAT_VERSION - 1);
+        let mut player = player_from(&initial, log.clone());
+        player.seek(1).expect("version 24 replays");
+        log.format_version = Some(EXILE_CARD_COPY_FORMAT_VERSION - 1);
+        assert_refused_at_version(
+            &mut player_from(&initial, log),
+            EXILE_CARD_COPY_FORMAT_VERSION,
+        );
+
+        let db = shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        for _ in 0..4 {
+            scenario.add_real_card(PlayerId(0), "Mountain", Zone::Battlefield, db);
+        }
+        let bears = scenario.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, db);
+        let spellbinder = scenario.add_real_card(PlayerId(0), "Spellbinder", Zone::Battlefield, db);
+        let shock = scenario.add_real_card(PlayerId(0), "Shock", Zone::Exile, db);
+        let mut runner = scenario.build();
+        runner.state_mut().exile_links.push(ExileLink {
+            source_id: spellbinder,
+            exiled_id: shock,
+            kind: ExileLinkKind::TrackedBySource,
+            supplier: None,
+        });
+        runner
+            .activate(spellbinder, 0)
+            .target_object(bears)
+            .resolve();
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(bears, AttackTarget::Player(PlayerId(1)))])
+            .expect("attack");
+        while runner.state().stack.is_empty() {
+            runner.act(GameAction::PassPriority).expect("pass priority");
+        }
+        let mut initial = before_the_last_pass(runner);
+
+        // "Always yes", given at the first question.
+        let mut asked = initial.clone();
+        apply(&mut asked, PlayerId(1), GameAction::PassPriority).expect("P1 passes");
+        let WaitingFor::OptionalEffectChoice {
+            may_trigger_key: Some(key),
+            ..
+        } = asked.waiting_for
+        else {
+            panic!("expected the question: {:?}", asked.waiting_for);
+        };
+        initial.set_may_trigger_auto_choice(key, AutoMayChoice::Accept);
+
+        let mut step = initial.clone();
+        let applied = apply(&mut step, PlayerId(1), GameAction::PassPriority);
+        let events = applied.expect("P1 passes").events;
+        let copied_then_cast = events.windows(2).any(|pair| {
+            matches!(
+                pair,
+                [
+                    GameEvent::EffectResolved {
+                        kind: EffectKind::CopySpell,
+                        subject: Some(_),
+                        ..
+                    },
+                    GameEvent::EffectResolved {
+                        kind: EffectKind::CastFromZone,
+                        ..
+                    },
+                ]
+            )
+        });
+        assert!(copied_then_cast, "both in one step: {events:?}");
+
+        let mut log = resolves_then(&[]);
+        log.format_version = Some(PAID_CARD_COPY_FORMAT_VERSION - 1);
+        let mut player = player_from(&initial, log);
+        player.seek(1).expect("version 24 replays");
     }
 
     fn assert_refused_at_version(player: &mut ReplayPlayer, version: u32) {
