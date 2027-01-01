@@ -754,8 +754,12 @@
   "badges": {
     "hordeRulesAriaLabel": "Horde deck rules",
     "monarch": "Monarch",
+    "monarchAnnouncement": "{{name}} is now the monarch.",
+    "monarchAnnouncementSelf": "You are now the monarch.",
     "monarchTooltip": "The Monarch — draws an extra card at end of turn",
     "initiative": "Initiative",
+    "initiativeAnnouncement": "{{name}} has the initiative.",
+    "initiativeAnnouncementSelf": "You have the initiative.",
     "initiativeTooltip": "Has the Initiative — ventures into Undercity at start of upkeep",
     "cityBlessing": "City's Blessing",
     "cityBlessingTooltip": "City's Blessing — controls ten or more permanents (Ascend)",
@@ -1822,6 +1826,10 @@
       "titleOpponentHand": "Opponent's Hand",
       "subtitleReveal": "Choose a card to reveal, or decline",
       "subtitleRevealAnyNumber": "Choose any number of cards to reveal",
+      "subtitleRevealCount_one": "Choose {{count}} card to reveal",
+      "subtitleRevealCount_few": "Choose {{count}} cards to reveal",
+      "subtitleRevealCount_many": "Choose {{count}} cards to reveal",
+      "subtitleRevealCount_other": "Choose {{count}} cards to reveal",
       "subtitleChoose": "Choose a card",
       "subtitleChooseCount": "Choose {{count}} cards"
     },
@@ -2789,6 +2797,7 @@
     "unitCounter": "{{counter}} counter",
     "unitDamage": "damage",
     "unitLife": "life",
+    "unitPrevention": "damage prevention",
     "title": "Distribute {{total}} {{unit}}",
     "subtitle": "Assign at least 1 {{unit}} to each target. Remaining: {{remaining}}",
     "subtitleAnyNumber": "Assign at least 1 {{unit}} to each one you choose, among any number of them. Remaining: {{remaining}}"
@@ -3015,6 +3024,13 @@
       "lookAtTopPlayer_many": "Look at the top {{count}} of {{player}}'s library",
       "lookAtTopPlayer_other": "Look at the top {{count}} of {{player}}'s library"
     },
+    "searchQuestion": "Search your library?",
+    "searchPlayerQuestion": "Search {{player}}'s library?",
+    "searchBasicQuestion": "Search your library for a basic land?",
+    "searchBasicPlayerQuestion": "Search {{player}}'s library for a basic land?",
+    "search": "Search your library",
+    "searchPlayer": "Search {{player}}'s library",
+    "dontSearch": "Don't search",
     "shuffleQuestion": "Shuffle your library?",
     "shufflePlayerQuestion": "Shuffle {{player}}'s library?",
     "keepOrder": "Keep this order",
@@ -3273,6 +3289,17 @@
     "reportTitle": "Unhandled WaitingFor: {{type}}",
     "reportWhatHappened": "**What happened**\n_briefly describe what you were doing_\n\n**Diagnostic**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Life auction",
+    "opening": "Choose your opening bid",
+    "substitute": "Choose the opening bid for {{player}}",
+    "high": "High bid: {{amount}} by {{player}}",
+    "outstanding": "Still to respond: {{players}}",
+    "minimum": "Bid at least {{min}}",
+    "cannotRaise": "This bid cannot be topped.",
+    "bid": "Bid",
+    "decline": "Decline"
+  },
   "voteChoice": {
     "subjectName": "Player {{number}}",
     "titleLabel": "Label Player",
@@ -3429,6 +3456,8 @@
     "waitingFor": "Waiting for <player/>",
     "waitingForReason": "Waiting for <player/> — {{reason}}",
     "reason": {
+      "openingBid": "choosing the opening bid",
+      "bidding": "bidding (high bid: {{amount}})",
       "declareAttackers": "declaring attackers",
       "declareBlockers": "declaring blockers",
       "assigningDamage": "assigning combat damage",
@@ -3445,6 +3474,8 @@
       "thinking": "deciding"
     },
     "seat": {
+      "openingBid": "Choosing the opening bid",
+      "bidding": "Bidding (high bid: {{amount}})",
       "declareAttackers": "Declaring attackers",
       "declareBlockers": "Declaring blockers",
       "assigningDamage": "Assigning damage",

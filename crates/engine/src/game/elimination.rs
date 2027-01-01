@@ -1524,6 +1524,23 @@ pub(crate) fn eliminate_players(
                 }
             };
 
+        // CR 800.4i: a departure may leave the high bid unchallenged.
+        let auction_choice = match super::engine_resolution_choices::settle_auction_after_departure(
+            state,
+            events,
+            departure_triggers,
+        ) {
+            Ok(settlement) => settlement,
+            Err(error) => {
+                tracing::error!(%error, "auction was not reconciled after a departure");
+                debug_assert!(
+                    false,
+                    "auction was not reconciled after a departure: {error}"
+                );
+                super::engine_resolution_choices::DepartureSettlement::NotSettled
+            }
+        };
+
         // CR 800.4a + CR 701.38a + CR 800.4g: an open vote carries its whole
         // unresolved tally, ballot ledger and voter queue on its prompt. A
         // departed voter casts no ballot; a departed controller's spell goes on
@@ -1594,12 +1611,14 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 }
             };
-        // CR 800.4a + CR 400.7 + CR 608.2d + CR 609.3: an open zone choice whose
-        // chooser is still in the game (Expropriate's money ballot whose voter
-        // left) loses the candidates this departure moved out of their zone. It
-        // is re-offered with the rest, or, with none left, answered with nothing
-        // chosen so the resolution goes on (the next ballot). Placed with the
-        // departed-seat settlements above, for the same reasons.
+        // CR 800.4a + CR 400.7 + CR 608.2d + CR 609.3: an open zone choice
+        // (Expropriate's money ballot whose voter left) loses the candidates this
+        // departure moved out of their zone. It is re-offered with the rest, or, with
+        // none left, answered with nothing chosen so the resolution goes on (the next
+        // ballot). A pick whose chooser had only taken control of the spell passes to
+        // its controller first (CR 109.5), and an open election of a substitute chooser
+        // is settled or held anew (CR 800.4h). Placed with the departed-seat settlements
+        // above, for the same reasons.
         let zone_choice_candidates =
             match super::engine_resolution_choices::settle_zone_choice_candidates_after_departure(
                 state,
@@ -2138,6 +2157,10 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    auction_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     vote_choice,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -2228,6 +2251,7 @@ pub(crate) fn eliminate_players(
                 entry_attack_choice,
                 entry_blocking_choice,
                 resolution_player_choice,
+                auction_choice,
                 vote_choice,
                 private_pile_settlement,
                 departed_seat_zone_choice,

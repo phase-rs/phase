@@ -715,8 +715,12 @@
   "badges": {
     "hordeRulesAriaLabel": "Règles du deck de la Horde",
     "monarch": "Monarque",
+    "monarchAnnouncement": "{{name}} est maintenant le monarque.",
+    "monarchAnnouncementSelf": "Vous êtes désormais le monarque.",
     "monarchTooltip": "Le Monarque — pioche une carte supplémentaire en fin de tour",
     "initiative": "Initiative",
+    "initiativeAnnouncement": "{{name}} a l’initiative.",
+    "initiativeAnnouncementSelf": "Vous avez l’initiative.",
     "initiativeTooltip": "Détient l'Initiative — s'aventure dans la Ville souterraine au début de l'entretien",
     "cityBlessing": "Bénédiction de la cité",
     "cityBlessingTooltip": "Bénédiction de la cité — contrôle dix permanents ou plus (Ascension)",
@@ -1771,6 +1775,10 @@
       "subtitleReveal": "Choisissez une carte à révéler, ou refusez",
       "subtitleChoose": "Choisissez une carte",
       "subtitleRevealAnyNumber": "Choisissez un nombre quelconque de cartes à révéler",
+      "subtitleRevealCount_one": "Choisissez {{count}} carte à révéler",
+      "subtitleRevealCount_few": "Choisissez {{count}} cartes à révéler",
+      "subtitleRevealCount_many": "Choisissez {{count}} cartes à révéler",
+      "subtitleRevealCount_other": "Choisissez {{count}} cartes à révéler",
       "subtitleChooseCount": "Choisissez {{count}} cartes"
     },
     "search": {
@@ -2745,6 +2753,7 @@
     "unitCounter": "marqueur {{counter}}",
     "unitDamage": "blessures",
     "unitLife": "points de vie",
+    "unitPrevention": "blessures à prévenir",
     "title": "Répartir {{total}} {{unit}}",
     "subtitle": "Assignez au moins 1 {{unit}} à chaque cible. Restant : {{remaining}}",
     "subtitleAnyNumber": "Assignez au moins 1 {{unit}} à chacun de ceux que vous choisissez, parmi un nombre quelconque d'entre eux. Restant : {{remaining}}"
@@ -2971,6 +2980,13 @@
       "lookAtTopPlayer_many": "Regarder {{count}} cartes du dessus de la bibliothèque de {{player}}",
       "lookAtTopPlayer_other": "Regarder {{count}} cartes du dessus de la bibliothèque de {{player}}"
     },
+    "searchQuestion": "Chercher dans votre bibliothèque ?",
+    "searchPlayerQuestion": "Chercher dans la bibliothèque du joueur {{player}} ?",
+    "searchBasicQuestion": "Chercher un terrain de base dans votre bibliothèque ?",
+    "searchBasicPlayerQuestion": "Chercher un terrain de base dans la bibliothèque du joueur {{player}} ?",
+    "search": "Chercher dans votre bibliothèque",
+    "searchPlayer": "Chercher dans la bibliothèque du joueur {{player}}",
+    "dontSearch": "Ne pas chercher",
     "shuffleQuestion": "Mélanger votre bibliothèque ?",
     "shufflePlayerQuestion": "Mélanger la bibliothèque de {{player}} ?",
     "keepOrder": "Garder cet ordre",
@@ -3229,6 +3245,17 @@
     "reportTitle": "WaitingFor non géré : {{type}}",
     "reportWhatHappened": "**Ce qui s'est passé**\n_décrivez brièvement ce que vous faisiez_\n\n**Diagnostic**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Enchères en points de vie",
+    "opening": "Choisissez votre mise de départ",
+    "substitute": "Choisissez la mise de départ de {{player}}",
+    "high": "Meilleure offre : {{amount}} par {{player}}",
+    "outstanding": "Réponses attendues : {{players}}",
+    "minimum": "Misez au moins {{min}}",
+    "cannotRaise": "Cette offre ne peut pas être dépassée.",
+    "bid": "Enchérir",
+    "decline": "Passer"
+  },
   "voteChoice": {
     "subjectName": "Joueur {{number}}",
     "titleLabel": "Étiqueter le joueur",
@@ -3429,6 +3456,8 @@
     "waitingFor": "On attend <player/>",
     "waitingForReason": "On attend <player/> — {{reason}}",
     "reason": {
+      "openingBid": "choix de la mise de départ",
+      "bidding": "enchère (meilleure offre : {{amount}})",
       "declareAttackers": "attaquants à déclarer",
       "declareBlockers": "bloqueurs à déclarer",
       "assigningDamage": "assignation des blessures de combat",
@@ -3445,6 +3474,8 @@
       "thinking": "réflexion"
     },
     "seat": {
+      "openingBid": "Choix de la mise de départ",
+      "bidding": "Enchère (meilleure offre : {{amount}})",
       "declareAttackers": "Attaquants",
       "declareBlockers": "Bloqueurs",
       "assigningDamage": "Assignation des blessures",

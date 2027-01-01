@@ -4609,6 +4609,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             controller: _,
             original_controller: _,
             scoped_player: _,
+            scoped_player_target_slot: _,
             kind: _,
             sub_ability,
             else_ability,
@@ -4637,6 +4638,7 @@ fn ability_operands(ability: &mut ResolvedAbility, head: bool, f: &mut impl FnMu
             forward_result: _,
             unless_pay: _,
             distribution,
+            distribution_order: _,
             distribute: _,
             player_scope: _,
             starting_with: _,
@@ -5908,6 +5910,7 @@ impl AdvanceOperands for WaitingFor {
             | WaitingFor::ChooseAnnouncingOpponent { .. }
             | WaitingFor::ClashCardPlacement { .. }
             | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::VoteChoice { .. }
             | WaitingFor::SeparatePilesChooseOpponent { .. }
             | WaitingFor::SeparatePilesPartition { .. }
@@ -6005,6 +6008,7 @@ impl AdvanceOperands for GameAction {
             | GameAction::ChooseStartingPlayer { .. }
             | GameAction::ChooseDrawStepPlayer { .. }
             | GameAction::ChooseOption { .. }
+            | GameAction::SubmitBid { .. }
             | GameAction::SubmitVoteCandidate { .. }
             | GameAction::SubmitSpellbookDraft { .. }
             | GameAction::SubmitPilePartition { .. }

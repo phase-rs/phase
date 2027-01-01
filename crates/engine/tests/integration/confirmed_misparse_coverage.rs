@@ -1681,6 +1681,29 @@ fn damage_card_a_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `face_a_dilemma.rs`, `dilemma_real_cards.rs`, and
+/// `tell_me_what_you_see_etb.rs`.
+#[test]
+fn dilemma_card_census_rows_are_retired() {
+    for key in [
+        "elim garak, simple tailor",
+        "gabriel lorca, mirror menace",
+        "jett reno, problem solver",
+        "melkotian adjudicator",
+        "obsidian order operative",
+        "seven of nine",
+        "tell me what you see",
+    ] {
+        assert_released_census_row_retired(key, MisparseClass::Other);
+    }
+}
+
+/// Runtime witnesses live in `census_release_massacre_girl.rs`.
+#[test]
+fn massacre_girl_census_row_is_retired() {
+    assert_released_census_row_retired("massacre girl", MisparseClass::WrongDuration);
+}
+
 /// Runtime witnesses live in `census_release_energy_damage.rs`.
 #[test]
 fn energy_damage_card_census_rows_are_retired() {
@@ -1689,6 +1712,18 @@ fn energy_damage_card_census_rows_are_retired() {
         ("harnessed lightning", MisparseClass::TargetWrong),
     ] {
         assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `bramblewood_paragon_entry_types.rs`.
+#[test]
+fn enters_with_counter_lord_census_rows_are_retired() {
+    for key in [
+        "bloodspore thrinax",
+        "bramblewood paragon",
+        "oona's blackguard",
+    ] {
+        assert_released_census_row_retired(key, MisparseClass::WrongObject);
     }
 }
 

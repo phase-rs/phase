@@ -715,8 +715,12 @@
   "badges": {
     "hordeRulesAriaLabel": "Regole del mazzo dell'Orda",
     "monarch": "Monarca",
+    "monarchAnnouncement": "{{name}} è ora il monarca.",
+    "monarchAnnouncementSelf": "Ora sei il monarca.",
     "monarchTooltip": "Il Monarca — pesca una carta extra a fine turno",
     "initiative": "Iniziativa",
+    "initiativeAnnouncement": "{{name}} ha l’iniziativa.",
+    "initiativeAnnouncementSelf": "Hai l’iniziativa.",
     "initiativeTooltip": "Ha l'Iniziativa — si avventura nella Città Bassa all'inizio del mantenimento",
     "cityBlessing": "Benedizione della Città",
     "cityBlessingTooltip": "Benedizione della Città — controlla dieci o più permanenti (Ascendere)",
@@ -1771,6 +1775,10 @@
       "subtitleReveal": "Scegli una carta da rivelare, o rifiuta",
       "subtitleChoose": "Scegli una carta",
       "subtitleRevealAnyNumber": "Scegli un numero qualsiasi di carte da rivelare",
+      "subtitleRevealCount_one": "Scegli {{count}} carta da rivelare",
+      "subtitleRevealCount_few": "Scegli {{count}} carte da rivelare",
+      "subtitleRevealCount_many": "Scegli {{count}} carte da rivelare",
+      "subtitleRevealCount_other": "Scegli {{count}} carte da rivelare",
       "subtitleChooseCount": "Scegli {{count}} carte"
     },
     "search": {
@@ -2745,6 +2753,7 @@
     "unitCounter": "segnalino {{counter}}",
     "unitDamage": "danno",
     "unitLife": "vita",
+    "unitPrevention": "danno da prevenire",
     "title": "Distribuisci {{total}} {{unit}}",
     "subtitle": "Assegna almeno 1 {{unit}} a ogni bersaglio. Rimanente: {{remaining}}",
     "subtitleAnyNumber": "Assegna almeno 1 {{unit}} a ciascuno di quelli che scegli, tra un numero qualsiasi di essi. Rimanente: {{remaining}}"
@@ -2971,6 +2980,13 @@
       "lookAtTopPlayer_many": "Guarda {{count}} carte dalla cima del grimorio di {{player}}",
       "lookAtTopPlayer_other": "Guarda {{count}} carte dalla cima del grimorio di {{player}}"
     },
+    "searchQuestion": "Vuoi passare in rassegna il tuo grimorio?",
+    "searchPlayerQuestion": "Vuoi passare in rassegna il grimorio di {{player}}?",
+    "searchBasicQuestion": "Vuoi cercare una terra base nel tuo grimorio?",
+    "searchBasicPlayerQuestion": "Vuoi cercare una terra base nel grimorio di {{player}}?",
+    "search": "Passa in rassegna il tuo grimorio",
+    "searchPlayer": "Passa in rassegna il grimorio di {{player}}",
+    "dontSearch": "Non cercare",
     "shuffleQuestion": "Rimescolare il tuo grimorio?",
     "shufflePlayerQuestion": "Rimescolare il grimorio di {{player}}?",
     "keepOrder": "Mantieni questo ordine",
@@ -3229,6 +3245,17 @@
     "reportTitle": "WaitingFor non gestito: {{type}}",
     "reportWhatHappened": "**Cosa è successo**\n_descrivi brevemente cosa stavi facendo_\n\n**Diagnostica**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Asta di punti vita",
+    "opening": "Scegli la tua offerta iniziale",
+    "substitute": "Scegli l’offerta iniziale per {{player}}",
+    "high": "Offerta più alta: {{amount}} di {{player}}",
+    "outstanding": "In attesa di risposta: {{players}}",
+    "minimum": "Offri almeno {{min}}",
+    "cannotRaise": "Non è possibile superare questa offerta.",
+    "bid": "Offri",
+    "decline": "Passa"
+  },
   "voteChoice": {
     "subjectName": "Giocatore {{number}}",
     "titleLabel": "Etichetta giocatore",
@@ -3429,6 +3456,8 @@
     "waitingFor": "In attesa di <player/>",
     "waitingForReason": "In attesa di <player/> — {{reason}}",
     "reason": {
+      "openingBid": "scelta dell’offerta iniziale",
+      "bidding": "offerta (massima: {{amount}})",
       "declareAttackers": "attaccanti da dichiarare",
       "declareBlockers": "bloccanti da dichiarare",
       "assigningDamage": "assegnazione del danno da combattimento",
@@ -3445,6 +3474,8 @@
       "thinking": "decisione"
     },
     "seat": {
+      "openingBid": "Scelta dell’offerta iniziale",
+      "bidding": "Offerta (massima: {{amount}})",
       "declareAttackers": "Attaccanti",
       "declareBlockers": "Bloccanti",
       "assigningDamage": "Assegnazione del danno",

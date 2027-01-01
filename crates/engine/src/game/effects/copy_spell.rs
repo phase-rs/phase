@@ -781,7 +781,7 @@ fn spell_copied_event(copy: &StagedSpellCopy) -> Option<GameEvent> {
 
 /// CR 603.2 + CR 707.10: Magecraft (`SpellCastOrCopy`) and other copy
 /// observers react when a spell copy is created mid-resolution. Collect now
-/// and drain after the copy is fully formed. CR 601.2h + CR 603.3: under a
+/// and leave placement to the next priority. CR 601.2h + CR 603.3: under a
 /// live announcement it waits in that announcement's carrier instead.
 fn collect_spell_copied(state: &mut GameState, events: &mut Vec<GameEvent>, event: &GameEvent) {
     events.push(event.clone());
@@ -823,12 +823,7 @@ pub(super) fn publish_batch(
         }
         emit_copy_resolved(source_id, events);
     }
-    // CR 603.3 + CR 608.2c: publishing one instruction's copies is not a
-    // priority boundary. Leave observers queued through the remaining instructions,
-    // including when the batch publishes inline with no parked choice frame.
-    if state.resolving_stack_entry.is_none() {
-        drain_spell_copied_observer_triggers(state, events, copied_spell);
-    }
+    drain_spell_copied_observer_triggers(state, events, copied_spell);
 }
 
 /// CR 707.9 + CR 707.2: Stamp copy exceptions onto a spell copy's GameObject at
@@ -887,24 +882,24 @@ fn apply_spell_copy_modifications(
     }
 }
 
-/// CR 603.2 + CR 707.10: Drain `SpellCopied` observers collected when the copy
-/// was announced. Deferred until the copy is fully formed — after any CR 707.10c
-/// retarget choice, or immediately when no retarget pause is armed.
+/// CR 117.2e + CR 603.3 + CR 603.3b: Collect each copy as it happens, but
+/// place its triggers together at the next priority after resolution.
 fn drain_spell_copied_observer_triggers(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     spell_copied_collected: bool,
 ) {
-    if spell_copied_collected {
-        // CR 603.2c: the resolving effect's buffer is the reducer action's, so
-        // the drain's window ranges are claimed for the post-action pipeline.
-        if let Some(wf) = crate::game::triggers::drain_on_action_buffer(
-            state,
-            events,
-            crate::game::triggers::drain_deferred_triggers_after_stack_object_announcement,
-        ) {
-            state.set_waiting_for(wf);
-        }
+    if !spell_copied_collected || state.resolving_stack_entry.is_some() {
+        return;
+    }
+    // CR 603.2c: the resolving effect's buffer is the reducer action's, so
+    // the drain's window ranges are claimed for the post-action pipeline.
+    if let Some(wf) = crate::game::triggers::drain_on_action_buffer(
+        state,
+        events,
+        crate::game::triggers::drain_deferred_triggers_after_stack_object_announcement,
+    ) {
+        state.set_waiting_for(wf);
     }
 }
 

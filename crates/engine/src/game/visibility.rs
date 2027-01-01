@@ -297,6 +297,7 @@ fn redact_paid_cast_cleanup_authority(waiting_for: &mut WaitingFor) {
         | WaitingFor::ChooseAnnouncingOpponent { .. }
         | WaitingFor::ClashCardPlacement { .. }
         | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::AuctionBid { .. }
         | WaitingFor::VoteChoice { .. }
         | WaitingFor::SeparatePilesChooseOpponent { .. }
         | WaitingFor::SeparatePilesPartition { .. }
@@ -2012,6 +2013,7 @@ pub(super) fn begin_foreign_library_look_boundary(
         | GameAction::ChooseStartingPlayer { .. }
         | GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChooseOption { .. }
+        | GameAction::SubmitBid { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
         | GameAction::SubmitPilePartition { .. }
@@ -10751,6 +10753,7 @@ mod tests {
                     purpose: Default::default(),
                     outside_game_subset: None,
                     suspended_vote: None,
+                    suspended_auction: None,
                 }),
             ),
             (
@@ -22072,6 +22075,7 @@ mod tests {
             optional: false,
             decline_runs_continuation: false,
             cardinality: ObjectSelectionCardinality::AnyNumber,
+            purpose: crate::types::game_state::RevealChoicePurpose::SelectCardsToReveal,
             pending_mana_ability: None,
         };
 

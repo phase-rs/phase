@@ -27,7 +27,7 @@ use crate::types::counter::CounterMatch;
 use crate::types::game_state::{
     CastOfferKind, CastPaymentMode, CollectEvidenceResume, CompanionDeclaration, ConvokeMode,
     CostResume, CounterCostChoice, CounterMoveChoice, CounterRemovalBudget, CounterRemovalResponse,
-    DamageRow, DistributionScope, GameState, MulliganDecisionPhase, PayCostKind,
+    DamageRow, DistributionScope, GameState, HighBid, MulliganDecisionPhase, PayCostKind,
     PendingMulliganAction, RetargetScope, RetargetSlotAddress, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
@@ -2220,6 +2220,34 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*player),
             ),
         ],
+        WaitingFor::AuctionBid {
+            player,
+            high,
+            raise,
+            controller,
+            ..
+        } => {
+            let cap = auction_cap(state, *player, *high, *controller);
+            let fallback = high.is_none().then_some(0);
+            let jump = match raise {
+                Some(crate::types::ability::FreeEntry::Number { min, max })
+                    if (*min..=*max).contains(&cap) && Some(cap) != fallback =>
+                {
+                    Some(Some(cap))
+                }
+                _ => None,
+            };
+            std::iter::once(fallback)
+                .chain(jump)
+                .map(|amount| {
+                    candidate(
+                        GameAction::SubmitBid { amount },
+                        TacticalClass::Selection,
+                        Some(*player),
+                    )
+                })
+                .collect()
+        }
         WaitingFor::VoteChoice {
             options,
             actor,
@@ -4873,6 +4901,184 @@ fn candidate(
         action,
         metadata: ActionMetadata::for_actor(actor, tactical_class),
     }
+}
+
+/// How a side comes out of an auction, from worst to best: a player of its own loses the
+/// game, it has something worth this much life, only an opponent loses, or it wins the game.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum AuctionResult {
+    Loss,
+    Worth(u32),
+    OpponentOut,
+    Win,
+}
+
+// The most life `player` should bid: what winning is worth beyond declining, which lets the
+// standing bid win. Both are played out on a copy of the game. While valuations and life
+// totals stay stable each seat raises at most once, unless a raise decides who loses.
+fn auction_cap(
+    state: &GameState,
+    player: PlayerId,
+    high: Option<HighBid>,
+    controller: PlayerId,
+) -> u32 {
+    use crate::game::effects::{first_object_target, gain_control};
+    use crate::game::engine_resolution_choices::preview_winning_bid;
+    use crate::game::players::{is_alive, is_opponent};
+    use crate::game::sba;
+    use crate::types::ability::Effect;
+    // CR 800.4g: a substitute opens for the controller who left, so a high opening
+    // wins it nothing and only raises the price of its own later bid.
+    if high.is_none() && player != controller {
+        return 0;
+    }
+    let Some(tail) = state.active_ability_continuation().map(|p| &p.chain) else {
+        return 0;
+    };
+    let prize = tail.sub_ability.as_deref().map(|prize| &prize.effect);
+    let ours = |seat: PlayerId| !is_opponent(state, player, seat);
+    // What `player`'s side has in `after`, in life: a card is worth 2, a creature its mana
+    // value and power, and a spell twice its mana value while it does what the side wants.
+    let worth = |after: &GameState| {
+        let object = match prize {
+            Some(Effect::GiveControl { target, .. }) => {
+                gain_control::give_control_object_targets(state, tail, target)
+                    .first()
+                    .and_then(|id| Some((state.objects.get(id)?, after.objects.get(id)?)))
+                    .filter(|(_, now)| now.zone == Zone::Battlefield && ours(now.controller))
+                    .map_or(0, |(o, _)| {
+                        let power = o.power(Reader::Outside).unwrap_or(0).max(0) as u32;
+                        o.effective_mana_value().saturating_add(power).max(1)
+                    })
+            }
+            Some(Effect::Counter { .. }) => first_object_target(&tail.targets)
+                .and_then(|id| state.objects.get(&id))
+                .filter(|spell| {
+                    let still_there = after.stack.iter().any(|entry| entry.id == spell.id);
+                    still_there == ours(spell.controller)
+                })
+                .map_or(0, |o| o.spell_mana_value().saturating_mul(2).max(2)),
+            _ => 0,
+        };
+        let cards: u32 = std::iter::zip(&state.players, &after.players)
+            .filter(|(p, _)| ours(p.id))
+            .map(|(p, q)| q.cards_drawn_this_turn - p.cards_drawn_this_turn)
+            .sum();
+        cards.saturating_mul(2).saturating_add(object)
+    };
+    let (our_seats, their_seats): (Vec<_>, Vec<_>) = state
+        .players
+        .iter()
+        .map(|p| p.id)
+        .filter(|seat| is_alive(state, *seat))
+        .partition(|seat| ours(*seat));
+    let result = |bid: HighBid| {
+        let Some(mut after) = preview_winning_bid(state, bid) else {
+            return AuctionResult::Worth(0);
+        };
+        // CR 704.3: state-based actions wait for a resolution that stopped at a choice.
+        if matches!(after.waiting_for, WaitingFor::Priority { .. }) {
+            sba::check_state_based_actions(&mut after, &mut Vec::new());
+        }
+        // CR 104.2: an effect can win the game at once, or the last opponent can lose.
+        if let WaitingFor::GameOver { winner } = after.waiting_for {
+            return match winner {
+                Some(winner) if ours(winner) => AuctionResult::Win,
+                Some(_) => AuctionResult::Loss,
+                None => AuctionResult::Worth(0),
+            };
+        }
+        let any_lost = |seats: &[PlayerId]| {
+            seats.iter().any(|seat| !is_alive(&after, *seat))
+                || sba::has_pending_player_loss_sba(&after, Some(seats))
+        };
+        if any_lost(&our_seats) {
+            AuctionResult::Loss
+        } else if any_lost(&their_seats) {
+            AuctionResult::OpponentOut
+        } else if matches!(after.waiting_for, WaitingFor::Priority { .. }) {
+            AuctionResult::Worth(worth(&after))
+        } else {
+            // A choice such as dredge or the legend rule still decides what the side has,
+            // so don't pay for it.
+            AuctionResult::Worth(0)
+        }
+    };
+    let own_bid = |amount| HighBid {
+        bidder: player,
+        amount,
+    };
+    let raise = |amount| result(own_bid(amount));
+    let next_bid = high.map_or(1, |h| h.amount.saturating_add(1));
+    let declining = high.map_or_else(|| AuctionResult::Worth(worth(state)), result);
+    // What the bid really costs: a replacement can raise it (CR 614.6), and life the prize gives
+    // back later (CR 608.2c) doesn't lower it. The count starts at 0, since it can't pass the
+    // largest `u32`.
+    let mut uncounted = state.clone();
+    for p in &mut uncounted.players {
+        p.life_lost_this_turn = 0;
+    }
+    let life_lost = |amount| {
+        preview_winning_bid(&uncounted, own_bid(amount)).map_or(u32::MAX, |after| {
+            let ours = after.players.iter().filter(|p| ours(p.id));
+            ours.map(|p| p.life_lost_this_turn)
+                .fold(0, u32::saturating_add)
+        })
+    };
+    // Nobody can top this bid. It costs nothing when the life total can't change (CR 101.2).
+    let highest = raise(u32::MAX);
+    let (value, decides_who_loses) = match (raise(next_bid), declining) {
+        (winning, declining) if winning <= declining => return 0,
+        // The game ends before the bidder's life total matters.
+        _ if highest == AuctionResult::Win => return u32::MAX,
+        _ if highest > declining && life_lost(u32::MAX) == 0 => return u32::MAX,
+        (AuctionResult::Worth(won), AuctionResult::Worth(left)) => (won - left, false),
+        // Staying in the game is worth any life the bidder can do without.
+        (_, AuctionResult::Loss) if highest > declining => return u32::MAX,
+        (AuctionResult::Worth(won), _) => (won, true),
+        // An opponent loses the game over this bid.
+        _ => (0, true),
+    };
+    // The played-out bid, not the life total, shows whether the side survives it: the prize can
+    // give life back before state-based actions look (CR 704.4).
+    largest_bid(next_bid, value, |amount| {
+        (life_lost(amount) <= value || (decides_who_loses && amount == next_bid))
+            && raise(amount) > declining
+    })
+    .unwrap_or(0)
+}
+
+/// How many amounts in a row an auction plays out one by one.
+const BIDS_PLAYED_OUT: u32 = 64;
+
+/// The largest bid from `lowest` to `most` worth making, or `lowest` alone when `most` is below it.
+/// A higher bid can be worth making when a lower one isn't (at 5 life, Gavony Ironwright gives the
+/// prize toughness), so a short range is tried from the top. A longer one is halved first, which
+/// keeps a huge life total from taking longer but misses a larger bid above a wide gap.
+fn largest_bid(lowest: u32, most: u32, worth_making: impl Fn(u32) -> bool) -> Option<u32> {
+    let most = most.max(lowest);
+    let mut found = None;
+    if most - lowest >= BIDS_PLAYED_OUT {
+        if !worth_making(lowest) {
+            return None;
+        }
+        let (mut best, mut limit) = (lowest, most);
+        while best < limit {
+            let middle = limit - (limit - best) / 2;
+            if worth_making(middle) {
+                best = middle;
+            } else {
+                limit = middle - 1;
+            }
+        }
+        found = Some(best);
+    }
+    let first = found.map_or(lowest, |best| best.saturating_add(1));
+    let last = most.min(first.saturating_add(BIDS_PLAYED_OUT - 1));
+    (first..=last)
+        .rev()
+        .find(|&bid| worth_making(bid))
+        .or(found)
 }
 
 #[cfg(test)]
@@ -7965,14 +8171,26 @@ fn announced_division_distributions(
         ),
         _ => None,
     };
-    let lethal = lethal_first_distribution(
-        state,
-        total,
-        targets,
-        &recipients,
-        damage.as_mut().map(|(_, damage)| damage),
-        None,
+    // CR 615.7: a prevention share protects its target, so none is sized to kill.
+    let prevention = matches!(
+        &state.waiting_for,
+        WaitingFor::DistributeAmong {
+            unit: crate::types::game_state::DistributionUnit::Prevention,
+            ..
+        }
     );
+    let lethal = (!prevention)
+        .then(|| {
+            lethal_first_distribution(
+                state,
+                total,
+                targets,
+                &recipients,
+                damage.as_mut().map(|(_, damage)| damage),
+                None,
+            )
+        })
+        .flatten();
     if let (1, Some((chooser, mut damage))) = (limit, damage) {
         let complete = |(mut shares, remainder): (Vec<u32>, u32)| {
             shares[recipients[0]] += remainder;
@@ -8173,6 +8391,33 @@ mod tests {
     }
 
     #[test]
+    fn the_largest_bid_is_found_within_a_fixed_number_of_tries() {
+        let search = |lowest, most, worth_making: &dyn Fn(u32) -> bool| {
+            let tries = std::cell::Cell::new(0);
+            let bid = super::largest_bid(lowest, most, |bid| {
+                tries.set(tries.get() + 1);
+                assert!(tries.get() <= super::BIDS_PLAYED_OUT + 33);
+                worth_making(bid)
+            });
+            (bid, tries.get())
+        };
+        for limit in [1, 2, 499_999, u32::MAX - 64, u32::MAX - 1, u32::MAX] {
+            let (bid, _) = search(1, u32::MAX, &|bid| bid <= limit);
+            assert_eq!(bid, Some(limit));
+        }
+        assert_eq!(search(1, u32::MAX, &|_| false).0, None);
+        // A short gap doesn't hide the higher bids.
+        for most in [13, u32::MAX] {
+            assert_eq!(
+                search(1, most, &|bid| bid <= 6 || (9..=10).contains(&bid)).0,
+                Some(10)
+            );
+        }
+        assert_eq!(search(5, 3, &|_| true), (Some(5), 1));
+        assert_eq!(search(5, 3, &|_| false), (None, 1));
+    }
+
+    #[test]
     fn legal_actions_prune_total_mana_value_return_combinations() {
         use crate::game::scenario::{GameScenario, P0};
         use crate::types::phase::Phase;
@@ -8309,6 +8554,7 @@ mod tests {
         StaticDefinition, TargetFilter, TargetRef, TypedFilter,
     };
     use crate::types::format::FormatConfig;
+    use crate::types::game_state::DistributionUnit;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::keywords::{Keyword, KeywordKind};
     use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -8480,11 +8726,20 @@ mod tests {
         total: u32,
         targets: &[TargetRef],
     ) -> Vec<Vec<(TargetRef, u32)>> {
+        division_candidates(state, DistributionUnit::Damage, total, targets)
+    }
+
+    fn division_candidates(
+        state: &mut GameState,
+        unit: DistributionUnit,
+        total: u32,
+        targets: &[TargetRef],
+    ) -> Vec<Vec<(TargetRef, u32)>> {
         state.waiting_for = WaitingFor::DistributeAmong {
             player: PlayerId(0),
             total,
             targets: targets.to_vec(),
-            unit: crate::types::game_state::DistributionUnit::Damage,
+            unit,
             scope: crate::types::game_state::DistributionScope::AnnouncedTargets,
         };
         candidate_actions(state)
@@ -9282,6 +9537,23 @@ mod tests {
             lethal_first_distribution(&state, 1, &[], &[], None, None).is_none(),
             "an empty target list has no lethal-first split"
         );
+    }
+
+    /// CR 615.7: a prevention share isn't sized to kill the creature it protects.
+    #[test]
+    fn a_divided_prevention_offers_no_lethal_split() {
+        let mut state = GameState::new_two_player(42);
+        let targets = [(0, 3, 3), (1, 5, 1)].map(|(index, toughness, mana_value)| {
+            TargetRef::Object(distribution_creature(
+                &mut state, index, toughness, mana_value,
+            ))
+        });
+        let offers = division_candidates(&mut state, DistributionUnit::Prevention, 12, &targets);
+        let shares: Vec<Vec<u32>> = offers
+            .iter()
+            .map(|offer| offer.iter().map(|(_, share)| *share).collect())
+            .collect();
+        assert_eq!(shares, [[6, 6], [11, 1], [1, 11]], "not 7 and a lethal 5");
     }
 
     #[test]

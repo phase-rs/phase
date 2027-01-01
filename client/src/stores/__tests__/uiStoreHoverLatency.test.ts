@@ -65,6 +65,33 @@ describe("uiStore inspectObject hover latency", () => {
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
   });
 
+  it("keeps the focused preview on leave but cancels another card's delayed show", () => {
+    const source = document.createElement("button");
+    source.dataset.focusInspects = "6";
+    document.body.append(source);
+    try {
+      source.focus();
+      vi.spyOn(document, "querySelector").mockReturnValue(null);
+      usePreferencesStore.setState({ cardPreviewHoverDelayMs: 100 });
+      const ui = useUiStore.getState;
+      ui().inspectObject(6, undefined, "immediate");
+      ui().leaveInspect(6);
+      vi.advanceTimersByTime(50);
+      expect(ui().inspectedObjectId).toBe(6);
+
+      ui().dismissPreview();
+      ui().inspectObject(5);
+      expect(ui().isPreviewShownOrPending()).toBe(true);
+      expect(ui().inspectedObjectId).toBeNull();
+      vi.advanceTimersByTime(80);
+      ui().leaveInspect(5);
+      vi.advanceTimersByTime(50);
+      expect(ui().isPreviewShownOrPending()).toBe(false);
+    } finally {
+      source.remove();
+    }
+  });
+
   it("keeps a pending show through a transient leave while the pointer remains over a card", () => {
     const hoveredCard = document.createElement("div");
     hoveredCard.dataset.cardHover = "true";

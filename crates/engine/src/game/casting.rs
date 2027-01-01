@@ -40285,6 +40285,7 @@ pub(crate) fn mana_ability_payment_modes(
         | GameAction::ChooseStartingPlayer { .. }
         | GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChooseOption { .. }
+        | GameAction::SubmitBid { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
         | GameAction::SubmitPilePartition { .. }
@@ -42763,8 +42764,9 @@ fn activate_with_cost_carrier_inner(
         pending_target.target_constraints = target_constraints;
         // CR 601.2d: propagate the divided-effect flag so a targeted activated
         // ability that divides damage/counters among its targets (Captain
-        // America's Throw) reaches the `DistributeAmong` step after its costs are
-        // paid. Mirrors the spell target-selection path (`pending_targets.distribute`).
+        // America's Throw) reaches the `DistributeAmong` step: before its costs are
+        // paid, or after them when the total depends on the cost. Mirrors the spell
+        // target-selection path (`pending_targets.distribute`).
         pending_target.distribute = ability_def.distribute.clone();
         return super::casting_targets::begin_activated_target_selection(
             state,
@@ -44279,7 +44281,8 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         | QuantityRef::LandsPlayedThisTurn { player, .. }
         | QuantityRef::PlayerChosenNumber { player }
         | QuantityRef::CardsDiscardedThisTurn { player }
-        | QuantityRef::PlayerActionsThisTurn { player, .. } => {
+        | QuantityRef::PlayerActionsThisTurn { player, .. }
+        | QuantityRef::SinglePlayerCounter { player, .. } => {
             player_scope_reads_chosen_target(player, read)
         }
         QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => {
@@ -44296,7 +44299,6 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         }
         // Named for a target outright.
         QuantityRef::TargetObjectManaValue { .. }
-        | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::TargetZoneCardCount { .. } => read.includes_bindable(),
         // CR 601.2h: "mana spent to cast" the ability's target.
         QuantityRef::ManaSpentToCast { scope, .. } => {

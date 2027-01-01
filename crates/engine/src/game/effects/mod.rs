@@ -99,6 +99,7 @@ mod arrange_library_top;
 pub mod arrange_planar_deck;
 pub mod attach;
 pub mod attractions;
+pub(crate) mod auction;
 pub mod awaken;
 pub mod become_blocked;
 pub mod become_copy;
@@ -8231,6 +8232,7 @@ pub(super) fn waits_for_instruction_choice(waiting_for: &WaitingFor) -> bool {
             ..
         }
         | WaitingFor::PairChoice { .. }
+        | WaitingFor::AuctionBid { .. }
         // CR 608.2c: the "if you win" rider reads the result after the contest settles.
         | WaitingFor::PhysicalContest { .. }
         | WaitingFor::TimeTravelChoice { .. }
@@ -8758,6 +8760,7 @@ fn effect_enters_battlefield(effect: &Effect) -> bool {
         | Effect::LoseAllPlayerCounters { .. }
         | Effect::ExileFromTopUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -9426,6 +9429,7 @@ impl MovedObjectsSource {
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -9916,6 +9920,7 @@ fn effect_may_name_moved_objects(effect: &Effect, source: MovedObjectsSource) ->
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -10357,6 +10362,7 @@ fn node_with_entry_modifications(
         | Effect::PayCost { .. }
         | Effect::PhaseIn { .. }
         | Effect::PhaseOut { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Planeswalk
         | Effect::Populate
@@ -11310,8 +11316,11 @@ fn declined_search_quantity_ref_dependency(
         | QuantityRef::TargetObjectManaValue { filter } => {
             !information || declined_search_filter_dependency(state, filter, information, context)
         }
-        QuantityRef::TargetControllerCounter { .. } => !context
-            .is_some_and(|ability| declined_search_parent_controller_available(state, ability)),
+        // Explicit, not left to the wildcard: the `player_scope()` pre-check
+        // above is skipped when `candidate_attribute_owner` is `Some`.
+        QuantityRef::SinglePlayerCounter { player, .. } => {
+            declined_search_player_scope_dependency(state, player, context)
+        }
         // CR 123.6d + CR 608.2h: name letters require the actual live sticker subject.
         QuantityRef::NameStickerLetterCount {
             stickers:
@@ -12432,6 +12441,7 @@ fn instruction_outlives_declined_gate(
         announced_x,
         distribute,
         distribution,
+        distribution_order: _,
         target_chooser,
         target_constraints,
         force_block_attacker,
@@ -12471,6 +12481,7 @@ fn instruction_outlives_declined_gate(
         // resolves (a resolving trigger's nodes already carry `scoped_player`);
         // the printed referents are the effect's filters, audited below.
         scoped_player: _,
+        scoped_player_target_slot: _, // CR 608.2b which declared slot named the bound player
         targets: _,
         source_id: _,
         cast_occurrence: _,
@@ -12968,6 +12979,7 @@ fn audit_later_instruction(effect: &Effect) -> LaterInstructionAudit<'_> {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -14193,6 +14205,7 @@ fn effect_fields_read_filter_population(
                     .is_some_and(|(filter, _)| has_filter(filter))
         }
         Effect::Discover { player, .. } => has_filter(player),
+        Effect::BidLife { bidders, .. } => has_player(bidders),
         Effect::PhysicalContest { contestant, .. } => has_filter(contestant),
         Effect::Heist { target, .. } => has_filter(target),
         Effect::PutAtLibraryPosition {
@@ -17629,6 +17642,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         multi_target: _,  // announce-time target-count bounds
         target_constraints: _, // announce-time cross-target legality
         distribution: _,  // announce-time portions
+        distribution_order: _, // announce-time portions
         distribute: _,    // announce-time division
         targets: _,       // announced targets, already resolved
         declares_chosen_group: _, // announce-time identity
@@ -17658,6 +17672,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         controller: _,                   // player id
         original_controller: _,          // player id
         scoped_player: _,                // the seat's binding
+        scoped_player_target_slot: _,    // CR 608.2b which declared slot named the bound player
         kind: _,                         // AbilityKind tag
         context: _,                      // cast-time fact snapshot
         description: _,                  // display string
@@ -18805,6 +18820,18 @@ fn resolve_joined_step(
     )
 }
 
+/// CR 608.2b: "If part of the effect requires information about an illegal
+/// target, it fails to determine any such information. Any part of the effect that
+/// requires that information won't happen." True when this instruction names the
+/// player its mode announced ("a card from their graveyard") and that target was
+/// illegal as the resolution began. An instruction that announced a target of its
+/// own is left to that target's own verdict.
+fn instruction_needs_illegal_scoped_player(state: &GameState, ability: &ResolvedAbility) -> bool {
+    crate::game::targeting::scoped_player_target_is_illegal(state, ability)
+        && !crate::game::ability_utils::node_has_stack_target_declaration(ability)
+        && node_references_scoped_player(ability)
+}
+
 fn resolve_effect_node(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -18815,6 +18842,23 @@ fn resolve_effect_node(
     )>,
     events: &mut Vec<GameEvent>,
 ) -> Result<EffectStep, EffectError> {
+    if instruction_needs_illegal_scoped_player(state, ability) {
+        state.last_effect_count = Some(0);
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::from(&ability.effect),
+            source_id: ability.source_id,
+            subject: None,
+        });
+        return Ok(EffectStep {
+            sacrifice: None,
+            private_look: None,
+            progress: ResolutionProgress::Complete,
+            result: None,
+            battlefield_arrivals: None,
+            parked_zone_group: None,
+            tail: TailOwnership::Caller,
+        });
+    }
     let component_bound = bind_merge_component_recipients(state, ability);
     let ability = component_bound.as_ref().unwrap_or(ability);
     match &ability.effect {
@@ -18844,6 +18888,9 @@ fn resolve_effect_node(
                     TailOwnership::AttachReflexive(completion)
                 },
             })
+        }
+        Effect::BidLife { bidders, opening } => {
+            auction::resolve(state, ability, bidders, *opening, events)
         }
         Effect::Clash => {
             let clash = clash::resolve(state, ability, events)?;
@@ -19061,6 +19108,9 @@ fn resolve_legacy_effect(
         Effect::EndTheTurn => end_the_turn::resolve(state, ability, events),
         Effect::EndCombatPhase => end_combat_phase::resolve(state, ability, events),
         Effect::Populate => populate::resolve(state, ability, events),
+        Effect::BidLife { .. } => {
+            unreachable!("native auction dispatch precedes the legacy adapter")
+        }
         Effect::Clash => unreachable!("native Clash dispatch precedes the legacy adapter"),
         Effect::DealDamage { .. }
         | Effect::DamageAll { .. }
@@ -19741,8 +19791,8 @@ fn bind_resolution_object_choice(
     bound.context.forwarded_result_context = Some(Box::new(result));
 }
 
-/// CR 608.2d: park `continuation` (the node the pick will be bound to) and
-/// prompt `ability`'s controller to choose exactly one of `cards`.
+/// CR 608.2d: Park the continuation and ask the ability's controller to choose
+/// one object. For a copy targeting a created object, the copy's controller chooses.
 fn park_resolution_object_choice(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -19877,6 +19927,38 @@ pub(crate) fn rebind_open_resolution_object_choice_to_live_controller(
     })
 }
 
+/// CR 109.5 + CR 608.2c + CR 800.4a: the remaining instructions of a spell whose
+/// recorded controller has left the game belong to the player who controls it now
+/// (a Commandeered Blackmail is its caster's again when the thief leaves). Rebinds
+/// the parked chain to that player and returns them. `None` when the recorded
+/// controller is still in the game, when the spell has no other controller still
+/// in it, for an ability (its controller is fixed), and for an instruction bound
+/// to one player of a fan-out.
+pub(crate) fn rebind_departed_controllers_instructions(state: &mut GameState) -> Option<PlayerId> {
+    let entry = state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| matches!(entry.kind, StackEntryKind::Spell { .. }))?;
+    let live = crate::game::stack::resolving_object_controller(state, entry);
+    let chain = &state.active_ability_continuation_frame()?.pending.chain;
+    if chain.source_id != entry.source_id
+        || chain.scoped_player.is_some()
+        || crate::game::players::is_alive(state, chain.controller)
+        || !crate::game::players::is_alive(state, live)
+    {
+        return None;
+    }
+    rebind_parked_ability_to_live_controller(state, |state| {
+        Some(
+            state
+                .active_ability_continuation_frame_mut()?
+                .pending
+                .chain
+                .as_mut(),
+        )
+    })
+}
+
 /// CR 608.2c + CR 800.4a: after a control effect ends, the resolving
 /// object's current controller owns the remaining instructions.
 fn rebind_parked_ability_to_live_controller(
@@ -19947,7 +20029,7 @@ pub(crate) fn resolution_choice_head_publishes_on_resume(head: &ResolvedAbility)
 /// Experiment's non-modal chain puts a live tracked-set consumer two
 /// `SequentialSibling` hops below its producer). See the `SubAbilityLink` doc:
 /// "Do not add a consumer that infers a sentence boundary from this field."
-fn crosses_modal_boundary(node: &ResolvedAbility) -> bool {
+pub(crate) fn crosses_modal_boundary(node: &ResolvedAbility) -> bool {
     node.modal_instruction_ordinal.is_some()
 }
 
@@ -23777,6 +23859,7 @@ fn drive_empty_reciprocal_producer(
                 purpose: ZoneOpponentChooserPurpose::BindReciprocalConsume,
                 outside_game_subset: None,
                 suspended_vote: None,
+                suspended_auction: None,
             });
             return Ok(Some(ResolutionProgress::Waiting));
         }
@@ -29776,15 +29859,24 @@ fn player_scope_sacrifice_step(
     })
 }
 
+/// CR 101.4b: open the prompt of the parked player-scope sacrifice, showing the
+/// chooser what the players before them chose, forced picks included. Every caller
+/// parks the carrier first; its selections are the only record of those choices.
 pub(crate) fn set_player_scope_sacrifice_waiting_for(
     state: &mut GameState,
     prompt: PlayerScopeSacrificePrompt,
     source_id: ObjectId,
 ) {
+    let mut prior_choices = crate::types::resolution::PublicZoneChoices::default();
+    if let Some(pending) = &state.pending_player_scope_sacrifice_choice {
+        for (player, cards) in &pending.selections {
+            prior_choices.extend(public_zone_choices_for_selection(state, *player, cards));
+        }
+    }
     state.set_waiting_for(player_scope_sacrifice_waiting_for(
         prompt,
         source_id,
-        Default::default(),
+        prior_choices,
     ));
 }
 
@@ -32019,7 +32111,10 @@ fn resolve_announced_damage_preview(
     let _lifecycle = super::lifecycle::enter_action_frame();
     let _capture = DamageDeliveryScope::enter(None);
     let activation = if let Some(mut cast) = board.pending_cast.take() {
-        cast.ability.distribution = Some(distribution.to_vec());
+        crate::game::ability_utils::record_announced_division(
+            &mut cast.ability,
+            distribution.to_vec(),
+        );
         if cast.activation_ability_index.is_some() {
             // CR 602.2b: the source of an activation isn't a spell and
             // doesn't change zones when the ability finishes resolving.
@@ -32050,7 +32145,10 @@ fn resolve_announced_damage_preview(
         {
             return None;
         }
-        trigger.ability.distribution = Some(distribution.to_vec());
+        crate::game::ability_utils::record_announced_division(
+            &mut trigger.ability,
+            distribution.to_vec(),
+        );
         if !super::triggers::finalize_pending_trigger_entry(&mut board, &trigger.ability) {
             return None;
         }
@@ -39953,7 +40051,11 @@ fn resolve_chain_body(
             // `effect_references_tracked_set` discriminates the two: it is true
             // exactly for consumer riders (any `TrackedSet` quantity/filter
             // position or continuous-modification value, incl.
-            // `CopyTokenOf { target }`), false for producers.
+            // `CopyTokenOf { target }`), false for producers. A
+            // `ChooseFromZone` over the tracked pool is a consumer too (Hollow
+            // Specter's "If you do, that player reveals X cards ... and you
+            // choose one of them"), counted here and not in that predicate,
+            // whose other callers decide what a producer publishes.
             // A `ParentTarget`-affected grant is deliberately NOT counted as a
             // consumer rider here: `grant_affects_parent_target` is applied only
             // inside `node_or_branch_references_tracked_set`. Phase 4 did not
@@ -39965,6 +40067,13 @@ fn resolve_chain_body(
                     signal: EffectOutcomeSignal::OptionalEffectPerformed,
                 }
             ) && !effect_references_tracked_set(&sub.effect)
+                && !matches!(
+                    sub.effect,
+                    Effect::ChooseFromZone {
+                        candidate_source: ZoneChoiceCandidateSource::Tracked,
+                        ..
+                    }
+                )
             {
                 state.chain_tracked_set_id = None;
             }
@@ -47206,8 +47315,11 @@ mod tests {
                     possession: PossessionAxis::Controller,
                 },
             },
-            QuantityRef::TargetControllerCounter {
+            QuantityRef::SinglePlayerCounter {
                 kind: crate::types::player::PlayerCounterKind::Poison,
+                player: PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                },
             },
         ] {
             let mut scalar = declined_search_test_ability(Effect::GainLife {
@@ -48173,8 +48285,11 @@ mod tests {
         state.players[0].poison_counters = 1;
         state.players[1].poison_counters = 2;
         let scalar = QuantityExpr::Ref {
-            qty: QuantityRef::TargetControllerCounter {
+            qty: QuantityRef::SinglePlayerCounter {
                 kind: crate::types::player::PlayerCounterKind::Poison,
+                player: PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                },
             },
         };
         let nested = QuantityExpr::Ref {
@@ -48476,8 +48591,11 @@ mod tests {
             player: TargetFilter::Controller,
         });
         let scalar = QuantityExpr::Ref {
-            qty: QuantityRef::TargetControllerCounter {
+            qty: QuantityRef::SinglePlayerCounter {
                 kind: crate::types::player::PlayerCounterKind::Poison,
+                player: PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                },
             },
         };
         let mut child = declined_search_test_ability(Effect::GainLife {
