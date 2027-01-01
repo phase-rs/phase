@@ -7,7 +7,7 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaColor;
 use engine::types::phase::Phase;
@@ -15,10 +15,12 @@ use engine::types::zones::Zone;
 
 use crate::support::shared_card_db as load_db;
 
-// Oracle text of Burst of Energy, Shatter, Reach Through Mists, Ray of Command
-// and Murder.
+// Oracle text of Burst of Energy, Shatter, Flicker, Reach Through Mists, Ray of
+// Command and Murder.
 const BURST_OF_ENERGY: &str = "Untap target permanent.";
 const SHATTER: &str = "Destroy target artifact.";
+const FLICKER: &str =
+    "Exile target nontoken permanent, then return it to the battlefield under its owner's control.";
 const REACH_THROUGH_MISTS: &str = "Draw a card.";
 const RAY_OF_COMMAND: &str = "Untap target creature an opponent controls and gain control of it until end of turn. That creature gains haste until end of turn. When you lose control of the creature, tap it.";
 const MURDER: &str = "Destroy target creature.";
@@ -46,7 +48,7 @@ fn drive_until(runner: &mut GameRunner, stop: impl Fn(&GameRunner) -> bool) {
 
 /// P0's tapped Mana Vault has triggered in P0's draw step. P0 holds Burst of
 /// Energy and Shatter.
-fn triggered_vault() -> Option<(GameRunner, ObjectId, ObjectId, ObjectId)> {
+fn triggered_vault() -> Option<(GameRunner, ObjectId, ObjectId, ObjectId, ObjectId)> {
     let db = load_db()?;
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -60,6 +62,9 @@ fn triggered_vault() -> Option<(GameRunner, ObjectId, ObjectId, ObjectId)> {
     let shatter = scenario
         .add_spell_to_hand_from_oracle(P0, "Shatter", true, SHATTER)
         .id();
+    let flicker = scenario
+        .add_spell_to_hand_from_oracle(P0, "Flicker", true, FLICKER)
+        .id();
     let mut runner = scenario.build();
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
     runner.activate(vault, 0).resolve();
@@ -68,12 +73,12 @@ fn triggered_vault() -> Option<(GameRunner, ObjectId, ObjectId, ObjectId)> {
         let state = runner.state();
         state.phase == Phase::Draw && state.active_player == P0 && !state.stack.is_empty()
     });
-    Some((runner, vault, burst, shatter))
+    Some((runner, vault, burst, shatter, flicker))
 }
 
 #[test]
 fn a_vault_untapped_before_it_left_deals_no_damage() {
-    let Some((mut runner, vault, burst, shatter)) = triggered_vault() else {
+    let Some((mut runner, vault, burst, shatter, _)) = triggered_vault() else {
         return;
     };
     let life = runner.life(P0);
@@ -91,7 +96,7 @@ fn a_vault_untapped_before_it_left_deals_no_damage() {
 
 #[test]
 fn a_vault_that_left_while_tapped_still_deals_damage() {
-    let Some((mut runner, vault, _, shatter)) = triggered_vault() else {
+    let Some((mut runner, vault, _, shatter, _)) = triggered_vault() else {
         return;
     };
     let life = runner.life(P0);
@@ -101,6 +106,52 @@ fn a_vault_that_left_while_tapped_still_deals_damage() {
 
     runner.resolve_top();
     assert_eq!(runner.life(P0), life - 1);
+}
+
+/// The Vault that comes back is a new object (CR 400.7), so the one that
+/// triggered answers: it left tapped.
+#[test]
+fn a_returned_vault_does_not_answer_for_the_one_that_left_tapped() {
+    let Some((mut runner, vault, _, _, flicker)) = triggered_vault() else {
+        return;
+    };
+    let life = runner.life(P0);
+    runner.cast(flicker).target_object(vault).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&vault].zone, Zone::Battlefield);
+    assert!(!runner.state().objects[&vault].tapped);
+
+    runner.resolve_top();
+    assert_eq!(runner.life(P0), life - 1);
+}
+
+/// The one that triggered left untapped. Tapping the returned Vault, and then
+/// destroying it, changes nothing.
+#[test]
+fn a_returned_vault_tapped_and_destroyed_does_not_answer_either() {
+    let Some((mut runner, vault, burst, shatter, flicker)) = triggered_vault() else {
+        return;
+    };
+    let life = runner.life(P0);
+    runner.cast(burst).target_object(vault).commit();
+    runner.resolve_top();
+    runner.cast(flicker).target_object(vault).commit();
+    runner.resolve_top();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: vault,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("tap the returned Vault");
+    assert!(runner.state().objects[&vault].tapped);
+    runner.cast(shatter).target_object(vault).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&vault].zone, Zone::Graveyard);
+
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.life(P0), life);
 }
 
 /// Kederekt Parasite's "if you control a red permanent" still asks its trigger's
