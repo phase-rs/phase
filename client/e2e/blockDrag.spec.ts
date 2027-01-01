@@ -457,10 +457,10 @@ test("desktop 1280x720: a card in the creatures drawer is clicked, not dragged",
   const open = () => page.getByTestId("player-area-0").getByRole("button", { name: /^Open creatures drawer/ }).click();
   const press = async () => {
     const blocker = drawer.locator(`[data-permanent-card="${BEARS}"]`);
-    await blocker.scrollIntoViewIfNeeded();
+    // Hovering waits until the card stands still and takes the pointer: the drawer lays out its cards as it opens.
+    await blocker.hover();
     const box = await blocker.boundingBox();
     if (!box) throw new Error("the blocker is not painted in the drawer");
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
     await page.mouse.move(box.x + box.width / 2, Math.max(5, box.y - 200), { steps: 12 });
   };
