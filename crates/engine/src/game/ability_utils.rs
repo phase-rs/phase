@@ -18624,6 +18624,273 @@ mod tests {
         assert_eq!(minimum_targets_in_chain(state, &explicit), 1);
     }
 
+    /// CR 601.2c + CR 700.2c: every chosen mode's targets are announced, also
+    /// behind a mode that leaves a choice for its resolution. The expected
+    /// targets are written out from the card texts, one per printed "target".
+    #[test]
+    fn modal_announcement_walkers_agree_past_a_deferring_mode() {
+        const WITHERBLOOM_COMMAND: &str = "Choose two —\n\
+            • Target player mills three cards, then you return a land card from your graveyard to your hand.\n\
+            • Destroy target noncreature, nonland permanent with mana value 2 or less.\n\
+            • Target creature gets -3/-1 until end of turn.\n\
+            • Target opponent loses 2 life and you gain 2 life.";
+        const PERFECT_INTIMIDATION: &str = "Choose one or both —\n\
+            • Target opponent exiles two cards from their hand.\n\
+            • Remove all counters from target creature.";
+        const OBSCURA_CONFLUENCE: &str = "Choose three. You may choose the same mode more than once.\n\
+            • Until end of turn, target creature loses all abilities and has base power and toughness 1/1.\n\
+            • Target creature connives. (Draw a card, then discard a card. If you discarded a nonland card, put a +1/+1 counter on that creature.)\n\
+            • Target player returns a creature card from their graveyard to their hand.";
+        const SCOUR_FOR_SCRAP: &str = "Choose one or both —\n\
+            • Search your library for an artifact card, reveal it, put it into your hand, then shuffle.\n\
+            • Return target artifact card from your graveyard to your hand.";
+        const COSMIUM_CONFLUENCE: &str = "Choose three. You may choose the same mode more than once.\n\
+            • Search your library for a Cave card, put it onto the battlefield tapped, then shuffle.\n\
+            • Put three +1/+1 counters on a Cave you control. It becomes a 0/0 Elemental creature with haste. It's still a land.\n\
+            • Destroy target enchantment.";
+        const TITAN_OF_INDUSTRY: &str = "Reach, trample\n\
+            When this creature enters, choose two —\n\
+            • Destroy target artifact or enchantment.\n\
+            • Target player gains 5 life.\n\
+            • Create a 4/4 green Rhino Warrior creature token.\n\
+            • Put a shield counter on a creature you control.";
+
+        let mut scenario = GameScenario::new();
+        let baloth = scenario.add_creature(P1, "Rumbling Baloth", 4, 4).id();
+        let mind_stone = scenario
+            .add_artifact_from_oracle(
+                P1,
+                "Mind Stone",
+                "{T}: Add {C}.\n{1}, {T}, Sacrifice this artifact: Draw a card.",
+            )
+            .with_mana_cost(crate::types::mana::ManaCost::generic(2))
+            .id();
+        let anthem = scenario
+            .add_enchantment_from_oracle(P1, "Glorious Anthem", "Creatures you control get +1/+1.")
+            .with_mana_cost(crate::types::mana::ManaCost::generic(3))
+            .id();
+        let relic = scenario
+            .add_artifact_to_graveyard(P0, "Darksteel Relic")
+            .id();
+        let runner = scenario.build();
+        let state = runner.state();
+        let player = TargetRef::Player;
+        let object = TargetRef::Object;
+
+        // Everything each kind of printed target may legally choose here.
+        let players = [player(P0), player(P1)];
+        let opponents = [player(P1)];
+        let creatures = [object(baloth)];
+        let cheap_noncreatures = [object(mind_stone)];
+        let enchantments = [object(anthem)];
+        let artifacts_or_enchantments = [object(mind_stone), object(anthem)];
+        let graveyard_artifacts = [object(relic)];
+
+        // Chosen modes, then each announced target with its mode's position and
+        // all of that slot's legal targets.
+        type Selection<'a> = (Vec<usize>, Vec<(usize, TargetRef, &'a [TargetRef])>);
+        let cards: [(&str, &str, &str, Vec<Selection>); 6] = [
+            (
+                "Witherbloom Command",
+                "Sorcery",
+                WITHERBLOOM_COMMAND,
+                vec![
+                    (
+                        vec![0, 1],
+                        vec![
+                            (0, player(P0), &players),
+                            (1, object(mind_stone), &cheap_noncreatures),
+                        ],
+                    ),
+                    (
+                        vec![0, 2],
+                        vec![(0, player(P1), &players), (1, object(baloth), &creatures)],
+                    ),
+                    (
+                        vec![0, 3],
+                        vec![(0, player(P0), &players), (1, player(P1), &opponents)],
+                    ),
+                ],
+            ),
+            (
+                "Perfect Intimidation",
+                "Sorcery",
+                PERFECT_INTIMIDATION,
+                vec![(
+                    vec![0, 1],
+                    vec![(0, player(P1), &opponents), (1, object(baloth), &creatures)],
+                )],
+            ),
+            (
+                "Obscura Confluence",
+                "Instant",
+                OBSCURA_CONFLUENCE,
+                vec![
+                    (
+                        vec![0, 2, 2],
+                        vec![
+                            (0, object(baloth), &creatures),
+                            (1, player(P0), &players),
+                            (2, player(P1), &players),
+                        ],
+                    ),
+                    (
+                        vec![2, 2, 2],
+                        vec![
+                            (0, player(P1), &players),
+                            (1, player(P0), &players),
+                            (2, player(P1), &players),
+                        ],
+                    ),
+                ],
+            ),
+            (
+                "Scour for Scrap",
+                "Instant",
+                SCOUR_FOR_SCRAP,
+                vec![(vec![0, 1], vec![(1, object(relic), &graveyard_artifacts)])],
+            ),
+            (
+                "Cosmium Confluence",
+                "Sorcery",
+                COSMIUM_CONFLUENCE,
+                vec![
+                    (vec![0, 1, 2], vec![(2, object(anthem), &enchantments)]),
+                    (vec![1, 1, 2], vec![(2, object(anthem), &enchantments)]),
+                    // Negative sibling: neither mode has a target.
+                    (vec![0, 1, 1], vec![]),
+                ],
+            ),
+            // Outside the class: the last selected mode chooses a creature on
+            // resolution, and no mode follows it.
+            (
+                "Titan of Industry",
+                "Creature",
+                TITAN_OF_INDUSTRY,
+                vec![(
+                    vec![0, 3],
+                    vec![(0, object(anthem), &artifacts_or_enchantments)],
+                )],
+            ),
+        ];
+
+        for (name, card_type, oracle, selections) in cards {
+            let parsed =
+                crate::parser::parse_oracle_text(oracle, name, &[], &[card_type.into()], &[]);
+            let (modes, modal) = match parsed.modal.as_ref() {
+                Some(modal) => (&parsed.abilities, modal),
+                None => parsed
+                    .triggers
+                    .iter()
+                    .filter_map(|trigger| trigger.execute.as_deref())
+                    .find_map(|execute| Some((&execute.mode_abilities, execute.modal.as_ref()?)))
+                    .expect("a modal spell or a modal trigger"),
+            };
+            for (chosen, expected) in selections {
+                let context = format!("{name} modes {chosen:?}");
+                let targets: Vec<TargetRef> = expected
+                    .iter()
+                    .map(|(_, target, _)| target.clone())
+                    .collect();
+                let held_by_mode: Vec<(usize, TargetRef)> = expected
+                    .iter()
+                    .map(|(ordinal, target, _)| (*ordinal, target.clone()))
+                    .collect();
+                let root = build_chained_resolved(modes, &chosen, ObjectId(99), P0).unwrap();
+
+                let (slots, labels) = build_target_slots_labelled(
+                    state,
+                    modes,
+                    &chosen,
+                    &modal.mode_descriptions,
+                    ObjectId(99),
+                    P0,
+                    &SpellContext::default(),
+                    None,
+                )
+                .unwrap();
+                assert_eq!(
+                    slots
+                        .iter()
+                        .map(|slot| slot.legal_targets.as_slice())
+                        .collect::<Vec<_>>(),
+                    expected
+                        .iter()
+                        .map(|(_, _, legal)| *legal)
+                        .collect::<Vec<_>>(),
+                    "{context}"
+                );
+                assert_eq!(
+                    labels,
+                    expected
+                        .iter()
+                        .map(|(ordinal, _, _)| Some(
+                            modal.mode_descriptions[chosen[*ordinal]].clone()
+                        ))
+                        .collect::<Vec<_>>(),
+                    "{context}"
+                );
+                let combined = build_target_slots(state, &root).unwrap();
+                assert_eq!(slots, combined, "{context}");
+                assert_eq!(
+                    target_slot_specs(state, &root).len(),
+                    expected.len(),
+                    "{context}"
+                );
+                assert_eq!(
+                    minimum_targets_in_chain(state, &root),
+                    expected.len(),
+                    "{context}"
+                );
+                assert_eq!(
+                    chain_has_target_sink(&root),
+                    !expected.is_empty(),
+                    "{context}"
+                );
+                assert_eq!(
+                    find_first_target_filter_in_chain(&root).is_some(),
+                    !expected.is_empty(),
+                    "{context}"
+                );
+
+                let mut flat = root.clone();
+                assign_targets_in_chain(state, &mut flat, &targets).unwrap();
+                let mut slotted = root;
+                assign_selected_slots_in_chain(
+                    state,
+                    &mut slotted,
+                    &targets.iter().cloned().map(Some).collect::<Vec<_>>(),
+                )
+                .unwrap();
+                for ability in [&flat, &slotted] {
+                    // Every node's targets, by the mode it belongs to.
+                    let mut held = Vec::new();
+                    let mut ordinal = None;
+                    let mut next = Some(ability);
+                    while let Some(node) = next {
+                        ordinal = node.modal_instruction_ordinal.or(ordinal);
+                        held.extend(
+                            node.targets
+                                .iter()
+                                .map(|target| (ordinal.unwrap(), target.clone())),
+                        );
+                        next = node.sub_ability.as_deref();
+                    }
+                    assert_eq!(held, held_by_mode, "{context}");
+
+                    let retargets: Vec<_> = chain_retarget_slots(ability)
+                        .into_iter()
+                        .map(|binding| {
+                            let node = node_at(ability, &binding.address.path).unwrap();
+                            (node.modal_instruction_ordinal.unwrap(), binding.current)
+                        })
+                        .collect();
+                    assert_eq!(retargets, held_by_mode, "{context}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn node_declaration_query_matches_production_role_boundaries() {
         let mut state = GameState::new_two_player(42);

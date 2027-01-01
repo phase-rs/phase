@@ -1338,8 +1338,7 @@
     "actions": {
       "returnToMenu": "Zurück zum Menü",
       "returnToMenuLower": "Zurück zum Menü",
-      "concedeGame": "Spiel aufgeben",
-      "ok": "OK"
+      "concedeGame": "Spiel aufgeben"
     },
     "toasts": {
       "playerDisconnected": "{{name}} getrennt",
@@ -1360,9 +1359,6 @@
     "opponentDisconnected": {
       "title": "Gegner getrennt",
       "body": "Warten, bis der Gegner sich erneut verbindet..."
-    },
-    "resumeReset": {
-      "message": "{{reason}} Ein neues Spiel wurde gestartet."
     },
     "playDraw": {
       "title": "Spiel {{gameNumber}}: Spielen oder Ziehen wählen",
@@ -1593,8 +1589,10 @@
       "localSaveFailed": "Das aktuelle Spiel konnte nicht gespeichert werden."
     },
     "resumeReset": {
-      "appUpdated": "Die App wurde aktualisiert und dein gespeichertes Spiel ist mit der neuen Version inkompatibel.",
-      "restoreFailed": "Gespeichertes Spiel konnte nicht wiederhergestellt werden: {{error}}"
+      "restoreFailed": "Gespeichertes Spiel konnte nicht wiederhergestellt werden: {{error}}",
+      "saveUnreadable": "Das gespeicherte Spiel konnte nicht gelesen werden.",
+      "restoreUnavailable": "Das gespeicherte Spiel konnte nicht wiederhergestellt werden.",
+      "cardDataUnavailable": "Die zur Wiederherstellung dieses Spiels benötigten Kartendaten konnten nicht geladen werden."
     },
     "notification": {
       "title": "Gegner beigetreten",
