@@ -127,6 +127,7 @@ struct WaitingClassification {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NumberResponseAction {
+    SubmitBid,
     ChooseX,
     PayAmount,
     AssistPayment,
@@ -211,6 +212,9 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         // the tied-lowest rolls.
         WaitingFor::CoinFlipKeepChoice { .. } => HumanResponseModel::CoinKeepGroups,
         WaitingFor::DieKeepChoice { .. } => HumanResponseModel::DieIgnoreSequence,
+        WaitingFor::AuctionBid { raise: Some(_), .. } => {
+            HumanResponseModel::NumberRange(NumberResponseAction::SubmitBid)
+        }
         WaitingFor::ChooseXValue { .. } => {
             HumanResponseModel::NumberRange(NumberResponseAction::ChooseX)
         }
@@ -416,6 +420,7 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         | WaitingFor::ChooseGiftRecipient { .. }
         | WaitingFor::ClashCardPlacement { .. }
         | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::AuctionBid { raise: None, .. }
         | WaitingFor::VoteChoice { .. }
         | WaitingFor::SeparatePilesChooseOpponent { .. }
         | WaitingFor::SeparatePilesChoice { .. }
@@ -546,7 +551,7 @@ fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
             None,
             Some(InteractionSlotKind::Single),
         ),
-        WaitingFor::PayAmountChoice { .. } => (
+        WaitingFor::AuctionBid { raise: Some(_), .. } | WaitingFor::PayAmountChoice { .. } => (
             InteractionWaitingForCode::Number,
             None,
             Some(InteractionSlotKind::Single),
@@ -693,6 +698,7 @@ fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
         | WaitingFor::ChooseGiftRecipient { .. }
         | WaitingFor::ClashCardPlacement { .. }
         | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::AuctionBid { raise: None, .. }
         | WaitingFor::VoteChoice { .. }
         | WaitingFor::SeparatePilesChooseOpponent { .. }
         | WaitingFor::SeparatePilesChoice { .. }
@@ -1206,6 +1212,7 @@ pub(crate) fn kind_continuity(kind: GameActionKind) -> KindContinuity {
         | GameActionKind::ChooseStartingPlayer
         | GameActionKind::ChooseDrawStepPlayer
         | GameActionKind::ChooseOption
+        | GameActionKind::SubmitBid
         | GameActionKind::SubmitVoteCandidate
         | GameActionKind::SubmitSpellbookDraft
         | GameActionKind::SubmitPilePartition
@@ -3392,8 +3399,46 @@ fn die_ignore_projection(
     }))
 }
 
+// CR 608.2d: only a standing bid can be declined. At the maximum
+// the sole exact choice is decline, with no numeric schema.
+fn number_alternative(
+    state: &GameState,
+    id: &InteractionId,
+) -> Option<(InteractionChoice, GameAction)> {
+    if state.waiting_for.is_turn_face_up_announcement() {
+        return Some((cancel_choice(id), GameAction::CancelCast));
+    }
+    if matches!(
+        state.waiting_for,
+        WaitingFor::AuctionBid {
+            high: Some(_),
+            raise: Some(_),
+            ..
+        }
+    ) {
+        let action = GameAction::SubmitBid { amount: None };
+        return Some((
+            InteractionChoice {
+                id: interaction_choice_id(id, 'd', 0),
+                surfaces: action_surfaces(&action, state),
+                status: InteractionChoiceStatus::Available,
+            },
+            action,
+        ));
+    }
+    None
+}
+
 fn number_projection(waiting_for: &WaitingFor) -> Option<NumberProjection> {
     match waiting_for {
+        WaitingFor::AuctionBid {
+            raise: Some(crate::types::ability::FreeEntry::Number { min, max }),
+            ..
+        } => Some(NumberProjection {
+            min: *min,
+            max: *max,
+            action: NumberResponseAction::SubmitBid,
+        }),
         WaitingFor::ChooseXValue { min, max, .. } => Some(NumberProjection {
             min: *min,
             max: *max,
@@ -6053,6 +6098,7 @@ fn selection_projection(
         | WaitingFor::ChooseGiftRecipient { .. }
         | WaitingFor::ClashCardPlacement { .. }
         | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::AuctionBid { .. }
         | WaitingFor::VoteChoice { .. }
         | WaitingFor::SeparatePilesChooseOpponent { .. }
         | WaitingFor::SeparatePilesChoice { .. }
@@ -7238,6 +7284,10 @@ fn project_action_payload(
         GameAction::ChooseDrawStepPlayer { player } => {
             push_player_surface(surfaces, *player, InteractionRoleCode::Player)
         }
+        GameAction::SubmitBid { amount } => match amount {
+            Some(n) => push_value_surface(surfaces, InteractionRoleCode::Amount, n),
+            None => push_value_surface(surfaces, InteractionRoleCode::Option, "Decline"),
+        },
         GameAction::ChooseOption { choice } => {
             push_value_surface(surfaces, InteractionRoleCode::Option, choice)
         }
@@ -7923,6 +7973,7 @@ fn action_code(action: &GameAction) -> InteractionActionCode {
         GameAction::ChooseStartingPlayer { .. } => InteractionActionCode::ChooseStartingPlayer,
         GameAction::ChooseDrawStepPlayer { .. } => InteractionActionCode::ChooseDrawStepPlayer,
         GameAction::ChooseOption { .. } => InteractionActionCode::ChooseOption,
+        GameAction::SubmitBid { .. } => InteractionActionCode::SubmitBid,
         GameAction::SubmitVoteCandidate { .. } => InteractionActionCode::SubmitVoteCandidate,
         GameAction::SubmitSpellbookDraft { .. } => InteractionActionCode::SubmitSpellbookDraft,
         GameAction::SubmitPilePartition { .. } => InteractionActionCode::SubmitPilePartition,
@@ -9981,10 +10032,8 @@ fn opportunity_for_slot(
                             max: projection.max,
                             confirm: ConfirmSemantics::Explicit,
                         },
-                        candidates: filtered_state
-                            .waiting_for
-                            .is_turn_face_up_announcement()
-                            .then(|| cancel_choice(&slot.interaction_id))
+                        candidates: number_alternative(filtered_state, &slot.interaction_id)
+                            .map(|(choice, _)| choice)
                             .into_iter()
                             .collect(),
                     },
@@ -12234,6 +12283,9 @@ fn materialize_number_response(
         return Err(InteractionReasonCode::ConstraintUnsatisfied);
     }
     let action = match projection.action {
+        NumberResponseAction::SubmitBid => GameAction::SubmitBid {
+            amount: Some(*value),
+        },
         NumberResponseAction::ChooseX => GameAction::ChooseX { value: *value },
         NumberResponseAction::PayAmount => GameAction::SubmitPayAmount { amount: *value },
         NumberResponseAction::AssistPayment => GameAction::CommitAssistPayment { generic: *value },
@@ -13151,11 +13203,12 @@ fn materialize_response(
             let projection = number_projection(&filtered_state.waiting_for)
                 .filter(|projection| projection.action == expected_action)
                 .ok_or(InteractionReasonCode::UnsupportedResponse)?;
-            if filtered_state.waiting_for.is_turn_face_up_announcement()
-                && matches!(response, InteractionResponse::Choose { choice_id }
-                    if *choice_id == interaction_choice_id(interaction_id, 'e', 0))
-            {
-                return Ok((GameAction::CancelCast, InteractionProgress::default()));
+            if let InteractionResponse::Choose { choice_id } = response {
+                if let Some((_, action)) = number_alternative(filtered_state, interaction_id)
+                    .filter(|(choice, _)| choice.id == *choice_id)
+                {
+                    return Ok((action, InteractionProgress::default()));
+                }
             }
             return materialize_number_response(projection, response);
         }
@@ -14748,6 +14801,7 @@ mod continuity_tests {
             | GameActionKind::ChooseStartingPlayer
             | GameActionKind::ChooseDrawStepPlayer
             | GameActionKind::ChooseOption
+            | GameActionKind::SubmitBid
             | GameActionKind::SubmitVoteCandidate
             | GameActionKind::SubmitSpellbookDraft
             | GameActionKind::SubmitPilePartition

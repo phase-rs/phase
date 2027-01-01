@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "WaitingFor::AlternativeCastChoice can open for a prototype card cast during a resolution, where GameAction::CancelCast declines the cast, and carries resolution_cost (what the effect charges). An older client decodes the prompt but has no way to decline it and shows the forms' mana costs as the price"
+}

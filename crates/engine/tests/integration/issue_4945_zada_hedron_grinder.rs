@@ -11,13 +11,14 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, ResolvedAbility, TargetRef};
 use engine::types::actions::GameAction;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+use engine::types::PlayerId;
 
 const ZADA: &str = "Whenever you cast an instant or sorcery spell that targets only Zada, copy that spell for each other creature you control that the spell could target. Each copy targets a different one of those creatures.";
 
@@ -310,6 +311,45 @@ fn wing_puncture_with_no_other_flyer_gives_twinning_staff_no_copy() {
     assert_eq!(r.state().stack[0].id, spell);
     finish(&mut r);
     assert_eq!(r.state().objects[&bears].zone, Zone::Battlefield);
+}
+
+// CR 707.10d + CR 603.2c: Both positions move, but the Bear becomes a target only once.
+#[test]
+fn zada_copy_targets_bear_once_for_two_positions() {
+    let db = shared_card_db().unwrap();
+    let (mut s, zada) = board();
+    let bear = s.add_real_card(P0, "Phantasmal Bear", Zone::Battlefield, db);
+    let warp = s.add_real_card(P0, "Agony Warp", Zone::Hand, db);
+    let mut r = s.build();
+    r.cast(warp).target_objects(&[zada, zada]).commit();
+    trigger(&r, zada);
+    let mut events = r.pass_holding_team().unwrap();
+    events.extend(r.pass_holding_team().unwrap());
+    let stack = &r.state().stack;
+    assert_eq!(stack[0].id, warp);
+    let copy = &stack[1];
+    assert!(matches!(copy.kind, StackEntryKind::Spell { .. }));
+    assert_eq!(
+        declared_targets_in_chain(copy.ability().unwrap()),
+        vec![TargetRef::Object(bear); 2]
+    );
+    assert_bear_target(&events, copy.id, bear);
+    assert_eq!(stack.len(), 3);
+    trigger(&r, bear);
+    finish(&mut r);
+}
+
+fn assert_bear_target(events: &[GameEvent], copy: ObjectId, bear: ObjectId) {
+    let targets: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::BecomesTarget {
+                source_id, target, ..
+            } if *source_id == copy => Some(target.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(targets, [TargetRef::Object(bear)]);
 }
 
 // CR 115.9c + CR 707.10d: Multiple occurrences still name only one creature.
@@ -747,4 +787,399 @@ fn precursor_copies_only_for_a_caster_still_in_the_game() {
         };
         assert_sizes(&r, &sizes);
     }
+}
+
+const MIRRORWING: &str = "Mirrorwing Dragon";
+
+fn growth_board(s: &mut GameScenario, owner: PlayerId) -> (ObjectId, [ObjectId; 2], ObjectId) {
+    let db = shared_card_db().unwrap();
+    let dragon = s.add_real_card(owner, MIRRORWING, Zone::Battlefield, db);
+    let bears = [(); 2].map(|_| s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db));
+    let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    (dragon, bears, growth)
+}
+
+fn mirrorwing_trigger(r: &GameRunner, dragon: ObjectId, controller: PlayerId) {
+    trigger(r, dragon);
+    assert_eq!(r.state().stack.back().unwrap().controller, controller);
+}
+
+// Stop after one priority round, even when the trigger grew the stack.
+fn pass_mirrorwing(
+    r: &mut GameRunner,
+    dragon: ObjectId,
+    controller: PlayerId,
+    passes: usize,
+    staff: Option<PlayerId>,
+) -> Vec<GameEvent> {
+    mirrorwing_trigger(r, dragon, controller);
+    let mut events = Vec::new();
+    for _ in 0..passes {
+        events.extend(r.pass_holding_team().unwrap());
+    }
+    if let Some(copier) = staff {
+        assert!(
+            matches!(r.state().waiting_for, WaitingFor::CopyRetarget { player, .. } if player == copier)
+        );
+        events.extend(r.act(GameAction::KeepAllCopyTargets).unwrap().events);
+    }
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+    assert!(r.state().resolving_stack_entry.is_none());
+    events
+}
+
+// CR 707.10 + CR 707.10d: Each member gets a copy, without a cast.
+fn check_mirrorwing_copies(
+    r: &GameRunner,
+    events: &[GameEvent],
+    original: ObjectId,
+    caster: PlayerId,
+    dragon: ObjectId,
+    positions: usize,
+    members: &[ObjectId],
+) {
+    let stack = &r.state().stack;
+    let start = stack
+        .iter()
+        .position(|e| e.id == original)
+        .expect("original on stack");
+    assert_eq!(stack.len(), start + 1 + members.len());
+    let spell = &stack[start];
+    assert_eq!(spell.controller, caster);
+    assert_eq!(
+        declared_targets_in_chain(spell.ability().unwrap()),
+        vec![TargetRef::Object(dragon); positions]
+    );
+    let mut copied = Vec::new();
+    for event in events {
+        if let GameEvent::SpellCopied {
+            original_id,
+            controller,
+            object_id,
+            ..
+        } = event
+        {
+            assert_eq!((*original_id, *controller), (original, caster));
+            copied.push(*object_id);
+        }
+    }
+    assert_eq!(copied.len(), members.len());
+    for entry in stack.iter().skip(start + 1) {
+        assert!(matches!(entry.kind, StackEntryKind::Spell { .. }));
+        assert_eq!(entry.controller, caster);
+        assert!(r.state().objects[&entry.id].is_token);
+        assert!(copied.contains(&entry.id));
+        assert!(
+            !events.iter().any(
+                |e| matches!(e, GameEvent::SpellCast { object_id, .. } if *object_id == entry.id)
+            ),
+            "copy was cast"
+        );
+    }
+    assert_members(r, members, positions);
+}
+
+fn check_pt(r: &GameRunner, id: ObjectId, pt: (i32, i32)) {
+    let obj = &r.state().objects[&id];
+    assert_eq!(obj.zone, Zone::Battlefield);
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        (Some(pt.0), Some(pt.1)),
+        "{id:?}"
+    );
+}
+
+fn cast_growth(r: &mut GameRunner, growth: ObjectId, dragon: ObjectId, controller: PlayerId) {
+    r.cast(growth).target_object(dragon).commit();
+    assert_eq!(r.state().stack.len(), 2);
+    assert_eq!(r.state().stack[0].id, growth);
+    mirrorwing_trigger(r, dragon, controller);
+}
+
+fn finish_growth(
+    r: &mut GameRunner,
+    growth: ObjectId,
+    dragon: ObjectId,
+    bears: [ObjectId; 2],
+    events: &[GameEvent],
+) {
+    assert_eq!(r.state().stack[0].id, growth);
+    check_mirrorwing_copies(r, events, growth, P0, dragon, 1, &bears);
+    finish(r);
+    assert_sizes(r, &bears.map(|id| (id, 5)));
+    assert_eq!(r.state().objects[&growth].zone, Zone::Graveyard);
+}
+
+// CR 707.10d + CR 603.3: The Bear's sacrifice goes above the copy that targets it.
+#[test]
+fn mirrorwing_copy_sacrifices_bear_before_growth() {
+    let db = shared_card_db().unwrap();
+    let mut s = table();
+    let dragon = s.add_real_card(P1, MIRRORWING, Zone::Battlefield, db);
+    let bear = s.add_real_card(P0, "Phantasmal Bear", Zone::Battlefield, db);
+    let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    let mut r = s.build();
+    cast_growth(&mut r, growth, dragon, P1);
+    let events = pass_mirrorwing(&mut r, dragon, P1, 2, None);
+    let stack = &r.state().stack;
+    assert_eq!(stack[0].id, growth);
+    assert_eq!(
+        declared_targets_in_chain(stack[0].ability().unwrap()),
+        [TargetRef::Object(dragon)]
+    );
+    let copy = stack[1].id;
+    assert_eq!(
+        declared_targets_in_chain(stack[1].ability().unwrap()),
+        [TargetRef::Object(bear)]
+    );
+    let copied: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCopied {
+                object_id,
+                original_id,
+                controller,
+                ..
+            } => Some((*object_id, *original_id, *controller)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copied, [(copy, growth, P0)]);
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::SpellCast { object_id, .. } if *object_id == copy)));
+    assert_eq!(
+        stack.len(),
+        3,
+        "expected the Bear's sacrifice trigger above the Growth copy"
+    );
+    trigger(&r, bear);
+    assert_bear_target(&events, copy, bear);
+    r.resolve_top();
+    assert_eq!(r.state().objects[&bear].zone, Zone::Graveyard);
+    assert_eq!(r.state().stack.len(), 2);
+    assert_eq!(
+        [r.state().stack[0].id, r.state().stack[1].id],
+        [growth, copy]
+    );
+    // CR 608.2b: Only the copy has lost its target.
+    let mut resolved = r.pass_holding_team().unwrap();
+    resolved.extend(r.pass_holding_team().unwrap());
+    assert!(resolved.iter().any(|e| matches!(
+        e,
+        GameEvent::StackResolved {
+            object_id,
+            outcome: StackResolutionOutcome::AllTargetsIllegal,
+        } if *object_id == copy
+    )));
+    finish(&mut r);
+    check_pt(&r, dragon, (7, 8));
+}
+
+#[test]
+fn mirrorwing_caster_controls_copies_and_creatures() {
+    let mut s = table();
+    let (dragon, bears, growth) = growth_board(&mut s, P1);
+    let other = s.add_real_card(
+        P1,
+        "Grizzly Bears",
+        Zone::Battlefield,
+        shared_card_db().unwrap(),
+    );
+    let mut r = s.build();
+    cast_growth(&mut r, growth, dragon, P1);
+    let events = pass_mirrorwing(&mut r, dragon, P1, 2, None);
+    finish_growth(&mut r, growth, dragon, bears, &events);
+    assert_sizes(&r, &[(other, 2)]);
+    check_pt(&r, dragon, (7, 8));
+}
+
+#[test]
+fn mirrorwing_excludes_the_casters_own_dragon() {
+    let mut s = table();
+    let (dragon, bears, growth) = growth_board(&mut s, P0);
+    let mut r = s.build();
+    cast_growth(&mut r, growth, dragon, P0);
+    let events = pass_mirrorwing(&mut r, dragon, P0, 2, None);
+    finish_growth(&mut r, growth, dragon, bears, &events);
+    check_pt(&r, dragon, (7, 8));
+}
+
+// CR 702.18a: Shroud rules out a member even for its controller.
+#[test]
+fn mirrorwing_skips_shroud() {
+    let db = shared_card_db().unwrap();
+    let mut s = table();
+    let (dragon, bears, growth) = growth_board(&mut s, P1);
+    let other = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let mongoose = s.add_real_card(P0, "Nimble Mongoose", Zone::Battlefield, db);
+    let mut r = s.build();
+    cast_growth(&mut r, growth, dragon, P1);
+    assert!(r.state().objects[&mongoose].has_keyword(&Keyword::Shroud));
+    let events = pass_mirrorwing(&mut r, dragon, P1, 2, None);
+    finish_growth(&mut r, growth, dragon, bears, &events);
+    assert_sizes(&r, &[(other, 2), (mongoose, 1)]);
+    check_pt(&r, dragon, (7, 8));
+}
+
+// CR 113.7a: The first trigger survives the Dragon's death.
+#[test]
+fn mirrorwing_murder_leaves_growth_trigger() {
+    let db = shared_card_db().unwrap();
+    let mut s = table();
+    s.with_mana_pool(P1, vec![mana(ManaType::Black); 3]);
+    let (dragon, bears, growth) = growth_board(&mut s, P1);
+    let other = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let murder = s.add_real_card(P1, "Murder", Zone::Hand, db);
+    let mut r = s.build();
+    cast_growth(&mut r, growth, dragon, P1);
+    let pending = r.state().stack[1].id;
+    r.pass_holding_team().unwrap();
+    assert_eq!(r.state().waiting_for, WaitingFor::Priority { player: P1 });
+    r.cast(murder).target_object(dragon).commit();
+    assert_eq!(r.state().stack.len(), 4);
+    assert_eq!(r.state().stack[2].id, murder);
+    let events = pass_mirrorwing(&mut r, dragon, P1, 2, None);
+    check_mirrorwing_copies(&r, &events, murder, P1, dragon, 1, &[other]);
+    r.resolve_top();
+    assert_eq!(r.state().objects[&other].zone, Zone::Graveyard);
+    assert_eq!(r.state().stack.back().unwrap().id, murder);
+    r.resolve_top();
+    assert_eq!(r.state().objects[&dragon].zone, Zone::Graveyard);
+    assert_eq!(r.state().stack.len(), 2);
+    assert_eq!(r.state().stack[1].id, pending);
+    assert_sizes(&r, &bears.map(|id| (id, 2)));
+    let events = pass_mirrorwing(&mut r, dragon, P1, 2, None);
+    finish_growth(&mut r, growth, dragon, bears, &events);
+}
+
+// CR 614.1a: Only the copier's Staff adds a copy.
+#[test]
+fn mirrorwing_staff_follows_the_copier() {
+    let db = shared_card_db().unwrap();
+    for owner in [P0, P1] {
+        let mut s = table();
+        let (dragon, bears, growth) = growth_board(&mut s, P1);
+        let other = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        s.add_real_card(owner, "Twinning Staff", Zone::Battlefield, db);
+        let mut r = s.build();
+        cast_growth(&mut r, growth, dragon, P1);
+        let events = pass_mirrorwing(&mut r, dragon, P1, 2, (owner == P0).then_some(P0));
+        let mut targets = bears.to_vec();
+        if owner == P0 {
+            targets.push(dragon);
+        }
+        check_mirrorwing_copies(&r, &events, growth, P0, dragon, 1, &targets);
+        finish(&mut r);
+        assert_sizes(&r, &[(bears[0], 5), (bears[1], 5), (other, 2)]);
+        check_pt(&r, dragon, if owner == P0 { (10, 11) } else { (7, 8) });
+    }
+}
+
+// CR 800.4a + CR 800.4d: The surviving trigger makes no copies for a departed caster.
+#[test]
+fn mirrorwing_caster_concedes() {
+    let db = shared_card_db().unwrap();
+    for leaves in [false, true] {
+        let mut s = GameScenario::new_n_player(3, 42);
+        s.at_phase(Phase::PreCombatMain);
+        s.with_mana_pool(P0, vec![mana(ManaType::Green)]);
+        let (dragon, bears, growth) = growth_board(&mut s, P1);
+        let other = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+        let mut r = s.build();
+        cast_growth(&mut r, growth, dragon, P1);
+        if leaves {
+            let pending = r.state().stack[1].id;
+            r.act(GameAction::Concede { player_id: P0 }).unwrap();
+            assert_eq!(r.state().stack.len(), 1);
+            assert_eq!(r.state().stack[0].id, pending);
+            let events = pass_mirrorwing(&mut r, dragon, P1, 2, None);
+            assert!(!events
+                .iter()
+                .any(|e| matches!(e, GameEvent::SpellCopied { .. })));
+            assert!(r.state().stack.is_empty());
+            finish(&mut r);
+            check_pt(&r, dragon, (4, 5));
+        } else {
+            let events = pass_mirrorwing(&mut r, dragon, P1, 3, None);
+            finish_growth(&mut r, growth, dragon, bears, &events);
+            check_pt(&r, dragon, (7, 8));
+        }
+        assert_sizes(&r, &[(other, 2)]);
+    }
+}
+
+// CR 115.9c + CR 707.10d: A member must be legal for every target position.
+#[test]
+fn mirrorwing_all_positions_require_the_same_legal_member() {
+    let db = shared_card_db().unwrap();
+    for (name, count) in [
+        ("Seeds of Strength", 3),
+        ("Agony Warp", 2),
+        ("Wing Puncture", 2),
+    ] {
+        let mut s = table();
+        let [dragon, spider, angel] = [MIRRORWING, "Giant Spider", "Serra Angel"]
+            .map(|n| s.add_real_card(P0, n, Zone::Battlefield, db));
+        let spell = s.add_real_card(P0, name, Zone::Hand, db);
+        let mut r = s.build();
+        r.cast(spell).target_objects(&vec![dragon; count]).commit();
+        assert_eq!(r.state().stack.len(), 2);
+        assert_eq!(r.state().stack[0].id, spell);
+        let events = pass_mirrorwing(&mut r, dragon, P0, 2, None);
+        let members = [angel, spider];
+        let eligible = if name == "Wing Puncture" { 1 } else { 2 };
+        check_mirrorwing_copies(&r, &events, spell, P0, dragon, count, &members[..eligible]);
+        finish(&mut r);
+        match name {
+            "Seeds of Strength" => {
+                check_pt(&r, spider, (5, 7));
+                check_pt(&r, angel, (7, 7));
+                check_pt(&r, dragon, (7, 8));
+            }
+            "Agony Warp" => {
+                check_pt(&r, spider, (-1, 1));
+                check_pt(&r, angel, (1, 1));
+                check_pt(&r, dragon, (1, 2));
+            }
+            "Wing Puncture" => {
+                assert_eq!(r.state().objects[&angel].zone, Zone::Graveyard);
+                assert_eq!(r.state().objects[&dragon].damage_marked(Reader::Outside), 4);
+                check_pt(&r, spider, (2, 4));
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+// CR 400.7: Flicker returns a new Dragon eligible for a copy.
+#[test]
+fn mirrorwing_blinked_dragon_is_a_new_member() {
+    let db = shared_card_db().unwrap();
+    let mut s = table();
+    let dragon = s.add_real_card(P0, MIRRORWING, Zone::Battlefield, db);
+    let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let island = s.add_real_card(P0, "Island", Zone::Battlefield, db);
+    let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    let flicker = s.add_real_card(P0, "Ghostly Flicker", Zone::Hand, db);
+    let mut r = s.build();
+    cast_growth(&mut r, growth, dragon, P0);
+    let before = r.state().objects[&dragon].incarnation;
+    let pending = r.state().stack[1].id;
+    r.cast(flicker).target_objects(&[dragon, island]).commit();
+    assert_eq!(r.state().stack.len(), 3);
+    assert_eq!(r.state().stack[2].id, flicker);
+    assert_eq!(
+        declared_targets_in_chain(top(&r)),
+        vec![TargetRef::Object(dragon), TargetRef::Object(island)]
+    );
+    r.resolve_top();
+    assert_ne!(r.state().objects[&dragon].incarnation, before);
+    assert_eq!(r.state().stack.len(), 2);
+    assert_eq!(r.state().stack[1].id, pending);
+    let events = pass_mirrorwing(&mut r, dragon, P0, 2, None);
+    check_mirrorwing_copies(&r, &events, growth, P0, dragon, 1, &[dragon, bear]);
+    finish(&mut r);
+    check_pt(&r, dragon, (7, 8));
+    assert_sizes(&r, &[(bear, 5)]);
 }
