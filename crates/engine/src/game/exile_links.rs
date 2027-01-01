@@ -20,6 +20,7 @@ use crate::types::game_state::{
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::resolved_commands::{ResolvedRulesCommand, ResolvedTokenBody};
+use crate::types::triggers::TriggerMode;
 use crate::types::zones::Zone;
 use crate::util::Deadline;
 use std::collections::HashMap;
@@ -1065,7 +1066,7 @@ struct CreatedTokenInstructions {
 
 struct LinkedInstruction {
     current: Effect,
-    /// How v0.155.0 and earlier serialized it: without "created with" in its filters.
+    /// How v0.156.0 and earlier serialized it: without "created with" in its filters.
     older: serde_json::Value,
 }
 
@@ -1154,7 +1155,7 @@ impl CreatedTokenInstructions {
         Some(instructions)
     }
 
-    /// Puts `saved`, as v0.155.0 and earlier wrote it, into the current form.
+    /// Puts `saved`, as v0.156.0 and earlier wrote it, into the current form.
     fn restore(&self, saved: &mut Effect) -> SavedInstruction {
         let same_kind = |linked: &LinkedInstruction| {
             std::mem::discriminant(&linked.current) == std::mem::discriminant(saved)
@@ -1365,7 +1366,11 @@ fn restore_waiting_abilities(
             },
         );
     for departure in departures {
-        for entry in &departure.trigger_entries {
+        let leaves = departure
+            .trigger_entries
+            .iter()
+            .filter(|entry| entry.definition.mode == TriggerMode::LeavesBattlefield);
+        for entry in leaves {
             let found = trigger_card(Some(&entry.occurrence), departure.printed_ref.as_ref())
                 .and_then(|card| db.get_face_by_printed_ref(card))
                 .and_then(CreatedTokenInstructions::of)
@@ -1821,7 +1826,7 @@ pub(crate) mod legacy_token_link_tests {
         ResolvedStackRemovalCommand, ResolvedTokenCreationCommand,
     };
 
-    /// Removes the "created with" property and the token links from serialized state, as v0.155.0
+    /// Removes the "created with" property and the token links from serialized state, as v0.156.0
     /// and earlier wrote it. Returns how many properties it removed.
     pub(crate) fn strip_created_with(value: &mut serde_json::Value) -> usize {
         match value {
