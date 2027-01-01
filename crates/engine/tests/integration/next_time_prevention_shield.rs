@@ -218,8 +218,7 @@ fn announce(runner: &mut GameRunner, player: PlayerId, source: ObjectId) {
 
 /// Resolve the top of the stack, or stop at the choice it asks for.
 fn resolve_top(runner: &mut GameRunner) -> Vec<GameEvent> {
-    let depth = runner.state().stack.len();
-    assert!(depth > 0, "nothing to resolve");
+    let top = runner.state().stack.back().expect("nothing to resolve").id;
     let mut events = Vec::new();
     for _ in 0..3 {
         assert!(matches!(
@@ -227,7 +226,7 @@ fn resolve_top(runner: &mut GameRunner) -> Vec<GameEvent> {
             WaitingFor::Priority { .. }
         ));
         events.extend(act(runner, GameAction::PassPriority));
-        if runner.state().stack.len() < depth
+        if runner.state().stack.iter().all(|entry| entry.id != top)
             || !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
         {
             return events;
