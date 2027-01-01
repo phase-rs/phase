@@ -235,9 +235,9 @@ const wasmMock = vi.hoisted(() => ({
   check_restorable_draft_session: vi.fn((json: string) => checkRestorableSession(json)),
   create_multiplayer_draft: vi.fn((_pool: string, _seats: string, _kind: number, _seed: number, code: string) => {
     wasmState.sessionJson = JSON.stringify({ status: "Drafting", code });
-    return viewFromSessionJson(wasmState.sessionJson);
+    return { owner: 1, view: viewFromSessionJson(wasmState.sessionJson) };
   }),
-  import_draft_session: vi.fn((json: string, difficulty: number) => {
+  import_multiplayer_session: vi.fn((json: string, difficulty: number) => {
     const fallback = () => {
       if (wasmState.inAdapterImport && wasmState.importFailure) {
         throw wasmState.importFailure;
@@ -245,9 +245,14 @@ const wasmMock = vi.hoisted(() => ({
       wasmState.sessionJson = json;
       return viewFromSessionJson(json);
     };
-    return wasmState.importHook ? wasmState.importHook(json, difficulty, fallback) : fallback();
+    return { owner: 1, view: wasmState.importHook ? wasmState.importHook(json, difficulty, fallback) : fallback() };
   }),
-  export_draft_session: vi.fn(() => {
+  // The legacy names read the same session, so a call routed to them reaches
+  // the assertion that names the route instead of failing at the mock.
+  import_draft_session: vi.fn((json: string, difficulty: number) =>
+    wasmMock.import_multiplayer_session.getMockImplementation()!(json, difficulty).view),
+  export_draft_session: vi.fn(() => wasmMock.export_multiplayer_session.getMockImplementation()!()),
+  export_multiplayer_session: vi.fn(() => {
     if (wasmState.exportFailure) throw wasmState.exportFailure;
     if (!wasmState.sessionJson) throw new Error("No active draft session");
     return wasmState.sessionJson;
@@ -359,10 +364,12 @@ vi.mock("../../adapter/p2p-draft-guest", () => ({
 }));
 
 import {
+  DRAFT_ENDING_ERROR,
   DRAFT_OFFLINE_ERROR,
   DRAFT_RECOVERY_CONNECTION_ERROR,
   DRAFT_RECOVERY_INCOMPATIBLE_ERROR,
   currentDraftOwnerGeneration,
+  currentOwnerResumeOutcome,
   useMultiplayerDraftStore,
 } from "../multiplayerDraftStore";
 import { isDraftPodSessionHeld, isHostedPodRecoveryFailureCurrent, useDraftPodStore } from "../draftPodStore";
@@ -371,9 +378,10 @@ import { DraftAdapter, drainDraftEngineOperations, withDraftEngineOperation, typ
 import { DraftPodHostAdapter } from "../../adapter/draftPodHostAdapter";
 import { P2PDraftHost } from "../../adapter/p2p-draft-host";
 import { Draft27IncompatibilityError, classifyDraft27Compatibility } from "../../adapter/draft-compatibility";
+import * as gamePersistence from "../../services/gamePersistence";
 import { draftMatchGameId, inspectActiveDraftPod, loadActiveDraftPod, saveActiveDraftPod, saveOwnedDraftHostSession } from "../../services/draftPersistence";
 import type { PersistedDraftHostSession } from "../../services/draftPersistence";
-import { ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
+import { ACTIVE_DRAFT_GUEST_KEY, ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
 import { FifoWebLocks } from "../../test/helpers/fifoWebLocks";
 
 const realImportSession = DraftAdapter.prototype.importSession;
@@ -2679,7 +2687,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
           pool: [],
           current_pack: [card0, card1, card2],
         });
-        return viewFromSessionJson(wasmState.sessionJson);
+        return { owner: 1, view: viewFromSessionJson(wasmState.sessionJson) };
       });
       await useMultiplayerDraftStore.getState().startDraft(true);
 
@@ -2723,7 +2731,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       let exportsAtRecoveredSave = -1;
       wasmState.submitPickHook = (_seat, _ids, fallback) => {
         wasmState.submitPickHook = null;
-        wasmMock.export_draft_session.mockClear();
+        wasmMock.export_multiplayer_session.mockClear();
         blockWrites = true;
         return fallback();
       };
@@ -2732,14 +2740,14 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
           throw new Error("storage offline");
         }
         if (exportsAtRecoveredSave === -1) {
-          exportsAtRecoveredSave = wasmMock.export_draft_session.mock.calls.length;
+          exportsAtRecoveredSave = wasmMock.export_multiplayer_session.mock.calls.length;
         }
         await fallback();
       };
       await expect(useMultiplayerDraftStore.getState().submitPick("card-2", "deck"))
         .resolves.toEqual({ status: "rejected", reason: "adapter" });
       await Reflect.get(host, "mutationQueue");
-      expect(wasmMock.export_draft_session).toHaveBeenCalledOnce();
+      expect(wasmMock.export_multiplayer_session).toHaveBeenCalledOnce();
       expect(useMultiplayerDraftStore.getState().view?.pool.map((c) => c.instance_id)).toEqual(["card-0", "card-1"]);
 
       blockWrites = false;
@@ -2910,6 +2918,241 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       expect(useMultiplayerDraftStore.getState()).toMatchObject(idleState);
       await vi.waitFor(async () => {
         expect((await roomResult()).destroy).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it("still reports a left pod as ending when the start that overtook its Leave waits for a recovery's installation", async () => {
+      const store = () => useMultiplayerDraftStore.getState();
+      const pod = (persistenceId: string) => ({
+        poolInput: { type: "Set" as const, data: { pools: [{ code: "TST" }], sequence: ["TST"] } }, kind: "Premier" as const,
+        podSize: 8, hostDisplayName: "Host", tournamentFormat: "Swiss" as const, podPolicy: "Competitive" as const, persistenceId,
+      });
+      await store().hostDraft(pod("pod-a"));
+      const left = structuredClone(idbState.store.get("phase-draft-host:pod-a")) as PersistedDraftHostSession;
+      const { entered, release } = holdPromotionWrite();
+      const { outcome } = recoverWith({ isCurrent: () => true });
+      await entered;
+      const leaving = store().leave(false);
+      const replacement = store().hostDraft(pod("pod-c"));
+      await leaving;
+
+      // Reach: the overtaken Leave has settled and its pod is still the installed one.
+      expect(store().hostPersistenceId).toBe("pod-a");
+      expect(currentOwnerResumeOutcome()).toBe("ending");
+      await expect(store().resumeHostedDraft({
+        config: { ...pod("pod-a"), preferredRoomCode: left.roomCode, recovery: { session: left } }, isCurrent: () => true,
+      })).resolves.toBe("ending");
+
+      release();
+      await outcome;
+      await expect(replacement).resolves.toEqual({ status: "opened" });
+      expect(store().hostPersistenceId).toBe("pod-c");
+      expect(currentOwnerResumeOutcome()).toBe("resumed");
+      await store().leave(true);
+    });
+
+    describe("a start that overtook a pod's Leave and gives up while it waits for a recovery's installation", () => {
+      const LEFT = "phase-draft-host:pod-a";
+      const store = () => useMultiplayerDraftStore.getState();
+      const pod = (persistenceId: string, signal?: AbortSignal) => ({
+        poolInput: { type: "Set" as const, data: { pools: [{ code: "TST" }], sequence: ["TST"] } }, kind: "Premier" as const,
+        podSize: 8, hostDisplayName: "Host", tournamentFormat: "Swiss" as const, podPolicy: "Competitive" as const, persistenceId, signal,
+      });
+      const STARTS = [
+        ["hostDraft", (signal: AbortSignal) => store().hostDraft(pod("pod-c", signal))],
+        ["joinDraft", (signal: AbortSignal) => store().joinDraft({ kind: "new", roomCode: "OTHER", displayName: "Guest", signal })],
+        ["joinNativeDraft", (signal: AbortSignal) => store().joinNativeDraft({
+          endpoint: "ws://127.0.0.1:9374/ws", draftCode: "OTHER", displayName: "Guest", signal,
+        })],
+      ] as const;
+      const GIVES_UP = [
+        ["is cancelled", (start: AbortController) => start.abort(), { status: "superseded" }, null],
+        ["goes offline", () => useConnectivityStore.getState().setForcedOffline(true), { status: "failed" }, DRAFT_OFFLINE_ERROR],
+      ] as const;
+      const flush = () => new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+      /** The left pod has ended. */
+      const podEnded = () => vi.waitFor(() => expect(store()).toMatchObject(idleState));
+
+      /** Holds a recovery at its second read of its record, which is before its decision to install. */
+      function holdBeforeDecision() {
+        let reached!: () => void;
+        let release!: () => void;
+        let reads = 0;
+        const entered = new Promise<void>((resolve) => { reached = resolve; });
+        const gate = new Promise<void>((resolve) => { release = registerHold(() => resolve()); });
+        idbState.getHook = async (key, fallback) => {
+          if (key === hostKey && ++reads === 2) {
+            reached();
+            await gate;
+          }
+          return fallback();
+        };
+        return { entered, release };
+      }
+
+      /** Pod A is installed, and recovery B holds its installation, by default after its decision to install. */
+      async function recoveryBesidePod(hold: () => ReturnType<typeof holdPromotionWrite> = holdPromotionWrite) {
+        await expect(store().hostDraft(pod("pod-a"))).resolves.toEqual({ status: "opened" });
+        const held = hold();
+        const { outcome } = recoverWith({ isCurrent: () => true });
+        await held.entered;
+        return { outcome, release: held.release };
+      }
+
+      afterEach(() => useConnectivityStore.getState().setForcedOffline(false));
+
+      it.each(STARTS.flatMap(([entry, start]) => GIVES_UP.map(([moment, giveUp, settled, error]) => (
+        { entry, start, moment, giveUp, settled, error }
+      ))))("finishes the Leave when a $entry $moment", async ({ start, giveUp, settled, error }) => {
+        const { outcome, release } = await recoveryBesidePod();
+        const leaving = store().leave(false);
+        const controller = new AbortController();
+        const replacement = start(controller.signal);
+        await leaving;
+        await store().startDraft();
+        // Reach: the left pod is installed and refused as closing while the start still waits.
+        expect(store()).toMatchObject({ hostPersistenceId: "pod-a", error: DRAFT_ENDING_ERROR });
+
+        giveUp(controller);
+        release();
+        await outcome;
+        await expect(replacement).resolves.toMatchObject(settled);
+        await podEnded();
+        expect(store().error).toBe(error);
+        expect(currentOwnerResumeOutcome()).toBe("resumed");
+        expect((await roomResult(0)).destroy).toHaveBeenCalledOnce();
+
+        // The recovery had landed, so the saved draft is its own, and opens. It
+        // had also retired the left pod's host, which can then delete nothing.
+        useConnectivityStore.getState().setForcedOffline(false);
+        expect(loadActiveDraftPod()?.id).toBe(recoveredHost.persistenceId);
+        expect(idbState.store.has(LEFT)).toBe(true);
+        const saved = structuredClone(idbState.store.get(hostKey)) as PersistedDraftHostSession;
+        await expect(store().resumeHostedDraft({
+          config: { ...pod(saved.persistenceId), kind: saved.kind, podSize: saved.podSize, preferredRoomCode: saved.roomCode, recovery: { session: saved } },
+          isCurrent: () => true,
+        })).resolves.toBe("resumed");
+        expect(store()).toMatchObject({ role: "host", hostPersistenceId: saved.persistenceId });
+      });
+
+      it("deletes the left pod's record when the recovery had not landed", async () => {
+        const { outcome, release } = await recoveryBesidePod(holdBeforeDecision);
+        const leaving = store().leave(false);
+        const controller = new AbortController();
+        const replacement = store().hostDraft(pod("pod-c", controller.signal));
+        await leaving;
+        controller.abort();
+        expect(currentOwnerResumeOutcome()).toBe("ending");
+        release();
+        await expect(outcome).resolves.toBe("superseded");
+        await expect(replacement).resolves.toEqual({ status: "superseded" });
+        await podEnded();
+        expect(idbState.store.has(LEFT)).toBe(false);
+        expect(idbState.store.has("phase-draft-host:pod-c")).toBe(false);
+        expect(idbState.store.has(hostKey)).toBe(true);
+      });
+
+      it("keeps the record when the overtaken Leave only set the pod down", async () => {
+        const { outcome, release } = await recoveryBesidePod(holdBeforeDecision);
+        const leaving = store().leave(true);
+        const controller = new AbortController();
+        const replacement = store().hostDraft(pod("pod-c", controller.signal));
+        await leaving;
+        controller.abort();
+        release();
+        await outcome;
+        await replacement;
+        await podEnded();
+        expect(idbState.store.has(LEFT)).toBe(true);
+      });
+
+      it("waits for the later of two starts", async () => {
+        const { outcome, release } = await recoveryBesidePod(holdBeforeDecision);
+        const leaving = store().leave(false);
+        const first = new AbortController();
+        const superseded = store().hostDraft(pod("pod-c", first.signal));
+        const replacement = store().hostDraft(pod("pod-d"));
+        await leaving;
+        first.abort();
+        release();
+        await outcome;
+        await expect(superseded).resolves.toEqual({ status: "superseded" });
+        await expect(replacement).resolves.toEqual({ status: "opened" });
+        await flush();
+        expect(store()).toMatchObject({ role: "host", hostPersistenceId: "pod-d" });
+        // The start that took the pod over ended it as its Leave asked.
+        expect(idbState.store.has(LEFT)).toBe(false);
+      });
+
+      it.each([
+        ["lets that recovery land", true],
+        ["finishes the Leave once that recovery gives up too", false],
+      ] as const)("leaves the pod to a recovery that ended the start, and %s", async (_end, lands) => {
+        const { outcome, release } = await recoveryBesidePod(holdBeforeDecision);
+        const leaving = store().leave(false);
+        const replacement = store().hostDraft(pod("pod-c"));
+        await leaving;
+        let openRoom!: () => void;
+        const gate = new Promise<void>((resolve) => { openRoom = registerHold(() => resolve()); });
+        const rooms = hostRoom.getMockImplementation()!;
+        hostRoom.mockImplementationOnce(async (...args: unknown[]) => { await gate; return rooms(...args); });
+        // It has no saved session to check, so it does not queue behind the held installation.
+        const attempt = new AbortController();
+        const later = store().resumeHostedDraft({ config: pod("recovered-d", attempt.signal), isCurrent: () => true });
+        await vi.waitFor(() => expect(hostRoom).toHaveBeenCalledTimes(3));
+        release();
+        await outcome;
+        await expect(replacement).resolves.toEqual({ status: "superseded" });
+        await flush();
+        // The start has given up, but the recovery that ended it is still to replace the pod.
+        expect(store().hostPersistenceId).toBe("pod-a");
+        expect(currentOwnerResumeOutcome()).toBe("ending");
+        if (!lands) attempt.abort();
+        openRoom();
+        await expect(later).resolves.toBe(lands ? "resumed" : "aborted");
+        await flush();
+        expect(store()).toMatchObject(lands ? { role: "host", hostPersistenceId: "recovered-d" } : idleState);
+        expect(currentOwnerResumeOutcome()).toBe("resumed");
+      });
+
+      it("finishes the Leave when the start gave up before the Leave itself settled", async () => {
+        const { outcome, release } = await recoveryBesidePod(holdBeforeDecision);
+        let endGame!: () => void;
+        const ended = new Promise<void>((resolve) => { endGame = registerHold(() => resolve()); });
+        useMultiplayerDraftStore.setState({
+          matchAdapter: { terminateGame: () => ended, dispose: vi.fn() } as never,
+          matchPairing: { type: "HumanHost", roomAdmission: { binding: {} } } as never,
+        });
+        const leaving = store().leave(false);
+        const controller = new AbortController();
+        const replacement = store().hostDraft(pod("pod-c", controller.signal));
+        controller.abort();
+        release();
+        await outcome;
+        await expect(replacement).resolves.toEqual({ status: "superseded" });
+        await flush();
+        // The Leave still waits for the game, so the pod is still closing.
+        expect(store().hostPersistenceId).toBe("pod-a");
+        expect(currentOwnerResumeOutcome()).toBe("ending");
+
+        endGame();
+        await leaving;
+        await podEnded();
+        expect(store().matchAdapter).toBeNull();
+        expect(idbState.store.has(LEFT)).toBe(false);
+      });
+
+      it("finishes a Leave that a reset cut off", async () => {
+        const { outcome, release } = await recoveryBesidePod(holdBeforeDecision);
+        const leaving = store().leave(false);
+        store().reset();
+        release();
+        await outcome;
+        await leaving;
+        await vi.waitFor(() => expect(idbState.store.has(LEFT)).toBe(false));
+        await flush();
+        expect(currentOwnerResumeOutcome()).toBe("resumed");
+        expect(store()).toMatchObject(idleState);
       });
     });
 
@@ -3141,6 +3384,771 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
     });
   });
 
+  describe("a left host whose record could not be deleted at once", () => {
+    const RECORD = "phase-draft-host:left-pod";
+    const pod = (persistenceId: string, options: { signal?: AbortSignal; preferredRoomCode?: string } = {}) => ({
+      poolInput: { type: "Set" as const, data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+      kind: "Premier" as const,
+      podSize: 8,
+      hostDisplayName: "Host",
+      tournamentFormat: "Swiss" as const,
+      podPolicy: "Competitive" as const,
+      persistenceId,
+      ...options,
+    });
+    const store = () => useMultiplayerDraftStore.getState();
+    const locatorId = () => loadActiveDraftPod()?.id ?? null;
+    /** The room of the call-th host opened. */
+    const room = async (call: number) => (await hostRoom.mock.results[call]!.value) as { destroy: ReturnType<typeof vi.fn> };
+
+    /** Opens the pod and leaves it while its record's delete is refused `refusals` times. `onLeave` runs once the Leave has begun. */
+    async function refusedLeave(refusals: number, onRefusal?: () => void, onLeave?: () => void) {
+      const route = new AbortController();
+      await expect(store().hostDraft(pod("left-pod", { signal: route.signal }))).resolves.toEqual({ status: "opened" });
+      expect(locatorId()).toBe("left-pod");
+      let left = refusals;
+      idbState.delHook = async (_key, fallback) => {
+        if (left-- > 0) {
+          onRefusal?.();
+          throw new Error("delete failed");
+        }
+        await fallback();
+      };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      // The Leave's caller hears of the failure at once.
+      const leaving = store().leave(false);
+      onLeave?.();
+      await expect(leaving).rejects.toThrow("delete failed");
+      expect(idbState.store.has(RECORD)).toBe(true);
+      expect(store().role).toBe("host");
+      return { route };
+    }
+
+    /** What a guest's command cut off by the end does to the host's result. */
+    const cutOffGuestCommand = () => {
+      const host = vi.mocked(P2PDraftHost.prototype.terminateDraft).mock.contexts[0] as P2PDraftHost;
+      (Reflect.get(host, "blockUncompensatedResult") as (reason: string) => void).call(host, "guest command cut off");
+    };
+
+    const savedRecord = (id: string) =>
+      structuredClone(idbState.store.get(`phase-draft-host:${id}`)) as PersistedDraftHostSession;
+
+    /** The public resumes of a saved pod. `retry` is the page's retry of the failure it shows, which only the pod store has. */
+    const RESUMES = [
+      ["the pod store", (_saved: PersistedDraftHostSession, retry = false) => useDraftPodStore.getState().resumeHostedPod(
+        retry ? { expectedFailure: useDraftPodStore.getState().hostRecoveryFailure! } : { entry: "host" },
+      )],
+      ["the lifecycle store", (saved: PersistedDraftHostSession) => store().resumeHostedDraft({
+        config: { ...pod(saved.persistenceId, { preferredRoomCode: saved.roomCode }), recovery: { session: saved } },
+        isCurrent: () => true,
+        routeSignal: new AbortController().signal,
+      })],
+    ] as const;
+
+    /** Holds the record's next delete once it is reached. */
+    function holdDelete() {
+      let reach!: () => void;
+      let open!: () => void;
+      const reached = new Promise<void>((resolve) => { reach = resolve; });
+      const gate = new Promise<void>((resolve) => { open = resolve; });
+      idbState.delHook = async (_key, fallback) => {
+        reach();
+        await gate;
+        await fallback();
+      };
+      return { reached, release: registerHold(open) };
+    }
+
+    /** What a Leave can be doing while its host is still installed; each entry returns what lets it delete the record. */
+    const UNFINISHED_LEAVES = [
+      ["waits for the pod's match to end", async () => {
+        await store().hostDraft(pod("left-pod"));
+        let endGame!: () => void;
+        useMultiplayerDraftStore.setState({
+          matchAdapter: { terminateGame: () => new Promise<void>((resolve) => { endGame = resolve; }), dispose: vi.fn() } as never,
+          matchPairing: { type: "HumanHost", roomAdmission: { binding: {} } } as never,
+        });
+        const leaving = store().leave(false);
+        return async () => { endGame(); await leaving; };
+      }],
+      ["deletes the record", async () => {
+        await store().hostDraft(pod("left-pod"));
+        const held = holdDelete();
+        const leaving = store().leave(false);
+        await held.reached;
+        return async () => { held.release(); await leaving; };
+      }],
+      ["was refused and the next try is due", async () => {
+        await refusedLeave(1);
+        return async () => { await vi.advanceTimersByTimeAsync(1_000); };
+      }],
+      ["was refused after it cut off a guest's command", async () => {
+        await refusedLeave(1, cutOffGuestCommand);
+        return async () => { await vi.advanceTimersByTimeAsync(1_000); };
+      }],
+      ["was refused and the next try runs", async () => {
+        await refusedLeave(1);
+        const held = holdDelete();
+        await vi.advanceTimersByTimeAsync(1_000);
+        await held.reached;
+        return async () => { held.release(); await vi.advanceTimersByTimeAsync(0); };
+      }],
+      ["was refused and another Leave runs", async () => {
+        await refusedLeave(1);
+        const held = holdDelete();
+        const leaving = store().leave(false);
+        await held.reached;
+        return async () => { held.release(); await leaving; };
+      }],
+    ] as const;
+
+    beforeEach(() => {
+      vi.spyOn(P2PDraftHost.prototype, "terminateDraft");
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it.each(["", " after it cut off a guest's command"] as const)(
+      "ends the pod once the host's own next try deletes the record%s",
+      async (cutOff) => {
+        await refusedLeave(1, cutOff ? cutOffGuestCommand : undefined);
+        // A game the pod still runs ends with it.
+        const game = { dispose: vi.fn() };
+        useMultiplayerDraftStore.setState({ matchAdapter: game as never });
+        await vi.advanceTimersByTimeAsync(1_000);
+
+        expect(idbState.store.has(RECORD)).toBe(false);
+        expect(game.dispose).toHaveBeenCalledOnce();
+        expect(locatorId()).toBeNull();
+        expect(store()).toMatchObject({ role: null, phase: "idle" });
+        expect((await room(0)).destroy).toHaveBeenCalledOnce();
+        // The ended pod has nothing left for another Leave to delete.
+        await store().leave(false);
+        expect(P2PDraftHost.prototype.terminateDraft).toHaveBeenCalledTimes(2);
+        expect(idbState.deletes.filter((key) => key === RECORD)).toHaveLength(1);
+      },
+    );
+
+    const launchCommander = () => {
+      useMultiplayerDraftStore.setState({
+        pickInteractionLocked: false,
+        seatIndex: 0,
+        view: { status: "Complete", launch_capability: "CommanderMultiplayer", seats: [{}, {}] } as never,
+      });
+      return store().launchCommanderGame(vi.fn());
+    };
+
+    it("says the pod is being closed when a Leave cuts off a draft start already under way", async () => {
+      await store().hostDraft(pod("left-pod"));
+      let cutOff!: (reason: Error) => void;
+      vi.spyOn(DraftPodHostAdapter.prototype, "startDraft").mockImplementationOnce(() => new Promise<never>((_resolve, reject) => { cutOff = reject; }));
+      const starting = store().startDraft();
+      const held = holdDelete();
+      const leaving = store().leave(false);
+      await held.reached;
+      cutOff(new Error("Draft host is closed"));
+      await starting;
+      const { error } = store();
+      held.release();
+      await leaving;
+
+      expect(error).toBe(DRAFT_ENDING_ERROR);
+      expect(store()).toMatchObject({ role: null, phase: "idle", error: null });
+    });
+
+    it("refuses a Commander launch pressed as the Leave begins", async () => {
+      let launching: Promise<void> | undefined;
+      let error: string | null = null;
+      await refusedLeave(1, undefined, () => {
+        launching = launchCommander();
+        ({ error } = store());
+      });
+      await launching;
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(error).toBe(DRAFT_ENDING_ERROR);
+      expect(hostRoom).toHaveBeenCalledOnce();
+      expect(store()).toMatchObject({ role: null, phase: "idle", error: null });
+    });
+
+    it("tears the pod down once however many Leaves were refused before a try deletes the record", async () => {
+      const dispose = vi.spyOn(DraftPodHostAdapter.prototype, "dispose");
+      await refusedLeave(2);
+      await expect(store().leave(false)).rejects.toThrow("delete failed");
+      expect(dispose).toHaveBeenCalledTimes(2);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(idbState.store.has(RECORD)).toBe(false);
+      expect(store()).toMatchObject({ role: null, phase: "idle" });
+      expect(locatorId()).toBeNull();
+      expect(dispose).toHaveBeenCalledTimes(3);
+    });
+
+    it("lets a second Leave that deletes the record end the pod itself", async () => {
+      const dispose = vi.spyOn(DraftPodHostAdapter.prototype, "dispose");
+      await refusedLeave(1);
+      const { interactionGeneration } = store();
+
+      await store().leave(false);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(idbState.store.has(RECORD)).toBe(false);
+      expect(store()).toMatchObject({ role: null, phase: "idle" });
+      expect(locatorId()).toBeNull();
+      expect(dispose).toHaveBeenCalledTimes(2);
+      // The Leave ran to its own end instead of being superseded by the first one's outcome.
+      expect(store().interactionGeneration).toBeGreaterThan(interactionGeneration);
+    });
+
+    it("clears the locator of a pod whose page was left before the next try", async () => {
+      const { route } = await refusedLeave(1);
+      route.abort();
+      await vi.advanceTimersByTimeAsync(0);
+      // Antecedent: the page's end set the pod down and kept its recovery.
+      expect(store().role).toBeNull();
+      expect(locatorId()).toBe("left-pod");
+
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(idbState.store.has(RECORD)).toBe(false);
+      expect(locatorId()).toBeNull();
+    });
+
+    it("leaves a pod opened since then alone when the next try deletes the record", async () => {
+      await refusedLeave(1);
+      await expect(store().hostDraft(pod("next-pod"))).resolves.toEqual({ status: "opened" });
+      const locator = localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+      const record = JSON.stringify(idbState.store.get("phase-draft-host:next-pod"));
+      expect(idbState.store.has(RECORD)).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(idbState.store.has(RECORD)).toBe(false);
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(locator);
+      expect(JSON.stringify(idbState.store.get("phase-draft-host:next-pod"))).toBe(record);
+      expect(store()).toMatchObject({ role: "host", phase: "lobby", hostPersistenceId: "next-pod" });
+      expect((await room(1)).destroy).not.toHaveBeenCalled();
+    });
+
+    it("does not disturb a pod being opened when the next try deletes the record", async () => {
+      await refusedLeave(1);
+      let reads = 0;
+      idbState.getHook = async (key, fallback) => {
+        // The second read is the installation's own, after it read the stored locator.
+        if (key === "phase-draft-host:next-pod" && ++reads === 2) {
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(idbState.store.has(RECORD)).toBe(false);
+        }
+        return fallback();
+      };
+
+      await expect(store().hostDraft(pod("next-pod"))).resolves.toEqual({ status: "opened" });
+
+      expect(reads).toBeGreaterThanOrEqual(2);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(locatorId()).toBe("next-pod");
+      expect(store()).toMatchObject({ role: "host", phase: "lobby", hostPersistenceId: "next-pod" });
+      expect((await room(1)).destroy).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a try deletes the record", 1, 0, 2],
+      ["every try has failed", Number.POSITIVE_INFINITY, 60_000, 7],
+    ] as const)("does not end a guest seat's resume beside the pod when %s", async (_when, refusals, before, tries) => {
+      joinRoom.mockResolvedValue({
+        conn: { peer: "phase2-HACKS" },
+        peer: { id: "guest-peer", destroy: vi.fn() },
+        closeConn: vi.fn(),
+        destroyPeer: vi.fn(),
+      });
+      const seat = {
+        roomCode: "HACKS", displayName: "Guest", hostPeerId: "phase2-HACKS", capabilityId: "seat", timestamp: Date.now(),
+      };
+      localStorage.setItem(ACTIVE_DRAFT_GUEST_KEY, JSON.stringify(seat));
+      idbState.store.set("phase-draft-guest:phase2-HACKS", { ...seat, draftToken: "token", draftCode: "", seatIndex: 1 });
+      await refusedLeave(refusals);
+      await vi.advanceTimersByTimeAsync(before);
+      expect(store().role).toBe("host");
+      idbState.getHook = async (key, fallback) => {
+        if (key === "phase-draft-guest:phase2-HACKS") {
+          idbState.getHook = null;
+          // The pod's outcome settles while the resume reads its seat.
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+        return fallback();
+      };
+
+      await expect(store().resumeDraft()).resolves.toBe("resumed");
+
+      expect(P2PDraftHost.prototype.terminateDraft).toHaveBeenCalledTimes(tries);
+      expect(store()).toMatchObject({ role: "guest", phase: "lobby" });
+      expect((await room(0)).destroy).toHaveBeenCalledOnce();
+    });
+
+    it.each(["", " after it cut off a guest's command"] as const)(
+      "lets the pod be opened again on the same page once every try has failed%s",
+      async (cutOff) => {
+        await refusedLeave(Number.POSITIVE_INFINITY, cutOff ? cutOffGuestCommand : undefined);
+        await vi.advanceTimersByTimeAsync(60_000);
+        // Antecedent: a try is still due, so the pod is still the left one.
+        expect(store().role).toBe("host");
+
+        await vi.advanceTimersByTimeAsync(1_000);
+        vi.useRealTimers();
+
+        expect(store()).toMatchObject({ role: null, phase: "idle" });
+        expect((await room(0)).destroy).toHaveBeenCalledOnce();
+        const saved = idbState.store.get(RECORD) as PersistedDraftHostSession;
+        expect(loadActiveDraftPod()).toMatchObject({ id: "left-pod", roomCode: saved.roomCode });
+        await expect(store().resumeHostedDraft({
+          config: { ...pod("left-pod", { preferredRoomCode: saved.roomCode }), recovery: { session: saved } },
+          isCurrent: () => true,
+          routeSignal: new AbortController().signal,
+        })).resolves.toBe("resumed");
+        expect(hostRoom).toHaveBeenCalledTimes(2);
+        expect(store()).toMatchObject({ role: "host", phase: "lobby", roomCode: saved.roomCode });
+      },
+    );
+
+    it.each(RESUMES.flatMap(([entry, resume]) => UNFINISHED_LEAVES.map(([moment, begin]) => ({ entry, resume, moment, begin }))))(
+      "does not report the pod resumed through $entry while its Leave $moment",
+      async ({ entry, resume, begin }) => {
+        const finish = await begin();
+        const saved = savedRecord("left-pod");
+        const during = { outcome: await resume(saved), role: store().role };
+        // The end is let through before anything is compared, so a failure here
+        // leaves no left pod to the next case.
+        await finish();
+        vi.useRealTimers();
+
+        expect(during).toEqual({ outcome: "ending", role: "host" });
+        expect(idbState.store.has(RECORD)).toBe(false);
+        expect(store()).toMatchObject({ role: null, phase: "idle" });
+        expect(locatorId()).toBeNull();
+        // The ended pod is gone for a later resume too.
+        await expect(resume(saved)).resolves.toBe(entry === "the pod store" ? "absent" : "initializationFailure");
+        expect(store().role).toBeNull();
+      },
+    );
+
+    it.each(RESUMES)("opens the kept record again through %s once the last try has failed", async (_entry, resume) => {
+      await refusedLeave(Number.POSITIVE_INFINITY);
+      await vi.advanceTimersByTimeAsync(60_000);
+      const saved = savedRecord("left-pod");
+      const during = await resume(saved);
+      await vi.advanceTimersByTimeAsync(1_000);
+      vi.useRealTimers();
+
+      expect(during).toBe("ending");
+      await expect(resume(saved, true)).resolves.toBe("resumed");
+      expect(hostRoom).toHaveBeenCalledTimes(2);
+      expect(store()).toMatchObject({ role: "host", phase: "lobby", roomCode: saved.roomCode });
+      expect(locatorId()).toBe("left-pod");
+      // The opened pod is an ordinary one again.
+      await expect(resume(saved)).resolves.toBe("resumed");
+      expect(hostRoom).toHaveBeenCalledTimes(2);
+    });
+
+    it("does not report the pod resumed while its last failed try ends it", async () => {
+      await refusedLeave(Number.POSITIVE_INFINITY);
+      const refuse = idbState.delHook!;
+      const reported = new Set<string>();
+      idbState.delHook = (key, fallback) => {
+        void (async () => {
+          for (let turn = 0; turn < 200 && store().role === "host"; turn++) {
+            reported.add(currentOwnerResumeOutcome());
+            await Promise.resolve();
+          }
+        })();
+        return refuse(key, fallback);
+      };
+      await vi.advanceTimersByTimeAsync(61_000);
+
+      expect(store().role).toBeNull();
+      expect([...reported]).toEqual(["ending"]);
+    });
+
+    /** What a refused Leave can be doing when its pod's page is left; each entry leaves the page and never deletes the record. */
+    const LEFT_PAGES = [
+      ["waits for the next try", async () => {
+        const { route } = await refusedLeave(Number.POSITIVE_INFINITY);
+        route.abort();
+      }],
+      ["waits for the next try after it cut off a guest's command", async () => {
+        const { route } = await refusedLeave(Number.POSITIVE_INFINITY, cutOffGuestCommand);
+        route.abort();
+      }],
+      ["makes its first try", async () => {
+        const route = new AbortController();
+        await store().hostDraft(pod("left-pod", { signal: route.signal }));
+        idbState.delHook = async () => { throw new Error("delete failed"); };
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        void store().leave(false).catch(() => undefined);
+        await vi.waitFor(() => { expect(P2PDraftHost.prototype.terminateDraft).toHaveBeenCalledOnce(); });
+        route.abort();
+      }],
+    ] as const;
+
+    it.each(RESUMES.flatMap(([entry, resume]) => LEFT_PAGES.map(([moment, leavePage]) => ({ entry, resume, moment, leavePage }))))(
+      "reports the end through $entry when the page was left while the Leave $moment, and opens the kept record afterwards",
+      async ({ resume, leavePage }) => {
+        await leavePage();
+        const saved = savedRecord("left-pod");
+        const { role } = store();
+        const during = [await resume(saved)];
+        await vi.advanceTimersByTimeAsync(60_000);
+        during.push(await resume(saved));
+        const rooms = hostRoom.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(1_000);
+        vi.useRealTimers();
+
+        expect(role).toBeNull();
+        expect(during).toEqual(["ending", "ending"]);
+        expect(rooms).toBe(1);
+        await expect(resume(saved, true)).resolves.toBe("resumed");
+        expect(store()).toMatchObject({ role: "host", phase: "lobby", roomCode: saved.roomCode });
+      },
+    );
+
+    it("drops the shown end of a pod whose page was left once a later try deletes the record", async () => {
+      const { route } = await refusedLeave(1);
+      route.abort();
+      const pods = useDraftPodStore.getState;
+      const during = await pods().resumeHostedPod({ entry: "host" });
+      const shown = pods().hostRecoveryFailure;
+      await vi.advanceTimersByTimeAsync(1_000);
+      vi.useRealTimers();
+
+      expect(during).toBe("ending");
+      expect(shown).toMatchObject({ kind: "ending" });
+      expect(idbState.store.has(RECORD)).toBe(false);
+      expect(locatorId()).toBeNull();
+      await vi.waitFor(() => { expect(pods().hostRecoveryFailure).toBeNull(); });
+      expect(pods().configError).toBeNull();
+    });
+
+    it.each(RESUMES)("does not report a pod being set down as resumed through %s, and opens it afterwards", async (_entry, resume) => {
+      await store().hostDraft(pod("left-pod"));
+      const saved = savedRecord("left-pod");
+      let settle!: () => void;
+      const closed = new Promise<void>((resolve) => { settle = registerHold(() => resolve()); });
+      const dispose = P2PDraftHost.prototype.dispose;
+      const closing = vi.spyOn(P2PDraftHost.prototype, "dispose").mockImplementationOnce(async function (this: P2PDraftHost) {
+        await dispose.call(this);
+        await closed;
+      });
+      const leaving = store().leave(true);
+      await vi.waitFor(() => { expect(closing).toHaveBeenCalledOnce(); });
+      const during = await resume(saved);
+      settle();
+      await leaving;
+
+      expect(during).toBe("ending");
+      expect(store()).toMatchObject({ role: null, phase: "idle" });
+      await expect(resume(saved)).resolves.toBe("resumed");
+      expect(hostRoom).toHaveBeenCalledTimes(2);
+    });
+
+    /** A pairing whose reserved room this host opens. */
+    function hostedMatch(matchId: string) {
+      const binding = { podId: "left-pod", matchId, round: 1, sessionKey: "s", lease: "l", nonce: "n", revision: 0, matchAuthoritySeat: 0 };
+      const deck = { main_deck: [], sideboard: [], commander: [] };
+      return {
+        type: "HumanHost" as const, matchId, round: 1, localSeat: 0, opponentSeat: 1, matchRoomCode: "MATCH",
+        matchHostPeerId: "phase2-MATCH", opponentName: "Opponent", matchConfig: { match_type: "Bo1" as const }, binding,
+        deckPayload: { player: deck, opponent: deck, ai_decks: [] },
+        roomAdmission: {
+          binding: {
+            route: "OrdinaryLimited" as const, match: binding, roomCode: "MATCH", lifetime: crypto.randomUUID(), minimumDeckSize: 40,
+            hostEndpoint: { roomId: `draft-endpoint-${crypto.randomUUID()}`, proofKey: crypto.randomUUID() },
+            gameToPod: [0, 1] as [number, number], podToGame: { 0: 0 as const, 1: 1 as const },
+          },
+          guestVerifier: crypto.randomUUID(),
+          registrations: [null, null] as [null, null],
+        },
+      };
+    }
+
+    /** `UNFINISHED_LEAVES`, and a Leave whose host's own end has not begun and which no running game shows. */
+    const CLOSING_PODS = [
+      ...UNFINISHED_LEAVES,
+      ["waits for an earlier match start to end", async () => {
+        await store().hostDraft(pod("left-pod"));
+        // A saved room needs no new deck, which the faked engine could not prepare.
+        vi.spyOn(gamePersistence, "loadDraftRoomHostSessionStrict").mockResolvedValueOnce({} as never);
+        // Imported as the store does, which loads it only now.
+        const { P2PHostAdapter } = await import("../../adapter/p2p-adapter");
+        let endStart!: () => void;
+        const parked = vi.spyOn(P2PHostAdapter.prototype, "initialize").mockImplementationOnce(() => new Promise<void>((resolve) => {
+          endStart = registerHold(() => resolve());
+        }));
+        let endGame!: () => void;
+        const terminated = vi.spyOn(P2PHostAdapter.prototype, "terminateGame").mockImplementationOnce(() => new Promise<void>((resolve) => {
+          endGame = registerHold(() => resolve());
+        }));
+        useMultiplayerDraftStore.setState({ phase: "matchInProgress", seatIndex: 0, matchPairing: hostedMatch("r1-t0") });
+        const starting = store().startMatch();
+        await vi.waitFor(() => { expect(parked).toHaveBeenCalledOnce(); });
+        const leaving = store().leave(false);
+        expect(terminated).toHaveBeenCalledOnce();
+        endStart();
+        await starting;
+        return async () => { endGame(); await leaving; };
+      }],
+    ] as const;
+
+    /** Every way to start a draft or a game on an installed host, with what a refusal answers. */
+    const STARTS = [
+      ["startDraft", undefined],
+      ["launchCommanderGame", undefined],
+      ["startMatch", null],
+      ["recoverDraftMatch", { status: "unavailable" }],
+    ] as const;
+
+    it.each(STARTS.flatMap(([entry, refused]) => CLOSING_PODS.map(([moment, leavePod]) => ({ entry, refused, moment, leavePod }))))(
+      "starts nothing through $entry while the Leave $moment, and says the pod is being closed",
+      async ({ entry, refused, leavePod }) => {
+        const finish = await leavePod();
+        const launch = hostedMatch("r1-t1");
+        const route = new AbortController();
+        const starts = {
+          startDraft: () => store().startDraft(),
+          startMatch: () => store().startMatch(route.signal),
+          recoverDraftMatch: () => store().recoverDraftMatch(draftMatchGameId(launch), route.signal),
+          launchCommanderGame: launchCommander,
+        };
+        if (entry === "startMatch" || entry === "recoverDraftMatch") {
+          useMultiplayerDraftStore.setState({ phase: "matchInProgress", seatIndex: 0, matchPairing: launch });
+        }
+        const drafts = vi.spyOn(P2PDraftHost.prototype, "startDraft");
+        const opened = hostRoom.mock.calls.length;
+        let answer: unknown = "none yet";
+        const opening = starts[entry]().then((value: unknown) => { answer = value; }, (reason: unknown) => { answer = reason; });
+        // Polled off the clock, which the Leave's next try waits on.
+        for (let turn = 0; turn < 2_000 && answer === "none yet" && hostRoom.mock.calls.length === opened; turn++) {
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+        const during = { answer, rooms: hostRoom.mock.calls.length - opened, drafts: drafts.mock.calls.length, error: store().error };
+        route.abort();
+        await finish();
+        await opening;
+
+        expect(during).toEqual({ answer: refused, rooms: 0, drafts: 0, error: DRAFT_ENDING_ERROR });
+        expect(store()).toMatchObject({ role: null, phase: "idle", error: null });
+      },
+    );
+
+    it("still dials another seat's match from its game page while a refused Leave tries again", async () => {
+      joinRoom.mockResolvedValue({
+        conn: { peer: "phase2-HACKS" },
+        peer: { id: "guest-peer", destroy: vi.fn() },
+        closeConn: vi.fn(),
+        destroyPeer: vi.fn(),
+      });
+      const seat = {
+        roomCode: "HACKS", displayName: "Guest", hostPeerId: "phase2-HACKS", capabilityId: "seat", timestamp: Date.now(),
+      };
+      localStorage.setItem(ACTIVE_DRAFT_GUEST_KEY, JSON.stringify(seat));
+      idbState.store.set("phase-draft-guest:phase2-HACKS", { ...seat, draftToken: "token", draftCode: "", seatIndex: 1 });
+      await refusedLeave(1);
+      // Antecedent: the installed pod is the left one, and it is still being closed.
+      expect(currentOwnerResumeOutcome()).toBe("ending");
+      const route = new AbortController();
+
+      const recovering = store().recoverDraftMatch("draft-match-other", route.signal);
+      // Polled off the clock, which the Leave's next try waits on.
+      for (const limit = performance.now() + 2_000; store().role !== "guest" && performance.now() < limit;) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      const during = { role: store().role, error: store().error, dials: joinRoom.mock.calls.length };
+      route.abort();
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      await expect(recovering).resolves.toEqual({ status: "unavailable" });
+      expect(during).toEqual({ role: "guest", error: null, dials: 1 });
+      expect(idbState.store.has(RECORD)).toBe(false);
+    });
+
+    it("drops the shown end of a pod left twice only once its locator is gone too", async () => {
+      const { route } = await refusedLeave(2);
+      await expect(store().leave(false)).rejects.toThrow("delete failed");
+      route.abort();
+      const pods = useDraftPodStore.getState;
+      const during = await pods().resumeHostedPod({ entry: "host" });
+      const shown = pods().hostRecoveryFailure;
+      // The first Leave carries the outcome out, and its teardown takes a while.
+      let finish!: () => void;
+      const held = new Promise<void>((resolve) => { finish = registerHold(() => resolve()); });
+      const dispose = DraftPodHostAdapter.prototype.dispose;
+      vi.spyOn(DraftPodHostAdapter.prototype, "dispose").mockImplementationOnce(async function (this: DraftPodHostAdapter, options) {
+        await dispose.call(this, options);
+        await held;
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      const locatorBefore = locatorId();
+      finish();
+      vi.useRealTimers();
+
+      expect(during).toBe("ending");
+      expect(shown).toMatchObject({ kind: "ending" });
+      expect(idbState.store.has(RECORD)).toBe(false);
+      expect(locatorBefore).toBe("left-pod");
+      await vi.waitFor(() => { expect(locatorId()).toBeNull(); });
+      await vi.waitFor(() => { expect(pods().hostRecoveryFailure).toBeNull(); });
+    });
+
+    it.each(RESUMES)("reports the end through %s when it waited, its page left, for the first try to be refused", async (_entry, resume) => {
+      const route = new AbortController();
+      await store().hostDraft(pod("left-pod", { signal: route.signal }));
+      let reach!: () => void;
+      let refuse!: () => void;
+      const reached = new Promise<void>((resolve) => { reach = resolve; });
+      const refused = new Promise<void>((resolve) => { refuse = registerHold(() => resolve()); });
+      idbState.delHook = async () => {
+        reach();
+        await refused;
+        throw new Error("delete failed");
+      };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const leaving = store().leave(false).catch(() => undefined);
+      await reached;
+      route.abort();
+      let answered = false;
+      const waiting = resume(savedRecord("left-pod")).finally(() => { answered = true; });
+      await vi.advanceTimersByTimeAsync(0);
+      const early = answered;
+      refuse();
+      const during = await waiting;
+      await leaving;
+      // Every try fails, so no left pod reaches the next case.
+      await vi.advanceTimersByTimeAsync(61_000);
+      vi.useRealTimers();
+
+      expect(early).toBe(false);
+      expect(during).toBe("ending");
+      expect(hostRoom).toHaveBeenCalledOnce();
+    });
+
+    it("keeps the shown end of a pod whose page was left, with its retry, once the last try has failed", async () => {
+      const { route } = await refusedLeave(Number.POSITIVE_INFINITY);
+      route.abort();
+      const pods = useDraftPodStore.getState;
+      const during = await pods().resumeHostedPod({ entry: "host" });
+      const shown = pods().hostRecoveryFailure;
+      await vi.advanceTimersByTimeAsync(61_000);
+      vi.useRealTimers();
+
+      expect(during).toBe("ending");
+      expect(shown).toMatchObject({ kind: "ending" });
+      expect(pods().hostRecoveryFailure).toBe(shown);
+      await expect(pods().resumeHostedPod({ expectedFailure: shown! })).resolves.toBe("resumed");
+    });
+
+    it("leaves a newer failure shown when the end that an earlier resume reported is over", async () => {
+      const { route } = await refusedLeave(Number.POSITIVE_INFINITY);
+      route.abort();
+      const pods = useDraftPodStore.getState;
+      const during = await pods().resumeHostedPod({ entry: "host" });
+      idbState.getHook = async () => { throw new Error("read failed"); };
+      const next = await pods().resumeHostedPod({ entry: "host" });
+      idbState.getHook = null;
+      const shown = pods().hostRecoveryFailure;
+      await vi.advanceTimersByTimeAsync(61_000);
+      vi.useRealTimers();
+
+      expect([during, next]).toEqual(["ending", "readFailure"]);
+      expect(shown).toMatchObject({ kind: "readFailure" });
+      expect(pods().hostRecoveryFailure).toBe(shown);
+    });
+
+    it("lets a second Leave that was still waiting at the last failed try report that the record was kept", async () => {
+      await refusedLeave(Number.POSITIVE_INFINITY);
+      await vi.advanceTimersByTimeAsync(60_000);
+      let endGame!: () => void;
+      const terminateGame = vi.fn(() => new Promise<void>((resolve) => { endGame = resolve; }));
+      useMultiplayerDraftStore.setState({
+        matchAdapter: { terminateGame, dispose: vi.fn() } as never,
+        matchPairing: { type: "HumanHost", roomAdmission: { binding: {} } } as never,
+      });
+      // It first ends the match the pod still plays, and the last try fails meanwhile.
+      const second = store().leave(false).then(() => "left", (error: Error) => error.message);
+      expect(terminateGame).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1_000);
+      endGame();
+
+      await expect(second).resolves.toBe("Persistent draft host lacks storage rights");
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(store()).toMatchObject({ role: null, phase: "idle" });
+      expect((await room(0)).destroy).toHaveBeenCalledOnce();
+      expect(idbState.store.has(RECORD)).toBe(true);
+      expect(locatorId()).toBe("left-pod");
+    });
+
+    it("says the pod is being closed while a refused Leave tries again, and no longer once another tab took the record", async () => {
+      // Its record stays blocked in this tab, so no other case may use this id.
+      const record = "phase-draft-host:retaken-pod";
+      await expect(store().hostDraft(pod("retaken-pod"))).resolves.toEqual({ status: "opened" });
+      idbState.delHook = async () => { throw new Error("delete failed"); };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      const leaving = store().leave(false);
+      const refused = expect(leaving).rejects.toThrow("delete failed");
+      await store().launchCommanderGame(vi.fn());
+      await refused;
+      // The host still tries, so a start stays refused and its message stays true.
+      expect(currentOwnerResumeOutcome()).toBe("ending");
+      expect(store().error).toBe(DRAFT_ENDING_ERROR);
+
+      idbState.delHook = null;
+      idbState.store.set(record, { ...(idbState.store.get(record) as PersistedDraftHostSession), generation: 99 });
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(store().role).toBe("host");
+      expect(currentOwnerResumeOutcome()).toBe("initializationFailure");
+      expect(store().error).toBeNull();
+      await store().leave(false);
+    });
+
+    it("keeps a pod whose record another tab took as its refused Leave left it", async () => {
+      // Its record stays blocked in this tab, so no other case may use this id.
+      const record = "phase-draft-host:taken-pod";
+      await expect(store().hostDraft(pod("taken-pod"))).resolves.toEqual({ status: "opened" });
+      const taken = { ...(idbState.store.get(record) as PersistedDraftHostSession), generation: 99 };
+      idbState.store.set(record, taken);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+      const leaving = store().leave(false);
+      await Promise.all([
+        expect(leaving).rejects.toThrow("changed since it was last committed"),
+        store().startMatchAttempt().then(() => store().launchCommanderGame(vi.fn())).then(() => {
+          // Reach: a start pressed during the Leave was told the pod is closing.
+          expect(store().error).toBe(DRAFT_ENDING_ERROR);
+        }),
+      ]);
+      // The pod stays, so the message does not.
+      expect(store().error).toBeNull();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(store().error).toBeNull();
+
+      expect(P2PDraftHost.prototype.terminateDraft).toHaveBeenCalledOnce();
+      expect(idbState.store.get(record)).toEqual(taken);
+      expect(locatorId()).toBe("taken-pod");
+      expect(store().role).toBe("host");
+      for (const [, resume] of RESUMES) {
+        await expect(resume(savedRecord("taken-pod"))).resolves.toBe("initializationFailure");
+      }
+      // The next Leave only sets the pod down.
+      await store().leave(false);
+      expect(store().role).toBeNull();
+      expect(idbState.store.get(record)).toEqual(taken);
+      expect(locatorId()).toBe("taken-pod");
+    });
+  });
+
   describe("a host whose publication gate is shut", () => {
     const pairing = {
       round: 2, table: 0, seat_a: 0, name_a: "Host", seat_b: 1, name_b: "Guest", match_id: "m-owed",
@@ -3161,7 +4169,7 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       expect(opened).toMatchObject({ status: "opened" });
       wasmMock.create_multiplayer_draft.mockImplementationOnce(() => {
         wasmState.sessionJson = JSON.stringify({ status: "Drafting", pool: [], current_pack: [] });
-        return viewFromSessionJson(wasmState.sessionJson);
+        return { owner: 1, view: viewFromSessionJson(wasmState.sessionJson) };
       });
       await useMultiplayerDraftStore.getState().startDraft(true);
       const hostAdapter = initialized.mock.contexts[0] as DraftPodHostAdapter;

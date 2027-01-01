@@ -1,11 +1,7 @@
 //! Real-card engine witnesses for "face a dilemma". `face_a_dilemma` covers
-//! ordinary casts, activations, triggers, and stack copies. Here a random
-//! modal trigger's dilemma observers are placed above the whole original
-//! trigger batch (CR 603.3b).
-//!
-//! These witnesses do not establish whole-card support: the six dilemma
-//! observers remain marked unsupported until casting a fresh modal card copy
-//! announces modes (CR 707.12 + CR 601.2b).
+//! ordinary casts, activations, triggers, stack copies, and cast copies of
+//! cards. Here a random modal trigger's dilemma observers are placed above the
+//! whole original trigger batch (CR 603.3b).
 
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
@@ -304,19 +300,15 @@ fn cast_targeting_leaving_the_stack_below(
     panic!("the response spell did not resolve within the window budget");
 }
 
-/// Open-defect witness for `jett reno, problem solver` (`Misparse:other`):
 /// CR 608.2h and the card's 2026-10-07 ruling ("If she's not on the battlefield
-/// at that time, use her power as she last existed on the battlefield") require
-/// the power check to read last-known information after she leaves. P0 attacks
-/// with the printed 1/2 Jett so her tap trigger is on the stack, casts Giant
-/// Growth on her (+3/+3, now power 4) and resolves it, then returns her to hand
-/// with Unsummon and resolves it, and finally lets the trigger resolve. She
-/// should draw: her last battlefield power was 4. The engine instead reads the
-/// trigger-time power (1) and surveils. This row keeps the coverage witness but
-/// asserts only the outcome-neutral floor (exactly one of draw / surveil
-/// happened), so the last-known-information fix does not break it.
+/// at that time, use her power as she last existed on the battlefield"): P0
+/// attacks with the printed 1/2 Jett so her tap trigger is on the stack, casts
+/// Giant Growth on her (+3/+3, now power 4) and resolves it, then returns her to
+/// hand with Unsummon and resolves it, and finally lets the trigger resolve. Her
+/// last battlefield power was 4, so she draws; neither her power when the
+/// ability triggered (1) nor the card in hand's (1) counts.
 #[test]
-fn jett_reno_leaving_after_a_pump_resolves_to_one_outcome() {
+fn jett_reno_leaving_after_a_pump_draws() {
     let Some(db) = shared_card_db() else {
         return;
     };
@@ -385,60 +377,22 @@ fn jett_reno_leaving_after_a_pump_resolves_to_one_outcome() {
         }
     }
     assert!(runner.state().stack.is_empty(), "the stack settled");
-    // CR 608.2h: Jett's power as she last existed on the battlefield (4) selects
-    // the draw; the engine currently reads trigger-time power (1) and surveils
-    // instead (the typed `other` gap row below records it). Only the shared
-    // floor is asserted so fixing the quantity does not break this row: exactly
-    // one of the two outcomes happened, for P0.
-    let surveilled = surveils == vec![(P0, 1)];
-    let drew = hand_len(&runner, P0) == hand_before + 1;
-    assert!(
-        surveilled ^ drew,
-        "the trigger resolved to exactly one outcome (surveil {surveils:?}, drew {drew})"
-    );
+    assert!(surveils.is_empty(), "no surveil: {surveils:?}");
+    assert_eq!(hand_len(&runner, P0), hand_before + 1, "she draws a card");
 }
 
-/// All nine printed "face a dilemma" cards report `Misparse:other`. The six
-/// observers miss the dilemma when a fresh modal card copy is cast without
-/// announcing modes (CR 707.12 + CR 601.2b). Captain Benjamin Sisko's activated
-/// ability and The Caretaker's resolution cast miss the prototype option
-/// (CR 719.3a + CR 702.160a). Jett Reno, Problem Solver reads trigger-time
-/// power instead of last-known power after she leaves (CR 608.2h). Palantír
-/// of Orthanc (`wrong_object`) is the reach-guard marked face and Grizzly Bears
-/// the unmarked control.
+/// Captain Benjamin Sisko and The Caretaker still report `Misparse:other`: the
+/// free casts they offer miss the prototype option (CR 719.3a + CR 702.160a).
+/// The seven "whenever you face a dilemma" cards report none; their rows are
+/// guarded by `dilemma_card_census_rows_are_retired`.
 #[test]
-fn all_nine_dilemma_class_cards_report_a_gap() {
+fn the_two_dilemma_cards_with_free_casts_report_a_gap() {
     let db = CardDatabase::from_integration_fixture().expect("integration fixture loads");
-    let gaps_of = |name: &str| {
-        card_face_gaps(
-            db.get_face_by_name(name)
-                .unwrap_or_else(|| panic!("{name} is in the integration fixture")),
-        )
-    };
-
-    assert_eq!(
-        gaps_of("Palantír of Orthanc"),
-        vec!["Misparse:wrong_object".to_string()],
-        "reach-guard: a marked face reports its typed gap"
-    );
-    assert!(gaps_of("Grizzly Bears").is_empty(), "unmarked control");
-
-    for name in [
-        "Captain Benjamin Sisko",
-        "The Caretaker",
-        "Jett Reno, Problem Solver",
-        "Elim Garak, Simple Tailor",
-        "Gabriel Lorca, Mirror Menace",
-        "Melkotian Adjudicator",
-        "Obsidian Order Operative",
-        "Seven of Nine",
-        "Tell Me What You See",
-    ] {
-        assert_eq!(
-            gaps_of(name),
-            vec!["Misparse:other".to_string()],
-            "{name} reports its typed gap"
-        );
+    for name in ["Captain Benjamin Sisko", "The Caretaker"] {
+        let face = db
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("{name} is in the integration fixture"));
+        assert_eq!(card_face_gaps(face), ["Misparse:other"], "{name}");
     }
 }
 
