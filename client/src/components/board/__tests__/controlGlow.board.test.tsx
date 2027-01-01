@@ -349,14 +349,14 @@ describe("mutate", () => {
   const gemrazerUnder = bear.params({ keywords: ["Reach", "Trample"] });
 
   it.each([
-    { kind: "on top", host: bear, merged: gemrazer },
-    { kind: "underneath", host: bear, merged: gemrazerUnder },
+    { kind: "on top", host: bear, merged: gemrazer, caster: 0 },
+    { kind: "underneath", host: bear, merged: gemrazerUnder, caster: 0 },
     // CR 702.140a: the spell mutates only onto a creature its caster owns.
-    { kind: "onto an opponent's creature", host: bear.ownedBy(1), merged: gemrazer.ownedBy(1) },
-  ])("glows gold $kind", ({ host, merged }) => {
+    { kind: "on an opponent's merge", host: bear.ownedBy(1), merged: gemrazer.ownedBy(1), caster: 1 },
+  ])("glows gold $kind", ({ host, merged, caster }) => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
     show(board(host).build());
-    publish(board(merged).build(), [merge]);
+    publish(board(merged).build(), [{ type: "Mutated", data: { merged_id: 1, merging_id: 30, controller: caster } }]);
     expect(glow()?.parentElement).toBe(tile());
     expect(glow()).toHaveStyle({ color: "#ffd66e", animationDuration: "900ms" });
     act(() => vi.advanceTimersByTime(899));
