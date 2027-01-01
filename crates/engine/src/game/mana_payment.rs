@@ -8704,6 +8704,7 @@ mod tests {
                         toluz,
                         &cost,
                         None,
+                        0,
                         &mut events,
                     );
                     let work = take_hybrid_work();

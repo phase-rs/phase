@@ -5233,6 +5233,7 @@ fn record_one_spell_cast_this_turn(state: &mut GameState, player: PlayerId) {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
+            mana_source_types: None,
         }]),
     );
 }
@@ -13408,6 +13409,7 @@ fn self_cost_reduction_applies_from_graveyard() {
                 spell_object_id: None,
                 from_outside_game: false,
                 prepared_copy_source: None,
+                mana_source_types: None,
             },
             crate::types::SpellCastRecord {
                 linked_exile: Vec::new(),
@@ -13427,6 +13429,7 @@ fn self_cost_reduction_applies_from_graveyard() {
                 spell_object_id: None,
                 from_outside_game: false,
                 prepared_copy_source: None,
+                mana_source_types: None,
             },
         ]),
     );
@@ -32666,6 +32669,7 @@ fn first_qualified_spell_reducer_only_applies_to_first_matching_spell() {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
+            mana_source_types: None,
         }]),
     );
 
@@ -32790,6 +32794,7 @@ fn first_x_spell_reducer_uses_x_filter_dynamic_counter_count_and_first_gate() {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
+            mana_source_types: None,
         }]),
     );
 
@@ -32873,6 +32878,7 @@ fn opponent_first_noncreature_tax_uses_caster_history() {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
+            mana_source_types: None,
         }]),
     );
 
@@ -55500,6 +55506,7 @@ fn convoke_query_before_record_unaffected_by_snapshot() {
             spell_object_id: None,
             from_outside_game: false,
             prepared_copy_source: None,
+            mana_source_types: None,
         }]
         .into(),
     );
