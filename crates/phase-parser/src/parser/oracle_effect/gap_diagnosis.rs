@@ -1596,7 +1596,20 @@ mod tests {
 
     #[test]
     fn swallowed_gap_reports_the_rejected_quantity_operand() {
-        // Phyresis Outbreak.
+        // Lethal Exploit.
+        assert_eq!(
+            swallowed_clause_gap(
+                SwallowedAxis::Quantity,
+                "target creature gets -2/-2 until end of turn. it gets an additional -1/-1 \
+                 until end of turn for each modified creature you controlled as you cast this \
+                 spell."
+            ),
+            Some(ClauseGap::Quantity {
+                operand: "modified creature you controlled as you cast this spell".to_string()
+            })
+        );
+        // Phyresis Outbreak: the recipient-controller player-counter read now
+        // parses, so the operand is accepted and no gap is reported.
         assert_eq!(
             swallowed_clause_gap(
                 SwallowedAxis::Quantity,
@@ -1604,9 +1617,7 @@ mod tests {
                  control gets -1/-1 until end of turn for each poison counter its controller \
                  has."
             ),
-            Some(ClauseGap::Quantity {
-                operand: "poison counter its controller has".to_string()
-            })
+            None
         );
         // Chong and Lily, Nomads: the counter census over Sagas now parses, so the
         // operand is accepted and no gap is reported.

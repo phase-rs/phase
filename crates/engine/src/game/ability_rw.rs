@@ -2407,7 +2407,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::EventContextPlayerCount { .. }
         | QuantityRef::TargetObjectManaValue { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
@@ -3548,6 +3548,7 @@ fn legacy_effect(x: &Effect) -> bool {
             ) || legacy_quantity_expr(amount)
                 || legacy_target_filter(target)
         }
+        Effect::BidLife { bidders, opening: _ } => legacy_player_filter(bidders),
         // The second contestant is the only filter the contest reads.
         Effect::PhysicalContest {
             kind: _,
@@ -5681,6 +5682,7 @@ fn rw_effect(
         Effect::Learn => (ext_write(StateKind::HandLibrary), None),
         Effect::DraftFromSpellbook { .. } => (ext_write(StateKind::HandLibrary), None),
         Effect::Clash => (ext_write(StateKind::HandLibrary), None),
+        Effect::BidLife { bidders, opening: _ } => (rw_player_filter(bidders), None),
         // The contest itself writes no state; its result only gates the rider that
         // follows. It reads the second contestant's filter.
         Effect::PhysicalContest {
@@ -7615,12 +7617,16 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         }
         QuantityRef::TargetObjectManaValue { filter: _ } => reads_board_of(StateKind::ObjectPt),
         QuantityRef::PlayerCounter { scope: _, kind: _ } => reads_player_of(StateKind::PlayerLife),
-        // CR 122.1f: the target's controller's player-counter total (poison ==
-        // "poisoned"). A target-relative player-mutable read — same proxy as the
-        // `PlayerCounter` sibling above (StateKind has no dedicated player-counter
-        // kind; player counters ride the `PlayerLife` sibling-mutable player-state
-        // row, which `Effect::GivePlayerCounter` writes for the matching feed).
-        QuantityRef::TargetControllerCounter { kind: _ } => reads_player_of(StateKind::PlayerLife),
+        // CR 122.1 (CR 122.1f for poison): one player's player-counter total,
+        // whatever single-player scope names that player. A player-mutable read —
+        // same proxy as the `PlayerCounter` sibling above (StateKind has no
+        // dedicated player-counter kind; player counters ride the `PlayerLife`
+        // sibling-mutable player-state row, which `Effect::GivePlayerCounter`
+        // writes for the matching feed). Scope-independent on purpose: it does
+        // not delegate to `rw_player_scope`.
+        QuantityRef::SinglePlayerCounter { kind: _, player: _ } => {
+            reads_player_of(StateKind::PlayerLife)
+        }
         QuantityRef::Variable { name: _ } | QuantityRef::SelfManaValue => RwProfile::empty(),
         // `binding` selects which announced choice the count reads; the zone
         // membership profile is unchanged.

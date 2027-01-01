@@ -1962,9 +1962,10 @@ fn modal_assignment_for_indices(
     }
 }
 
-/// The face-a-dilemma rule (absent from the pinned rules edition) counts one
-/// dilemma for the mode chooser under CR 700.2a, CR 700.2b, or CR 700.2e, and
-/// none when zero modes are chosen (CR 603.3c removes a zero-mode trigger).
+/// CR 700.17: a player faces a dilemma whenever they choose one or more modes
+/// for a spell or ability. That is one dilemma for the mode chooser under CR
+/// 700.2a, CR 700.2b, or CR 700.2e, and none when zero modes are chosen (CR
+/// 603.3c removes a zero-mode trigger).
 ///
 /// The selection procedure does not change the chooser: a "choose one at
 /// random" trigger (Cult of Skaro) is still the controller's mode choice.
@@ -17549,8 +17550,10 @@ mod tests {
 
     use super::DistributionCoverage::{AnySubset, EveryRecipient};
     use super::*;
+    use crate::game::quantity::resolve_quantity_with_targets_and_recipient;
     use crate::game::scenario::{GameScenario, P0, P1};
     use crate::game::zones::create_object;
+    use crate::types::ability::PossessionAxis;
     use crate::types::ability::{
         AttachCardinality, AttachmentReferent, CoinFlipResult, CopyRecipient, ManaProduction,
         ManaTargetRole, PreventionAmount, PreventionScope,
@@ -17558,6 +17561,7 @@ mod tests {
     use crate::types::ability::{BlockPairDirection, CombatRelation, CombatRelationSubject};
     use crate::types::game_state::DistributionUnit;
     use crate::types::phase::Phase;
+    use crate::types::player::PlayerCounterKind;
 
     /// CR 102.3 + CR 602.2a + CR 702.16k: filter scope may be a teammate of
     /// Absolute Virtue's controller while the activated ability belongs to an opponent.
@@ -31765,17 +31769,15 @@ mod tests {
         );
     }
 
-    /// CR 122.1f + CR 109.4 + CR 115.1: `QuantityRef::TargetControllerCounter`
-    /// reads the poison counters on the controller of the ability's first object
-    /// target — "if its controller is poisoned" (Corrupted Resolve) — never the
-    /// ability's own controller. Discriminating: the caster (P0) is heavily
+    /// CR 122.1f + CR 109.4 + CR 115.1: `QuantityRef::SinglePlayerCounter`
+    /// scoped to `ParentObjectTarget { Controller }` reads the poison counters
+    /// on the controller of the ability's first object target — "if its
+    /// controller is poisoned" (Corrupted Resolve) — never the ability's own
+    /// controller. Discriminating: the caster (P0) is heavily
     /// poisoned while the countered spell's controller (P1) is not, so a
     /// controller-scoped misread would return a nonzero count.
     #[test]
     fn target_controller_poison_reads_object_target_controller_not_caster() {
-        use crate::types::ability::{QuantityExpr, QuantityRef};
-        use crate::types::player::PlayerCounterKind;
-
         let mut state = GameState::new_two_player(42);
         let stack_id = ObjectId(77);
         let source_id = ObjectId(12);
@@ -31800,8 +31802,11 @@ mod tests {
         // Corrupted Resolve cast by P0 (controller), targeting P1's stacked spell.
         let corrupted_resolve = make_simple_ability(vec![TargetRef::Object(stack_id)], ObjectId(0));
         let poisoned_check = QuantityExpr::Ref {
-            qty: QuantityRef::TargetControllerCounter {
+            qty: QuantityRef::SinglePlayerCounter {
                 kind: PlayerCounterKind::Poison,
+                player: PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                },
             },
         };
 
@@ -31839,10 +31844,6 @@ mod tests {
     /// counter's condition to false.
     #[test]
     fn target_controller_poison_reads_team_total_in_two_headed_giant() {
-        use crate::types::ability::{QuantityExpr, QuantityRef};
-        use crate::types::format::FormatConfig;
-        use crate::types::player::PlayerCounterKind;
-
         // 2HG teams: {P0, P1} and {P2, P3}.
         let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
         let stack_id = ObjectId(77);
@@ -31872,8 +31873,11 @@ mod tests {
 
         let ability = make_simple_ability(vec![TargetRef::Object(stack_id)], ObjectId(0));
         let poisoned_check = QuantityExpr::Ref {
-            qty: QuantityRef::TargetControllerCounter {
+            qty: QuantityRef::SinglePlayerCounter {
                 kind: PlayerCounterKind::Poison,
+                player: PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                },
             },
         };
         assert_eq!(
@@ -31884,6 +31888,61 @@ mod tests {
             ),
             1,
             "2HG: reads the target controller's TEAM poison (P0=0 + teammate P1=1), not P0's individual 0"
+        );
+    }
+
+    /// CR 109.4 + CR 810.10a: `SinglePlayerCounter` scoped to
+    /// `RecipientController` reads the poison of the affected creature's
+    /// controller, as the team total — "for each poison counter its controller
+    /// has" (Phyresis Outbreak). Discriminating in Two-Headed Giant: the ability
+    /// controller (P0) has 5, the recipient's controller (P2) has 0, and P2's
+    /// teammate (P3) has 2. A controller misread gives 5 and an individual
+    /// read gives 0; only the recipient's team total gives 2. The sibling
+    /// shows the scope, not the recipient, chooses the player.
+    #[test]
+    fn single_player_counter_recipient_controller_reads_recipient_team_poison() {
+        // 2HG teams: {P0, P1} and {P2, P3}.
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        let creature = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(2),
+            "Opposing Creature".to_string(),
+            Zone::Battlefield,
+        );
+        state.players[0].poison_counters = 5;
+        state.players[2].poison_counters = 0;
+        state.players[3].poison_counters = 2;
+        let ability = make_simple_ability(vec![], ObjectId(0));
+        let read = |player| QuantityExpr::Ref {
+            qty: QuantityRef::SinglePlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                player,
+            },
+        };
+
+        assert_eq!(
+            resolve_quantity_with_targets_and_recipient(
+                &state,
+                &read(PlayerScope::RecipientController),
+                &ability,
+                creature,
+            ),
+            2,
+            "reads the recipient controller's TEAM poison (P2=0 + teammate P3=2), \
+             not the ability controller's 5 or P2's individual 0"
+        );
+        assert_eq!(
+            resolve_quantity_with_targets_and_recipient(
+                &state,
+                &read(PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                }),
+                &ability,
+                creature,
+            ),
+            0,
+            "the parent-target scope ignores the recipient: no target, no player"
         );
     }
 

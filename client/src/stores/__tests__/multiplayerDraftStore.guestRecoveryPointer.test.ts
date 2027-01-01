@@ -67,7 +67,7 @@ vi.mock("../../services/draftPersistence", async (importOriginal) => {
   };
 });
 
-import { useMultiplayerDraftStore } from "../multiplayerDraftStore";
+import { DRAFT_ENDING_ERROR, useMultiplayerDraftStore } from "../multiplayerDraftStore";
 import { useConnectivityStore } from "../connectivityStore";
 import {
   clearDraftDeckSubmission,
@@ -829,6 +829,119 @@ describe("guest recovery pointer publication", () => {
     }
     expect(await loadDraftRoomLaunch(owner, gameId)).toBeNull();
     expect(await loadP2PSession(key)).toBeNull();
+  });
+
+  it("a Leave that first reads its stored seat ends a parked match start as it begins", async () => {
+    const { joined } = await startNewJoin();
+    const conn = connFor("ABCDE");
+    await conn.receiveRaw(rawMessage(welcome()));
+    await expect(joined).resolves.toEqual({ status: "opened" });
+    const active = inspectActiveDraftGuest();
+    if (active.type !== "present") throw new Error("Expected the guest capability");
+    const launch = reservedGuestLaunch("draft-xyz", 2);
+    useMultiplayerDraftStore.setState({ matchPairing: launch });
+    harness.joinRoom.mockImplementationOnce((_room: string, signal: AbortSignal) => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    const starting = useMultiplayerDraftStore.getState().startMatch();
+    await vi.waitFor(() => expect(harness.joinRoom).toHaveBeenCalledTimes(2));
+    const dial = harness.joinRoom.mock.calls[1]![1] as AbortSignal;
+    expect(dial.aborted).toBe(false);
+
+    const leaving = useMultiplayerDraftStore.getState().leave(false, {
+      capabilityId: active.meta.capabilityId!, gameId: "draft-match-earlier", lifetime: crypto.randomUUID(),
+    });
+    const endedAtOnce = dial.aborted;
+    await expect(starting).resolves.toBeNull();
+    await vi.waitFor(() => expect(conn.sentRaw.length).toBeGreaterThan(1));
+    await conn.receiveRaw(rawMessage({
+      type: "draft_leave_ack", draftProtocolVersion: DRAFT_PROTOCOL_VERSION, draftToken: "guest-token",
+    }));
+    await leaving;
+
+    expect(endedAtOnce).toBe(true);
+    expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, phase: "idle", error: null });
+  });
+
+  it("a recovery on the game route opens no room while the seat's Leave is still under way after its pod route ended", async () => {
+    const route = new AbortController();
+    const { joined } = await startNewJoin("ABCDE", "Alice", route.signal);
+    const conn = connFor("ABCDE");
+    await conn.receiveRaw(rawMessage(welcome()));
+    await expect(joined).resolves.toEqual({ status: "opened" });
+    const active = inspectActiveDraftGuest();
+    if (active.type !== "present") throw new Error("Expected the guest capability");
+    const seat = (await loadDraftGuestSession(active.meta.hostPeerId, active.meta))!;
+    const launch = reservedGuestLaunch("draft-xyz", 2);
+    const gameId = draftMatchGameId(launch);
+    await saveDraftRoomLaunch(seat, gameId, launch);
+    const sent = conn.sentRaw.length;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const leaving = useMultiplayerDraftStore.getState().leave(false)
+        .then(() => "left", (error: Error) => error.message);
+      await vi.waitFor(() => expect(conn.sentRaw.length).toBeGreaterThan(sent));
+      route.abort();
+      harness.joinRoom.mockClear();
+
+      await expect(useMultiplayerDraftStore.getState().recoverDraftMatch(gameId, new AbortController().signal))
+        .resolves.toEqual({ status: "unavailable" });
+
+      // Reach: no owner is installed, the seat is still stored, and its Leave has not settled.
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: null, error: DRAFT_ENDING_ERROR });
+      expect(inspectActiveDraftGuest().type).toBe("present");
+      expect(harness.joinRoom).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(10_001);
+      expect(await leaving).toBe("Draft host did not acknowledge leave");
+      expect(useMultiplayerDraftStore.getState().error).toBeNull();
+
+      // The Leave is over and the seat kept, so its room can be dialed again.
+      const again = new AbortController();
+      const recovering = useMultiplayerDraftStore.getState().recoverDraftMatch(gameId, again.signal);
+      await vi.waitFor(() => expect(harness.joinRoom).toHaveBeenCalledOnce());
+      again.abort();
+      await recovering;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a recovery of another tab's seat still dials its room while this tab's seat is being left", async () => {
+    const route = new AbortController();
+    const { joined } = await startNewJoin("ABCDE", "Alice", route.signal);
+    const conn = connFor("ABCDE");
+    await conn.receiveRaw(rawMessage(welcome()));
+    await expect(joined).resolves.toEqual({ status: "opened" });
+    const active = inspectActiveDraftGuest();
+    if (active.type !== "present") throw new Error("Expected the guest capability");
+    const seat = (await loadDraftGuestSession(active.meta.hostPeerId, active.meta))!;
+    const sent = conn.sentRaw.length;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const leaving = useMultiplayerDraftStore.getState().leave(false).catch(() => undefined);
+      await vi.waitFor(() => expect(conn.sentRaw.length).toBeGreaterThan(sent));
+      route.abort();
+      const other = {
+        ...seat, hostPeerId: hostPeerIdFor("FGAME"), roomCode: "FGAME", capabilityId: crypto.randomUUID(), draftToken: "other-token",
+      };
+      await saveDraftGuestSession(other.hostPeerId, other);
+      await saveActiveDraftGuest(other);
+      const launch = reservedGuestLaunch("draft-xyz", 2);
+      const gameId = draftMatchGameId(launch);
+      await saveDraftRoomLaunch(other, gameId, launch);
+      harness.joinRoom.mockClear();
+
+      const game = new AbortController();
+      const recovering = useMultiplayerDraftStore.getState().recoverDraftMatch(gameId, game.signal);
+      await vi.waitFor(() => expect(harness.joinRoom).toHaveBeenCalledOnce());
+      expect(useMultiplayerDraftStore.getState().error).not.toBe(DRAFT_ENDING_ERROR);
+      game.abort();
+      await recovering;
+      await vi.advanceTimersByTimeAsync(10_001);
+      await leaving;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("resume names an unnamed pair and publishes it", async () => {

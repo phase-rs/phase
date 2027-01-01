@@ -1,5 +1,6 @@
 pub(crate) mod animation;
 pub(super) mod assembly;
+pub(super) mod auction;
 pub mod become_copy_except;
 pub mod conditions;
 pub mod counter;
@@ -19256,7 +19257,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::CountersOn { .. }
         | QuantityRef::CountersOnObjects { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -29034,7 +29035,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::CountersOn { .. }
             | QuantityRef::CountersOnObjects { .. }
             | QuantityRef::PlayerCounter { .. }
-            | QuantityRef::TargetControllerCounter { .. }
+            | QuantityRef::SinglePlayerCounter { .. }
             | QuantityRef::Power { .. }
             | QuantityRef::BasePower { .. }
             | QuantityRef::Intensity { .. }
@@ -51748,6 +51749,7 @@ fn rebind_event_context_amount_counts(effect: &mut Effect, gate_qty: &QuantityRe
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Cascade
         | Effect::Ripple { .. }
@@ -54168,7 +54170,9 @@ fn parse_ability_ir_with_damage_context(
     // commas would otherwise split it into a head the parser cannot model and
     // two orphaned steps. Recognized in BOTH lowering modes: the sentence is a
     // whole printed spell ability, so it must win wherever a card body enters.
-    if let Some(body) = parse_open_booster_pack_ir(text, kind, ctx) {
+    if let Some(body) =
+        auction::parse(text, kind, ctx).or_else(|| parse_open_booster_pack_ir(text, kind, ctx))
+    {
         return AbilityIr {
             source_text: text.to_string(),
             body,
@@ -58046,8 +58050,8 @@ fn parse_effect_chain_ir_body(
         // effect always resolves and the `ClampMin { minimum: 0 }` makes the
         // already-at-or-above-`N` case a zero no-op (CR 107.1b; the resolver
         // no-ops at amount 0). The count reads the chosen TARGET player's
-        // counters via `QuantityRef::TargetControllerCounter`, bound at
-        // resolution by `parent_target_controller`.
+        // counters via `QuantityRef::SinglePlayerCounter` scoped to the parent
+        // target, bound at resolution by `parent_target_controller`.
         {
             let chunk_lower = normalized_text.to_ascii_lowercase();
             if let Some((kind, threshold, target)) =
@@ -58058,7 +58062,13 @@ fn parse_effect_chain_ir_body(
                         inner: Box::new(QuantityExpr::Multiply {
                             factor: -1,
                             inner: Box::new(QuantityExpr::Ref {
-                                qty: QuantityRef::TargetControllerCounter { kind },
+                                qty: QuantityRef::SinglePlayerCounter {
+                                    kind,
+                                    player: PlayerScope::ParentObjectTarget {
+                                        possession:
+                                            crate::types::ability::PossessionAxis::Controller,
+                                    },
+                                },
                             }),
                         }),
                         offset: threshold,

@@ -1460,6 +1460,7 @@ pub(super) fn lower_delayed_player_instruction(
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -13695,10 +13696,10 @@ pub(super) fn lower_put_counter_list(
     clause
 }
 
-/// CR 701.23a + CR 701.23h: Lower a multi-filter library search ("a X card
-/// and a Y card [and a Z card ...], put them onto the battlefield [tapped],
-/// then shuffle") into a single `SearchLibrary` when each printed filter asks
-/// for one card. The prompt exposes the union of legal cards while
+/// CR 701.23a + CR 701.23h + CR 608.2d: Lower a multi-filter search ("a X card
+/// and a Y card [and a Z card ...]" or "a X card and/or a Y card", then its
+/// destination and shuffle) into a single `SearchLibrary` when each printed
+/// filter asks for one card. The prompt exposes the union of legal cards while
 /// `SearchSelectionConstraint::MatchEachFilter` requires the submitted set to
 /// be assignable to each printed description.
 ///
@@ -13716,6 +13717,8 @@ pub(super) fn lower_multi_filter_search_library(
     extra_filters: Vec<TargetFilter>,
     destination: Zone,
     enter_tapped: bool,
+    source_zones: Vec<Zone>,
+    zone_selection: SearchZoneSelection,
 ) -> ParsedEffectClause {
     if !up_to
         && selection_constraint == SearchSelectionConstraint::None
@@ -13735,8 +13738,8 @@ pub(super) fn lower_multi_filter_search_library(
             target_player,
             selection_constraint: SearchSelectionConstraint::MatchEachFilter { filters },
             split: None,
-            zone_selection: Default::default(),
-            source_zones: vec![crate::types::zones::Zone::Library],
+            zone_selection,
+            source_zones,
         });
     }
 
@@ -13746,7 +13749,8 @@ pub(super) fn lower_multi_filter_search_library(
     let change_zone_effect = || Effect::ChangeZone {
         actor: crate::types::ability::LibraryInstructionActor::Controller,
         library_shuffle: Default::default(),
-        origin: Some(Zone::Library),
+        // A multi-zone search moves the card from wherever it was found.
+        origin: (source_zones == [Zone::Library]).then_some(Zone::Library),
         destination,
         target: TargetFilter::Any,
         owner_library: false,
@@ -13783,8 +13787,8 @@ pub(super) fn lower_multi_filter_search_library(
                 target_player: target_player.clone(),
                 selection_constraint: selection_constraint.clone(),
                 split: None,
-                zone_selection: Default::default(),
-                source_zones: vec![crate::types::zones::Zone::Library],
+                zone_selection,
+                source_zones: source_zones.clone(),
             },
         );
         search_def.sub_ability = tail;
@@ -13803,8 +13807,8 @@ pub(super) fn lower_multi_filter_search_library(
         target_player,
         selection_constraint,
         split: None,
-        zone_selection: Default::default(),
-        source_zones: vec![crate::types::zones::Zone::Library],
+        zone_selection,
+        source_zones,
     });
     clause.sub_ability = tail;
     clause
@@ -13884,6 +13888,8 @@ fn lower_target_referenced_search_library(
             extra_filters,
             destination,
             enter_tapped,
+            vec![Zone::Library],
+            SearchZoneSelection::default(),
         )
     };
 
@@ -15775,6 +15781,12 @@ pub(super) fn that_player_library_filter(ctx: &ParseContext) -> TargetFilter {
         super::subject::enchanted_player_anaphor_filter(ctx.relative_player_scope.as_ref())
     {
         return filter;
+    }
+    // CR 508.5 + CR 508.7a: in a trigger body that names the defending player,
+    // "their library" is that attack relation's player, with the reading the
+    // scope carries.
+    if let Some(ControllerRef::DefendingPlayer { reading }) = ctx.relative_player_scope {
+        return TargetFilter::DefendingPlayer { reading };
     }
     if matches!(ctx.relative_player_scope, Some(ControllerRef::ScopedPlayer)) {
         return TargetFilter::ScopedPlayer;
@@ -21263,11 +21275,9 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             multi_destination,
             multi_enter_tapped,
         ),
-        // CR 701.23a + CR 107.1: Dual/N-way search ("a X card and a Y card") lowers
-        // to a chain of independent `SearchLibrary` effects linked via sub_ability,
-        // mirroring `lower_put_counter_list`. Intercepted here because the bare
-        // `Effect` returned by `lower_search_and_creation_ast` cannot express a
-        // chain — only `ParsedEffectClause.sub_ability` can.
+        // CR 701.23a + CR 701.23h: a search for several descriptions lowers to one
+        // `SearchLibrary` whose `MatchEachFilter` constraint holds them. Intercepted here
+        // because the merge needs `extra_filters`, which `lower_search_and_creation_ast` drops.
         ImperativeFamilyAst::Structured(ImperativeAst::SearchCreation(
             SearchCreationImperativeAst::SearchLibrary {
                 filter,
@@ -21282,9 +21292,8 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 multi_enter_tapped,
                 // Multi-filter searches handle destinations per-filter, not via split.
                 split: _,
-                // Multi-filter searches are library-only (default).
-                source_zones: _,
-                zone_selection: _,
+                source_zones,
+                zone_selection,
             },
         )) if !extra_filters.is_empty() => lower_multi_filter_search_library(
             filter,
@@ -21296,6 +21305,8 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             extra_filters,
             multi_destination,
             multi_enter_tapped,
+            source_zones,
+            zone_selection,
         ),
         ImperativeFamilyAst::Structured(ImperativeAst::SearchCreation(
             SearchCreationImperativeAst::Seek {
