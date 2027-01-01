@@ -1680,18 +1680,21 @@ fn restore_waiting_abilities(
         }
     }
 
-    // CR 603.10a: a permanent that left during this resolution or cast may still owe its
-    // leaves-the-battlefield trigger, which looks back at the abilities it had then.
+    // CR 603.10a: a permanent that left may still owe its leaves-the-battlefield trigger,
+    // which looks back at the abilities it had then, while a resolution, a cast or the
+    // event itself waits for a choice. At these prompts no event is unfinished.
+    let settled = matches!(
+        state.waiting_for,
+        WaitingFor::Priority { .. }
+            | WaitingFor::DeclareAttackers { .. }
+            | WaitingFor::DeclareBlockers { .. }
+            | WaitingFor::GameOver { .. }
+    );
     let older = OlderInstructions::of(&serialized(state), db);
     let departures = state
         .zone_changes_this_turn
         .iter()
-        .filter(|_| {
-            !matches!(state.waiting_for, WaitingFor::Priority { .. })
-                && (state.resolving_stack_entry.is_some()
-                    || state.pending_cast.is_some()
-                    || state.waiting_for.has_pending_cast())
-        })
+        .filter(|_| !settled)
         .filter_map(
             |record| match battlefield_departure_source_context_from_record(record) {
                 BattlefieldDepartureSourceContext::Present(context) => Some(context),

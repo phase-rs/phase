@@ -490,6 +490,48 @@ fn an_older_save_made_while_the_source_is_leaving_is_refused() {
     restore(&saved).expect("a current save restores");
 }
 
+/// CR 704.5g + CR 603.10a: nothing resolves while the death of Arcane Artisan waits for Jinnie Fay's
+/// choice about Kalitas's Zombie, but its leaves trigger is still to come. The oldest writers kept no
+/// copiable values of a permanent that left, so only its abilities in the record of the move show it.
+#[test]
+fn an_older_save_made_while_a_replaced_death_waits_is_refused() {
+    fn without_departure_copies(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                fields.remove("departure_copy");
+                fields.values_mut().for_each(without_departure_copies);
+            }
+            Value::Array(items) => items.iter_mut().for_each(without_departure_copies),
+            _ => {}
+        }
+    }
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let artisan = scenario.add_real_card(P0, "Arcane Artisan", Zone::Battlefield, db());
+    for name in ["Kalitas, Traitor of Ghet", "Jinnie Fay, Jetmir's Second"] {
+        scenario.add_real_card(P1, name, Zone::Battlefield, db());
+    }
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Hand, db());
+    let mut runner = scenario.build();
+    install_card_db(runner.state_mut(), Arc::clone(db()));
+    fund(&mut runner, P0);
+    runner.cast(bolt).target_object(artisan).commit();
+    runner.pass_both_players();
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }),
+        "reach: Jinnie Fay's choice, not {:?}",
+        state.waiting_for
+    );
+    assert_eq!(state.objects[&artisan].zone, Zone::Exile);
+    assert!(state.resolving_stack_entry.is_none() && state.stack.is_empty());
+    let saved = save(&runner);
+    let mut old = as_old_writer(&saved);
+    without_departure_copies(&mut old);
+    assert_eq!(refused_ability(&old), artisan);
+    restore(&saved).expect("a current save restores");
+}
+
 /// CR 707.2 + CR 607.2c: Cackling Counterpart's token copy of Faerie Artisans is no printed card to
 /// refresh. The released writer saved its "exile all other tokens created with this creature" as
 /// "exile every other token".
