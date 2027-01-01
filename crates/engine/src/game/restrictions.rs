@@ -7,9 +7,10 @@ use crate::game::game_object::{CastOrigin, GameObject};
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityTag, AbilityUseTally, ActivationRestriction,
-    CastTimingPermission, CastingPermission, CastingRestriction, CommanderOwnership, ControllerRef,
-    CostCategory, FilterProp, ParsedCondition, QuantityExpr, ResolvedAbility,
-    RestrictionPlayerScope, SpellCastingOptionKind, StaticDefinition, TargetFilter, TypeFilter,
+    CastTimingPermission, CastingPermission, CastingRestriction, CommanderOwnership,
+    ContinuousModification, ControllerRef, CostCategory, FilterProp, ParsedCondition, QuantityExpr,
+    ResolvedAbility, RestrictionPlayerScope, SpellCastingOptionKind, StaticDefinition,
+    TargetFilter, TypeFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
@@ -1456,10 +1457,39 @@ pub(crate) fn object_reads_resolution_count(state: &GameState, key: &AbilityReso
             .flat_map(object_abilities)
             .any(|def| reads(def) && same_ability_text(def, key)),
         AbilityResolutionKey::Indexed { source, .. } => {
-            state.battlefield.contains(source)
-                && state.objects.values().flat_map(trigger_effects).any(reads)
+            state.battlefield.contains(source) && may_regain_counting_trigger(state, *source)
         }
     }
+}
+
+/// CR 611.3b: only a static ability that grants triggers can give `source` one
+/// it does not print. Older saves also indexed activations, so a slot alone
+/// does not name a trigger.
+fn may_regain_counting_trigger(state: &GameState, source: ObjectId) -> bool {
+    let reads = |def: &AbilityDefinition| def.reads_ability_use_count(AbilityUseTally::Resolved);
+    let any_trigger_reads = state.objects.values().flat_map(trigger_effects).any(reads);
+    let grants_reader = |modification: &ContinuousModification| match modification {
+        ContinuousModification::GrantTrigger { trigger } => {
+            trigger.execute.as_deref().is_some_and(reads)
+        }
+        ContinuousModification::GrantAllTriggeredAbilitiesOf { .. } => any_trigger_reads,
+        _ => false,
+    };
+    state.objects.values().any(|grantor| {
+        grantor
+            .static_definitions
+            .iter_all()
+            .chain(grantor.base_static_definitions.iter())
+            .filter(|def| def.modifications.iter().any(grants_reader))
+            .any(|def| {
+                super::filter::matches_target_filter(
+                    state,
+                    source,
+                    &super::layers::static_affected_filter(def),
+                    &super::filter::FilterContext::from_source(state, grantor.id),
+                )
+            })
+    })
 }
 
 /// CR 113.7a + CR 707.10b: pending abilities and their copies outlive their source.

@@ -5,7 +5,7 @@ use engine::game::layers::flush_layers;
 use engine::game::restrictions::ability_resolution_key;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::AbilityUseTally;
+use engine::types::ability::{AbilityUseTally, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{
@@ -810,27 +810,58 @@ fn parked_magecraft_reads_the_shared_count_without_a_resolving_entry() {
     load_legacy(shared_save(&r)).expect("journal history alone is not a reader");
 }
 
+fn blink_longbow_host(mut s: GameScenario, spell: ObjectId) -> (GameRunner, ObjectId) {
+    let db = CardDatabase::from_integration_fixture_cached().unwrap();
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+    let bow = s.add_real_card(P0, "Viridian Longbow", Zone::Battlefield, &db);
+    let mut r = s.build();
+    attach_to(r.state_mut(), bow, bears);
+    flush_layers(r.state_mut());
+    r.activate(bears, 0).target_player(P1).resolve();
+    assert_eq!(r.life(P1), 19);
+    blink(&mut r, spell, bears);
+    settled(&r);
+    assert_eq!(departed_counts(&r, bears), [1]);
+    assert!(r.state().objects[&bears].abilities.is_empty());
+    (r, bears)
+}
+
 // CR 400.7: the returned Bears no longer have the Longbow grant.
 #[test]
 fn an_unrelated_count_reader_does_not_block_a_blinked_longbow_host() {
     let (mut s, spell) = board();
-    let db = CardDatabase::from_integration_fixture_cached().unwrap();
-    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
-    let bow = s.add_real_card(P0, "Viridian Longbow", Zone::Battlefield, &db);
     let igniter = s.add_creature_from_oracle(P0, "Inner-Flame Igniter", 2, 2,
         "{2}{R}: Creatures you control get +1/+0 until end of turn. If this is the third time this ability has resolved this turn, creatures you control gain first strike until end of turn.").id();
-    let mut r = s.build();
-    attach_to(r.state_mut(), bow, bears);
-    flush_layers(r.state_mut());
+    let (r, bears) = blink_longbow_host(s, spell);
     assert!(
         r.state().objects[&igniter].abilities[0].reads_ability_use_count(AbilityUseTally::Resolved)
     );
-    r.activate(bears, 0).target_player(P1).resolve();
-    assert_eq!(r.life(P1), 19);
-    blink(&mut r, spell, bears);
-    assert_eq!(departed_counts(&r, bears), [1]);
-    assert!(r.state().objects[&bears].abilities.is_empty());
     let restored = GameRunner::from_state(load_legacy(shared_save(&r)).unwrap());
+    assert!(live_counts(&restored, bears).is_empty());
+}
+
+// CR 400.7: a slot written for the old Bears does not belong to the returned Bears.
+#[test]
+fn an_unrelated_landfall_does_not_block_a_legacy_longbow_slot() {
+    let (mut s, spell) = board();
+    omnath(&mut s);
+    let (r, bears) = blink_longbow_host(s, spell);
+
+    // v0.145.0 charged the activation to its slot instead of its announced identity.
+    let mut wire = shared_save(&r);
+    let counts = wire["state"]["ability_resolutions_this_turn"]
+        .as_object_mut()
+        .unwrap();
+    let prefix = format!("{}#", bears.0);
+    let key = counts
+        .keys()
+        .find(|key| key.starts_with(&prefix))
+        .unwrap()
+        .clone();
+    let count = counts.remove(&key).unwrap();
+    assert_eq!(count, 1);
+    counts.insert(format!("{}_0", bears.0), count);
+    let restored = GameRunner::from_state(load_legacy(wire).unwrap());
     assert!(live_counts(&restored, bears).is_empty());
 }
 
@@ -863,6 +894,82 @@ fn a_hidden_grant_can_read_the_shared_count() {
     settled(&r);
     assert_eq!(live_counts(&r, ooze), [1]);
     assert!(r.state().objects[&ooze].abilities.is_empty());
+    assert_shared_count_refused(shared_save(&r));
+}
+
+// CR 613.1f + CR 611.3b: Dress Down hides both the grant and the granted landfall.
+#[test]
+fn a_hidden_trigger_grant_can_read_the_shared_count() {
+    let (mut s, spell) = board();
+    let (omnath, [land, ..]) = omnath(&mut s);
+    let koh = s.add_creature_from_oracle(P0, "Koh, the Face Stealer", 6, 6,
+        "When Koh enters, exile up to one other target creature.\nWhenever another nontoken creature dies, you may exile it.\nPay 1 life: Choose a creature card exiled with Koh.\nKoh has all activated and triggered abilities of the last chosen card.")
+        .as_legendary()
+        .with_subtypes(vec!["Shapeshifter", "Spirit"])
+        .id();
+    let other = s.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let dress = dress_down(&mut s);
+    let mut r = s.build();
+    blink(&mut r, spell, koh);
+    let WaitingFor::TriggerTargetSelection {
+        player,
+        target_slots,
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!("{:?}", r.state().waiting_for);
+    };
+    assert_eq!(*player, P0);
+    for id in [omnath, other] {
+        assert!(target_slots[0]
+            .legal_targets
+            .contains(&TargetRef::Object(id)));
+    }
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(omnath)),
+    })
+    .unwrap();
+    r.pass_both_players();
+    settled(&r);
+    assert_eq!(r.state().objects[&omnath].zone, Zone::Exile);
+
+    activate(&mut r, koh);
+    assert_eq!(r.life(P0), 19);
+    r.pass_both_players();
+    let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &r.state().waiting_for else {
+        panic!("{:?}", r.state().waiting_for);
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(cards.as_slice(), &[omnath]);
+    r.act(GameAction::SelectCards {
+        cards: vec![omnath],
+    })
+    .unwrap();
+    settled(&r);
+
+    fetch(&mut r, land, koh);
+    let key = ability_resolution_key(r.state().stack.back().unwrap().ability().unwrap()).unwrap();
+    let AbilityResolutionKey::Indexed {
+        source,
+        ability_index,
+    } = &key
+    else {
+        panic!("expected an indexed landfall");
+    };
+    assert_eq!(*source, koh);
+    assert!(r.state().objects[&koh]
+        .base_trigger_definitions
+        .get(*ability_index)
+        .is_none());
+    first(&mut r, 23);
+    settled(&r);
+    assert_eq!(r.state().ability_resolutions_this_turn.get(&key), Some(&1));
+
+    r.cast(dress).resolve();
+    r.advance_until_stack_empty();
+    settled(&r);
+    assert!(r.state().objects[&koh].trigger_definitions.is_empty());
+    assert_eq!(r.state().ability_resolutions_this_turn.get(&key), Some(&1));
     assert_shared_count_refused(shared_save(&r));
 }
 
