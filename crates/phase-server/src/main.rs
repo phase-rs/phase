@@ -47331,7 +47331,7 @@ mod issue_4548_full_create_tests {
         server.abort();
     }
 
-    /// A waiting room's retire half rechecks a fresh post-return absence and retires only after its own real cutoff.
+    /// A waiting room's retire half rechecks a fresh post-return absence and retires it once that same absence lapses.
     #[test]
     fn a_waiting_rooms_retire_rechecks_the_hosts_fresh_absence_before_retiring() {
         // One blocking worker, which takes queued jobs in order: a job
@@ -47484,18 +47484,33 @@ mod issue_4548_full_create_tests {
             assert!(app.connections.lock().await.contains_key(&room.code));
             assert!(app.lobby.lock().await.lobby().has_game(&room.code));
 
-            // Cleanup runs past a real cutoff of a real departure: the host
-            // returns once more and leaves on a short grace.
-            let mut again = connect_and_hello(url.clone()).await;
-            send_test_message(&mut again, &room.reconnect(), false).await;
-            let reply = settled_reply(&mut again).await;
-            assert!(
-                matches!(reply, ServerMessage::SessionAttached { .. }),
-                "{reply:?}"
-            );
-            app.sessions.lock().await.reconnect.grace_period = Duration::from_millis(100);
-            drop(again);
-            await_seat_departed(&app, &room.code, 0).await;
+            // The same absence, run past its own cutoff. Every field of its
+            // record is checked first, so re-recording it at the same instant
+            // changes nothing but the grace.
+            {
+                let mut mgr = app.sessions.lock().await;
+                assert_eq!(
+                    mgr.reconnect.absence(&room.code, PlayerId(0)),
+                    Some(new_absence),
+                    "the fresh absence is unchanged"
+                );
+                assert_eq!(
+                    mgr.reconnect.settlement(&room.code, PlayerId(0)),
+                    Some(server_core::reconnect::LapseSettlement::Owed),
+                    "the fresh absence is still owed"
+                );
+                assert_eq!(
+                    mgr.reconnect.awaited_until(&room.code, PlayerId(0)),
+                    Some(new_absence.lapses_at),
+                    "the table still waits for the host"
+                );
+                mgr.reconnect.record_disconnect(
+                    &room.code,
+                    PlayerId(0),
+                    new_absence.left_at.elapsed() + Duration::from_millis(100),
+                    new_absence.left_at,
+                );
+            }
 
             loop {
                 let expired = matches!(
