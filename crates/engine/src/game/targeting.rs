@@ -5824,6 +5824,26 @@ impl<'a> BattlefieldTargetingSource<'a> {
             cant_be_targeted: cant_be_targeted_grants(state),
         }
     }
+
+    /// A spell or ability already on the stack, targeting with the source
+    /// characteristics its caller pinned.
+    fn pinned(
+        state: &'a GameState,
+        controller: PlayerId,
+        characteristics: ProtectionSourceRef<'a>,
+    ) -> Self {
+        let protection = TargetingProtectionSource {
+            stack_ability_controller: Some(controller),
+            characteristics,
+            name: None,
+        };
+        Self::new(
+            state,
+            controller,
+            protection,
+            HeldHexproofBypasses::new(state),
+        )
+    }
 }
 
 fn battlefield_target_is_legal(
@@ -5850,17 +5870,7 @@ pub(crate) fn pinned_battlefield_target_is_legal(
     characteristics: ProtectionSourceRef<'_>,
 ) -> bool {
     let ctx = super::filter::FilterContext::from_source_with_controller(source_id, controller);
-    let protection = TargetingProtectionSource {
-        stack_ability_controller: Some(controller),
-        characteristics,
-        name: None,
-    };
-    let source = BattlefieldTargetingSource::new(
-        state,
-        controller,
-        protection,
-        HeldHexproofBypasses::new(state),
-    );
+    let source = BattlefieldTargetingSource::pinned(state, controller, characteristics);
     target.is_current(state)
         && battlefield_target_is_legal(state, target.object_id, filter, &ctx, &source)
 }
@@ -5882,6 +5892,28 @@ pub(super) fn equip_target_is_legal(
         equipment.object_id,
         source,
     )
+}
+
+/// CR 702.6a + CR 707.10c: every creature a stack Equip ability can be retargeted to,
+/// by the check [`equip_target_is_legal`] makes for one creature. All candidates share
+/// one targeting source, so its board scans run once.
+pub(super) fn legal_equip_targets(
+    state: &GameState,
+    controller: PlayerId,
+    equipment: ObjectIncarnationRef,
+    characteristics: ProtectionSourceRef<'_>,
+) -> Vec<TargetRef> {
+    let filter = TargetFilter::equip_target();
+    let ctx =
+        super::filter::FilterContext::from_source_with_controller(equipment.object_id, controller);
+    let source = BattlefieldTargetingSource::pinned(state, controller, characteristics);
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|&id| battlefield_target_is_legal(state, id, &filter, &ctx, &source))
+        .map(TargetRef::Object)
+        .collect()
 }
 
 /// Full battlefield targeting check: shroud + hexproof + protection (CR 702.16b).

@@ -738,22 +738,8 @@ impl<'s> RetargetSearch<'s> {
                     Some(equipment.object_id),
                     Some(equipment.incarnation),
                 );
-                let legal_new_targets: Vec<_> = state
-                    .battlefield
-                    .iter()
-                    .filter_map(|id| state.objects.get(id))
-                    .map(ObjectIncarnationRef::from_object)
-                    .filter(|&pin| {
-                        targeting::equip_target_is_legal(
-                            state,
-                            pin,
-                            entry.controller,
-                            *equipment,
-                            source,
-                        )
-                    })
-                    .map(|pin| TargetRef::Object(pin.object_id))
-                    .collect();
+                let legal_new_targets =
+                    targeting::legal_equip_targets(state, entry.controller, *equipment, source);
 
                 Some(Self {
                     state,

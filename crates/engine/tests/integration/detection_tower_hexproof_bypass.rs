@@ -52,6 +52,8 @@ const LOTUS_FIELD: &str = "Hexproof\nThis land enters tapped.\nWhen this land en
 const SIMIC_SKY_SWALLOWER: &str =
     "Flying, trample\nShroud (This creature can't be the target of spells or abilities.)";
 const TRUE_BELIEVER: &str = "You have shroud. (You can't be the target of spells or abilities.)";
+const BONESPLITTER: &str = "Equipped creature gets +2/+0.\nEquip {1}";
+const LITHOFORM_ENGINE: &str = "{2}, {T}: Copy target activated or triggered ability you control. You may choose new targets for the copy.\n{3}, {T}: Copy target instant or sorcery spell you control. You may choose new targets for the copy.\n{4}, {T}: Copy target permanent spell you control. (The copy becomes a token.)";
 const WATERFALL_AERIALIST: &str = "Flying\nWard {2} (Whenever this creature becomes the target of a spell or ability an opponent controls, counter it unless that player pays {2}.)";
 
 /// A main-phase table whose active player P0 has {1} for the Tower. Spells cost nothing.
@@ -641,6 +643,95 @@ fn held_bypass_discovery_does_not_grow_with_candidates() {
     let few = transient_walks_per_enumeration(4);
     assert!(few.iter().all(|walks| *walks > 0), "the counter is reached");
     assert_eq!(transient_walks_per_enumeration(40), few);
+}
+
+/// P0 controls `creatures` creatures, holds the Tower's bypass, and copies Bonesplitter's
+/// Equip ability with Lithoform Engine. Returns the walks of the transient-effect list
+/// made while the Engine's ability resolves and offers the copy's new targets.
+fn transient_walks_per_equip_retarget(creatures: usize) -> u64 {
+    let mut scenario = table(2);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]); 3],
+    );
+    let tower = tower(&mut scenario);
+    let bonesplitter = scenario
+        .add_artifact_from_oracle(P0, "Bonesplitter", BONESPLITTER)
+        .with_subtypes(vec!["Equipment"])
+        .id();
+    let engine = scenario
+        .add_artifact_from_oracle(P0, "Lithoform Engine", LITHOFORM_ENGINE)
+        .id();
+    let own: Vec<_> = (0..creatures)
+        .map(|_| scenario.add_creature(P0, "Grizzly Bears", 2, 2).id())
+        .collect();
+    let opposing = bogle(&mut scenario, P1);
+    let mut runner = scenario.build();
+    activate_tower(&mut runner, tower);
+
+    let equip = GameAction::Equip {
+        equipment_id: bonesplitter,
+        target_id: own[0],
+    };
+    runner.act(equip.clone()).expect("Equip is announced");
+    if matches!(runner.state().waiting_for, WaitingFor::EquipTarget { .. }) {
+        runner.act(equip).expect("the Equip target is chosen");
+    }
+    let original = runner
+        .state()
+        .stack
+        .last()
+        .expect("Equip uses the stack")
+        .id;
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: engine,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("the Engine is activated");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(object(original)),
+            })
+            .expect("the Equip ability is chosen");
+    }
+    let copying = runner.state().stack.last().expect("the Engine's ability");
+    assert_eq!(copying.source_id, engine, "the Engine's ability is on top");
+
+    let before = perf_counters::player_transient_scans();
+    runner.resolve_top();
+    let walks = perf_counters::player_transient_scans() - before;
+
+    let WaitingFor::CopyRetarget { target_slots, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected the Equip copy's retarget prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let [slot] = target_slots.as_slice() else {
+        panic!("Equip has one target, got {target_slots:?}");
+    };
+    // CR 702.6a: "target creature you control". The announced creature is offered as
+    // the kept target, every other one as an alternative.
+    assert_eq!(slot.current, Some(object(own[0])));
+    let others: Vec<_> = own[1..].iter().copied().map(object).collect();
+    assert_offered(&slot.legal_alternatives, &others, &[object(opposing)]);
+    walks
+}
+
+/// CR 707.10c: choosing a new target for an Equip copy reads the bypasses players hold
+/// once for all creatures. Revert guard: a targeting source built for each creature adds
+/// walks per creature.
+#[test]
+fn equip_retarget_bypass_discovery_does_not_grow_with_creatures() {
+    let few = transient_walks_per_equip_retarget(4);
+    assert!(few > 0, "the counter is reached");
+    assert_eq!(transient_walks_per_equip_retarget(40), few);
 }
 
 /// Kaya's printed static: P0's Lightning Bolt targets P1, who has Witchbane Orb. With
