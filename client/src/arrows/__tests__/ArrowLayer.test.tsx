@@ -884,6 +884,8 @@ describe("ArrowLayer", () => {
   describe("a spell's arrow", () => {
     const SPELL = 7;
     const TARGET = 101;
+    const OTHER = 8;
+    const OTHER_TARGET = 200;
 
     function spell(targetX = 500, ...others: (number | null)[]) {
       const panel = document.body.appendChild(document.createElement("div"));
@@ -934,7 +936,8 @@ describe("ArrowLayer", () => {
     describe("fans a new arrow out for the spell's other arrow", () => {
       type Shown = { striking?: boolean; damageDone?: boolean; focus?: boolean; dropped?: boolean; waiting?: boolean };
 
-      /** One spell with two targets, far apart, so that straight arrows never cross. */
+      /** One spell with two targets, far apart, and between them the arrow of a second spell,
+       *  so that straight arrows never cross. */
       function twoTargets() {
         const panel = document.body.appendChild(document.createElement("div"));
         panel.dataset.stackPanel = "";
@@ -942,15 +945,20 @@ describe("ArrowLayer", () => {
         const row = panel.appendChild(document.createElement("div"));
         row.dataset.stackEntry = String(SPELL);
         boxes.set(row, new DOMRect(500, 100, 160, 40));
-        const relations = targetRelations([buildStackEntry({ id: SPELL, source_id: SPELL })], {
-          details: { [SPELL]: { source_name: "Test Spell", kind_label: "Spell", targets: [0, 1].map((i) => ({ target: { Object: TARGET + i }, label: "Test Target" })) } },
-          objects: buildObjectMap(buildGameObject({ name: "Test Target", id: TARGET, controller: 0, zone: "Battlefield" })),
-          activeEntryId: SPELL, held: new Set(), representatives: new Map(),
-        });
+        const other = panel.appendChild(document.createElement("div"));
+        other.dataset.stackEntry = String(OTHER);
+        boxes.set(other, new DOMRect(500, 150, 160, 40));
+        place("objectId", OTHER_TARGET, 500, 500);
+        const relations = [[SPELL, TARGET, TARGET + 1], [OTHER, OTHER_TARGET]].flatMap(([spell, ...ids]) =>
+          targetRelations([buildStackEntry({ id: spell, source_id: spell })], {
+            details: { [spell]: { source_name: "Test Spell", kind_label: "Spell", targets: ids.map((id) => ({ target: { Object: id }, label: "Test Target" })) } },
+            objects: buildObjectMap(buildGameObject({ name: "Test Target", id: TARGET, controller: 0, zone: "Battlefield" })),
+            activeEntryId: spell, held: new Set(), representatives: new Map(),
+          }));
         const plane = ({ striking = false, damageDone = false, focus, dropped, waiting = false }: Shown) => (
           <ArrowPlane level="z-10" cover="[data-stack-panel]" striking={striking} run={null} damageDone={damageDone}
-            focus={focus ? { kind: "object", id: "999" } : null}
-            relations={relations.slice(dropped ? 1 : 0).map((relation) => ({ ...relation, waiting }))} />
+            focus={focus ? { kind: "object", id: String(OTHER_TARGET) } : null}
+            relations={relations.filter(({ key }) => !dropped || key !== "7-0").map((relation) => ({ ...relation, waiting }))} />
         );
         const view = render(plane({}));
         const cards: HTMLElement[] = [];
@@ -963,6 +971,16 @@ describe("ArrowLayer", () => {
       }
       const frames5 = () => { for (let i = 0; i < 5; i++) frame(); };
       const frames30 = () => { for (let i = 0; i < 30; i++) frame(); };
+      /** Dimmed first, the spell's arrow has faded away while the other spell's still fades. */
+      const hidden = (stage: ReturnType<typeof twoTargets>, shown: { striking?: boolean; damageDone?: boolean }) => {
+        stage.place(0);
+        stage.show({ focus: true });
+        settle();
+        stage.show({ focus: true, ...shown });
+        frames5();
+        expect(strength("7-0"), "the spell's arrow is not to be seen").toBe(0);
+        expect(strength("8-0"), "the arrows are still being drawn").toBeGreaterThan(0);
+      };
 
       it.each<[state: string, fanned: boolean, arrange: (stage: ReturnType<typeof twoTargets>) => void]>([
         ["born with it", true, (stage) => { stage.place(0); }],
@@ -972,8 +990,9 @@ describe("ArrowLayer", () => {
         ["lost for longer", false, (stage) => { stage.place(0); settle(); stage.remove(0); frames30(); }],
         ["back after being lost", true, (stage) => { stage.place(0); settle(); stage.remove(0); frames30(); stage.back(0); frame(); }],
         ["leaving", false, (stage) => { stage.place(0); settle(); stage.show({ dropped: true }); }],
-        ["hidden for a strike", true, (stage) => { stage.place(0); settle(); stage.show({ striking: true }); }],
-        ["hidden once damage is dealt", true, (stage) => { stage.place(0); settle(); stage.show({ damageDone: true }); }],
+        ["wanted again before it has left", true, (stage) => { stage.place(0); settle(); stage.show({ dropped: true }); frame(); stage.show({}); }],
+        ["faded away for a strike", true, (stage) => { hidden(stage, { striking: true }); }],
+        ["faded away once damage is dealt", true, (stage) => { hidden(stage, { damageDone: true }); }],
         ["dimmed by focus elsewhere", true, (stage) => { stage.place(0); settle(); stage.show({ focus: true }); settle(); }],
         ["waiting on the stack", true, (stage) => { stage.place(0); settle(); stage.show({ waiting: true }); settle(); }],
       ])("%s: %s", (_, fanned, arrange) => {
@@ -988,9 +1007,16 @@ describe("ArrowLayer", () => {
 
       it("born while damage is dealt, both are fanned when they show", () => {
         const stage = twoTargets();
+        settle();
+        // The other spell's arrow is still fading, so new ones are born into the hidden stage.
         stage.show({ damageDone: true });
         stage.place(0);
         stage.place(1);
+        frame();
+        for (const key of ["7-0", "7-1"]) {
+          expect(arrow(key)!.querySelector("[data-arrow-line]")!.getAttribute("d"), key).toBeTruthy();
+          expect(strength(key), key).toBe(0);
+        }
         settle();
         stage.show({});
         settle();
