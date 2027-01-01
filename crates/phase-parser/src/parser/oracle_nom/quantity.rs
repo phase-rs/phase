@@ -9,7 +9,7 @@ use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_until, take_while1};
 use nom::character::complete::{alphanumeric1, multispace1, satisfy};
 use nom::combinator::{
-    all_consuming, consumed, eof, map, map_opt, map_res, not, opt, peek, value, verify,
+    all_consuming, consumed, eof, map, map_opt, map_res, not, opt, peek, recognize, value, verify,
 };
 use nom::multi::{many0, many1, separated_list1};
 use nom::sequence::{delimited, pair, preceded, terminated};
@@ -135,7 +135,7 @@ pub fn parse_for_each_clause_ref_complete_deferred(input: &str) -> OracleResult<
 }
 
 /// CR 608.2k: Collapse an unbound deferred counter anaphor back to `Source`.
-/// Mirrors `oracle_quantity::settle_deferred_counter_anaphor_ref`; both exist so
+/// The context-free twin of `oracle_quantity::settle_deferred_counter_anaphor_ref`; both exist so
 /// each module settles at its own boundary rather than trusting its callers.
 pub(crate) fn settle_deferred_counter_anaphor_ref(qty: &mut QuantityRef) {
     if let QuantityRef::CountersOn { scope, .. } = qty {
@@ -3510,16 +3510,33 @@ fn target_player_possessive_zone_preserves_opponent_vs_player_scope() {
     );
 }
 
-fn parse_recipient_controller_possessive(input: &str) -> OracleResult<'_, &str> {
-    alt((
-        tag("its controller's "),
-        tag("their controller's "),
-        tag("enchanted creature's controller's "),
-        tag("equipped creature's controller's "),
-        tag("that creature's controller's "),
-        tag("that permanent's controller's "),
-    ))
+/// CR 109.4: the controller of the object a recipient-relative read is
+/// evaluated against ("its controller", "that creature's controller", …).
+/// Shared subject of the possessive ("<subject>'s ") and the player-counter
+/// "<subject> has" reads, so both accept the same subject set.
+fn parse_recipient_controller_subject(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            alt((
+                tag("its"),
+                tag("their"),
+                terminated(
+                    alt((
+                        terminated(alt((tag("enchanted"), tag("equipped"))), tag(" creature")),
+                        preceded(tag("that "), alt((tag("creature"), tag("permanent")))),
+                    )),
+                    tag("'s"),
+                ),
+            )),
+            tag(" controller"),
+        ),
+    )
     .parse(input)
+}
+
+fn parse_recipient_controller_possessive(input: &str) -> OracleResult<'_, &str> {
+    recognize(terminated(parse_recipient_controller_subject, tag("'s "))).parse(input)
 }
 
 /// CR 303.4m + CR 613.4c: Parse recipient-relative hand counts such as
@@ -5385,6 +5402,28 @@ pub(crate) fn parse_pronoun_characteristic_ref_with_scope(
         ),
     ))
     .parse(rest)
+}
+
+/// CR 122.1 + CR 608.2k: "the number of [kind] counters on it", counted on `scope`.
+/// `~` doesn't match, so it keeps naming the source.
+pub(crate) fn parse_number_of_counters_on_pronoun_with_scope(
+    input: &str,
+    scope: ObjectScope,
+) -> OracleResult<'_, QuantityRef> {
+    let (rest, counter_type) =
+        preceded(tag("the number of "), parse_counter_kind_word).parse(input)?;
+    let (rest, _) = preceded(
+        tag(" on "),
+        super::primitives::parse_object_recipient_pronoun,
+    )
+    .parse(rest)?;
+    Ok((
+        rest,
+        QuantityRef::CountersOn {
+            scope,
+            counter_type,
+        },
+    ))
 }
 
 /// CR 301.5f + CR 303.4m + CR 208.1: Parse "equipped creature's power/toughness"
@@ -7527,7 +7566,7 @@ fn parse_deferred_counter_pronoun(input: &str) -> OracleResult<'_, ObjectScope> 
 
 /// CR 122.1: The counter-kind head of a counter count — "<kind> counter[s]"
 /// names one kind (`Some`), bare "counter[s]" names every kind (`None`).
-fn parse_counter_kind_word(input: &str) -> OracleResult<'_, Option<CounterType>> {
+pub(crate) fn parse_counter_kind_word(input: &str) -> OracleResult<'_, Option<CounterType>> {
     // The qualifier and the noun are ONE unit, not an `opt` qualifier followed by
     // a separate noun: `parse_counter_type_typed`'s open fallback also accepts
     // the bare word "counters" as a kind, so an `opt` would succeed on the
@@ -9702,18 +9741,35 @@ fn parse_speed_ref(input: &str) -> OracleResult<'_, QuantityRef> {
     .parse(input)
 }
 
-/// CR 122.1: Parse "[kind] counters <possessor>" → `QuantityRef::PlayerCounter`.
+/// CR 122.1: Parse "[kind] counter[s] <possessor>" into a player-counter read.
 ///
-/// Reached after `parse_the_number_of` consumes the leading `"the number of "`.
-/// Composes a typed kind alt and a typed possessor alt — no string matching
-/// downstream and no permutation-enumerated tag lists.
+/// Reached from three entries: `parse_quantity_ref` after its "the number of "
+/// prefix, the for-each dispatcher (`parse_for_each_clause_ref_with_they_controller`),
+/// and the public `parse_the_number_of_player_counters`. Composes a typed kind
+/// alt and a typed possessor alt — no string matching downstream and no
+/// permutation-enumerated tag lists. Emits `QuantityRef::PlayerCounter` for a
+/// controller-relative possessor ("you have", "each opponent has", …) and
+/// `QuantityRef::SinglePlayerCounter { player: RecipientController }` for a
+/// recipient-controller subject ("its controller has", …).
 fn parse_player_counter_ref_tail(input: &str) -> OracleResult<'_, QuantityRef> {
     let (rest, kind) = parse_player_counter_kind(input)?;
-    let (rest, _) = tag(" counter").parse(rest)?;
-    let (rest, _) = opt(tag("s")).parse(rest)?;
-    let (rest, _) = tag(" ").parse(rest)?;
-    let (rest, scope) = parse_player_counter_possessor(rest)?;
-    Ok((rest, QuantityRef::PlayerCounter { kind, scope }))
+    let (rest, _) = (tag(" counter"), opt(tag("s")), tag(" ")).parse(rest)?;
+    alt((
+        map(parse_player_counter_possessor, move |scope| {
+            QuantityRef::PlayerCounter { kind, scope }
+        }),
+        // CR 122.1 + CR 109.4: "<kind> counter[s] <recipient-controller subject> has"
+        // reads the player counters of the controller of the object the quantity is
+        // evaluated against (the pumped creature for a per-recipient PumpAll).
+        value(
+            QuantityRef::SinglePlayerCounter {
+                kind,
+                player: PlayerScope::RecipientController,
+            },
+            terminated(parse_recipient_controller_subject, tag(" has")),
+        ),
+    ))
+    .parse(rest)
 }
 
 /// CR 122.1: Parse the full "the number of [kind] counters <possessor>" phrase.
@@ -16978,6 +17034,121 @@ mod tests {
             );
             assert_eq!(rest, "", "{phrase}");
         }
+    }
+
+    /// CR 122.1 + CR 109.4: "<kind> counter[s] <recipient-controller subject> has"
+    /// reads the counters of the controller of the object the quantity is
+    /// evaluated against, for every kind and every recipient-controller subject,
+    /// through both the for-each and "the number of" entries.
+    #[test]
+    fn parses_recipient_controller_player_counter_ref() {
+        let recipient = |kind| QuantityRef::SinglePlayerCounter {
+            kind,
+            player: PlayerScope::RecipientController,
+        };
+        let cases: &[(&str, PlayerCounterKind)] = &[
+            (
+                "poison counter its controller has",
+                PlayerCounterKind::Poison,
+            ),
+            (
+                "poison counters that creature's controller has",
+                PlayerCounterKind::Poison,
+            ),
+            (
+                "experience counters enchanted creature's controller has",
+                PlayerCounterKind::Experience,
+            ),
+            ("rad counters their controller has", PlayerCounterKind::Rad),
+            (
+                "ticket counters that permanent's controller has",
+                PlayerCounterKind::Ticket,
+            ),
+            (
+                "poison counters equipped creature's controller has",
+                PlayerCounterKind::Poison,
+            ),
+        ];
+        for (phrase, kind) in cases {
+            let (rest, q) = parse_for_each_clause_ref(phrase).unwrap_or_else(|e| {
+                panic!("phrase `{phrase}` failed to parse: {e:?}");
+            });
+            assert_eq!(q, recipient(*kind), "{phrase}");
+            assert_eq!(rest, "", "{phrase}");
+        }
+
+        let (rest, q) =
+            parse_quantity_ref("the number of poison counters its controller has").unwrap();
+        assert_eq!(q, recipient(PlayerCounterKind::Poison));
+        assert_eq!(rest, "");
+
+        // Not recipient-controller subjects: never a `SinglePlayerCounter`.
+        for phrase in [
+            "poison counters its owner has",
+            "poison counters target creature's controller has",
+        ] {
+            let parsed = parse_for_each_clause_ref(phrase);
+            assert!(
+                !matches!(parsed, Ok((_, QuantityRef::SinglePlayerCounter { .. }))),
+                "{phrase}: {parsed:?}"
+            );
+        }
+
+        // Past tense is outside the arm: never a full-phrase parse.
+        let parsed = parse_for_each_clause_ref("poison counters its controller had");
+        assert!(!matches!(parsed, Ok(("", _))), "{parsed:?}");
+
+        // CR 122.1: "you have" keeps the canonical controller-relative form.
+        let (rest, q) = parse_for_each_clause_ref("poison counters you have").unwrap();
+        assert_eq!(
+            q,
+            QuantityRef::PlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                scope: CountScope::Controller,
+            }
+        );
+        assert_eq!(rest, "");
+    }
+
+    /// CR 109.4: the possessive accepts exactly the recipient-controller
+    /// subjects followed by "'s ", returning the matched span.
+    #[test]
+    fn recipient_controller_possessive_accepts_exactly_its_subjects() {
+        for phrase in [
+            "its controller's ",
+            "their controller's ",
+            "enchanted creature's controller's ",
+            "equipped creature's controller's ",
+            "that creature's controller's ",
+            "that permanent's controller's ",
+        ] {
+            let (rest, matched) = parse_recipient_controller_possessive(phrase)
+                .unwrap_or_else(|e| panic!("phrase `{phrase}` failed to parse: {e:?}"));
+            assert_eq!(rest, "", "{phrase}");
+            assert_eq!(matched, phrase);
+        }
+        for phrase in [
+            "its owner's ",
+            "target creature's controller's ",
+            "its controller ",
+        ] {
+            assert!(
+                parse_recipient_controller_possessive(phrase).is_err(),
+                "{phrase}"
+            );
+        }
+
+        let (rest, q) = parse_recipient_controller_graveyard_count(
+            "the number of cards in that permanent's controller's graveyard",
+        )
+        .unwrap();
+        assert_eq!(
+            q,
+            QuantityRef::GraveyardSize {
+                player: PlayerScope::RecipientController,
+            }
+        );
+        assert_eq!(rest, "");
     }
 
     /// CR 122.1: the public entry point accepts the full "the number of …"
