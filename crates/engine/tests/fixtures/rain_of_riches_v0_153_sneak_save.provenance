@@ -1,0 +1,208 @@
+Frozen released-writer save fixtures: the persisted saves the released v0.153.0
+engine writes while the commander returned for a sneak cost waits for its owner's
+hand-or-command-zone choice, after the mana was paid.
+
+Never regenerate these files with a newer engine: their value is that they are what
+v0.153.0 wrote, byte for byte. They are written by the generator below, which runs
+on a clean checkout of the tag.
+
+The format is Freeform Commander. P0 starts with two Mountains, Aetherflux
+Conduit and P0's commander, Bobby, Another Dwarf, on the battlefield, and Dwarven
+Lightsmith in hand; P1 with two Mountains. Bobby attacks and isn't blocked. In the
+declare blockers step P0 casts Dwarven Lightsmith for sneak {2}, returning Bobby.
+The saves are taken there: turn 2, and P0 has to choose Bobby's destination. In
+rain_of_riches_v0_153_sneak_save.json P0 paid both mana. In
+rain_of_riches_v0_153_sneak_helped_save.json P1 paid {1} of it; Dwarven Lightsmith's
+record of the mana spent on it holds P0's mana only, and its pending cast no
+longer says that P1 paid. The journal has both payments.
+rain_of_riches_v0_153_sneak_respond_save.json differs from that one in that P0 has
+two more Mountains and Lightning Strike, and first casts Lightning Strike targeting
+P1 with them. It is still on the stack.
+
+Generating tag and commit: v0.153.0, b0426e07d890f4064c8de2a241d5fec1fa9bf189
+Toolchain: the tag's `rust-toolchain.toml` (nightly-2026-11-19), rustc
+1.102.0-nightly (65ce8611f 2026-11-18).
+Writer: serde_json::to_string(&PersistedGameState::capture(state)), the released
+  engine's persisted save. The starting board is set up with `GameScenario`; from
+  there on, public actions only, no Debug action. Card data: v0.153.0's committed
+  integration fixture, except for Aetherflux Conduit and Dwarven Lightsmith, which that
+  fixture lacks: the tag's own parser (`CardDatabase::from_mtgjson`) reads
+  them from MTGJSON 5.3.0+20261230.
+
+MTGJSON entries, cut from AtomicCards.json (SHA-256
+1254fa4864bbacd23bac3bccd7b35d07e37272bb23c496b66502e816863c47d9):
+
+  jq -c '{meta, data: (.data | {"Aetherflux Conduit", "Dwarven Lightsmith"})}' \
+    AtomicCards.json > <out>/mtgjson_entries.json
+
+  mtgjson_entries.json: 8873 bytes,
+  SHA-256 9351e5361c810ea915292e395202009bde1fe907d9becaacd4ce1761b80d5d49
+
+Command, in a clean checkout of the tag, with the generator below saved as
+crates/engine/examples/rain_of_riches_v0_153_sneak_gen.rs:
+
+  cargo run --locked -p phase-engine --features test-support \
+    --example rain_of_riches_v0_153_sneak_gen -- \
+    <out>/rain_of_riches_v0_153_sneak_save.json \
+    <out>/mtgjson_entries.json 0
+  cargo run --locked -p phase-engine --features test-support \
+    --example rain_of_riches_v0_153_sneak_gen -- \
+    <out>/rain_of_riches_v0_153_sneak_helped_save.json \
+    <out>/mtgjson_entries.json 1
+  cargo run --locked -p phase-engine --features test-support \
+    --example rain_of_riches_v0_153_sneak_gen -- \
+    <out>/rain_of_riches_v0_153_sneak_respond_save.json \
+    <out>/mtgjson_entries.json 1 "Lightning Strike"
+
+Output fixtures: copy each `<out>/<name>.json` to
+  crates/engine/tests/fixtures/<name>.json.gz after
+`gzip -9n` (the size and SHA-256 below are of the uncompressed JSON)
+Result of the runs:
+
+  turn=2 phase=DeclareBlockers
+    choices=["Move to command zone", "Put into hand"] lightsmith=ObjectId(31)
+    zone=Hand mana_spent_to_cast_amount=2 spent_this_turn={}
+  rain_of_riches_v0_153_sneak_save.json: 127335 bytes,
+  SHA-256 1c92a701e607d04fa6b2da8ba1f8987542c3f558e93e75b964598084d792aa5d
+
+  turn=2 phase=DeclareBlockers
+    choices=["Move to command zone", "Put into hand"] lightsmith=ObjectId(31)
+    zone=Hand mana_spent_to_cast_amount=1 spent_this_turn={}
+  rain_of_riches_v0_153_sneak_helped_save.json: 128648 bytes,
+  SHA-256 e478592ec2a7284d0ba5e8bbcafb26f541fb509478975f70b65fcde8288367a2
+
+  turn=2 phase=DeclareBlockers
+    choices=["Move to command zone", "Put into hand"] lightsmith=ObjectId(31)
+    zone=Hand mana_spent_to_cast_amount=1 spent_this_turn={PlayerId(0): 2}
+  rain_of_riches_v0_153_sneak_respond_save.json: 204201 bytes,
+  SHA-256 bf06502363a6effc41700f229e2c76aa35822d3a18487ec0bf196a4afc98bf36
+
+Do not edit the JSON saves by hand.
+
+Generator:
+
+//! v0.153.0 save made while the commander returned for a sneak cost waits for its owner's
+//! choice. The arguments are the output path, MTGJSON's entries for the two cards the tag's
+//! fixture lacks, how much of the cost P1 pays, and optionally a spell P0 casts first, which is
+//! still on the stack.
+use engine::ai_support::legal_actions_full;
+use engine::database::card_db::CardDatabase;
+use engine::game::combat::AttackTarget;
+use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::actions::GameAction;
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, WaitingFor};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let out = args.next().expect("output path");
+    let entries = args.next().expect("MTGJSON entries");
+    let helped: u32 = args.next().expect("P1's share").parse().expect("a number");
+    let first = args.next();
+    let db = CardDatabase::from_integration_fixture_cached().expect("the tag's card fixture");
+    let parsed = CardDatabase::from_mtgjson(entries.as_ref()).expect("the entries parse");
+
+    let mut scenario = GameScenario::new_with_format(FormatConfig::freeform_commander(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for _ in 0..12 {
+            scenario.add_real_card(player, "Island", Zone::Library, &db);
+        }
+        for _ in 0..2 {
+            scenario.add_real_card(player, "Mountain", Zone::Battlefield, &db);
+        }
+    }
+    scenario.add_real_card(P0, "Aetherflux Conduit", Zone::Battlefield, &parsed);
+    let bobby = scenario.add_real_card(P0, "Bobby, Another Dwarf", Zone::Battlefield, &db);
+    let lightsmith = scenario.add_real_card(P0, "Dwarven Lightsmith", Zone::Hand, &parsed);
+    let first = first.map(|name| {
+        for _ in 0..2 {
+            scenario.add_real_card(P0, "Mountain", Zone::Battlefield, &db);
+        }
+        scenario.add_real_card(P0, &name, Zone::Hand, &db)
+    });
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&bobby)
+        .expect("Bobby")
+        .is_commander = true;
+
+    while !matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareAttackers { .. }
+    ) {
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![(bobby, AttackTarget::Player(P1))],
+            bands: vec![],
+        })
+        .expect("Bobby attacks");
+    while runner.state().phase != Phase::DeclareBlockers
+        || !matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0)
+    {
+        let action = match runner.state().waiting_for {
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            _ => GameAction::PassPriority,
+        };
+        runner.act(action).expect("reach the declare blockers step");
+    }
+    if let Some(first) = first {
+        runner.cast(first).target_player(P1).commit();
+    }
+    let (_, _, actions) = legal_actions_full(runner.state());
+    assert!(
+        actions.values().flatten().any(|action| matches!(
+            action,
+            GameAction::CastSpellAsSneak { hand_object, .. } if *hand_object == lightsmith
+        )),
+        "Bobby gives Dwarven Lightsmith sneak"
+    );
+    let card_id = runner.state().objects[&lightsmith].card_id;
+    runner
+        .act(GameAction::CastSpellAsSneak {
+            hand_object: lightsmith,
+            card_id,
+            creature_to_return: bobby,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Dwarven Lightsmith for its sneak cost");
+    loop {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::AssistChoosePlayer { .. } => GameAction::ChooseAssistPlayer {
+                player: (helped > 0).then_some(P1),
+            },
+            WaitingFor::AssistPayment { .. } => GameAction::CommitAssistPayment { generic: helped },
+            _ => break,
+        };
+        runner.act(action).expect("answer the cast's prompt");
+    }
+    let state = runner.state();
+    let WaitingFor::ReplacementChoice {
+        player, candidates, ..
+    } = &state.waiting_for
+    else {
+        panic!("{:?}", state.waiting_for);
+    };
+    assert_eq!(*player, P0);
+    let choices: Vec<_> = candidates.iter().map(|c| &c.description).collect();
+    let spell = &state.objects[&lightsmith];
+    eprintln!(
+        "turn={} phase={:?} choices={choices:?} lightsmith={lightsmith:?} zone={:?} mana_spent_to_cast_amount={} spent_this_turn={:?}",
+        state.turn_number,
+        state.phase,
+        spell.zone,
+        spell.mana_spent_to_cast_amount,
+        state.mana_spent_on_spells_this_turn,
+    );
+    let save = PersistedGameState::capture(state.clone());
+    std::fs::write(out, serde_json::to_string(&save).expect("serialize")).expect("write");
+}

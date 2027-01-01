@@ -3017,7 +3017,7 @@ fn a_clone_of_an_older_merged_pile_uses_the_spellbook_of_the_card_under_it() {
             side: MergeSide::Top,
         })
         .unwrap();
-    // The stack is already empty, but the popped spell still needs settlement.
+    // CR 500.2: the merge settled the spell, so these passes end the main phase.
     runner.act(GameAction::PassPriority).unwrap();
     runner.act(GameAction::PassPriority).unwrap();
     assert!(settled(runner.state()));
@@ -3074,7 +3074,7 @@ fn an_older_merged_pile_keeps_the_list_of_an_activated_ability_under_it() {
             side: MergeSide::Top,
         })
         .unwrap();
-    // The stack is already empty, but the popped spell still needs settlement.
+    // CR 500.2: the merge settled the spell, so these passes end the main phase.
     runner.act(GameAction::PassPriority).unwrap();
     runner.act(GameAction::PassPriority).unwrap();
     assert!(settled(runner.state()));

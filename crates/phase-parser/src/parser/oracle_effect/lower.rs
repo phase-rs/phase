@@ -4517,6 +4517,7 @@ impl ReflexiveGateParent {
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -8043,11 +8044,37 @@ fn copy_population_matches(qty: &QuantityExpr, noun: &TypeFilter) -> bool {
         && zada_repeat_for_implies_distinct_copy_targets(qty))
 }
 
+/// The head of a spell-copy instruction ("copy that spell", "that player copies
+/// the spell") and the player it names as copier, if any.
+/// CR 608.2c: a later "they" in the same instruction refers to that player.
+fn parse_copy_repeat_head<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> OracleResult<'a, Option<ControllerRef>> {
+    all_consuming(terminated(
+        alt((
+            value(None, tag("copy ")),
+            map(terminated(tag("that player"), tag(" copies ")), |subject| {
+                let application =
+                    super::subject::parse_subject_application(subject, &mut ctx.clone_throwaway())?;
+                super::copy_subject_controller(
+                    application.target.as_ref().unwrap_or(&application.affected),
+                )
+            }),
+        )),
+        (alt((tag("that "), tag("the "))), tag("spell")),
+    ))
+    .parse(input)
+}
+
 /// CR 707.10d: Drop a trailing "Each copy targets a different one of those
 /// [nouns]" rider when the copy instruction before it is made for each of those
 /// objects. Any other rider stays in the text; [`copy_rider_matches_previous`]
 /// then decides whether the split sentence is dropped or stays visible as a gap.
-pub(super) fn strip_each_copy_targets_distinct_member_suffix(text: &str) -> &str {
+pub(super) fn strip_each_copy_targets_distinct_member_suffix<'a>(
+    text: &'a str,
+    ctx: &ParseContext,
+) -> &'a str {
     let lower = text.to_ascii_lowercase();
     let Some((start, noun, _)) =
         nom_primitives::scan_last_at_word_boundaries_with_offset(&lower, copy_rider_noun)
@@ -8055,20 +8082,11 @@ pub(super) fn strip_each_copy_targets_distinct_member_suffix(text: &str) -> &str
         return text;
     };
     let prefix = text[..start].trim_end().trim_end_matches('.').trim_end();
-    let (qty, head) = parse_repeat_suffix(prefix);
-    let head = head.to_ascii_lowercase();
-    let mut copy_head = all_consuming((
-        alt((
-            tag::<_, _, OracleError<'_>>("copy "),
-            tag("that player copies "),
-        )),
-        alt((tag("that "), tag("the "))),
-        tag("spell"),
-    ));
+    let (qty, head) = parse_repeat_suffix(prefix, ctx);
     if qty
         .as_ref()
         .is_some_and(|q| copy_population_matches(q, &noun))
-        && copy_head.parse(head.as_str()).is_ok()
+        && parse_copy_repeat_head(&head.to_ascii_lowercase(), ctx).is_ok()
     {
         prefix
     } else {
@@ -8094,8 +8112,8 @@ fn filter_has_could_be_targeted_by_triggering_spell(filter: &TargetFilter) -> bo
 
 /// CR 707.10d: True when a clause is only the rider (left over after sentence
 /// splitting) and the copy instruction before it is made for each of its objects.
-/// A creature rider after a copy instruction with no parsed population
-/// (Mirrorwing Dragon) also matches, so it is dropped without a visible gap.
+/// Agrus Kos, Eternal Soldier keeps the legacy creature rider match while
+/// its ability-copy population remains unsupported.
 pub(super) fn copy_rider_matches_previous(lower: &str, previous: Option<&ClauseIr>) -> bool {
     let Ok((_, noun)) = copy_rider_noun(lower.trim()) else {
         return false;
@@ -8144,14 +8162,31 @@ fn split_for_each_suffix(text: &str) -> Option<(usize, String)> {
 /// action should be repeated rather than have an embedded amount replaced. The
 /// repeat count is an integer per-each quantity (count templating), not the
 /// CR 609.3 "do as much as possible" rule.
-pub(super) fn strip_for_each_repeat_suffix(text: &str) -> (Option<QuantityExpr>, String) {
-    parse_repeat_suffix(strip_each_copy_targets_distinct_member_suffix(text))
+pub(super) fn strip_for_each_repeat_suffix(
+    text: &str,
+    ctx: &ParseContext,
+) -> (Option<QuantityExpr>, String) {
+    parse_repeat_suffix(
+        strip_each_copy_targets_distinct_member_suffix(text, ctx),
+        ctx,
+    )
 }
 
-fn parse_repeat_suffix(text: &str) -> (Option<QuantityExpr>, String) {
+fn parse_repeat_suffix(text: &str, ctx: &ParseContext) -> (Option<QuantityExpr>, String) {
     if let Some((base_len, tail)) = split_for_each_suffix(text) {
+        let head = text[..base_len].trim_end();
+        let third_person = parse_copy_repeat_head(&head.to_ascii_lowercase(), ctx)
+            .ok()
+            .and_then(|(_, copier)| copier);
+        let antecedents = PlayerAntecedents {
+            third_person,
+            ..Default::default()
+        };
         if let Ok((_, qty)) = all_consuming(terminated(
-            nom_quantity::parse_for_each_clause_ref,
+            alt((
+                move |i| nom_quantity::parse_for_each_object_spell_could_target(i, &antecedents),
+                nom_quantity::parse_for_each_clause_ref,
+            )),
             opt(tag::<_, _, OracleError<'_>>(".")),
         ))
         .parse(tail.as_str())
@@ -8168,10 +8203,7 @@ fn parse_repeat_suffix(text: &str) -> (Option<QuantityExpr>, String) {
             ) || zada_repeat_for_implies_distinct_copy_targets(&QuantityExpr::Ref {
                 qty: qty.clone(),
             }) {
-                return (
-                    Some(QuantityExpr::Ref { qty }),
-                    text[..base_len].trim_end().to_string(),
-                );
+                return (Some(QuantityExpr::Ref { qty }), head.to_string());
             }
         }
     }
@@ -9688,8 +9720,10 @@ fn strip_performed_action_this_way_clause(
         | PlayerFilter::OpponentDealtDamage { .. }
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::AllExcept { .. }
         | PlayerFilter::AnyOf { .. }
+        | PlayerFilter::AllOf { .. }
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
         | PlayerFilter::PerformedActionThisWay { .. }
@@ -12836,7 +12870,9 @@ fn parse_leading_command_return_destination(input: &str) -> OracleResult<'_, Ret
 /// damage and the assign step deadlocks (each chosen target must receive at
 /// least one). "Any number" always permits zero targets, even when the pool is
 /// fixed and positive (Stolen Goodies).
-fn multi_target_for_distribute_among(distribution_amount: &QuantityExpr) -> MultiTargetSpec {
+pub(super) fn multi_target_for_distribute_among(
+    distribution_amount: &QuantityExpr,
+) -> MultiTargetSpec {
     let (inner, _) = distribution_amount.peel_up_to();
     MultiTargetSpec::bounded_expr(QuantityExpr::Fixed { value: 0 }, inner.clone())
 }
@@ -12984,6 +13020,7 @@ pub(super) fn try_parse_distribute_damage(
     let untargeted = match distribute_kind {
         DistributionUnit::Damage => parse_untargeted_division_recipient(target_text),
         DistributionUnit::EvenSplitDamage
+        | DistributionUnit::Prevention
         | DistributionUnit::Counters(_)
         | DistributionUnit::Life => None,
     };
@@ -13123,75 +13160,57 @@ pub(super) fn try_parse_distribute_counters(lower: &str, text: &str) -> Option<P
     })
 }
 
-/// CR 601.2d + CR 615.7: Parse "prevent [qty] damage divided/distributed among [targets]"
-/// → Effect::PreventDamage with distribute flag. Called from the Prevent intercept arm
-/// in `lower_imperative_family_ast` before the standard prevent resolver.
+/// CR 601.2d: ", divided as you choose" printed after the recipients (Remedy).
+/// [`parse_division_marker`] reads the order that names them last.
+fn parse_trailing_division(i: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag(", divided as "),
+            verify(parse_division_chooser, Option::is_none),
+            opt(tag(".")),
+            eof,
+        ),
+    )
+    .parse(i)
+}
+
+/// CR 601.2d + CR 615.7: a counted prevention divided among its targets (Remedy).
+/// The ordinary prevention parser reads everything before the division; the amount
+/// caps the number of targets. A trailing "where X is" (Serra's Hymn, CR 107.3c) is
+/// only stripped here: `apply_where_x_ability_expression` binds it in both.
 pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectClause> {
     let lower = text.to_lowercase();
-    // Quick-reject: require a distribution marker before spending effort on parsing.
-    if !scan_contains_phrase(&lower, "distributed among")
-        && !scan_contains_phrase(&lower, "divided as you choose among")
-    {
-        return None;
-    }
-    // Parse "prevent " prefix via nom combinator.
-    let (after_prevent, _) = tag::<_, _, OracleError<'_>>("prevent ")
-        .parse(lower.as_str())
+    let clause = TextPair::new(text, &lower);
+    let clause = strip_terminal_where_x(clause).map_or(clause, |(head, _)| head);
+    let (_, undivided) = terminated(take_until(", divided as "), parse_trailing_division)
+        .parse(clause.lower)
         .ok()?;
-    // CR 615.7: strip the optional "the next "/"next " quantifier and parse the
-    // counted shield through the shared prevention-amount authority.
-    let (qty, rem) = super::imperative::parse_counted_prevention_quantity(after_prevent)?;
-    // CR 615.7: Require "damage" immediately after the quantity.
-    let (after_damage, _) = tag::<_, _, OracleError<'_>>("damage").parse(rem).ok()?;
+    let (undivided, _) = clause.split_at(undivided.len());
 
-    // Locate the distribution keyword using TextPair-style strip_after.
-    let tp = TextPair::new(text, &lower);
-    // Reconstruct byte offset into after_damage in the lower string.
-    let after_damage_offset = lower.len() - after_damage.len();
-    let (_, after_damage_tp) = tp.split_at(after_damage_offset);
-
-    let target_tp = after_damage_tp
-        .strip_after("divided as you choose among ")
-        .or_else(|| after_damage_tp.strip_after("distributed among "))?;
-    let target_text = target_tp.original.trim();
-
-    let (stripped_target, multi_target) =
-        strip_distribute_among_target_quantifier(target_text, &qty);
-    let (target, _) = parse_target(stripped_target);
-
-    // Convert the parsed QuantityExpr to PreventionAmount.
-    // CR 615.7: Fixed amounts use Next(n); dynamic amounts use amount_dynamic.
-    let (amount, amount_dynamic) = match &qty {
-        QuantityExpr::Fixed { value } => (PreventionAmount::Next(*value as u32), None),
-        _ => (PreventionAmount::All, Some(qty)),
+    let effect =
+        super::imperative::parse_prevent_effect_with_context(undivided.original, false, None);
+    let Effect::PreventDamage {
+        amount: PreventionAmount::Next(n),
+        amount_dynamic,
+        recipient_scope: EffectScope::Single,
+        ..
+    } = &effect
+    else {
+        return None;
     };
+    let pool = amount_dynamic.clone().unwrap_or(QuantityExpr::Fixed {
+        value: i32::try_from(*n).ok()?,
+    });
+    let mut multi_target = super::imperative::parse_prevent_recipient_count(undivided.original)?;
+    if multi_target.max.is_none() {
+        multi_target = multi_target_for_distribute_among(&pool);
+    }
 
-    Some(ParsedEffectClause {
-        history: Vec::new(),
-        damage_source_subject: None,
-        head_text: None,
-        optional_targeting: false,
-        unlowered_guard: None,
-        linked_exile_return: None,
-        effect: Effect::PreventDamage {
-            amount,
-            amount_dynamic,
-            target,
-            recipient_scope: EffectScope::Single,
-            scope: PreventionScope::AllDamage,
-            damage_source_filter: None,
-            prevention_duration: None,
-            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
-        },
-        duration: None,
-        sub_ability: None,
-        distribute: Some(DistributionUnit::Damage),
-        multi_target,
-        condition: None,
-        optional: false,
-        unless_pay: None,
-        entry_onset: ContinuousEffectOnset::WhenFollowed,
-    })
+    let mut clause = parsed_clause(effect);
+    clause.multi_target = Some(multi_target);
+    clause.distribute = Some(DistributionUnit::Prevention);
+    Some(clause)
 }
 
 /// CR 615.1a + CR 608.2c: Parse "prevent [amount] [combat] damage
@@ -13203,8 +13222,7 @@ pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectCla
 /// `SequentialSibling` — a recipient-scoped ("to") shield and a
 /// source-scoped-only ("by") shield with no recipient restriction. Called from
 /// the Prevent intercept arm in `lower_imperative_family_ast` BEFORE
-/// `try_parse_prevent_distribute` — mutually exclusive markers in the corpus
-/// (no card combines "distributed among" with "dealt to and dealt by").
+/// `try_parse_prevent_distribute`.
 /// Issue #1094 (Maze of Ith).
 pub(super) fn try_parse_bidirectional_prevent(
     text: &str,
@@ -19259,32 +19277,41 @@ mod tests {
 
     #[test]
     fn distribute_prevent_damage_fixed() {
-        // Gap 3: fixed-N prevent-divide
-        use crate::types::ability::PreventionAmount;
+        use crate::types::ability::{Duration, PreventionAmount};
         use crate::types::game_state_kinds::DistributionUnit;
-        let text =
-            "prevent the next 5 damage divided as you choose among any number of target creatures";
-        let clause = super::try_parse_prevent_distribute(text).expect("Gap 3 should parse");
-        assert!(matches!(clause.distribute, Some(DistributionUnit::Damage)));
-        assert!(clause.multi_target.is_some());
-        assert!(matches!(
-            clause.effect,
-            Effect::PreventDamage {
-                amount: PreventionAmount::Next(5),
-                ..
-            }
-        ));
+        let text = "prevent the next 5 damage that would be dealt this turn to any number of targets, divided as you choose.";
+        let clause =
+            super::try_parse_prevent_distribute(text).expect("Remedy's divided prevention");
+        assert_eq!(clause.distribute, Some(DistributionUnit::Prevention));
+        assert_eq!(clause.multi_target, Some(MultiTargetSpec::fixed(0, 5)));
+        assert!(
+            matches!(
+                clause.effect,
+                Effect::PreventDamage {
+                    amount: PreventionAmount::Next(5),
+                    amount_dynamic: None,
+                    target: TargetFilter::Any,
+                    recipient_scope: EffectScope::Single,
+                    prevention_duration: Some(Duration::UntilEndOfTurn),
+                    ..
+                }
+            ),
+            "got {:?}",
+            clause.effect
+        );
+        let redeem =
+            "prevent all damage that would be dealt this turn to up to two target creatures.";
+        assert!(super::try_parse_prevent_distribute(redeem).is_none());
     }
 
     /// CR 615 (issue #1094): the bidirectional interceptor must NOT claim a
-    /// "distributed among" clause — it lacks the "dealt to and dealt by"
+    /// divided prevention (Remedy) — it lacks the "dealt to and dealt by"
     /// marker, so `try_parse_bidirectional_prevent` returns `None` and the
     /// distribute path (tried next in the family arm) still owns it. Regression
     /// guard on the step-9 ordering.
     #[test]
     fn bidirectional_prevent_ignores_distribute_clause() {
-        let text =
-            "prevent the next 5 damage divided as you choose among any number of target creatures";
+        let text = "prevent the next 5 damage that would be dealt this turn to any number of targets, divided as you choose.";
         assert!(
             super::try_parse_bidirectional_prevent(text, true).is_none(),
             "distribute clause must not be claimed by the bidirectional interceptor"
@@ -22852,6 +22879,7 @@ mod dq_d_player_set_lift_tests {
         // (a) CommanderCast "for each" lift is preserved.
         let (qty, base) = strip_for_each_repeat_suffix(
             "copy it for each time you've cast your commander from the command zone this game",
+            &Default::default(),
         );
         assert!(
             matches!(
@@ -22868,6 +22896,7 @@ mod dq_d_player_set_lift_tests {
         // CopySpell seam and keeps the triggering-spell boundary typed.
         let (qty, base) = strip_for_each_repeat_suffix(
             "copy it for each other instant and sorcery spell you've cast before it this turn",
+            &Default::default(),
         );
         assert!(
             matches!(
@@ -22883,7 +22912,7 @@ mod dq_d_player_set_lift_tests {
         // (c) a player-set for-each is REJECTED by this gate (routes through the
         // fieldless-Investigate seam instead) → `(None, <full text>)`.
         let input = "investigate for each opponent who lost life this turn";
-        let (qty, base) = strip_for_each_repeat_suffix(input);
+        let (qty, base) = strip_for_each_repeat_suffix(input, &Default::default());
         assert!(
             qty.is_none(),
             "PlayerCount must not be lifted here: {qty:?}"
@@ -22897,6 +22926,7 @@ mod dq_d_player_set_lift_tests {
         // the new player-set routing did not disturb the CopySpell/Zada gate.
         let (qty, base) = strip_for_each_repeat_suffix(
             "copy that spell for each other creature you control that the spell could target",
+            &Default::default(),
         );
         assert!(
             matches!(
@@ -22910,7 +22940,7 @@ mod dq_d_player_set_lift_tests {
         assert_eq!(base, "copy that spell");
 
         // (e) no "for each" suffix at all → unchanged passthrough.
-        let (qty, base) = strip_for_each_repeat_suffix("draw a card");
+        let (qty, base) = strip_for_each_repeat_suffix("draw a card", &Default::default());
         assert!(qty.is_none());
         assert_eq!(base, "draw a card");
     }

@@ -59,6 +59,7 @@ describe("resuming a saved game with the saved base mode", () => {
       () => {
         throw new Error("an unresumable position is not captured");
       },
+      () => {},
       undefined,
       {
         viewerId: 0,
