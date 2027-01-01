@@ -33611,7 +33611,10 @@ mod full_create_guard_tests {
             }));
         fields.format_config = Some(&format_config);
 
-        assert_eq!(guard_full_create_game_settings_inbound(fields, &[]).unwrap(), 2);
+        assert_eq!(
+            guard_full_create_game_settings_inbound(fields, &[]).unwrap(),
+            2
+        );
     }
 
     #[test]
