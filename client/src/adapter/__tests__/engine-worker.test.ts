@@ -147,6 +147,22 @@ describe("engine worker — requests", () => {
       expect(wasm.clear_game_state).toHaveBeenCalledTimes(type === "resumeLocalGame" ? 2 : 0);
     });
 
+    it.each([
+      ["keeps nothing of an accepted admission", false, 1],
+      ["clears nothing when the engine refuses an admission", true, 0],
+    ] as const)("%s", async (_, refused, clears) => {
+      if (refused) wasm.import_game_state.mockImplementationOnce(() => { throw "restore_game_state refused: undo is disabled in multiplayer sessions"; });
+
+      await (fakeSelf.onmessage as (e: unknown) => unknown)({
+        data: { type: "restoreState", id: 946, stateJson: "{}", source: "admission" },
+      });
+
+      expect(wasm.import_game_state).toHaveBeenCalledExactlyOnceWith("{}");
+      expect(wasm.clear_game_state).toHaveBeenCalledTimes(clears);
+      expect(fakeSelf.postMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: refused ? "error" : "result", id: 946 }));
+    });
+
     it("keeps a hosted game when the engine refuses a local resume", async () => {
       wasm.is_multiplayer_mode.mockReturnValue(true);
       wasm.restore_game_state.mockImplementationOnce(() => {

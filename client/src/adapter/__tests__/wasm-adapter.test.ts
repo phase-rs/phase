@@ -1678,24 +1678,16 @@ describe("WasmAdapter", () => {
     });
 
     it.each([
-      ["clears the save an external admission installed", "mine", 1],
-      ["keeps a game installed while an external admission ran", "theirs", 0],
-    ] as const)("%s", async (_, heldAtReset, clears) => {
+      ["keeps nothing of an accepted admission", false, 1],
+      ["clears nothing when the engine refuses an admission", true, 0],
+    ] as const)("%s", async (_, refused, clears) => {
       mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
       await adapter.initialize();
-      const position = (installation: string) => ({ installation, position: `${installation}:1`, resumable: true });
-      localGamePositionJs.mockReturnValueOnce(position("mine")).mockReturnValue(position(heldAtReset));
-      getGameStateJs.mockReturnValue(state);
-      getLegalActionsForViewerJs.mockReturnValue(buildLegalActionsResult());
-      try {
-        await adapter.admitExternalSave(state);
-        expect(importGameStateJs).toHaveBeenCalledExactlyOnceWith(JSON.stringify(state));
-        expect(clearGameStateJs).toHaveBeenCalledTimes(clears);
-      } finally {
-        localGamePositionJs.mockReset();
-        getGameStateJs.mockReset();
-        getLegalActionsForViewerJs.mockReset();
-      }
+      if (refused) importGameStateJs.mockImplementationOnce(() => { throw "restore_game_state refused: undo is disabled in multiplayer sessions"; });
+      const failure = await adapter.restoreState(state, "admission").then(() => undefined, (error: unknown) => error);
+      expect(failure !== undefined).toBe(refused);
+      expect(importGameStateJs).toHaveBeenCalledExactlyOnceWith(JSON.stringify(state));
+      expect(clearGameStateJs).toHaveBeenCalledTimes(clears);
     });
 
     it("checks the proven fallback installation in the reset queue before clearing", async () => {

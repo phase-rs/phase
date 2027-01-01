@@ -53,7 +53,7 @@ export function MenuPage() {
     async (state: PersistedGameState) => {
       const adapter = getSharedAdapter();
       await adapter.initialize();
-      await adapter.admitExternalSave(state);
+      await adapter.restoreState(state, "admission");
       const gameId = crypto.randomUUID();
       await saveGame(gameId, state);
       saveActiveGame({ id: gameId, mode: "ai", difficulty: "Medium" });

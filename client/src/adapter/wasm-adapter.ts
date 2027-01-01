@@ -1226,34 +1226,6 @@ export class WasmAdapter
     this.invalidateAiDecisionDiagnostics();
   }
 
-  /**
-   * Asks the engine whether it accepts a save from outside, without keeping it:
-   * the game's route restores it again from storage. A game installed after
-   * this one is left alone.
-   */
-  async admitExternalSave(state: PersistedGameState): Promise<void> {
-    this.assertInitialized("admitExternalSave");
-    try {
-      await this.requireCardDb();
-      const json = JSON.stringify(state);
-      const engine = this.engine;
-      const fallback = engine ? undefined : this.fallback!;
-      const backend = engine ?? fallback!;
-      // Posted back to back: the engine runs these in order with nothing in
-      // between, so the snapshot names the installation this restore made.
-      const restored = backend.restoreState(json, "external");
-      const snapshot = backend.getSnapshot(PLAYER_ID);
-      const [, read] = await Promise.all([restored, snapshot.catch(() => null)]);
-      const installation = read?.localPosition?.installation;
-      if (!installation) return;
-      if (engine) await engine.resetGame(installation);
-      else await fallback!.resetGameState(installation);
-    } catch (error) {
-      throw normalizeRestoreError(error);
-    }
-    this.invalidateAiDecisionDiagnostics();
-  }
-
   async captureLocalCheckpoint(expectedPosition?: string): Promise<LocalCaptureResult> {
     this.assertInitialized("captureLocalCheckpoint");
     const engine = this.engine;
@@ -2455,6 +2427,10 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
 
     restoreState: (stateJson: string, source?: GameRestoreSource) =>
       enqueue(() => {
+        if (source === "admission") {
+          wasm.import_game_state(stateJson);
+          return wasm.clear_game_state();
+        }
         if (source === "external") return wasm.import_game_state(stateJson);
         return wasm.restore_game_state(stateJson);
       }),

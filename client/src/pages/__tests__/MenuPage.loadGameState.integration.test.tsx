@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
-import init, { clear_game_state, export_game_state_json, initialize_game } from "@wasm/engine";
+import init, { clear_game_state, export_game_state_json, initialize_game, set_multiplayer_mode } from "@wasm/engine";
 
 import { getSharedAdapter } from "../../adapter/wasm-adapter";
 import type { TrustedGameStateEnvelope } from "../../adapter/types";
@@ -46,6 +46,19 @@ afterEach(async () => {
   uninstallWebLocks();
   clear_game_state();
   vi.restoreAllMocks();
+});
+
+it("leaves a hosted game alone when a save is put up for admission", async () => {
+  const seat = { main_deck: Array<string>(7).fill("Forest"), sideboard: [] };
+  expect(initialize_game({ player: seat, opponent: seat }, 7, FORMAT_DEFAULTS.Freeform, null, 2, 0).error).toBeUndefined();
+  const hosted = export_game_state_json();
+  set_multiplayer_mode(true);
+  try {
+    await expect(getSharedAdapter().restoreState(JSON.parse(hosted), "admission")).rejects.toThrow("multiplayer");
+  } finally {
+    set_multiplayer_mode(false);
+  }
+  expect(export_game_state_json()).toBe(hosted);
 });
 
 function Destination() {

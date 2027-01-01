@@ -890,7 +890,12 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "restoreState": {
-        if (msg.source === "external") import_game_state(msg.stateJson);
+        if (msg.source === "admission") {
+          // Only asks whether the engine takes the save. The import is refused
+          // while a game is hosted, so this clears nothing but its own.
+          import_game_state(msg.stateJson);
+          clear_game_state();
+        } else if (msg.source === "external") import_game_state(msg.stateJson);
         else restore_game_state(msg.stateJson);
         result(msg.id, null);
         break;

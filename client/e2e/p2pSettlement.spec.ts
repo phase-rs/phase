@@ -162,6 +162,18 @@ test("each setup history entry shows and clears its own resume refusal", async (
   await expect(second).toBeVisible();
   await expect(first).toHaveCount(0);
 
+  // A dialog of the shell stays open over either entry and keeps the focus.
+  await page.getByRole("button", { name: "Settings", exact: true }).first().click();
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await page.goForward();
+  await expect(first).toBeVisible();
+  await expect(first).not.toBeFocused();
+  expect(await page.evaluate(() => document.querySelector('[role="dialog"]')?.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.goBack();
+  await expect(second).toBeVisible();
+
   // A dialog left open on one entry goes with it, and the other's reason has the focus.
   await page.getByRole("button", { name: /^Format:/ }).click();
   await expect(page.getByRole("dialog")).toHaveCount(1);

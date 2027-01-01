@@ -156,10 +156,10 @@ function GameSetupForm() {
     return state?.setupError ?? null;
   });
   // The box is already there when the page appears, which not every screen
-  // reader announces, so it also takes the focus.
+  // reader announces, so it also takes the focus when nothing else holds it.
   const setupErrorRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    setupErrorRef.current?.focus();
+    if (document.activeElement === document.body) setupErrorRef.current?.focus();
   }, []);
 
   // Preferences (persisted)
