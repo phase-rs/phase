@@ -17,6 +17,10 @@ pub use frame_vec::ChildStackDepth;
 use frame_vec::{FrameSlot, FrameVec};
 
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::restrictions::{
+    object_reads_resolution_count, resolution_identity, resolution_tally_for_source,
+    saved_resolution_count_readers,
+};
 use crate::types::ability::{
     AbilityDefinition, ChosenGroupId, CoinFlipCall, CoinFlipResult, ContinuousEffectOnset,
     CostPaidObjectSnapshot, DieResultBranch, DieRollIgnoreRule, DieRollModifier,
@@ -27,16 +31,16 @@ use crate::types::ability::{
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    AbilityOnsetRecord, BatchDeliveryStage, ChangeZoneMemberEntry, CostResume, DrainStatus,
-    DrawSequenceStack, GameState, GameStateDecode, GameStateDecodeMode, LogicalZoneChangeGroup,
-    LogicalZoneChangeTerminalOutcome, ParentTargetOccurrences, PayCostKind, PendingBatchDeliveries,
-    PendingChangeZoneIteration, PendingChooseOneOf, PendingComponentDeliveryParent,
-    PendingConniveReentry, PendingContinuation, PendingCopyTokenResolution,
-    PendingCounterAdditionQueue, PendingCounterMoveQueue, PendingCounterPostAction,
-    PendingCounterRemoval, PendingCounterRemovalQueue, PendingDebugCardEntries,
-    PendingEachPlayerCopyChosen, PendingLifeTotalAssignment, PendingMultiDraw,
-    PendingPerCategoryZoneChoice, PendingPerPlayerZoneChoice, PendingRepeatIteration,
-    PendingRepeatUntil, PendingSpellResolution, PendingVoteBallotIteration,
+    AbilityOnsetRecord, AbilityResolutionKey, BatchDeliveryStage, ChangeZoneMemberEntry,
+    CostResume, DrainStatus, DrawSequenceStack, GameState, GameStateDecode, GameStateDecodeMode,
+    LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome, ParentTargetOccurrences, PayCostKind,
+    PendingBatchDeliveries, PendingChangeZoneIteration, PendingChooseOneOf,
+    PendingComponentDeliveryParent, PendingConniveReentry, PendingContinuation,
+    PendingCopyTokenResolution, PendingCounterAdditionQueue, PendingCounterMoveQueue,
+    PendingCounterPostAction, PendingCounterRemoval, PendingCounterRemovalQueue,
+    PendingDebugCardEntries, PendingEachPlayerCopyChosen, PendingLifeTotalAssignment,
+    PendingMultiDraw, PendingPerCategoryZoneChoice, PendingPerPlayerZoneChoice,
+    PendingRepeatIteration, PendingRepeatUntil, PendingSpellResolution, PendingVoteBallotIteration,
     PendingZoneChangeDelivery, PostReplacementDrain, PostReplacementDrainDispatch,
     PostReplacementDrainStack, PostReplacementFrameId, RepeatIterationChoice, ResidentDrainPolicy,
     ResolvingTriggerContext, StagedBatchMemberState, WaitingFor, ABILITY_ONSET_RECORD_FIELD,
@@ -46,7 +50,10 @@ use crate::types::identifiers::{
 };
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
-use crate::types::resolved_commands::ResolvedTurnTally;
+use crate::types::resolved_commands::{
+    ResolvedLedgerEdit, ResolvedPromptTransition, ResolvedRulesCommand, ResolvedTallyChange,
+    ResolvedTurnTally,
+};
 use crate::types::zones::{EtbTapState, Zone};
 
 /// The complete shipped draw authority carried by one `MultiDraw` frame.
@@ -9273,37 +9280,22 @@ const LEGACY_SHARED_RESOLUTION_COUNT_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE
 /// CR 400.7 + CR 113.7a: each resolution belongs to the source that put the
 /// ability on the stack, even when it left before the ability resolved.
 fn migrate_shared_resolution_counts(state: &mut GameState, terminal: bool) -> Result<(), String> {
-    use crate::analysis::resource::{pending_resolution_count_limit, ResolutionCountLimits};
-    use crate::game::restrictions::{resolution_identity, resolution_tally_for_source};
-    use crate::types::game_state::AbilityResolutionKey;
-    use crate::types::resolved_commands::{
-        ResolvedLedgerEdit, ResolvedPromptTransition, ResolvedRulesCommand, ResolvedTallyChange,
-    };
-
     if state.ability_resolutions_this_turn.is_empty() {
         return Ok(());
     }
     let mut departed = state.departed_ability_resolutions_this_turn.clone();
-    let mut pending = HashSet::new();
-    state.for_each_resolution_count_reader(state, |source, ability| {
-        if let Some(ResolvedTurnTally::AbilityResolved {
-            key,
-            departed_incarnation,
-        }) = resolution_tally_for_source(state, source, ability)
-        {
-            if terminal {
-                if let (Some(epoch), Some(&count)) = (
-                    departed_incarnation,
-                    state.ability_resolutions_this_turn.get(&key),
-                ) {
+    if terminal {
+        state.for_each_saved_ability(|source, ability| {
+            if let Some(ResolvedTurnTally::AbilityResolved {
+                key,
+                departed_incarnation: Some(epoch),
+            }) = resolution_tally_for_source(state, source, ability)
+            {
+                if let Some(&count) = state.ability_resolutions_this_turn.get(&key) {
                     departed.insert((key, epoch), count);
                 }
-            } else if pending_resolution_count_limit(ability).is_some() {
-                pending.insert(key);
             }
-        }
-    });
-    if terminal {
+        });
         state.departed_ability_resolutions_this_turn = departed;
         return Ok(());
     }
@@ -9375,7 +9367,7 @@ fn migrate_shared_resolution_counts(state: &mut GameState, terminal: bool) -> Re
 
     // A slot and an identity can both contribute to the same count.
     let mut live = im::HashMap::new();
-    let limits = ResolutionCountLimits::new(state);
+    let mut pending = None;
     for (key, &count) in &state.ability_resolutions_this_turn {
         if let Some((0, split)) = owners.remove(key).flatten() {
             for ((id, epoch), n) in split {
@@ -9403,7 +9395,8 @@ fn migrate_shared_resolution_counts(state: &mut GameState, terminal: bool) -> Re
                     })
             })
         {
-            if limits.get(key).is_some() || pending.contains(key) {
+            let readers = pending.get_or_insert_with(|| saved_resolution_count_readers(state));
+            if readers.contains(key) || object_reads_resolution_count(state, key) {
                 return Err(LEGACY_SHARED_RESOLUTION_COUNT_RESTORE_ERROR.to_string());
             }
         } else {
@@ -9420,8 +9413,6 @@ const LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESTORE_ERROR: &str = "RESTORE_INCOMPAT
 
 /// CR 611.3b: refuse an older writer's slot-keyed count while the saved game stores, anywhere, an activated ability that reads its own resolution count, since an effect hides that ability only until the effect ends.
 fn refuse_legacy_slot_keyed_activated_resolution_counts(state: &GameState) -> Result<(), String> {
-    use crate::types::game_state::AbilityResolutionKey;
-
     // A `Resolved` reader serializes without `tally`, on a sub-ability below the root that carries `"kind": "Activated"`.
     fn holds_activated_reader(value: &Value, in_activated: bool) -> bool {
         match value {

@@ -1,5 +1,11 @@
 use engine::analysis::resource::loop_states_equal_modulo_resources;
+use engine::database::card_db::CardDatabase;
+use engine::game::effects::attach::attach_to;
+use engine::game::layers::flush_layers;
+use engine::game::restrictions::ability_resolution_key;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::AbilityUseTally;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{
@@ -476,6 +482,9 @@ const BLINKED: &[u8] =
     include_bytes!("../fixtures/legacy_saves/v0_154_0/omnath_blinked_after_landfall.json.gz");
 const STIFLED: &[u8] =
     include_bytes!("../fixtures/legacy_saves/v0_154_0/omnath_stifled_then_blinked.json.gz");
+const RINGS: &[u8] = include_bytes!(
+    "../fixtures/legacy_saves/v0_154_0/rings_copy_of_departed_igniter_waiting.json.gz"
+);
 
 fn wire_36(gz: &[u8]) -> Value {
     released_wire(gz, 36)
@@ -663,10 +672,214 @@ fn released_mana_trigger_does_not_count_as_an_activation() {
 }
 
 fn with_gap(gz: &[u8]) -> Value {
-    let mut wire = wire_36(gz);
+    journal_gap(wire_36(gz))
+}
+
+fn journal_gap(mut wire: Value) -> Value {
     let next = &mut wire["state"]["resolved_rules_journal"]["next_command_ordinal"];
     *next = (next.as_u64().unwrap() + 1).into();
     wire
+}
+
+fn shared_save(r: &GameRunner) -> Value {
+    let mut state = r.state().clone();
+    for ((key, _), count) in std::mem::take(&mut state.departed_ability_resolutions_this_turn) {
+        *state.ability_resolutions_this_turn.entry(key).or_default() += count;
+    }
+    let mut wire = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
+    wire["state"]["resolution_state_version"] = 36.into();
+    journal_gap(wire)
+}
+
+// CR 113.7a + CR 608.2c: the instructions after the discard still belong to the departed copy.
+#[test]
+fn parked_magecraft_reads_the_shared_count_without_a_resolving_entry() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let ashling = s.add_creature_from_oracle(P1, "Ashling, Flame Dancer", 4, 4,
+        "You don't lose unspent red mana as steps and phases end.\nMagecraft — Whenever you cast or copy an instant or sorcery spell, discard a card, then draw a card. If this is the second time this ability has resolved this turn, Ashling deals 2 damage to each opponent and each creature they control. If it's the third time, add {R}{R}{R}{R}.")
+        .as_legendary().id();
+    let clone = s
+        .add_creature_to_hand_from_oracle(
+            P0,
+            "Clone",
+            0,
+            0,
+            "You may have this creature enter as a copy of any creature on the battlefield.",
+        )
+        .id();
+    let [first, second] = std::array::from_fn(|_| {
+        s.add_spell_to_hand_from_oracle(P0, "Shock", true, "Shock deals 2 damage to any target.")
+            .id()
+    });
+    let db = CardDatabase::from_integration_fixture_cached().unwrap();
+    let discard = s.add_real_card(P0, "Island", Zone::Hand, &db);
+    let keep = s.add_real_card(P0, "Island", Zone::Hand, &db);
+    for _ in 0..2 {
+        s.add_real_card(P0, "Island", Zone::Library, &db);
+    }
+    let murder = s
+        .add_spell_to_hand_from_oracle(P1, "Murder", true, "Destroy target creature.")
+        .id();
+    let swamp = s.add_real_card(P1, "Swamp", Zone::Hand, &db);
+    s.add_real_card(P1, "Swamp", Zone::Library, &db);
+    let mut r = s.build();
+    r.cast(clone)
+        .replacement_choice(0)
+        .accept_optional()
+        .copy_target(ashling)
+        .resolve();
+    assert_eq!(r.state().objects[&clone].name, "Ashling, Flame Dancer");
+    r.cast(first).target_player(P1).commit();
+    r.pass_both_players();
+    assert!(matches!(&r.state().waiting_for, WaitingFor::DiscardChoice {
+        player: P0, count: 1, cards, ..
+    } if cards.contains(&discard)));
+    r.act(GameAction::SelectCards {
+        cards: vec![discard],
+    })
+    .unwrap();
+    assert_eq!(live_counts(&r, clone), [1]);
+    r.pass_both_players();
+    settled(&r);
+    assert_eq!(r.life(P1), 18);
+
+    r.cast(second).target_player(P1).commit();
+    assert_eq!(r.state().stack.back().unwrap().source_id, clone);
+    r.act(GameAction::PassPriority).unwrap();
+    r.cast(murder).target_object(clone).commit();
+    assert_eq!(r.state().stack.back().unwrap().source_id, ashling);
+    r.pass_both_players();
+    assert!(r.state().players[1].graveyard.contains(&swamp));
+    assert_eq!(live_counts(&r, ashling), [1]);
+    r.pass_both_players();
+    assert!(r.state().players[0].graveyard.contains(&clone));
+    assert_eq!(r.state().objects[&clone].name, "Clone");
+    r.pass_both_players();
+    assert!(matches!(&r.state().waiting_for, WaitingFor::DiscardChoice {
+        player: P0, count: 1, cards, ..
+    } if cards.len() == 2 && cards.contains(&keep)));
+    assert_eq!(departed_counts(&r, clone), [2]);
+    let chain = &r
+        .state()
+        .ability_continuation_at_top_or_parent()
+        .unwrap()
+        .pending
+        .chain;
+    assert_eq!(
+        ability_resolution_key(chain),
+        Some(AbilityResolutionKey::Indexed {
+            source: clone,
+            ability_index: 0,
+        })
+    );
+    assert!(chain
+        .sub_ability
+        .as_ref()
+        .unwrap()
+        .condition
+        .as_ref()
+        .unwrap()
+        .reads_ability_use_count(AbilityUseTally::Resolved));
+    assert!(r.state().departed_triggered_abilities.is_empty());
+    let mut wire = shared_save(&r);
+    assert_eq!(
+        wire["state"]["ability_resolutions_this_turn"][format!("{}_0", clone.0)],
+        2
+    );
+    assert!(wire["state"]["resolving_stack_entry"].is_object());
+    assert_shared_count_refused(wire.clone());
+    // v0.1.30 saves name neither the resolving entry, its firing nor its report.
+    for frame in wire["state"]["resolution_frames"]["frames"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if let Some(pending) = frame["data"]["pending"].as_object_mut() {
+            pending.remove("trigger_firing");
+        }
+    }
+    wire["state"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|field, _| !field.starts_with("resolving_"));
+    assert_shared_count_refused(wire);
+
+    r.act(GameAction::SelectCards { cards: vec![keep] })
+        .unwrap();
+    assert_eq!(r.life(P1), 16);
+    load_legacy(shared_save(&r)).expect("journal history alone is not a reader");
+}
+
+// CR 400.7: the returned Bears no longer have the Longbow grant.
+#[test]
+fn an_unrelated_count_reader_does_not_block_a_blinked_longbow_host() {
+    let (mut s, spell) = board();
+    let db = CardDatabase::from_integration_fixture_cached().unwrap();
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+    let bow = s.add_real_card(P0, "Viridian Longbow", Zone::Battlefield, &db);
+    let igniter = s.add_creature_from_oracle(P0, "Inner-Flame Igniter", 2, 2,
+        "{2}{R}: Creatures you control get +1/+0 until end of turn. If this is the third time this ability has resolved this turn, creatures you control gain first strike until end of turn.").id();
+    let mut r = s.build();
+    attach_to(r.state_mut(), bow, bears);
+    flush_layers(r.state_mut());
+    assert!(
+        r.state().objects[&igniter].abilities[0].reads_ability_use_count(AbilityUseTally::Resolved)
+    );
+    r.activate(bears, 0).target_player(P1).resolve();
+    assert_eq!(r.life(P1), 19);
+    blink(&mut r, spell, bears);
+    assert_eq!(departed_counts(&r, bears), [1]);
+    assert!(r.state().objects[&bears].abilities.is_empty());
+    let restored = GameRunner::from_state(load_legacy(shared_save(&r)).unwrap());
+    assert!(live_counts(&restored, bears).is_empty());
+}
+
+// CR 611.3b: Dress Down hides the grant until it leaves.
+#[test]
+fn a_hidden_grant_can_read_the_shared_count() {
+    let (mut s, spell) = board();
+    let ooze = s.add_creature_from_oracle(P0, "Necrotic Ooze", 4, 3,
+        "As long as this creature is on the battlefield, it has all activated abilities of all creature cards in all graveyards.").id();
+    s.add_creature_to_graveyard(P1, "Ashling the Pilgrim", 1, 1)
+        .as_legendary()
+        .from_oracle_text(ASHLING);
+    let dress = dress_down(&mut s);
+    let db = CardDatabase::from_integration_fixture_cached().unwrap();
+    s.add_real_card(P0, "Island", Zone::Library, &db);
+    s.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Red, ooze, false, vec![]); 2],
+    );
+    let mut r = s.build();
+    blink(&mut r, spell, ooze);
+    assert_eq!(
+        r.activate(ooze, 0)
+            .resolve()
+            .counters(ooze, CounterType::Plus1Plus1),
+        1
+    );
+    r.cast(dress).resolve();
+    r.advance_until_stack_empty();
+    settled(&r);
+    assert_eq!(live_counts(&r, ooze), [1]);
+    assert!(r.state().objects[&ooze].abilities.is_empty());
+    assert_shared_count_refused(shared_save(&r));
+}
+
+#[test]
+fn released_rings_needs_an_attributed_count() {
+    assert_shared_count_refused(with_gap(RINGS));
+}
+
+#[test]
+fn terminal_save_mirrors_the_departed_activation_count() {
+    let mut wire = with_gap(RINGS);
+    wire["state"]["waiting_for"] =
+        serde_json::to_value(WaitingFor::GameOver { winner: Some(P0) }).unwrap();
+    let r = GameRunner::from_state(load_legacy(wire).unwrap());
+    let igniter = named(&r, "Inner-Flame Igniter", Zone::Graveyard);
+    assert_eq!(live_counts(&r, igniter), [2]);
+    assert_eq!(departed_counts(&r, igniter), [2]);
 }
 
 #[test]
@@ -834,9 +1047,7 @@ fn rings_copy_is_the_third_resolution() {
 
 #[test]
 fn released_rings_copy_is_the_third_resolution() {
-    let r = resume(wire_36(include_bytes!(
-        "../fixtures/legacy_saves/v0_154_0/rings_copy_of_departed_igniter_waiting.json.gz"
-    )));
+    let r = resume(wire_36(RINGS));
     let rings = named(&r, "Rings of Brighthearth", Zone::Battlefield);
     let igniter = named(&r, "Inner-Flame Igniter", Zone::Graveyard);
     let bears = named(&r, "Grizzly Bears", Zone::Battlefield);

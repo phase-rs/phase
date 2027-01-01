@@ -23,7 +23,12 @@ use crate::analysis::decision_template::{
     self, ConcreteDecision, ConcreteTarget, DecisionPoint, DecisionPointKind, DecisionSlot,
     DecisionTemplate, IterationIndex,
 };
+use crate::game::ability_scan::for_each_resolution_count_reader;
 use crate::game::game_object::GameObject;
+use crate::game::restrictions::{
+    names_usage_key, object_abilities, resolution_definitions, resolution_tally_for_source,
+    trigger_effects,
+};
 use crate::types::ability::{
     AbilityDefinition, AbilityUseTally, ActivationRestriction, CastingPermission,
     DamageModification, QuantityRef, ResolvedAbility, TargetRef,
@@ -11076,13 +11081,6 @@ fn ability_definition_for_usage_key<'s>(
         .find(|def| names_usage_key(def, key))
 }
 
-fn names_usage_key(def: &AbilityDefinition, key: &AbilityUsageKey) -> bool {
-    def.granting_object == key.provenance
-        && def.description == key.description
-        && crate::game::restrictions::ability_fingerprint(def) == key.fingerprint
-        && def.grant_chain == key.grant_chain
-}
-
 /// CR 602.5b: does the ability at `key` carry a PER-TURN activation
 /// gate? Single authority for "is this activated-tally key a per-turn gate?".
 /// Exhaustive-by-listing `matches!` (no wildcard) so a future per-turn restriction
@@ -11104,62 +11102,36 @@ fn resolution_threshold(def: &AbilityDefinition) -> Option<u32> {
     def.max_ability_use_threshold(AbilityUseTally::Resolved)
 }
 
-pub(crate) fn pending_resolution_count_limit(ability: &ResolvedAbility) -> Option<u32> {
-    ability
-        .condition
-        .as_ref()
-        .and_then(|c| c.max_ability_use_threshold(AbilityUseTally::Resolved))
-        .into_iter()
-        .chain(
-            ability
-                .mode_abilities
-                .iter()
-                .filter_map(resolution_threshold),
-        )
-        .chain(
-            ability
-                .child_links()
-                .filter_map(|(_, child)| pending_resolution_count_limit(child)),
-        )
-        .max()
+fn pending_resolution_count_limit(ability: &ResolvedAbility) -> Option<u32> {
+    let mut limit = None;
+    for_each_resolution_count_reader(ability, |_, _, n| limit = limit.max(Some(n)));
+    limit
 }
 
 /// The largest resolution count each key's ability can still tell apart; `None` when
 /// nothing reads the count.
-pub(crate) struct ResolutionCountLimits<'a> {
+struct ResolutionCountLimits<'a> {
     state: &'a GameState,
     hidden_grant_limit: std::cell::OnceCell<Option<u32>>,
 }
 
 impl<'a> ResolutionCountLimits<'a> {
-    pub(crate) fn new(state: &'a GameState) -> Self {
+    fn new(state: &'a GameState) -> Self {
         Self {
             state,
             hidden_grant_limit: std::cell::OnceCell::new(),
         }
     }
 
-    pub(crate) fn get(&self, key: &AbilityResolutionKey) -> Option<u32> {
+    fn get(&self, key: &AbilityResolutionKey) -> Option<u32> {
         let obj = self.state.objects.get(&key.source())?;
-        let limit = match key {
-            AbilityResolutionKey::Activated(key) => obj
-                .abilities
-                .iter()
-                .chain(obj.base_abilities.iter())
-                .filter(|def| names_usage_key(def, key))
-                .map(resolution_threshold)
-                .max(),
-            AbilityResolutionKey::Indexed { ability_index, .. } => obj
-                .trigger_definitions
-                .get(*ability_index)
-                .map(|entry| &entry.definition)
+        let named = resolution_definitions(obj, key);
+        if !named.is_empty() {
+            return named
                 .into_iter()
-                .chain(obj.base_trigger_definitions.get(*ability_index))
-                .map(|def| def.execute.as_deref().and_then(resolution_threshold))
-                .max(),
-        };
-        if let Some(limit) = limit {
-            return limit;
+                .flatten()
+                .filter_map(resolution_threshold)
+                .max();
         }
         // CR 611.3b: a hidden grant can return. Its provider still holds the definition.
         if !self.state.battlefield.contains(&key.source()) {
@@ -11169,17 +11141,7 @@ impl<'a> ResolutionCountLimits<'a> {
             self.state
                 .objects
                 .values()
-                .flat_map(|obj| {
-                    let triggers = obj
-                        .trigger_definitions
-                        .iter_all()
-                        .map(|entry| &entry.definition)
-                        .chain(obj.base_trigger_definitions.iter());
-                    obj.abilities
-                        .iter()
-                        .chain(obj.base_abilities.iter())
-                        .chain(triggers.filter_map(|def| def.execute.as_deref()))
-                })
+                .flat_map(|obj| object_abilities(obj).chain(trigger_effects(obj)))
                 .filter_map(resolution_threshold)
                 .max()
         })
@@ -11207,9 +11169,7 @@ fn project_resolution_counts(state: &GameState, projected: &mut GameState) {
         let Some(n) = pending_resolution_count_limit(ability) else {
             return;
         };
-        let Some(tally) =
-            crate::game::restrictions::resolution_tally_for_source(state, source, ability)
-        else {
+        let Some(tally) = resolution_tally_for_source(state, source, ability) else {
             return;
         };
         let count = crate::game::ledger::turn_tally_count(state, &tally).min(n.saturating_add(1));

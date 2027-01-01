@@ -60344,6 +60344,14 @@ impl GameState {
         &self,
         f: &mut impl FnMut(ObjectId, &ResolvedAbility),
     ) {
+        self.for_each_stack_and_trigger_ability(self.pending_triggered_mana_resume.as_deref(), f);
+    }
+
+    fn for_each_stack_and_trigger_ability(
+        &self,
+        mana_resume: Option<&TriggeredManaResume>,
+        f: &mut impl FnMut(ObjectId, &ResolvedAbility),
+    ) {
         for entry in self.stack.iter().chain(self.resolving_stack_entry.iter()) {
             if let Some(ability) = entry.ability() {
                 f(entry.source_id, ability);
@@ -60355,9 +60363,7 @@ impl GameState {
             .flat_map(|order| order.groups.iter())
             .flat_map(|group| group.triggers.iter())
             .map(|context| &context.pending);
-        let mana_resume = self
-            .pending_triggered_mana_resume
-            .as_deref()
+        let mana_resume = mana_resume
             .into_iter()
             .flat_map(|resume| {
                 std::iter::once(&*resume.current)
@@ -60389,22 +60395,69 @@ impl GameState {
         }
     }
 
-    /// CR 707.10b: a copy of a departed ability reads the same resolution count.
+    /// Loop projection only. The projected state chooses which departed entries survive.
     pub(crate) fn for_each_resolution_count_reader(
         &self,
         retained: &Self,
         mut visit: impl FnMut(ObjectId, &ResolvedAbility),
     ) {
         self.for_each_loop_ability_carrier(&mut visit);
-        for entry in retained
+        retained.for_each_departed_ability(&mut visit);
+    }
+
+    /// CR 707.10b: a copy of a departed ability reads the same resolution count.
+    fn for_each_departed_ability(&self, visit: &mut impl FnMut(ObjectId, &ResolvedAbility)) {
+        for entry in self
             .departed_activated_abilities
             .values()
-            .chain(retained.departed_triggered_abilities.values())
+            .chain(self.departed_triggered_abilities.values())
         {
             if let Some(ability) = entry.ability() {
                 visit(entry.source_id, ability);
             }
         }
+    }
+
+    /// CR 113.7a + CR 608.2c: saved work includes instructions parked mid-resolution.
+    pub(crate) fn for_each_saved_ability(&self, mut visit: impl FnMut(ObjectId, &ResolvedAbility)) {
+        // Triggered mana resumes already belong to visit_suspended_chains.
+        self.for_each_stack_and_trigger_ability(None, &mut visit);
+        self.for_each_departed_ability(&mut visit);
+        for entry in self.persisted_staged_copy_entries() {
+            if let Some(ability) = entry.ability() {
+                visit(entry.source_id, ability);
+            }
+        }
+        for entry in &self.deferred_entry_events {
+            for trigger in &entry.held_triggers {
+                visit(trigger.pending.source_id, &trigger.pending.ability);
+            }
+        }
+        if let Some(choice) = &self.pending_player_scope_choice {
+            visit(choice.ability.source_id, &choice.ability);
+        }
+        for frame in self.resolution_stack.iter() {
+            match frame {
+                ResolutionFrame::AbilityContinuation(frame) => {
+                    if let Some(choice) = &frame.pending.attachment_choice {
+                        visit(choice.operation.source_id, &choice.operation);
+                    }
+                }
+                ResolutionFrame::CoinFlip(frame) => {
+                    for branch in frame.win_effect.iter().chain(&frame.lose_effect) {
+                        visit(frame.source_id, branch);
+                    }
+                }
+                // visit_suspended_chains lists every other frame.
+                _ => {}
+            }
+        }
+        visit_suspended_chains(self, &mut |node, _| {
+            let ability = node.ability();
+            visit(ability.source_id, ability);
+            Ok(())
+        })
+        .expect("a visitor that returns Ok cannot fail");
     }
 
     /// CR 400.7 + CR 601.2h: per loop ability carrier, the ranked incarnations its
@@ -63946,6 +63999,7 @@ mod drain_stack_reentrancy_tests {
 mod tests {
     use super::*;
     use crate::game::printed_cards::intrinsic_copiable_values;
+    use crate::game::restrictions::{ability_resolution_key, saved_resolution_count_readers};
     use crate::game::triggers::{PendingTrigger, PendingTriggerContext};
     use crate::game::zones::create_object;
     use crate::parser::oracle::parse_oracle_text;
@@ -63963,7 +64017,8 @@ mod tests {
         LEGACY_INCARNATION,
     };
     use crate::types::phase::PhaseGroup;
-    use crate::types::resolved_commands::ResolvedDelayedTriggerCommand;
+    use crate::types::resolution::PendingCoinFlipKind;
+    use crate::types::resolved_commands::{ResolvedDelayedTriggerCommand, SettlementNodeOrdinal};
     use crate::types::triggers::TriggerMode;
     use EpicIngress::{BareGameState, PersistedRaw, TrustedEnvelope};
 
@@ -68822,6 +68877,159 @@ mod tests {
             )),
             turn_number,
         )
+    }
+
+    #[test]
+    fn saved_resolution_readers_include_each_parked_owner() {
+        #[track_caller]
+        fn check(key: &AbilityResolutionKey, park: impl FnOnce(&mut GameState)) {
+            let mut state = GameState::new_two_player(42);
+            park(&mut state);
+            assert_eq!(
+                saved_resolution_count_readers(&state),
+                HashSet::from([key.clone()])
+            );
+        }
+
+        let bytes = include_bytes!("../../tests/fixtures/legacy_saves/v0_154_0/omnath_murdered_with_landfall_waiting.json.gz");
+        let save: PersistedGameState =
+            serde_json::from_reader(flate2::read::GzDecoder::new(&bytes[..])).unwrap();
+        let entry = save.into_game_state().unwrap().stack.pop_back().unwrap();
+        let source = entry.source_id;
+        let player = entry.controller;
+        let ability = entry.ability().unwrap();
+        let key = ability_resolution_key(ability).unwrap();
+        let reader = || Box::new(ability.clone());
+        let inert = || Box::new(ResolvedAbility::new(Effect::NoOp, vec![], source, player));
+        let pending = || PendingTrigger::ordinary(source, player, None, reader(), 1);
+        let context = || PendingTriggerContext::single(pending());
+
+        check(&key, |s| s.stack.push_back(entry.clone()));
+        check(&key, |s| s.resolving_stack_entry = Some(entry.clone()));
+        check(&key, |s| s.pending_trigger = Some(Box::new(pending())));
+        check(&key, |s| {
+            s.deferred_triggers.projection_mut().push(context())
+        });
+        check(&key, |s| {
+            s.pending_triggered_mana_resume = Some(Box::new(TriggeredManaResume {
+                current: Box::new(context()),
+                current_override: None,
+                rules_execution_node: RulesExecutionNodeRef::TriggeredMana(SettlementNodeOrdinal(
+                    5,
+                )),
+                accepted_tail: vec![],
+                collected_batches: vec![],
+                outer_resume: ManaTriggerFixedPointResume::Parent,
+                stage: TriggeredManaStage::ChoosingModes,
+            }));
+        });
+        check(&key, |s| {
+            s.pending_trigger_order = Some(PendingTriggerOrder {
+                groups: vec![TriggerOrderGroup {
+                    controller: player,
+                    triggers: vec![context()],
+                    ordered: false,
+                }],
+                resume_after_ordering: None,
+            });
+        });
+        check(&key, |s| {
+            let mut parked = ParkedEntry::occurred(GameEvent::PhaseChanged { phase: Phase::End });
+            parked.held_triggers.push(context());
+            s.deferred_entry_events.push(parked);
+        });
+        check(&key, |s| {
+            s.delayed_triggers.push(DelayedTrigger::new(
+                DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                reader(),
+                player,
+                source,
+                true,
+            ));
+        });
+        check(&key, |s| {
+            s.departed_triggered_abilities
+                .insert(entry.id, entry.clone());
+        });
+        check(&key, |s| {
+            s.park_ability_continuation(PendingContinuation::new(reader(), s))
+        });
+        check(&key, |s| {
+            let mut pending = PendingContinuation::new(inert(), s);
+            pending.attachment_choice = Some(PendingAttachmentChoice {
+                operation: reader(),
+            });
+            s.park_ability_continuation(pending);
+        });
+        check(&key, |s| {
+            s.push_repeat_for(PendingRepeatIteration {
+                ability: inert(),
+                tracked_members: vec![entry.id],
+                iterated_counter_kinds: vec![],
+                next_iteration: 1,
+                total_iterations: 1,
+                order_fixed: Some(1),
+                staged_copies: Some(vec![StagedSpellCopy {
+                    entry: entry.clone(),
+                    object: None,
+                    original_id: entry.id,
+                    copied_trigger_firing: None,
+                    trigger_event_batch: None,
+                }]),
+                spell_copy_sources: vec![],
+                spell_copy_base_counts: None,
+                created_tokens: None,
+            });
+        });
+        for (win_effect, lose_effect) in [(Some(reader()), None), (None, Some(reader()))] {
+            check(&key, |s| {
+                s.push_coin_flip_frame(PendingCoinFlip {
+                    source_id: source,
+                    controller: player,
+                    flipper: player,
+                    win_effect,
+                    lose_effect,
+                    kind: PendingCoinFlipKind::Exactly { remaining: 0 },
+                    chain_root_targets: vec![],
+                    branch_context: Default::default(),
+                    trigger_context: None,
+                })
+            });
+        }
+        check(&key, |s| {
+            s.pending_player_scope_choice = Some(PendingPlayerScopeChoice {
+                ability: reader(),
+                remaining_players: vec![player],
+                selections: vec![],
+                announced_discarders: Default::default(),
+            });
+        });
+        check(&key, |s| {
+            s.waiting_for = WaitingFor::UnlessPayment {
+                player,
+                repeat: None,
+                cost: AbilityCost::Tap,
+                pending_effect: reader().into(),
+                trigger_event: None,
+                effect_description: None,
+                remaining: vec![],
+                affected_object: None,
+            };
+        });
+        check(&key, |s| {
+            s.pending_cast = Some(Box::new(activation_root(ability.clone(), source)))
+        });
+        check(&key, |s| {
+            s.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
+                wire_version: resolution_payment_transaction_wire_version(),
+                owner: player,
+                root: PaymentTransactionRoot::Resolution(reader()),
+                transcript: vec![],
+                base_waiting_for: s.waiting_for.clone(),
+                resolving_trigger_context: None,
+                recovered: None,
+            }));
+        });
     }
 
     fn normal_trigger_firing_fixture() -> GameState {

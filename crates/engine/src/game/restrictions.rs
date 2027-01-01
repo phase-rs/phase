@@ -1,18 +1,21 @@
+use std::collections::HashSet;
+
+use crate::game::ability_scan::for_each_resolution_count_reader;
 use crate::game::conditions::eval_is_monarch;
 use crate::game::cost_payability::AbilityCostPayability;
 use crate::game::game_object::{CastOrigin, GameObject};
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityTag, ActivationRestriction, CastTimingPermission,
-    CastingPermission, CastingRestriction, CommanderOwnership, ControllerRef, CostCategory,
-    FilterProp, ParsedCondition, QuantityExpr, ResolvedAbility, RestrictionPlayerScope,
-    SpellCastingOptionKind, StaticDefinition, TargetFilter, TypeFilter,
+    AbilityCost, AbilityDefinition, AbilityTag, AbilityUseTally, ActivationRestriction,
+    CastTimingPermission, CastingPermission, CastingRestriction, CommanderOwnership, ControllerRef,
+    CostCategory, FilterProp, ParsedCondition, QuantityExpr, ResolvedAbility,
+    RestrictionPlayerScope, SpellCastingOptionKind, StaticDefinition, TargetFilter, TypeFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
 use crate::types::game_state::{
     AbilityResolutionKey, AbilityUsageKey, BattlefieldEntryRecord, CastOccurrence, CastTimingRoute,
-    CastingVariant, EntryTokenStatus,
+    CastingVariant, EntryTokenStatus, GameState,
 };
 use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost};
@@ -1342,7 +1345,26 @@ pub fn ability_usage_key(
 /// its announced usage key when it carries one, else its source and stamped slot;
 /// an ability with no slot is not counted.
 pub fn ability_resolution_key(ability: &ResolvedAbility) -> Option<AbilityResolutionKey> {
-    resolution_identity(ability.source_id, ability).map(|(key, _)| key)
+    resolution_key(
+        ability.source_id,
+        ability.ability_index,
+        ability.announced_usage_key.as_deref(),
+    )
+}
+
+fn resolution_key(
+    source: ObjectId,
+    index: Option<usize>,
+    announced: Option<&AbilityUsageKey>,
+) -> Option<AbilityResolutionKey> {
+    let ability_index = index?;
+    Some(match announced {
+        Some(key) => AbilityResolutionKey::Activated(Box::new(key.clone())),
+        None => AbilityResolutionKey::Indexed {
+            source,
+            ability_index,
+        },
+    })
 }
 
 /// CR 400.7 + CR 113.7a: the original source and its captured incarnation.
@@ -1351,17 +1373,14 @@ pub(crate) fn resolution_identity(
     source: ObjectId,
     ability: &ResolvedAbility,
 ) -> Option<(AbilityResolutionKey, Option<u64>)> {
-    let ability_index = ability.ability_index?;
-    Some(match ability.announced_usage_key.clone() {
-        Some(key) => (
-            AbilityResolutionKey::Activated(key),
-            ability.announced_source_incarnation,
-        ),
-        None => (
-            AbilityResolutionKey::Indexed {
-                source,
-                ability_index,
-            },
+    let key = resolution_key(
+        source,
+        ability.ability_index,
+        ability.announced_usage_key.as_deref(),
+    )?;
+    let epoch = match key {
+        AbilityResolutionKey::Activated(_) => ability.announced_source_incarnation,
+        AbilityResolutionKey::Indexed { .. } => {
             // A loop frame's carried source record names no object.
             ability
                 .trigger_source
@@ -1369,9 +1388,91 @@ pub(crate) fn resolution_identity(
                 .map(|context| context.identity.reference)
                 .filter(|reference| reference.object_id == source)
                 .map(|reference| reference.incarnation)
-                .or(ability.source_incarnation),
-        ),
-    })
+                .or(ability.source_incarnation)
+        }
+    };
+    Some((key, epoch))
+}
+
+fn same_ability_text(def: &AbilityDefinition, key: &AbilityUsageKey) -> bool {
+    def.description == key.description && ability_fingerprint(def) == key.fingerprint
+}
+
+pub(crate) fn names_usage_key(def: &AbilityDefinition, key: &AbilityUsageKey) -> bool {
+    def.granting_object == key.provenance
+        && def.grant_chain == key.grant_chain
+        && same_ability_text(def, key)
+}
+
+pub(crate) fn object_abilities(obj: &GameObject) -> impl Iterator<Item = &AbilityDefinition> {
+    obj.abilities.iter().chain(obj.base_abilities.iter())
+}
+
+pub(crate) fn trigger_effects(obj: &GameObject) -> impl Iterator<Item = &AbilityDefinition> {
+    obj.trigger_definitions
+        .iter_all()
+        .map(|entry| &entry.definition)
+        .chain(obj.base_trigger_definitions.iter())
+        .filter_map(|def| def.execute.as_deref())
+}
+
+/// The definitions `key` names on `obj`; `None` is a trigger without an effect.
+pub(crate) fn resolution_definitions<'a>(
+    obj: &'a GameObject,
+    key: &AbilityResolutionKey,
+) -> Vec<Option<&'a AbilityDefinition>> {
+    match key {
+        AbilityResolutionKey::Activated(key) => object_abilities(obj)
+            .filter(|def| names_usage_key(def, key))
+            .map(Some)
+            .collect(),
+        AbilityResolutionKey::Indexed { ability_index, .. } => obj
+            .trigger_definitions
+            .get(*ability_index)
+            .map(|entry| &entry.definition)
+            .into_iter()
+            .chain(obj.base_trigger_definitions.get(*ability_index))
+            .map(|def| def.execute.as_deref())
+            .collect(),
+    }
+}
+
+/// Whether `key`'s source has, or can regain, an ability that reads this count.
+pub(crate) fn object_reads_resolution_count(state: &GameState, key: &AbilityResolutionKey) -> bool {
+    let Some(source) = state.objects.get(&key.source()) else {
+        return false;
+    };
+    let reads = |def: &AbilityDefinition| def.reads_ability_use_count(AbilityUseTally::Resolved);
+    let named = resolution_definitions(source, key);
+    if !named.is_empty() {
+        return named.into_iter().flatten().any(reads);
+    }
+    // CR 611.3b: when a suppressing effect ends, a hidden grant can return.
+    // CR 400.7: changing zones starts a new object's count.
+    match key {
+        AbilityResolutionKey::Activated(key) => state
+            .objects
+            .values()
+            .flat_map(object_abilities)
+            .any(|def| reads(def) && same_ability_text(def, key)),
+        AbilityResolutionKey::Indexed { source, .. } => {
+            state.battlefield.contains(source)
+                && state.objects.values().flat_map(trigger_effects).any(reads)
+        }
+    }
+}
+
+/// CR 113.7a + CR 707.10b: pending abilities and their copies outlive their source.
+pub(crate) fn saved_resolution_count_readers(state: &GameState) -> HashSet<AbilityResolutionKey> {
+    let mut readers = HashSet::new();
+    state.for_each_saved_ability(|source, ability| {
+        for_each_resolution_count_reader(ability, |index, announced, _| {
+            if let Some(key) = resolution_key(source, index, announced) {
+                readers.insert(key);
+            }
+        });
+    });
+    readers
 }
 
 /// CR 400.7 + CR 113.7a: a pending ability counts for its original source.
@@ -3508,9 +3609,32 @@ mod tests {
     };
     use crate::types::card_type::CoreType;
     use crate::types::counter::CounterType;
-    use crate::types::game_state::{ArrivalIdentity, WaitingFor, ZoneChangeRecord};
+    use crate::types::game_state::{
+        ArrivalIdentity, PersistedGameState, WaitingFor, ZoneChangeRecord,
+    };
     use crate::types::identifiers::CardId;
+    use crate::types::resolved_commands::ResolvedRulesCommand;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn departed_reader_inherits_the_announced_key_but_journal_history_is_inert() {
+        let gz = include_bytes!("../../tests/fixtures/legacy_saves/v0_154_0/rings_copy_of_departed_igniter_waiting.json.gz");
+        let save: PersistedGameState =
+            serde_json::from_reader(flate2::read::GzDecoder::new(&gz[..])).unwrap();
+        let mut state = save.into_game_state().unwrap();
+        let entry = state.departed_activated_abilities.values().next().unwrap();
+        let ability = entry.ability().unwrap();
+        let child = ability.sub_ability.as_deref().unwrap();
+        assert!(child.ability_index.is_none() && child.announced_usage_key.is_none());
+        let key = AbilityResolutionKey::Activated(ability.announced_usage_key.clone().unwrap());
+        assert!(state.resolved_rules_journal.entries().iter().any(|record| {
+            matches!(&record.command, Some(ResolvedRulesCommand::StackRemoval(removal))
+                if removal.entry.ability().and_then(ability_resolution_key).as_ref() == Some(&key))
+        }));
+        assert_eq!(saved_resolution_count_readers(&state), HashSet::from([key]));
+        state.departed_activated_abilities.clear();
+        assert!(saved_resolution_count_readers(&state).is_empty());
+    }
 
     #[test]
     fn suspended_source_restriction_reads_the_grant_on_the_exiled_card() {
