@@ -139,7 +139,6 @@ vi.mock("../../stores/gameStore", () => ({
   clearGame: vi.fn(),
   clearP2PHostSession: vi.fn(),
   loadActiveGame: vi.fn(() => null),
-  loadGame: vi.fn(async () => null),
   loadP2PHostSession: vi.fn(),
   seatSource: () => "seat-zero",
   nextGameSessionGeneration: vi.fn(() => 1),
@@ -227,8 +226,6 @@ vi.mock("../../services/multiplayerSession", () => ({
   loadWsSession,
   saveWsSession: vi.fn(),
 }));
-
-vi.mock("../../pwa/updateMarker", () => ({ consumeRecentAutoUpdateMarker: vi.fn() }));
 
 vi.mock("../../services/quickDraftPersistence", () => ({ loadDraftRun: vi.fn() }));
 
