@@ -3383,6 +3383,15 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
         return defs;
     }
 
+    // CR 101.2 + CR 615.12: "[If <gate>, ]this spell can't be countered and the
+    // damage can't be prevented." (Banefire, Demonfire) states two prohibitions. The
+    // single-return fallback can carry only one of them.
+    if let Some(defs) =
+        super::restriction::parse_self_spell_uncounterable_unpreventable_statics(&stripped)
+    {
+        return defs;
+    }
+
     // CR 604.1 + CR 401.5 + CR 611.3d + CR 601.3: "You may look at the top card of your
     // library any time[,] and you may <play|cast> … from the top of your library"
     // (Radha, Heart of Keld) — the look permission and a top-of-library play

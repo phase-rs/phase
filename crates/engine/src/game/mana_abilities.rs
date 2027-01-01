@@ -4887,6 +4887,7 @@ fn finish_mana_ability_cost_payment(
                 optional: false,
                 decline_runs_continuation: false,
                 cardinality: *cardinality,
+                purpose: crate::types::game_state::RevealChoicePurpose::SelectCardsToReveal,
                 pending_mana_ability: Some(Box::new(pending.clone())),
             };
             if settles_completed_frame {

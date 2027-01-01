@@ -205,6 +205,7 @@ fn prompt(waiting: &WaitingFor) -> Prompt<'_> {
         | ChooseAnnouncingOpponent { .. }
         | ClashCardPlacement { .. }
         | PhysicalContest { .. }
+        | AuctionBid { .. }
         | VoteChoice { .. }
         | SeparatePilesChooseOpponent { .. }
         | SeparatePilesPartition { .. }

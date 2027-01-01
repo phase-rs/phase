@@ -387,15 +387,23 @@ impl Player {
     pub fn reveal_chosen_number(&mut self) -> Option<u32> {
         use crate::types::ability::ChosenAttribute;
         let value = self.chosen_number()?;
+        self.replace_chosen_number(value, ChosenAttribute::RevealedNumber);
+        Some(value)
+    }
+
+    pub(crate) fn replace_chosen_number(
+        &mut self,
+        value: u32,
+        attribute: fn(u32) -> crate::types::ability::ChosenAttribute,
+    ) {
+        use crate::types::ability::ChosenAttribute;
         self.chosen_attributes.retain(|attribute| {
             !matches!(
                 attribute,
                 ChosenAttribute::Number(_) | ChosenAttribute::RevealedNumber(_)
             )
         });
-        self.chosen_attributes
-            .push(ChosenAttribute::RevealedNumber(value));
-        Some(value)
+        self.chosen_attributes.push(attribute(value));
     }
 
     /// CR 122.1: Get the current count of a player counter.
