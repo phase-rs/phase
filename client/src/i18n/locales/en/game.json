@@ -3081,6 +3081,7 @@
     "protectionYouControl": "{{quality}} you control",
     "protectionOpponentsControl": "{{quality}} your opponents control",
     "protectionFrom": "from {{quality}}",
+    "protectionSpells": "{{quality}} spells",
     "selfManaCost": "its mana cost",
     "selfManaValue": "its mana value",
     "manaCostReduced": "its mana cost reduced by {{reduction}}",

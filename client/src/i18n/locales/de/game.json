@@ -3037,6 +3037,7 @@
     "protectionYouControl": "{{quality}}, die du kontrollierst",
     "protectionOpponentsControl": "{{quality}}, die deine Gegner kontrollieren",
     "protectionFrom": "vor {{quality}}",
+    "protectionSpells": "{{quality}} Zaubersprüche",
     "selfManaCost": "seine Manakosten",
     "selfManaValue": "sein Manawert",
     "manaCostReduced": "seine Manakosten, verringert um {{reduction}}",

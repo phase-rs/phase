@@ -2074,6 +2074,7 @@
     "protectionYouControl": "由你操控的{{quality}}",
     "protectionOpponentsControl": "由对手操控的{{quality}}",
     "protectionFrom": "反{{quality}}",
+    "protectionSpells": "{{quality}}咒语",
     "manaCostReduced": "其法术力费用减少{{reduction}}",
     "selfManaCost": "其法术力费用",
     "selfManaValue": "其总法术力费用",

@@ -1380,6 +1380,10 @@ pub struct LKISnapshot {
     /// `#[serde(default)]` ⇒ pre-existing saved states deserialize to `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ring_bearer_of: Option<PlayerId>,
+    /// CR 400.7 + CR 608.2h: the zone the object last existed in. Absent in
+    /// older saves (fails closed for spell qualities).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<Zone>,
     /// CR 608.2h + CR 400.7: Attachments (Auras/Equipment) as they last existed on
     /// the battlefield. A departing battlefield permanent keeps none of its own
     /// attachments — the departure sever unattaches them the instant the host
@@ -58613,6 +58617,7 @@ impl GameState {
                 is_suspected: _,
                 was_prepared: _,
                 ring_bearer_of: _,
+                zone: _,
                 attachments,
                 produceable_mana_types: _,
                 intensity: _,
@@ -75824,6 +75829,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 is_suspected: false,
                 was_prepared: false,
                 ring_bearer_of: None,
+                zone: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -75949,6 +75955,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 is_suspected: false,
                 was_prepared: false,
                 ring_bearer_of: None,
+                zone: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -76410,6 +76417,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 is_suspected: false,
                 was_prepared: false,
                 ring_bearer_of: None,
+                zone: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -81037,6 +81045,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 is_suspected: false,
                 was_prepared: false,
                 ring_bearer_of: None,
+                zone: None,
                 attachments: Vec::new(),
                 produceable_mana_types: Vec::new(),
                 intensity: 0,
@@ -81345,6 +81354,26 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
+    /// CR 400.7: a snapshot from a save made before `zone` existed reads it as
+    /// unknown, and an unknown zone is not written.
+    #[test]
+    fn lki_snapshot_without_a_zone_round_trips() {
+        let mut snapshot = GameObject::new(
+            ObjectId(1),
+            CardId(1),
+            PlayerId(0),
+            "Shock".into(),
+            Zone::Stack,
+        )
+        .snapshot_public_characteristics();
+        assert_eq!(snapshot.zone, Some(Zone::Stack));
+        snapshot.zone = None;
+        let value = serde_json::to_value(&snapshot).expect("serialize");
+        assert!(value.get("zone").is_none(), "{value}");
+        let restored: LKISnapshot = serde_json::from_value(value).expect("deserialize");
+        assert_eq!(restored.zone, None);
+    }
+
     /// CR 104.4b + CR 605.3a: an unless-payment's trigger event under a mana ability parked behind
     /// another keeps the tapped incarnation it names, and positions minted at incarnation 3 vs 91
     /// normalize equal; a snapshot nothing names is pruned.
@@ -81372,6 +81401,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             is_suspected: false,
             was_prepared: false,
             ring_bearer_of: None,
+            zone: None,
             attachments: Vec::new(),
             produceable_mana_types: Vec::new(),
             intensity: 0,

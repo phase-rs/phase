@@ -3286,6 +3286,7 @@ fn lki_operands(lki: &mut LKISnapshot, object: ObjectId, f: &mut impl FnMut(Oper
         is_suspected: _,
         was_prepared: _,
         ring_bearer_of: _,
+        zone: _,
         attachments,
         produceable_mana_types: _,
         intensity,

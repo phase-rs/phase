@@ -61,6 +61,14 @@ const snowFilter = {
   properties: [{ type: "HasSupertype", value: "Snow" }],
 };
 
+const onStack = { type: "InZone", zone: "Stack" };
+const spellFilter = (type_filters: string[], properties: unknown[] = [onStack]) => ({
+  type: "Typed",
+  type_filters,
+  controller: null,
+  properties,
+});
+
 const manaValueFilter = {
   type: "Typed",
   type_filters: [],
@@ -116,6 +124,9 @@ const qualityCases: QualityCase[] = [
   { wording: '{"Filter":{"properties":[{"type":"HasSupertype","value":"Snow"}]}}', keyword: { Protection: { Filter: snowFilter } }, key: "Snow" },
   { wording: '{"Filter":{"properties":[{"type":"HasSupertype","value":"Snow"}],"type_filters":["Artifact"]}}', keyword: { Protection: { Filter: { ...snowFilter, type_filters: ["Artifact"] } } }, key: undefined },
   { wording: '{"Filter":{"properties":[{"type":"Cmc"}]}}', keyword: { Protection: { Filter: manaValueFilter } }, key: undefined },
+  { wording: '{"Filter":"instant spells"}', keyword: { Protection: { Filter: spellFilter(["Instant"]) } }, key: "Instant" },
+  { wording: '{"Filter":"sorcery spells"}', keyword: { Protection: { Filter: spellFilter(["Sorcery"]) } }, key: "Sorcery" },
+  { wording: '{"Filter":"colored spells"}', keyword: { Protection: { Filter: spellFilter([], [onStack, { type: "ColorCount", comparator: "GE", count: 1 }]) } }, key: undefined },
   { wording: '{"Quality":"monocolored"}', keyword: { Protection: { Quality: "monocolored" } }, key: undefined },
   { wording: 'HexproofFrom {"type":"Quality","data":"monocolored"}', keyword: { HexproofFrom: { type: "Quality", data: "monocolored" } }, key: undefined },
   { wording: '{"CardType":"legendary creatures"}', keyword: { Protection: { CardType: "legendary creatures" } }, key: undefined },

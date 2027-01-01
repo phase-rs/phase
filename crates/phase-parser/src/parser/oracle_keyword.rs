@@ -5596,9 +5596,16 @@ mod tests {
             &["protection".to_string()],
         )
         .unwrap();
+        // CR 112.1: "spells" is read as objects on the stack.
         assert!(
-            keywords.contains(&Keyword::Protection(ProtectionTarget::CardType(
-                "spells".to_string()
+            keywords.contains(&Keyword::Protection(ProtectionTarget::Filter(
+                crate::types::ability::TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::default().properties(vec![
+                        crate::types::ability::FilterProp::InZone {
+                            zone: crate::types::zones::Zone::Stack,
+                        }
+                    ])
+                )
             )))
         );
         assert!(

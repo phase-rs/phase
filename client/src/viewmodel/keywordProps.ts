@@ -668,10 +668,18 @@ function formatTypeFilterWord(filter: unknown): string | null {
   return null;
 }
 
+function isOnStackProperty(prop: unknown): boolean {
+  if (!prop || typeof prop !== "object") return false;
+  const { type, zone } = prop as { type?: unknown; zone?: unknown };
+  return type === "InZone" && zone === "Stack";
+}
+
 /**
  * CR 702.16a: a typed protection quality prints the engine-provided property
  * and type words inside localized controller and protection templates. A shape
- * with no printed form here (a mana-value filter) prints nothing.
+ * with no printed form here (a mana-value filter) prints nothing. A spell
+ * quality (CR 112.1) prints the type line in the singular inside the localized
+ * "spells" template.
  */
 function formatProtectionFilter(filter: unknown): string {
   if (!filter || typeof filter !== "object") return "";
@@ -683,7 +691,12 @@ function formatProtectionFilter(filter: unknown): string {
   };
   if (typed.type !== "Typed") return "";
   const words: string[] = [];
+  let spells = false;
   for (const prop of typed.properties ?? []) {
+    if (isOnStackProperty(prop)) {
+      spells = true;
+      continue;
+    }
     const word = formatProtectionProperty(prop);
     if (word === null) return "";
     words.push(word);
@@ -700,9 +713,12 @@ function formatProtectionFilter(filter: unknown): string {
   }
   const typeLine = [...negations, ...subtypes, ...cardTypes].join(" ");
   if (typeLine) {
-    words.push(typeLine.endsWith("y") ? `${typeLine.slice(0, -1)}ies` : `${typeLine}s`);
+    const plural = typeLine.endsWith("y") ? `${typeLine.slice(0, -1)}ies` : `${typeLine}s`;
+    words.push(spells ? typeLine : plural);
   }
-  const base = words.join(" ");
+  const base = spells
+    ? i18n.t("game:keywordDetail.protectionSpells", { quality: words.join(" ") }).trim()
+    : words.join(" ");
   if (!base) return "";
   let quality = base;
   if (typed.controller === "You") {

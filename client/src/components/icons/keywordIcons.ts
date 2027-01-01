@@ -318,6 +318,26 @@ function isSnowOnlyFilter(filter: unknown): boolean {
   return type === "HasSupertype" && typeof value === "string" && value.trim().toLowerCase() === "snow";
 }
 
+/** CR 112.1: "protection from instant/sorcery spells" draws the card-type art. */
+function spellCardTypeQuality(filter: unknown): KeywordQuality | undefined {
+  if (!filter || typeof filter !== "object") return undefined;
+  const typed = filter as {
+    type?: unknown;
+    type_filters?: unknown;
+    controller?: unknown;
+    properties?: unknown;
+  };
+  if (typed.type !== "Typed" || typed.controller != null) return undefined;
+  if (!Array.isArray(typed.type_filters) || typed.type_filters.length !== 1) return undefined;
+  const [cardType] = typed.type_filters;
+  if (cardType !== "Instant" && cardType !== "Sorcery") return undefined;
+  if (!Array.isArray(typed.properties) || typed.properties.length !== 1) return undefined;
+  const prop = typed.properties[0];
+  if (!prop || typeof prop !== "object") return undefined;
+  const { type, zone } = prop as { type?: unknown; zone?: unknown };
+  return type === "InZone" && zone === "Stack" ? cardType : undefined;
+}
+
 function protectionQuality(value: unknown): KeywordQuality | undefined {
   if (typeof value === "string") return own(QUALITY_NAMED, value.trim().toLowerCase());
   if (!value || typeof value !== "object") return undefined;
@@ -325,7 +345,9 @@ function protectionQuality(value: unknown): KeywordQuality | undefined {
   if ("Color" in payload) return typeof payload.Color === "string" ? own(QUALITY_COLOR, payload.Color.trim().toLowerCase()) : undefined;
   if ("CardType" in payload) return cardTypeQuality(payload.CardType);
   if ("Quality" in payload) return typeof payload.Quality === "string" ? own(QUALITY_WORD, payload.Quality.trim().toLowerCase()) : undefined;
-  if ("Filter" in payload) return isSnowOnlyFilter(payload.Filter) ? "Snow" : undefined;
+  if ("Filter" in payload) {
+    return isSnowOnlyFilter(payload.Filter) ? "Snow" : spellCardTypeQuality(payload.Filter);
+  }
   if ("FromPlayer" in payload) return "FromPlayer";
   if ("EachColor" in payload) return "EachColor";
   const keys = Object.keys(payload);

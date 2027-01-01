@@ -283,6 +283,9 @@ pub(super) fn capture_exit_lki(
         ring_bearer_of: (crate::game::effects::ring::ring_bearer_for(state, obj.controller)
             == Some(object_id))
         .then_some(obj.controller),
+        // CR 400.7: read before the move, so this is the zone being left. A card
+        // announced from exile records Exile, not its pending stack presence.
+        zone: Some(obj.zone),
         intensity: obj.intensity,
         // CR 701.3d: the caller captures these before any attachment sever.
         attachments,

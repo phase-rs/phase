@@ -84,6 +84,27 @@ pub(crate) fn protection_qualities(
     })
 }
 
+/// CR 702.16b: whether any permanent has protection whose answer depends on the
+/// source being a spell. No printed card grants a player such protection.
+pub(crate) fn protection_reads_spell_scope(state: &GameState) -> bool {
+    use crate::types::ability::FilterProp;
+
+    state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .flat_map(protection_qualities)
+        .any(|quality| {
+            matches!(
+                quality,
+                crate::types::keywords::ProtectionTarget::Filter(TargetFilter::Typed(filter))
+                    if filter
+                        .properties
+                        .contains(&FilterProp::InZone { zone: Zone::Stack })
+            )
+        })
+}
+
 /// Object-scoped keyword-kind query — same battlefield-only caveat as
 /// [`has_keyword`]; prefer [`object_has_effective_keyword_kind`] for objects
 /// that can be off-battlefield.
@@ -1213,6 +1234,16 @@ impl ProtectionSourceRef<'_> {
         }
     }
 
+    /// CR 112.1: whether the source is a spell. A departed source is one if it
+    /// last existed on the stack.
+    pub(crate) fn is_spell(&self) -> bool {
+        match self {
+            Self::Live(object) => object.is_spell_object(),
+            Self::Lki(lki) => lki.zone == Some(Zone::Stack),
+            Self::NameOnly => false,
+        }
+    }
+
     /// CR 701.54b + CR 701.54e + CR 608.2h: whether the source is a
     /// Ring-bearer — live, its controller's current Ring-bearer; departed,
     /// as it last existed on the battlefield.
@@ -1922,12 +1953,15 @@ fn protection_type_filter_matches(
         TypeFilter::Kindred => core_types.contains(&CoreType::Kindred),
         // CR 110.1: a permanent is a card or token on the battlefield, and
         // CR 110.4c: it stays one after it loses every permanent type
-        // (CR 110.4 names the six). A last-known snapshot records no zone, so
-        // it counts when it had a permanent type; a name-only source has no
+        // (CR 110.4 names the six). A last-known snapshot that records no zone
+        // counts when it had a permanent type; a name-only source has no
         // characteristics and fails closed.
         TypeFilter::Permanent => match source {
             ProtectionSourceRef::Live(object) => object.zone == Zone::Battlefield,
-            ProtectionSourceRef::Lki(_) => core_types.iter().any(|core| core.is_permanent_type()),
+            ProtectionSourceRef::Lki(lki) => lki.zone.map_or_else(
+                || core_types.iter().any(|core| core.is_permanent_type()),
+                |zone| zone == Zone::Battlefield,
+            ),
             ProtectionSourceRef::NameOnly => false,
         },
         TypeFilter::Non(inner) => !protection_type_filter_matches(inner, source),
@@ -1992,6 +2026,8 @@ fn protection_prop_matches(
             .iter()
             .any(|inner| protection_prop_matches(inner, source)),
         FilterProp::Not { prop } => !protection_prop_matches(prop, source),
+        // CR 112.1: "spell".
+        FilterProp::InZone { zone: Zone::Stack } => source.is_spell(),
         FilterProp::Cmc { .. }
         | FilterProp::CardTypeCount { .. }
         | FilterProp::Token
@@ -4878,6 +4914,7 @@ mod typed_protection_quality_tests {
             controller,
             owner: controller,
             ring_bearer_of: None,
+            zone: None,
             card_types: types.to_vec(),
             subtypes: subtypes.iter().map(|s| s.to_string()).collect(),
             supertypes: vec![],
@@ -4907,6 +4944,63 @@ mod typed_protection_quality_tests {
             source,
             None,
         )
+    }
+
+    /// CR 112.1 + CR 601.2a: a spell is a source on the stack, or one announced
+    /// there; a departed source is one if it last existed on the stack.
+    #[test]
+    fn spell_quality_matches_only_a_spell_source() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let protection = quality(
+            TypedFilter::default().properties(vec![FilterProp::InZone { zone: Zone::Stack }]),
+        );
+        let mut spell = object(2, OPPONENT, &[CoreType::Instant], &[]);
+        spell.zone = Zone::Stack;
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&spell)).is_some());
+        let mut card = object(3, OPPONENT, &[CoreType::Instant], &[]);
+        card.zone = Zone::Hand;
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&card)).is_none());
+        card.spell_announcement = Some(crate::types::game_state::SpellAnnouncement(1));
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&card)).is_some());
+        let mut permanent = object(4, OPPONENT, &[CoreType::Creature], &[]);
+        permanent.spell_announcement = Some(crate::types::game_state::SpellAnnouncement(2));
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::Live(&permanent)).is_none());
+
+        for (zone, expected) in [
+            (Some(Zone::Stack), true),
+            (Some(Zone::Battlefield), false),
+            (None, false),
+        ] {
+            let mut departed = lki(OPPONENT, &[CoreType::Creature], &[]);
+            departed.zone = zone;
+            assert_eq!(
+                matches(&protection, &bearer, ProtectionSourceRef::Lki(&departed)).is_some(),
+                expected,
+                "{zone:?}"
+            );
+        }
+        assert!(matches(&protection, &bearer, ProtectionSourceRef::NameOnly).is_none());
+    }
+
+    /// CR 110.1: a source that last existed on the stack was not a permanent,
+    /// whatever its types; an unknown zone falls back to them.
+    #[test]
+    fn permanent_quality_reads_a_departed_sources_zone() {
+        let bearer = object(1, OWNER, &[CoreType::Creature], &[]);
+        let protection = quality(TypedFilter::new(TypeFilter::Permanent));
+        for (zone, expected) in [
+            (Some(Zone::Stack), false),
+            (Some(Zone::Battlefield), true),
+            (None, true),
+        ] {
+            let mut departed = lki(OPPONENT, &[CoreType::Creature], &[]);
+            departed.zone = zone;
+            assert_eq!(
+                matches(&protection, &bearer, ProtectionSourceRef::Lki(&departed)).is_some(),
+                expected,
+                "{zone:?}"
+            );
+        }
     }
 
     #[test]

@@ -2975,6 +2975,9 @@ pub(crate) fn target_dependent_flash_permission_feasible(
     // (casting.rs). `find_legal_targets` does not evaluate layers itself.
     let mut simulated = state.clone();
     super::layers::flush_layers(&mut simulated);
+    // CR 601.2a: the targets are judged for the spell this card would be.
+    let view = super::casting::offered_spell_view(&simulated, object_id);
+    let simulated: &crate::types::game_state::GameState = &view;
     let Some(obj) = simulated.objects.get(&object_id) else {
         return true;
     };
@@ -2989,7 +2992,7 @@ pub(crate) fn target_dependent_flash_permission_feasible(
         }) else {
             return false;
         };
-        super::targeting::find_legal_targets(&simulated, &enchant_filter, player, obj.id)
+        super::targeting::find_legal_targets(simulated, &enchant_filter, player, obj.id)
     } else if obj.modal.is_some() {
         // 4b. Modal: targets are chosen after mode selection — defer to the
         // finalize-time satisfaction gate.
@@ -3001,7 +3004,7 @@ pub(crate) fn target_dependent_flash_permission_feasible(
             return true;
         };
         let resolved = super::ability_utils::build_resolved_from_def(&def, obj.id, player);
-        match super::ability_utils::build_target_slots(&simulated, &resolved) {
+        match super::ability_utils::build_target_slots(simulated, &resolved) {
             Ok(slots) => {
                 if slots.is_empty() {
                     // A SpellTargetsFilter condition requires a target slot to
@@ -3020,11 +3023,11 @@ pub(crate) fn target_dependent_flash_permission_feasible(
     // CR 601.3d: Feasibility = some base legal target ALSO matches a gating
     // flash filter. The flash filter is object-scoped, so a `Player` target can
     // never satisfy it — mirror `target_dependent_flash_permission_satisfied`.
-    let ctx = super::filter::FilterContext::from_source(&simulated, object_id);
+    let ctx = super::filter::FilterContext::from_source(simulated, object_id);
     gating_filters.iter().any(|flash_filter| {
         base_legal_targets.iter().any(|target| match target {
             TargetRef::Object(id) => {
-                super::filter::matches_target_filter(&simulated, *id, flash_filter, &ctx)
+                super::filter::matches_target_filter(simulated, *id, flash_filter, &ctx)
             }
             TargetRef::Player(_) => false,
         })

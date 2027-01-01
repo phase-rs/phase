@@ -33386,6 +33386,9 @@ fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
             ProtectionSourceRead::all(props.iter().map(nested_filter_prop_protection_read))
         }
         FilterProp::Not { prop } => nested_filter_prop_protection_read(prop),
+        // CR 112.1: "spell" is a source that is on the stack (or is being
+        // announced there), which the source itself answers.
+        FilterProp::InZone { zone: Zone::Stack } => ProtectionSourceRead::SourceIntrinsic,
         // Everything below reads state the protection check does not hold
         // (counters and keywords need last-known information, CR 608.2h; the
         // rest read the zone, combat, attachments, the granting object or

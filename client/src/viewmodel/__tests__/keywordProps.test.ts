@@ -195,6 +195,14 @@ describe("getKeywordDetail", () => {
     expect(getKeywordDetail(typed([], ["Creature"], "Opponent"))).toBe(
       "from creatures your opponents control",
     );
+    // CR 112.1: spell-scoped qualities print the type word before "spells".
+    const onStack = { type: "InZone", zone: "Stack" };
+    expect(getKeywordDetail(typed([onStack], []))).toBe("from spells");
+    expect(getKeywordDetail(typed([onStack], ["Instant"]))).toBe("from instant spells");
+    expect(getKeywordDetail(typed([onStack], ["Sorcery"]))).toBe("from sorcery spells");
+    expect(
+      getKeywordDetail(typed([onStack, { type: "ColorCount", comparator: "GE", count: 1 }], [])),
+    ).toBe("from colored spells");
     // A mana-value filter has no printed form here.
     expect(
       getKeywordDetail(

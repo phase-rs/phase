@@ -57,6 +57,7 @@ use crate::types::statics::{
 };
 use crate::types::zones::{CastProvenance, ExileCostSourceZone, Zone};
 
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -11466,13 +11467,8 @@ fn hand_alternative_cost_keyword_candidates(
         .keywords
         .iter()
         .any(|k| matches!(k, crate::types::keywords::Keyword::Mutate(_)))
-        && !targeting::find_legal_targets(
-            state,
-            &mutate_target_filter(obj.owner),
-            player,
-            object_id,
-        )
-        .is_empty()
+        && !offered_spell_targets(state, &mutate_target_filter(obj.owner), player, object_id)
+            .is_empty()
     {
         out.push(CastingVariant::Mutate);
     }
@@ -11488,7 +11484,7 @@ fn hand_alternative_cost_keyword_candidates(
             crate::types::ability::TypedFilter::land()
                 .controller(crate::types::ability::ControllerRef::You),
         );
-        if !targeting::find_legal_targets(state, &land_filter, player, object_id).is_empty() {
+        if !offered_spell_targets(state, &land_filter, player, object_id).is_empty() {
             out.push(CastingVariant::Awaken);
         }
     }
@@ -24997,7 +24993,7 @@ fn continue_cast_after_face_choice(
             }) {
                 let mutate_target_filter = mutate_target_filter(obj.owner);
                 let has_legal_mutate_target =
-                    !targeting::find_legal_targets(state, &mutate_target_filter, player, object_id)
+                    !offered_spell_targets(state, &mutate_target_filter, player, object_id)
                         .is_empty();
                 // CR 601.2f + CR 118.9d: affordability and displayed costs reflect
                 // active cost modifiers — applied to BOTH the printed cost and the
@@ -25068,8 +25064,7 @@ fn continue_cast_after_face_choice(
                         .controller(crate::types::ability::ControllerRef::You),
                 );
                 let has_legal_land =
-                    !targeting::find_legal_targets(state, &land_filter, player, object_id)
-                        .is_empty();
+                    !offered_spell_targets(state, &land_filter, player, object_id).is_empty();
                 // CR 601.2f + CR 118.9d: affordability and the displayed costs
                 // must reflect active cost modifiers — applied to BOTH the printed
                 // cost and the awaken alternative cost (CR 118.9d).
@@ -25592,6 +25587,42 @@ fn keyword_spell_placeholder(object_id: ObjectId, controller: PlayerId) -> Resol
         Vec::new(),
         object_id,
         controller,
+    )
+}
+
+/// CR 601.2a + CR 601.2c + CR 702.16b: the view in which a card on offer is
+/// judged as the spell it would be. Borrows `state` unless a permanent's
+/// protection can tell the difference. Every offer-time target read that uses an
+/// unannounced card as its source must go through this.
+pub(super) fn offered_spell_view(state: &GameState, object_id: ObjectId) -> Cow<'_, GameState> {
+    let already_judged = state
+        .objects
+        .get(&object_id)
+        .is_none_or(GameObject::is_spell_object);
+    if already_judged || !super::keywords::protection_reads_spell_scope(state) {
+        return Cow::Borrowed(state);
+    }
+    let mut view = state.clone();
+    let announcement = view.mint_spell_announcement();
+    super::zones::stamp_cast(&mut view, object_id, |stamp| {
+        stamp.spell_announcement = Some(announcement)
+    });
+    Cow::Owned(view)
+}
+
+/// `find_legal_targets` for a target an offer gate reads with an unannounced
+/// card as source.
+fn offered_spell_targets(
+    state: &GameState,
+    filter: &TargetFilter,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> Vec<TargetRef> {
+    targeting::find_legal_targets(
+        &offered_spell_view(state, object_id),
+        filter,
+        player,
+        object_id,
     )
 }
 
@@ -26840,6 +26871,8 @@ fn legal_target_slots_for_castable_spell_in_flushed_state(
     } else {
         state
     };
+    let view = offered_spell_view(target_state, prepared.object_id);
+    let target_state: &GameState = &view;
     let obj = &target_state.objects[&prepared.object_id];
 
     // CR 303.4a: An Aura spell requires a target defined by its enchant ability.
@@ -27171,6 +27204,10 @@ fn spell_has_legal_targets_in_flushed_state_for(
         projected = announced;
         (&*projected, &projected.objects[&object_id])
     };
+    // CR 601.2a: an unprojected card is still judged as the spell it would be.
+    let view = offered_spell_view(state, obj.id);
+    let state: &GameState = &view;
+    let obj = &state.objects[&object_id];
 
     // Aura spells target via the Enchant keyword rather than the effect's target field.
     if is_aura {
@@ -27385,6 +27422,8 @@ fn castable_spell_modes_in_flushed_state(
     object_id: ObjectId,
     player: PlayerId,
 ) -> Option<Vec<usize>> {
+    let view = offered_spell_view(state, object_id);
+    let state: &GameState = &view;
     let modal = state.objects.get(&object_id)?.modal.as_ref()?;
     let SpellModeChoice {
         modal,
@@ -28996,6 +29035,9 @@ fn target_dependent_reduction_makes_payable(
         return false;
     }
     with_flushed_cast_state(state, player, probe, |flushed| {
+        // CR 601.2c: price targets as the announced spell would see them.
+        let view = offered_spell_view(flushed, prepared.object_id);
+        let flushed: &GameState = &view;
         if layers_dirty
             && !target_dependent_cost_reduction_present(
                 flushed,
@@ -35862,7 +35904,7 @@ fn bestowed_aura_targets(
                 _ => None,
             })
         })
-        .map(|filter| targeting::find_legal_targets(bestowed, &filter, player, object_id))
+        .map(|filter| offered_spell_targets(bestowed, &filter, player, object_id))
         .unwrap_or_default()
 }
 
@@ -48319,6 +48361,51 @@ fn is_blocked_by_per_turn_cast_limit_for(
 #[cfg(test)]
 #[path = "casting_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod offered_spell_view_tests {
+    use super::offered_spell_view;
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::types::identifiers::ObjectId;
+    use std::borrow::Cow;
+
+    /// CR 601.2a + CR 702.16b: the board is cloned only when a permanent's
+    /// protection can tell a spell from a card, and the clone moves nothing.
+    #[test]
+    fn view_borrows_unless_protection_reads_spell_scope() {
+        for protected in [false, true] {
+            let mut scenario = GameScenario::new();
+            let mut creature = scenario.add_creature(P1, "Emrakul, the World Anew", 12, 12);
+            if protected {
+                // Printed keyword line of Emrakul, the World Anew.
+                creature.from_oracle_text_with_keywords(
+                    &["Flying", "Protection"],
+                    "Flying, protection from spells and from permanents that were cast this turn",
+                );
+            }
+            scenario.with_library_top(P0, &["Shock", "Murder"]);
+            let card: ObjectId = scenario
+                .add_spell_to_hand_from_oracle(
+                    P0,
+                    "Shock",
+                    true,
+                    "Shock deals 2 damage to any target.",
+                )
+                .id();
+            let runner = scenario.build();
+            let state = runner.state();
+            let view = offered_spell_view(state, card);
+            assert_eq!(matches!(view, Cow::Owned(_)), protected);
+            assert_eq!(view.objects[&card].zone, state.objects[&card].zone);
+            assert_eq!(
+                view.objects[&card].incarnation,
+                state.objects[&card].incarnation
+            );
+            assert_eq!(view.players[0].library, state.players[0].library);
+            assert_eq!(view.objects[&card].spell_announcement.is_some(), protected);
+        }
+    }
+}
 
 #[cfg(test)]
 mod half_life_activation_verdict_tests {
