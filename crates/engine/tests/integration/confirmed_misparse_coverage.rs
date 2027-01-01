@@ -1589,6 +1589,12 @@ fn chaos_mutation_census_row_is_retired() {
     assert_released_census_row_retired("chaos mutation", MisparseClass::WrongZone);
 }
 
+/// Runtime witnesses live in `rain_of_riches_mana_source_ordinal.rs`.
+#[test]
+fn rain_of_riches_census_row_is_retired() {
+    assert_released_census_row_retired("rain of riches", MisparseClass::DroppedQualifier);
+}
+
 /// Runtime witnesses live in `census_release_counter_cards.rs`.
 #[test]
 fn counter_card_census_rows_are_retired() {
@@ -1650,6 +1656,19 @@ fn cost_card_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `census_release_damage_cards_c.rs`.
+#[test]
+fn damage_card_c_census_rows_are_retired() {
+    for (key, class) in [
+        ("manticore of the gauntlet", MisparseClass::TargetWrong),
+        ("spirit en-kor", MisparseClass::WrongDuration),
+        ("vine snare", MisparseClass::TargetWrong),
+        ("wall of souls", MisparseClass::TargetWrong),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
 /// Runtime witnesses live in `census_release_damage_cards_b.rs`.
 #[test]
 fn damage_card_b_census_rows_are_retired() {
@@ -1682,11 +1701,13 @@ fn damage_card_a_census_rows_are_retired() {
     }
 }
 
-/// Runtime witnesses live in `face_a_dilemma.rs`, `dilemma_real_cards.rs`, and
+/// Runtime witnesses live in `face_a_dilemma.rs`, `dilemma_real_cards.rs`,
+/// `dilemma_history_readers.rs`, `prototype_resolution_cast.rs`, and
 /// `tell_me_what_you_see_etb.rs`.
 #[test]
 fn dilemma_card_census_rows_are_retired() {
     for key in [
+        "captain benjamin sisko",
         "elim garak, simple tailor",
         "gabriel lorca, mirror menace",
         "jett reno, problem solver",
@@ -1694,6 +1715,7 @@ fn dilemma_card_census_rows_are_retired() {
         "obsidian order operative",
         "seven of nine",
         "tell me what you see",
+        "the caretaker",
     ] {
         assert_released_census_row_retired(key, MisparseClass::Other);
     }

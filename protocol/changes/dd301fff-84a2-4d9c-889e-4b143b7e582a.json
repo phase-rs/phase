@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Add the public AuctionBid resolution prompt and SubmitBid action for ascending life auctions"
+}

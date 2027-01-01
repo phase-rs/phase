@@ -4517,6 +4517,7 @@ impl ReflexiveGateParent {
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -8155,11 +8156,37 @@ fn copy_population_matches(qty: &QuantityExpr, noun: &TypeFilter) -> bool {
         && zada_repeat_for_implies_distinct_copy_targets(qty))
 }
 
+/// The head of a spell-copy instruction ("copy that spell", "that player copies
+/// the spell") and the player it names as copier, if any.
+/// CR 608.2c: a later "they" in the same instruction refers to that player.
+fn parse_copy_repeat_head<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> OracleResult<'a, Option<ControllerRef>> {
+    all_consuming(terminated(
+        alt((
+            value(None, tag("copy ")),
+            map(terminated(tag("that player"), tag(" copies ")), |subject| {
+                let application =
+                    super::subject::parse_subject_application(subject, &mut ctx.clone_throwaway())?;
+                super::copy_subject_controller(
+                    application.target.as_ref().unwrap_or(&application.affected),
+                )
+            }),
+        )),
+        (alt((tag("that "), tag("the "))), tag("spell")),
+    ))
+    .parse(input)
+}
+
 /// CR 707.10d: Drop a trailing "Each copy targets a different one of those
 /// [nouns]" rider when the copy instruction before it is made for each of those
 /// objects. Any other rider stays in the text; [`copy_rider_matches_previous`]
 /// then decides whether the split sentence is dropped or stays visible as a gap.
-pub(super) fn strip_each_copy_targets_distinct_member_suffix(text: &str) -> &str {
+pub(super) fn strip_each_copy_targets_distinct_member_suffix<'a>(
+    text: &'a str,
+    ctx: &ParseContext,
+) -> &'a str {
     let lower = text.to_ascii_lowercase();
     let Some((start, noun, _)) =
         nom_primitives::scan_last_at_word_boundaries_with_offset(&lower, copy_rider_noun)
@@ -8167,20 +8194,11 @@ pub(super) fn strip_each_copy_targets_distinct_member_suffix(text: &str) -> &str
         return text;
     };
     let prefix = text[..start].trim_end().trim_end_matches('.').trim_end();
-    let (qty, head) = parse_repeat_suffix(prefix);
-    let head = head.to_ascii_lowercase();
-    let mut copy_head = all_consuming((
-        alt((
-            tag::<_, _, OracleError<'_>>("copy "),
-            tag("that player copies "),
-        )),
-        alt((tag("that "), tag("the "))),
-        tag("spell"),
-    ));
+    let (qty, head) = parse_repeat_suffix(prefix, ctx);
     if qty
         .as_ref()
         .is_some_and(|q| copy_population_matches(q, &noun))
-        && copy_head.parse(head.as_str()).is_ok()
+        && parse_copy_repeat_head(&head.to_ascii_lowercase(), ctx).is_ok()
     {
         prefix
     } else {
@@ -8206,8 +8224,8 @@ fn filter_has_could_be_targeted_by_triggering_spell(filter: &TargetFilter) -> bo
 
 /// CR 707.10d: True when a clause is only the rider (left over after sentence
 /// splitting) and the copy instruction before it is made for each of its objects.
-/// A creature rider after a copy instruction with no parsed population
-/// (Mirrorwing Dragon) also matches, so it is dropped without a visible gap.
+/// Agrus Kos, Eternal Soldier keeps the legacy creature rider match while
+/// its ability-copy population remains unsupported.
 pub(super) fn copy_rider_matches_previous(lower: &str, previous: Option<&ClauseIr>) -> bool {
     let Ok((_, noun)) = copy_rider_noun(lower.trim()) else {
         return false;
@@ -8256,14 +8274,31 @@ fn split_for_each_suffix(text: &str) -> Option<(usize, String)> {
 /// action should be repeated rather than have an embedded amount replaced. The
 /// repeat count is an integer per-each quantity (count templating), not the
 /// CR 609.3 "do as much as possible" rule.
-pub(super) fn strip_for_each_repeat_suffix(text: &str) -> (Option<QuantityExpr>, String) {
-    parse_repeat_suffix(strip_each_copy_targets_distinct_member_suffix(text))
+pub(super) fn strip_for_each_repeat_suffix(
+    text: &str,
+    ctx: &ParseContext,
+) -> (Option<QuantityExpr>, String) {
+    parse_repeat_suffix(
+        strip_each_copy_targets_distinct_member_suffix(text, ctx),
+        ctx,
+    )
 }
 
-fn parse_repeat_suffix(text: &str) -> (Option<QuantityExpr>, String) {
+fn parse_repeat_suffix(text: &str, ctx: &ParseContext) -> (Option<QuantityExpr>, String) {
     if let Some((base_len, tail)) = split_for_each_suffix(text) {
+        let head = text[..base_len].trim_end();
+        let third_person = parse_copy_repeat_head(&head.to_ascii_lowercase(), ctx)
+            .ok()
+            .and_then(|(_, copier)| copier);
+        let antecedents = PlayerAntecedents {
+            third_person,
+            ..Default::default()
+        };
         if let Ok((_, qty)) = all_consuming(terminated(
-            nom_quantity::parse_for_each_clause_ref,
+            alt((
+                move |i| nom_quantity::parse_for_each_object_spell_could_target(i, &antecedents),
+                nom_quantity::parse_for_each_clause_ref,
+            )),
             opt(tag::<_, _, OracleError<'_>>(".")),
         ))
         .parse(tail.as_str())
@@ -8280,10 +8315,7 @@ fn parse_repeat_suffix(text: &str) -> (Option<QuantityExpr>, String) {
             ) || zada_repeat_for_implies_distinct_copy_targets(&QuantityExpr::Ref {
                 qty: qty.clone(),
             }) {
-                return (
-                    Some(QuantityExpr::Ref { qty }),
-                    text[..base_len].trim_end().to_string(),
-                );
+                return (Some(QuantityExpr::Ref { qty }), head.to_string());
             }
         }
     }
@@ -22961,6 +22993,7 @@ mod dq_d_player_set_lift_tests {
         // (a) CommanderCast "for each" lift is preserved.
         let (qty, base) = strip_for_each_repeat_suffix(
             "copy it for each time you've cast your commander from the command zone this game",
+            &Default::default(),
         );
         assert!(
             matches!(
@@ -22977,6 +23010,7 @@ mod dq_d_player_set_lift_tests {
         // CopySpell seam and keeps the triggering-spell boundary typed.
         let (qty, base) = strip_for_each_repeat_suffix(
             "copy it for each other instant and sorcery spell you've cast before it this turn",
+            &Default::default(),
         );
         assert!(
             matches!(
@@ -22992,7 +23026,7 @@ mod dq_d_player_set_lift_tests {
         // (c) a player-set for-each is REJECTED by this gate (routes through the
         // fieldless-Investigate seam instead) → `(None, <full text>)`.
         let input = "investigate for each opponent who lost life this turn";
-        let (qty, base) = strip_for_each_repeat_suffix(input);
+        let (qty, base) = strip_for_each_repeat_suffix(input, &Default::default());
         assert!(
             qty.is_none(),
             "PlayerCount must not be lifted here: {qty:?}"
@@ -23006,6 +23040,7 @@ mod dq_d_player_set_lift_tests {
         // the new player-set routing did not disturb the CopySpell/Zada gate.
         let (qty, base) = strip_for_each_repeat_suffix(
             "copy that spell for each other creature you control that the spell could target",
+            &Default::default(),
         );
         assert!(
             matches!(
@@ -23019,7 +23054,7 @@ mod dq_d_player_set_lift_tests {
         assert_eq!(base, "copy that spell");
 
         // (e) no "for each" suffix at all → unchanged passthrough.
-        let (qty, base) = strip_for_each_repeat_suffix("draw a card");
+        let (qty, base) = strip_for_each_repeat_suffix("draw a card", &Default::default());
         assert!(qty.is_none());
         assert_eq!(base, "draw a card");
     }
