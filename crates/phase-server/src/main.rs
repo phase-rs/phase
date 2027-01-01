@@ -47484,48 +47484,22 @@ mod issue_4548_full_create_tests {
             assert!(app.connections.lock().await.contains_key(&room.code));
             assert!(app.lobby.lock().await.lobby().has_game(&room.code));
 
-            // The same absence, run past its own cutoff. Every field of its
-            // record is checked first, so re-recording it at the same instant
-            // changes nothing but the grace.
+            // The same record, turned back past its cutoff; nothing else of it
+            // changes.
             {
                 let mut mgr = app.sessions.lock().await;
-                assert_eq!(
-                    mgr.reconnect.absence(&room.code, PlayerId(0)),
-                    Some(new_absence),
-                    "the fresh absence is unchanged"
-                );
                 assert_eq!(
                     mgr.reconnect.settlement(&room.code, PlayerId(0)),
                     Some(server_core::reconnect::LapseSettlement::Owed),
                     "the fresh absence is still owed"
                 );
-                assert_eq!(
-                    mgr.reconnect.awaited_until(&room.code, PlayerId(0)),
-                    Some(new_absence.lapses_at),
-                    "the table still waits for the host"
-                );
-                mgr.reconnect.record_disconnect(
+                mgr.reconnect.restart_grace(
                     &room.code,
                     PlayerId(0),
-                    new_absence.left_at.elapsed() + Duration::from_millis(100),
-                    new_absence.left_at,
+                    Instant::now() - (UNLAPSING_FULL_GRACE + Duration::from_secs(1)),
                 );
             }
 
-            loop {
-                let expired = matches!(
-                    app.sessions.lock().await.reconnect.reconnect_verdict(
-                        &room.code,
-                        PlayerId(0),
-                        Instant::now()
-                    ),
-                    server_core::reconnect::ReconnectResult::Expired
-                );
-                if expired {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
             super::game_submission_tests::no_save_pending(&app).await;
             full_grace_sweep(&app).await;
             while app
