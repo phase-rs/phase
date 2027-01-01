@@ -146,7 +146,7 @@ function orders(): Step[][] {
  *  does around it. */
 const BEFORE: readonly (readonly string[])[] = [[], ["pointerUp", "pointerLeave"], ["pointerCancel", "pointerLeave"], ["pointerMove"]];
 
-function startDrag(card: Element, n: number): string {
+function startDrag(card: Element, n: number, beforeOwnMove: () => void): string {
   const finger = { ...MOUSE, pointerType: n % 8 < 4 ? "touch" : "pen" };
   const between = BEFORE[n % BEFORE.length];
   if (between.length) fireEvent.pointerDown(card, { ...finger, clientX: 10, button: 0, buttons: 1 });
@@ -155,6 +155,7 @@ function startDrag(card: Element, n: number): string {
     const move = type === "pointerMove";
     fireEvent[type as "pointerUp"](card, { ...finger, clientX: move ? 40 : 10, button: move ? -1 : 0, buttons: move ? 1 : 0 });
   }
+  beforeOwnMove();
   fireEvent.pointerMove(card, { ...MOUSE, clientX: 40, button: -1, buttons: 1 });
   return between.length ? `${finger.pointerType} ${between.join(" ")} before the drag, ` : "";
 }
@@ -170,9 +171,11 @@ describe("the clicks a card takes after its drag", () => {
       let started = 0;
       const view = render(<Card onClick={() => { reached++; }} onStart={() => { started++; }} />);
       const card = view.getByTestId("card");
-      const before = startDrag(card, n);
+      let early = 0;
+      const before = startDrag(card, n, () => { early = started; });
       const failed = () => wrong.push(before + order.map((each) => each.name).join(" > "));
-      if (started !== 1) failed();
+      // Nothing starts the drag before the mouse's own move does.
+      if (early !== 0 || started !== 1) failed();
       else {
         for (const step of order) {
           const had = reached;
