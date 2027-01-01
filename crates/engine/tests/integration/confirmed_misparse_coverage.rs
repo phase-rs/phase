@@ -1694,6 +1694,26 @@ fn jar_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `face_a_dilemma.rs`, `dilemma_real_cards.rs`,
+/// `dilemma_history_readers.rs`, `prototype_resolution_cast.rs`, and
+/// `tell_me_what_you_see_etb.rs`.
+#[test]
+fn dilemma_card_census_rows_are_retired() {
+    for key in [
+        "captain benjamin sisko",
+        "elim garak, simple tailor",
+        "gabriel lorca, mirror menace",
+        "jett reno, problem solver",
+        "melkotian adjudicator",
+        "obsidian order operative",
+        "seven of nine",
+        "tell me what you see",
+        "the caretaker",
+    ] {
+        assert_released_census_row_retired(key, MisparseClass::Other);
+    }
+}
+
 /// Runtime witnesses live in `census_release_massacre_girl.rs`.
 #[test]
 fn massacre_girl_census_row_is_retired() {

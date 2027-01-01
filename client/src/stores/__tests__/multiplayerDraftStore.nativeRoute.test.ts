@@ -916,6 +916,20 @@ describe("the native match seat", () => {
     return ws;
   }
 
+  it("refuses Start Match for an installed match while its seat is being left", async () => {
+    await recoveredOnRoute(new AbortController(), (ws) => {
+      matchStart(ws, "m1", FULL_KEY_M1);
+      gameStarted(ws, FULL_KEY_M1, "m1");
+    });
+    await vi.waitFor(() => expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m1"));
+
+    const leaving = store().leave(false);
+    await expect(store().startMatch()).resolves.toBeNull();
+    expect(store().error).toBe("podError.ending");
+    await leaving;
+    expect(store()).toMatchObject({ role: null, phase: "idle", error: null });
+  });
+
   it("ends a recovered seat with its route while no match is installed", async () => {
     const route = new AbortController();
     const ws = await recoveredOnRoute(route, () => {});

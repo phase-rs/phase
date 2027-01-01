@@ -3908,7 +3908,7 @@ fn quantity_ref_contains_input(
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -10934,6 +10934,7 @@ fn is_exiled_face_down(obj: &GameObject) -> bool {
 /// Check if an object matches a TypeFilter variant.
 /// Check if an object's card types match a `TypeFilter`.
 /// CR 205.2a: Each card type has its own rules for how it behaves.
+/// CR 709.4c: a split card off the stack has the card types of both halves.
 /// Public for use by trigger_matchers and other modules that need type checking.
 pub fn type_filter_matches(
     tf: &TypeFilter,
@@ -10971,30 +10972,30 @@ pub fn type_filter_matches(
         };
     }
     match tf {
-        TypeFilter::Creature => obj.card_types.core_types.contains(&CoreType::Creature),
-        TypeFilter::Land => obj.card_types.core_types.contains(&CoreType::Land),
+        TypeFilter::Creature => obj.has_core_type(CoreType::Creature),
+        TypeFilter::Land => obj.has_core_type(CoreType::Land),
         // CR 301: Artifact type check.
-        TypeFilter::Artifact => obj.card_types.core_types.contains(&CoreType::Artifact),
-        TypeFilter::Enchantment => obj.card_types.core_types.contains(&CoreType::Enchantment),
+        TypeFilter::Artifact => obj.has_core_type(CoreType::Artifact),
+        TypeFilter::Enchantment => obj.has_core_type(CoreType::Enchantment),
         // CR 304: Instant type check.
-        TypeFilter::Instant => obj.card_types.core_types.contains(&CoreType::Instant),
-        TypeFilter::Sorcery => obj.card_types.core_types.contains(&CoreType::Sorcery),
+        TypeFilter::Instant => obj.has_core_type(CoreType::Instant),
+        TypeFilter::Sorcery => obj.has_core_type(CoreType::Sorcery),
         // CR 306: Planeswalker type check.
-        TypeFilter::Planeswalker => obj.card_types.core_types.contains(&CoreType::Planeswalker),
+        TypeFilter::Planeswalker => obj.has_core_type(CoreType::Planeswalker),
         // CR 310: Battle type check.
-        TypeFilter::Battle => obj.card_types.core_types.contains(&CoreType::Battle),
+        TypeFilter::Battle => obj.has_core_type(CoreType::Battle),
         // CR 308.1: Kindred type check.
-        TypeFilter::Kindred => obj.card_types.core_types.contains(&CoreType::Kindred),
+        TypeFilter::Kindred => obj.has_core_type(CoreType::Kindred),
         // CR 314.1: Scheme type check.
-        TypeFilter::Scheme => obj.card_types.core_types.contains(&CoreType::Scheme),
+        TypeFilter::Scheme => obj.has_core_type(CoreType::Scheme),
         // CR 403.3: Permanents exist only on the battlefield — creatures, artifacts, enchantments, lands, planeswalkers, battles.
         TypeFilter::Permanent => {
-            obj.card_types.core_types.contains(&CoreType::Creature)
-                || obj.card_types.core_types.contains(&CoreType::Artifact)
-                || obj.card_types.core_types.contains(&CoreType::Enchantment)
-                || obj.card_types.core_types.contains(&CoreType::Land)
-                || obj.card_types.core_types.contains(&CoreType::Planeswalker)
-                || obj.card_types.core_types.contains(&CoreType::Battle)
+            obj.has_core_type(CoreType::Creature)
+                || obj.has_core_type(CoreType::Artifact)
+                || obj.has_core_type(CoreType::Enchantment)
+                || obj.has_core_type(CoreType::Land)
+                || obj.has_core_type(CoreType::Planeswalker)
+                || obj.has_core_type(CoreType::Battle)
         }
         TypeFilter::Card | TypeFilter::Any => true,
         TypeFilter::Non(inner) => !type_filter_matches(inner, obj, all_creature_types),
@@ -16001,7 +16002,7 @@ struct SharedQualitySource<'a> {
 /// with no name." Every name comparison, value-set or pairwise, reads this one
 /// function, so the rule has exactly one home. `FilterProp::SameName` still
 /// compares raw names (see its arm).
-fn name_value(name: &str) -> Option<&str> {
+pub(super) fn name_value(name: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
@@ -17592,8 +17593,11 @@ mod tests {
             },
             PlayerFilter::PlayerAttribute {
                 relation: crate::types::ability::PlayerRelation::All,
-                attr: Box::new(QuantityRef::TargetControllerCounter {
+                attr: Box::new(QuantityRef::SinglePlayerCounter {
                     kind: crate::types::player::PlayerCounterKind::Poison,
+                    player: crate::types::ability::PlayerScope::ParentObjectTarget {
+                        possession: crate::types::ability::PossessionAxis::Controller,
+                    },
                 }),
                 comparator: Comparator::GE,
                 value: Box::new(QuantityExpr::Fixed { value: 0 }),
@@ -17623,7 +17627,7 @@ mod tests {
                     visits.set(visits.get() + 1);
                     matches!(
                         reference,
-                        QuantityRef::TrackedSetSize | QuantityRef::TargetControllerCounter { .. }
+                        QuantityRef::TrackedSetSize | QuantityRef::SinglePlayerCounter { .. }
                     )
                 },
                 &|_, information, context| {
