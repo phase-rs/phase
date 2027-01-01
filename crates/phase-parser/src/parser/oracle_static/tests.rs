@@ -40866,10 +40866,10 @@ fn lost_keyword_families_lower_to_kind_operands() {
         .any(|m| matches!(m, ContinuousModification::RemoveKeyword { .. })));
 }
 
-/// A keyword written in full in a printed loss clause keeps its concrete
-/// operand, and a loss never takes the implied cost that a grant supplies.
+/// Recognized non-family operands in printed loss clauses stay concrete.
+/// A loss never takes the implied cost that a grant supplies.
 #[test]
-fn lost_keywords_written_in_full_stay_concrete() {
+fn recognized_non_family_loss_operands_stay_concrete() {
     for (word, keyword) in [
         // Mystic Decree: "All creatures lose flying and islandwalk."
         ("flying", Keyword::Flying),

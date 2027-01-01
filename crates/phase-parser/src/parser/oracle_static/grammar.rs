@@ -2361,8 +2361,8 @@ pub(crate) fn map_keyword(text: &str) -> Option<Keyword> {
     map_self_cost_graveyard_keyword(word).or_else(|| map_printed_keyword(word))
 }
 
-/// Map a keyword written in full ("flying", "islandwalk", "protection from
-/// black") to its typed form. It supplies no cost that the text leaves out.
+/// Decode a recognized keyword operand using the existing keyword parsers.
+/// This does not infer a cost specific to a grant.
 fn map_printed_keyword(word: &str) -> Option<Keyword> {
     if word.is_empty() {
         return None;
@@ -2384,8 +2384,8 @@ fn map_printed_keyword(word: &str) -> Option<Keyword> {
 }
 
 /// Parse one member of a "lose(s) ..." keyword list. A supported family name
-/// becomes `Kind`; any other keyword must be written in full and becomes
-/// `Concrete`. A grant's implied cost ("gains flashback") has no place here.
+/// becomes `Kind`. Other recognized operands use the existing keyword parsers
+/// and become `Concrete`. A loss never infers a grant-only cost.
 pub(crate) fn map_lost_keyword(text: &str) -> Option<KeywordMatch> {
     let word = text.trim().trim_end_matches('.').trim();
     nom_parse_lower(&word.to_lowercase(), |input| {
