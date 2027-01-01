@@ -7549,7 +7549,7 @@ fn spent_window_does_not_repeat_a_live_life_grant_scan() {
         let auto_scans = perf_counters::snapshot().static_full_scans;
 
         perf_counters::reset();
-        let _ = legal_actions_full(state);
+        let (_, _, by_object) = legal_actions_full(state);
         let window = perf_counters::window_witness_search_snapshot();
         let offer_scans = perf_counters::snapshot().static_full_scans;
         assert!(
@@ -7568,15 +7568,17 @@ fn spent_window_does_not_repeat_a_live_life_grant_scan() {
 
         // Cold display on a fresh revision of the same live-grant board must
         // perform zero manual-window work, zero copies, and zero extra scans.
+        // Without offer evidence, Greed beside Pristine Talisman stays
+        // inconclusive; carrying `by_object` reports every unoffered Greed.
         let mut cold = state.clone();
         cold.state_revision += 1;
         perf_counters::reset();
-        let reasons = engine::ai_support::activation_block_reasons(&cold);
+        let standalone = engine::ai_support::activation_block_reasons(&cold);
         let cold_window = perf_counters::window_witness_search_snapshot();
         let cold_scans = perf_counters::snapshot().static_full_scans;
         assert!(
-            greeds.iter().all(|id| reasons.contains_key(id)),
-            "every unaffordable Greed is reported by cold display"
+            greeds.iter().all(|id| !standalone.contains_key(id)),
+            "standalone cold display without offer evidence keeps Greed inconclusive beside Pristine Talisman"
         );
         assert_eq!(
             (
@@ -7586,11 +7588,35 @@ fn spent_window_does_not_repeat_a_live_life_grant_scan() {
                 cold_window.copies,
             ),
             (0, 0, 0, 0),
-            "cold display on a live-grant board spends zero window work or copies ({cold_window:?})"
+            "standalone cold display on a live-grant board spends zero window work or copies ({cold_window:?})"
         );
         assert_eq!(
             cold_scans, auto_scans,
-            "cold display adds zero manual-window static_full_scans beyond the automatic dry run"
+            "standalone cold display adds zero manual-window static_full_scans beyond the automatic dry run"
+        );
+
+        perf_counters::reset();
+        let with_offers =
+            engine::ai_support::activation_block_reasons_with_offered(&cold, &by_object);
+        let with_offers_window = perf_counters::window_witness_search_snapshot();
+        let with_offers_scans = perf_counters::snapshot().static_full_scans;
+        assert!(
+            greeds.iter().all(|id| with_offers.contains_key(id)),
+            "cold display carrying offer evidence reports every unoffered Greed"
+        );
+        assert_eq!(
+            (
+                with_offers_window.boards,
+                with_offers_window.probes,
+                with_offers_window.charged(),
+                with_offers_window.copies,
+            ),
+            (0, 0, 0, 0),
+            "offer-backed cold display on a live-grant board spends zero window work or copies ({with_offers_window:?})"
+        );
+        assert_eq!(
+            with_offers_scans, auto_scans,
+            "offer-backed cold display adds zero manual-window static_full_scans beyond the automatic dry run"
         );
         extra_offer_scans
     };
@@ -7830,9 +7856,15 @@ fn submitted_manual_activations_use_the_shared_window_budget() {
         within_budget(&refused_all),
         "40 cold refused Manual submissions stay within ONE cumulative work and copy cap          ({refused_all:?})"
     );
+    assert_eq!(
+        refused_all.identity_passes,
+        greeds.len() as u64,
+        "position-identity work is accounted separately: exactly one pass per submission ({refused_all:?})"
+    );
 
     // Re-submitting the first refused Greed on the same board revision spends
-    // zero additional window work, copies, or static scans.
+    // zero additional window work, copies, or static scans, and exactly one
+    // position-identity pass.
     perf_counters::reset();
     let mut repeat = base_state.clone();
     assert!(engine::game::engine::apply(
@@ -7851,6 +7883,10 @@ fn submitted_manual_activations_use_the_shared_window_budget() {
         (repeated.charged(), repeated.copies, repeat_scans),
         (0, 0, 0),
         "repeat refused Manual submission adds zero window work, copies, or scans ({repeated:?})"
+    );
+    assert_eq!(
+        repeated.identity_passes, 1,
+        "repeat refused Manual submission identifies the board once ({repeated:?})"
     );
 
     // 3. Warm accepted submitted Manual activation on a spent board reuses the
@@ -8163,21 +8199,51 @@ fn every_state_copy_of_the_window_is_paid_for_and_none_grows_with_the_offers() {
                 let elsewhere = (copies as i64) - (counters.copies as i64) - (automatic as i64);
                 (elsewhere, counters.identity_passes, counters)
             };
+            let offered_map = std::cell::RefCell::new(None);
             let offers = books(&|| {
-                legal_actions_full(state);
+                let (_, _, by_object) = legal_actions_full(state);
+                *offered_map.borrow_mut() = Some(by_object);
             });
-            // A read-out on a position no offer was judged on, as when another
-            // thread builds the message.
+            let by_object = offered_map
+                .into_inner()
+                .expect("legal_actions_full captured by_object");
+            // A read-out on a fresh revision carrying the decision snapshot's
+            // offer map reports every unoffered activation with zero window work;
+            // a standalone cold read-out without offer evidence also does zero
+            // window work and keeps unproved manual-window activations inconclusive.
             let mut cold = state.clone();
             cold.state_revision += 1;
             let read_out = books(&|| {
-                let reasons = engine::ai_support::activation_block_reasons(&cold);
+                let reasons =
+                    engine::ai_support::activation_block_reasons_with_offered(&cold, &by_object);
                 assert!(
                     sources.iter().all(|source| reasons.contains_key(source)),
-                    "{:?}: every activation is reported unpayable",
+                    "{:?}: every unoffered activation is reported unpayable",
                     board.producers
                 );
             });
+            let mut standalone_cold = state.clone();
+            standalone_cold.state_revision += 2;
+            let standalone = books(&|| {
+                let reasons = engine::ai_support::activation_block_reasons(&standalone_cold);
+                assert!(
+                    sources.iter().all(|source| !reasons.contains_key(source)),
+                    "{:?}: standalone cold display without offer evidence keeps unproved manual-window activations inconclusive",
+                    board.producers
+                );
+            });
+            assert_eq!(
+                (
+                    standalone.2.boards,
+                    standalone.2.probes,
+                    standalone.2.charged(),
+                    standalone.2.copies,
+                ),
+                (0, 0, 0, 0),
+                "{:?}: standalone cold display performs no manual-window search ({:?})",
+                board.producers,
+                standalone.2
+            );
             (offers, read_out)
         };
         let (offers, read_out) = measure(40);
@@ -9972,5 +10038,237 @@ fn victory_chimes_funds_mindless_automaton_manual_activation() {
             .unwrap_or(0),
         3,
         "Mindless Automaton resolved and gained its third +1/+1 counter"
+    );
+}
+
+/// CR 601.2g + CR 602.2b + CR 119.4 + CR 118.3 (#10190 review F2):
+/// At 1 life with a Swamp and two untapped Pristine Talismans ("{T}: Add {C}.
+/// You gain 1 life."), Greed ("{B}, Pay 2 life: Draw a card.") is payable via
+/// the CR 601.2g mana-ability window.
+///
+/// 1. A cold standalone `activation_block_reasons` read-out (no offer map, cold
+///    cache) performs ZERO manual-window searches/copies/scans and preserves an
+///    inconclusive verdict for Greed (NOT `CostNotPayableNow`), while still
+///    conclusively reporting an unaffordable control (Azure Mage's "{3}{U}:
+///    Draw a card." on the same board, and Greed at 1 life without Talismans).
+/// 2. Carrying offer evidence (`activation_block_reasons_with_offered`) and
+///    reusing a warm cross-thread `GameState` cache both keep Greed unblocked
+///    and report the unaffordable control with zero additional window work.
+/// 3. Sibling check for choice-bearing mana producers: cold standalone display
+///    keeps Mindless Automaton ("{1}, Discard a card") inconclusive beside
+///    Ashnod's Altar while still conclusively reporting a non-mana unaffordable
+///    control (Mindless Automaton's "Remove two +1/+1 counters" at 0 counters).
+#[test]
+fn cold_display_keeps_greed_with_pristine_talismans_inconclusive_while_reporting_unaffordable_control(
+) {
+    let mut scenario = scenario_at_main();
+    scenario.with_life(P0, 1);
+    let greed = add(&mut scenario, P0, "Greed", Zone::Battlefield);
+    let swamp = add(&mut scenario, P0, "Swamp", Zone::Battlefield);
+    let talisman_a = add(&mut scenario, P0, "Pristine Talisman", Zone::Battlefield);
+    let talisman_b = add(&mut scenario, P0, "Pristine Talisman", Zone::Battlefield);
+    let azure_mage = scenario
+        .add_creature_from_oracle(P0, "Azure Mage", 2, 1, "{3}{U}: Draw a card.")
+        .id();
+    let mut runner = build(scenario);
+    untap_and_settle(&mut runner, &[swamp, talisman_a, talisman_b]);
+
+    // 1. Standalone cold display read-out: zero window search work, Greed stays
+    //    inconclusive (not falsely marked CostNotPayableNow), while Azure Mage
+    //    on the same board is conclusively reported blocked.
+    perf_counters::reset();
+    let cold_reasons = engine::ai_support::activation_block_reasons(runner.state());
+    let cold_counters = perf_counters::window_witness_search_snapshot();
+    assert_eq!(
+        (
+            cold_counters.boards,
+            cold_counters.probes,
+            cold_counters.charged(),
+            cold_counters.copies,
+        ),
+        (0, 0, 0, 0),
+        "cold standalone display must perform zero manual-window search work ({cold_counters:?})"
+    );
+    assert!(
+        !cold_reasons.contains_key(&greed),
+        "cold display must not report payable Greed + two Pristine Talismans as CostNotPayableNow: {cold_reasons:?}"
+    );
+    assert!(
+        cold_reasons.get(&azure_mage).is_some_and(|entries| {
+            entries.len() == 1
+                && entries[0].reason.kind == engine::types::ability::AbilityBlockKind::CostNotPayableNow
+        }),
+        "unaffordable Azure Mage control on the same board must still be reported blocked: {cold_reasons:?}"
+    );
+
+    // 2. Offer-backed readout and cross-thread warm cache reuse:
+    //    `legal_actions_full` offers Greed Manual and omits Azure Mage.
+    let (actions, _, by_object) = legal_actions_full(runner.state());
+    assert!(
+        actions.contains(&GameAction::ActivateAbility {
+            source_id: greed,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Manual,
+        }),
+        "reach-guard: Greed is offered Manual with Swamp + two Pristine Talismans"
+    );
+    assert!(
+        !actions.iter().any(|action| matches!(
+            action,
+            GameAction::ActivateAbility { source_id, .. } if *source_id == azure_mage
+        )),
+        "reach-guard: Azure Mage is not offered"
+    );
+
+    // A server-provided but incomplete/empty offer map is not proof that an
+    // omitted Manual action is unpayable: the offer search may have spent its
+    // shared budget first. The read-out must retain the same inconclusive Greed
+    // result while still reporting Azure Mage's automatic-payment failure.
+    let mut omitted_offer_rev = runner.state().clone();
+    omitted_offer_rev.state_revision += 2;
+    perf_counters::reset();
+    let omitted_offer = engine::ai_support::activation_block_reasons_with_offered(
+        &omitted_offer_rev,
+        &std::collections::HashMap::new(),
+    );
+    let omitted_offer_counters = perf_counters::window_witness_search_snapshot();
+    assert_eq!(
+        (
+            omitted_offer_counters.boards,
+            omitted_offer_counters.probes,
+            omitted_offer_counters.charged(),
+            omitted_offer_counters.copies,
+        ),
+        (0, 0, 0, 0),
+        "incomplete offer-map read-out must not launch a cold manual-window search ({omitted_offer_counters:?})"
+    );
+    assert!(
+        !omitted_offer.contains_key(&greed),
+        "an omitted but window-payable Greed must stay inconclusive ({omitted_offer:?})"
+    );
+    assert!(omitted_offer.contains_key(&azure_mage));
+
+    // Offer-backed readout on a fresh cold revision still keeps Greed unblocked
+    // and reports Azure Mage with zero window work.
+    let mut cold_rev = runner.state().clone();
+    cold_rev.state_revision += 1;
+    perf_counters::reset();
+    let offer_backed =
+        engine::ai_support::activation_block_reasons_with_offered(&cold_rev, &by_object);
+    let offer_backed_counters = perf_counters::window_witness_search_snapshot();
+    assert_eq!(
+        (
+            offer_backed_counters.boards,
+            offer_backed_counters.probes,
+            offer_backed_counters.charged(),
+            offer_backed_counters.copies,
+        ),
+        (0, 0, 0, 0),
+        "offer-backed readout spends zero window work ({offer_backed_counters:?})"
+    );
+    assert!(!offer_backed.contains_key(&greed));
+    assert!(offer_backed.contains_key(&azure_mage));
+
+    // Cross-thread warm standalone readout reuses the cached exact-cost verdict
+    // carried on `GameState::manual_window_cache`.
+    let warm_clone = runner.state().clone();
+    let (warm_reasons, warm_counters) = std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(move || {
+            perf_counters::reset();
+            let reasons = engine::ai_support::activation_block_reasons(&warm_clone);
+            (reasons, perf_counters::window_witness_search_snapshot())
+        })
+        .expect("spawn warm readout thread")
+        .join()
+        .expect("warm readout thread joined");
+    assert_eq!(
+        (
+            warm_counters.boards,
+            warm_counters.probes,
+            warm_counters.charged(),
+            warm_counters.copies,
+        ),
+        (0, 0, 0, 0),
+        "warm cross-thread standalone readout spends zero window work ({warm_counters:?})"
+    );
+    assert!(!warm_reasons.contains_key(&greed));
+    assert!(warm_reasons.contains_key(&azure_mage));
+
+    // 3. Unaffordable Greed control (no Pristine Talismans): cold standalone
+    //    display conclusively reports Greed as CostNotPayableNow.
+    let mut no_talisman = scenario_at_main();
+    no_talisman.with_life(P0, 1);
+    let blocked_greed = add(&mut no_talisman, P0, "Greed", Zone::Battlefield);
+    let control_swamp = add(&mut no_talisman, P0, "Swamp", Zone::Battlefield);
+    let mut control_runner = build(no_talisman);
+    untap_and_settle(&mut control_runner, &[control_swamp]);
+    perf_counters::reset();
+    let control_reasons = engine::ai_support::activation_block_reasons(control_runner.state());
+    let control_counters = perf_counters::window_witness_search_snapshot();
+    assert_eq!(
+        (control_counters.charged(), control_counters.copies),
+        (0, 0),
+        "unaffordable Greed control spends zero window work ({control_counters:?})"
+    );
+    assert!(
+        control_reasons.get(&blocked_greed).is_some_and(|entries| {
+            entries.len() == 1
+                && entries[0].reason.kind == engine::types::ability::AbilityBlockKind::CostNotPayableNow
+        }),
+        "Greed at 1 life without any life-gaining mana source must be reported blocked: {control_reasons:?}"
+    );
+
+    // 4. Sibling choice-mana producer board (Mindless Automaton + Ashnod's Altar
+    //    + Grizzly Bears + Island, 0 counters on Automaton): cold standalone
+    //    display leaves Automaton's "{1}, Discard a card" inconclusive while
+    //    conclusively reporting its non-mana "Remove two +1/+1 counters" ability.
+    let mut altar_scenario = scenario_at_main();
+    let automaton = add(
+        &mut altar_scenario,
+        P0,
+        "Mindless Automaton",
+        Zone::Battlefield,
+    );
+    add(&mut altar_scenario, P0, "Ashnod's Altar", Zone::Battlefield);
+    add(&mut altar_scenario, P0, "Grizzly Bears", Zone::Battlefield);
+    add(&mut altar_scenario, P0, "Island", Zone::Hand);
+    let mut altar_runner = build(altar_scenario);
+    altar_runner
+        .state_mut()
+        .objects
+        .get_mut(&automaton)
+        .expect("Mindless Automaton")
+        .counters_mut(Reader::Outside)
+        .remove(&CounterType::Plus1Plus1);
+    let discard_idx = automaton_discard_ability_index(&altar_runner, automaton);
+    let remove_counter_idx = altar_runner.state().objects[&automaton]
+        .abilities
+        .iter()
+        .position(|ability| {
+            engine::types::ability::cost_has_component(&ability.cost, |c| {
+                matches!(c, AbilityCost::RemoveCounter { .. })
+            })
+        })
+        .expect("Mindless Automaton's remove-counters ability");
+    perf_counters::reset();
+    let altar_reasons = engine::ai_support::activation_block_reasons(altar_runner.state());
+    let altar_counters = perf_counters::window_witness_search_snapshot();
+    assert_eq!(
+        (altar_counters.charged(), altar_counters.copies),
+        (0, 0),
+        "cold standalone display on Altar board spends zero window work ({altar_counters:?})"
+    );
+    let reported_indices: Vec<usize> = altar_reasons
+        .get(&automaton)
+        .map(|entries| entries.iter().map(|entry| entry.ability_index).collect())
+        .unwrap_or_default();
+    assert!(
+        !reported_indices.contains(&discard_idx),
+        "cold display must keep Automaton's mana-paying ability inconclusive beside Ashnod's Altar: {altar_reasons:?}"
+    );
+    assert!(
+        reported_indices.contains(&remove_counter_idx),
+        "cold display must still report Automaton's non-mana remove-counters ability as CostNotPayableNow: {altar_reasons:?}"
     );
 }

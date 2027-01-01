@@ -10164,7 +10164,7 @@ mod pool_payability_tests {
                 AbilityDefinition::new(
                     AbilityKind::Activated,
                     Effect::Mana {
-                        produced: ManaProduction::Colorless {
+                        produced: phase_parser::types::ability::ManaProduction::Colorless {
                             count: QuantityExpr::Fixed { value: 1 },
                         },
                         restrictions: Vec::new(),
@@ -10193,7 +10193,7 @@ mod pool_payability_tests {
                 AbilityDefinition::new(
                     AbilityKind::Activated,
                     Effect::Mana {
-                        produced: ManaProduction::AnyCombination {
+                        produced: phase_parser::types::ability::ManaProduction::AnyCombination {
                             count: QuantityExpr::Ref {
                                 qty: QuantityRef::Variable {
                                     name: "X".to_string(),
@@ -37080,7 +37080,6 @@ fn activation_cost_at_x_floor(cost: &AbilityCost, floor: u32) -> Option<AbilityC
 /// `is_payable` (proven by discriminating tests); a bare Waterbend cost is
 /// answered by `is_payable`'s auto-tap check and skips the `can_pay` dry run
 /// (gated on the bare `AbilityCost::Waterbend` shape).
-/// CR 601.2g + CR 118.3: outcome of [`can_pay_ability_cost_now_verdict`].
 /// Keeps a cold standalone display check whose manual-window proof is absent
 /// distinct from a conclusively unpayable cost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37090,14 +37089,9 @@ enum CostPayabilityVerdict {
     Inconclusive,
 }
 
-/// CR 601.2g + CR 118.3: zero-clone, zero-static-scan check for whether a cold
-/// standalone display read-out lacks enough evidence to declare `cost`
-/// conclusively unpayable. Returns `true` iff `cost` opens a CR 601.2g
-/// mana-ability window AND `presence` indicates a player-choice mana producer or
-/// (for a life-paying cost) a life-gaining mana source on another permanent
-/// could supply the missing resource during that window.
 fn cold_manual_window_is_inconclusive(
     state: &GameState,
+    player: PlayerId,
     source_id: ObjectId,
     cost: &AbilityCost,
     presence: super::mana_sources::ColdManualWindowPresence,
@@ -37112,21 +37106,21 @@ fn cold_manual_window_is_inconclusive(
         return true;
     }
     if presence.life_gain_mana_source.has_other_than(source_id) {
-        let potential_life_colors = if super::functioning_abilities::static_kind_present(
-            state,
-            crate::types::statics::StaticModeKind::PayLifeAsColoredMana,
-        ) {
-            crate::types::mana::LifePaymentColors::ALL
-        } else {
-            crate::types::mana::LifePaymentColors::EMPTY
-        };
-        if mana_ability_window_routes(cost)
-            .iter()
-            .any(|route| activation_cost_pays_life(route, potential_life_colors))
-        {
-            return true;
+            let potential_life_colors = if super::functioning_abilities::static_kind_present(
+                state,
+                crate::types::statics::StaticModeKind::PayLifeAsColoredMana,
+            ) {
+                crate::types::mana::LifePaymentColors::ALL
+            } else {
+                crate::types::mana::LifePaymentColors::EMPTY
+            };
+            if mana_ability_window_routes(cost)
+                .iter()
+                .any(|route| activation_cost_pays_life(route, potential_life_colors))
+            {
+                return true;
+            }
         }
-    }
     false
 }
 
@@ -37269,7 +37263,7 @@ fn can_pay_ability_cost_now_verdict(
     }
     if cached_verdict.is_none() {
         if let Some(ManaWindowSearchMode::CachedReadout(presence)) = manual_search_mode {
-            if cold_manual_window_is_inconclusive(state, source_id, cost, presence) {
+            if cold_manual_window_is_inconclusive(state, player, source_id, cost, presence) {
                 return CostPayabilityVerdict::Inconclusive;
             }
         }
@@ -50768,7 +50762,7 @@ fn cant_be_activated_static_hits(
         return false;
     }
     // CR 605.1a: Apply the exemption gate. Routes through the single
-    // `mana_abilities::is_mana_ability` classifier — no duplicated logic.
+    // `super::mana_abilities::is_mana_ability` classifier — no duplicated logic.
     match exemption {
         ActivationExemption::None => true,
         ActivationExemption::ManaAbilities => {
@@ -50821,7 +50815,7 @@ fn cant_be_activated_sources(
 ///
 /// CR 605.1a: When the static carries `exemption: ManaAbilities` (Pithing Needle class),
 /// abilities classified as mana abilities by the single authority
-/// `mana_abilities::is_mana_ability` bypass the prohibition.
+/// `super::mana_abilities::is_mana_ability` bypass the prohibition.
 ///
 /// - Chalice of Life (`who=AllPlayers, source_filter=SelfRef`): prohibits Chalice's own
 ///   activations regardless of controller.
@@ -51032,7 +51026,7 @@ fn cant_activate_during_static_hits_for(
 }
 
 /// CR 602.5 + CR 117.1b: Shared predicate for an `AbilityDefinition`-backed
-/// activated ability, classifying mana abilities via `mana_abilities::is_mana_ability`.
+/// activated ability, classifying mana abilities via `super::mana_abilities::is_mana_ability`.
 fn cant_activate_during_static_hits(
     state: &GameState,
     activator: PlayerId,
@@ -51229,6 +51223,7 @@ pub(crate) fn activation_cost_block_reason(
     ability_index: usize,
     restriction_gates: &restrictions::ActivationRestrictionStaticGates,
     search_mode: ManaWindowSearchMode,
+    report_inconclusive: bool,
 ) -> Option<AbilityBlockReason> {
     // Exhaustive, no wildcard: a future `ActivationVerdict` arm must be
     // classified deliberately rather than silently falling into "no read-out".
@@ -51247,6 +51242,10 @@ pub(crate) fn activation_cost_block_reason(
         search_mode,
     ) {
         ActivationVerdict::CostNotPayableNow => Some(AbilityBlockReason {
+            sources: Vec::new(),
+            kind: AbilityBlockKind::CostNotPayableNow,
+        }),
+        ActivationVerdict::CostInconclusive if report_inconclusive => Some(AbilityBlockReason {
             sources: Vec::new(),
             kind: AbilityBlockKind::CostNotPayableNow,
         }),
@@ -52551,6 +52550,39 @@ mod mana_ability_window_life_tests {
         assert!(
             !charge_window_work(WindowWork::Board),
             "closing the snapshot restores the fail-closed unscoped guard"
+        );
+    }
+
+    /// CR 601.2g: only explicitly prepared snapshots of the active root may
+    /// share its proof memo; an unregistered simulation must not.
+    #[test]
+    fn prepared_layer_snapshot_shares_only_registered_manual_window_proof() {
+        let (runner, _) = board(20, Source::Greed, &[]);
+        let state = runner.state();
+        let mut prepared = state.clone();
+        super::super::layers::flush_layers(&mut prepared);
+        assert_ne!(
+            super::window_board_key(state),
+            super::window_board_key(&prepared),
+            "the prepared layer snapshot has a distinct conservative board identity"
+        );
+        let speculative = state.clone();
+        let proof = super::WindowCostProofKey {
+            player: P0,
+            source_id: ObjectId(17),
+            ability_index: Some(0),
+            cost: &AbilityCost::Tap,
+        };
+        let _scope = super::window_witness_snapshot_scope(&state);
+        super::register_prepared_window_snapshot(&prepared);
+        super::with_root_entry(&prepared, |entry| entry.record_verdict(&proof, true))
+            .expect("registered prepared snapshot shares the root memo");
+        assert_eq!(super::window_cost_verdict(&state, &proof), Some(true));
+        assert_eq!(super::window_cost_verdict(&prepared, &proof), Some(true));
+        assert_eq!(
+            super::window_cost_verdict(&speculative, &proof),
+            None,
+            "unregistered simulations cannot read root proofs"
         );
     }
 
@@ -54286,7 +54318,7 @@ mod card_hold_scratch_tests {
             .iter()
             .find_map(|ability| match &*ability.effect {
                 Effect::Mana {
-                    produced: ManaProduction::AnyOneColor { count, .. },
+                    produced: phase_parser::types::ability::ManaProduction::AnyOneColor { count, .. },
                     ..
                 } => Some(count.clone()),
                 _ => None,

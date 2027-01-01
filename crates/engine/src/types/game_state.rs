@@ -40483,6 +40483,12 @@ declare_game_state! {
     /// Never serialized or compared.
     #[serde(skip)]
     pub(crate) exile_window_memo: crate::game::exile_window_memo::ExileWindowMemo,
+    /// CR 601.2g + CR 118.3: the shared board-revision memo the manual
+    /// mana-window witness reuses across a refresh, so repeated legal-actions
+    /// and block-reason read-outs on the same board charge one work budget
+    /// instead of one each. Never serialized or compared.
+    #[serde(skip)]
+    pub(crate) manual_window_cache: crate::game::casting::ManualWindowBoardCache,
     /// CR 111.1 + CR 603.6a: the tokens the copy-token resolution being drained
     /// inline has already created, which enter in one event with the token it is
     /// creating now (`token_copy::publish_committed_copy_tokens`). `None` outside
@@ -54833,6 +54839,7 @@ impl GameState {
             active_departure_combat: None,
             pre_entry_board_cache: Default::default(),
             exile_window_memo: Default::default(),
+            manual_window_cache: Default::default(),
             cached_attack_target_support: None,
             active_copy_token_resolution_tokens: None,
             active_casting_permission_index: None,

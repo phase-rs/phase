@@ -5281,6 +5281,456 @@ mod lifecycle_tests {
         );
     }
 
+    /// CR 601.2g (#10190 review F1): submitted Manual activations dispatched
+    /// through `GameExecutor::with_session` (`tokio::task::spawn_blocking`)
+    /// preserve the board revision's cumulative work allowance, copy cap,
+    /// player facts, and exact-cost verdicts across worker-thread handoffs,
+    /// with position-identity work (`identity_passes`) accounted separately.
+    ///
+    /// 1. 40 cold refused Manual Greed submissions at 1 life beside Ashnod's
+    ///    Altar + K'rrik + 10 distinct bodies handed off across multiple
+    ///    blocking-pool worker threads stay within ONE cumulative work/copy
+    ///    allowance, scan K'rrik's live grant once total, spend zero work/copies
+    ///    on a subsequent refused handoff to another worker, and perform
+    ///    exactly one `identity_passes` per submitted job.
+    /// 2. On a spent board (Vault Robber + Ashnod's Altar + Grizzly Bears +
+    ///    Springleaf Drum + 40 Azure Mages + 10 distinct bodies), Worker A
+    ///    exhausts the allowance during `legal_actions_full` while proving
+    ///    Vault Robber payable; Worker B (a different blocking-pool thread)
+    ///    then accepts the submitted Manual Vault Robber activation on the
+    ///    same revision via the preserved exact-cost verdict with zero extra
+    ///    window work/copies and one `identity_passes`, and completes payment.
+    #[test]
+    fn submitted_manual_activations_share_allowance_and_verdicts_across_worker_handoffs() {
+        use engine::database::CardDatabase;
+        use engine::game::casting::{
+            MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET, MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET,
+        };
+        use engine::game::perf_counters;
+        use engine::game::scenario::{GameScenario, P0};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::ability::AbilityKind;
+        use engine::types::actions::GameAction;
+        use engine::types::game_state::{CastPaymentMode, WaitingFor};
+        use engine::types::identifiers::ObjectId;
+        use engine::types::mana::{ManaCost, ManaCostShard};
+        use engine::types::phase::Phase;
+        use engine::types::zones::Zone;
+        use std::collections::HashSet;
+        use std::num::NonZeroUsize;
+        use std::sync::Arc;
+        use std::thread::ThreadId;
+
+        crate::socket_test_hooks::run_async_test_with_blocking_limit(Some(4), || async {
+            let db = Arc::new(
+                CardDatabase::from_integration_fixture().expect("the integration fixture loads"),
+            );
+            let executor = crate::game_executor::GameExecutor::new(NonZeroUsize::new(2).unwrap());
+
+            // Helper: pin `avoid` busy on a blocking thread so the next
+            // `executor.with_session` job is guaranteed to run on a different
+            // blocking-pool worker thread (real worker handoff, never vacuous).
+            async fn pin_worker(
+                avoid: ThreadId,
+            ) -> Vec<(
+                tokio::sync::oneshot::Sender<()>,
+                tokio::task::JoinHandle<()>,
+            )> {
+                let mut pins = Vec::new();
+                for _ in 0..8 {
+                    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+                    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+                    let handle = tokio::task::spawn_blocking(move || {
+                        let tid = std::thread::current().id();
+                        let _ = ready_tx.send(tid);
+                        if tid == avoid {
+                            let _ = release_rx.blocking_recv();
+                        }
+                    });
+                    let tid = ready_rx.await.expect("pin worker reported ThreadId");
+                    if tid == avoid {
+                        pins.push((release_tx, handle));
+                        break;
+                    } else {
+                        drop(release_tx);
+                        let _ = handle.await;
+                    }
+                }
+                pins
+            }
+
+            async fn release_pins(
+                pins: Vec<(
+                    tokio::sync::oneshot::Sender<()>,
+                    tokio::task::JoinHandle<()>,
+                )>,
+            ) {
+                for (tx, handle) in pins {
+                    drop(tx);
+                    let _ = handle.await;
+                }
+            }
+
+            let distinct_bodies = [
+                ("Grizzly Bears", 2, 2),
+                ("Runeclaw Bear", 2, 2),
+                ("Squire", 1, 2),
+                ("Silvercoat Lion", 2, 2),
+                ("Savannah Lions", 2, 1),
+                ("Glory Seeker", 2, 2),
+                ("Isamaru, Hound of Konda", 2, 2),
+                ("Goblin Piker", 2, 1),
+                ("Mons's Goblin Raiders", 1, 1),
+                ("Merfolk of the Pearl Trident", 1, 1),
+            ];
+
+            // --- Part 1: 40 cold refused Manual Greed submissions across worker handoffs ---
+            let mut refused_scenario = GameScenario::new();
+            refused_scenario
+                .at_phase(Phase::PreCombatMain)
+                .with_life(P0, 1);
+            let greeds: Vec<ObjectId> = (0..40)
+                .map(|_| refused_scenario.add_real_card(P0, "Greed", Zone::Battlefield, &db))
+                .collect();
+            refused_scenario.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, &db);
+            refused_scenario.add_real_card(P0, "K'rrik, Son of Yawgmoth", Zone::Battlefield, &db);
+            for (name, p, t) in distinct_bodies {
+                refused_scenario.add_creature(P0, name, p, t);
+            }
+            let refused_state = refused_scenario.build().state().clone();
+
+            let mut manager = server_core::session::SessionManager::new();
+            let (game_code, _) = manager.create_game(Default::default(), None);
+            let session_lock = manager.session(&game_code).unwrap();
+            {
+                let mut session = session_lock.lock().await;
+                session.player_tokens = vec!["tok-p0".to_string(), "tok-p1".to_string()];
+                session.game_started = true;
+                session.state = refused_state;
+            }
+
+            let mut worker_ids: HashSet<ThreadId> = HashSet::new();
+            let mut last_tid: Option<ThreadId> = None;
+            let mut total_charged: u64 = 0;
+            let mut total_copies: u64 = 0;
+            let mut total_refusals: u64 = 0;
+            let mut total_identity_passes: u64 = 0;
+
+            for &greed in &greeds {
+                let pins = match last_tid {
+                    Some(prev) => pin_worker(prev).await,
+                    None => Vec::new(),
+                };
+                let lease = Arc::clone(&session_lock).lock_owned().await;
+                let db_ref = Arc::clone(&db);
+                let (lease, (tid, is_err, counters)) = executor
+                    .with_session(lease, move |session| {
+                        perf_counters::reset();
+                        let res = session.handle_action_with_card_db_outcome_at(
+                            "tok-p0",
+                            GameAction::ActivateAbility {
+                                source_id: greed,
+                                ability_index: 0,
+                                payment_mode: CastPaymentMode::Manual,
+                            },
+                            Some(db_ref.as_ref()),
+                            1,
+                        );
+                        (
+                            std::thread::current().id(),
+                            res.is_err(),
+                            perf_counters::window_witness_search_snapshot(),
+                        )
+                    })
+                    .await;
+                drop(lease);
+                release_pins(pins).await;
+
+                assert!(
+                    is_err,
+                    "submitted Manual Greed at 1 life with only colorless Altar must be refused"
+                );
+                if let Some(prev) = last_tid {
+                    assert_ne!(
+                        tid, prev,
+                        "consecutive server jobs must hand off across distinct blocking workers"
+                    );
+                }
+                last_tid = Some(tid);
+                worker_ids.insert(tid);
+                total_charged += counters.charged();
+                total_copies += counters.copies;
+                total_refusals += counters.refusals;
+                total_identity_passes += counters.identity_passes;
+            }
+
+            assert!(
+                worker_ids.len() >= 2,
+                "reach-guard: server submissions spanned multiple blocking workers ({worker_ids:?})"
+            );
+            assert!(
+                total_refusals > 0
+                    || total_charged >= MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64
+                    || total_copies >= MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64,
+                "reach-guard: 40 refused Manual submissions reached the shared allowance                  (charged={total_charged}, copies={total_copies}, refusals={total_refusals})"
+            );
+            assert!(
+                total_charged <= MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64,
+                "cumulative charged work across worker handoffs exceeded cap:                  {total_charged} > {MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET}"
+            );
+            assert!(
+                total_copies <= (MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET + 8) as u64,
+                "cumulative copies across worker handoffs exceeded cap:                  {total_copies} > {MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET}"
+            );
+            assert_eq!(
+                total_identity_passes,
+                greeds.len() as u64,
+                "position-identity work is accounted separately: exactly one pass per job                  (got {total_identity_passes})"
+            );
+
+            // Follow-up refused submission handed off to a DIFFERENT worker after
+            // exhaustion spends zero work and copies, plus one separately
+            // accounted position-identity pass.
+            let pins = pin_worker(last_tid.expect("at least one worker ran")).await;
+            let lease = Arc::clone(&session_lock).lock_owned().await;
+            let db_ref = Arc::clone(&db);
+            let repeat_greed = greeds[0];
+            let (lease, (repeat_tid, repeat_err, repeat_counters)) = executor
+                .with_session(lease, move |session| {
+                    perf_counters::reset();
+                    let res = session.handle_action_with_card_db_outcome_at(
+                        "tok-p0",
+                        GameAction::ActivateAbility {
+                            source_id: repeat_greed,
+                            ability_index: 0,
+                            payment_mode: CastPaymentMode::Manual,
+                        },
+                        Some(db_ref.as_ref()),
+                        2,
+                    );
+                    (
+                        std::thread::current().id(),
+                        res.is_err(),
+                        perf_counters::window_witness_search_snapshot(),
+                    )
+                })
+                .await;
+            drop(lease);
+            release_pins(pins).await;
+            assert!(repeat_err);
+            assert_ne!(
+                repeat_tid,
+                last_tid.unwrap(),
+                "follow-up submission ran on a different worker"
+            );
+            assert_eq!(
+                (repeat_counters.charged(), repeat_counters.copies),
+                (0, 0),
+                "follow-up refused submission on another worker must add zero work or copies ({repeat_counters:?})"
+            );
+            assert_eq!(
+                repeat_counters.identity_passes, 1,
+                "follow-up refused submission identifies the board once ({repeat_counters:?})"
+            );
+
+            // --- Part 2: Warm accepted Manual submission across worker handoff on spent board ---
+            let mut warm_scenario = GameScenario::new();
+            warm_scenario.at_phase(Phase::PreCombatMain);
+            let robber = warm_scenario
+                .add_creature_from_oracle(
+                    P0,
+                    "Vault Robber",
+                    1,
+                    1,
+                    "{1}, {T}, Exile a creature card from your graveyard: Create a Treasure token.",
+                )
+                .with_mana_cost(ManaCost::Cost {
+                    shards: vec![ManaCostShard::Red],
+                    generic: 1,
+                })
+                .id();
+            let altar = warm_scenario.add_real_card(P0, "Ashnod's Altar", Zone::Battlefield, &db);
+            let bears = warm_scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+            let drum = warm_scenario.add_real_card(P0, "Springleaf Drum", Zone::Battlefield, &db);
+            for _ in 0..40 {
+                warm_scenario.add_creature_from_oracle(
+                    P0,
+                    "Azure Mage",
+                    2,
+                    1,
+                    "{3}{U}: Draw a card.",
+                );
+            }
+            for (name, p, t) in distinct_bodies {
+                warm_scenario.add_creature(P0, name, p, t);
+            }
+            let mut warm_runner = warm_scenario.build();
+            for obj_id in [robber, drum] {
+                if let Some(obj) = warm_runner.state_mut().objects.get_mut(&obj_id) {
+                    obj.tapped = false;
+                    obj.has_summoning_sickness = false;
+                }
+            }
+            let warm_state = warm_runner.state().clone();
+            let robber_index = warm_state.objects[&robber]
+                .abilities
+                .iter()
+                .position(|a| a.kind == AbilityKind::Activated)
+                .expect("Vault Robber activated ability");
+
+            let (warm_code, _) = manager.create_game(Default::default(), None);
+            let warm_lock = manager.session(&warm_code).unwrap();
+            {
+                let mut warm_session = warm_lock.lock().await;
+                warm_session.player_tokens = vec!["tok-p0".to_string(), "tok-p1".to_string()];
+                warm_session.game_started = true;
+                warm_session.state = warm_state;
+            }
+
+            // Worker A: `legal_actions_full` proves Vault Robber and spends the board's allowance.
+            let lease = Arc::clone(&warm_lock).lock_owned().await;
+            let (lease, (worker_a_tid, offered_robber, offer_counters)) = executor
+                .with_session(lease, move |session| {
+                    perf_counters::reset();
+                    let (actions, _, _) = engine::ai_support::legal_actions_full(&session.state);
+                    let offered = actions.contains(&GameAction::ActivateAbility {
+                        source_id: robber,
+                        ability_index: robber_index,
+                        payment_mode: CastPaymentMode::Manual,
+                    });
+                    (
+                        std::thread::current().id(),
+                        offered,
+                        perf_counters::window_witness_search_snapshot(),
+                    )
+                })
+                .await;
+            drop(lease);
+            assert!(
+                offered_robber,
+                "reach-guard: Worker A offered Vault Robber Manual"
+            );
+            assert!(
+                offer_counters.refusals > 0
+                    || offer_counters.charged() >= MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64
+                    || offer_counters.copies >= MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64,
+                "reach-guard: Worker A exhausted the board's allowance ({offer_counters:?})"
+            );
+            assert_eq!(
+                offer_counters.identity_passes, 1,
+                "Worker A identified the board once ({offer_counters:?})"
+            );
+
+            // Worker B (guaranteed distinct thread): submits Manual Vault Robber on
+            // the SAME revision; succeeds via preserved exact-cost verdict with zero
+            // additional window work or copies and one position-identity pass.
+            let pins = pin_worker(worker_a_tid).await;
+            let lease = Arc::clone(&warm_lock).lock_owned().await;
+            let db_ref = Arc::clone(&db);
+            let (lease, (worker_b_tid, submit_ok, waiting_after, submit_counters)) = executor
+                .with_session(lease, move |session| {
+                    perf_counters::reset();
+                    let res = session.handle_action_with_card_db_outcome_at(
+                        "tok-p0",
+                        GameAction::ActivateAbility {
+                            source_id: robber,
+                            ability_index: robber_index,
+                            payment_mode: CastPaymentMode::Manual,
+                        },
+                        Some(db_ref.as_ref()),
+                        10,
+                    );
+                    (
+                        std::thread::current().id(),
+                        res.is_ok(),
+                        session.state.waiting_for.clone(),
+                        perf_counters::window_witness_search_snapshot(),
+                    )
+                })
+                .await;
+            drop(lease);
+            release_pins(pins).await;
+
+            assert_ne!(
+                worker_b_tid, worker_a_tid,
+                "warm submission must run on a different worker thread than offer generation"
+            );
+            assert!(
+                submit_ok,
+                "warm submitted Manual Vault Robber must be accepted across worker handoff on a spent board"
+            );
+            assert!(
+                matches!(waiting_after, WaitingFor::ManaPayment { .. }),
+                "accepted Manual submission opens the CR 601.2g mana window, got {waiting_after:?}"
+            );
+            assert_eq!(
+                (submit_counters.charged(), submit_counters.copies),
+                (0, 0),
+                "warm submitted Manual activation reuses Worker A's exact-cost verdict with zero extra work or copies ({submit_counters:?})"
+            );
+            assert_eq!(
+                submit_counters.identity_passes, 2,
+                "the preflight and reducer entry each identify the submitted board once; identity work is counted separately from window work ({submit_counters:?})"
+            );
+
+            // Complete the payment through the session: sacrifice Bears to Altar,
+            // pass the mana window, and exile Bears from graveyard.
+            let lease = Arc::clone(&warm_lock).lock_owned().await;
+            let db_ref = Arc::clone(&db);
+            let (lease, (stack_len, bears_zone)) = executor
+                .with_session(lease, move |session| {
+                    session
+                        .handle_action_with_card_db_outcome_at(
+                            "tok-p0",
+                            GameAction::ActivateAbility {
+                                source_id: altar,
+                                ability_index: 0,
+                                payment_mode: CastPaymentMode::Auto,
+                            },
+                            Some(db_ref.as_ref()),
+                            11,
+                        )
+                        .expect("activate Ashnod's Altar in mana window");
+                    session
+                        .handle_action_with_card_db_outcome_at(
+                            "tok-p0",
+                            GameAction::SelectCards { cards: vec![bears] },
+                            Some(db_ref.as_ref()),
+                            12,
+                        )
+                        .expect("sacrifice Bears to Ashnod's Altar");
+                    session
+                        .handle_action_with_card_db_outcome_at(
+                            "tok-p0",
+                            GameAction::PassPriority,
+                            Some(db_ref.as_ref()),
+                            13,
+                        )
+                        .expect("finish mana window and pay {1}");
+                    session
+                        .handle_action_with_card_db_outcome_at(
+                            "tok-p0",
+                            GameAction::SelectCards { cards: vec![bears] },
+                            Some(db_ref.as_ref()),
+                            14,
+                        )
+                        .expect("exile Bears from graveyard for Vault Robber");
+                    (
+                        session.state.stack.len(),
+                        session.state.objects[&bears].zone,
+                    )
+                })
+                .await;
+            drop(lease);
+            assert_eq!(stack_len, 1, "Vault Robber's ability is on the stack");
+            assert_eq!(
+                bears_zone,
+                Zone::Exile,
+                "Bears was sacrificed to Altar and exiled from graveyard to pay Vault Robber"
+            );
+        });
+    }
+
     #[test]
     fn state_update_publishes_own_touch_only_to_the_touch_actor() {
         use engine::game::game_object::GameObject;

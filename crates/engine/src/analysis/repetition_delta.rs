@@ -583,6 +583,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         // A recording cursor for prompt commands, cleared as each action begins.
         action_prompt_node: _,
         active_copy_token_resolution_tokens,
+        manual_window_cache: _,
         active_casting_permission_index,
         active_exile_cast_route,
         active_graveyard_permission_latch,

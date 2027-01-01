@@ -3176,6 +3176,10 @@ fn with_flat_legal_actions_inner<R>(
     state: &GameState,
     finish: fn(&GameState, Vec<GameAction>) -> R,
 ) -> R {
+    // Keep decision evidence rooted in the caller's authoritative revision.
+    // Projection and layer-flush snapshots below are registered explicitly as
+    // prepared aliases so their offer proofs survive a later worker handoff.
+    let _window_scope = crate::game::casting::window_witness_snapshot_scope(state);
     // CR 601.2h + CR 608.2c: enumerate against the replayed payment shadow so
     // the live choice remains actionable while canonical resources stay staged.
     let payment_projected;
@@ -3185,6 +3189,7 @@ fn with_flat_legal_actions_inner<R>(
     } else {
         state
     };
+    crate::game::casting::register_prepared_window_snapshot(state);
     let priority_probe_storage;
     let flushed_storage;
     let (state, priority_probe) = match &state.waiting_for {
@@ -3197,6 +3202,7 @@ fn with_flat_legal_actions_inner<R>(
             } else {
                 crate::game::casting::PriorityCastProbe::new(state, *player)
             };
+            crate::game::casting::register_prepared_window_snapshot(priority_probe_storage.state());
             (
                 priority_probe_storage.state(),
                 Some(&priority_probe_storage),
@@ -3209,6 +3215,7 @@ fn with_flat_legal_actions_inner<R>(
             flushed_storage = {
                 let mut state = state.clone();
                 layers::flush_layers(&mut state);
+                crate::game::casting::register_prepared_window_snapshot(&state);
                 state
             };
             (&flushed_storage, None)
@@ -3562,6 +3569,7 @@ struct BlockReasonCollector<'a> {
     player: PlayerId,
     gates: restrictions::ActivationRestrictionStaticGates,
     offered_by_object: Option<&'a HashMap<ObjectId, Vec<GameAction>>>,
+    search_mode: casting::ManaWindowSearchMode,
     examined: usize,
     blocked: HashMap<ObjectId, Vec<AbilityBlockEntry>>,
 }
@@ -3598,6 +3606,9 @@ impl BlockReasonCollector<'_> {
                 obj_id,
                 ability_index,
                 &self.gates,
+                self.search_mode,
+                self.offered_by_object.is_some()
+                    && !self.offered_by_object.unwrap().is_empty(),
             ) {
                 entries.push(AbilityBlockEntry {
                     ability_index,
@@ -3693,19 +3704,23 @@ fn activation_block_reasons_inner(
         state
     };
 
-    // CR 601.2g: each reason judges its ability for a manual payment, so it can
-    // run the mana-ability-window search. The whole read-out, which the server
-    // computes on every state update, draws on one bounded budget, as the
-    // offers do. A spent budget proves no payment, so what it leaves unproven
-    // stays reported unpayable, as it stays unoffered.
+    // CR 601.2g: a display read-out never launches a mana-window search. Even
+    // when an offer map is available, an omitted action may lack a proof
+    // because the shared search budget was spent; the single presence scan
+    // keeps that result inconclusive when a window source could pay it.
     let _window_witness_scope = casting::window_witness_snapshot_scope(state);
 
-    // Share one restriction snapshot across the read-out.
+    // Share one restriction snapshot and one zero-clone manual-window presence
+    // pass across every read-out shape, with or without the offer map.
+    let search_mode = casting::ManaWindowSearchMode::CachedReadout(
+        mana_sources::ColdManualWindowPresence::compute(state, player),
+    );
     let mut collector = BlockReasonCollector {
         state,
         player,
         gates: restrictions::ActivationRestrictionStaticGates::compute(state),
         offered_by_object,
+        search_mode,
         examined: 0,
         blocked: HashMap::new(),
     };
