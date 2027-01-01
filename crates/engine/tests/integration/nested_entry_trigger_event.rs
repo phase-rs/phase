@@ -388,6 +388,53 @@ fn strength_testing_hammer_draws_for_a_lone_creature_with_negative_power() {
     assert_eq!(r.state().players[0].hand.len(), hand + 1);
 }
 
+/// CR 400.7 + CR 608.2h: only a creature still on the battlefield is "among creatures on
+/// the battlefield", whatever the departed attacker's last known power was.
+#[test]
+fn strength_testing_hammer_skips_the_draw_when_the_attacker_left() {
+    for (attacker, beside) in [
+        ("Char-Rumbler", None),
+        ("Nessian Courser", None),
+        ("Nessian Courser", Some("Grizzly Bears")),
+    ] {
+        for (response, zone) in [
+            (None, Zone::Battlefield),
+            (Some(("Unsummon", ManaType::Blue)), Zone::Hand),
+            (Some(("Ephemerate", ManaType::White)), Zone::Battlefield),
+        ] {
+            let mut s = GameScenario::new();
+            s.at_phase(Phase::PreCombatMain)
+                .with_library_top(P0, &["Forest", "Island", "Swamp", "Plains"]);
+            let hammer = card(&mut s, P0, "Strength-Testing Hammer", Zone::Battlefield);
+            let creature = card(&mut s, P0, attacker, Zone::Battlefield);
+            if let Some(name) = beside {
+                card(&mut s, P1, name, Zone::Battlefield);
+            }
+            let spell = response.map(|(name, color)| (card(&mut s, P0, name, Zone::Hand), color));
+            let mut r = s.build();
+            attach_to(r.state_mut(), hammer, creature);
+            r.advance_to_combat();
+            r.declare_attackers(&[(creature, AttackTarget::Player(P1))])
+                .unwrap();
+            assert_stack(&r, &[hammer]);
+            if let Some((spell, color)) = spell {
+                cast_for(&mut r, spell, color, 1, Some(creature));
+                pass_both(&mut r);
+                assert_stack(&r, &[hammer]);
+            }
+            assert_eq!(r.state().objects[&creature].zone, zone);
+            let hand = r.state().players[0].hand.len();
+            pass_both(&mut r);
+            assert_stack(&r, &[]);
+            assert_eq!(
+                r.state().players[0].hand.len(),
+                hand + usize::from(response.is_none()),
+                "{attacker} beside {beside:?}, response: {response:?}"
+            );
+        }
+    }
+}
+
 /// CR 603.3b: each Hammer's bonus can change the other's comparison, so their
 /// controller orders the two triggers.
 #[test]

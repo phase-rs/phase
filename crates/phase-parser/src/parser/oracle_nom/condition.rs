@@ -4404,6 +4404,9 @@ fn parse_unique_property_lead_tail(input: &str) -> OracleResult<'_, StaticCondit
 /// is grammatical coupling, not a CR-defined rule. Used by Selvala, Heart of
 /// the Wilds' ETB draw gate.
 ///
+/// The "among" form also requires the subject to be one of that class, so there the
+/// output below is the second half of a `StaticCondition::And`.
+///
 /// Outputs a `StaticCondition::Or`: no other object exists, or a
 /// `QuantityComparison` holds with:
 /// - LHS `QuantityRef::Power|Toughness|ObjectManaValue { scope:
@@ -4424,16 +4427,7 @@ fn parse_subject_property_superlative_comparison(input: &str) -> OracleResult<'_
     //      (with optional "or is tied for [greatest|lowest] <prop> among
     //      <filter>" extension that relaxes strict > to >=)
     //
-    // Status: Form A is reached by the trailing-suffix path
-    // (`strip_routed_suffix_conditional`) for Selvala-class cards.
-    // Form B is wired into the same `parse_inner_condition` entry but
-    // is not yet reached by real cards: Strength-Testing Hammer and Wretched
-    // Banquet route through sub-clause/trailing-suffix paths that don't
-    // currently delegate to this combinator. Form B is retained so that the
-    // follow-up routing fix (extending `strip_property_conditional` to accept
-    // aggregate RHS, or routing the "then if" sub-clause body through
-    // `try_nom_condition_as_ability_condition`) lands a one-line change
-    // rather than re-deriving the grammar.
+    // Form A: Selvala, Heart of the Wilds. Form B: Strength-Testing Hammer.
     alt((
         parse_subject_property_inequality_form,
         parse_subject_has_superlative_form,
@@ -4489,6 +4483,7 @@ pub(crate) fn parse_subject_property_inequality_form(
 /// "among <filter>" clause is shared by both halves of the disjunction
 /// (when present), so it appears at the end of the full phrase.
 /// "lowest" / "least" map to Min; "greatest" / "highest" map to Max.
+/// The subject must itself be "among" the population ([`trigger_object_is_among`]).
 fn parse_subject_has_superlative_form(input: &str) -> OracleResult<'_, StaticCondition> {
     // Subject: "it has the " or "~ has the ".
     let (rest, _) = alt((tag("it has the "), tag("~ has the "))).parse(input)?;
@@ -4514,8 +4509,28 @@ fn parse_subject_has_superlative_form(input: &str) -> OracleResult<'_, StaticCon
     let rest = &rest[consumed..];
     Ok((
         rest,
-        build_superlative_comparison(filter, property, comparator, aggregate),
+        StaticCondition::And {
+            conditions: vec![
+                trigger_object_is_among(filter.clone()),
+                build_superlative_comparison(filter, property, comparator, aggregate),
+            ],
+        },
     ))
+}
+
+/// CR 400.7 + CR 608.2h: the triggering object is itself one of the objects matching
+/// `filter`: counting them all gives more than counting the others. An object that left,
+/// or left and returned as a new object, is not a member, whatever its last known
+/// information says.
+fn trigger_object_is_among(filter: TargetFilter) -> StaticCondition {
+    let count = |filter| QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter },
+    };
+    StaticCondition::QuantityComparison {
+        lhs: count(filter.clone()),
+        comparator: Comparator::GT,
+        rhs: count(attach_other_than_trigger_object(filter)),
+    }
 }
 
 /// Parse the comparator phrase between "is " and "each other ...".
@@ -28932,6 +28947,30 @@ mod tests {
         assert_eq!(unchanged, TargetFilter::Player);
     }
 
+    /// The comparison of "a member of the population, and <superlative>".
+    fn among_superlative_comparison(c: StaticCondition) -> StaticCondition {
+        let StaticCondition::And { conditions } = c else {
+            panic!("expected And, got {c:?}");
+        };
+        let [StaticCondition::QuantityComparison {
+            lhs:
+                QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount { filter: all },
+                },
+            comparator: Comparator::GT,
+            rhs:
+                QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount { filter: others },
+                },
+        }, superlative] = conditions.as_slice()
+        else {
+            panic!("expected a membership arm and a superlative, got {conditions:?}");
+        };
+        assert_ne!(all, others);
+        assert_eq!(&attach_other_than_trigger_object(all.clone()), others);
+        superlative_comparison(superlative.clone())
+    }
+
     /// The comparison arm of "no other object, or <comparison>"; both arms must
     /// read the same population.
     fn superlative_comparison(c: StaticCondition) -> StaticCondition {
@@ -29125,7 +29164,7 @@ mod tests {
         let (_rest, c) =
             parse_inner_condition("it has the greatest power among creatures on the battlefield.")
                 .unwrap();
-        match superlative_comparison(c) {
+        match among_superlative_comparison(c) {
             StaticCondition::QuantityComparison {
                 comparator,
                 rhs:
@@ -29556,7 +29595,7 @@ mod tests {
             "it has the greatest power or is tied for greatest power among creatures on the battlefield.",
         )
         .unwrap();
-        match superlative_comparison(c) {
+        match among_superlative_comparison(c) {
             StaticCondition::QuantityComparison { comparator, .. } => {
                 assert_eq!(comparator, Comparator::GE);
             }
