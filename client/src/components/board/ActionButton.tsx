@@ -9,7 +9,6 @@ import {
   canSubmitBlockDraft,
   declarationKey,
   useBindBlockOffer,
-  type BlockOffer,
   useBlockDraft,
 } from "../../game/choiceDraft.ts";
 import { drawPassWindow, passBoardLine, passOnce, passTurnWindowKey, passWindowKey, pressAnswersWindow, pressTime, showPassWindow } from "../../game/passPress.ts";
@@ -42,9 +41,11 @@ const canPressMain = (button: HTMLElement) =>
  * before the dispatch, on every transport, so a held drag ends, a new one and a
  * second send are refused, and a failed send can be retried.
  */
-async function dispatchBlockers(offer: BlockOffer | null, assignments: [ObjectId, ObjectId][]): Promise<void> {
+async function dispatchBlockers(assignments: [ObjectId, ObjectId][]): Promise<void> {
+  // The offer as bound, not as shown: an Undo hides it while its declaration may still be out.
+  const offer = useUiStore.getState().blockOffer;
   if (blockOfferIsSubmitting(offer)) return;
-  useUiStore.setState({ blockSubmissionOffer: offer });
+  if (offer) useUiStore.setState({ blockSubmissionOffer: offer });
   try {
     await dispatchAction({ type: "DeclareBlockers", data: { assignments } });
   } catch {
@@ -535,7 +536,7 @@ export function ActionButton() {
       if (skipType === "attackers") {
         dispatchAction({ type: "DeclareAttackers", data: { attacks: [] } });
       } else {
-        void dispatchBlockers(offer, []);
+        void dispatchBlockers([]);
       }
     } else {
       // First tap: arm
@@ -578,7 +579,7 @@ export function ActionButton() {
 
   function handleConfirmBlockers() {
     if (!canSubmitBlockDraft(offer, blockerAssignments)) return;
-    void dispatchBlockers(offer, blockerPairs);
+    void dispatchBlockers(blockerPairs);
   }
 
   function handleClearAttackers() {

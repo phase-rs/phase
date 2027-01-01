@@ -11,7 +11,8 @@ import { useLongPress } from "../useLongPress.ts";
 // after the mouse takes the press over, as any second contact does on main.
 //
 // The mouse's own stream after the drag, in order: its primary button lifts (a `pointerup`, or under a held right
-// button a `pointermove`), the drag's click (on the card, or for a lift off it on an ancestor, or none at all), then
+// button a `pointermove`) and in the same step comes the drag's click (on the card, or for a lift off it on an
+// ancestor, or none at all), then
 // perhaps a move with no button or a right click, then perhaps a second left press, lift and click. Or the lift is
 // never seen: `seatActivation` stops a refused release on `window`, and the click after it, so such a lift has no drag
 // click. Beside the mouse a finger or pen may tap the card (down, up, click), and the keyboard may click. A tap's
@@ -49,6 +50,8 @@ function click(card: Element, pointerType: string | null, pointerId = 1, detail 
   else fireEvent(card, new PointerEvent("click", { pointerId, pointerType, detail, bubbles: true, ...AT }));
 }
 
+// A lift and its click are one step: browsers send both from one release (WebKit `handleMouseReleaseEvent`, UI Events'
+// order of mouse events), so no other input comes between.
 function interleave<T>(a: T[], b: T[]): T[][] {
   if (!a.length) return [b];
   if (!b.length) return [a];
@@ -88,20 +91,21 @@ function orders(): Step[][] {
           // With the right button still held, neither an idle move nor a right press can come.
           if (chorded && extra.length) continue;
           for (const again of [false, true]) {
-            const mouse: Step[] = own === "unseen" ? [] : [lift("lift")];
-            if (own === "on the card") mouse.push(mouseClick("the drag's click", false));
+            const dragLift: Step[] = [lift("lift")];
+            if (own === "on the card") dragLift.push(mouseClick("the drag's click", false));
             if (own === "on an ancestor") {
-              mouse.push({ name: "the drag's click", run: () => click(document.body, named ? "mouse" : null) });
+              dragLift.push({ name: "the drag's click", run: () => click(document.body, named ? "mouse" : null) });
             }
-            mouse.push(...extra);
+            const mouse: Step[][] = own === "unseen" ? [] : [dragLift];
+            mouse.push(...extra.map((step) => [step]));
             if (again) {
-              mouse.push({
+              mouse.push([{
                 name: "second press",
                 run: (card) => {
                   if (chorded) fireEvent.pointerMove(card, { ...MOUSE, button: 0, buttons: 3 });
                   else fireEvent.pointerDown(card, { ...MOUSE, button: 0, buttons: 1 });
                 },
-              }, lift("second lift"), mouseClick("second click", true));
+              }], [lift("second lift"), mouseClick("second click", true)]);
             }
 
             const tapType = nth++ % 2 ? "touch" : "pen";
@@ -125,16 +129,16 @@ function orders(): Step[][] {
             for (const { tap: other, asTheDrags } of [
               { tap: [], asTheDrags: false }, { tap: keyboard, asTheDrags: false }, ...taps,
             ]) {
-              for (const order of interleave(mouse, other)) {
+              for (const blocks of interleave(mouse, other.map((step) => [step]))) {
+                const order = blocks.flat();
                 const at = (name: string) => order.findIndex((step) => step.name === name);
-                // What cannot be told apart, and the PR text says so: a tap's click equal to the drag's own in pointer
-                // type and id (as far as it names them), detail and point, after a lift that was seen and before the
-                // drag's own click, with no new mouse press between.
+                // What cannot be told apart, and the PR text says so: the lift sent no click, and a finger or pen that
+                // was already down at the lift sends one equal to the drag's own in pointer type and id (as far as it
+                // names them), detail and point, with no new mouse press between.
                 const tapped = at("tap click");
-                if (asTheDrags && own !== "unseen" && tapped > at("lift")) {
-                  const taken = at("the drag's click");
+                if (asTheDrags && own === "none" && at(`${tapType} down`) < at("lift") && tapped > at("lift")) {
                   const pressed = order.findIndex((step) => step.name === "second press" || step.name === "right press");
-                  if ((taken < 0 || tapped < taken) && (pressed < 0 || tapped < pressed)) continue;
+                  if (pressed < 0 || tapped < pressed) continue;
                 }
                 const label = `${mode}, ${chorded ? "chorded, " : ""}${own === "unseen" ? "lift unseen, " : ""}`;
                 all.push(order.map((step, i) => (i ? step : { ...step, name: label + step.name })));

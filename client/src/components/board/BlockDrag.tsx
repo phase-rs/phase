@@ -17,7 +17,7 @@ export interface BlockDragHandle {
 
 const PERMANENT_CARD = "[data-permanent-card]";
 const EXILE_GHOST = "[data-exile-ghost]";
-// The drawer covers the board: no attacker can be reached from a card in it, so that card is only clicked.
+// A card in the drawer is only clicked, never dragged from or onto: the drag names pairs on the board.
 const DRAWER = "[data-battlefield-drawer]";
 /** A face whose click opens something else (a pile's picker) stages nothing, so no drag lands on it. */
 const OWN_CLICK_ATTRIBUTE = "data-click-opens";
@@ -34,7 +34,7 @@ function blockTargetAt(point: AimPoint, blocker: ObjectId): ObjectId | null {
   const hit = document.elementFromPoint(point.x, point.y);
   if (!hit || hit.closest(CARD_CONTROLS)) return null;
   const card = hit.closest<HTMLElement>(PERMANENT_CARD);
-  if (!card || card.hasAttribute(OWN_CLICK_ATTRIBUTE)) return null;
+  if (!card || card.hasAttribute(OWN_CLICK_ATTRIBUTE) || hit.closest(DRAWER)) return null;
   const attacker = Number(card.getAttribute("data-permanent-card"));
   if (!Number.isFinite(attacker)) return null;
   const { blockOffer, blockerAssignments } = useUiStore.getState();

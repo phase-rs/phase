@@ -379,6 +379,16 @@ describe("a drag only adds, and only what is offered", () => {
     act(() => { release(window, 200); });
   }
 
+  it("stages nothing on an attacker shown in the battlefield drawer, and the one on the board as ever", () => {
+    setupBoard();
+    renderCards();
+    cardEl(ATTACKER_B).setAttribute("data-battlefield-drawer", "1");
+    dragOnto(ATTACKER_B, "#e2e8f0");
+    expect(held(BLOCKER)).toEqual([]);
+    dragOnto(ATTACKER_A, "#38bdf8");
+    expect(held(BLOCKER)).toEqual([ATTACKER_A]);
+  });
+
   it.each([
     { name: "keeps the block it holds and adds the second", capacity: 2, rooms: [2, 1], after: [ATTACKER_A, ATTACKER_B], stroke: "#38bdf8" },
     { name: "leaves a full blocker's block where it is", capacity: 1, rooms: [1], after: [ATTACKER_A], stroke: "#e2e8f0" },
@@ -712,6 +722,69 @@ describe("declaring blockers while a drag is held", () => {
     act(() => { release(window, 40); });
 
     // A fresh press drags.
+    press(blocker);
+    act(() => { move(blocker, 40); });
+    expect(mainLine()).not.toBeNull();
+  });
+
+  // Every order of an Undo, begun and refused, and the two taps of Block with None, while a Confirm is out. The mark is
+  // set by a send and cleared only when that send ends.
+  const UNDO = ["undo", "undo refused"];
+  const NONE = ["Block with None", "Tap Again: Block with None"];
+  const orders = (a: string[], b: string[]): string[][] => (!a.length ? [b] : !b.length ? [a] : [
+    ...orders(a.slice(1), b).map((rest) => [a[0], ...rest]),
+    ...orders(a, b.slice(1)).map((rest) => [b[0], ...rest]),
+  ]);
+
+  it.each(orders(UNDO, NONE).map((order) => ({ order, name: order.join(", ") })))(
+    "keeps the declaration that is out through $name",
+    async ({ order }) => {
+      setupBoard();
+      const { submitAction } = adapter();
+      let refuse!: (error: Error) => void;
+      submitAction.mockReturnValueOnce(new Promise<SubmitResult>((_, fail) => { refuse = fail; }));
+      submitAction.mockReturnValue(new Promise<SubmitResult>(() => {}));
+      toggleBlock(useUiStore.getState().blockOffer, BLOCKER, ATTACKER_A);
+      renderBoard();
+      const offer = useUiStore.getState().blockOffer;
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }), { detail: 0 }); });
+
+      for (const step of order) {
+        await act(async () => {
+          if (step === "undo") useGameStore.setState({ pendingUndoId: 1 });
+          else if (step === "undo refused") useGameStore.setState({ pendingUndoId: null });
+          else {
+            // The button is only there while the Undo hides the staged block.
+            const button = screen.queryByRole("button", { name: step });
+            if (button) fireEvent.click(button, { detail: 0 });
+          }
+        });
+        expect(useUiStore.getState().blockSubmissionOffer).toBe(offer);
+      }
+
+      // A second send would have waited its turn and gone out now.
+      await act(async () => {
+        useGameStore.setState({ pendingUndoId: null });
+        refuse(new Error("Worker refused the declaration"));
+      });
+      expect(submitAction).toHaveBeenCalledTimes(1);
+      expect(useUiStore.getState().blockSubmissionOffer).toBeNull();
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }), { detail: 0 }); });
+      expect(submitAction).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("does not hold a new offer for the declaration of the old one", async () => {
+    setupBoard();
+    const { submitAction } = adapter();
+    submitAction.mockReturnValue(new Promise<SubmitResult>(() => {}));
+    toggleBlock(useUiStore.getState().blockOffer, BLOCKER, ATTACKER_A);
+    renderBoard();
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }), { detail: 0 }); });
+    act(() => { useGameStore.setState({ rewindCount: 1 }); });
+
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
     press(blocker);
     act(() => { move(blocker, 40); });
     expect(mainLine()).not.toBeNull();
