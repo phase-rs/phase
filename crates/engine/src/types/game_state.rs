@@ -29564,12 +29564,20 @@ impl GameState {
             .in_flight_activation_roots()
             .filter(|(pending, _)| bare(&pending.convoked_creatures))
             .map(|(pending, _)| pending.object_id);
+        // CR 608.2h + CR 616.1: once a replacement choice has paused resolution,
+        // the convoked recipients have already been selected from this record,
+        // so it is no longer a pending read and must not trigger refusal.
+        let paused = self.resolution_stack.paused_abilities().next().is_some();
         let entering = self
             .resolution_stack
             .iter()
             .filter_map(|frame| match frame {
                 ResolutionFrame::SpellResolution(pending) if bare(&pending.convoked_creatures) => {
-                    Some(pending.object_id)
+                    if paused {
+                        None
+                    } else {
+                        Some(pending.object_id)
+                    }
                 }
                 _ => None,
             });
@@ -98226,10 +98234,13 @@ mod legacy_convoke_restore_tests {
         vec![ObjectIncarnationRef::of(ObjectId(71), LEGACY_INCARNATION)]
     }
 
-    /// CR 702.51c + CR 400.7: every persisted convoke carrier (stack `GameObject`,
-    /// `PendingCast`, `PendingSpellResolution`, latched `TriggerSourceContext`, and
-    /// paused resolution frames) is refused when a pending reader names the convokers,
-    /// while legacy records with no pending reader remain loadable.
+    /// CR 702.51c + CR 400.7: persisted convoke carriers that can still read the
+    /// convokers (`GameObject` on the stack, `PendingCast`, `PendingSpellResolution`,
+    /// latched `TriggerSourceContext`) are refused when a pending reader names the
+    /// convokers, while legacy records with no pending reader remain loadable.
+    /// Paused resolution frames (staged copies, repeated optional payments, coin
+    /// flips, choose-one-of) are walked by the same carrier traversal but their
+    /// convoke refusal is not separately discriminated by a test.
     #[test]
     fn legacy_convoke_records_are_refused_only_when_a_pending_reader_needs_them() {
         let source_id = ObjectId(70);
