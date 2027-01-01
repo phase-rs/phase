@@ -1,4 +1,4 @@
-import { createElement } from "react";
+import { createElement, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { BrowserRouter, Route, Routes, useNavigate } from "react-router";
 import "../../i18n";
@@ -28,12 +28,13 @@ import {
 } from "../../constants/storage";
 import { GamePage } from "../../pages/GamePage";
 import { GameSetupPage } from "../../pages/GameSetupPage";
+import { MenuPage } from "../../pages/MenuPage";
 import { loadP2PTerminalResult, p2pFinalStateCommitment, type P2PTerminalResult } from "../../services/p2pTerminalResult";
 import { GameProvider } from "../../providers/GameProvider";
 import {
   loadCheckpoints, loadGame, loadGameStrict, saveCheckpoints, saveResumableGameStrict,
 } from "../../services/gamePersistence";
-import { useGameStore } from "../../stores/gameStore";
+import { loadActiveGame, useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 
 interface Gate {
@@ -280,7 +281,7 @@ function newGameCounter(wasm: WasmAdapter) {
   return counter;
 }
 
-function mountLocalResumeProof(wasm: WasmAdapter) {
+function mountLocalResumeProof(wasm: WasmAdapter, home: ComponentType = ResumeHome) {
   const counter = newGameCounter(wasm);
   const container = document.createElement("div");
   document.body.append(container);
@@ -291,7 +292,7 @@ function mountLocalResumeProof(wasm: WasmAdapter) {
       createElement(Routes, null,
         createElement(Route, { element: createElement(AppShell) },
           createElement(Route, { path: "/setup", element: createElement(GameSetupPage) }),
-          createElement(Route, { path: "/", element: createElement(ResumeHome) }),
+          createElement(Route, { path: "/", element: createElement(home) }),
         ),
         createElement(Route, { path: "/game/:id", element: createElement(GamePage) }),
       ),
@@ -372,6 +373,29 @@ Reflect.set(globalThis, "openLocalResumeProof", async (
       IDBObjectStore.prototype.get = failedRead;
     }
   });
+});
+
+Reflect.set(globalThis, "openHomeImportProof", async () => {
+  const wasm = getSharedAdapter();
+  const { saved } = await seedLocalSave(wasm);
+  await wasm.resetGameState();
+  installLaunchableLocalDeck();
+  const read = IDBObjectStore.prototype.get;
+  // The write succeeds on Home; only the game route's read of it fails.
+  IDBObjectStore.prototype.get = function (this: IDBObjectStore, key) {
+    if (typeof key === "string" && key.startsWith(GAME_KEY_PREFIX) && location.pathname !== "/") {
+      throw new Error("Saved game temporarily unavailable");
+    }
+    return read.call(this, key);
+  };
+  history.replaceState(null, "", "/");
+  mountLocalResumeProof(wasm, MenuPage);
+  Reflect.set(globalThis, "importedSaveSurvives", async () => {
+    IDBObjectStore.prototype.get = read;
+    const id = loadActiveGame()?.id;
+    return id !== undefined && JSON.stringify(await loadGameStrict(id)) === JSON.stringify(saved);
+  });
+  return JSON.stringify(saved);
 });
 
 function hostFormatConfig() {

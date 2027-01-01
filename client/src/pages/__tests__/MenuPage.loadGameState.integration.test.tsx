@@ -124,7 +124,8 @@ it.each(["paste", "file"] as const)(
       expect(loadActiveGame()?.id).toBe(gameId);
       const saved = await loadGameStrict(gameId);
       expect(saved).toEqual(candidate);
-      expect(installedFinish()).toEqual(bounded);
+      // The import only admits the save; the engine holds no game until the resume.
+      expect(() => installedFinish()).toThrow();
 
       clear_game_state();
       await useGameStore.getState().resumeGame(gameId, adapter, saved!);

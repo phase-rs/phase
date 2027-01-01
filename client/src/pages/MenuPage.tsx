@@ -48,11 +48,12 @@ export function MenuPage() {
 
   // Admit the external snapshot through the same engine import as the Debug Panel
   // before handing its original persistence envelope to the trusted resume path.
+  // The engine keeps nothing: a resume that then fails must leave no game behind.
   const handleLoadState = useCallback(
     async (state: PersistedGameState) => {
       const adapter = getSharedAdapter();
       await adapter.initialize();
-      await adapter.restoreState(state, "external");
+      await adapter.admitExternalSave(state);
       const gameId = crypto.randomUUID();
       await saveGame(gameId, state);
       saveActiveGame({ id: gameId, mode: "ai", difficulty: "Medium" });

@@ -81,7 +81,14 @@ function setupDefaults(format: GameFormat): FormatConfig | null {
 
 // --- Component ---
 
+/** Each history entry gets its own form: Back and Forward between two setup
+ * entries then show that entry's reason, with no dialog left open over it. */
 export function GameSetupPage() {
+  const { key } = useLocation();
+  return <GameSetupForm key={key} />;
+}
+
+function GameSetupForm() {
   const { t } = useTranslation(["game", "common"]);
   const navigate = useNavigate();
   const location = useLocation();
@@ -144,18 +151,16 @@ export function GameSetupPage() {
     setPileFormat(selectedFormat);
     setPile(DEFAULT_PILE_CHOICE);
   }
-  // Read from the current history entry on every render: Back and Forward
-  // between two setup entries keep this page mounted.
-  const [clearedErrorKeys, setClearedErrorKeys] = useState<ReadonlySet<string>>(new Set<string>());
-  const setupError = clearedErrorKeys.has(location.key)
-    ? null
-    : (location.state as { setupError?: string } | null)?.setupError ?? null;
+  const [setupError, setSetupError] = useState<string | null>(() => {
+    const state = location.state as { setupError?: string } | null;
+    return state?.setupError ?? null;
+  });
   // The box is already there when the page appears, which not every screen
   // reader announces, so it also takes the focus.
   const setupErrorRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (setupError) setupErrorRef.current?.focus();
-  }, [location.key, setupError]);
+    setupErrorRef.current?.focus();
+  }, []);
 
   // Preferences (persisted)
   const lastFormat = usePreferencesStore((s) => s.lastFormat);
@@ -225,7 +230,7 @@ export function GameSetupPage() {
       setMatchType("Bo1");
       setLastMatchType("Bo1");
     }
-    setClearedErrorKeys((keys) => new Set(keys).add(location.key));
+    setSetupError(null);
   }
 
   function handleHordeDeckChange(deck: ChallengeDeck) {

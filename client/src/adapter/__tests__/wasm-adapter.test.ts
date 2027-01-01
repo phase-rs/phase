@@ -100,6 +100,7 @@ vi.mock("@wasm/engine", () => ({
   capture_local_checkpoint: captureLocalCheckpointJs,
   eligible_local_checkpoints: eligibleLocalCheckpointsJs,
   restore_game_state: restoreGameStateJs,
+  import_game_state: vi.fn(),
   undo_to_checkpoint: undoToCheckpointJs,
   submit_action: submitActionJs,
   drive_contest_js: driveContestJs,
@@ -1671,6 +1672,26 @@ describe("WasmAdapter", () => {
         clearGameStateJs.mockReset();
         initializeMultiplayerHostGameJs.mockReset();
         resumeMultiplayerHostState.mockReset();
+      }
+    });
+
+    it.each([
+      ["clears the save an external admission installed", "mine", 1],
+      ["keeps a game installed while an external admission ran", "theirs", 0],
+    ] as const)("%s", async (_, heldAtReset, clears) => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      const position = (installation: string) => ({ installation, position: `${installation}:1`, resumable: true });
+      localGamePositionJs.mockReturnValueOnce(position("mine")).mockReturnValue(position(heldAtReset));
+      getGameStateJs.mockReturnValue(state);
+      getLegalActionsForViewerJs.mockReturnValue(buildLegalActionsResult());
+      try {
+        await adapter.admitExternalSave(state);
+        expect(clearGameStateJs).toHaveBeenCalledTimes(clears);
+      } finally {
+        localGamePositionJs.mockReset();
+        getGameStateJs.mockReset();
+        getLegalActionsForViewerJs.mockReset();
       }
     });
 

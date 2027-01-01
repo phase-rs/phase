@@ -162,27 +162,38 @@ test("each setup history entry shows and clears its own resume refusal", async (
   await expect(second).toBeVisible();
   await expect(first).toHaveCount(0);
 
-  // Choosing a format clears this entry's reason only, and the choice stays.
+  // A dialog left open on one entry goes with it, and the other's reason has the focus.
+  await page.getByRole("button", { name: /^Format:/ }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await page.goForward();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(first).toBeFocused();
+
+  // Choosing a format hides this entry's reason until the page is left.
   await page.getByRole("button", { name: /^Format:/ }).click();
   await page.getByRole("dialog").getByRole("button", { name: /^Standard/ }).click();
-  await expect(second).toHaveCount(0);
-  await page.goForward();
-  await expect(first).toBeVisible();
-  await expect(page.getByRole("button", { name: /Format.*Standard/ })).toBeVisible();
-  await page.goBack();
-  await expect(page.getByRole("button", { name: /Format.*Standard/ })).toBeVisible();
   await expect(first).toHaveCount(0);
-  await expect(second).toHaveCount(0);
+  await page.goBack();
+  await expect(second).toBeFocused();
+  await page.goForward();
+  await expect(first).toBeFocused();
+});
 
-  // Clearing the other entry too must not bring the first one's reason back.
-  await page.goForward();
-  await expect(first).toBeVisible();
-  await page.getByRole("button", { name: /^Format:/ }).click();
-  await page.getByRole("dialog").getByRole("button", { name: /^Commander 100-card/ }).click();
-  await expect(first).toHaveCount(0);
-  await page.goBack();
-  await expect(page.getByRole("button", { name: /Format.*Commander/ })).toBeVisible();
-  await expect(second).toHaveCount(0);
+test("a Home import whose saved game cannot be read back leaves the worker free to host", async ({ page }) => {
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
+  await page.goto(proofUrl);
+  await page.waitForFunction(() => Reflect.has(globalThis, "openHomeImportProof"));
+  const save = await page.evaluate(() => Reflect.get(globalThis, "openHomeImportProof")() as Promise<string>);
+  await page.getByRole("button", { name: "Load Game State" }).click();
+  await page.getByPlaceholder("Paste GameState JSON…").fill(save);
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+
+  await expect(page).toHaveURL("http://127.0.0.1:4174/setup");
+  await expect(page.getByText("The saved game could not be read.", { exact: true })).toBeFocused();
+  expect(await page.evaluate(() => Reflect.get(globalThis, "importedSaveSurvives")())).toBe(true);
+  expect(await page.evaluate(() => Reflect.get(globalThis, "startHostAfterContinuationRefusal")())).toMatchObject({
+    installed: true,
+  });
 });
 
 test("local continuation refusal shows on setup, keeps the save, and the same deck starts a normal launch", async ({ page }) => {
