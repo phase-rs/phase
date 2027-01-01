@@ -1112,7 +1112,7 @@ describe("what ends a held drag from outside", () => {
     },
     {
       name: "a cancelled pointer",
-      interrupt: () => window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1 })),
+      interrupt: () => window.dispatchEvent(new PointerEvent("pointercancel", { pointerId: 1, pointerType: "mouse" })),
     },
   ])("$name", ({ interrupt }) => {
     startDrag();
