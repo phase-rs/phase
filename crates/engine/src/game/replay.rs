@@ -32,8 +32,8 @@ use crate::types::events::{
 };
 use crate::types::game_state::{
     ActionResult, AuctionRound, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
-    PendingCounterPostAction, PriorityPassingMode, SolvedTriggerRules, StackEntryKind,
-    StoredFaceCleanupRules, VoteRoundState, WaitingFor,
+    PendingCounterPostAction, PriorityPassingMode, SharedDrawCountRules, SolvedTriggerRules,
+    StackEntryKind, StoredFaceCleanupRules, VoteRoundState, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::keywords::Keyword;
@@ -167,6 +167,9 @@ fn reconstruct_initial_state_for_version(
     }
     if format_version < SOLVED_TRIGGER_FORMAT_VERSION {
         state.solved_trigger_rules = SolvedTriggerRules::AlsoWhileUnsolved;
+    }
+    if format_version < PLAYER_VOTE_FORMAT_VERSION {
+        state.shared_draw_count_rules = SharedDrawCountRules::ReadAsEachPlayerDraws;
     }
     if format_version < EXACT_TEAM_DEAL_VERSION {
         if let crate::types::format::FormatTopology::FixedTeams { .. } =
@@ -5246,6 +5249,106 @@ mod tests {
             runner.state(),
             &[(representative, GameAction::PassPriority)],
         )
+    }
+
+    #[test]
+    fn replay_settles_shared_draw_counts_from_version_25() {
+        use crate::game::scenario::{P0, P1};
+        use crate::types::game_state::{PersistedGameState, PersistedRestoreFinalization};
+        const TALES: &str = "Each player with fewer cards in hand than the player with the most cards in hand draws cards equal to the difference.\nForetell {1}{U} (During your turn, you may pay {2} and exile this card from your hand face down. Cast it on a later turn for its foretell cost.)";
+        const THIEF: &str = "Flash\nIf an opponent would draw a card except the first one they draw in each of their draw steps, instead that player skips that draw and you draw a card.";
+        for (version, expected) in [(24, 7), (25, 5)] {
+            let mut replay = load_at_version(&team_header(), version);
+            let mut s = GameScenario {
+                state: replay.checkpoints.remove(&0).unwrap(),
+            };
+            s.at_phase(Phase::PreCombatMain);
+            let p2 = PlayerId(2);
+            for (p, n) in [(P0, 1), (P1, 3), (p2, 2), (PlayerId(3), 3)] {
+                for _ in 0..n {
+                    s.add_land_to_hand(p, "Forest");
+                }
+                for _ in 0..10 {
+                    s.add_land_to_library_top(p, "Island");
+                }
+            }
+            s.add_creature_from_oracle(p2, "Notion Thief", 3, 1, THIEF);
+            let spell = s
+                .add_spell_to_hand_from_oracle(P0, "Tales of the Ancestors", false, TALES)
+                .id();
+            let mut r = s.build();
+            r.cast(spell).commit();
+            let (_, pass) = last_team_pass(&mut r);
+            replay.checkpoints.insert(0, r.state().clone());
+            replay.log.actions = pass.actions;
+            let end = replay.seek(1).unwrap();
+            assert!(end.stack.is_empty() && matches!(end.waiting_for, WaitingFor::Priority { .. }));
+            assert_eq!(end.players[2].hand.len(), expected);
+            let resumed = PersistedGameState::capture(end.clone())
+                .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+                .unwrap()
+                .finalize_after_rehydration(|_| Ok(()))
+                .unwrap();
+            assert_eq!(
+                resumed.shared_draw_count_rules,
+                SharedDrawCountRules::SettledFirst
+            );
+        }
+    }
+
+    #[test]
+    fn mog_draw_order_replay_stops_after_the_last_discard() {
+        use crate::game::scenario::{P0, P1};
+        const MOG: &str = "Lifelink\nDance — At the beginning of your end step, each player may discard a card. Each player who discarded a card this way draws a card. If a creature card was discarded this way, you create a 1/2 white Moogle creature token with lifelink. Then if a noncreature card was discarded this way, put a +1/+1 counter on each Moogle you control.";
+        let mut s = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        s.at_phase(Phase::PostCombatMain);
+        s.add_creature_from_oracle(P0, "Mog, Moogle Warrior", 1, 2, MOG);
+        let cards = [P0, P1].map(|p| {
+            s.add_land_to_library_top(p, "Island");
+            s.add_land_to_hand(p, "Forest").id()
+        });
+        let mut r = s.build();
+        r.advance_to_end_step();
+        let (_, pass) = last_team_pass(&mut r);
+        for (initial, mut log) in [(r.state().clone(), pass), resolve_all_with_a_boundary(&r)] {
+            log.push_action(
+                P0,
+                GameAction::ChooseOption {
+                    choice: P0.0.to_string(),
+                },
+            );
+            for (p, card) in [P0, P1].into_iter().zip(cards) {
+                log.push_action(p, GameAction::SelectCards { cards: vec![card] });
+            }
+            for version in [24, 25] {
+                log.format_version = Some(version);
+                log.header = team_header();
+                let mut replay =
+                    ReplayPlayer::load(log.clone(), None, &ComboTable::default()).unwrap();
+                let mut checkpoint = initial.clone();
+                checkpoint.shared_draw_count_rules = replay.checkpoints[&0].shared_draw_count_rules;
+                replay.checkpoints.insert(0, checkpoint);
+                assert!(matches!(
+                    replay.seek(3).unwrap().waiting_for,
+                    WaitingFor::DiscardChoice { player: P1, .. }
+                ));
+                let end = replay.seek(4);
+                if version == 24 {
+                    assert!(matches!(end, Err(ReplayError::Desync { index: 3, .. })));
+                } else {
+                    assert!(matches!(
+                        end.unwrap().waiting_for,
+                        WaitingFor::NamedChoice {
+                            player: P0,
+                            purpose: Some(
+                                crate::types::game_state::NamedChoicePurpose::PerPlayerChoiceOrder
+                            ),
+                            ..
+                        }
+                    ));
+                }
+            }
+        }
     }
 
     #[test]

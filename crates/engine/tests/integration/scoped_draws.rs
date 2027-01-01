@@ -2,10 +2,14 @@ use crate::support::{
     assert_complete, draw_order, draws, pass_until_prompt, pick_drawer, restore, save,
 };
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{AutoPassRequest, WaitingFor};
+use engine::types::game_state::{
+    AutoPassRequest, CastPaymentMode, SharedDrawCountRules, WaitingFor,
+};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -137,17 +141,75 @@ fn old_parked_draws_without_team_markers_finish_in_seat_order() {
     assert_complete(legacy.state());
 }
 
+const TALES: &str = "Each player with fewer cards in hand than the player with the most cards in hand draws cards equal to the difference.\nForetell {1}{U} (During your turn, you may pay {2} and exile this card from your hand face down. Cast it on a later turn for its foretell cost.)";
+
+fn tales(mut s: GameScenario, rules: SharedDrawCountRules) -> GameRunner {
+    for p in [P0, P1, P1, P1, P2, P2, P3, P3, P3] {
+        s.add_land_to_hand(p, "Forest");
+    }
+    s.add_creature_from_oracle(P2, "Notion Thief", 3, 1, NOTION_THIEF);
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Tales of the Ancestors", false, TALES)
+        .id();
+    let mut r = s.build();
+    assert_eq!(
+        r.state().shared_draw_count_rules,
+        SharedDrawCountRules::SettledFirst
+    );
+    r.state_mut().shared_draw_count_rules = rules;
+    r.cast(spell).commit();
+    assert_eq!(
+        [0, 1, 2, 3].map(|i| r.state().players[i].hand.len()),
+        [1, 3, 2, 3]
+    );
+    pass_until_prompt(&mut r);
+    r
+}
+
+#[test]
+fn tales_keeps_the_thiefs_own_draw_without_an_order_choice() {
+    let hands = [
+        FormatConfig::two_headed_giant(),
+        FormatConfig::free_for_all(),
+    ]
+    .map(|format| {
+        let r = tales(board(format), SharedDrawCountRules::SettledFirst);
+        assert_complete(r.state());
+        [0, 1, 2, 3].map(|i| r.state().players[i].hand.len())
+    });
+    assert_eq!(hands, [[1, 3, 5, 3]; 2]);
+}
+
+#[test]
+fn tales_restores_settled_and_legacy_draws_after_dredge() {
+    use SharedDrawCountRules::{ReadAsEachPlayerDraws, SettledFirst};
+    for (rules, expected) in [(SettledFirst, 5), (ReadAsEachPlayerDraws, 7)] {
+        let mut s = board(FormatConfig::free_for_all());
+        s.add_creature_to_graveyard(P2, "Stinkweed Imp", 1, 2)
+            .from_oracle_text_with_keywords(&["Flying", "Dredge"], IMP);
+        let r = tales(s, rules);
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P2, .. }
+        ));
+        let mut r = GameRunner::from_state(restore(&save(&r)).unwrap());
+        assert_eq!(r.state().shared_draw_count_rules, SettledFirst);
+        r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+        assert_complete(r.state());
+        assert_eq!(r.state().players[2].hand.len(), expected);
+    }
+}
+
 // CR 608.2h: what Notion Thief takes from P0 doesn't raise the other differences.
 #[test]
 fn tales_settles_every_difference_before_the_first_draw() {
-    const TEXT: &str = "Each player with fewer cards in hand than the player with the most cards in hand draws cards equal to the difference.";
     let mut s = board(FormatConfig::two_headed_giant());
     for p in [P0, P2, P2, P2, P3, P3, P3] {
         s.add_land_to_hand(p, "Forest");
     }
     s.add_creature_from_oracle(P2, "Notion Thief", 3, 1, NOTION_THIEF);
     let id = s
-        .add_spell_to_hand_from_oracle(P0, "Tales of the Ancestors", false, TEXT)
+        .add_spell_to_hand_from_oracle(P0, "Tales of the Ancestors", false, TALES)
         .id();
     let mut r = s.build();
     r.cast(id).commit();
@@ -158,28 +220,39 @@ fn tales_settles_every_difference_before_the_first_draw() {
     assert_complete(r.state());
 }
 
-// CR 608.2i: all players use the same completed discard maximum.
+// CR 608.2i: each seat uses the completed results of the earlier instruction.
 #[test]
-fn windfall_draws_the_maximum_for_every_teammate() {
-    const TEXT: &str = "Each player discards their hand, then draws cards equal to the greatest number of cards a player discarded this way.";
-    let mut s = board(FormatConfig::two_headed_giant());
-    for p in [P0, P1, P1, P1, P2, P2] {
-        s.add_land_to_hand(p, "Forest");
+fn dynamic_draw_counts_use_each_seats_contribution() {
+    const INPUT: [usize; 4] = [1, 3, 2, 0];
+    for (name, text, graveyard, expected) in [
+        ("Windfall", "Each player discards their hand, then draws cards equal to the greatest number of cards a player discarded this way.", false, [3; 4]),
+        ("Dark Deal", "Each player discards all the cards in their hand, then draws that many cards minus one.", false, [0, 2, 1, 0]),
+        ("Winds of Change", "Each player shuffles the cards from their hand into their library, then draws that many cards.", false, INPUT),
+        ("Nature's Resurgence", "Each player draws a card for each creature card in their graveyard.", true, INPUT),
+    ] {
+        for format in [FormatConfig::two_headed_giant(), FormatConfig::free_for_all()] {
+            let teams = format.topology().has_shared_team_turns();
+            let mut s = board(format);
+            for (p, n) in [P0, P1, P2, P3].into_iter().zip(INPUT) {
+                for _ in 0..n {
+                    if graveyard {
+                        s.add_creature_to_graveyard(p, "Grizzly Bears", 2, 2);
+                    } else {
+                        s.add_land_to_hand(p, "Forest");
+                    }
+                }
+            }
+            let id = s.add_spell_to_hand_from_oracle(P0, name, false, text).id();
+            let mut r = s.build();
+            r.cast(id).commit();
+            pass_until_prompt(&mut r);
+            if teams {
+                order_team_draws(&mut r, expected);
+            }
+            assert_complete(r.state());
+            assert_eq!([0, 1, 2, 3].map(|i| r.state().players[i].hand.len()), expected, "{name}");
+        }
     }
-    let id = s
-        .add_spell_to_hand_from_oracle(P0, "Windfall", false, TEXT)
-        .id();
-    let mut r = s.build();
-    r.cast(id).commit();
-    pass_until_prompt(&mut r);
-    for (a, b) in [(P0, P1), (P2, P3)] {
-        draw_order(&r, a, &[a, b]);
-        assert_eq!(
-            draws(&r.act(pick_drawer(b)).unwrap().events),
-            [b, b, b, a, a, a]
-        );
-    }
-    assert_complete(r.state());
 }
 
 #[test]
@@ -251,37 +324,189 @@ fn auto_pass_stops_at_each_team_before_triggers_and_the_next_spell() {
     }
 }
 
-// CR 608.2c: keep the earlier discard set for both printed conditions.
-#[test]
-fn mog_keeps_the_creature_and_noncreature_discards() {
+fn mog(mut s: GameScenario, seats: [PlayerId; 2], creatures: usize) -> GameRunner {
     const TEXT: &str = "Lifelink\nDance — At the beginning of your end step, each player may discard a card. Each player who discarded a card this way draws a card. If a creature card was discarded this way, you create a 1/2 white Moogle creature token with lifelink. Then if a noncreature card was discarded this way, put a +1/+1 counter on each Moogle you control.";
-    use engine::game::object_reads::Reader;
-    use engine::types::counter::CounterType;
-    let mut s = board(FormatConfig::two_headed_giant());
     s.at_phase(Phase::PostCombatMain);
     s.add_creature_from_oracle(P0, "Mog, Moogle Warrior", 1, 2, TEXT);
-    let land = s.add_land_to_hand(P0, "Forest").id();
-    let bear = s.add_creature_to_hand(P1, "Grizzly Bears", 2, 2).id();
+    let cards = seats.map(|p| {
+        if seats[2 - creatures..].contains(&p) {
+            s.add_creature_to_hand(p, "Grizzly Bears", 2, 2).id()
+        } else {
+            s.add_creature_to_library_top(p, "Grizzly Bears", 2, 2);
+            s.add_land_to_hand(p, "Forest").id()
+        }
+    });
     let mut r = s.build();
     r.advance_to_end_step();
     pass_until_prompt(&mut r);
-    r.act(GameAction::ChooseOption { choice: "0".into() })
-        .unwrap();
-    for (player, card) in [(P0, land), (P1, bear)] {
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::NamedChoice { player, options, purpose:None,.. } if *player == seats[0] && *options == seats.map(|p|p.0.to_string()).to_vec())
+    );
+    r.act(pick_drawer(seats[0])).unwrap();
+    for (seat, card) in seats.into_iter().zip(cards) {
         assert!(
-            matches!(r.state().waiting_for,WaitingFor::DiscardChoice {player:p,..} if p == player)
+            matches!(r.state().waiting_for, WaitingFor::DiscardChoice {player,..} if player == seat)
         );
         r.act(GameAction::SelectCards { cards: vec![card] })
             .unwrap();
     }
+    r
+}
+
+fn assert_moogles(r: &GameRunner, counters: &[u32]) {
+    assert_complete(r.state());
+    let tokens: Vec<_> = r
+        .state()
+        .objects
+        .values()
+        .filter(|o| o.is_token && o.zone == Zone::Battlefield)
+        .map(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert_eq!(tokens, counters);
+}
+
+// CR 121.2d + CR 608.2c: neither draw changes what was discarded.
+#[test]
+fn mog_keeps_the_creature_and_noncreature_discards() {
+    for (creatures, counters) in [(1, &[1][..]), (0, &[]), (2, &[0])] {
+        for (first, second) in [(P0, P1), (P1, P0)] {
+            let mut r = mog(board(FormatConfig::two_headed_giant()), [P0, P1], creatures);
+            draw_order(&r, P0, &[P0, P1]);
+            assert_eq!(
+                draws(&r.act(pick_drawer(first)).unwrap().events),
+                [first, second]
+            );
+            assert_moogles(&r, counters);
+        }
+    }
+}
+
+#[test]
+fn mog_orders_draws_after_a_discard_replacement() {
+    let mut s = board(FormatConfig::two_headed_giant());
+    s.add_artifact_from_oracle(P0,"Library of Leng","You have no maximum hand size.\nIf an effect causes you to discard a card, discard it, but you may put it on top of your library instead of into your graveyard.");
+    let mut r = mog(s, [P0, P1], 1);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ReplacementChoice { player: P0, .. }
+    ));
+    r.act(GameAction::ChooseReplacement { index: 1 }).unwrap();
+    draw_order(&r, P0, &[P0, P1]);
+    assert_eq!(draws(&r.act(pick_drawer(P1)).unwrap().events), [P1, P0]);
+    assert_moogles(&r, &[1]);
+}
+
+#[test]
+fn mog_keeps_both_discards_when_a_hero_leaves() {
+    let mut r = mog(board(FormatConfig::archenemy()), [P1, P2], 1);
+    draw_order(&r, P1, &[P1, P2]);
+    assert_eq!(concede(&mut r, P1), [P2]);
+    assert_moogles(&r, &[1]);
+}
+
+fn order_team_draws(r: &mut GameRunner, counts: [usize; 4]) {
+    for (a, b) in [(P0, P1), (P2, P3)] {
+        let [first, second] = [b, a].map(|p| counts[p.0 as usize]);
+        if first == 0 || second == 0 {
+            continue;
+        }
+        draw_order(r, a, &[a, b]);
+        let events = r.act(pick_drawer(b)).unwrap().events;
+        assert!(draws(&events).starts_with(&[vec![b; first], vec![a; second]].concat()));
+    }
+}
+
+#[test]
+fn parley_counts_the_nonlands_revealed_before_both_teams_draw() {
+    const TEXT: &str = "Vigilance\nParley — At the beginning of combat on your turn, each player reveals the top card of their library, then draws a card. For each nonland card revealed this way, put a +1/+1 counter on Ambassador K'Ehleyr.";
+    let mut s = board(FormatConfig::two_headed_giant());
+    let source = s
+        .add_creature_from_oracle(P0, "Ambassador K'Ehleyr", 2, 2, TEXT)
+        .id();
+    for player in [P0, P3] {
+        s.add_creature_to_library_top(player, "Grizzly Bears", 2, 2);
+    }
+    s.add_creature_to_graveyard(P1, "Stinkweed Imp", 1, 2)
+        .from_oracle_text_with_keywords(&["Flying", "Dredge"], IMP);
+    let mut r = s.build();
+    r.advance_to_phase(Phase::BeginCombat);
+    pass_until_prompt(&mut r);
+    draw_order(&r, P0, &[P0, P1]);
+    let revealed = r.state().chain_tracked_set_id.expect("revealed cards");
+    r.act(pick_drawer(P1)).unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ReplacementChoice { player: P1, .. }
+    ));
+    assert_eq!(r.state().chain_tracked_set_id, Some(revealed));
+    assert_eq!(
+        draws(
+            &r.act(GameAction::ChooseReplacement { index: 1 })
+                .unwrap()
+                .events
+        ),
+        [P1, P0]
+    );
+    draw_order(&r, P2, &[P2, P3]);
+    assert_eq!(r.state().chain_tracked_set_id, Some(revealed));
+    assert_eq!(draws(&r.act(pick_drawer(P3)).unwrap().events), [P3, P2]);
     assert_complete(r.state());
     assert_eq!(
-        [P0, P1].map(|p| r.state().players[p.0 as usize].hand.len()),
-        [1, 1]
+        r.state().objects[&source]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&2)
     );
-    assert!(r.state().objects.values().any(|o| o.is_token
-        && o.zone == Zone::Battlefield
-        && o.counters(Reader::Outside).get(&CounterType::Plus1Plus1) == Some(&1)));
+}
+
+#[test]
+fn memory_jar_returns_only_the_exiled_hands() {
+    const TEXT: &str = "{T}, Sacrifice this artifact: Each player exiles all cards from their hand face down and draws seven cards. At the beginning of the next end step, each player discards their hand and returns to their hand each card they exiled this way.";
+    for holders in [&[P0, P1, P2, P3][..], &[]] {
+        let mut s = board(FormatConfig::two_headed_giant());
+        s.at_phase(Phase::PostCombatMain);
+        let jar = s.add_artifact_from_oracle(P0, "Memory Jar", TEXT).id();
+        let originals: Vec<_> = holders
+            .iter()
+            .map(|p| s.add_land_to_hand(*p, "Forest").id())
+            .collect();
+        let mut r = s.build();
+        r.act(GameAction::ActivateAbility {
+            source_id: jar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+        pass_until_prompt(&mut r);
+        order_team_draws(&mut r, [7; 4]);
+        assert_complete(r.state());
+        let drawn = r
+            .state()
+            .players
+            .iter()
+            .flat_map(|p| p.hand.iter().copied())
+            .collect::<Vec<_>>();
+        assert!(originals
+            .iter()
+            .all(|id| r.state().objects[id].zone == Zone::Exile));
+        r.advance_to_end_step();
+        pass_until_prompt(&mut r);
+        assert_complete(r.state());
+        let hands = r
+            .state()
+            .players
+            .iter()
+            .flat_map(|p| p.hand.iter().copied());
+        assert!(hands.eq(originals));
+        assert!(drawn
+            .iter()
+            .all(|id| r.state().objects[id].zone == Zone::Graveyard));
+    }
 }
 
 // CR 608.2c: the following draw counts cards across the entire instruction.

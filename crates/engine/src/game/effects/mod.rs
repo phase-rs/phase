@@ -20306,7 +20306,7 @@ fn ability_or_branch_references_tracked_set(ability: &ResolvedAbility) -> bool {
     node_or_branch_references_tracked_set(ability, ParentAnaphor::NamesPublisher)
 }
 
-fn node_consumes_tracked_set(ability: &ResolvedAbility) -> bool {
+fn implicitly_consumes_tracked_set(ability: &ResolvedAbility) -> bool {
     matches!(
         &ability.effect,
         Effect::CreateDelayedTrigger {
@@ -20314,6 +20314,10 @@ fn node_consumes_tracked_set(ability: &ResolvedAbility) -> bool {
             ..
         } | Effect::ChooseFromZone { .. }
     ) || roll_die::table_reads_incoming_set(&ability.effect)
+}
+
+fn node_consumes_tracked_set(ability: &ResolvedAbility) -> bool {
+    implicitly_consumes_tracked_set(ability)
         || ability_node_references_tracked_set(ability)
         // CR 608.2c: `repeat_for` is a loop-count quantity on the
         // ResolvedAbility, not inside Effect — e.g. "for each nonland card
@@ -20387,6 +20391,20 @@ fn node_or_branch_references_tracked_set(
 /// accessor hides is seen only if it has its own arm below, and not every such
 /// effect has one (`DamageAll`, `DestroyAll` and `GainControlAll` do not).
 fn effect_references_tracked_set(effect: &Effect) -> bool {
+    effect_reads_inputs(
+        effect,
+        quantity_expr_references_tracked_set,
+        filter_consumes_tracked_set,
+        filter_references_tracked_set,
+    )
+}
+
+fn effect_reads_inputs(
+    effect: &Effect,
+    reads_quantity: impl Fn(&QuantityExpr) -> bool + Copy,
+    reads_filter: impl Fn(&TargetFilter) -> bool + Copy,
+    reads_population: impl Fn(&TargetFilter) -> bool,
+) -> bool {
     // Quantity positions — `Effect::for_each_quantity_expr` is the exhaustive
     // authority over EVERY `QuantityExpr` an effect carries, including the
     // secondary slots that `count_expr()` (the primary count/amount accessor)
@@ -20415,7 +20433,7 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
     // `ability_or_branch_references_tracked_set` — Seasoned Pyromancer, #740.)
     let mut has_quantity_hit = false;
     effect.for_each_quantity_expr(&mut |qty| {
-        has_quantity_hit |= quantity_expr_references_tracked_set(qty);
+        has_quantity_hit |= reads_quantity(qty);
     });
     if has_quantity_hit {
         return true;
@@ -20423,13 +20441,13 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
 
     // Filter positions — the effect's primary target filter may be TrackedSet.
     if let Some(filter) = effect.target_filter() {
-        if filter_consumes_tracked_set(filter) {
+        if reads_filter(filter) {
             return true;
         }
     }
     // A resolution selection consumes its filter without announcing a target.
     if let Effect::ChooseObjectsIntoTrackedSet { filter, .. } = effect {
-        if filter_consumes_tracked_set(filter) {
+        if reads_filter(filter) {
             return true;
         }
     }
@@ -20439,7 +20457,7 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
         // "exile the rest" uses `Not(InTrackedSet)` inside its typed filter;
         // the search choice must publish its chosen set before this effect
         // resolves or that complement would include the chosen cards too.
-        if filter_consumes_tracked_set(target) {
+        if reads_filter(target) {
             return true;
         }
     }
@@ -20448,17 +20466,17 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
     // itself; publishing for its shared-type filter would then put counters on
     // creatures that share a type with it.
     if let Effect::PutCounterAll { target, .. } = effect {
-        if filter_references_tracked_set(target) {
+        if reads_population(target) {
             return true;
         }
     }
     if let Effect::SearchLibrary { filter, .. } = effect {
-        if filter_consumes_tracked_set(filter) {
+        if reads_filter(filter) {
             return true;
         }
     }
     if let Effect::GoadAll { target } = effect {
-        if filter_consumes_tracked_set(target) {
+        if reads_filter(target) {
             return true;
         }
     }
@@ -20467,7 +20485,7 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
     // without this arm the producer never publishes (Rhystic Shield, Savage
     // Offensive).
     if let Effect::PumpAll { target, .. } = effect {
-        if filter_consumes_tracked_set(target) {
+        if reads_filter(target) {
             return true;
         }
     }
@@ -20485,7 +20503,7 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
         // sentinel would stay bound to the exile-batch set, and `Not` over the
         // batch would empty the window (Plargg and Nassari's cast offer
         // silently skipped).
-        if filter_consumes_tracked_set(filter) {
+        if reads_filter(filter) {
             return true;
         }
     }
@@ -20495,7 +20513,7 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
         ..
     } = effect
     {
-        if filter_consumes_tracked_set(target) {
+        if reads_filter(target) {
             return true;
         }
     }
@@ -20506,7 +20524,7 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
     // the sources resolve to nothing. A typed source population whose
     // properties read the set consumes it the same way.
     if let Effect::EachSourceDealsDamage { sources, .. } = effect {
-        if filter_consumes_tracked_set(sources) {
+        if reads_filter(sources) {
             return true;
         }
     }
@@ -20515,7 +20533,7 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
     // not spell/ability targets). Inspect directly so "the rest" / "those
     // cards" sub-abilities chained off exile-all effects still record the set.
     if let Effect::GrantCastingPermission { target, .. } = effect {
-        if filter_consumes_tracked_set(target) {
+        if reads_filter(target) {
             return true;
         }
     }
@@ -20524,7 +20542,7 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
     // sources). Sin, Spira's Punishment — random exile publishes the set for
     // the chained copy.
     if let Effect::CopyTokenOf { target, .. } = effect {
-        if filter_consumes_tracked_set(target) {
+        if reads_filter(target) {
             return true;
         }
     }
@@ -20541,15 +20559,12 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
         // equal to the number of cards exiled this way") is read as the effect
         // is applied, so the instruction above must have recorded its set.
         if static_abilities.iter().any(|static_def| {
-            static_def
-                .affected
-                .as_ref()
-                .is_some_and(filter_consumes_tracked_set)
+            static_def.affected.as_ref().is_some_and(reads_filter)
                 || static_def
                     .modifications
                     .iter()
                     .filter_map(crate::game::quantity::continuous_modification_dynamic_quantity)
-                    .any(quantity_expr_references_tracked_set)
+                    .any(reads_quantity)
         }) {
             return true;
         }
@@ -20567,7 +20582,7 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
         ..
     } = effect
     {
-        if filter_consumes_tracked_set(target) {
+        if reads_filter(target) {
             return true;
         }
     }
@@ -20577,7 +20592,7 @@ fn effect_references_tracked_set(effect: &Effect) -> bool {
     // leave the battlefield, exile them instead") still consumes the producer's
     // set. An exact damage rider uses the instruction result instead.
     if let Effect::AddTargetReplacement { target, .. } = effect {
-        if target.filter().is_some_and(filter_consumes_tracked_set) {
+        if target.filter().is_some_and(reads_filter) {
             return true;
         }
     }
@@ -20659,8 +20674,10 @@ fn definition_references_tracked_set(def: &AbilityDefinition) -> bool {
             .is_some_and(definition_references_tracked_set)
 }
 
-/// CR 608.2c: Does a [`CardTypeSetSource`] population read the chain's tracked
-/// object set, at any depth of its `AnyOf` union?
+/// CR 608.2c: Does this quantity itself count the chain's tracked object set —
+/// its size, or a [`CardTypeSetSource`] population that holds the set at any
+/// depth of its `AnyOf` union — with a cause that `accepts` takes? Filters
+/// nested in the quantity are the grammar walk's to visit.
 ///
 /// The single authority for the tracked-set dependency on the population axis.
 /// A direct-only `TrackedSet { .. }` match misses a tracked set nested inside an
@@ -20669,11 +20686,24 @@ fn definition_references_tracked_set(def: &AbilityDefinition) -> bool {
 /// bounded walker as every other union consumer; an incomplete walk is
 /// conservatively reported as a dependency so a truncated source still forces
 /// publication rather than silently under-counting.
-fn card_type_set_source_references_tracked_set(source: &CardTypeSetSource) -> bool {
+fn quantity_reads_tracked_population(
+    qty: &QuantityRef,
+    accepts: fn(Option<ThisWayCause>) -> bool,
+) -> bool {
+    let source = match qty {
+        QuantityRef::TrackedSetSize => return accepts(None),
+        QuantityRef::FilteredTrackedSetSize { caused_by, .. } => return accepts(*caused_by),
+        QuantityRef::DistinctCardTypes { source }
+        | QuantityRef::SharedCardTypes { source }
+        | QuantityRef::DistinctSubtypes { source, .. }
+        | QuantityRef::DistinctColorsAmong { source } => source,
+        QuantityRef::PropertyAggregate(aggregate) => aggregate.source(),
+        _ => return false,
+    };
     let mut found = false;
     let complete =
         source.try_for_each_member(crate::types::ability::UNION_DEPTH_BUDGET, &mut |leaf| {
-            found |= matches!(leaf, CardTypeSetSource::TrackedSet { .. });
+            found |= matches!(leaf, CardTypeSetSource::TrackedSet { caused_by, .. } if accepts(*caused_by));
         });
     found || !complete
 }
@@ -20687,25 +20717,15 @@ fn card_type_set_source_references_tracked_set(source: &CardTypeSetSource) -> bo
 /// property threshold that counts the set — is found without an allowlist that
 /// a future variant could join silently.
 fn quantity_ref_references_tracked_set(qty: &QuantityRef) -> bool {
-    match qty {
-        QuantityRef::TrackedSetSize | QuantityRef::FilteredTrackedSetSize { .. } => true,
-        // Characteristic-set quantities can nest a tracked set in their source.
-        QuantityRef::DistinctCardTypes { source }
-        | QuantityRef::SharedCardTypes { source }
-        | QuantityRef::DistinctSubtypes { source, .. }
-        | QuantityRef::DistinctColorsAmong { source } => {
-            card_type_set_source_references_tracked_set(source)
+    quantity_reads_tracked_population(qty, |_| true)
+        || match qty {
+            // PlayerCount nests a PlayerFilter that can reference the tracked set.
+            QuantityRef::PlayerCount { filter } => player_filter_references_tracked_set(filter),
+            other => crate::types::ability::quantity_ref_grammar_any(
+                other,
+                &filter_grammar_node_consumes_tracked_set,
+            ),
         }
-        QuantityRef::PropertyAggregate(aggregate) => {
-            card_type_set_source_references_tracked_set(aggregate.source())
-        }
-        // PlayerCount nests a PlayerFilter that can reference the tracked set.
-        QuantityRef::PlayerCount { filter } => player_filter_references_tracked_set(filter),
-        other => crate::types::ability::quantity_ref_grammar_any(
-            other,
-            &filter_grammar_node_consumes_tracked_set,
-        ),
-    }
 }
 
 /// CR 608.2c: Does one node reached by a filter-grammar walk consume the chain's
@@ -20717,17 +20737,37 @@ fn quantity_ref_references_tracked_set(qty: &QuantityRef) -> bool {
 fn filter_grammar_node_consumes_tracked_set(
     node: crate::types::ability::FilterGrammarNode<'_>,
 ) -> bool {
+    filter_node_reads_set(node, |_| true)
+}
+
+/// CR 608.2c: [`filter_grammar_node_consumes_tracked_set`] for the causes that
+/// `accepts` takes. Looks at this node and its scalar operands only; the grammar
+/// walk visits what is nested in it.
+fn filter_node_reads_set(
+    node: crate::types::ability::FilterGrammarNode<'_>,
+    accepts: fn(Option<ThisWayCause>) -> bool,
+) -> bool {
+    use crate::types::ability::{FilterGrammarNode, FilterProp};
+    let reads = |expr: &QuantityExpr| {
+        expr.any_ref(&mut |qty| quantity_reads_tracked_population(qty, accepts))
+    };
     match node {
-        crate::types::ability::FilterGrammarNode::Filter(filter) => {
-            filter_references_tracked_set(filter)
+        FilterGrammarNode::Filter(TargetFilter::TrackedSet { .. })
+        | FilterGrammarNode::Prop(FilterProp::InTrackedSet { .. }) => accepts(None),
+        FilterGrammarNode::Filter(TargetFilter::TrackedSetFiltered { caused_by, .. })
+        | FilterGrammarNode::Player(PlayerFilter::TrackedSetPossessor { caused_by, .. }) => {
+            accepts(*caused_by)
         }
-        crate::types::ability::FilterGrammarNode::Prop(prop) => {
-            filter_prop_references_tracked_membership(prop)
-                || filter_prop_references_tracked_quantity(prop)
+        FilterGrammarNode::Player(PlayerFilter::PlayerAttribute { attr, value, .. }) => {
+            quantity_reads_tracked_population(attr, accepts) || reads(value)
         }
-        crate::types::ability::FilterGrammarNode::Player(filter) => {
-            player_filter_references_tracked_set(filter)
-        }
+        FilterGrammarNode::Player(PlayerFilter::ControlsCount { count, .. }) => reads(count),
+        FilterGrammarNode::Prop(
+            FilterProp::Counters { count, .. }
+            | FilterProp::Cmc { value: count, .. }
+            | FilterProp::PtComparison { value: count, .. },
+        ) => reads(count),
+        _ => false,
     }
 }
 
@@ -20845,43 +20885,6 @@ fn filter_references_tracked_set(filter: &TargetFilter) -> bool {
         TargetFilter::Not { filter } => filter_references_tracked_set(filter),
         TargetFilter::Or { filters } | TargetFilter::And { filters } => {
             filters.iter().any(filter_references_tracked_set)
-        }
-        _ => false,
-    }
-}
-
-/// CR 608.2c: Membership predicates at the property boundary — a bare
-/// `InTrackedSet`, or one nested under `Not` ("the other cards") / `AnyOf`.
-fn filter_prop_references_tracked_membership(prop: &crate::types::ability::FilterProp) -> bool {
-    match prop {
-        crate::types::ability::FilterProp::InTrackedSet { .. } => true,
-        crate::types::ability::FilterProp::AnyOf { props } => {
-            props.iter().any(filter_prop_references_tracked_membership)
-        }
-        crate::types::ability::FilterProp::Not { prop } => {
-            filter_prop_references_tracked_membership(prop)
-        }
-        _ => false,
-    }
-}
-
-/// CR 608.2c: Dynamic `Counters`, `Cmc`, and `PtComparison` values are all
-/// quantity-bearing search properties. Keep their tracked-set detection at the
-/// property boundary so a parent producer publishes its set for every axis.
-fn filter_prop_references_tracked_quantity(prop: &crate::types::ability::FilterProp) -> bool {
-    match prop {
-        crate::types::ability::FilterProp::Counters { count, .. } => {
-            quantity_expr_references_tracked_set(count)
-        }
-        crate::types::ability::FilterProp::Cmc { value, .. }
-        | crate::types::ability::FilterProp::PtComparison { value, .. } => {
-            quantity_expr_references_tracked_set(value)
-        }
-        crate::types::ability::FilterProp::AnyOf { props } => {
-            props.iter().any(filter_prop_references_tracked_quantity)
-        }
-        crate::types::ability::FilterProp::Not { prop } => {
-            filter_prop_references_tracked_quantity(prop)
         }
         _ => false,
     }

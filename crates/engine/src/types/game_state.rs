@@ -27508,6 +27508,7 @@ impl GameState {
         self.card_identity_rules = CardIdentityRules::default();
         self.stored_face_cleanup_rules = StoredFaceCleanupRules::default();
         self.solved_trigger_rules = SolvedTriggerRules::default();
+        self.shared_draw_count_rules = SharedDrawCountRules::default();
         self.settle_marks_of_an_older_save();
     }
 
@@ -40239,6 +40240,16 @@ pub enum StoredFaceCleanupRules {
     StaysInStoredFace,
 }
 
+/// When a shared draw fixes each player's count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SharedDrawCountRules {
+    /// CR 608.2h: determine the counts once when applying the instruction.
+    #[default]
+    SettledFirst,
+    /// Recordings before version 25 read each count as that player drew.
+    ReadAsEachPlayerDraws,
+}
+
 /// Whether a "Solved" triggered ability of an unsolved Case triggers.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SolvedTriggerRules {
@@ -42801,6 +42812,10 @@ declare_game_state! {
     /// set up; anything but the default only while an older recording replays.
     #[serde(skip)]
     pub solved_trigger_rules: SolvedTriggerRules,
+    /// CR 608.2h: when a shared draw fixes its counts. Chosen when the game is
+    /// set up; anything but the default only while an older recording replays.
+    #[serde(skip)]
+    pub shared_draw_count_rules: SharedDrawCountRules,
 
     /// CR 400.11: the sealed booster products this game can open packs from.
     /// Populated only when some card in the game carries
@@ -55180,6 +55195,7 @@ impl GameState {
             copied_card_data: CopiedCardData::default(),
             stored_face_cleanup_rules: StoredFaceCleanupRules::default(),
             solved_trigger_rules: SolvedTriggerRules::default(),
+            shared_draw_count_rules: SharedDrawCountRules::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
             log_player_names: Vec::new(),
@@ -60117,6 +60133,7 @@ impl GameState {
             copied_card_data: _,
             stored_face_cleanup_rules: _,
             solved_trigger_rules: _,
+            shared_draw_count_rules: _,
             booster_shelf: _,
             booster_pack_pool: _,
             log_player_names: _,
@@ -61672,6 +61689,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         copied_card_data: _,
         stored_face_cleanup_rules: _,
         solved_trigger_rules: _,
+        shared_draw_count_rules: _,
         booster_shelf: _,
         booster_pack_pool: _,
         log_player_names: _,
