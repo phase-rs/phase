@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::game::layers;
+use crate::game::triggers::trigger_source_context_for_latch;
 use crate::types::format::FormatConfig;
 use crate::types::player::PlayerId;
 
@@ -532,9 +534,6 @@ pub(crate) fn room_ability_source(
     dungeon: DungeonId,
     owner: PlayerId,
 ) -> TriggerSourceContext {
-    use crate::game::layers;
-    use crate::game::triggers::trigger_source_context_for_latch;
-
     let card = dungeon_card(state, dungeon, owner);
     if !layers::continuous_effects_may_reach_zone(state, Zone::Command) {
         return trigger_source_context_for_latch(state, &card);
@@ -635,8 +634,6 @@ pub(crate) fn place_waiting_dungeon_cards(state: &mut GameState) -> Vec<ObjectId
 /// layer pass the record is taken again until the card is gone. An incremental pass changes
 /// no object but the ones that entered.
 pub(crate) fn refresh_room_ability_sources(state: &mut GameState, placed: &[ObjectId]) {
-    use crate::game::triggers::trigger_source_context_for_latch;
-
     let mut sources: BTreeMap<ObjectId, TriggerSourceContext> = BTreeMap::new();
     for (id, room) in rooms_with_their_card(state) {
         let card = room.card.object_id;

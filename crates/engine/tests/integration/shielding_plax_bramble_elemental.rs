@@ -3701,6 +3701,23 @@ fn a_waiting_dungeon_room_reads_its_card_again_when_the_painter_leaves() {
 /// ability of P1's own dungeon waits too.
 #[test]
 fn the_dungeon_cards_of_two_players_are_read_in_one_pass() {
+    let assert_room_source_colors = |runner: &GameRunner, expected: &[ManaColor]| {
+        for player in [P0, P1] {
+            let source = runner
+                .state()
+                .stack
+                .iter()
+                .find(|entry| entry.controller == player)
+                .and_then(|entry| entry.ability())
+                .and_then(|ability| ability.trigger_source.as_ref())
+                .expect("each player has a waiting room with a dungeon source");
+            assert_eq!(
+                source.lki.colors.as_slice(),
+                expected,
+                "room controlled by {player:?}"
+            );
+        }
+    };
     let mut scenario = GameScenario::new();
     let acererak = scenario
         .add_creature_to_hand_from_oracle(P1, "Acererak the Archlich", 5, 5, ACERERAK)
@@ -3715,6 +3732,7 @@ fn the_dungeon_cards_of_two_players_are_read_in_one_pass() {
         progress[player].current_dungeon == Some(DungeonId::LostMineOfPhandelver)
     }));
     assert_eq!(room.runner.state().stack.len(), 2);
+    assert_room_source_colors(&room.runner, &[ManaColor::Green]);
     while room.runner.state().priority_player != P0 {
         room.runner.act(GameAction::PassPriority).unwrap();
     }
@@ -3725,6 +3743,7 @@ fn the_dungeon_cards_of_two_players_are_read_in_one_pass() {
     room.runner.resolve_top();
     assert_eq!(room.runner.state().stack.len(), 2);
     assert!(room.runner.state().command_zone.is_empty());
+    assert_room_source_colors(&room.runner, &[]);
     assert_eq!(room.counters_after_resolving(room.revenge), 0);
 }
 
