@@ -14923,9 +14923,9 @@ fn matches_filter_prop(
             false,
         ),
         // CR 903.3d: "If an effect refers to controlling a commander, it refers
-        // to a permanent on the battlefield that is a commander." `is_commander`
-        // is the deck-construction designation per CR 903.3.
-        FilterProp::IsCommander => obj.is_commander,
+        // to a permanent on the battlefield that is a commander." CR 903.3b +
+        // CR 903.3c: a melded or merged permanent is one when a component is.
+        FilterProp::IsCommander => obj.is_commander_with_components(&state.objects),
         // CR 205.3m + CR 903.3: the object must be a creature AND share at least one
         // creature type with the filter-controller's commander(s) (Path of Ancestry).
         //

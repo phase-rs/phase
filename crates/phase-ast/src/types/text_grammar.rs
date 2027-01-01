@@ -544,6 +544,19 @@ pub fn parse_non_prefix(input: &str) -> OracleResult<'_, &str> {
     alt((tag("non-"), tag("non"))).parse(input)
 }
 
+/// CR 903.3: commander is a designation, not a subtype, so "noncommander"
+/// negates a property. Parses the "commander" left after `parse_non_prefix`,
+/// without consuming a trailing boundary; callers apply their own check.
+pub fn parse_negated_commander_word(input: &str) -> OracleResult<'_, FilterProp> {
+    value(
+        FilterProp::Not {
+            prop: Box::new(FilterProp::IsCommander),
+        },
+        tag("commander"),
+    )
+    .parse(input)
+}
+
 /// CR 205.4a: Parse a bare supertype word ("legendary", "basic", "snow",
 /// "world", "ongoing") without consuming any trailing boundary. Shared building
 /// block for both the adjective-prefix form (`parse_supertype_prefix`, word +
@@ -1422,8 +1435,9 @@ fn parse_artifact_subtype_enchant_leg(input: &str) -> OracleResult<'_, TypeFilte
 }
 
 /// CR 205.4a + CR 702.5a: An Enchant type leg may carry a supertype adjective
-/// such as "snow land", "basic land", or "legendary creature", or a
-/// tapped-status adjective ("Enchant tapped creature", Entangling Vines). Reuse the
+/// such as "snow land", "basic land", or "legendary creature", a tapped-status
+/// adjective ("Enchant tapped creature", Entangling Vines), or "noncommander"
+/// ("Enchant noncommander creature", Become the Pilot). Reuse the
 /// shared property and supertype recognizers so Aura legality gets the same
 /// properties as ordinary target phrases.
 pub fn parse_enchant_qualified_type_leg(input: &str) -> OracleResult<'_, TypedFilter> {
@@ -1436,6 +1450,10 @@ pub fn parse_enchant_qualified_type_leg(input: &str) -> OracleResult<'_, TypedFi
                 FilterProp::Tapped | FilterProp::Untapped => Some(prop),
                 _ => None,
             }),
+            // CR 702.5a + CR 903.3: "noncommander" restricts what the Aura can
+            // target and enchant by designation, so it is a property, not an
+            // excluded subtype.
+            preceded(parse_non_prefix, parse_negated_commander_word),
         )),
         space1,
     ))
@@ -1674,6 +1692,24 @@ mod tests {
             filter,
             TypedFilter::creature().properties(vec![FilterProp::Modified])
         );
+    }
+
+    // SHAPE: CR 702.5a + CR 903.3: "Enchant noncommander creature" (Become the
+    // Pilot) keeps the designation as a property. SYNTHETIC: no card prints
+    // "non-commander creature"; the nearest printed card is Become the Pilot.
+    #[test]
+    fn enchant_noncommander_creature_type_leg() {
+        for text in ["noncommander creature", "non-commander creature"] {
+            let (rest, filter) = parse_enchant_qualified_type_leg(text).unwrap();
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(
+                filter,
+                TypedFilter::creature().properties(vec![FilterProp::Not {
+                    prop: Box::new(FilterProp::IsCommander),
+                }]),
+                "{text}"
+            );
+        }
     }
 
     /// CR 702.113: "card with awaken" is a parameterized-keyword presence

@@ -1225,6 +1225,8 @@ pub enum ProposedEvent {
     },
     Destroy {
         object_id: ObjectId,
+        /// `None` means no destroying object: a CR 704.5g / CR 704.5h state-based
+        /// destruction, or the CR 702.89a umbra-armor child of one.
         source: Option<ObjectId>,
         /// CR 701.19c: When true, regeneration shields cannot prevent this destruction.
         cant_regenerate: bool,

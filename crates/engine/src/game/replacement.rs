@@ -15858,9 +15858,13 @@ fn find_applicable_replacements_for_batch(
     let mut candidates = Vec::new();
 
     match event {
-        ProposedEvent::Destroy { object_id, .. }
-            if object_has_shield_counter(state, *object_id) =>
-        {
+        // CR 122.1c: a shield counter replaces only destruction "as the result of an
+        // effect". CR 704.5g + CR 704.5h state-based destruction has no source.
+        ProposedEvent::Destroy {
+            object_id,
+            source: Some(_),
+            ..
+        } if object_has_shield_counter(state, *object_id) => {
             let rid =
                 shield_counter_replacement_id(*object_id, ShieldCounterReplacementKind::Destroy);
             if !event.already_applied(&rid) {
@@ -16265,8 +16269,9 @@ fn find_applicable_replacements_for_batch(
 
     // CR 702.89a: Umbra armor — a destroy of a permanent enchanted by an Umbra is
     // a candidate for the virtual umbra-armor replacement. Offered independently of
-    // the shield-counter match above so a permanent carrying both a shield counter
-    // and an Umbra exposes both candidates for CR 616 ordering.
+    // the shield-counter match above, so a permanent carrying both a shield counter
+    // and an Umbra exposes both candidates for CR 616 ordering when an effect would
+    // destroy it. A state-based destruction exposes only the Umbra (CR 122.1c).
     if let ProposedEvent::Destroy { object_id, .. } = event {
         for umbra_id in umbra_armor_attachments(state, *object_id) {
             let rid = umbra_armor_replacement_id(umbra_id);
@@ -18412,6 +18417,14 @@ fn rule_derived_candidate_executes(
         return Some(
             pending_combat_phase_skip_position(rid) < state.pending_combat_phase_skips.len(),
         );
+    }
+    // CR 122.1c + CR 704.5g/h: a shield counter replaces only destruction by an
+    // effect. A save written before discovery required a source can park a
+    // shield candidate on a source-less (state-based) destruction.
+    if shield_counter_replacement_kind(rid) == Some(ShieldCounterReplacementKind::Destroy)
+        && matches!(proposed, ProposedEvent::Destroy { source: None, .. })
+    {
+        return Some(false);
     }
     if is_stack_exit_exile_replacement(rid) {
         return Some(matches!(
@@ -26646,10 +26659,15 @@ fn continue_replacement_impl(
     // departure can outlive while parked: a draw payment's prompt, a staged
     // payment's prompt (live or replayed), and a parked Damage ordering prompt
     // (CR 800.4a: a concession can remove a protection grant mid-ordering, so a
-    // retired protection candidate must drop out via live re-discovery).
+    // retired protection candidate must drop out via live re-discovery). A
+    // parked state-based destruction is checked too: an older save can hold a
+    // shield candidate there, which CR 122.1c does not allow.
     // Every other prompt keeps its answer as before.
     if (prompt_belongs_to_a_payment(state)
-        || matches!(pending.proposed, ProposedEvent::Damage { .. }))
+        || matches!(
+            pending.proposed,
+            ProposedEvent::Damage { .. } | ProposedEvent::Destroy { source: None, .. }
+        ))
         && !pending_candidates_are_current(state, &pending)
     {
         return pipeline_loop(
@@ -28888,7 +28906,7 @@ mod tests {
         let registry = replacement_registry();
         let event = ProposedEvent::Destroy {
             object_id: ObjectId(10),
-            source: None,
+            source: Some(ObjectId(20)),
             cant_regenerate: false,
             applied: HashSet::new(),
         };
@@ -28909,6 +28927,40 @@ mod tests {
                 index: 0,
             })
         );
+    }
+
+    /// CR 122.1c + CR 704.5g + CR 702.89a: the shield candidate exists for a
+    /// destruction with a source and not for a state-based one. An umbra-armor child
+    /// follows the source it inherits from its host's destruction.
+    #[test]
+    fn shield_counter_replaces_only_destruction_by_an_effect() {
+        let id = ObjectId(10);
+        let mut state = test_state_with_object(id, Zone::Battlefield, Vec::new());
+        state
+            .objects
+            .get_mut(&id)
+            .expect("test object exists")
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Shield, 1);
+        rebuild_replacement_index(&mut state);
+        let destroy = |source| ProposedEvent::Destroy {
+            object_id: id,
+            source,
+            cant_regenerate: false,
+            applied: HashSet::new(),
+        };
+        let candidates = |event: &ProposedEvent| {
+            find_applicable_replacements(&state, event, replacement_registry())
+        };
+        let shield = shield_counter_replacement_id(id, ShieldCounterReplacementKind::Destroy);
+
+        assert_eq!(candidates(&destroy(None)), vec![]);
+        assert_eq!(candidates(&destroy(Some(ObjectId(20)))), vec![shield]);
+        for (source, expected) in [(None, vec![]), (Some(ObjectId(20)), vec![shield])] {
+            let mut umbra_child = destroy(source);
+            umbra_child.mark_applied(umbra_armor_replacement_id(id));
+            assert_eq!(candidates(&umbra_child), expected, "source: {source:?}");
+        }
     }
 
     #[test]

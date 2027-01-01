@@ -11722,6 +11722,8 @@ pub(super) fn commit_attack_declaration(
         .filter_map(|id| {
             state.objects.get(id).map(|obj| {
                 let mut declaration = obj.snapshot_for_attack_declaration(*id);
+                // CR 903.3b + CR 903.3c: a commander component makes the attacker a commander.
+                declaration.is_commander = obj.is_commander_with_components(&state.objects);
                 declaration.ordinal_this_turn = Some(next_attack_declaration_ordinal(state, obj));
                 declaration
             })

@@ -8938,8 +8938,9 @@ pub enum FilterProp {
     /// filter names none (Command Chair's "commanders you control"). Other readers
     /// look where their effect does: Command Beacon's "Put your commander into your
     /// hand from the command zone" is a move whose `origin` names that zone.
-    /// Reads `GameObject::is_commander`, set during deck construction
-    /// per CR 903.3 (the legendary card designated as that deck's commander).
+    /// Reads the designation set during deck construction per CR 903.3 (the legendary
+    /// card designated as that deck's commander) on the object or, for a melded or
+    /// merged permanent, on any of its components (CR 903.3b + CR 903.3c).
     /// Used for "commander(s) you control", "your commander" subject phrases
     /// and for "target commander" in commander-format effects (Codsworth, Falthis,
     /// Anara, Champions of Archery, etc.).

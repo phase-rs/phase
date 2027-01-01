@@ -56,8 +56,9 @@ use super::oracle_util::{
 };
 use crate::types::text_grammar::{
     parse_color_prefix, parse_color_quality_prefix, parse_core_type, parse_exile_visibility_prefix,
-    parse_leading_keyword_match, parse_leading_pt_designation, parse_supertype_word,
-    parse_token_suffix, separator_stops_keyword_list, starts_with_type_phrase_lead, KeywordMatch,
+    parse_leading_keyword_match, parse_leading_pt_designation, parse_negated_commander_word,
+    parse_supertype_word, parse_token_suffix, separator_stops_keyword_list,
+    starts_with_type_phrase_lead, KeywordMatch,
 };
 pub(crate) use crate::types::text_grammar::{
     parse_combat_status_prefix, parse_property_filter, parse_without_keyword_suffix,
@@ -6132,11 +6133,7 @@ fn classify_negation(negated: &str) -> NegationResult {
                 value: Supertype::Ongoing,
             })
         }),
-        map(tag("commander"), |_| {
-            NegationResult::Prop(FilterProp::Not {
-                prop: Box::new(FilterProp::IsCommander),
-            })
-        }),
+        map(parse_negated_commander_word, NegationResult::Prop),
         // CR 508.1k / CR 509.1g: "nonattacking" and "nonblocking" negate combat
         // status (`FilterProp::Attacking` / `FilterProp::Blocking`), never subtypes.
         map(tag("attacking"), |_| {
