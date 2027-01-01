@@ -929,6 +929,78 @@ describe("ArrowLayer", () => {
       expect(bend("7-0")).toBeCloseTo(0, 5);
     });
 
+    // Every state the other arrow of a spell can be in when a new one appears: only an arrow
+    // that is gone itself doesn't count. Hidden with all the others, it shows again with them.
+    describe("fans a new arrow out for the spell's other arrow", () => {
+      type Shown = { striking?: boolean; damageDone?: boolean; focus?: boolean; dropped?: boolean; waiting?: boolean };
+
+      /** One spell with two targets, far apart, so that straight arrows never cross. */
+      function twoTargets() {
+        const panel = document.body.appendChild(document.createElement("div"));
+        panel.dataset.stackPanel = "";
+        boxes.set(panel, new DOMRect(500, 80, 160, 220));
+        const row = panel.appendChild(document.createElement("div"));
+        row.dataset.stackEntry = String(SPELL);
+        boxes.set(row, new DOMRect(500, 100, 160, 40));
+        const relations = targetRelations([buildStackEntry({ id: SPELL, source_id: SPELL })], {
+          details: { [SPELL]: { source_name: "Test Spell", kind_label: "Spell", targets: [0, 1].map((i) => ({ target: { Object: TARGET + i }, label: "Test Target" })) } },
+          objects: buildObjectMap(buildGameObject({ name: "Test Target", id: TARGET, controller: 0, zone: "Battlefield" })),
+          activeEntryId: SPELL, held: new Set(), representatives: new Map(),
+        });
+        const plane = ({ striking = false, damageDone = false, focus, dropped, waiting = false }: Shown) => (
+          <ArrowPlane level="z-10" cover="[data-stack-panel]" striking={striking} run={null} damageDone={damageDone}
+            focus={focus ? { kind: "object", id: "999" } : null}
+            relations={relations.slice(dropped ? 1 : 0).map((relation) => ({ ...relation, waiting }))} />
+        );
+        const view = render(plane({}));
+        const cards: HTMLElement[] = [];
+        return {
+          show: (shown: Shown) => view.rerender(plane(shown)),
+          place: (i: number) => { cards[i] = place("objectId", TARGET + i, i === 0 ? 100 : 900, 500); moved(); },
+          remove: (i: number) => { cards[i].remove(); moved(); },
+          back: (i: number) => { document.body.append(cards[i]); moved(); },
+        };
+      }
+      const frames5 = () => { for (let i = 0; i < 5; i++) frame(); };
+      const frames30 = () => { for (let i = 0; i < 30; i++) frame(); };
+
+      it.each<[state: string, fanned: boolean, arrange: (stage: ReturnType<typeof twoTargets>) => void]>([
+        ["born with it", true, (stage) => { stage.place(0); }],
+        ["shown", true, (stage) => { stage.place(0); settle(); }],
+        ["never on the page", false, () => { settle(); }],
+        ["lost for less than a quarter second", true, (stage) => { stage.place(0); settle(); stage.remove(0); frames5(); }],
+        ["lost for longer", false, (stage) => { stage.place(0); settle(); stage.remove(0); frames30(); }],
+        ["back after being lost", true, (stage) => { stage.place(0); settle(); stage.remove(0); frames30(); stage.back(0); frame(); }],
+        ["leaving", false, (stage) => { stage.place(0); settle(); stage.show({ dropped: true }); }],
+        ["hidden for a strike", true, (stage) => { stage.place(0); settle(); stage.show({ striking: true }); }],
+        ["hidden once damage is dealt", true, (stage) => { stage.place(0); settle(); stage.show({ damageDone: true }); }],
+        ["dimmed by focus elsewhere", true, (stage) => { stage.place(0); settle(); stage.show({ focus: true }); settle(); }],
+        ["waiting on the stack", true, (stage) => { stage.place(0); settle(); stage.show({ waiting: true }); settle(); }],
+      ])("%s: %s", (_, fanned, arrange) => {
+        const stage = twoTargets();
+        arrange(stage);
+        stage.place(1);
+        frame();
+        const [from, to] = [start("7-1"), tip("7-1")];
+        const share = Math.abs(bend("7-1")) / fullBow(Math.hypot(to.x - from.x, to.y - from.y));
+        expect(share).toBeCloseTo(fanned ? 1 : 0, 2);
+      });
+
+      it("born while damage is dealt, both are fanned when they show", () => {
+        const stage = twoTargets();
+        stage.show({ damageDone: true });
+        stage.place(0);
+        stage.place(1);
+        settle();
+        stage.show({});
+        settle();
+        for (const key of ["7-0", "7-1"]) {
+          expect(strength(key), key).toBe(1);
+          expect(Math.abs(bend(key)), key).toBeGreaterThan(0.02);
+        }
+      });
+    });
+
     it("is straight when nothing is in its way", () => {
       spell();
       settle();

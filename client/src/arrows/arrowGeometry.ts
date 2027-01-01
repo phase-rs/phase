@@ -54,8 +54,8 @@ const COST = { edge: 100, arrow: 1.5, side: 0.5, depth: 6 };
 const SCREEN_MARGIN = 4;
 /** The radius of the stack panel's round corners, StackDisplay's `rounded-[10px]`. */
 const PANEL_CORNER = 10;
-/** How far into a name an arrow may reach without crossing it: less than a player sees, and
- *  a hair's touch would otherwise send the arrow right through another name instead. */
+/** An arrow that reaches this far into a name, or less, doesn't cross it: less than a player
+ *  sees, and a hair's touch would otherwise send the arrow right through another name instead. */
 const GRAZE = 0.5;
 /** What rounding may move a point by: an arrow lying along a box's side still meets the box. */
 const ROUNDING = 1e-9;
@@ -419,8 +419,10 @@ function meets(shape: readonly Point[], curve: Curve): boolean {
 /** The parts of a label the player sees, less a graze at its edges: all of it, or what
  *  reaches past each side of the stack panel's outline. */
 function shownParts(label: Box, cover: LiveRect | null): Point[][] {
-  if (Math.min(label.width, label.height) <= 2 * GRAZE) return [];
-  const shape = cornersOf({ ...label, width: label.width - 2 * GRAZE, height: label.height - 2 * GRAZE });
+  // A hair more than the graze at each edge, or a curve exactly that far in would count.
+  const inset = 2 * (GRAZE + 2 * ROUNDING);
+  if (Math.min(label.width, label.height) <= inset) return [];
+  const shape = cornersOf({ ...label, width: label.width - inset, height: label.height - inset });
   const [xs, ys] = [shape.map(({ x }) => x), shape.map(({ y }) => y)];
   if (!cover || Math.max(...xs) <= cover.left || Math.min(...xs) >= cover.left + cover.width
     || Math.max(...ys) <= cover.top || Math.min(...ys) >= cover.top + cover.height) return [shape];

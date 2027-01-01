@@ -284,6 +284,8 @@ describe("chooseBow", () => {
   it.each([
     ["0.6 px into an upright name", { x: 207.4, y: 355, width: 16, height: 70, turn: 0 }, -0.3],
     ["0.6 px into a turned name", { x: 207.4, y: 355, width: 70, height: 16, turn: Math.PI / 2 }, -0.3],
+    ["0.5 px into an upright name", { x: 207.5, y: 355, width: 16, height: 70, turn: 0 }, 0],
+    ["0.5 px into a turned name", { x: 207.5, y: 355, width: 70, height: 16, turn: Math.PI / 2 }, 0],
     ["0.4 px into an upright name", { x: 207.6, y: 355, width: 16, height: 70, turn: 0 }, 0],
     ["0.4 px into a turned name", { x: 207.6, y: 355, width: 70, height: 16, turn: Math.PI / 2 }, 0],
   ])("takes a straight arrow running %s for crossing it only past half a pixel", (_, box, choice) => {
