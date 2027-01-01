@@ -3224,9 +3224,6 @@ mod tests {
             assert_counts(&[
                 takes(4, &["Plains"], &[COLOSSUS, "Lightning Greaves"]),
                 takes(3, &["Plains"], &["Ornithopter", COLOSSUS]),
-                takes(3, &["Plains"], &["Blazing Hope", COLOSSUS])
-                    .against(&["Eldrazi Devastator"])
-                    .life(8),
                 takes(6, &["Plains", "Scrap Compactor"], &[COLOSSUS]),
                 takes(5, &["Mountain"], &["Ghost-Lit Raider", COLOSSUS]),
                 takes(
@@ -3407,6 +3404,15 @@ mod tests {
                 takes(1, &["Plains", "Felidar Sovereign"], &[SCOUR])
                     .against(&["Platinum Angel"])
                     .life(60)
+                    .at(Moment::OpposingEnd),
+                // At 40 life the Sovereign could win, but no repetition leaves that much.
+                takes(39, &["Plains", "Felidar Sovereign"], &[SCOUR])
+                    .against(&["Platinum Angel"])
+                    .life(41)
+                    .at(Moment::OpposingEnd),
+                // At 1 life it wins once the Angel is gone.
+                takes(18, &["Plains", "Near-Death Experience"], &[SCOUR])
+                    .against(&["Platinum Angel"])
                     .at(Moment::OpposingEnd),
                 // The Sovereign wins without a repetition.
                 declines(&["Plains", "Felidar Sovereign"], &[SCOUR])
@@ -3704,6 +3710,13 @@ mod tests {
                 takes(18, &["Mishra's Workshop"], &[COLOSSUS]).prepare(tap_workshop),
                 // It has a target from 8 life on.
                 takes(18, &["Plains"], &["Blazing Hope"]).against(&["Eldrazi Devastator"]),
+                // It can exile P0's Colossus at once, and the Devastator after 2.
+                takes(9, &["Plains", COLOSSUS], &["Blazing Hope"])
+                    .against(&["Eldrazi Devastator"])
+                    .life(11),
+                takes(6, &["Plains"], &["Blazing Hope", COLOSSUS])
+                    .against(&["Eldrazi Devastator"])
+                    .life(8),
                 // 8 pay for all, but trying them takes more than the work one offer may cost.
                 takes(
                     18,
@@ -3829,6 +3842,8 @@ mod tests {
                 takes(7, &["Mountain", "Forest"], &["Worldsoul's Rage"]).life(9),
                 // 8 would win but for the Angel.
                 takes(18, &["Mountain"], &["Blaze"]).against(&["Platinum Angel"]),
+                takes(8, &["Mountain", "Forest"], &["Worldsoul's Rage"])
+                    .against(&["Platinum Angel"]),
                 // 18 kill P1, which leaves its permanents as they were.
                 takes(18, &["Mountain"], &["Fall of the Titans"]).life(40),
                 // 5 kill the Shaman, but 9 the Devastator.
@@ -3840,6 +3855,10 @@ mod tests {
                 // X = 9 takes the Devastator too, but leaves nothing for the Study.
                 takes(2, &["Swamp", "Swamp"], &["Finale of Eternity"])
                     .against(&["Rhystic Study", "Eldrazi Devastator"])
+                    .life(4),
+                // X = 8 takes the Devastator, but leaves too little for the Remora.
+                takes(2, &["Island", "Island"], &["Entrancing Melody"])
+                    .against(&["Mystic Remora", "Eldrazi Devastator"])
                     .life(4),
                 // The Titan would counter an X that leaves nothing for it.
                 takes(2, &["Swamp", "Swamp"], &["Finale of Eternity"])

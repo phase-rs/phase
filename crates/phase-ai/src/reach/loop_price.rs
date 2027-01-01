@@ -26,7 +26,6 @@ use engine::game::mana_abilities::{can_activate_mana_ability_now_gated, ManaActi
 use engine::game::mana_sources::auto_tap_never_activates;
 use engine::game::players::{is_alive, is_opponent, next_player_in_turn_order};
 use engine::game::quantity::resolve_quantity;
-use engine::game::sba::player_has_cant_lose;
 use engine::game::stack::settle_play;
 use engine::game::static_abilities::player_has_cant_win;
 use engine::game::targeting::find_legal_targets;
@@ -120,7 +119,7 @@ pub(crate) fn priced_count(offer: &GameState, player: PlayerId, most: u32) -> Op
         // The one place that says what an offer not tried in full gets. The goals of a walk that
         // ended early say nothing of the counts it didn't come to.
         _ if goals.0.len() <= most as usize => most as usize,
-        _ => goals.greatest_count().unwrap_or(most as usize),
+        _ => (goals.greatest_count(!player_has_cant_win(offer, player))).unwrap_or(most as usize),
     };
     (count > 0).then_some(count as u32)
 }
@@ -131,17 +130,17 @@ struct Goals(Vec<Vec<LifeGoal>>);
 
 impl Goals {
     /// Whether every goal that some count reaches holds after `n` repetitions.
-    fn all_hold(&self, n: usize) -> bool {
+    fn all_hold(&self, n: usize, can_win: bool) -> bool {
         let is_reached =
-            |i: usize| (self.0.iter()).any(|at| at.get(i).is_some_and(|goal| goal.holds));
+            |i: usize| (self.0.iter()).any(|at| at.get(i).is_some_and(|goal| goal.is_met(can_win)));
         (self.0[n].iter().enumerate()).all(|(i, goal)| goal.holds || !is_reached(i))
     }
 
     /// The greatest count at which they all hold, when some count reaches one.
-    fn greatest_count(&self) -> Option<usize> {
-        let has_goal = self.0.iter().flatten().any(|goal| goal.holds);
+    fn greatest_count(&self, can_win: bool) -> Option<usize> {
+        let has_goal = self.0.iter().flatten().any(|goal| goal.is_met(can_win));
         let mut counts = (0..self.0.len()).rev();
-        counts.find(|&n| has_goal && self.all_hold(n))
+        counts.find(|&n| has_goal && self.all_hold(n, can_win))
     }
 }
 
@@ -315,7 +314,9 @@ impl<'a> Table<'a> {
         let by_a_line = (self.has_winning_line(&self.board, &lands))
             .then(|| self.frames().position(wins_by_then))
             .flatten();
-        let wins = |goals: &Vec<LifeGoal>| goals.iter().any(|goal| goal.wins && goal.holds);
+        let can_win = !player_has_cant_win(self.offer, self.player);
+        let wins =
+            |goals: &Vec<LifeGoal>| goals.iter().any(|goal| goal.wins && goal.is_met(can_win));
         let by_life = self.goals.0.iter().position(wins);
         match by_life.into_iter().chain(by_a_line).min() {
             Some(count) => Ok(count),
@@ -443,8 +444,10 @@ impl<'a> Table<'a> {
             return Err(NotInFull);
         }
         let actions = || line.iter().flat_map(|played| &played.actions);
+        // The line may take away what keeps the proposer from winning.
+        let can_win = true;
         let pays = |(n, frame): &(usize, GameState)| {
-            self.goals.all_hold(*n) && self.replay(frame, actions()).is_some()
+            self.goals.all_hold(*n, can_win) && self.replay(frame, actions()).is_some()
         };
         while reached.next_if(|one| !pays(one)).is_some() {}
         let (n, frame) = reached.peek().ok_or(NotInFull)?;
@@ -552,6 +555,9 @@ impl<'a> Table<'a> {
         play: &GameAction,
     ) -> Result<Option<Played>, NotInFull> {
         let state = end(line);
+        if aims_by_life(state, play) {
+            return Err(NotInFull);
+        }
         let seen: Vec<&GameState> = line.iter().map(|played| &played.state).collect();
         let mut dearest: Option<Played> = None;
         let mut answers = Answers::default();
@@ -709,6 +715,15 @@ fn counts_its_uses(state: &GameState, play: &GameAction) -> bool {
     (state.objects[source_id].abilities.get(*ability_index)).is_some_and(|ability| {
         chain(ability).any(|step| matches!(step.condition, Some(AbilityUseCountThisTurn { .. })))
     })
+}
+
+/// CR 601.2c: whether a life total limits what the card or ability `play` uses can target.
+fn aims_by_life(state: &GameState, play: &GameAction) -> bool {
+    let card = play.source_object().and_then(|id| state.objects.get(&id));
+    let abilities = card.iter().flat_map(|card| card.abilities.iter());
+    (abilities.flat_map(chain))
+        .filter_map(|step| step.effect.target_filter())
+        .any(reads_life)
 }
 
 /// CR 205.4c: whether the card `id` is a basic land.
@@ -1029,6 +1044,13 @@ struct LifeGoal {
     holds: bool,
 }
 
+impl LifeGoal {
+    /// Whether it holds and is one: a win is none for a player who can't win (CR 101.2).
+    fn is_met(&self, can_win: bool) -> bool {
+        self.holds && (can_win || !self.wins)
+    }
+}
+
 /// The life totals that earn `player` the game, an extra turn or a transformation from `frame`.
 fn life_goals(frame: &GameState, player: PlayerId) -> Vec<LifeGoal> {
     let earns = |effect: &Effect| match effect {
@@ -1039,9 +1061,7 @@ fn life_goals(frame: &GameState, player: PlayerId) -> Vec<LifeGoal> {
     triggers_of(frame, player)
         .filter_map(|(object, trigger)| {
             let ability = trigger.execute.as_deref()?;
-            let earned = (chain(ability).filter_map(|step| earns(&step.effect))).max()?;
-            // CR 101.2: "can't win" takes precedence.
-            let wins = earned && !player_has_cant_win(frame, player);
+            let wins = (chain(ability).filter_map(|step| earns(&step.effect))).max()?;
             let holds = due_life_total(frame, object, trigger)?;
             Some(LifeGoal { wins, holds })
         })
@@ -1191,32 +1211,41 @@ fn x_end(state: &GameState, player: PlayerId, most: u32, work: &Work) -> Result<
     let ends = |x: u32| ends_of(x, state, player, Answers::default(), work);
     // CR 601.2f + CR 118.12a: a target chosen after X may cost more, or be taxed, which the
     // greatest X leaves no mana for.
-    let payable = (min..=most).rev().map(|x| Ok((x, ends(x)?)));
-    let (greatest, mut best) = payable
-        .filter(|found| !matches!(found, Err(Stop::Unpaid)))
-        .find(|found| !matches!(found, Ok((_, ends)) if ends.is_empty()))
-        .ok_or(Stop::Unknown)??;
+    let mut unpaid = Vec::new();
+    let (greatest, best) = ((min..=most).rev().map(|x| (x, ends(x))))
+        .find(|(x, found)| match found {
+            Err(Stop::Unpaid) => {
+                unpaid.push(*x);
+                false
+            }
+            Ok(ends) => !ends.is_empty(),
+            Err(_) => true,
+        })
+        .ok_or(Stop::Unknown)?;
+    let mut best = best?;
     if min >= greatest {
         return Err(Stop::Unknown);
     }
-    let least = best.iter().map(|(left, _)| *left).min();
-    // CR 118.12a: the greatest X may take out more, with the tax it can't pay refused.
-    let refusing = Answers {
-        refuses: true,
-        ..Answers::default()
+    let least = best.iter().map(|(left, _)| left.len()).min();
+    // CR 118.12a: a greater X may take out what none of these does, with its tax refused.
+    let adds_nothing = |x: &u32| {
+        let refusing = Answers {
+            refuses: true,
+            ..Answers::default()
+        };
+        ends_of(*x, state, player, refusing, work).is_ok_and(|ends| {
+            (ends.iter()).all(|(left, _)| best.iter().any(|(other, _)| other.is_subset(left)))
+        })
     };
-    if greatest < most
-        && !ends_of(most, state, player, refusing, work)
-            .is_ok_and(|ends| ends.iter().all(|(left, _)| Some(*left) >= least))
-    {
+    if !unpaid.iter().all(adds_nothing) {
         return Err(Stop::Unknown);
     }
     // A target chosen after X may be an opponent who survives it with less life the greater X is.
-    let hurts = |end: &GameState| {
+    let hurts = |left: &HashSet<TargetRef>, end: &GameState| {
         (zip(&state.players, &end.players))
-            .any(|(was, is)| is_opponent(state, player, is.id) && is.life > 0 && is.life < was.life)
+            .any(|(was, is)| left.contains(&TargetRef::Player(is.id)) && is.life < was.life)
     };
-    best.retain(|(left, end)| Some(*left) == least || hurts(end));
+    best.retain(|(left, end)| Some(left.len()) == least || hurts(left, end));
     // Which of two equally good targets the spell will take is chosen later.
     let keeps_all = |x: u32, same_rest: fn(&GameState, &GameState, PlayerId) -> bool| {
         let ends = ends(x).unwrap_or_default();
@@ -1232,13 +1261,14 @@ fn x_end(state: &GameState, player: PlayerId, most: u32, work: &Work) -> Result<
             .all(|(left, a)| (ends.iter()).any(|(other, b)| left == other && is_same(a, b)))
     };
     let is_as_good = |x: u32| keeps_all(x, same_but_for_objects);
-    let reaches = |ends: &[(usize, GameState)]| {
+    let reaches = |ends: &[(HashSet<TargetRef>, GameState)]| {
         (ends.iter()).any(|(_, end)| reaches_others(state, &as_if_sized_like(end, state), player))
     };
     let exact = min..greatest.min(MOST_MATCHED);
     // An X that has to match something, such as a mana value, and matches nothing of an opponent's
     // may do so when it is smaller.
-    if least >= Some(standing(state, player)) && !reaches(&best) {
+    let is_idle = least >= Some(standing(state, player).len());
+    if is_idle && !reaches(&best) {
         let mut smaller = exact.clone().rev();
         if let Some(x) = smaller.find(|&x| ends(x).is_ok_and(|ends| reaches(&ends))) {
             return Err(Stop::Matches(x));
@@ -1251,10 +1281,10 @@ fn x_end(state: &GameState, player: PlayerId, most: u32, work: &Work) -> Result<
     if !is_as_good(greatest - 1) {
         return Err(Stop::Unknown);
     }
-    if least >= Some(standing(state, player)) {
+    if is_idle {
         // An X that has to match something does nothing below it either.
         return Err(match exact.rev().find(|&x| !is_as_good(x)) {
-            None if matches!(ends(most), Err(Stop::Unpaid)) => Stop::Unknown,
+            None if !unpaid.is_empty() => Stop::Unknown,
             None => Stop::Refused,
             Some(x) if (min..x).any(is_as_good) => Stop::Matches(x),
             Some(_) => Stop::Unknown,
@@ -1275,7 +1305,7 @@ fn ends_of(
     player: PlayerId,
     mut answers: Answers,
     work: &Work,
-) -> Result<Vec<(usize, GameState)>, Stop> {
+) -> Result<Vec<(HashSet<TargetRef>, GameState)>, Stop> {
     let (mut ends, mut is_known) = (Vec::new(), false);
     loop {
         let choose = GameAction::ChooseX { value: x };
@@ -1308,13 +1338,16 @@ fn leaves_one_of_several(made: &Played) -> bool {
         })
 }
 
-/// How many permanents and players that oppose `player` are left at `state`.
-fn standing(state: &GameState, player: PlayerId) -> usize {
+/// The permanents and players that oppose `player` and are left at `state`. A player at 0 life is,
+/// when it can't lose by that (CR 101.2).
+fn standing(state: &GameState, player: PlayerId) -> HashSet<TargetRef> {
     let opposes = |seat: PlayerId| is_opponent(state, player, seat);
-    let permanents = permanents(state).filter(|object| opposes(object.controller));
-    // CR 101.2: a player who can't lose stays at 0 life.
-    let players = (state.players.iter()).filter(|other| {
-        opposes(other.id) && (other.life > 0 || player_has_cant_lose(state, other.id))
-    });
-    permanents.count() + players.count()
+    let players = state.players.iter().map(|seat| seat.id);
+    (permanents(state).filter(|object| opposes(object.controller)))
+        .map(|object| TargetRef::Object(object.id))
+        .chain(
+            (players.filter(|seat| opposes(*seat) && is_alive(state, *seat)))
+                .map(TargetRef::Player),
+        )
+        .collect()
 }

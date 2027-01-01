@@ -76,7 +76,7 @@ pub fn as_if_sized_like(state: &GameState, like: &GameState) -> GameState {
         mana_spent_on_spells_this_turn, zone_changes_this_turn, lki_cache, lki_by_incarnation,
         departed_stack_spells, damage_batch_ledger,
     );
-    // CR 104.3b: a player at 0 life is out, however far below it is.
+    // CR 104.3b: the rule asks for 0 life or less, so how far below 0 makes no difference.
     for (was, is) in std::iter::zip(&like.players, &mut rest.players) {
         if was.life <= 0 && is.life <= 0 {
             *is = was.clone();
