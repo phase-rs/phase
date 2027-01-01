@@ -533,6 +533,7 @@ mod multiply_pt_trailing_clause;
 mod must_attack_player_attribution;
 mod must_be_blocked_blocker_prompt;
 mod mutable_pupa_perpetual_keyword_mirror;
+mod mutate_choice_restore;
 mod my_forces_collective_sacrifice;
 mod my_laughter_echoes;
 mod my_tendrils_run_deep;
