@@ -89451,6 +89451,7 @@ fn prop_has_chosen_color(p: &FilterProp) -> bool {
         | FilterProp::Owned { .. }
         | FilterProp::Foretold
         | FilterProp::HasAdventure
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::EnchantedBy
         | FilterProp::EquippedBy
         | FilterProp::AttachedTo {

@@ -11716,7 +11716,7 @@ pub fn take_transition_deferred_probe_for_test() -> bool {
 
 /// Every live disjunct of resolution-owned work a pass's pipeline drains, besides the
 /// stack itself.
-fn resolution_owned_work_is_live(state: &GameState) -> bool {
+pub(super) fn resolution_owned_work_is_live(state: &GameState) -> bool {
     !state.deferred_triggers.is_empty()
         || !state.pending_trigger_event_batch.is_empty()
         || state.pending_trigger.is_some()

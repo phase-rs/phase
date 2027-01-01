@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "FilterProp gains CastWithManaFrom, SpellCastRecord gains mana_source_types and ManaPool gains sources; an older peer rejects the filter, and an older build forgets which spells a saved game paid for with a Treasure and what made the mana still in its pools"
+}
