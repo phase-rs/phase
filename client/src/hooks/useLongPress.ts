@@ -32,6 +32,14 @@ interface UseLongPressOptions {
   drag?: (event: React.PointerEvent) => DragPress | null;
 }
 
+/** Whether `click` can be the one the drag's lift at `at` made: not the keyboard's, a script's, a finger's or a pen's,
+ *  and at the lift's point. Less than 1 px: a lift's point can be fractional where its click's is whole. */
+function isDragClick(click: MouseEvent, at: { x: number; y: number }): boolean {
+  const type = (click as Partial<PointerEvent>).pointerType;
+  return (!type || type === "mouse") && click.detail !== 0
+    && Math.abs(click.clientX - at.x) < 1 && Math.abs(click.clientY - at.y) < 1;
+}
+
 /**
  * Long-press hook for pointer devices. Returns pointer event handlers and a
  * `firedRef` so callers can suppress click events that follow a long press.
@@ -67,13 +75,19 @@ export function useLongPress(
 
   /** Follows this mouse until its primary button lifts (the last lift is a `pointerup`, one under another held button
    *  only a `pointermove`), then until it is pressed again. */
-  const watchDragLift = useCallback((pointerId: number) => {
-    const types = ["pointerdown", "pointermove", "pointerup"] as const;
+  const watchDragLift = useCallback((pointerId: number, card: Element) => {
+    const types = ["pointerdown", "pointermove", "pointerup", "click"] as const;
     const stop = () => {
       for (const type of types) window.removeEventListener(type, follow, true);
       dragClick.current = null;
     };
-    const follow = (event: PointerEvent) => {
+    const follow = (event: PointerEvent | MouseEvent) => {
+      if (!(event instanceof PointerEvent) || event.type === "click") {
+        // A lift off the card can send the drag's click to what holds both ends of the press: it has come then.
+        if (dragClick.current && event.type === "click" && isDragClick(event, dragClick.current)
+          && !card.contains(event.target as Node)) stop();
+        return;
+      }
       if (event.pointerType !== "mouse") return;
       // A new primary press, also one under another held button: a click from here on is that press's.
       if ((event.type === "pointerdown" && event.button === 0) || (dragClick.current && event.buttons & 1)) stop();
@@ -172,7 +186,7 @@ export function useLongPress(
         const press = dragRef.current;
         dragRef.current = null;
         clear();
-        if (press?.start(e)) watchDragLift(e.pointerId);
+        if (press?.start(e)) watchDragLift(e.pointerId, e.currentTarget);
       }
     },
     [clear, endDrag, watchDragLift],
@@ -246,12 +260,7 @@ export function useLongPress(
     },
     /** Takes the click of a drag's own lift, once. */
     consumeDragClick(event: React.MouseEvent) {
-      const at = dragClick.current;
-      // A click that says it is a finger's or a pen's is not the drag's.
-      const type = (event.nativeEvent as Partial<PointerEvent>).pointerType;
-      if (type && type !== "mouse") return false;
-      // Less than 1 px: a lift's point can be fractional where its click's is whole.
-      if (!at || event.detail === 0 || Math.abs(event.clientX - at.x) >= 1 || Math.abs(event.clientY - at.y) >= 1) return false;
+      if (!dragClick.current || !isDragClick(event.nativeEvent, dragClick.current)) return false;
       stopDragClick.current?.();
       return true;
     },

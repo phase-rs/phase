@@ -6,8 +6,8 @@ import { useLongPress } from "../useLongPress.ts";
 // Which clicks a card takes as the drag's own, over every order the events below can come in.
 //
 // The mouse's own stream, in order: its primary button lifts (a `pointerup`, or under a held right button a
-// `pointermove`), the drag's click unless the lift was off the card, and then perhaps a second left press, lift and
-// click. Beside it a finger or a pen may tap the card (down, up, click), and the keyboard may click. Every click is at
+// `pointermove`), the drag's click (on the card, or for a lift off it on an ancestor, or none at all), and then perhaps
+// a second left press, lift and click. Beside it a finger or a pen may tap the card (down, up, click), and the keyboard may click. Every click is at
 // the lift's very pixel, the hardest place. Losing the pointer capture is no input of the hook.
 //
 // The oracle: exactly the drag's own click is swallowed, everything else reaches the card.
@@ -48,7 +48,7 @@ function orders(): Step[][] {
   const all: Step[][] = [];
   for (const named of [true, false]) {
     for (const chorded of [false, true]) {
-      for (const own of [true, false]) {
+      for (const own of ["on the card", "on an ancestor", "none"]) {
         for (const again of [false, true]) {
           // The button lifts as a move while the right one is held, as a `pointerup` otherwise.
           const lift = (name: string): Step => ({
@@ -61,7 +61,10 @@ function orders(): Step[][] {
           const mouseClick = (name: string, reaches: boolean): Step =>
             ({ name, run: (card) => click(card, named ? "mouse" : null), reaches });
           const mouse: Step[] = [lift("lift")];
-          if (own) mouse.push(mouseClick("the drag's click", false));
+          if (own === "on the card") mouse.push(mouseClick("the drag's click", false));
+          if (own === "on an ancestor") {
+            mouse.push({ name: "the drag's click", run: () => click(document.body, named ? "mouse" : null) });
+          }
           if (again) {
             mouse.push({
               name: "second press",
@@ -92,7 +95,7 @@ function orders(): Step[][] {
               // pen, at the drag's very pixel, while the drag's own click has not come and the mouse was not pressed again.
               const tap = order.findIndex((step) => /^(touch|pen) click$/.test(step.name));
               if (!named && tap > at("lift")) {
-                const taken = own ? order.findIndex((step) => step.name === "the drag's click") : -1;
+                const taken = order.findIndex((step) => step.name === "the drag's click");
                 const pressed = order.findIndex((step) => step.name === "second press");
                 if ((taken < 0 || tap < taken) && (pressed < 0 || tap < pressed)) continue;
               }
