@@ -12216,7 +12216,7 @@ pub fn restore_declared_block_pairs(state: &mut GameState) -> Result<(), String>
         )
     {
         return Err(
-            "incompatible mid-declaration save: seats are marked decided with no pending declaration record to rebuild explicit blocks from"
+            "RESTORE_INCOMPATIBLE_BLOCK_DECLARATION: incompatible mid-declaration save: seats are marked decided with no pending declaration record to rebuild explicit blocks from"
                 .to_string(),
         );
     }
@@ -13849,16 +13849,38 @@ pub(crate) fn player_is_attacking_player(
     attacker_controller: PlayerId,
     defender: PlayerId,
 ) -> bool {
-    state.combat.as_ref().is_some_and(|combat| {
-        combat.attackers.iter().any(|info| {
+    live_attackers_of(state, defender).any(|info| {
+        state
+            .objects
+            .get(&info.object_id)
+            .is_some_and(|obj| obj.controller == attacker_controller)
+    })
+}
+
+/// CR 508.6 + CR 506.3 + CR 506.4: `defender` "is being attacked" iff some
+/// creature is attacking that player RIGHT NOW. Attacking a player's
+/// planeswalker or a battle they protect is not attacking that player
+/// (CR 506.3), and a creature removed from combat stops being an attacking
+/// creature (CR 506.4). This is the live relation read by
+/// `PlayerFilter::BeingAttacked`, never the declaration ledger behind
+/// `GameState::player_attacked_player_this_combat`.
+pub(crate) fn player_is_being_attacked(state: &GameState, defender: PlayerId) -> bool {
+    live_attackers_of(state, defender).next().is_some()
+}
+
+/// The attackers currently attacking `defender` directly: the attack target is
+/// read kind-preserving (CR 506.3), and an attacker no longer in play is
+/// skipped (CR 506.4). Shared by `player_is_attacking_player` and
+/// `player_is_being_attacked` so the two live relations cannot drift apart.
+fn live_attackers_of(state: &GameState, defender: PlayerId) -> impl Iterator<Item = &AttackerInfo> {
+    state
+        .combat
+        .iter()
+        .flat_map(|combat| combat.attackers.iter())
+        .filter(move |info| {
             attacked_player_for_target(info.attack_target) == Some(defender)
                 && is_attacker_in_play(state, info.object_id)
-                && state
-                    .objects
-                    .get(&info.object_id)
-                    .is_some_and(|obj| obj.controller == attacker_controller)
         })
-    })
 }
 
 /// CR 508.5 + CR 508.5a: Single authority for resolving the defending player a
@@ -13901,21 +13923,33 @@ pub fn resolve_defending_player(state: &GameState, source_id: ObjectId) -> Optio
 /// `state.current_trigger_event`: the latter may still hold a stale event from
 /// an unrelated in-flight resolution in the same step (issue #1323). A bound
 /// event that is not an `AttackersDeclared` binds nothing (it does not fall
-/// through to the other candidate).
-///
-/// The detection event is an owned clone, so the event is lent to a closure
-/// rather than returned. Keeping the selection in one function is what stops
-/// two doors disagreeing about which attack an anaphor is bound to.
+/// through to the other candidate). The selection itself is
+/// [`with_bound_trigger_event`]; this door adds only the attack-event filter.
 fn with_bound_attack_event<R>(
     state: &GameState,
     trigger_source: Option<&crate::types::game_state::TriggerSourceContext>,
     f: impl FnOnce(Option<&GameEvent>) -> R,
 ) -> R {
+    with_bound_trigger_event(state, trigger_source, |event| {
+        f(event.filter(|event| attack_entries(event).is_some()))
+    })
+}
+
+/// Run `f` with the event, of any kind, that a triggered ability's anaphor is
+/// bound to: the explicit detection event, else `state.current_trigger_event`;
+/// nothing outside a triggered ability's scope (CR 608.2k). See
+/// [`with_bound_attack_event`] for why the detection event comes first.
+///
+/// The detection event is an owned clone, so the event is lent to a closure
+/// rather than returned. Keeping the selection in one function is what stops
+/// two doors disagreeing about which event an anaphor is bound to.
+fn with_bound_trigger_event<R>(
+    state: &GameState,
+    trigger_source: Option<&crate::types::game_state::TriggerSourceContext>,
+    f: impl FnOnce(Option<&GameEvent>) -> R,
+) -> R {
     let detection = trigger_source.and_then(|_| crate::game::quantity::detection_trigger_event());
-    let event = trigger_source
-        .and_then(|_| detection.as_ref().or(state.current_trigger_event.as_ref()))
-        .filter(|event| attack_entries(event).is_some());
-    f(event)
+    f(trigger_source.and_then(|_| detection.as_ref().or(state.current_trigger_event.as_ref())))
 }
 
 /// Destructure an `AttackersDeclared` into its per-attacker entries and its
@@ -13990,6 +14024,25 @@ fn current_attacker_defender(
             )
         })
     }
+}
+
+/// CR 508.5 + CR 508.5a: the defending player of the attacker a bound
+/// becomes-blocked event names, current or as it was removed from combat.
+fn blocked_attacker_defender(
+    state: &GameState,
+    entry_id: ObjectId,
+    trigger_source: Option<&crate::types::game_state::TriggerSourceContext>,
+) -> Option<PlayerId> {
+    with_bound_trigger_event(state, trigger_source, |event| match event {
+        Some(GameEvent::AttackerBecameBlocked { attacker, .. }) => current_attacker_defender(
+            state,
+            *attacker,
+            *attacker == entry_id,
+            trigger_source,
+            event,
+        ),
+        _ => None,
+    })
 }
 
 /// CR 508.5 first clause: the ASKER's own entry in the bound event.
@@ -14091,7 +14144,7 @@ pub(crate) fn defending_player_in_attack_event(
 /// calls THIS FUNCTION WITH THESE ARGUMENTS AND NOTHING ELSE (the reading is
 /// the leaf's own), so one anaphor can never bind two different players.
 ///
-/// # The one binding rule (implemented in `with_bound_attack_event`)
+/// # The one binding rule (implemented in `with_bound_trigger_event`)
 ///
 /// An attack event binds a "defending player" reference **if and only if** the
 /// reference is being evaluated inside the scope of a triggered ability — i.e.
@@ -14130,6 +14183,11 @@ pub(crate) fn defending_player_in_attack_event(
 /// branch).
 ///
 /// # Precedence
+///
+/// Under an `AttackerBecameBlocked` event, the `Current` reading first answers
+/// with the blocked attacker's defending player (`blocked_attacker_defender`): the
+/// ability refers to that attacking creature (CR 508.5, individually per
+/// CR 508.5a), so it outranks the asker's own attack. The steps below follow.
 ///
 /// 1. The asker's current defending player (`current_attacker_defender`: while
 ///    it is the exact live attacker, its live one, else the one recorded when
@@ -14223,6 +14281,14 @@ pub(crate) fn attack_defender_cr508(
     let latch = trigger_source.and_then(|source| source.combat_status.defending_player);
     let entry_id = trigger_source.map_or(asker_id, |source| source.identity.reference.object_id);
 
+    // CR 508.5 + CR 508.5a: "defending player" in a becomes-blocked trigger is the
+    // blocked attacker's, whoever the asker itself is attacking.
+    if reading == AttackRelationReading::Current {
+        if let Some(defender) = blocked_attacker_defender(state, entry_id, trigger_source) {
+            return Some(defender);
+        }
+    }
+
     // The ONE binding rule, evaluated in the ONE place it may be evaluated.
     with_bound_attack_event(state, trigger_source, |event| {
         // CR 508.5 + CR 508.7a: the defending player is the one the creature IS
@@ -14303,9 +14369,10 @@ fn referent_attacker(event: Option<&GameEvent>, entry_id: ObjectId) -> ObjectId 
 }
 
 /// CR 506.3: the attack target recorded when the observer's attacker `referent` left
-/// the battlefield (CR 608.2h last-known information). The departure row of the DECLARED incarnation is selected, so a
+/// the battlefield (CR 608.2h last-known information). The departure row of the incarnation
+/// the event stamped (declared as attacking, or blocked) is selected, so a
 /// creature that was blinked since (CR 400.7: a new object) still answers for the
-/// object that was attacking. A legacy declaration that recorded no incarnation falls
+/// object that was attacking. An event that recorded no incarnation falls
 /// back to the object's terminal battlefield departure.
 fn departed_attack_row<'a>(
     state: &'a GameState,
@@ -14314,20 +14381,16 @@ fn departed_attack_row<'a>(
     is_asker: bool,
     event: Option<&GameEvent>,
 ) -> Option<&'a crate::types::game_state::ZoneChangeRecord> {
-    let declared_incarnation = match event {
-        Some(GameEvent::AttackersDeclared {
-            declaration_records,
-            ..
-        }) => declaration_records
-            .iter()
-            .find(|record| record.object_id == referent)
-            .and_then(|record| record.incarnation),
-        _ => None,
-    };
     let exact_identity = if is_asker {
         Some(asker?.identity.reference)
     } else {
-        declared_incarnation.map(|incarnation| ObjectIncarnationRef::of(referent, incarnation))
+        event.and_then(|event| {
+            crate::game::targeting::event_context_incarnation(
+                &TargetFilter::TriggeringSource,
+                event,
+                referent,
+            )
+        })
     };
     match exact_identity {
         Some(identity) => {
@@ -15323,6 +15386,69 @@ mod tests {
             attack_defender_cr508(&state, source, Some(&ctx), AttackRelationReading::Current),
             Some(PlayerId(1)),
             "the asker's own CR 608.2h combat snapshot answers a batch it is not in"
+        );
+    }
+
+    /// CR 508.5 + CR 508.5a: under a becomes-blocked event the blocked attacker's
+    /// defending player answers, ahead of the asker's own attack: while it is
+    /// attacking, after it left, and after it returned as a new object
+    /// (CR 400.7) and left again, when only the stamped incarnation's departure
+    /// row records a defending player.
+    #[test]
+    fn blocked_attacker_defender_outranks_the_askers_own_attack_cr_508_5a() {
+        let (mut state, source) = anchor_state();
+        make_creature(&mut state, source);
+        let blocked = spawn_creature(&mut state, 2, "Blocked attacker");
+        declare_combat(&mut state, &[(source, PlayerId(1)), (blocked, PlayerId(2))]);
+        let ctx = latch_context(&state, source);
+        assert_eq!(
+            ctx.combat_status.defending_player,
+            Some(PlayerId(1)),
+            "precondition: the asker attacks P1"
+        );
+        let stamped = ObjectIncarnationRef::from_object(&state.objects[&blocked]);
+        state.current_trigger_event = Some(GameEvent::AttackerBecameBlocked {
+            attacker: blocked,
+            attacker_incarnation: Some(stamped.incarnation),
+        });
+        let answer =
+            |state: &GameState, reading| attack_defender_cr508(state, source, Some(&ctx), reading);
+        let current = AttackRelationReading::Current;
+
+        assert_eq!(answer(&state, current), Some(PlayerId(2)), "attacking");
+        assert_eq!(
+            answer(&state, AttackRelationReading::AsDeclared),
+            Some(PlayerId(1)),
+            "the as-declared reading does not consult the block"
+        );
+        assert_eq!(
+            attack_defender_cr508(&state, source, None, current),
+            Some(PlayerId(1)),
+            "CR 608.2k: with no trigger source the event binds nothing"
+        );
+
+        let mut events = Vec::new();
+        crate::game::zones::move_to_zone(&mut state, blocked, Zone::Graveyard, &mut events);
+        assert_eq!(answer(&state, current), Some(PlayerId(2)), "after it left");
+
+        crate::game::zones::move_to_zone(&mut state, blocked, Zone::Battlefield, &mut events);
+        assert_ne!(
+            state.objects[&blocked].incarnation, stamped.incarnation,
+            "reach guard: a new object"
+        );
+        crate::game::zones::move_to_zone(&mut state, blocked, Zone::Graveyard, &mut events);
+        assert_eq!(
+            crate::types::game_state::terminal_battlefield_departure_row(&state, blocked)
+                .expect("reach guard: the second departure is recorded")
+                .combat_status
+                .defending_player,
+            None,
+            "reach guard: the later object was not attacking"
+        );
+        assert_eq!(
+            answer(&state, current),
+            Some(PlayerId(2)),
+            "the stamped incarnation's own departure answers"
         );
     }
 
@@ -25048,8 +25174,9 @@ mod tests {
 
         // Register the transient continuous effect that grants
         // `AddStaticMode { CantBeBlockedBy { IsChosenColor } }` to the target.
-        // This is exactly what `effect::resolve` produces when Skrelv's third
-        // sub-ability resolves on its chosen creature target.
+        // Skrelv's own grant arrives with the colour already latched
+        // (`snapshot_transient_modifications`); this pins the live layer read of an
+        // unlatched mode.
         let unresolved_mode = StaticMode::CantBeBlockedBy {
             filter: TargetFilter::Typed(
                 TypedFilter::creature().properties(vec![FilterProp::CHOSEN_COLOR]),
@@ -25131,8 +25258,9 @@ mod tests {
             .chosen_attributes
             .push(ChosenAttribute::Color(ManaColor::Red));
 
-        // Grant `Protection(ChosenColor)` to the target — exactly what the
-        // injected grant sub-ability produces when it resolves.
+        // Grant `Protection(ChosenColor)` to the target, unlatched. Mother of
+        // Runes' own grant arrives latched (`snapshot_transient_modifications`);
+        // this pins the live layer read of an unlatched grant.
         state.add_transient_continuous_effect(
             source,
             PlayerId(0),
@@ -25167,12 +25295,12 @@ mod tests {
     /// `chosen_attributes.push`), this drives the REAL runtime: parse the Oracle
     /// text, activate the `{T}` ability, target the creature, resolve, then
     /// answer the injected `Choose(Color)` through the actual `ChooseOption`
-    /// action. The injected choice must persist (`persist: true`) so the resolver
-    /// stores its `source_id`; answering it routes through `bind_named_choice`,
-    /// which writes `ChosenAttribute::Color` onto Mother of Runes and re-runs
-    /// layers — baking `Protection(ChosenColor)` → `Protection(Color(White))` on
-    /// the target. With `persist: false` the source carried no color and the
-    /// grant was a silent no-op (the bug this test guards against).
+    /// action. The injected choice persists (`persist: true`), so the prompt names
+    /// Mother of Runes as its source; answering it routes through
+    /// `bind_named_choice`, and the grant latches the answer as
+    /// `Protection(Color(White))` when it is applied
+    /// (`effect::snapshot_transient_modifications`). Without the injected choice
+    /// the grant has no color and protects from nothing (issue #4371).
     #[test]
     fn mother_of_runes_chosen_color_protection_resolves_through_choose_option() {
         use crate::game::scenario::GameScenario;

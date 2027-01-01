@@ -20,8 +20,15 @@ const wasm = vi.hoisted(() => ({
   get_legal_actions_js: vi.fn(),
   get_legal_actions_for_viewer_js: vi.fn(),
   local_game_position: vi.fn(),
+  capture_local_checkpoint: vi.fn(),
+  eligible_local_checkpoints: vi.fn(),
   resume_restored_game_state: vi.fn(),
   resume_multiplayer_host_state: vi.fn(),
+  restore_game_state: vi.fn(),
+  import_game_state: vi.fn(),
+  clear_game_state: vi.fn(),
+  is_multiplayer_mode: vi.fn(),
+  set_multiplayer_mode: vi.fn(),
   load_card_database: vi.fn(),
   initialize_draft_match_game: vi.fn(),
   initialize_draft_match_host_game: vi.fn(),
@@ -110,6 +117,105 @@ describe("engine worker — requests", () => {
       expect(wasm.get_legal_actions_for_viewer_js).toHaveBeenCalledWith(3);
       expect(wasm.get_legal_actions_js).not.toHaveBeenCalled();
       expect(fakeSelf.postMessage).toHaveBeenCalledWith({ type: "result", id, data: expected });
+    });
+  });
+
+  describe("a failed restore", () => {
+    const message = "Failed to restore GameState: RESTORE_INCOMPATIBLE_TAP_HISTORY: made by an earlier version";
+
+    afterEach(() => {
+      Object.values(wasm).forEach((fn) => fn.mockReset());
+    });
+
+    it.each([
+      [941, "resumeLocalGame", { stateJson: "{}", checkpoints: [], viewerId: 0 }, wasm.restore_game_state],
+      [942, "restoreState", { stateJson: "{}" }, wasm.restore_game_state],
+      [943, "resumeMultiplayerHostState", { stateJson: "{}", viewerId: 0 }, wasm.resume_multiplayer_host_state],
+    ])("%#: %s answers with the engine's code, never one read from its message", async (id, type, extra, restore) => {
+      const send = async (requestId: number) =>
+        (fakeSelf.onmessage as (e: unknown) => unknown)({ data: { type, id: requestId, ...extra } });
+
+      restore.mockImplementationOnce(() => { throw Object.assign(new Error(message), { code: "RESTORE_INCOMPATIBLE" }); });
+      await send(id);
+      expect(fakeSelf.postMessage).toHaveBeenLastCalledWith({ type: "error", id, message, restoreIncompatible: true });
+
+      restore.mockImplementationOnce(() => { throw message; });
+      await send(id + 1000);
+      expect(fakeSelf.postMessage).toHaveBeenLastCalledWith({
+        type: "error", id: id + 1000, message,
+        ...(type === "resumeLocalGame" && { restoreRefused: true }),
+      });
+      // Only a local resume clears, once per refused send: see resumeLocalGameInline.
+      expect(wasm.clear_game_state).toHaveBeenCalledTimes(type === "resumeLocalGame" ? 2 : 0);
+    });
+
+    it.each([
+      ["keeps nothing of an accepted admission", false, 1],
+      ["clears nothing when the engine refuses an admission", true, 0],
+    ] as const)("%s", async (_, refused, clears) => {
+      if (refused) wasm.import_game_state.mockImplementationOnce(() => { throw "restore_game_state refused: undo is disabled in multiplayer sessions"; });
+
+      await (fakeSelf.onmessage as (e: unknown) => unknown)({
+        data: { type: "restoreState", id: 946, stateJson: "{}", source: "admission" },
+      });
+
+      expect(wasm.import_game_state).toHaveBeenCalledExactlyOnceWith("{}");
+      expect(wasm.clear_game_state).toHaveBeenCalledTimes(clears);
+      expect(fakeSelf.postMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ type: refused ? "error" : "result", id: 946 }));
+    });
+
+    it("keeps a hosted game when the engine refuses a local resume", async () => {
+      wasm.is_multiplayer_mode.mockReturnValue(true);
+      wasm.restore_game_state.mockImplementationOnce(() => {
+        throw "restore_game_state refused: undo is disabled in multiplayer sessions";
+      });
+
+      await (fakeSelf.onmessage as (e: unknown) => unknown)({
+        data: { type: "resumeLocalGame", id: 945, stateJson: "{}", checkpoints: [], viewerId: 0 },
+      });
+
+      expect(fakeSelf.postMessage).toHaveBeenLastCalledWith({
+        type: "error", id: 945, restoreRefused: true,
+        message: "restore_game_state refused: undo is disabled in multiplayer sessions",
+      });
+      expect(wasm.clear_game_state).not.toHaveBeenCalled();
+    });
+
+    it("spares a hosted game from an unowned reset, and lets the host's release clear it", async () => {
+      let hosted = false;
+      wasm.set_multiplayer_mode.mockImplementation((enabled: boolean) => { hosted = enabled; });
+      wasm.is_multiplayer_mode.mockImplementation(() => hosted);
+      const send = async (data: Record<string, unknown>) =>
+        (fakeSelf.onmessage as (e: unknown) => unknown)({ data });
+
+      await send({ type: "setMultiplayerMode", id: 947, enabled: true });
+      await send({ type: "resetGame", id: 948 });
+      expect(wasm.clear_game_state).not.toHaveBeenCalled();
+
+      // The release order: the flag goes off, then the reset.
+      await send({ type: "setMultiplayerMode", id: 949, enabled: false });
+      await send({ type: "resetGame", id: 950 });
+      expect(wasm.clear_game_state).toHaveBeenCalledOnce();
+    });
+
+    it("tags a continuation refusal after restore_game_state installed the save", async () => {
+      const send = async (data: Record<string, unknown>) =>
+        (fakeSelf.onmessage as (e: unknown) => unknown)({ data });
+      const continuationMessage = "Player-resource change is not representable for player PlayerId(0)";
+      wasm.restore_game_state.mockReturnValueOnce(undefined);
+      wasm.resume_restored_game_state.mockImplementationOnce(() => { throw continuationMessage; });
+
+      await send({ type: "resumeLocalGame", id: 944, stateJson: "{\"turn\":1}", checkpoints: [], viewerId: 0 });
+
+      expect(wasm.restore_game_state).toHaveBeenCalledWith("{\"turn\":1}");
+      expect(wasm.resume_restored_game_state).toHaveBeenCalledOnce();
+      expect(wasm.capture_local_checkpoint).not.toHaveBeenCalled();
+      expect(wasm.eligible_local_checkpoints).not.toHaveBeenCalled();
+      expect(wasm.clear_game_state).toHaveBeenCalledOnce();
+      expect(fakeSelf.postMessage).toHaveBeenLastCalledWith({
+        type: "error", id: 944, message: continuationMessage, restoreRefused: true,
+      });
     });
   });
 

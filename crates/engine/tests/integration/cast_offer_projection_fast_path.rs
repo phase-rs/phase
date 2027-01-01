@@ -513,11 +513,15 @@ fn archmages_charm_offer_needs_no_projection_and_cannot_counter_itself() {
         assert_eq!(pending_cast.object_id, charm);
         // CR 115.5 + CR 700.2a: Only Ritual can enable the counter mode.
         assert_eq!(
-            unavailable_modes.contains(&0),
+            unavailable_modes
+                .contains(&engine::types::game_state::UnavailableMode::no_legal_target(0)),
             !opposing_spell,
             "counter mode"
         );
-        assert!(!unavailable_modes.contains(&1), "draw mode");
+        assert!(
+            !engine::types::game_state::UnavailableMode::contains_index(unavailable_modes, 1),
+            "draw mode"
+        );
     }
 }
 

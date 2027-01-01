@@ -48,7 +48,7 @@ use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
 use super::card::{CardFace, PrintedCardRef, TokenImageRef};
 use super::card_printing::{DeckPrintingRecord, SharedPrinting};
-use super::card_type::{CoreType, Supertype};
+use super::card_type::{CardType, CoreType, Supertype};
 use super::counter::{CounterMatch, CounterType};
 use super::display_only::{
     reported_rules_projection, DisplayOnly, OmittedDisplayData, ReportedRulesProjection,
@@ -644,7 +644,15 @@ mod ability_usage_key_map {
             parts.next(),
         )
         else {
-            return Err(format!("invalid ability usage key: {raw}"));
+            // Versions before the current encoding wrote exactly `objectId_index`.
+            let is_index_key = raw.split_once('_').is_some_and(|(object_id, index)| {
+                object_id.parse::<u64>().is_ok() && index.parse::<usize>().is_ok()
+            });
+            return Err(if is_index_key {
+                format!("RESTORE_INCOMPATIBLE_ABILITY_USAGE_KEY: this saved game is from an older version that counted ability uses by position: invalid ability usage key: {raw}")
+            } else {
+                format!("invalid ability usage key: {raw}")
+            });
         };
         let source = source
             .parse::<u64>()
@@ -1178,7 +1186,7 @@ where
             Wire::Current(current) => out.push(current),
             Wire::Legacy((key, amount)) => {
                 return Err(serde::de::Error::custom(format!(
-                    "legacy prevention tally entry (key={key:?}, amount={amount}) names \
+                    "RESTORE_INCOMPATIBLE_PREVENTION_TALLY: legacy prevention tally entry (key={key:?}, amount={amount}) names \
                      no damage recipient; saves suspended mid-batch before recipient \
                      tracking cannot resume",
                 )))
@@ -1240,6 +1248,19 @@ pub enum AssistState {
     /// retained if the caster's later mana payment pauses on a replacement
     /// choice, so the helper is never charged again on resume.
     Paid { helper: PlayerId, generic: u32 },
+}
+
+impl AssistState {
+    /// CR 702.132a: the mana the helper has paid, which the spell's record holds.
+    pub(crate) fn helper_mana(self) -> u32 {
+        match self {
+            Self::Paid { generic, .. } => generic,
+            Self::NotOffered
+            | Self::Offered
+            | Self::Committed { .. }
+            | Self::PaymentStarted { .. } => 0,
+        }
+    }
 }
 
 /// CR 500.11 + CR 614.10a: One pending "[player] skips their next combat phase"
@@ -2386,7 +2407,7 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
 ///
 /// Mana remembers the source that produced it, and source-qualified Oracle text
 /// ("mana from a Treasure", "mana from an artifact source") needs the source's
-/// characteristics as they existed when the mana was paid, not a post-hoc lookup
+/// characteristics as it was when it made the mana, not a post-hoc lookup
 /// after the source may have left the battlefield or changed characteristics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManaSpentSourceSnapshot {
@@ -2596,6 +2617,9 @@ pub struct SpellCastRecord {
         deserialize_with = "deserialize_spell_cast_record_from_zone"
     )]
     pub from_zone: Zone,
+    /// The single player whose zone the cast began in, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_zone_owner: Option<PlayerId>,
     /// CR 601.2a + CR 707.13 + CR 400.11: the spell was cast from OUTSIDE the game
     /// (the copy Garth One-Eye creates), so `from_zone` holds only its staging
     /// zone and every "cast from [zone]" predicate over this record must be false.
@@ -2643,6 +2667,11 @@ pub struct SpellCastRecord {
     /// pre-cast probes and the recorded cast agree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared_copy_source: Option<ObjectId>,
+    /// CR 106.3 + CR 601.2h: the distinct type lines of the sources whose mana was
+    /// spent to cast this spell, as each was when it made the mana, or `None` in a
+    /// save written before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mana_source_types: Option<Vec<CardType>>,
 }
 
 /// Snapshot of a land play's cast-capable origin for per-turn history queries.
@@ -2674,12 +2703,14 @@ impl Default for SpellCastRecord {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             from_outside_game: false,
             cast_variant: CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
             prepared_copy_source: None,
             linked_exile: Vec::new(),
+            mana_source_types: None,
         }
     }
 }
@@ -14391,12 +14422,26 @@ pub struct PositionedTokenIds {
     pub ids: Vec<ObjectId>,
 }
 
+/// CR 508.1d + CR 614.6: a batch whose tokens' controller chooses which named
+/// player each of them must attack, once the whole event has entered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingTokenAttackChoice {
+    /// The batch's position in the event.
+    pub position: u32,
+    pub requirement: crate::types::token_spec::RequiredTokenAttack,
+    /// How many of the batch's tokens, in creation order, have their player.
+    pub settled: usize,
+}
+
 /// CR 614.1a + CR 616.1f + CR 608.2c: the rest of one compound CreateToken
 /// event's delivery after one of its batches paused. All of it is the one
 /// modified event, so its created referent ("that token", "those tokens") is
 /// published once, in event order, when the last batch lands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingTokenEventDelivery {
+    /// The choices still owed once every batch has been delivered.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attack_choices: Vec<PendingTokenAttackChoice>,
     /// Batches not yet delivered, in delivery order.
     pub remaining: Vec<PositionedTokenBatch>,
     /// Ids of the batches delivered so far.
@@ -14404,7 +14449,8 @@ pub struct PendingTokenEventDelivery {
     /// The paused batch whose own remainder runs just before this action — a
     /// plain batch's `FinalizeTokenEntry` + `ContinueTokenCreation`, or a copy
     /// batch's resumed entry; its ids are in `last_created_token_ids` when this
-    /// runs. Set whenever the cursor is stashed; `None` before the first pause.
+    /// runs. Set whenever a batch's pause stashes the cursor; `None` before the
+    /// first pause and at an `attack_choices` prompt, which follows every batch.
     pub resumed: Option<u32>,
     /// Ids the caller placed ahead of the event (`initial_created_ids`).
     pub prefix: Vec<ObjectId>,
@@ -14518,6 +14564,8 @@ pub enum PendingCounterPostAction {
         object_id: ObjectId,
     },
     FinalizeTokenEntry {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
         object_id: ObjectId,
         name: String,
         attach_to: Option<AttachTarget>,
@@ -14554,6 +14602,8 @@ pub enum PendingCounterPostAction {
         delivery: Box<PendingTokenEventDelivery>,
     },
     FinalizeCopyTokenEntry {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
         object_id: ObjectId,
         name: String,
         enters_attacking: bool,
@@ -14578,6 +14628,8 @@ pub enum PendingCounterPostAction {
         remaining_count: u32,
     },
     ApplyCopyTokenModificationsAndFinalize {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
         object_id: ObjectId,
         name: String,
         enters_attacking: bool,
@@ -14632,6 +14684,8 @@ pub enum PendingCounterPostAction {
         tail: Box<CopyTokenEntryTail>,
     },
     FinalizeCommittedLiminalTokenEntry {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
         object_id: ObjectId,
         name: String,
         source_id: ObjectId,
@@ -15230,19 +15284,17 @@ pub enum DeferredSpellSacrifice {
     },
 }
 
-/// CR 601.2g + CR 601.2h: one spell exile-cost payment ("exile three cards from
-/// your graveyard", "exile a creature you control", the forage branch) whose
-/// objects were chosen while costs were announced but which move to exile only
-/// at the payment commit, after the mana-ability window. `source_zone` and
-/// `filter` are what the commit revalidates each object against.
+/// CR 601.2b + CR 601.2g: a selection defining X must be known before
+/// mana abilities. New casts queue other fixed exiles, but v0.151.0 saves
+/// can hold selections for those payments here too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeferredSpellExile {
     pub object_ids: Vec<ObjectId>,
     pub source_zone: Zone,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filter: Option<TargetFilter>,
-    /// CR 701.61a + CR 118.11: Keyword action this exile pays (Forage),
-    /// published once every object of this payment has settled.
+    /// CR 701.61a + CR 118.11: publish a saved forage once its moves settle.
+    /// New casts leave this unset and carry the action on the queued cost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completed_action: Option<PlayerActionKind>,
     /// CR 608.2k: the declaration whose payment selected these objects.
@@ -15364,6 +15416,9 @@ pub(crate) struct SpellCastReversal {
     pub cost_mutations: bool,
     #[serde(default)]
     pub library_undo_forbidden: bool,
+    /// CR 734.1: independent inverse back to the closed mana window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payment: Option<Box<SpellPaymentInverse>>,
     /// CR 616.1 + CR 734.1: undoing the cast takes back every payment for it. Not so if the inverse
     /// begins while a payment waits for a choice, or after one that went on as a player left the
     /// game. An older save doesn't say.
@@ -15383,6 +15438,7 @@ impl SpellCastReversal {
             comparison_undo: Some(Vec::new()),
             cost_mutations: false,
             library_undo_forbidden: false,
+            payment: None,
             undoes_every_payment: true,
         }
     }
@@ -15403,12 +15459,14 @@ impl PartialEq for SpellCastReversal {
             comparison_undo,
             cost_mutations,
             library_undo_forbidden,
+            payment,
             undoes_every_payment,
         } = self;
         *object_id == other.object_id
             && *player == other.player
             && *journal_start == other.journal_start
             && *cost_mutations == other.cost_mutations
+            && *payment == other.payment
             && *library_undo_forbidden == other.library_undo_forbidden
             && *undoes_every_payment == other.undoes_every_payment
             && match (comparison_undo, &other.comparison_undo) {
@@ -15420,6 +15478,29 @@ impl PartialEq for SpellCastReversal {
 }
 
 impl Eq for SpellCastReversal {}
+
+/// CR 734.1: unlike voluntary undo, a payment reversed through this inverse
+/// retains mana abilities. As with the full inverse, only the rules projection
+/// participates in equality.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct SpellPaymentInverse {
+    pub journal_start: usize,
+    pub undo: Vec<SpellCastUndo>,
+    pub comparison_undo: Vec<SpellCastUndo>,
+    /// CR 734.1: no other payment for the spell came before this inverse. An older save doesn't say.
+    #[serde(default)]
+    pub undoes_every_payment: bool,
+}
+
+impl PartialEq for SpellPaymentInverse {
+    fn eq(&self, other: &Self) -> bool {
+        self.journal_start == other.journal_start
+            && self.comparison_undo == other.comparison_undo
+            && self.undoes_every_payment == other.undoes_every_payment
+    }
+}
+
+impl Eq for SpellPaymentInverse {}
 
 /// CR 602.2b + CR 734.1: the restoration list back to an open activation's proposal start,
 /// folded at each action until its cost locks.
@@ -15537,9 +15618,9 @@ pub struct PendingCast {
     pub ability: Box<ResolvedAbility>,
     pub cost: ManaCost,
     /// CR 601.2h + CR 616.1: Mana already committed before a life-payment
-    /// replacement's post-effect paused. The resumed cast uses `NoCost` and
-    /// carries this amount into final cast bookkeeping instead of spending or
-    /// measuring the same mana twice.
+    /// replacement's post-effect paused. The resumed cast uses `NoCost` instead
+    /// of spending the same mana twice. Only whether this is set is read: the
+    /// spell's own record holds what every payer spent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepaid_actual_mana_spent: Option<u32>,
     /// CR 601.2f: The tax-inclusive base mana cost captured at announcement,
@@ -15661,6 +15742,9 @@ pub struct PendingCast {
     /// Kicker/Multikicker choices in `additional_cost_flow`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_required_additional_cost: Option<AbilityCost>,
+    /// CR 601.2f–h: announced residuals awaiting the spell payment commit.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    pub unpaid_spell_costs: VecDeque<UnpaidSpellCost>,
     /// CR 601.2b/f + CR 113.2c: Queue of independent non-kicker additional-cost
     /// keyword instances still being announced for this cast. Kicker keeps its
     /// existing `additional_cost_flow` path because it already records
@@ -15746,10 +15830,7 @@ pub struct PendingCast {
     /// payment commit so mana abilities can be activated first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deferred_sacrificed_permanents: Vec<DeferredSpellSacrifice>,
-    /// CR 601.2g + CR 601.2h: Spell exile-cost selections whose moves wait for
-    /// the payment commit so mana abilities can be activated first (Crypt of
-    /// Agadeem counting the creature cards a forage will exile). Each entry is
-    /// one payment; its objects are held for it (`holds_deferred_exile`).
+    /// CR 601.2b + CR 601.2h: pitch selections defining X or earlier saves’ held exiles.
     // Boxed behind one pointer: rarely populated, and `PendingCast` is
     // threaded by value (the `game_state_size` budget).
     #[serde(default, skip_serializing_if = "LazyBoxedVec::is_empty")]
@@ -15975,6 +16056,8 @@ pub enum PendingCostMoveCompletion {
     FinalizeCast {
         phyrexian_choices: Option<Vec<ShardChoice>>,
         cascade_cast_transformed: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending_resolution_mv: Option<u32>,
         resolution_success_waiting_for: Option<Box<WaitingFor>>,
         prepaid_actual_mana_spent: Option<u32>,
     },
@@ -16013,6 +16096,11 @@ pub struct PrepaidSpellFinalization {
 pub struct FinalizePrePaymentChecks {
     pub early_waiting_for: Option<WaitingFor>,
     pub cascade_cast_transformed: bool,
+    /// CR 608.2g: an accepted resolution cast still owes its follow-up at
+    /// commit. Older saves already ran it, even when it produced no prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_resolution_mv: Option<u32>,
+    /// Follow-up already computed by a pre-payment check in an older save.
     pub resolution_success_waiting_for: Option<WaitingFor>,
     pub cast_this_way_etb_counter: Option<CounterType>,
     #[serde(
@@ -16022,7 +16110,8 @@ pub struct FinalizePrePaymentChecks {
     pub cast_this_way_enters_mods: crate::types::ability::PendingEntersModifications,
 }
 
-/// CR 602.2b + CR 605.3b: progress of a mana ability's activation publication.
+/// CR 602.2b + CR 605.3b: how far a mana ability's activation has got: costs unpaid,
+/// activated, or mana added with a later instruction waiting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum ManaAbilityActivationStage {
@@ -16031,6 +16120,10 @@ pub enum ManaAbilityActivationStage {
     Unpublished,
     /// The activation event was emitted and its triggers observed.
     Published,
+    /// CR 605.3b + CR 608.2c: the mana was added, and a later instruction of the same
+    /// ability waits for a player. Everything that instruction installed is above `tail`.
+    /// Required on the wire: without it the ability can't tell when it is finished.
+    Produced { tail: ReplacementSubtreeBoundary },
 }
 
 impl ManaAbilityActivationStage {
@@ -16048,6 +16141,20 @@ pub enum ManaAbilityCostResolutionMode {
     #[default]
     Interactive,
     AutoResolved,
+}
+
+/// CR 605.3b: who follows the instructions after a mana ability's mana when no player is
+/// asked ([`GameState::unasked_mana_tail`]). `None` there means the player is asked. A
+/// [`ManaAbilityCostResolutionMode`] can't say this: a search answers color prompts itself,
+/// so it runs `Interactive` cursors, as a player does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnaskedManaTail {
+    /// CR 706.6: an automatic payment. Equal tied rolls are settled; any other question
+    /// still stops.
+    AutomaticPayment,
+    /// CR 706.6 + CR 616.1: a search on a copy of the game. Equal tied rolls are settled,
+    /// and replacement orders are answered on the copy.
+    Search,
 }
 
 /// CR 605.3b + CR 616.1: Re-entry ownership for a costed parent mana ability.
@@ -16253,7 +16360,10 @@ pub enum WardSacrificePaymentResume {
 /// event replacement choice owns `pending_replacement`.
 /// `Foretell` records the special action until its replacement-aware exile move
 /// has been delivered or prevented. `ManaAbilityPayment` owns the exact
-/// activation and unpaid payment cursor until the move has settled.
+/// activation and unpaid payment cursor until the move has settled. It also holds
+/// an activation whose costs are paid and whose mana was added
+/// (`ManaAbilityActivationStage::Produced`), while a later instruction of the
+/// ability waits for a player.
 /// `SacrificeForCost` owns a full selected sacrifice component across one or
 /// more replacement-choice action boundaries, including its event span and
 /// LKI record identities; `Cast` carries the same pair for a multi-object
@@ -16568,46 +16678,84 @@ pub enum TurnFaceUpMoveKind {
     Sacrifice,
 }
 
-/// CR 616.1 + CR 608.2c: where a parked counter-cost root's own replacement
-/// subtree stands. Private plumbing; not serialized.
+/// CR 616.1 + CR 608.2c: where the work above a parked root's boundary stands: the
+/// replacement subtree of a counter cost, or the later instructions of a mana ability that
+/// already added its mana. The name comes from the first of the two. Private plumbing; not
+/// serialized.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CounterCostRootSubtree {
+    /// Nothing is parked, or a root of another kind.
     Absent,
     Unfinished,
     Retired,
 }
 
 impl GameState {
-    /// CR 616.1 + CR 608.2c: whether the parked root holds a counter-cost
-    /// removal, and if so whether everything that removal's replacement
-    /// installed has finished.
+    /// CR 616.1 + CR 608.2c: whether the parked root is a counter-cost removal, or a
+    /// mana ability whose later instructions are still being followed, and if so whether
+    /// everything installed above its boundary has finished. A question that is only a
+    /// `pending_replacement` installs no frame, so the root reads `Retired` while that
+    /// question is open; every boundary that resumes it also waits for the answer.
     pub(crate) fn counter_cost_root_subtree(&self) -> CounterCostRootSubtree {
         match self
             .pending_cost_move_resume
             .as_ref()
-            .and_then(PendingCostMoveResume::paused_counter_removal)
+            .and_then(PendingCostMoveResume::parked_subtree)
         {
             None => CounterCostRootSubtree::Absent,
-            Some(paused)
-                if paused
-                    .replacement_subtree
-                    .is_retired(&self.resolution_stack) =>
-            {
+            Some(subtree) if subtree.is_retired(&self.resolution_stack) => {
                 CounterCostRootSubtree::Retired
             }
             Some(_) => CounterCostRootSubtree::Unfinished,
         }
     }
 
-    /// CR 601.2h + CR 605.3b + CR 616.1: a parked counter-cost root whose
-    /// replacement subtree has retired is due: it is the innermost unfinished
-    /// work and resumes before any other resolution work.
+    /// CR 601.2h + CR 605.3b + CR 616.1: a parked counter-cost root, or a mana ability
+    /// that already added its mana, is due once the work above its boundary has retired:
+    /// it is the innermost unfinished work and resumes before any other resolution work.
+    /// An open question without a frame isn't seen here either
+    /// ([`Self::counter_cost_root_subtree`]).
     pub(crate) fn counter_cost_root_is_due(&self) -> bool {
         self.counter_cost_root_subtree() == CounterCostRootSubtree::Retired
+    }
+
+    /// CR 605.3b + CR 608.2c: whether a mana ability that already added its mana is
+    /// parked while one of its later instructions waits for a player.
+    pub(crate) fn has_produced_mana_root(&self) -> bool {
+        self.pending_cost_move_resume
+            .as_ref()
+            .is_some_and(|root| root.produced_mana_tail().is_some())
     }
 }
 
 impl PendingCostMoveResume {
+    /// CR 605.3b + CR 608.2c: where the later instructions of this root's mana ability
+    /// start, once the ability has added its mana.
+    pub(crate) fn produced_mana_tail(&self) -> Option<&ReplacementSubtreeBoundary> {
+        let Self::ManaAbilityPayment { cursor, .. } = self else {
+            return None;
+        };
+        match &cursor.activation {
+            ManaAbilityActivationStage::Produced { tail } => Some(tail),
+            ManaAbilityActivationStage::Unpublished | ManaAbilityActivationStage::Published => None,
+        }
+    }
+
+    /// CR 616.1 + CR 608.2c: the boundary above which this root's own work is: a paused
+    /// counter removal's replacement subtree, or a mana ability's later instructions. A
+    /// counter leg is settled before the mana is produced, so a root never has both.
+    pub(crate) fn parked_subtree(&self) -> Option<&ReplacementSubtreeBoundary> {
+        let removal = self
+            .paused_counter_removal()
+            .map(|paused| &paused.replacement_subtree);
+        let tail = self.produced_mana_tail();
+        debug_assert!(
+            removal.is_none() || tail.is_none(),
+            "a counter cost is settled before the mana is produced"
+        );
+        removal.or(tail)
+    }
+
     /// CR 601.2h + CR 616.1: the counter-cost removal this root holds paused on
     /// its replacement choice — the stack route's own record, or the mana cursor's.
     /// Exhaustive so a new root is classified.
@@ -16998,6 +17146,7 @@ impl PendingCast {
             origin_zone: Zone::Hand,
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
+            unpaid_spell_costs: Default::default(),
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,
@@ -17132,6 +17281,14 @@ impl PendingCast {
             .any(|exile| exile.object_ids.contains(&id))
     }
 
+    /// CR 118.3 + CR 601.2h: a card committed to move for one payment
+    /// cannot be selected for a second move from the same zone.
+    pub(crate) fn reserved_for_zone_move(&self, id: ObjectId) -> bool {
+        self.holds_deferred_sacrifice(id)
+            || self.holds_deferred_exile(id)
+            || self.delved_cards.contains(&id)
+    }
+
     /// CR 118.10 + CR 601.2g-h: which of this spell's deferred commit-time
     /// object payments (sacrifice, exile, or tap) holds `id`, if any, so a mana
     /// ability activated during payment cannot remove it from its zone.
@@ -17167,6 +17324,7 @@ impl PendingCast {
     pub(crate) fn holds_payment_reservations(&self) -> bool {
         !self.deferred_tapped_permanents.is_empty()
             || !self.deferred_sacrificed_permanents.is_empty()
+            || !self.unpaid_spell_costs.is_empty()
             || !self.deferred_exiled_objects.is_empty()
             || self.unpaid_replicate_energy != 0
     }
@@ -17175,8 +17333,9 @@ impl PendingCast {
     /// at the commit, after the mana-ability window: a deferred sacrifice,
     /// exile, hand discard or tap.
     pub(crate) fn has_commit_time_costs(&self) -> bool {
-        !self.deferred_sacrificed_permanents.is_empty()
+        !self.unpaid_spell_costs.is_empty()
             || !self.deferred_exiled_objects.is_empty()
+            || !self.deferred_sacrificed_permanents.is_empty()
             || self.deferred_hand_discard_cost.is_some()
             || !self.deferred_tapped_permanents.is_empty()
             || self.unpaid_replicate_energy != 0
@@ -17212,6 +17371,12 @@ impl GameState {
             ZoneScope::Shared => Some(self.canonical_seat()),
             ZoneScope::PerPlayer => None,
         }
+    }
+
+    /// CR 400.1 + CR 400.3: The owner of a per-player zone, if the format
+    /// doesn't share that zone.
+    pub(crate) fn sole_zone_owner(&self, zone: Zone, owner: Option<PlayerId>) -> Option<PlayerId> {
+        owner.filter(|_| zone.is_per_player() && self.shared_zone_holder(zone).is_none())
     }
 
     /// CR 400.1 + CR 400.3: the seat whose container stores `seat`'s `zone`
@@ -20739,9 +20904,9 @@ pub enum AlternativeCastKeyword {
     /// permanent enters with N time counters and isn't a creature until the last
     /// is removed. An end-step trigger removes one counter per turn.
     Impending,
-    /// CR 702.160a: Prototype alternative cost paid from hand. The resulting
-    /// spell/permanent uses the secondary power, toughness, and mana cost
-    /// characteristics while it is a creature.
+    /// CR 702.160a + CR 719.3: cast the card as a prototyped spell. The spell and
+    /// the permanent it becomes have only the secondary power, toughness, and mana
+    /// cost (CR 719.3b). This is not an alternative cost, so one can be paid for it.
     Prototype,
     /// CR 702.140a: Mutate alternative cost paid from hand. The spell becomes a
     /// mutating creature spell targeting a non-Human creature the caster owns
@@ -21176,6 +21341,15 @@ impl SpellCostSource {
             Self::Other | Self::Additional(_) | Self::Offering | Self::Emerge => None,
         }
     }
+}
+
+/// CR 601.2h: one occurrence, with the provenance used by the payment handler.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnpaidSpellCost {
+    #[serde(default, skip_serializing_if = "AdditionalCostOrigin::is_other")]
+    pub origin: AdditionalCostOrigin,
+    pub cost: AbilityCost,
+    pub source: SpellCostSource,
 }
 
 impl SpellCostSource {
@@ -22483,13 +22657,13 @@ fn migrate_persisted_zone_change_trigger_record(
             }
             if !allow_object_fallback {
                 return Err(
-                    "legacy journal zone-change record has no record-owned trigger source context"
+                    "RESTORE_INCOMPATIBLE_ZONE_CHANGE_TRIGGERS: legacy journal zone-change record has no record-owned trigger source context"
                         .to_string(),
                 );
             }
             let object_key = object_id.0.to_string();
             let object_value = objects.get(&object_key).ok_or_else(|| {
-                "legacy zone-change record has no same-id persisted object base set".to_string()
+                "RESTORE_INCOMPATIBLE_ZONE_CHANGE_TRIGGERS: legacy zone-change record has no same-id persisted object base set".to_string()
             })?;
             let object = match trigger_bases.entry(object_id) {
                 Entry::Occupied(entry) => entry.into_mut(),
@@ -22506,7 +22680,7 @@ fn migrate_persisted_zone_change_trigger_record(
             }
             if object.trigger_base_set_instance != TriggerBaseSetInstanceRef::INITIAL {
                 return Err(
-                    "legacy zone-change record requires the initial printed trigger base set"
+                    "RESTORE_INCOMPATIBLE_ZONE_CHANGE_TRIGGERS: legacy zone-change record requires the initial printed trigger base set"
                         .to_string(),
                 );
             }
@@ -23323,7 +23497,7 @@ fn serialized_zone_changed_record_mut(
 /// departure, even when the ability is still outside the saved game.
 /// Library moves use their own card snapshot in zone_change_clause_matches.
 fn validate_restored_graveyard_history(state: &GameState) -> Result<(), String> {
-    const INCOMPATIBLE: &str = "incompatible graveyard history: missing zone-change identity";
+    const INCOMPATIBLE: &str = "RESTORE_INCOMPATIBLE_GRAVEYARD_HISTORY: incompatible graveyard history: missing zone-change identity";
     for row in &state.zone_changes_this_turn {
         if row.to_zone != Zone::Graveyard
             || row.from_zone == Some(Zone::Library)
@@ -23466,7 +23640,7 @@ pub(crate) fn normalize_resolution_cast_offer_allocator(
             if cleanup.delayed_trigger_receipts.is_empty() {
                 return Ok(());
             }
-            return Err("active paid resolution cleanup has ownerless receipts".to_string());
+            return Err("RESTORE_INCOMPATIBLE_PAID_CAST_OFFER: active paid resolution cleanup has ownerless receipts".to_string());
         };
         if offer_id.0 == 0 || !seen.insert(offer_id) {
             return Err("active paid resolution cleanup has zero or duplicate owner".to_string());
@@ -24233,7 +24407,7 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
         {
             if expected == DamageSource::EachTarget {
                 return Err(format!(
-                    "legacy persisted delayed trigger template from '{source_name}' \
+                    "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted delayed trigger template from '{source_name}' \
                      cannot carry DamageSource::EachTarget"
                 ));
             }
@@ -24282,7 +24456,7 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
         if let Some((source_name, expected)) = lookup {
             if expected == DamageSource::EachTarget {
                 return Err(format!(
-                    "legacy persisted delayed trigger from '{source_name}' \
+                    "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted delayed trigger from '{source_name}' \
                      cannot carry DamageSource::EachTarget"
                 ));
             }
@@ -24362,7 +24536,7 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                     }) => {
                         if zone.is_some_and(|z| z != Zone::Battlefield) {
                             return Err(format!(
-                                "legacy persisted TurnedFaceUp trigger from '{source_name}' \
+                                "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted TurnedFaceUp trigger from '{source_name}' \
                                  originated off the battlefield ({zone:?}) for object {object_id:?}"
                             ));
                         }
@@ -24388,7 +24562,7 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                                 true
                             } else {
                                 return Err(format!(
-                                    "legacy persisted TurnedFaceUp trigger from '{source_name}' \
+                                    "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted TurnedFaceUp trigger from '{source_name}' \
                                      lacks incarnation authority for departed/moved object {object_id:?}"
                                 ));
                             }
@@ -24413,7 +24587,7 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                                 true
                             } else {
                                 return Err(format!(
-                                    "legacy persisted SpellCast trigger from '{source_name}' \
+                                    "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted SpellCast trigger from '{source_name}' \
                                      lacks cast_incarnation authority for departed/moved object {object_id:?}"
                                 ));
                             }
@@ -24473,7 +24647,7 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                                 true
                             } else {
                                 return Err(format!(
-                                    "legacy persisted DamageDealt trigger from '{source_name}' \
+                                    "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted DamageDealt trigger from '{source_name}' \
                                      lacks unambiguous target_incarnation authority for object {target_id:?}"
                                 ));
                             }
@@ -24487,13 +24661,13 @@ pub(crate) fn validate_or_recover_legacy_damage_each_player_source(
                 DamageSource::Target => has_object_target,
                 DamageSource::EachTarget | DamageSource::Referent { .. } => {
                     return Err(format!(
-                        "legacy persisted damage trigger cannot carry DamageSource::{expected:?}"
+                        "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted damage trigger cannot carry DamageSource::{expected:?}"
                     ));
                 }
             };
             if !authorized {
                 return Err(format!(
-                    "legacy persisted damage trigger from '{source_name}' lacks \
+                    "RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted damage trigger from '{source_name}' lacks \
                      damage_source authority to recover DamageSource::{expected:?}"
                 ));
             }
@@ -25230,7 +25404,8 @@ pub(crate) fn validate_owed_spell_final_part_coherence(state: &GameState) -> Res
 /// resolution is not done, also when none of its instructions follow the cast.
 fn announces_resolution_cast(state: &GameState) -> bool {
     let card = match &state.waiting_for {
-        WaitingFor::ModalFaceChoice { object_id, .. } => Some(*object_id),
+        WaitingFor::ModalFaceChoice { object_id, .. }
+        | WaitingFor::AlternativeCastChoice { object_id, .. } => Some(*object_id),
         prompt => prompt.pending_cast_ref().map(|pending| pending.object_id),
     };
     card.and_then(|card| state.objects.get(&card))
@@ -26384,10 +26559,10 @@ fn migrate_legacy_mana_target_roles_in_value(
                 .cloned();
             if let Some(target) = legacy_target {
                 let owner = owner.as_deref().ok_or_else(|| {
-                    "legacy mana target has no source card name for role migration".to_string()
+                    "RESTORE_INCOMPATIBLE_MANA_TARGET_ROLE: legacy mana target has no source card name for role migration".to_string()
                 })?;
                 let (role, field) = legacy_mana_target_role(owner).ok_or_else(|| {
-                    format!("legacy mana target on {owner:?} has no verified role migration")
+                    format!("RESTORE_INCOMPATIBLE_MANA_TARGET_ROLE: legacy mana target on {owner:?} has no verified role migration")
                 })?;
                 object.insert(
                     "target".to_string(),
@@ -26499,6 +26674,73 @@ fn migrate_legacy_change_a_target_effect(effect: &mut serde_json::Value) {
         && !restricts_targets(&effect["target"])
     {
         effect["scope"] = serde_json::json!({ "type": "OneOf" });
+    }
+}
+
+/// CR 115.10a + CR 702.26a + CR 702.26c: readers before the explicit `EffectScope`
+/// field wrote mass and single `PhaseOut`/`PhaseIn` effects without `scope`.
+/// Version 35 reserves a missing `scope` for the current writer's `Single`
+/// effect; for older resolution state versions (`<= 34`) infer the mass reading
+/// with the same filter predicate `extract_target_filter_from_effect` used
+/// before the field existed. Saved Teferi's Protection, Galadriel's Dismissal,
+/// and Teferi, Timeless Voyager populations restore as `All`, so they do not
+/// gain spurious target slots or lose their resolution-time population.
+pub(crate) fn migrate_legacy_phase_out_phase_in_scopes(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(values) => {
+            for value in values {
+                migrate_legacy_phase_out_phase_in_scopes(value);
+            }
+        }
+        serde_json::Value::Object(object) => {
+            for key in ["effect", "replacement_effect"] {
+                if let Some(effect) = object.get_mut(key) {
+                    migrate_legacy_phase_effect(effect);
+                }
+            }
+            for value in object.values_mut() {
+                migrate_legacy_phase_out_phase_in_scopes(value);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn migrate_legacy_phase_effect(effect: &mut serde_json::Value) {
+    let Some(object) = effect.as_object_mut() else {
+        return;
+    };
+    if !matches!(
+        object.get("type").and_then(serde_json::Value::as_str),
+        Some("PhaseOut" | "PhaseIn")
+    ) || object.contains_key("scope")
+        || !object
+            .get("target")
+            .is_some_and(serde_json::Value::is_object)
+    {
+        return;
+    }
+    let legacy_mass = object
+        .get("target")
+        .and_then(|target| serde_json::from_value::<TargetFilter>(target.clone()).ok())
+        .is_some_and(|filter| legacy_phase_effect_filter_is_mass(&filter));
+    if legacy_mass {
+        object.insert("scope".to_string(), serde_json::json!({ "type": "All" }));
+    }
+}
+
+/// The pre-scope `phase_out_or_in_filter_is_mass` reading, retained only for
+/// version <= 34 saves that omitted `EffectScope` on `PhaseOut`/`PhaseIn`.
+fn legacy_phase_effect_filter_is_mass(filter: &TargetFilter) -> bool {
+    match filter {
+        TargetFilter::Controller | TargetFilter::Player | TargetFilter::ScopedPlayer => true,
+        TargetFilter::Typed(tf) => {
+            (tf.type_filters == [crate::types::ability::TypeFilter::Permanent]
+                && tf.controller.is_some()
+                && tf.properties.is_empty())
+                || crate::types::ability::filter_references_target_player(filter)
+        }
+        _ => false,
     }
 }
 
@@ -26789,7 +27031,7 @@ fn migrate_legacy_attack_exert_conditions(value: &mut serde_json::Value) -> Resu
                         )
                         .is_some()
                         {
-                            return Err("legacy attack-exert condition cannot be recovered from its saved description".to_string());
+                            return Err("RESTORE_INCOMPATIBLE_ATTACK_EXERT_CONDITION: legacy attack-exert condition cannot be recovered from its saved description".to_string());
                         }
                     }
                 }
@@ -27115,6 +27357,13 @@ fn delayed_trigger_install_command_mut(
 fn reject_unproved_shortcut_proposal(
     proposal: &crate::analysis::loop_check::ShortcutProposal,
 ) -> Result<(), String> {
+    if proposal.deliverable_capacity.is_none() {
+        return Err(
+            "RESTORE_INCOMPATIBLE_SHORTCUT_CAPACITY: persisted RespondToShortcut proposal states no \
+             deliverable_capacity, so no count is proved that CR 733.2a admits an accept to drive"
+                .to_string(),
+        );
+    }
     if proposal.effective_deliverable_capacity().is_none() {
         return Err(format!(
             "persisted RespondToShortcut proposal states deliverable_capacity {:?}, which proves \
@@ -27160,10 +27409,8 @@ fn reject_zero_bound_shortcut_offer(state: &GameState) -> Result<(), String> {
 ///     `format!("Failed to deserialize GameState: {error}")`. A **Rust** frame.
 ///   - `gameProvider.resumeReset.restoreFailed` —
 ///     `"Could not restore saved game: {{error}}"`, interpolated from
-///     `err.message` by the resume `catch` in
+///     `error.message` by `reportLocalResumeError` in
 ///     `client/src/providers/GameProvider.tsx`.
-///   - `gamePage.resumeReset.message` — `"{{reason}} A new game was started."`,
-///     rendered by `client/src/pages/GamePage.tsx` in a dismissible notice.
 ///
 /// **That list is scoped to that route and is NOT asserted complete for any
 /// other.** Other ingests wrap differently (`GameSession::from_persisted` in
@@ -27173,8 +27420,8 @@ fn reject_zero_bound_shortcut_offer(state: &GameState) -> Result<(), String> {
 ///
 /// So this sentence must read correctly BOTH standing alone (a future caller
 /// may drop the Rust prefix) and inside those frames: it must neither repeat
-/// "could not restore" nor announce that a new game is starting, because the
-/// two locale frames already say those. Write for a player; keep seat numbers
+/// "could not restore", which the locale frame already says, nor announce that
+/// a new game is starting, because none is. Write for a player; keep seat numbers
 /// and engine vocabulary out of it. The engine-wasm prefix contributes its own
 /// duplicated register and the noun `GameState`; that residue belongs to that
 /// frame, is knowingly accepted here, and is NOT a reason to reword this
@@ -27278,6 +27525,7 @@ impl GameState {
     fn settle_older_card_identity(&mut self) {
         self.card_identity_rules = CardIdentityRules::default();
         self.stored_face_cleanup_rules = StoredFaceCleanupRules::default();
+        self.solved_trigger_rules = SolvedTriggerRules::default();
         self.settle_marks_of_an_older_save();
     }
 
@@ -27331,6 +27579,91 @@ impl GameState {
                     *restored_identity = remember_identity;
                 }
             });
+        }
+    }
+
+    /// CR 509.4 + CR 614.6 load migration: copy a pre-rewrite token event's
+    /// blocking intent, controller, and source from its wrapper `spec` onto
+    /// its `copy` payload.
+    ///
+    /// Saves written in 0.152.0 and earlier (before `enter_token_batch_as_copy`)
+    /// overwrote a `CreateToken` event's `copy` with Mystic Reflection's default
+    /// `CopyTokenSpec` — dropping the block and setting `copy.controller` and
+    /// `copy.source_id` to the replacement's own — while leaving Mirror Match's
+    /// (or an added token's) blocking intent, controller, and source on `spec`.
+    /// Restoring such a save at a later prompt without restoring all three
+    /// drops pinned blocks, asks the wrong player on an open `ControllerChooses`
+    /// block, and misattributes `TokenCreated`.
+    ///
+    /// Only fills a `copy` whose own blocking intent is unset (`Pinned` with no
+    /// attacker pin), leaving any `copy` that already carries blocking intent
+    /// untouched.
+    fn migrate_restored_copy_token_blocking_intent(&mut self) {
+        fn repair_pair(spec: &TokenSpec, copy: Option<&mut CopyTokenSpec>) {
+            let Some(copy) = copy else {
+                return;
+            };
+            if copy.blocking_choice != TokenBlockingChoice::Pinned
+                || copy.blocking_attacker.is_some()
+            {
+                return;
+            }
+            if spec.blocking_choice == TokenBlockingChoice::ControllerChooses
+                || spec.blocking_attacker_ref().is_some()
+            {
+                copy.set_blocking_intent(spec.blocking_choice, spec.blocking_attacker_ref());
+                copy.controller = spec.controller;
+                copy.source_id = spec.source_id;
+            }
+        }
+
+        fn repair_event(event: &mut ProposedEvent) {
+            let ProposedEvent::CreateToken {
+                spec,
+                copy,
+                appended,
+                ..
+            } = event
+            else {
+                return;
+            };
+            repair_pair(spec, copy.as_deref_mut());
+            for batch in appended {
+                repair_pair(&batch.spec, batch.copy.as_deref_mut());
+            }
+        }
+
+        if let Some(pending) = self.pending_replacement.as_mut() {
+            repair_event(&mut pending.proposed);
+        }
+        if let Some(DeferredLifeCostResume::PayAmount {
+            pending_entry: Some(entry),
+            ..
+        }) = self.pending_deferred_life_cost_resume.as_mut()
+        {
+            repair_event(&mut entry.proposed);
+        }
+        match self.pending_cost_move_resume.as_mut() {
+            Some(PendingCostMoveResume::ReplacementMayCost {
+                outer_replacement: Some(outer),
+                ..
+            })
+            | Some(PendingCostMoveResume::ReplacementMayCostInnerChoice {
+                outer_replacement: outer,
+            }) => repair_event(&mut outer.proposed),
+            _ => {}
+        }
+        for queue in self.resolution_stack.counter_additions_mut() {
+            let Some(completion) = queue.completion.as_mut() else {
+                continue;
+            };
+            for action in &mut completion.post_actions {
+                if let PendingCounterPostAction::ContinueTokenEventDelivery { delivery } = action {
+                    for positioned in &mut delivery.remaining {
+                        repair_pair(&positioned.batch.spec, positioned.batch.copy.as_deref_mut());
+                    }
+                }
+            }
         }
     }
 
@@ -28247,7 +28580,7 @@ impl GameState {
         }
         if invalid || suspended.is_err() {
             return Err(PersistedRestoreError::UnsupportedStackObject(
-                "active Crew or Saddle event is missing its recipient evidence",
+                "RESTORE_INCOMPATIBLE_PAYER_EVENT: active Crew or Saddle event is missing its recipient evidence",
             ));
         }
         Ok(())
@@ -28650,12 +28983,12 @@ impl GameState {
     fn refuse_unresolvable_persisted_stack(&self) -> Result<(), PersistedRestoreError> {
         use super::identifiers::LEGACY_INCARNATION;
         const MISSING_SOURCE: &str =
-            "pending Crew, Saddle or Station is missing its source incarnation";
-        const UNRECORDED_SADDLERS: &str = "a Saddle ability on the stack was saved by an older version that did not record which creatures paid for it";
+            "RESTORE_INCOMPATIBLE_KEYWORD_SOURCE: pending Crew, Saddle or Station is missing its source incarnation";
+        const UNRECORDED_SADDLERS: &str = "RESTORE_INCOMPATIBLE_SADDLE_PAYERS: a Saddle ability on the stack was saved by an older version that did not record which creatures paid for it";
 
         if self.has_unbound_legacy_turn_face_up_target() {
             return Err(PersistedRestoreError::UnsupportedStackObject(
-                "targeted TurnFaceUp stack object is missing its recorded target",
+                "RESTORE_INCOMPATIBLE_TURN_FACE_UP_TARGET: targeted TurnFaceUp stack object is missing its recorded target",
             ));
         }
 
@@ -28679,7 +29012,7 @@ impl GameState {
                         {
                             continue;
                         }
-                        "pending Equip is missing the Equipment or target creature incarnation"
+                        "RESTORE_INCOMPATIBLE_KEYWORD_SOURCE: pending Equip is missing the Equipment or target creature incarnation"
                     }
                     KeywordAction::Saddle {
                         source,
@@ -29749,8 +30082,37 @@ enum LegacySpellPaidRecord {
     NeverPaid,
 }
 
+/// The opening of the code that marks a refusal of a save an earlier version of
+/// the game wrote and this one cannot continue.
+///
+/// Decode refusals pass through `serde`, which keeps only an error's text, so
+/// the code travels inside the message for them and for
+/// [`PersistedRestoreError`] alike. A new refusal of an earlier version's save
+/// must carry one: without it the client treats the save as unusable, deletes
+/// it and starts a new game.
+///
+/// Two failures stay uncoded because their cause is not known: a save whose
+/// shape simply fails to decode (a missing or unknown field or variant), and
+/// one without its private rules record, which is what an export of the
+/// on-screen state looks like.
+pub const INCOMPATIBLE_SAVE_REFUSAL_PREFIX: &str = "RESTORE_INCOMPATIBLE_";
+
+/// Whether a restore refusal carries an [`INCOMPATIBLE_SAVE_REFUSAL_PREFIX`]
+/// code, so the save is intact but this version cannot continue it.
+///
+/// Hosts ask this instead of reading the message. `refusal` may carry a host's
+/// own prefix ("Failed to restore GameState: ...") or an enclosing refusal's
+/// ("recovery checkpoint: ...").
+pub fn is_incompatible_save_refusal(refusal: &str) -> bool {
+    refusal.contains(INCOMPATIBLE_SAVE_REFUSAL_PREFIX)
+}
+
 /// A persisted state reached a priority window with unresolved resolution
 /// ownership and no exact engine-owned terminal repair.
+///
+/// A refusal that identifies what an earlier version wrote carries an
+/// [`INCOMPATIBLE_SAVE_REFUSAL_PREFIX`] code, in the variant's message or, where
+/// the variant also covers damaged saves, in the reason it is raised with.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PersistedRestoreError {
     #[error("persisted state uses an unsupported format configuration: {0}")]
@@ -29767,7 +30129,9 @@ pub enum PersistedRestoreError {
     RehydrationFailed(String),
     #[error("persisted state has unsettled resolution ownership at priority")]
     UnsettledPriorityResolution,
-    #[error("persisted state contains an ownerless post-replacement dispatch")]
+    /// Current play does not leave this state behind; saves made before that was
+    /// fixed can hold it.
+    #[error("RESTORE_INCOMPATIBLE_POST_REPLACEMENT_DISPATCH: persisted state contains an ownerless post-replacement dispatch")]
     OwnerlessPostReplacementDispatch,
     #[error("persisted terminal-rest recovery did not make strict progress")]
     TerminalRestRecoveryExhausted,
@@ -29777,7 +30141,7 @@ pub enum PersistedRestoreError {
     PrioritySettlementFailed(String),
     #[error("persisted per-player choice cannot be restored: {0}")]
     InvalidPerPlayerChoice(String),
-    #[error("persisted battlefield entry for {object_id:?} has no token status and cannot be aligned with a zone change from the same turn")]
+    #[error("RESTORE_INCOMPATIBLE_ENTRY_TOKEN_STATUS: persisted battlefield entry for {object_id:?} has no token status and cannot be aligned with a zone change from the same turn")]
     UnrecoverableBattlefieldEntryTokenStatus { object_id: ObjectId },
     /// CR 707.10c / CR 601.2c: a parked copy target walk is structurally
     /// malformed (its mode, decided picks, cursor or copy disagree).
@@ -29792,26 +30156,28 @@ pub enum PersistedRestoreError {
     /// reconstructed) has no legal announcement on the restored board. The
     /// copy's cast is already recorded (CR 734.1), so it is neither resumable
     /// nor silently undone: restore refuses the state.
-    #[error("persisted copy announcement for {copy_id:?} has no legal announcement and is not resumable")]
+    #[error("RESTORE_INCOMPATIBLE_COPY_ANNOUNCEMENT: persisted copy announcement for {copy_id:?} has no legal announcement and is not resumable")]
     NonResumableCopyAnnouncement { copy_id: ObjectId },
     /// CR 601.2c + CR 115.1: a parked copy announcement (an older save) has
     /// announced targets while an "of an opponent's choice" group still has
     /// no elected announcer. The election precedes every target, and is
     /// never inferred, so the save is not resumable.
-    #[error("persisted copy announcement for {copy_id:?} has targets before its announcing-opponent election and is not resumable")]
+    #[error("RESTORE_INCOMPATIBLE_COPY_ANNOUNCER_ELECTION: persisted copy announcement for {copy_id:?} has targets before its announcing-opponent election and is not resumable")]
     UnelectedCopyAnnouncer { copy_id: ObjectId },
     /// CR 616.1 + CR 731.3d: one replacement pause is held by two batch
     /// deliveries that the payload does not relate (a predecessor save of
     /// Hallowed Burial over a mutated commander at its CR 903.9b choice, after
     /// the owner's order was submitted). The answer can settle only one of
     /// them, so the save is refused rather than resumed in a guessed order.
-    #[error("persisted batch pause for {member:?} is held by two unlinked batch deliveries and is not resumable")]
+    #[error("RESTORE_INCOMPATIBLE_SHARED_BATCH_PAUSE: persisted batch pause for {member:?} is held by two unlinked batch deliveries and is not resumable")]
     UnresumableSharedBatchPause { member: ObjectIncarnationRef },
     /// CR 616.1 + CR 101.4: a staged population's held or asked replacement
     /// decisions are inconsistent with the restored game.
     #[error("persisted staged replacement decisions cannot be restored: {0}")]
     InvalidStagedScheduler(String),
-    #[error("persisted legacy pending cast cannot be restored: {0}")]
+    #[error(
+        "RESTORE_INCOMPATIBLE_PENDING_CAST: persisted legacy pending cast cannot be restored: {0}"
+    )]
     LegacyPendingCastNotRestorable(String),
     /// CR 601.2h + CR 602.2b: a save written before `activation_cost_committed`
     /// recorded an in-flight activation at a non-mana cost prompt (its `cost`
@@ -29826,7 +30192,7 @@ pub enum PersistedRestoreError {
     /// earlier turn. The history is never inferred, so the save is refused
     /// rather than loaded with an invented kind, whatever the object's current
     /// statics.
-    #[error("persisted damage history of {object_id:?} is ambiguous: the save cannot prove whether it has dealt combat damage, and the game contains an ability that reads it")]
+    #[error("RESTORE_INCOMPATIBLE_DAMAGE_HISTORY: persisted damage history of {object_id:?} is ambiguous: the save cannot prove whether it has dealt combat damage, and the game contains an ability that reads it")]
     AmbiguousLegacyDamageHistory { object_id: ObjectId },
     /// CR 400.7 + CR 603.4: a save written while the tap history was keyed
     /// by object id alone holds one count for every object that id has been
@@ -29847,6 +30213,12 @@ pub enum PersistedRestoreError {
     /// (`combat::validate_legacy_attack_requirements`).
     #[error("RESTORE_INCOMPATIBLE_ATTACK_REQUIREMENTS: This saved game was made during combat by an earlier version of the game that did not record which creatures had to attack. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save from before attackers were declared or start a new game.")]
     LegacyAttackRequirementsNotRestorable,
+    /// CR 106.3 + CR 601.2i: a save written before the game recorded what made mana, with
+    /// a spell cast this turn or still being cast, or mana still in a pool, and an ability
+    /// that may ask. CR 702.132a: such a save also left what an assisting player paid out of
+    /// the mana spent on a spell.
+    #[error("RESTORE_INCOMPATIBLE_CAST_MANA_SOURCES: This saved game was made by an earlier version of the game that did not fully record the mana spent on spells this turn or still unspent. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save made before anyone started to cast a spell that turn, while no player had unspent mana, or start a new game.")]
+    LegacyCastManaSourcesNotRestorable,
     /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
     /// from the current turn's journal or an object's per-kind latch.
     #[error("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY: This saved game did not record which players were dealt damage in earlier turns. An ability needs that history, so the game cannot be continued.")]
@@ -29946,12 +30318,12 @@ pub enum PersistedRestoreError {
     #[error("RESTORE_INCOMPATIBLE_GIVE_CONTROL_RECIPIENT: This saved game contains a control-changing spell or ability from an earlier version of the game, which did not record the player chosen to gain control. That player can be recovered only when one opponent remains, when its text says \"target opponent\", and when it is not in the middle of resolving or of choosing its targets. It cannot be continued. Load a current save or start a new game.")]
     LegacyGiveControlRecipientNotRestorable,
     /// CR 613.11: the old writer did not retain this emblem's relative order.
-    #[error("old save has an emblem {emblem:?} with timestamp 0 and a competing hand-size source; their relative hand-size order cannot be known")]
+    #[error("RESTORE_INCOMPATIBLE_HAND_SIZE_ORDER: old save has an emblem {emblem:?} with timestamp 0 and a competing hand-size source; their relative hand-size order cannot be known")]
     AmbiguousLegacyHandSizeOrder { emblem: ObjectId },
     /// CR 405.2 + CR 107.3a: a persisted state has a resolving stack entry but
     /// lacks the metadata (stack index, paid facts) needed to restore it at the
     /// terminal boundary. This occurs in saves from v0.137.0 and earlier.
-    #[error("persisted state has a resolving stack entry without resolution metadata and cannot be restored")]
+    #[error("RESTORE_INCOMPATIBLE_RESOLUTION_METADATA: persisted state has a resolving stack entry without resolution metadata and cannot be restored")]
     MissingResolutionMetadata,
     /// The resolved-rules journal has too few ordinals left for restore to
     /// repair the state and for play to continue.
@@ -30297,7 +30669,9 @@ impl PreparedPersistedGameState {
                 &mut checkpoint.state,
                 outside,
             )?;
+            crate::game::restrictions::validate_legacy_mana_sources(&checkpoint.state, outside)?;
         }
+        crate::game::restrictions::validate_legacy_mana_sources(&state, outside)?;
         // CR 608.2i: either board may become authoritative. The callback can
         // introduce a reader that the saved definitions did not yet contain.
         let missing = std::mem::take(&mut state.missing_player_damage_history);
@@ -30500,7 +30874,7 @@ fn reject_legacy_raw_prompt_authority(value: &serde_json::Value) -> Result<(), S
                 })
         {
             return Err(
-                "legacy ExertChoice persistence has no exact attack permission authority".into(),
+                "RESTORE_INCOMPATIBLE_PROMPT_SOURCE: legacy ExertChoice persistence has no exact attack permission authority".into(),
             );
         }
         return Ok(());
@@ -30514,7 +30888,7 @@ fn reject_legacy_raw_prompt_authority(value: &serde_json::Value) -> Result<(), S
         .is_some_and(|source_id| !source_id.is_null());
     if has_raw_source_id {
         return Err(format!(
-            "legacy raw-ID {kind} persistence has no exact source authority"
+            "RESTORE_INCOMPATIBLE_PROMPT_SOURCE: legacy raw-ID {kind} persistence has no exact source authority"
         ));
     }
     Ok(())
@@ -30569,6 +30943,7 @@ impl PersistedGameState {
         // the repair — a legacy save restored through either one would
         // otherwise present an optional or search-found prompt as an ordering.
         state.migrate_restored_replacement_choice_kind();
+        state.migrate_restored_copy_token_blocking_intent();
         crate::game::effects::change_zone::migrate_restored_look_and_split_exile(&mut state);
         if repair_legacy_history {
             crate::game::combat::migrate_restored_entering_block_history(&mut state);
@@ -30582,6 +30957,9 @@ impl PersistedGameState {
         {
             checkpoint.state.settle_older_card_identity();
             checkpoint.state.migrate_restored_replacement_choice_kind();
+            checkpoint
+                .state
+                .migrate_restored_copy_token_blocking_intent();
             crate::game::effects::change_zone::migrate_restored_look_and_split_exile(
                 &mut checkpoint.state,
             );
@@ -30679,6 +31057,7 @@ impl PersistedGameState {
         state.restore_or_refuse_legacy_activation_commitment()?;
         state.restore_legacy_departure_report_incarnations()?;
         crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(&mut state);
+        crate::game::restrictions::restore_or_refuse_legacy_assist_payments(&mut state)?;
         // The recovery checkpoint becomes the game when its payment settles,
         // so it must pass the same repair or refusal.
         if let Some(checkpoint) = state
@@ -30711,6 +31090,9 @@ impl PersistedGameState {
             crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(
                 &mut checkpoint.state,
             );
+            crate::game::restrictions::restore_or_refuse_legacy_assist_payments(
+                &mut checkpoint.state,
+            )?;
         }
         state.rehydrate_recovered_checkpoint_rng();
         crate::game::engine_casting::restore_legacy_cast_timing_routes(&mut state)?;
@@ -30846,6 +31228,33 @@ pub struct ResolutionOptionalPaymentOption {
 /// save whose vote is open is refused ([`reject_legacy_open_vote`]).
 fn default_vote_choice_scope() -> super::ability::VoterScope {
     super::ability::VoterScope::AllPlayers
+}
+
+/// CR 608.2c: the standing bid of an open life auction. It outlives its bidder
+/// if that player leaves the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HighBid {
+    pub bidder: PlayerId,
+    pub amount: u32,
+}
+
+/// CR 608.2c: an open life auction as one value: every field of
+/// `WaitingFor::AuctionBid` except the derived `raise`. A bid and a departure
+/// advance this value, and the election of a substitute for a departed opener
+/// suspends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuctionRound {
+    /// The player deciding now. CR 800.4g: at the opening this can be a
+    /// substitute for a departed controller, who still holds the opening bid.
+    pub player: PlayerId,
+    /// `None` until the controller's chosen opening is made.
+    pub high: Option<HighBid>,
+    /// Players who have not answered the standing bid, in turn order.
+    pub outstanding: Vec<PlayerId>,
+    /// Everyone still in the bidding, in turn order from the last raise.
+    pub bidders: Vec<PlayerId>,
+    pub controller: PlayerId,
+    pub source_id: ObjectId,
 }
 
 /// CR 701.38: The round an open vote carries, as one value: every field of
@@ -31165,8 +31574,8 @@ impl CastOpponentChoicePurpose {
     }
 }
 
-/// CR 508.4 + CR 508.7: why `WaitingFor::EntryAttackTargetChoice` asks for a
-/// destination; the purpose decides how the answer is consumed.
+/// CR 508.1d + CR 508.4 + CR 508.7: why `WaitingFor::EntryAttackTargetChoice` asks
+/// for a destination; the purpose decides how the answer is consumed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum AttackTargetChoicePurpose {
@@ -31177,6 +31586,9 @@ pub enum AttackTargetChoicePurpose {
     /// CR 508.7: an attacking creature whose attacked player or permanent is
     /// reselected; the creature stays attacking.
     Reselect,
+    /// CR 508.1d: the player a token added to the creation must attack if able,
+    /// among those the creating instruction names; it isn't attacking yet.
+    MustAttack,
 }
 
 impl AttackTargetChoicePurpose {
@@ -31226,10 +31638,140 @@ pub enum NamedChoicePurpose {
     PerPlayerChoiceOrder,
 }
 
+/// CR 701.20a: what answering a [`WaitingFor::RevealChoice`] does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RevealChoicePurpose {
+    /// Every other prompt: a pick among cards already revealed or looked at
+    /// (Duress), or a reveal land's optional reveal (Port Town). Default,
+    /// omitted on the wire.
+    #[default]
+    PickFromRevealed,
+    /// The selection is the reveal: nothing is shown until it is answered
+    /// (Blackmail, Metalworker).
+    SelectCardsToReveal,
+}
+
+impl RevealChoicePurpose {
+    fn is_pick_from_revealed(&self) -> bool {
+        matches!(self, Self::PickFromRevealed)
+    }
+
+    /// CR 701.20a + CR 107.1c: whether the selected cards are the ones revealed.
+    /// An any-number selection always is, whatever the purpose says: a prompt
+    /// saved before the field existed reads back with the default purpose.
+    pub fn selection_is_the_reveal(
+        self,
+        cardinality: super::ability::ObjectSelectionCardinality,
+    ) -> bool {
+        match cardinality {
+            super::ability::ObjectSelectionCardinality::AnyNumber => true,
+            super::ability::ObjectSelectionCardinality::Exactly { .. } => match self {
+                Self::PickFromRevealed => false,
+                Self::SelectCardsToReveal => true,
+            },
+        }
+    }
+}
+
 /// CR 702.21a + CR 118.12a: Re-exported from the AST so the parser and the
 /// engine share one definition of the payment origin. See
 /// `phase_ast::types::ability::UnlessPaymentKind`.
 pub use crate::types::ability::UnlessPaymentKind;
+
+/// CR 700.2a-b: Why a mode of a modal spell or ability cannot be chosen at a
+/// `ModeChoice` or `AbilityModeChoice` prompt.
+///
+/// Variant order defines deterministic precedence when a mode fails multiple
+/// checks: `AlreadyChosen` precedes `NoLegalTarget`, which precedes
+/// `Unavailable`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ModeUnavailableReason {
+    /// CR 700.2: Excluded by a "that hasn't been chosen" constraint
+    /// (`NoRepeatThisTurn` / `NoRepeatThisGame`) because this source already
+    /// chose the mode within that window.
+    AlreadyChosen,
+    /// CR 700.2a-b + CR 115.1: Excluded because its targeting requirements have
+    /// no legal target assignment in the current game state.
+    NoLegalTarget,
+    /// CR 700.2a-b: Excluded because target legality could not be proved legal
+    /// at prompt construction time without proving target absence specifically.
+    /// Also the reason for a mode restored from a save that recorded no reason.
+    Unavailable,
+}
+
+/// CR 700.2a-b: A mode index that cannot be chosen at a modal prompt, paired
+/// with the single engine-authoritative reason why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct UnavailableMode {
+    pub index: usize,
+    pub reason: ModeUnavailableReason,
+}
+
+impl UnavailableMode {
+    pub const fn already_chosen(index: usize) -> Self {
+        Self {
+            index,
+            reason: ModeUnavailableReason::AlreadyChosen,
+        }
+    }
+
+    pub const fn no_legal_target(index: usize) -> Self {
+        Self {
+            index,
+            reason: ModeUnavailableReason::NoLegalTarget,
+        }
+    }
+
+    pub const fn unavailable(index: usize) -> Self {
+        Self {
+            index,
+            reason: ModeUnavailableReason::Unavailable,
+        }
+    }
+
+    pub fn contains_index(modes: &[Self], index: usize) -> bool {
+        modes.iter().any(|mode| mode.index == index)
+    }
+
+    pub fn reason_for(modes: &[Self], index: usize) -> Option<ModeUnavailableReason> {
+        modes
+            .iter()
+            .find(|mode| mode.index == index)
+            .map(|mode| mode.reason)
+    }
+
+    /// Sort ascending by `(index, reason)` and keep the highest-precedence
+    /// reason for each unique mode index (`AlreadyChosen` < `NoLegalTarget` <
+    /// `Unavailable`).
+    pub fn normalize(modes: &mut Vec<Self>) {
+        modes.sort_unstable();
+        modes.dedup_by_key(|mode| mode.index);
+    }
+}
+
+/// Decodes a modal prompt's `unavailable_modes`, including the bare mode
+/// indices in saves written before each entry carried a reason. Such an index
+/// stays excluded as [`ModeUnavailableReason::Unavailable`], because the save
+/// does not record why.
+fn deserialize_unavailable_modes<'de, D>(deserializer: D) -> Result<Vec<UnavailableMode>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum SavedMode {
+        Current(UnavailableMode),
+        BareIndex(usize),
+    }
+
+    Ok(Vec::<SavedMode>::deserialize(deserializer)?
+        .into_iter()
+        .map(|mode| match mode {
+            SavedMode::Current(mode) => mode,
+            SavedMode::BareIndex(index) => UnavailableMode::unavailable(index),
+        })
+        .collect())
+}
 
 // clippy::large_enum_variant: Intentional. `WaitingFor` is stored inline in
 // `GameState`; the stack budget that matters is the `GameState` ceiling in
@@ -31279,7 +31821,8 @@ pub enum WaitingFor {
     },
     /// CR 508.4 / CR 508.7: choose a defending player, planeswalker, or battle
     /// for a creature that entered the battlefield attacking during resolution,
-    /// or that is having its attacked player or permanent reselected (`purpose`).
+    /// or that is having its attacked player or permanent reselected; CR 508.1d:
+    /// or the player an entered token must attack if able (`purpose`).
     EntryAttackTargetChoice {
         player: PlayerId,
         object_id: ObjectId,
@@ -32164,6 +32707,14 @@ pub enum WaitingFor {
             skip_serializing_if = "super::ability::ObjectSelectionCardinality::is_single"
         )]
         cardinality: super::ability::ObjectSelectionCardinality,
+        /// CR 701.20a: whether answering a mandatory selection reveals the
+        /// selected cards. Read it through
+        /// [`RevealChoicePurpose::selection_is_the_reveal`].
+        #[serde(
+            default,
+            skip_serializing_if = "RevealChoicePurpose::is_pick_from_revealed"
+        )]
+        purpose: RevealChoicePurpose,
         /// CR 605.3b: the activated mana ability this reveal belongs to, when the
         /// choice is part of a mana ability's immediate resolution (Metalworker).
         /// Its production resumes from this record once the selection is made.
@@ -32808,10 +33359,15 @@ pub enum WaitingFor {
         player: PlayerId,
         modal: ModalChoice,
         pending_cast: Box<PendingCast>,
-        /// Mode indices unavailable due to NoRepeat constraints or unsatisfied
-        /// targeting requirements (CR 700.2a-b). Mirrors `AbilityModeChoice`.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        unavailable_modes: Vec<usize>,
+        /// Modes that cannot be chosen and the engine-authoritative reason why
+        /// (CR 700.2 / CR 700.2a: repeat constraints or unsatisfied targeting
+        /// requirements). Mirrors `AbilityModeChoice`.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deserialize_unavailable_modes"
+        )]
+        unavailable_modes: Vec<UnavailableMode>,
     },
     /// Player must choose which cards to discard down to maximum hand size (cleanup step).
     DiscardToHandSize {
@@ -32954,9 +33510,9 @@ pub enum WaitingFor {
         resolution_additional_cost: Option<ManaCost>,
     },
     /// CR 118.9: Player chooses between paying the spell's printed mana cost
-    /// and paying a keyword-granted alternative mana cost. Only presented when
-    /// both costs are affordable (and, for Bestow, a legal Aura target exists
-    /// per CR 702.103a + CR 303.4a). The `keyword` axis disambiguates the
+    /// and paying a keyword-granted alternative mana cost. For a cast at priority,
+    /// only presented when both costs are affordable (and, for Bestow, a legal
+    /// Aura target exists per CR 702.103a + CR 303.4a). The `keyword` axis disambiguates the
     /// post-payment semantics; the prompt shape is uniform per CR 118.9 ("you
     /// may pay [cost] rather than this spell's mana cost").
     ///
@@ -32969,6 +33525,12 @@ pub enum WaitingFor {
     ///   every "target" in the spell's text to "each" (CR 702.96b-c).
     /// - `Bestow` (CR 702.103a) — substitutes the bestow cost and turns the
     ///   spell into an Aura with enchant creature (CR 702.103b).
+    /// - `Prototype` (CR 719.3) — not an alternative cost: the player chooses
+    ///   whether to cast the card as a prototyped spell. A cast made during a
+    ///   resolution (CR 608.2g) also opens this prompt, when both forms may be
+    ///   cast; that prompt can be cancelled. There `normal_cost` and
+    ///   `alternative_cost` are the mana costs of the two forms, and
+    ///   `resolution_cost` says what the effect charges for the spell.
     AlternativeCastChoice {
         player: PlayerId,
         object_id: ObjectId,
@@ -33003,6 +33565,11 @@ pub enum WaitingFor {
         /// wording. The frontend localizes this descriptor.
         #[serde(default)]
         alternative_additional_cost_description: Option<AlternativeAdditionalCostDescription>,
+        /// CR 118.9 + CR 608.2g: how a cast made during a resolution is paid
+        /// for, whichever form is chosen. `None` for a cast at priority, where
+        /// each cost above is what that choice costs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution_cost: Option<crate::types::ability::ResolutionCastCost>,
     },
     /// CR 702.140c + CR 731.2a: As a mutating creature spell resolves with a
     /// legal target, the spell's controller chooses whether the spell is put on
@@ -33097,10 +33664,15 @@ pub enum WaitingFor {
         /// selection builds the `PendingCast`.
         #[serde(default, skip_serializing_if = "CastPaymentMode::is_auto")]
         activation_payment_mode: CastPaymentMode,
-        /// Mode indices unavailable due to NoRepeatThisTurn/NoRepeatThisGame constraints.
-        /// CR 700.2: Engine computes which modes have been previously chosen; frontend uses this to disable them.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        unavailable_modes: Vec<usize>,
+        /// Modes that cannot be chosen and the engine-authoritative reason why
+        /// (CR 700.2 / CR 700.2a-b: repeat constraints or unsatisfied targeting
+        /// requirements). Mirrors `ModeChoice`.
+        #[serde(
+            default,
+            skip_serializing_if = "Vec::is_empty",
+            deserialize_with = "deserialize_unavailable_modes"
+        )]
+        unavailable_modes: Vec<UnavailableMode>,
     },
     /// CR 608.2d: Player must choose whether to perform an optional effect ("You may X").
     OptionalEffectChoice {
@@ -33684,6 +34256,10 @@ pub enum WaitingFor {
         /// picks who makes the remaining labels. `None` for every other choice.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suspended_vote: Option<Box<VoteRoundState>>,
+        /// CR 800.4g: the auction a `SubstituteChooser` choice suspended while the
+        /// elector picks who makes a departed controller's opening bid.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suspended_auction: Option<Box<AuctionRound>>,
     },
     /// CR 601.2c + CR 115.1: A spell with an "of an opponent's choice" target slot
     /// is being cast in a multiplayer game; the controller (`player`) chooses
@@ -33734,6 +34310,18 @@ pub enum WaitingFor {
     PhysicalContest {
         contest: Box<crate::types::contest::ContestState>,
         /// The resolving ability's source, for the settled `EffectResolved` event.
+        source_id: ObjectId,
+    },
+    /// CR 608.2c + CR 608.2d: a player opens, tops or declines a life auction.
+    /// The fields other than `raise` are the `AuctionRound` they come from.
+    AuctionBid {
+        player: PlayerId,
+        high: Option<HighBid>,
+        /// The legal bids. `None` when the standing bid cannot be topped.
+        raise: Option<crate::types::ability::FreeEntry>,
+        outstanding: Vec<PlayerId>,
+        bidders: Vec<PlayerId>,
+        controller: PlayerId,
         source_id: ObjectId,
     },
     /// CR 701.38: A player is voting on the listed choices. After this player
@@ -35495,6 +36083,7 @@ impl WaitingFor {
             WaitingFor::ChooseAnnouncingOpponent { .. } => "ChooseAnnouncingOpponent",
             WaitingFor::ClashCardPlacement { .. } => "ClashCardPlacement",
             WaitingFor::PhysicalContest { .. } => "PhysicalContest",
+            WaitingFor::AuctionBid { .. } => "AuctionBid",
             WaitingFor::VoteChoice { .. } => "VoteChoice",
             WaitingFor::SeparatePilesChooseOpponent { .. } => "SeparatePilesChooseOpponent",
             WaitingFor::SeparatePilesPartition { .. } => "SeparatePilesPartition",
@@ -35659,6 +36248,7 @@ impl WaitingFor {
             | WaitingFor::RepeatDecision { player, .. }
             | WaitingFor::TopOrBottomChoice { player, .. }
             | WaitingFor::PopulateChoice { player, .. }
+            | WaitingFor::AuctionBid { player, .. }
             | WaitingFor::ClashChooseOpponent { player, .. }
             | WaitingFor::ChooseFromZoneOpponentChooser { player, .. }
             | WaitingFor::ChooseAnnouncingOpponent { player, .. }
@@ -35960,6 +36550,7 @@ impl WaitingFor {
             | WaitingFor::ChooseAnnouncingOpponent { .. }
             | WaitingFor::ClashCardPlacement { .. }
             | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::VoteChoice { .. }
             | WaitingFor::SeparatePilesChooseOpponent { .. }
             | WaitingFor::SeparatePilesPartition { .. }
@@ -36250,6 +36841,7 @@ impl WaitingFor {
             | WaitingFor::ChooseAnnouncingOpponent { .. }
             | WaitingFor::ClashCardPlacement { .. }
             | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::VoteChoice { .. }
             | WaitingFor::SeparatePilesChooseOpponent { .. }
             | WaitingFor::SeparatePilesPartition { .. }
@@ -36476,6 +37068,7 @@ impl WaitingFor {
             | WaitingFor::ChooseAnnouncingOpponent { .. }
             | WaitingFor::ClashCardPlacement { .. }
             | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::VoteChoice { .. }
             | WaitingFor::SeparatePilesChooseOpponent { .. }
             | WaitingFor::SeparatePilesPartition { .. }
@@ -38123,9 +38716,9 @@ fn layers_read_current_step_unknown() -> bool {
 /// the graveyard) is INTENTIONALLY NOT indexed. A source's arrival in or
 /// departure from a zone its own `active_zones` declares NOW marks `layers_dirty`
 /// (#10400, via `zones::move_to_zone` and `zones::move_to_library_at_index` →
-/// `static_layer_dependency_for_zone_transition`), but indexing the arm remains a
-/// separate optimization with no measured need, so it keeps its live
-/// `state.objects` scan in `for_each_static_effect_source`.
+/// `static_layer_dependency_for_zone_transition`), but the arm is not part of this
+/// index: `for_each_static_effect_source` finds its sources among
+/// `ObjectMap::walk_candidates`.
 ///
 /// Backed by `im::Vector` so `GameState::clone()` stays O(1) structural share
 /// (and `GameState: Send` is preserved — no `Rc`). Rebuilt at the TOP of
@@ -38428,6 +39021,8 @@ pub struct TokenCopySettlement {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiminalEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
     pub object: LiminalEntrant,
     pub name: String,
     pub source_id: ObjectId,
@@ -39324,7 +39919,10 @@ pub fn record_captured_onsets_json(json: &str) -> String {
 }
 
 /// CR 608.2h + CR 400.7: a producing departure names the incarnation whose
-/// snapshot is read. A reveal observation reads the live object by its id.
+/// snapshot is read. An observation (a revealed hand, a population selected before
+/// the instruction that affects it) names the incarnation observed: tracked-set
+/// characteristic reads use the live object, and a batch damage source that has
+/// since left reads that incarnation's exit snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrackedMemberOrigin {
     /// CR 701.20b: None observes the live object without moving it.
@@ -39615,6 +40213,17 @@ pub enum StoredFaceCleanupRules {
     StaysInStoredFace,
 }
 
+/// Whether a "Solved" triggered ability of an unsolved Case triggers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SolvedTriggerRules {
+    /// CR 702.169c: such an ability triggers only if its Case is solved.
+    #[default]
+    OnlyWhileSolved,
+    /// As games were played before replay format version 22: it triggers whether or not its Case
+    /// is solved.
+    AlsoWhileUnsolved,
+}
+
 /// Whose spellbook and "To solve" condition a copied or granted ability uses. The Oracle text of
 /// the ability holds neither.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -39675,7 +40284,7 @@ fn without_client_unread_journals<T>(serialize: impl FnOnce() -> T) -> T {
     serialize()
 }
 
-fn omit_client_unread<T: ?Sized>(_: &T) -> bool {
+pub(crate) fn omit_client_unread<T: ?Sized>(_: &T) -> bool {
     OMIT_CLIENT_UNREAD_JOURNALS.get()
 }
 
@@ -40705,6 +41314,11 @@ declare_game_state! {
     #[serde(default)]
     pub turn_direction: TurnDirection,
 
+    /// CR 500.8 + CR 611.2a: the added combat that has actually begun.
+    /// Selecting a schedule entry can still lead to a replacement or skip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_added_combat: Option<ExtraPhaseId>,
+
     /// CR 508.1c + CR 506.1: When the current combat phase was scheduled with an
     /// attacker restriction (Last Night Together / Bumi), only creatures matching
     /// this filter may be declared as attackers. Set on entering that
@@ -40821,10 +41435,10 @@ declare_game_state! {
     #[serde(default)]
     pub debug_permitted: BTreeSet<PlayerId>,
 
-    /// CR 500.5 debug carve-out: players whose `Mana(_)` axes in `unbounded_resources`
+    /// CR 500.5 debug carve-out: players whose `Mana` axes in `unbounded_resources`
     /// come from the developer `DebugAction::SetInfiniteMana` toggle, NOT a detected/accepted
     /// loop. Their unspent mana is EXEMPT from the CR 500.5 end-of-step empty (a documented
-    /// debug-only departure); a loop-backed `Mana(_)` axis (absent from this set) drains and
+    /// debug-only departure); a loop-backed `Mana` axis (absent from this set) drains and
     /// de-realizes at the boundary. Written ONLY by `SetInfiniteMana` (insert on enable, remove
     /// on disable). INTENTIONALLY EXCLUDED from `PartialEq`, `normalize_for_loop`, and
     /// `loop_fingerprint` (same family as `unbounded_resources`): debug/annotation state, not
@@ -40836,7 +41450,7 @@ declare_game_state! {
     /// the engine-authoritative source for the `∞` HUD projection (`derive_views`)
     /// and the byte-preserved infinite-mana refill gate. The infinite-mana
     /// debug toggle (`DebugAction::SetInfiniteMana`) is one producer: it records
-    /// the six `ResourceAxis::Mana(_)` axes (`INFINITE_MANA_AXES`) for the player,
+    /// the six `ResourceAxis::Mana` axes of the player's own pool (`infinite_mana_axes`),
     /// which the `mana_payment::refill_infinite_mana` top-up reads. Written ONLY through
     /// `mark_unbounded_loop` (the sole write authority) and cleared through
     /// `clear_unbounded_loop` (whole-player) and `clear_unbounded_loop_keeping_mana` (a producer's).
@@ -40998,6 +41612,11 @@ declare_game_state! {
     /// `game_record`, and no viewer receives it.
     #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
     pub damage_tally: DisplayOnly<Option<Arc<super::game_record::DamageTally>>>,
+    /// What has brought each player closer to a loss since the last check for one; `None` until
+    /// that check in a game saved before these notes existed. Written only by
+    /// `game::game_record`. Display-only like `game_record`, and no viewer receives it.
+    #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+    pub loss_notes: DisplayOnly<Option<Arc<super::game_record::LossNotes>>>,
     #[serde(default = "default_game_number")]
     pub game_number: u8,
     #[serde(default)]
@@ -42019,25 +42638,13 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chosen_counter_kind_this_resolution: Option<CounterType>,
 
-    /// CR 608.2d: the colour a PERSISTING chooser bound during the current
-    /// resolution. Separate from `last_named_choice` (set for every named choice,
-    /// persisting or not, and not resolution-scoped) and from the source's
-    /// `ChosenAttribute::Color` history (which CR 607.2d readers own).
-    ///
-    /// Written only on the exact-object binding path, so a `persist: false`
-    /// printed `Choose a color.` — the F1 class — still writes nothing and
-    /// still resolves to a no-op. That gate is what keeps F1 out of this change.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chosen_color_this_resolution: Option<crate::types::mana::ManaColor>,
-
     /// CR 105.4 + CR 608.2c: the colour the current resolution's most recent
     /// colour choice named, persisting or not ("Choose a color. … a creature
     /// of that color"). Unlike last_named_choice, a later choice of another
     /// kind (a number, a player) doesn't overwrite it, and a parked
-    /// continuation doesn't clear it; unlike chosen_color_this_resolution,
-    /// a non-persisting chooser writes it, so its readers are only those that
-    /// name "that color" within the same resolution. Cleared at every
-    /// top-level resolution.
+    /// continuation doesn't clear it. Its readers are those that name "that
+    /// color" within the same resolution and `choose::resolution_chosen_color`.
+    /// Cleared at every top-level resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub named_color_this_resolution: Option<crate::types::mana::ManaColor>,
 
@@ -42164,6 +42771,10 @@ declare_game_state! {
     /// game is set up; anything but the default only while an older recording replays.
     #[serde(skip)]
     pub stored_face_cleanup_rules: StoredFaceCleanupRules,
+    /// Whether a "Solved" triggered ability of an unsolved Case triggers. Fixed when the game is
+    /// set up; anything but the default only while an older recording replays.
+    #[serde(skip)]
+    pub solved_trigger_rules: SolvedTriggerRules,
 
     /// CR 400.11: the sealed booster products this game can open packs from.
     /// Populated only when some card in the game carries
@@ -42863,7 +43474,9 @@ declare_game_state! {
     /// existed on the stack (`stack::record_departed_stack_spell`) — keyed by storage id,
     /// then the incarnation the spell had on the stack. Consulted by
     /// `targeting::triggering_spell` / `copy_spell::copy_source_entry` once a
-    /// spell-cast trigger's spell has left the stack. Cleared at step transitions by
+    /// spell-cast trigger's spell has left the stack, and by
+    /// `stack::stack_spell_casting_variant` while a countered spell's card is still
+    /// moving. Cleared at step transitions by
     /// `clear_departed_stack_records`, with its ability siblings
     /// `departed_activated_abilities` and `departed_triggered_abilities`.
     #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_hash_map")]
@@ -43015,6 +43628,12 @@ declare_game_state! {
     /// to the resolution carrier above it.
     #[serde(skip)]
     pub(crate) mana_subresolution_depth: u32,
+
+    /// CR 605.3b: who follows the later instructions of a mana ability when no player is
+    /// asked. An automatic payment sets it for one synchronous run. A search sets it once
+    /// on its own copy of the game. Never saved, and never part of state equality.
+    #[serde(skip)]
+    pub(crate) unasked_mana_tail: Option<UnaskedManaTail>,
 
     /// Debug-only witness that the trigger-construction finisher ran at most
     /// once per reducer action. The finisher is applied at the outermost handler
@@ -43332,19 +43951,19 @@ pub(crate) enum GameStateDecodeMode {
 pub(crate) struct GameStateDecode;
 
 const LEGACY_EXPLOIT_EVENT_EVIDENCE_ERROR: &str =
-    "CreatureExploited snapshot lacks authoritative victim record; restore a save that contains the exploit departure record";
+    "RESTORE_INCOMPATIBLE_EXPLOIT_EVIDENCE: CreatureExploited snapshot lacks authoritative victim record; restore a save that contains the exploit departure record";
 
 const LEGACY_SPELLS_CAST_LAST_TURN_ERROR: &str =
-    "legacy spells_cast_last_turn snapshot cannot say which player cast the spells of the previous turn; restore a save taken after a turn in which no spell was cast";
+    "RESTORE_INCOMPATIBLE_SPELLS_CAST_LAST_TURN: legacy spells_cast_last_turn snapshot cannot say which player cast the spells of the previous turn; restore a save taken after a turn in which no spell was cast";
 
 const LEGACY_DEFERRED_SPELL_DELIVERY_ERROR: &str =
-    "legacy deferred_spell_delivery snapshot cannot prove which on-resolution hooks already ran; restore a save taken after the spell's free-cast window closed";
+    "RESTORE_INCOMPATIBLE_DEFERRED_SPELL_DELIVERY: legacy deferred_spell_delivery snapshot cannot prove which on-resolution hooks already ran; restore a save taken after the spell's free-cast window closed";
 
 pub(crate) const LEGACY_OPEN_VOTE_ERROR: &str =
-    "legacy open vote snapshot does not record who votes, what may be voted for, or whose ballot is being carried out; restore a save taken before the vote began or after it finished";
+    "RESTORE_INCOMPATIBLE_OPEN_VOTE: legacy open vote snapshot does not record who votes, what may be voted for, or whose ballot is being carried out; restore a save taken before the vote began or after it finished";
 
 const LEGACY_DEFERRED_RANDOM_DISCARD_COST_ERROR: &str =
-    "legacy deferred_random_discard_cost snapshot owes a random discard this build cannot read; restore a save taken outside the spell's or ability's cost payment";
+    "RESTORE_INCOMPATIBLE_RANDOM_DISCARD_COST: legacy deferred_random_discard_cost snapshot owes a random discard this build cannot read; restore a save taken outside the spell's or ability's cost payment";
 
 pub const LEGACY_PENDING_SHORTCUT_TAKE_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_PENDING_SHORTCUT_TAKE: This saved game was made by an earlier version of the game after a loop shortcut was accepted and before its repetitions were carried out, so it cannot be continued as the rules require. Restore a save from before the shortcut was accepted or from after its repetitions were carried out.";
 
@@ -43410,7 +44029,7 @@ pub fn restore_trigger_limits(value: &mut Value) -> Result<(), String> {
         if let Ok(def) = <TriggerDefinition as Deserialize>::deserialize(&*value) {
             if has_legacy_graveyard_trigger_limit(&def) {
                 return Err(
-                    "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
+                    "RESTORE_INCOMPATIBLE_GRAVEYARD_TRIGGER_LIMIT: incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
                         .into(),
                 );
             }
@@ -43780,7 +44399,7 @@ fn migrate_legacy_spell_cost_elections(value: &mut serde_json::Value) -> Result<
                     })
             {
                 return Err(
-                    "Legacy cost choice has no alternative-vs-additional declaration authority"
+                    "RESTORE_INCOMPATIBLE_COST_CHOICE: Legacy cost choice has no alternative-vs-additional declaration authority"
                         .into(),
                 );
             }
@@ -44472,7 +45091,7 @@ fn migrate_legacy_graveyard_paid_cast_cleanup(value: &mut serde_json::Value) -> 
                 );
             }
             let receipt = receipts.get(&instance).cloned().ok_or_else(|| {
-                "legacy paid resolution cast offer has delayed triggers without provenance receipts"
+                "RESTORE_INCOMPATIBLE_PAID_CAST_OFFER: legacy paid resolution cast offer has delayed triggers without provenance receipts"
                     .to_string()
             })?;
             delayed_trigger_receipts.push(receipt);
@@ -45242,6 +45861,7 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::PopulateChoice { .. }
         | WaitingFor::ClashCardPlacement { .. }
         | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::AuctionBid { .. }
         | WaitingFor::VoteChoice { .. }
         | WaitingFor::SeparatePilesChooseOpponent { .. }
         | WaitingFor::SeparatePilesPartition { .. }
@@ -45303,7 +45923,7 @@ fn validate_restored_attack_authority(
     map_present: bool,
     departure_targets_present: &[bool],
 ) -> Result<(), String> {
-    const ERROR: &str = "persisted game lacks coherent exact attack authority";
+    const ERROR: &str = "RESTORE_INCOMPATIBLE_ATTACK_AUTHORITY: persisted game lacks coherent exact attack authority";
     if !crate::game::combat::combat_attack_authority_is_coherent(state)
         || state.combat.as_ref().is_some_and(|combat| {
             combat.attacked_permanents.keys().any(|id| {
@@ -46046,7 +46666,7 @@ fn validate_serialized_tap_x_payments(value: &serde_json::Value) -> Result<(), S
                         }
                         None if !data["kind"]["mode"].is_object() => {
                             return Err(format!(
-                                "{path}: tap prompt has no selection `mode` (pre-mode wire shape)"
+                                "RESTORE_INCOMPATIBLE_TAP_SELECTION_MODE: {path}: tap prompt has no selection `mode` (pre-mode wire shape)"
                             ));
                         }
                         _ => {}
@@ -46171,7 +46791,7 @@ impl GameStateDecode {
                             .any(|entry| observes(&entry.definition))
                             || obj.base_trigger_definitions.iter().any(observes)
                     }) {
-                        return Err(format!("incompatible life change: cannot determine first {mode:?} event for player {}", player.0));
+                        return Err(format!("RESTORE_INCOMPATIBLE_LIFE_CHANGE_HISTORY: incompatible life change: cannot determine first {mode:?} event for player {}", player.0));
                     }
                     continue;
                 }
@@ -46458,7 +47078,7 @@ impl GameStateDecode {
             for (&player, &level) in &state.ring_level {
                 if level >= crate::game::effects::ring::RING_LEVEL_CAP {
                     return Err(format!(
-                        "save predates the Ring temptation count and has Ring level {level} \
+                        "RESTORE_INCOMPATIBLE_RING_TEMPTATION: save predates the Ring temptation count and has Ring level {level} \
                          for player {}; the number of completed temptations is unknown",
                         player.0
                     ));
@@ -48169,6 +48789,9 @@ pub(crate) struct DamageBatchLedger {
     /// original choices (`replacement::redirect_damage_event`), for the batch to replace with
     /// its other portions.
     pub(crate) split_portions: Option<Vec<crate::types::ability::SplitDamagePortion>>,
+    /// Display attribution only: a residual or pooled origins, not merely
+    /// a redirected child or a schedule that gathers lifelink.
+    pub(crate) damage_partition: crate::types::ability::DamageBatchSplit,
 }
 
 /// Who owns a player-counter or energy change (on its own or nested under a
@@ -48983,6 +49606,11 @@ impl GameState {
                 return Some(*player);
             }
         }
+        self.triggered_mana_announcement_recipient()
+    }
+
+    /// The caster whose payment a paused triggered mana ability returns to.
+    fn triggered_mana_announcement_recipient(&self) -> Option<PlayerId> {
         // CR 605.4a + CR 601.2i: a triggered mana ability that paused
         // mid-payment of a cast/activation. Only the three readiness-aware
         // prompts are classified; `RepeatDecision` / `ReplacementChoice` and
@@ -49030,8 +49658,9 @@ impl GameState {
     /// external `GameState::pending_cast`: the `ManaPayment` family, Assist
     /// (CR 702.132a), `DistributeAmong` (CR 601.2d), a nested mana ability's
     /// continuation prompt whose activation returns to the cast's payment
-    /// (CR 601.2g + CR 605.3b), or a mana ability's paused cost parked in a
-    /// typed root whose activation chain returns to that payment.
+    /// (CR 601.2g + CR 605.3b), a triggered mana ability's prompt that returns
+    /// to it, or a mana ability's paused cost parked in a typed root whose
+    /// activation chain returns to that payment.
     fn prompt_continues_external_pending_cast(&self) -> bool {
         self.waiting_for.has_pending_cast()
             || matches!(
@@ -49044,6 +49673,11 @@ impl GameState {
                 .waiting_for
                 .continued_mana_ability()
                 .is_some_and(PendingManaAbility::resumes_pending_cast)
+            // CR 605.4a + CR 608.2g: the mana prompt's chooser can differ
+            // from the caster whose resolution permission still owns payment.
+            || self.pending_cast.as_deref().is_some_and(|pending| {
+                self.triggered_mana_announcement_recipient() == Some(pending.ability.controller)
+            })
             || (self.cost_root_child_prompt_open() && self.parked_mana_cost_resumes_pending_cast())
     }
 
@@ -50881,8 +51515,9 @@ impl GameState {
     /// CR 608.2c + CR 608.2e + CR 101.4 + CR 118.12a: make the continuation
     /// directly below the active paused drain that drain's active child, as
     /// `ResolutionStack::promote_ability_continuation_after_post_replacement_draw`
-    /// does — unless it sits below a parked counter-cost root's replacement
-    /// subtree. A continuation below the root's boundary is outer work (a later
+    /// does — unless it sits below the subtree of a parked counter-cost root, or of a
+    /// mana ability whose later instructions are still being followed. A continuation
+    /// below the root's boundary is outer work (a later
     /// seat's "unless" choice of a resolving ability, say), and outer work never
     /// rises above the root's subtree: it stays where it is, and the drain retires
     /// as the top. The stack is `[.., continuation, drain]` here, so the
@@ -50894,10 +51529,8 @@ impl GameState {
         let continuation_is_outer = self
             .pending_cost_move_resume
             .as_ref()
-            .and_then(PendingCostMoveResume::paused_counter_removal)
-            .is_some_and(|paused| {
-                self.resolution_stack.len() < paused.replacement_subtree.resolution_depth + 2
-            });
+            .and_then(PendingCostMoveResume::parked_subtree)
+            .is_some_and(|subtree| self.resolution_stack.len() < subtree.resolution_depth + 2);
         if continuation_is_outer {
             return Ok(false);
         }
@@ -52351,15 +52984,16 @@ impl GameState {
     }
 
     /// CR 702.66a: A graveyard card the caster may still select to pay generic
-    /// mana: fuel for the pending spell and not already selected.
+    /// mana without consuming a card required for another cost (CR 118.3).
     pub fn is_delve_selectable(&self, player: PlayerId, object_id: ObjectId) -> bool {
         match self.pending_cast.as_ref() {
             Some(pending) => {
                 self.is_delve_fuel_for(player, pending.object_id, object_id)
-                    && !pending.delved_cards.contains(&object_id)
-                    // CR 118.3: a card held for this cast's exile cost can't
-                    // also pay its generic mana.
-                    && !pending.holds_deferred_exile(object_id)
+                    && !pending.reserved_for_zone_move(object_id)
+                    && (pending.unpaid_spell_costs.is_empty()
+                        || crate::game::casting_costs::can_delve_beside_queue(
+                            self, player, pending, object_id,
+                        ))
             }
             None => self
                 .objects
@@ -52958,6 +53592,9 @@ impl GameState {
         if command.unit.pip_id.0 == 0 {
             return Err(ResolvedManaReplayInvariantError::UnstampedManaPip);
         }
+        let source = (!command.unit.is_convoke_payment())
+            .then(|| crate::game::casting::current_mana_source(self, command.unit.source_id))
+            .flatten();
         let player = self
             .players
             .iter_mut()
@@ -52970,7 +53607,9 @@ impl GameState {
                 command.unit.pip_id,
             ));
         }
-        player.mana_pool.insert_journaled(command.unit.clone());
+        player
+            .mana_pool
+            .insert_journaled(command.unit.clone(), source);
         self.advance_pip_high_water(command.unit.pip_id)
     }
 
@@ -53225,6 +53864,13 @@ impl GameState {
     /// record.
     pub(crate) fn reset_resolved_rules_journal(&mut self) {
         self.resolved_rules_journal = Default::default();
+        self.mark_mana_pools_unverified();
+    }
+
+    /// CR 106.4 + CR 118.3a: the journal no longer vouches for any live pool's
+    /// pips, so every pool is marked unverified and the next payment entry
+    /// (`restamp_pool_pip_ids`) re-journals each retained unit's producer.
+    pub(crate) fn mark_mana_pools_unverified(&mut self) {
         for player in &mut self.players {
             player.mana_pool.mark_unverified();
         }
@@ -53810,7 +54456,7 @@ impl GameState {
         let tail = &pending.chain;
         let ambiguous = || {
             PersistedRestoreError::InvalidPerPlayerChoice(
-                "cannot identify the payment for a paused sacrifice".into(),
+                "RESTORE_INCOMPATIBLE_SACRIFICE_PAYMENT: cannot identify the payment for a paused sacrifice".into(),
             )
         };
         let rebuilt;
@@ -54278,6 +54924,7 @@ impl GameState {
             last_granted_extra_turn_ids: Vec::new(),
             current_extra_turn: None,
             turn_direction: TurnDirection::Normal,
+            current_added_combat: None,
             current_combat_attacker_restriction: None,
             current_combat_attacker_restriction_source: None,
             seat_order,
@@ -54300,6 +54947,7 @@ impl GameState {
             match_forfeit_result: None,
             game_record: Default::default(),
             damage_tally: DisplayOnly::new(Some(Arc::default())),
+            loss_notes: DisplayOnly::new(Some(Arc::default())),
             game_number: default_game_number(),
             current_starting_player: starting_player,
             next_game_chooser: None,
@@ -54438,7 +55086,6 @@ impl GameState {
             resolving_begin_game_abilities: false,
             last_named_choice: None,
             chosen_counter_kind_this_resolution: None,
-            chosen_color_this_resolution: None,
             named_color_this_resolution: None,
             named_label_this_resolution: None,
             named_card_name_this_resolution: None,
@@ -54455,6 +55102,7 @@ impl GameState {
             card_identity_rules: CardIdentityRules::default(),
             copied_card_data: CopiedCardData::default(),
             stored_face_cleanup_rules: StoredFaceCleanupRules::default(),
+            solved_trigger_rules: SolvedTriggerRules::default(),
             booster_shelf: Arc::new(BoosterShelf::default()),
             booster_pack_pool: None,
             log_player_names: Vec::new(),
@@ -54539,6 +55187,7 @@ impl GameState {
             pending_trigger_construction_priority_recipient: None,
             active_accepted_triggered_mana_node: None,
             mana_subresolution_depth: 0,
+            unasked_mana_tail: None,
             trigger_construction_finisher_ran_this_action: false,
             settle_witness: SettleWitness::default(),
             current_step_targets_hydrated_from_event_context: false,
@@ -56158,7 +56807,6 @@ impl GameState {
         // following PutChosenCounter, so distinct live values must not share a
         // loop pre-filter fingerprint.
         self.chosen_counter_kind_this_resolution.hash(&mut h);
-        self.chosen_color_this_resolution.hash(&mut h);
         self.named_color_this_resolution.hash(&mut h);
         self.named_label_this_resolution.hash(&mut h);
         self.named_card_name_this_resolution.hash(&mut h);
@@ -56280,6 +56928,7 @@ impl GameState {
         clone.next_return_result_occurrence_id = 0;
         clone.active_paid_resolution_offer_tail = None;
         clone.active_auto_tap_row_policy = None;
+        clone.unasked_mana_tail = None;
         // CR 104.4b: pip-id counter is a volatile monotonic field; zero it (like
         // next_object_id) so two otherwise-identical loop states compare equal.
         clone.next_pip_id = 0;
@@ -56445,6 +57094,12 @@ impl GameState {
                     ExtraPhaseId(index as u64 + 1)
                 })
         };
+        clone.current_added_combat = clone.current_added_combat.map(canonical);
+        for effect in clone.transient_continuous_effects.iter_mut() {
+            if let Duration::UntilEndOfAddedCombat { entry: Some(entry) } = &mut effect.duration {
+                *entry = canonical(*entry);
+            }
+        }
         for scheduled in clone.extra_phases.iter_mut() {
             scheduled.id = canonical(scheduled.id);
         }
@@ -59234,6 +59889,7 @@ impl GameState {
             last_granted_extra_turn_ids: _,
             current_extra_turn: _,
             turn_direction: _,
+            current_added_combat: _,
             current_combat_attacker_restriction: _,
             current_combat_attacker_restriction_source: _,
             seat_order: _,
@@ -59269,6 +59925,8 @@ impl GameState {
             game_record: _,
             // Display-only: the game's damage per card. No rule reads it.
             damage_tally: _,
+            // Display-only: what brought each player closer to a loss since the last check.
+            loss_notes: _,
             game_number: _,
             current_starting_player: _,
             next_game_chooser: _,
@@ -59364,7 +60022,6 @@ impl GameState {
             resolving_begin_game_abilities: _,
             last_named_choice: _,
             chosen_counter_kind_this_resolution: _,
-            chosen_color_this_resolution: _,
             named_color_this_resolution: _,
             named_label_this_resolution: _,
             named_card_name_this_resolution: _,
@@ -59381,6 +60038,7 @@ impl GameState {
             card_identity_rules: _,
             copied_card_data: _,
             stored_face_cleanup_rules: _,
+            solved_trigger_rules: _,
             booster_shelf: _,
             booster_pack_pool: _,
             log_player_names: _,
@@ -59442,6 +60100,7 @@ impl GameState {
             pending_trigger_construction_priority_recipient: _,
             active_accepted_triggered_mana_node: _,
             mana_subresolution_depth: _,
+            unasked_mana_tail: _,
             trigger_construction_finisher_ran_this_action: _,
             settle_witness: _,
             current_step_targets_hydrated_from_event_context: _,
@@ -60072,7 +60731,7 @@ impl GameState {
     /// pumps `axes`. The single write authority for `unbounded_resources` —
     /// every producer routes through here, never mutating the map inline. Idempotent
     /// set-union: storing exactly the axes it is given
-    /// (so a mana toggle stores its six `Mana(_)` axes, a drain certificate stores
+    /// (so a mana toggle stores its six `Mana` axes, a drain certificate stores
     /// its `Life`/`DamageDealt` axes) without clobbering axes a prior producer
     /// already recorded for the same controller.
     /// Records each given axis's direction: an axis in `rising` is stored in `unbounded_rising`,
@@ -60151,13 +60810,13 @@ impl GameState {
     }
 
     /// CR 500.5: the step-end clear for a player whose ∞ mana persists
-    /// (`mana_payment::keeps_infinite_mana`) — every loop display goes, and only the `Mana(_)`
-    /// axes stay, the key dropping once none remain.
+    /// (`mana_payment::keeps_infinite_mana`) — every loop display goes, and only the `Mana` axes
+    /// of their own pool stay, the key dropping once none remain.
     pub fn clear_unbounded_loop_keeping_mana(&mut self, controller: PlayerId) {
         self.unbounded_loop_pile.remove(&controller);
         self.unbounded_counter_targets.remove(&controller);
         if let Some(axes) = self.unbounded_resources.get_mut(&controller) {
-            axes.retain(|a| matches!(a, ResourceAxis::Mana(_)));
+            axes.retain(|a| matches!(a, ResourceAxis::Mana(owner, _) if *owner == controller));
             if axes.is_empty() {
                 self.unbounded_resources.remove(&controller);
             }
@@ -60223,7 +60882,26 @@ pub(crate) fn projected_states_equal(a: &GameState, b: &GameState) -> bool {
 /// `objects.len()` and omits the floating shields, so object content and the
 /// live shields are compared here.
 pub(crate) fn same_position(a: &GameState, b: &GameState) -> bool {
+    // CR 104.4b: PartialEq omits transient effects, but which combat
+    // carries a requirement or restriction changes the legal declarations.
+    fn combat_grants(state: &GameState) -> impl Iterator<Item = impl PartialEq + '_> {
+        state
+            .transient_continuous_effects
+            .iter()
+            .filter(|effect| matches!(effect.duration, Duration::UntilEndOfAddedCombat { .. }))
+            .map(|effect| {
+                (
+                    effect.controller,
+                    &effect.duration,
+                    &effect.affected,
+                    &effect.affected_recipient,
+                    &effect.modifications,
+                    &effect.condition,
+                )
+            })
+    }
     a == b
+        && combat_grants(a).eq(combat_grants(b))
         && a.stack_trigger_firings == b.stack_trigger_firings
         && objects_content_eq(&a.objects, &b.objects)
         && pending_shields_loop_eq(a, b)
@@ -60734,6 +61412,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         last_granted_extra_turn_ids: _,
         current_extra_turn: _,
         turn_direction: _,
+        current_added_combat: _,
         current_combat_attacker_restriction: _,
         current_combat_attacker_restriction_source: _,
         seat_order: _,
@@ -60773,6 +61452,9 @@ fn _gamestate_partition_is_total(s: &GameState) {
         // `damage_tally`: EXCLUDED (display-only history). No rule reads it; this turn's hits are
         // compared through `damage_dealt_this_turn`.
         damage_tally: _,
+        // `loss_notes`: EXCLUDED (display-only). No rule reads them; the totals they are about are
+        // compared.
+        loss_notes: _,
         game_number: _,
         current_starting_player: _,
         next_game_chooser: _,
@@ -60894,7 +61576,6 @@ fn _gamestate_partition_is_total(s: &GameState) {
         resolving_begin_game_abilities: _,
         last_named_choice: _,
         chosen_counter_kind_this_resolution: _,
-        chosen_color_this_resolution: _,
         named_color_this_resolution: _,
         named_label_this_resolution: _,
         named_card_name_this_resolution: _,
@@ -60911,6 +61592,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         card_identity_rules: _,
         copied_card_data: _,
         stored_face_cleanup_rules: _,
+        solved_trigger_rules: _,
         booster_shelf: _,
         booster_pack_pool: _,
         log_player_names: _,
@@ -61011,6 +61693,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         pending_trigger_construction_priority_recipient: _,
         active_accepted_triggered_mana_node: _,
         mana_subresolution_depth: _,
+        unasked_mana_tail: _,
         trigger_construction_finisher_ran_this_action: _,
         // A memo of a CR 117.5 settle, not position; PartialEq does not compare it.
         settle_witness: _,
@@ -61516,6 +62199,7 @@ impl PartialEq for GameState {
             && self.last_granted_extra_turn_ids == other.last_granted_extra_turn_ids
             && self.current_extra_turn == other.current_extra_turn
             && self.turn_direction == other.turn_direction
+            && self.current_added_combat == other.current_added_combat
             && self.current_combat_attacker_restriction
                 == other.current_combat_attacker_restriction
             && self.current_combat_attacker_restriction_source
@@ -61688,7 +62372,6 @@ impl PartialEq for GameState {
             && self.last_named_choice == other.last_named_choice
             && self.chosen_counter_kind_this_resolution
                 == other.chosen_counter_kind_this_resolution
-            && self.chosen_color_this_resolution == other.chosen_color_this_resolution
             && self.named_color_this_resolution == other.named_color_this_resolution
             && self.named_label_this_resolution == other.named_label_this_resolution
             && self.named_card_name_this_resolution == other.named_card_name_this_resolution
@@ -62068,8 +62751,42 @@ mod option_point_tests {
             optional,
             decline_runs_continuation: false,
             cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
+            purpose: RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,
         }
+    }
+
+    /// CR 701.20a + CR 107.1c: a prompt saved without `purpose` reads back as a
+    /// pick from revealed cards, and an any-number one is still the reveal itself
+    /// (Kamahl's Summons).
+    #[test]
+    fn a_reveal_prompt_saved_without_a_purpose_keeps_its_meaning() {
+        let restored = |saved: serde_json::Value| {
+            let WaitingFor::RevealChoice {
+                purpose,
+                cardinality,
+                ..
+            } = serde_json::from_value(saved).expect("an older prompt loads")
+            else {
+                panic!("expected a RevealChoice");
+            };
+            (purpose, purpose.selection_is_the_reveal(cardinality))
+        };
+        let duress = serde_json::to_value(reveal_choice(vec![ObjectId(13)], false)).unwrap();
+        assert!(duress["data"].get("purpose").is_none(), "{duress}");
+        let mut any_number = duress.clone();
+        any_number["data"]["cardinality"] =
+            serde_json::to_value(crate::types::ability::ObjectSelectionCardinality::AnyNumber)
+                .unwrap();
+
+        assert_eq!(
+            restored(any_number),
+            (RevealChoicePurpose::PickFromRevealed, true)
+        );
+        assert_eq!(
+            restored(duress),
+            (RevealChoicePurpose::PickFromRevealed, false)
+        );
     }
 
     /// CR 603.3b + CR 601.2c + CR 608.2d: a trigger order, a required target with several legal
@@ -63313,10 +64030,10 @@ mod tests {
     use crate::game::zones::create_object;
     use crate::parser::oracle::parse_oracle_text;
     use crate::types::ability::{
-        AbilityDefinition, AbilityKind, Comparator, CopyRetargetPermission, Effect, EffectScope,
-        PostReplacementContinuation, QuantityExpr, ResolvedAbility, TapStateChange, TargetFilter,
-        TriggerBaseSetInstanceRef, TriggerDefinitionOccurrenceRef, TriggerEntry,
-        TriggerGrantInstanceRef,
+        extract_target_filter_from_effect, AbilityDefinition, AbilityKind, Comparator,
+        ControllerRef, CopyRetargetPermission, Effect, EffectScope, PostReplacementContinuation,
+        QuantityExpr, ResolvedAbility, TapStateChange, TargetFilter, TriggerBaseSetInstanceRef,
+        TriggerDefinitionOccurrenceRef, TriggerEntry, TriggerGrantInstanceRef, TypedFilter,
     };
     use crate::types::card_printing::CardPrinting;
     use crate::types::deterministic_serde::test_support::ReverseBuildHasher;
@@ -63598,6 +64315,7 @@ mod tests {
         let projection = TokenProjection::materialize(state.objects[&object_id].clone());
         check(
             |attack_destination| LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: LiminalEntrant::Token(projection.clone()),
@@ -63620,6 +64338,7 @@ mod tests {
             |entry| entry.attack_destination.clone(),
         );
         let copy = Box::new(crate::types::proposed_event::CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
@@ -63654,6 +64373,7 @@ mod tests {
         );
         check(
             |attack_destination| PendingCounterPostAction::FinalizeCopyTokenEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_choice: Default::default(),
                 object_id,
@@ -63674,6 +64394,7 @@ mod tests {
 
     fn squirrel_spec() -> TokenSpec {
         TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -63709,6 +64430,7 @@ mod tests {
         let spec = squirrel_spec();
         let action = PendingCounterPostAction::ContinueTokenEventDelivery {
             delivery: Box::new(PendingTokenEventDelivery {
+                attack_choices: Vec::new(),
                 remaining: vec![PositionedTokenBatch {
                     position: 1,
                     batch: TokenBatch {
@@ -63734,6 +64456,257 @@ mod tests {
         let back: PendingCounterPostAction =
             serde_json::from_str(&json).expect("cursor deserializes");
         assert_eq!(action, back);
+    }
+
+    /// CR 509.4 + CR 614.6: `migrate_restored_copy_token_blocking_intent` repairs
+    /// every carrier that can hold a pre-rewrite `(spec, copy)` token batch
+    /// (`pending_replacement`, `pending_cost_move_resume`'s `outer_replacement`,
+    /// `pending_deferred_life_cost_resume`'s `pending_entry`, and
+    /// `ContinueTokenEventDelivery::remaining`) without clobbering an intent
+    /// already present on `copy`.
+    #[test]
+    fn migrate_restored_copy_token_blocking_intent_repairs_sibling_carriers_without_clobber() {
+        let mut state = GameState::new_two_player(42);
+        let obj = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Goblin".to_string(),
+            Zone::Battlefield,
+        );
+        let pin_a = ObjectIncarnationRef::of(ObjectId(50), 1);
+        let pin_b = ObjectIncarnationRef::of(ObjectId(51), 2);
+        // Match what 0.152.0 Mystic Reflection wrote: replacement's controller
+        // (`PlayerId(1)`) and floating-shield source (`ObjectId(0)`), distinct
+        // from `squirrel_spec()`'s `PlayerId(0)` and `ObjectId(3)`.
+        let base_copy = || CopyTokenSpec {
+            required_attack: None,
+            blocking_attacker: None,
+            blocking_choice: TokenBlockingChoice::Pinned,
+            values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
+                &state.objects[&obj],
+            )),
+            display: crate::game::game_object::DisplayIdentity {
+                display_source: crate::game::game_object::DisplaySource::Token,
+                ..Default::default()
+            },
+            extra_keywords: Vec::new(),
+            additional_modifications: Vec::new(),
+            tapped: false,
+            enters_attacking: false,
+            attack_request: crate::types::proposed_event::TokenAttackRequest::Unspecified,
+            sacrifice_at: None,
+            source_id: ObjectId(0),
+            controller: PlayerId(1),
+            donor: None,
+            double_faced: None,
+        };
+
+        let make_pending = |spec: TokenSpec, copy: CopyTokenSpec| PendingReplacement {
+            damage_batch_id: Default::default(),
+            damage_delivery_owner: None,
+            settled_damage_guards: Default::default(),
+            proposed: ProposedEvent::CreateToken {
+                owner: PlayerId(0),
+                spec: Box::new(spec),
+                copy: Some(Box::new(copy)),
+                enter_tapped: EtbTapState::Unspecified,
+                count: 1,
+                appended: Vec::new(),
+                redirected_to: None,
+                applied: HashSet::new(),
+            },
+            sacrifice_provenance: None,
+            destroy_provenance: None,
+            candidates: Vec::new(),
+            search_found_candidates: Vec::new(),
+            ordering_peers: Vec::new(),
+            depth: 0,
+            is_optional: false,
+            choice_player: None,
+            exile_controller: None,
+            exile_duration: None,
+            exile_tracking: ZoneDeliveryExileTracking::None,
+            excess_recipient: None,
+            lifelink_bonus: 0,
+            source_incarnation: None,
+            may_cost_paid: false,
+            may_cost_remaining: None,
+            delivery_boundary: None,
+            unrepresentable_life_change: UnrepresentablePolicy::default(),
+            token_substitute: None,
+        };
+
+        // 1. Existing blocking intent on `copy` must never be clobbered by `spec`.
+        let mut pinned_spec = squirrel_spec();
+        pinned_spec.set_blocking_attacker_ref(Some(pin_a));
+        let mut already_pinned_copy = base_copy();
+        already_pinned_copy.set_blocking_attacker_ref(Some(pin_b));
+        state.pending_replacement = Some(make_pending(pinned_spec.clone(), already_pinned_copy));
+
+        // 2. `outer_replacement` inside `PendingCostMoveResume::ReplacementMayCost` gets repaired.
+        let mut open_spec = squirrel_spec();
+        open_spec.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
+        state.pending_cost_move_resume = Some(PendingCostMoveResume::ReplacementMayCost {
+            source_id: obj,
+            current: obj,
+            remaining: Vec::new(),
+            paid_count: 0,
+            outer_replacement: Some(Box::new(make_pending(open_spec.clone(), base_copy()))),
+        });
+
+        // 3. `pending_entry` inside `DeferredLifeCostResume::PayAmount` gets repaired.
+        state.pending_deferred_life_cost_resume = Some(DeferredLifeCostResume::PayAmount {
+            player: PlayerId(0),
+            total: 1,
+            resume_at_resolution_depth: 0,
+            pending_entry: Some(Box::new(make_pending(pinned_spec.clone(), base_copy()))),
+        });
+
+        // 4. `ContinueTokenEventDelivery::remaining` batch gets repaired.
+        state.push_counter_additions(PendingCounterAdditionQueue {
+            remaining: Vec::new(),
+            completion: Some(PendingEffectResolved::with_post_actions(
+                EffectKind::Token,
+                obj,
+                vec![PendingCounterPostAction::ContinueTokenEventDelivery {
+                    delivery: Box::new(PendingTokenEventDelivery {
+                        attack_choices: Vec::new(),
+                        remaining: vec![PositionedTokenBatch {
+                            position: 1,
+                            batch: TokenBatch {
+                                redirected_to: None,
+                                owner: PlayerId(0),
+                                spec: Box::new(pinned_spec),
+                                copy: Some(Box::new(base_copy())),
+                                enter_tapped: EtbTapState::Unspecified,
+                                count: 1,
+                                applied: HashSet::new(),
+                            },
+                        }],
+                        delivered: Vec::new(),
+                        resumed: Some(0),
+                        prefix: Vec::new(),
+                        source_id: obj,
+                    }),
+                }],
+            )),
+        });
+
+        state.migrate_restored_copy_token_blocking_intent();
+
+        let Some(ProposedEvent::CreateToken {
+            copy: Some(primary_copy),
+            ..
+        }) = state.pending_replacement.as_ref().map(|p| &p.proposed)
+        else {
+            panic!("pending_replacement preserved");
+        };
+        assert_eq!(
+            primary_copy.blocking_attacker,
+            Some(pin_b),
+            "existing copy pin must not be overwritten by spec"
+        );
+        assert_eq!(
+            primary_copy.controller,
+            PlayerId(1),
+            "existing copy controller must not be overwritten when blocking intent is already set"
+        );
+        assert_eq!(
+            primary_copy.source_id,
+            ObjectId(0),
+            "existing copy source_id must not be overwritten when blocking intent is already set"
+        );
+
+        let Some(PendingCostMoveResume::ReplacementMayCost {
+            outer_replacement: Some(outer),
+            ..
+        }) = state.pending_cost_move_resume.as_ref()
+        else {
+            panic!("outer_replacement preserved");
+        };
+        let ProposedEvent::CreateToken {
+            copy: Some(outer_copy),
+            ..
+        } = &outer.proposed
+        else {
+            panic!("outer CreateToken preserved");
+        };
+        assert_eq!(
+            outer_copy.blocking_choice,
+            TokenBlockingChoice::ControllerChooses,
+            "outer_replacement copy inherits ControllerChooses from spec"
+        );
+        assert_eq!(outer_copy.blocking_attacker, None);
+        assert_eq!(
+            outer_copy.controller,
+            PlayerId(0),
+            "outer_replacement copy restores controller from spec"
+        );
+        assert_eq!(
+            outer_copy.source_id,
+            ObjectId(3),
+            "outer_replacement copy restores source_id from spec"
+        );
+
+        let Some(DeferredLifeCostResume::PayAmount {
+            pending_entry: Some(entry),
+            ..
+        }) = state.pending_deferred_life_cost_resume.as_ref()
+        else {
+            panic!("pending_entry preserved");
+        };
+        let ProposedEvent::CreateToken {
+            copy: Some(entry_copy),
+            ..
+        } = &entry.proposed
+        else {
+            panic!("entry CreateToken preserved");
+        };
+        assert_eq!(
+            entry_copy.blocking_attacker,
+            Some(pin_a),
+            "pending_entry copy inherits pin from spec"
+        );
+        assert_eq!(
+            entry_copy.controller,
+            PlayerId(0),
+            "pending_entry copy restores controller from spec"
+        );
+        assert_eq!(
+            entry_copy.source_id,
+            ObjectId(3),
+            "pending_entry copy restores source_id from spec"
+        );
+
+        let queue = state
+            .active_counter_additions()
+            .expect("counter additions queue present");
+        let PendingCounterPostAction::ContinueTokenEventDelivery { delivery } =
+            &queue.completion.as_ref().expect("completion").post_actions[0]
+        else {
+            panic!("ContinueTokenEventDelivery preserved");
+        };
+        let rem_copy = delivery.remaining[0]
+            .batch
+            .copy
+            .as_deref()
+            .expect("remaining copy preserved");
+        assert_eq!(
+            rem_copy.blocking_attacker,
+            Some(pin_a),
+            "remaining compound batch copy inherits pin from spec"
+        );
+        assert_eq!(
+            rem_copy.controller,
+            PlayerId(0),
+            "remaining compound batch copy restores controller from spec"
+        );
+        assert_eq!(
+            rem_copy.source_id,
+            ObjectId(3),
+            "remaining compound batch copy restores source_id from spec"
+        );
     }
 
     /// A cloned pool shares its storage. A list rewritten without a content
@@ -63995,6 +64968,7 @@ mod tests {
                     owner: PlayerId(0),
                     count: 1,
                     copy: Box::new(CopyTokenSpec {
+                        required_attack: None,
                         blocking_attacker: None,
                         blocking_choice: Default::default(),
                         values: Box::new(intrinsic_copiable_values(&source)),
@@ -64160,7 +65134,7 @@ mod tests {
                     let error = decode_exert_schema_wire(unknown, version, ingress)
                         .expect_err("unknown saved conditional must refuse");
                     assert!(
-                        error.contains("legacy attack-exert condition"),
+                        error.contains("RESTORE_INCOMPATIBLE_ATTACK_EXERT_CONDITION: legacy attack-exert condition"),
                         "right compatibility diagnostic: {error}"
                     );
                 }
@@ -64330,7 +65304,7 @@ mod tests {
                     let error = decode_exert_schema_wire(unknown, version, ingress)
                         .expect_err("unknown conditional refuses from this exact face");
                     assert!(
-                        error.contains("legacy attack-exert condition"),
+                        error.contains("RESTORE_INCOMPATIBLE_ATTACK_EXERT_CONDITION: legacy attack-exert condition"),
                         "{path}: {error}"
                     );
                 }
@@ -64676,14 +65650,14 @@ mod tests {
         let direct_error = serde_json::from_value::<GameState>(direct_raw.clone())
             .expect_err("direct raw ownerless receipt must fail closed")
             .to_string();
-        assert!(direct_error.contains("ownerless receipts"));
+        assert!(direct_error.contains("RESTORE_INCOMPATIBLE_PAID_CAST_OFFER: active paid resolution cleanup has ownerless receipts"));
 
         // An unversioned persisted raw save declares its historical wire mode
         // at the persistence boundary before running the same migration.
         let raw_error = serde_json::from_value::<PersistedGameState>(direct_raw)
             .expect_err("persisted raw ownerless receipt must fail closed")
             .to_string();
-        assert!(raw_error.contains("ownerless receipts"));
+        assert!(raw_error.contains("RESTORE_INCOMPATIBLE_PAID_CAST_OFFER: active paid resolution cleanup has ownerless receipts"));
 
         let mut versioned = serde_json::to_value(ResolutionStateWire::from_game_state(state))
             .expect("versioned fixture serializes");
@@ -64691,14 +65665,14 @@ mod tests {
         let wire_error = serde_json::from_value::<ResolutionStateWire>(versioned.clone())
             .expect_err("declared wire ownerless receipt must fail closed")
             .to_string();
-        assert!(wire_error.contains("ownerless receipts"));
+        assert!(wire_error.contains("RESTORE_INCOMPATIBLE_PAID_CAST_OFFER: active paid resolution cleanup has ownerless receipts"));
 
         let trusted_error = serde_json::from_value::<PersistedGameState>(serde_json::json!({
             "state": versioned,
         }))
         .expect_err("trusted ownerless receipt must fail closed")
         .to_string();
-        assert!(trusted_error.contains("ownerless receipts"));
+        assert!(trusted_error.contains("RESTORE_INCOMPATIBLE_PAID_CAST_OFFER: active paid resolution cleanup has ownerless receipts"));
     }
 
     #[test]
@@ -65898,7 +66872,7 @@ mod tests {
             .expect_err("unversioned v3 role layout is ambiguous")
             .to_string();
         assert!(error.contains(
-            "unversioned raw resolution state contains an Exploited trigger with ambiguous role layout"
+            "RESTORE_INCOMPATIBLE_EXPLOITED_TRIGGER: unversioned raw resolution state contains an Exploited trigger with ambiguous role layout"
         ));
 
         let mut old_layout = bare_current;
@@ -65910,7 +66884,7 @@ mod tests {
             .expect_err("unversioned legacy role layout is equally ambiguous")
             .to_string();
         assert!(error.contains(
-            "unversioned raw resolution state contains an Exploited trigger with ambiguous role layout"
+            "RESTORE_INCOMPATIBLE_EXPLOITED_TRIGGER: unversioned raw resolution state contains an Exploited trigger with ambiguous role layout"
         ));
     }
 
@@ -65984,6 +66958,310 @@ mod tests {
             serde_json::json!({ "type": "Untap" }),
             "only serialized Effect payloads are migrated"
         );
+    }
+
+    /// CR 115.10a + CR 702.26a + CR 702.26c: version-34 saves omit `scope` on
+    /// PhaseOut/PhaseIn; restore recovers the pre-scope mass reading from the
+    /// target filter, while a current version-35 save keeps its explicit
+    /// Single scope (including a Single filter that looks mass-shaped).
+    #[test]
+    fn legacy_and_current_phase_effect_saves_restore_the_scope_their_writers_meant() {
+        const TEFERIS_PROTECTION: &str = "Until your next turn, your life total can't change and you gain protection from everything. All permanents you control phase out.\nExile Teferi's Protection.";
+        const GALADRIELS_DISMISSAL: &str = "Kicker {2}{W} (You may pay an additional {2}{W} as you cast this spell.)\nTarget creature phases out. If this spell was kicked, each creature target player controls phases out instead. (Treat phased-out creatures and anything attached to them as though they don't exist until their controller's next turn.)";
+        const TEFERI_TIMELESS_VOYAGER: &str = "[+1]: Draw a card.\n[−3]: Put target creature on top of its owner's library.\n[−8]: Each creature target opponent controls phases out. Until the end of your next turn, they can't phase in. (Treat them and anything attached to them as though they don't exist.)";
+
+        fn collect_phase_effects(def: &AbilityDefinition, out: &mut Vec<Effect>) {
+            if let Effect::PhaseOut { .. } | Effect::PhaseIn { .. } = def.effect.as_ref() {
+                out.push((*def.effect).clone());
+            }
+            if let Some(sub) = def.sub_ability.as_deref() {
+                collect_phase_effects(sub, out);
+            }
+            if let Some(branch) = def.else_ability.as_deref() {
+                collect_phase_effects(branch, out);
+            }
+            for mode in &def.mode_abilities {
+                collect_phase_effects(mode, out);
+            }
+        }
+
+        fn phase_effects(state: &GameState, object: ObjectId) -> Vec<Effect> {
+            let mut effects = Vec::new();
+            for ability in state.objects[&object].abilities.iter() {
+                collect_phase_effects(ability, &mut effects);
+            }
+            effects
+        }
+
+        fn phase_scopes(state: &GameState, object: ObjectId) -> Vec<(TargetFilter, EffectScope)> {
+            phase_effects(state, object)
+                .into_iter()
+                .filter_map(|effect| {
+                    if let Effect::PhaseOut { target, scope } | Effect::PhaseIn { target, scope } =
+                        effect
+                    {
+                        Some((target, scope))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        }
+
+        let mut state = GameState::new_two_player(42);
+        let object = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Phase Effects".to_string(),
+            Zone::Battlefield,
+        );
+        let mut abilities = Vec::new();
+        for (name, text, types) in [
+            (
+                "Teferi's Protection",
+                TEFERIS_PROTECTION,
+                &["Instant".to_string()][..],
+            ),
+            (
+                "Galadriel's Dismissal",
+                GALADRIELS_DISMISSAL,
+                &["Instant".to_string()][..],
+            ),
+            (
+                "Teferi, Timeless Voyager",
+                TEFERI_TIMELESS_VOYAGER,
+                &["Planeswalker".to_string()][..],
+            ),
+        ] {
+            abilities.extend(parse_oracle_text(text, name, &[], types, &[]).abilities);
+        }
+        let mass_like =
+            TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You));
+        abilities.push(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::PhaseIn {
+                target: mass_like.clone(),
+                scope: EffectScope::All,
+            },
+        ));
+        abilities.push(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::PhaseOut {
+                target: mass_like.clone(),
+                scope: EffectScope::Single,
+            },
+        ));
+        abilities.push(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::PhaseOut {
+                target: TargetFilter::Typed(TypedFilter::creature()),
+                scope: EffectScope::Single,
+            },
+        ));
+        for ability in abilities {
+            Arc::make_mut(&mut state.objects.get_mut(&object).unwrap().abilities).push(ability);
+        }
+        let current_scopes = phase_scopes(&state, object);
+        let single_mass_like_index = current_scopes
+            .iter()
+            .position(|(target, scope)| target == &mass_like && *scope == EffectScope::Single)
+            .expect("reach guard: the mass-shaped Single control serialized");
+        let all_mass_like_index = current_scopes
+            .iter()
+            .position(|(target, scope)| target == &mass_like && *scope == EffectScope::All)
+            .expect("reach guard: the mass All effect serialized");
+
+        let legacy_scopes = {
+            let mut scopes = current_scopes.clone();
+            scopes[single_mass_like_index].1 = EffectScope::All;
+            scopes
+        };
+
+        for trusted in [true, false] {
+            let saved = if trusted {
+                PersistedGameState::capture(state.clone())
+            } else {
+                PersistedGameState::Raw(Box::new(state.clone()))
+            };
+            let current_value = serde_json::to_value(saved).expect("current save serializes");
+            let current_state = serde_json::from_value::<PersistedGameState>(current_value.clone())
+                .expect("current save deserializes")
+                .into_game_state()
+                .expect("current save restores");
+            assert_eq!(
+                phase_scopes(&current_state, object),
+                current_scopes,
+                "trusted={trusted}: current version keeps Single even with a mass-shaped filter"
+            );
+
+            let mut legacy_value = current_value;
+            let state_value = if let Some(state) = legacy_value.get_mut("state") {
+                state
+            } else {
+                &mut legacy_value
+            };
+            state_value["resolution_state_version"] = serde_json::Value::from(34);
+            fn strip_phase_scopes(value: &mut serde_json::Value) {
+                match value {
+                    serde_json::Value::Array(values) => {
+                        for value in values {
+                            strip_phase_scopes(value);
+                        }
+                    }
+                    serde_json::Value::Object(object) => {
+                        if matches!(
+                            object.get("type").and_then(serde_json::Value::as_str),
+                            Some("PhaseOut" | "PhaseIn")
+                        ) {
+                            object.remove("scope");
+                        }
+                        for value in object.values_mut() {
+                            strip_phase_scopes(value);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            strip_phase_scopes(state_value);
+            let restored = serde_json::from_value::<PersistedGameState>(legacy_value)
+                .expect("version-34 save deserializes")
+                .into_game_state()
+                .expect("version-34 save restores");
+            assert_eq!(
+                phase_scopes(&restored, object),
+                legacy_scopes,
+                "trusted={trusted}: version-34 mass records restore as All; single filters stay Single"
+            );
+            assert_eq!(
+                phase_scopes(&restored, object)[all_mass_like_index].1,
+                EffectScope::All,
+                "trusted={trusted}: the explicit All record survives the legacy migration"
+            );
+            for effect in phase_effects(&restored, object) {
+                let (target, scope) = match &effect {
+                    Effect::PhaseOut { target, scope } | Effect::PhaseIn { target, scope } => {
+                        (target, *scope)
+                    }
+                    _ => unreachable!(),
+                };
+                if scope == EffectScope::All {
+                    assert!(
+                        effect.target_filter().is_none(),
+                        "trusted={trusted}: All {target:?} must not expose a target slot"
+                    );
+                    assert!(
+                        extract_target_filter_from_effect(&effect).is_none(),
+                        "trusted={trusted}: All {target:?} must not surface a declared target"
+                    );
+                } else if target == &mass_like {
+                    assert!(
+                        effect.target_filter().is_some(),
+                        "trusted={trusted}: a genuinely Single scope keeps its target slot"
+                    );
+                }
+            }
+        }
+    }
+
+    /// CR 115.10a + CR 702.26a: the version <= 34 migration matches the
+    /// pre-scope mass filter predicate exactly and leaves every non-matching
+    /// or already-scoped record byte-identical.
+    #[test]
+    fn legacy_phase_scope_migration_only_adds_all_to_mass_filters() {
+        let target = |name: &str| serde_json::json!({ "type": name });
+        let mut persisted = serde_json::json!({
+            "objects": {
+                "mass_permanent_you": { "effect": {
+                    "type": "PhaseOut",
+                    "target": {
+                        "type": "Typed",
+                        "type_filters": ["Permanent"],
+                        "controller": "You",
+                        "properties": []
+                    }
+                } },
+                "mass_permanent_opponent": { "effect": {
+                    "type": "PhaseIn",
+                    "target": {
+                        "type": "Typed",
+                        "type_filters": ["Permanent"],
+                        "controller": "Opponent",
+                        "properties": []
+                    }
+                } },
+                "target_player_anchor": { "effect": {
+                    "type": "PhaseOut",
+                    "target": {
+                        "type": "Typed",
+                        "type_filters": ["Creature"],
+                        "controller": "TargetPlayer",
+                        "properties": []
+                    }
+                } },
+                "controller_filter": { "effect": {
+                    "type": "PhaseOut",
+                    "target": target("Controller")
+                } },
+                "player_filter": { "effect": {
+                    "type": "PhaseIn",
+                    "target": target("Player")
+                } },
+                "single_creature": { "effect": {
+                    "type": "PhaseOut",
+                    "target": {
+                        "type": "Typed",
+                        "type_filters": ["Creature"],
+                        "controller": null,
+                        "properties": []
+                    }
+                } },
+                "already_scoped": { "effect": {
+                    "type": "PhaseOut",
+                    "target": {
+                        "type": "Typed",
+                        "type_filters": ["Permanent"],
+                        "controller": "You",
+                        "properties": []
+                    },
+                    "scope": { "type": "Single" }
+                } }
+            },
+            "unrelated": { "type": "PhaseOut", "target": target("Controller") }
+        });
+        let unrelated = persisted["unrelated"].clone();
+        migrate_legacy_phase_out_phase_in_scopes(&mut persisted);
+        for key in [
+            "mass_permanent_you",
+            "mass_permanent_opponent",
+            "target_player_anchor",
+            "controller_filter",
+            "player_filter",
+        ] {
+            assert_eq!(
+                persisted["objects"][key]["effect"]["scope"],
+                serde_json::json!({ "type": "All" }),
+                "{key}"
+            );
+        }
+        assert!(
+            persisted["objects"]["single_creature"]["effect"]
+                .get("scope")
+                .is_none(),
+            "{:?}",
+            persisted["objects"]["single_creature"]
+        );
+        assert_eq!(
+            persisted["objects"]["already_scoped"]["effect"]["scope"],
+            serde_json::json!({ "type": "Single" })
+        );
+        assert_eq!(
+            persisted["unrelated"], unrelated,
+            "unrelated objects untouched"
+        );
+        let before_second_pass = persisted.clone();
+        migrate_legacy_phase_out_phase_in_scopes(&mut persisted);
+        assert_eq!(persisted, before_second_pass, "migration is idempotent");
     }
 
     /// CR 115.7a + CR 115.7b: Spellskite's saved effect becomes what a fresh parse of the card
@@ -71863,7 +73141,9 @@ mod tests {
         let fixed_error = serde_json::from_value::<PersistedGameState>(legacy_fixed)
             .expect_err("pre-mode fixed-count TapCreatures payload must fail to deserialize");
         assert!(
-            fixed_error.to_string().contains("mode"),
+            fixed_error
+                .to_string()
+                .contains("RESTORE_INCOMPATIBLE_TAP_SELECTION_MODE"),
             "expected a missing-`mode` deserialize error, got: {fixed_error}"
         );
 
@@ -71887,7 +73167,9 @@ mod tests {
                  not silently decode as a Fixed-mode payment",
             );
         assert!(
-            aggregate_error.to_string().contains("mode"),
+            aggregate_error
+                .to_string()
+                .contains("RESTORE_INCOMPATIBLE_TAP_SELECTION_MODE"),
             "expected a missing-`mode` deserialize error, got: {aggregate_error}"
         );
     }
@@ -72291,7 +73573,8 @@ mod tests {
             let error = serde_json::from_value::<PersistedGameState>(persisted)
                 .expect_err("persisted restore must reject legacy usage keys");
             assert!(
-                error.to_string().contains("invalid ability usage key"),
+                error.to_string().contains("invalid ability usage key")
+                    && is_incompatible_save_refusal(&error.to_string()),
                 "expected legacy-key rejection, got {error}"
             );
         }
@@ -77072,6 +78355,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         CostPaidObject,
         EffectContextObject,
         AmassedArmyObject,
+        SacrificedObject,
         /// The source epoch a noted mana payment was stamped with.
         NotedManaPayment,
         /// CR 400.7: the incarnation the source had when the ability was created or put on
@@ -77192,6 +78476,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             AbilityPinSlot::EffectContextObject => {
                 ability.effect_context_object = Some(snapshot(false))
             }
+            AbilityPinSlot::SacrificedObject => ability.sacrificed_object = Some(snapshot(false)),
             AbilityPinSlot::AmassedArmyObject => {
                 ability.amassed_army_object = Some(snapshot(false))
             }
@@ -77844,6 +79129,11 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         ability_pin_case!(
             "stack trigger amassed_army_object.incarnation",
             AmassedArmyObject,
+            StackTrigger
+        ),
+        ability_pin_case!(
+            "stack trigger sacrificed_object.incarnation",
+            SacrificedObject,
             StackTrigger
         ),
         ability_pin_case!(
@@ -81200,7 +82490,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     /// PR-6 test 8 (B2 loop-equality guard): `unbounded_resources` is
     /// display/annotation state, NOT rules state for equality. Two states
     /// identical except one has a populated `unbounded_resources` (the
-    /// infinite-mana toggle's six `Mana(_)` axes via `mark_unbounded_loop`) MUST
+    /// infinite-mana toggle's six `Mana` axes via `mark_unbounded_loop`) MUST
     /// compare EQUAL through every loop-detection comparator. Otherwise a populated
     /// live state would stop matching the empty-`unbounded_resources` loop-detection
     /// snapshots and CR 104.4b / CR 733.2a loop detection would yield false
@@ -81213,11 +82503,15 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     #[test]
     fn unbounded_resources_excluded_from_loop_equality() {
         use crate::analysis::resource::loop_states_equal_modulo_resources;
-        use crate::game::mana_payment::INFINITE_MANA_AXES;
+        use crate::game::mana_payment::infinite_mana_axes;
 
         let a = GameState::new_two_player(7);
         let mut b = a.clone();
-        b.mark_unbounded_loop(PlayerId(0), &INFINITE_MANA_AXES, &INFINITE_MANA_AXES);
+        b.mark_unbounded_loop(
+            PlayerId(0),
+            &infinite_mana_axes(PlayerId(0)),
+            &infinite_mana_axes(PlayerId(0)),
+        );
         let life_p1 = crate::analysis::resource::ResourceAxis::Life(PlayerId(1));
         b.mark_unbounded_loop(PlayerId(0), &[life_p1], &[life_p1]);
         // Sanity: the populated field really does differ between the two states.
@@ -81246,7 +82540,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     #[test]
     fn unbounded_rising_stays_a_subset_of_the_mark() {
         use crate::analysis::resource::ResourceAxis;
-        use crate::game::mana_payment::INFINITE_MANA_AXES;
+        use crate::game::mana_payment::infinite_mana_axes;
 
         let p0 = PlayerId(0);
         let [l0, l1, l2] = [0, 1, 2].map(|p| ResourceAxis::Life(PlayerId(p)));
@@ -81275,9 +82569,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         state.mark_unbounded_loop(p0, &[l0], &[l0, l2]);
         assert_eq!(rising(&state), only_p0(&[l0]));
 
-        state.mark_unbounded_loop(p0, &INFINITE_MANA_AXES, &INFINITE_MANA_AXES);
+        state.mark_unbounded_loop(p0, &infinite_mana_axes(p0), &infinite_mana_axes(p0));
         state.clear_unbounded_loop_keeping_mana(p0);
-        assert_eq!(rising(&state), only_p0(&INFINITE_MANA_AXES));
+        assert_eq!(rising(&state), only_p0(&infinite_mana_axes(p0)));
 
         state.clear_unbounded_loop(p0);
         assert!(rising(&state).is_empty());
@@ -81392,21 +82686,24 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
     }
 
-    /// CR 500.5: a producer's step-end clear keeps exactly its `Mana(_)` axes and drops every loop
-    /// display; a mark with no `Mana(_)` axis loses its key.
+    /// CR 500.5: a producer's step-end clear keeps exactly the `Mana` axes of its own pool and
+    /// drops every loop display; a mark with no such axis loses its key.
     #[test]
     fn clear_unbounded_loop_keeping_mana_keeps_only_mana() {
         use crate::analysis::resource::ResourceAxis;
-        use crate::game::mana_payment::INFINITE_MANA_AXES;
+        use crate::game::mana_payment::infinite_mana_axes;
 
         let p0 = PlayerId(0);
         let p1 = PlayerId(1);
         let mut state = GameState::new_two_player(7);
         state.debug_infinite_mana.insert(p0);
-        state.mark_unbounded_loop(p0, &INFINITE_MANA_AXES, &INFINITE_MANA_AXES);
+        state.mark_unbounded_loop(p0, &infinite_mana_axes(p0), &infinite_mana_axes(p0));
         state.mark_unbounded_loop(
             p0,
-            &[ResourceAxis::TokensCreated],
+            &[
+                ResourceAxis::TokensCreated,
+                ResourceAxis::Mana(p1, crate::types::mana::ManaType::Blue),
+            ],
             &[ResourceAxis::TokensCreated],
         );
         state.register_unbounded_loop_pile(p0, BTreeSet::from([ObjectId(1)]));
@@ -81421,7 +82718,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         state.clear_unbounded_loop_keeping_mana(p0);
         state.clear_unbounded_loop_keeping_mana(p1);
 
-        let mana: BTreeSet<ResourceAxis> = INFINITE_MANA_AXES.iter().copied().collect();
+        let mana: BTreeSet<ResourceAxis> = infinite_mana_axes(p0).into_iter().collect();
         assert_eq!(state.unbounded_resources.get(&p0), Some(&mana));
         assert_eq!(state.unbounded_rising.get(&p0), Some(&mana));
         assert!(!state.unbounded_loop_pile.contains_key(&p0));
@@ -81477,9 +82774,86 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     }
 
     #[test]
+    fn refusals_of_an_earlier_versions_save_are_classified_and_others_are_not() {
+        let object_id = ObjectId(1);
+        for refusal in [
+            PersistedRestoreError::UnrecoverableBattlefieldEntryTokenStatus { object_id },
+            PersistedRestoreError::NonResumableCopyAnnouncement { copy_id: object_id },
+            PersistedRestoreError::UnelectedCopyAnnouncer { copy_id: object_id },
+            PersistedRestoreError::UnresumableSharedBatchPause {
+                member: ObjectIncarnationRef::of(object_id, 1),
+            },
+            PersistedRestoreError::LegacyPendingCastNotRestorable("reason".into()),
+            PersistedRestoreError::AmbiguousLegacyDamageHistory { object_id },
+            PersistedRestoreError::AmbiguousLegacyHandSizeOrder { emblem: object_id },
+            PersistedRestoreError::MissingResolutionMetadata,
+            PersistedRestoreError::OwnerlessPostReplacementDispatch,
+        ] {
+            let message = refusal.to_string();
+            assert!(is_incompatible_save_refusal(&message), "{message}");
+            let nested = PersistedRestoreError::InvalidPaymentTransaction(format!(
+                "recovery checkpoint: {message}"
+            ));
+            assert!(
+                is_incompatible_save_refusal(&nested.to_string()),
+                "{nested}"
+            );
+        }
+        for refusal in [
+            PersistedRestoreError::UnsupportedStackObject("reason"),
+            PersistedRestoreError::InvalidPaymentTransaction("reason".into()),
+            PersistedRestoreError::RehydrationFailed("reason".into()),
+            PersistedRestoreError::InvalidPerPlayerChoice("reason".into()),
+        ] {
+            let message = refusal.to_string();
+            assert!(!is_incompatible_save_refusal(&message), "{message}");
+        }
+    }
+
+    #[test]
+    fn decode_refusals_of_an_earlier_versions_save_are_classified() {
+        let tally = serde_json::json!([[{ "type": "Floating", "index": 0 }, 2]]);
+        let tally = deserialize_prevention_tally_with_legacy_reject(tally)
+            .unwrap_err()
+            .to_string();
+        let mana = |name: &str| {
+            migrate_legacy_mana_target_roles(&mut serde_json::json!({
+                "objects": { "1": {
+                    "id": 1, "name": name, "effect": { "type": "Mana", "target": { "type": "Any" } }
+                } }
+            }))
+            .unwrap_err()
+        };
+        let exert = reject_legacy_raw_prompt_authority(&serde_json::json!({
+            "waiting_for": { "type": "ExertChoice", "data": { "remaining": [] } }
+        }))
+        .unwrap_err();
+        let paid_offer = migrate_legacy_graveyard_paid_cast_cleanup(&mut serde_json::json!({
+            "waiting_for": { "type": "CastOffer", "data": { "player": 0, "kind": {
+                "type": "GraveyardPaidCast", "hit_card": 5, "installed_triggers": [7]
+            } } }
+        }))
+        .unwrap_err();
+        for (refusal, reason) in [
+            (tally, "legacy prevention tally entry"),
+            (mana(""), "has no source card name"),
+            (mana("No Such Card"), "has no verified role migration"),
+            (exert, "legacy ExertChoice persistence"),
+            (paid_offer, "without provenance receipts"),
+            (
+                crate::game::game_object::LEGACY_SADDLER_ERROR.into(),
+                "saddled a Mount",
+            ),
+        ] {
+            assert!(refusal.contains(reason), "{reason}: {refusal}");
+            assert!(is_incompatible_save_refusal(&refusal), "{refusal}");
+        }
+    }
+
+    #[test]
     fn persisted_payer_events_require_source_in_live_continuations() {
         let missing = PersistedRestoreError::UnsupportedStackObject(
-            "active Crew or Saddle event is missing its recipient evidence",
+            "RESTORE_INCOMPATIBLE_PAYER_EVENT: active Crew or Saddle event is missing its recipient evidence",
         );
         let source = ObjectId(1);
         for event in [
@@ -81602,7 +82976,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     #[test]
     fn persisted_keyword_sources_in_resolving_staged_and_recovered_entries() {
         let missing = PersistedRestoreError::UnsupportedStackObject(
-            "pending Crew, Saddle or Station is missing its source incarnation",
+            "RESTORE_INCOMPATIBLE_KEYWORD_SOURCE: pending Crew, Saddle or Station is missing its source incarnation",
         );
         let recovery_error = PersistedRestoreError::InvalidPaymentTransaction(format!(
             "recovery checkpoint: {missing}"
@@ -82694,6 +84068,60 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(round_trip, current);
     }
 
+    // CR 104.4b + CR 500.8: minted ids may change, but a grant naming
+    // the current combat must differ from one naming its successor.
+    #[test]
+    fn normalize_for_loop_keeps_which_combat_an_attack_grant_names() {
+        let position = |current, queued, bound, prior_effects| {
+            let mut state = GameState::new_two_player(7);
+            let segment = TurnSegment::Phase(PhaseGroup::Combat);
+            state.extra_phases.push(ExtraPhase {
+                anchor: Phase::EndCombat,
+                segment,
+                id: ExtraPhaseId(queued),
+                attacker_restriction: None,
+                attacker_restriction_source: None,
+            });
+            state.extra_phase_resume.push(InsertedPhaseResume {
+                anchor: Phase::EndCombat,
+                segment,
+                entry: ExtraPhaseId(current),
+            });
+            state.current_added_combat = Some(ExtraPhaseId(current));
+            let install = |state: &mut GameState, duration| {
+                state
+                    .add_transient_continuous_effect(
+                        ObjectId(90),
+                        PlayerId(0),
+                        duration,
+                        TargetFilter::Any,
+                        vec![ContinuousModification::AddStaticMode {
+                            mode: crate::types::statics::StaticMode::MustAttack,
+                        }],
+                        None,
+                    )
+                    .unwrap();
+            };
+            for _ in 0..prior_effects {
+                install(&mut state, Duration::UntilEndOfTurn);
+            }
+            state.transient_continuous_effects.clear();
+            install(
+                &mut state,
+                Duration::UntilEndOfAddedCombat {
+                    entry: Some(ExtraPhaseId(bound)),
+                },
+            );
+            state.normalize_for_loop()
+        };
+        let first = position(1, 2, 1, 0);
+        assert!(loop_states_equal(&first, &position(7, 8, 7, 2)));
+        assert!(!loop_states_equal(&first, &position(1, 2, 2, 0)));
+        let mut pending = first.clone();
+        pending.current_added_combat = None;
+        assert!(!loop_states_equal(&first, &pending));
+    }
+
     /// CR 104.4b + CR 603.7a: a "that combat" trigger's bound id follows its
     /// scheduled entry through loop canonicalization. Which entry it names is
     /// position content; when its ids were minted is not.
@@ -83568,7 +84996,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     /// `detect_loop` certifies whenever the board recurs.
     fn one_colorless_delta() -> crate::analysis::resource::ResourceVector {
         let mut delta = crate::analysis::resource::ResourceVector::default();
-        delta.mana[5] = 1;
+        delta
+            .mana
+            .insert((PlayerId(0), crate::types::mana::ManaType::Colorless), 1);
         delta
     }
 
@@ -84796,6 +86226,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 origin_zone: Zone::Hand,
                 additional_cost_flow: None,
                 deferred_required_additional_cost: None,
+                unpaid_spell_costs: Default::default(),
                 additional_cost_queue: Vec::new(),
                 additional_cost_prompt: None,
                 paying_additional_cost: None,
@@ -85668,6 +87099,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             origin_zone: Zone::Hand,
             additional_cost_flow: None,
             deferred_required_additional_cost: None,
+            unpaid_spell_costs: Default::default(),
             additional_cost_queue: Vec::new(),
             additional_cost_prompt: None,
             paying_additional_cost: None,
@@ -85841,6 +87273,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 alternative_cost: None,
                 alternative_additional_cost: None,
                 alternative_additional_cost_description: None,
+                resolution_cost: None,
             },
             WaitingFor::CastingVariantChoice {
                 player,
@@ -89006,9 +90439,9 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 let error = serde_json::from_value::<PersistedGameState>(persisted)
                     .expect_err("raw source IDs cannot recreate exact prompt authority");
                 assert!(
-                    error
-                        .to_string()
-                        .contains(&format!("legacy raw-ID {kind} persistence")),
+                    error.to_string().contains(&format!(
+                        "RESTORE_INCOMPATIBLE_PROMPT_SOURCE: legacy raw-ID {kind} persistence"
+                    )),
                     "expected explicit {kind} authority rejection, got {error}"
                 );
             }
@@ -89481,11 +90914,13 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Graveyard,
+            from_zone_owner: None,
             cast_variant: CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
             prepared_copy_source: None,
             from_outside_game: false,
+            mana_source_types: None,
         };
         let json = serde_json::to_string(&original).unwrap();
         let round_tripped: SpellCastRecord = serde_json::from_str(&json).unwrap();
@@ -90210,8 +91645,13 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         state.active_cast_cost_x = Some((ObjectId(123), crate::types::mana::CostXSymbol::Present));
         state.active_auto_tap_row_policy =
             Some(crate::game::casting_costs::AutoTapRowPolicy::AllRows);
+        state.unasked_mana_tail = Some(UnaskedManaTail::Search);
 
         let serialized = serde_json::to_string(&state).expect("state must serialize");
+        assert!(
+            !serialized.contains("unasked_mana_tail"),
+            "unasked_mana_tail must be skipped by serde: {serialized}"
+        );
         assert!(
             !serialized.contains("active_auto_tap_row_policy"),
             "active_auto_tap_row_policy must be skipped by serde: {serialized}"
@@ -90246,6 +91686,10 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert_eq!(
             deserialized.active_auto_tap_row_policy, None,
             "deserialized active_auto_tap_row_policy must be None"
+        );
+        assert_eq!(
+            deserialized.unasked_mana_tail, None,
+            "deserialized unasked_mana_tail must be None"
         );
     }
 
@@ -92093,6 +93537,7 @@ mod restored_exact_attack_authority_tests {
         let pre_payment_checks = || FinalizePrePaymentChecks {
             early_waiting_for: Some(token_host()),
             cascade_cast_transformed: false,
+            pending_resolution_mv: None,
             resolution_success_waiting_for: None,
             cast_this_way_etb_counter: None,
             cast_this_way_enters_mods: Default::default(),
@@ -92427,6 +93872,7 @@ mod restored_exact_attack_authority_tests {
                         completion: PendingCostMoveCompletion::FinalizeCast {
                             phyrexian_choices: None,
                             cascade_cast_transformed: false,
+                            pending_resolution_mv: None,
                             resolution_success_waiting_for: Some(Box::new(
                                 WaitingFor::ChooseTokenHost {
                                     player: P0,
@@ -92516,6 +93962,7 @@ mod restored_exact_attack_authority_tests {
                             completion: PendingCostMoveCompletion::FinalizeCast {
                                 phyrexian_choices: None,
                                 cascade_cast_transformed: false,
+                                pending_resolution_mv: None,
                                 resolution_success_waiting_for: Some(Box::new(token_host())),
                                 prepaid_actual_mana_spent: None,
                             },
@@ -94795,13 +96242,16 @@ mod legacy_damage_each_player_source_restore_tests {
         )
         .expect_err("persisted decode must refuse unstamped TurnedFaceUp after Cloudshift");
         assert!(
-            persisted_err.contains("incarnation authority"),
+            persisted_err
+                .contains("RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted TurnedFaceUp"),
             "unexpected error: {persisted_err}"
         );
         let raw_err = serde_json::from_value::<GameState>(raw)
             .expect_err("raw GameState decode must refuse unstamped TurnedFaceUp after Cloudshift");
         assert!(
-            raw_err.to_string().contains("incarnation authority"),
+            raw_err
+                .to_string()
+                .contains("RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted TurnedFaceUp"),
             "unexpected error: {raw_err}"
         );
     }
@@ -94965,13 +96415,16 @@ mod legacy_damage_each_player_source_restore_tests {
         )
         .expect_err("persisted decode must refuse ambiguous unstamped Arcbond DamageDealt");
         assert!(
-            persisted_err.contains("target_incarnation authority"),
+            persisted_err
+                .contains("RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted DamageDealt"),
             "unexpected error: {persisted_err}"
         );
         let raw_err = serde_json::from_value::<GameState>(raw)
             .expect_err("raw GameState decode must refuse ambiguous unstamped Arcbond DamageDealt");
         assert!(
-            raw_err.to_string().contains("target_incarnation authority"),
+            raw_err
+                .to_string()
+                .contains("RESTORE_INCOMPATIBLE_TRIGGER_AUTHORITY: legacy persisted DamageDealt"),
             "unexpected error: {raw_err}"
         );
     }
@@ -95982,7 +97435,7 @@ mod client_unread_journal_tests {
     use crate::types::events::PlayerActionKind;
     use crate::types::identifiers::{ObjectIncarnationRef, TrackedSetId};
 
-    /// Every field whose `skip_serializing_if` names an `omit_client_unread` predicate.
+    /// Every `GameState` field whose `skip_serializing_if` names an `omit_client_unread` predicate.
     const MEMBERS: &[&str] = &[
         "zone_changes_this_turn",
         "created_tokens_this_turn",
@@ -96221,8 +97674,8 @@ mod client_unread_journal_tests {
         state.trigger_fire_counts_this_turn.insert(trigger, 1);
     }
 
-    /// Asserts the projection serializes as its in-memory content minus the members; returns the
-    /// members that content carries.
+    /// Asserts the projection serializes as its in-memory content minus the members and the
+    /// sources of each mana pool; returns the members that content carries.
     fn assert_trims_exactly_the_members(projection: &GameState) -> BTreeSet<&'static str> {
         let viewer = serde_json::to_value(projection).unwrap();
         let Value::Object(mut plain) = projection.to_value_with_client_unread_journals().unwrap()
@@ -96234,6 +97687,13 @@ mod client_unread_journal_tests {
             .copied()
             .filter(|member| plain.remove(*member).is_some())
             .collect();
+        for player in plain["players"].as_array_mut().expect("players") {
+            player["mana_pool"]
+                .as_object_mut()
+                .expect("a pool")
+                .remove("sources")
+                .expect("in-memory content always has a pool's sources");
+        }
         assert_eq!(viewer, Value::Object(plain));
         carried
     }
@@ -96282,5 +97742,307 @@ mod client_unread_journal_tests {
             unobserved.is_empty(),
             "members empty on both legs, so their omission is unobserved: {unobserved:?}"
         );
+    }
+
+    #[test]
+    fn unavailable_mode_normalize_enforces_reason_precedence() {
+        let mut modes = vec![
+            UnavailableMode::no_legal_target(1),
+            UnavailableMode::unavailable(0),
+            UnavailableMode::already_chosen(1),
+            UnavailableMode::no_legal_target(0),
+            UnavailableMode::unavailable(2),
+        ];
+        UnavailableMode::normalize(&mut modes);
+        assert_eq!(
+            modes,
+            vec![
+                UnavailableMode::no_legal_target(0),
+                UnavailableMode::already_chosen(1),
+                UnavailableMode::unavailable(2),
+            ]
+        );
+        assert!(UnavailableMode::contains_index(&modes, 1));
+        assert!(!UnavailableMode::contains_index(&modes, 3));
+        assert_eq!(
+            UnavailableMode::reason_for(&modes, 0),
+            Some(ModeUnavailableReason::NoLegalTarget)
+        );
+        assert_eq!(
+            UnavailableMode::reason_for(&modes, 1),
+            Some(ModeUnavailableReason::AlreadyChosen)
+        );
+        assert_eq!(
+            UnavailableMode::reason_for(&modes, 2),
+            Some(ModeUnavailableReason::Unavailable)
+        );
+        assert_eq!(UnavailableMode::reason_for(&modes, 3), None);
+    }
+
+    #[test]
+    fn mode_choice_unavailable_modes_serde_round_trip_and_default() {
+        let prompt = WaitingFor::AbilityModeChoice {
+            player: PlayerId(0),
+            modal: ModalChoice {
+                min_choices: 1,
+                max_choices: 1,
+                mode_count: 3,
+                ..Default::default()
+            },
+            source_id: ObjectId(10),
+            mode_abilities: Vec::new(),
+            is_activated: false,
+            ability_index: None,
+            ability_cost: None,
+            activation_cost_snapshot: None,
+            activation_payment_mode: CastPaymentMode::Auto,
+            unavailable_modes: vec![
+                UnavailableMode::no_legal_target(0),
+                UnavailableMode::already_chosen(1),
+                UnavailableMode::unavailable(2),
+            ],
+        };
+        let value = serde_json::to_value(&prompt).expect("serialize prompt");
+        assert_eq!(
+            value["data"]["unavailable_modes"],
+            serde_json::json!([
+                {"index": 0, "reason": "NoLegalTarget"},
+                {"index": 1, "reason": "AlreadyChosen"},
+                {"index": 2, "reason": "Unavailable"},
+            ])
+        );
+        let round_trip: WaitingFor = serde_json::from_value(value).expect("deserialize prompt");
+        assert_eq!(round_trip, prompt);
+
+        // Omitted `unavailable_modes` (empty default) still deserializes cleanly.
+        let omitted = serde_json::json!({
+            "type": "AbilityModeChoice",
+            "data": {
+                "player": 0,
+                "modal": {
+                    "min_choices": 1,
+                    "max_choices": 1,
+                    "mode_count": 2,
+                    "mode_descriptions": ["a", "b"]
+                },
+                "source_id": 10,
+                "mode_abilities": [],
+                "is_activated": true
+            }
+        });
+        let decoded: WaitingFor = serde_json::from_value(omitted).expect("deserialize omitted");
+        assert!(matches!(
+            decoded,
+            WaitingFor::AbilityModeChoice { unavailable_modes, .. } if unavailable_modes.is_empty()
+        ));
+    }
+
+    /// Saves written before each entry carried a reason hold
+    /// `unavailable_modes` as bare indices. Both modal prompts must still load,
+    /// raw and trusted, with the mode still excluded.
+    #[test]
+    fn saved_bare_index_unavailable_modes_restore_as_unavailable() {
+        let player = PlayerId(0);
+        let modal = ModalChoice {
+            min_choices: 1,
+            max_choices: 1,
+            mode_count: 2,
+            mode_descriptions: vec!["a".to_string(), "b".to_string()],
+            ..Default::default()
+        };
+        let unavailable_modes = vec![UnavailableMode::unavailable(0)];
+        let prompts = [
+            WaitingFor::ModeChoice {
+                player,
+                modal: modal.clone(),
+                pending_cast: Box::new(PendingCast::new(
+                    ObjectId(10),
+                    CardId(1),
+                    ResolvedAbility::new(
+                        crate::types::ability::Effect::unimplemented("test", "test"),
+                        Vec::new(),
+                        ObjectId(10),
+                        player,
+                    ),
+                    ManaCost::NoCost,
+                )),
+                unavailable_modes: unavailable_modes.clone(),
+            },
+            WaitingFor::AbilityModeChoice {
+                player,
+                modal,
+                source_id: ObjectId(10),
+                mode_abilities: Vec::new(),
+                is_activated: false,
+                ability_index: None,
+                ability_cost: None,
+                activation_cost_snapshot: None,
+                activation_payment_mode: CastPaymentMode::Auto,
+                unavailable_modes,
+            },
+        ];
+
+        for prompt in prompts {
+            let mut state = GameState::new_two_player(7);
+            state.waiting_for = prompt.clone();
+            let raw = serde_json::to_value(PersistedGameState::Raw(Box::new(state.clone())))
+                .expect("serialize raw save");
+            let trusted = serde_json::to_value(PersistedGameState::capture(state))
+                .expect("serialize trusted save");
+
+            for (mut save, waiting_for) in [(raw, "/waiting_for"), (trusted, "/state/waiting_for")]
+            {
+                let saved_modes = save
+                    .pointer_mut(&format!("{waiting_for}/data/unavailable_modes"))
+                    .expect("the save holds the prompt's unavailable modes");
+                *saved_modes = serde_json::json!([0]);
+
+                let restored = serde_json::from_value::<PersistedGameState>(save)
+                    .expect("a bare-index save decodes")
+                    .into_game_state_unchecked();
+                assert_eq!(restored.waiting_for, prompt);
+            }
+        }
+    }
+}
+
+/// CR 605.3b + CR 608.2c: when a mana ability that already added its mana can be finished.
+#[cfg(test)]
+mod produced_mana_root_tests {
+    use super::*;
+    use crate::types::ability::{Effect, ResolvedAbility, TargetFilter};
+    use crate::types::resolution::AbilityContinuationFrame;
+
+    const P0: PlayerId = PlayerId(0);
+
+    fn park(state: &mut GameState, activation: ManaAbilityActivationStage) {
+        let pending = PendingManaAbility {
+            player: P0,
+            source_id: ObjectId(7),
+            ability_snapshot: None,
+            granted_activation_payment: None,
+            announced_source_incarnation: None,
+            announced_usage_key: None,
+            ability_index: Some(0),
+            rules_execution_node: None,
+            color_override: None,
+            resume: ManaAbilityResume::Priority,
+            cost_move_resume: None,
+            selected_taps_for_mana: Vec::new(),
+            chosen_tappers: None,
+            chosen_discards: Vec::new(),
+            chosen_mana_payment: None,
+            payment_mode: CastPaymentMode::Auto,
+            pinned_pool_units: Vec::new(),
+            chosen_counter_counts: Vec::new(),
+            chosen_x: None,
+            collected_evidence: Vec::new(),
+            chosen_exiled: Vec::new(),
+            chosen_sacrificed_battlefield: Vec::new(),
+            cost_paid_object: None,
+            cost_removed_counters: None,
+            batch_siblings: Vec::new(),
+        };
+        let cursor = serde_json::json!({ "remaining": [] });
+        let mut cursor: ManaAbilityCostCursor =
+            serde_json::from_value(cursor).expect("a cursor with nothing left to pay");
+        cursor.activation = activation;
+        state.pending_cost_move_resume = Some(PendingCostMoveResume::ManaAbilityPayment {
+            pending: Box::new(pending),
+            cursor,
+        });
+    }
+
+    fn produced(state: &GameState) -> ManaAbilityActivationStage {
+        ManaAbilityActivationStage::Produced {
+            tail: ReplacementSubtreeBoundary::at(&state.resolution_stack),
+        }
+    }
+
+    #[test]
+    fn a_mana_ability_is_unfinished_while_its_later_instructions_have_a_frame() {
+        let mut state = GameState::new_two_player(42);
+        let stage = produced(&state);
+        park(&mut state, stage);
+        assert_eq!(
+            state.counter_cost_root_subtree(),
+            CounterCostRootSubtree::Retired
+        );
+        let chain = Box::new(ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Any,
+            },
+            vec![],
+            ObjectId(7),
+            P0,
+        ));
+        let pending = PendingContinuation::new(chain, &state);
+        state.push_ability_continuation(AbilityContinuationFrame {
+            pending,
+            choose_zone_trigger_context: None,
+        });
+        assert_eq!(
+            state.counter_cost_root_subtree(),
+            CounterCostRootSubtree::Unfinished
+        );
+    }
+
+    #[test]
+    fn a_mana_ability_still_paying_its_cost_has_no_later_instructions() {
+        let mut state = GameState::new_two_player(42);
+        park(&mut state, ManaAbilityActivationStage::Published);
+        assert_eq!(
+            state.counter_cost_root_subtree(),
+            CounterCostRootSubtree::Absent
+        );
+        assert!(!state.has_produced_mana_root());
+    }
+
+    /// CR 616.1: the order question of a later instruction installs no frame, and the ability
+    /// still waits for its answer.
+    #[test]
+    fn a_mana_ability_waits_for_an_order_that_has_no_frame() {
+        let mut state = GameState::new_two_player(42);
+        let stage = produced(&state);
+        park(&mut state, stage);
+        state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
+            damage_delivery_owner: None,
+            settled_damage_guards: Default::default(),
+            proposed: ProposedEvent::LifeGain {
+                player_id: PlayerId(0),
+                amount: 1,
+                applied: HashSet::new(),
+                damage_source: Default::default(),
+            },
+            sacrifice_provenance: None,
+            destroy_provenance: None,
+            candidates: Vec::new(),
+            search_found_candidates: Vec::new(),
+            ordering_peers: Vec::new(),
+            depth: 0,
+            is_optional: false,
+            choice_player: None,
+            exile_controller: None,
+            exile_duration: None,
+            exile_tracking: ZoneDeliveryExileTracking::None,
+            excess_recipient: None,
+            lifelink_bonus: 0,
+            source_incarnation: None,
+            may_cost_paid: false,
+            may_cost_remaining: None,
+            delivery_boundary: None,
+            unrepresentable_life_change: UnrepresentablePolicy::default(),
+            token_substitute: None,
+        });
+        assert!(state.counter_cost_root_is_due());
+        let waiting = crate::game::engine::drain_pending_cost_move_resume(
+            &mut state,
+            &mut Vec::new(),
+            crate::game::engine::CostMoveDrainBoundary::PriorityBoundary,
+        )
+        .expect("nothing is resumed");
+        assert!(waiting.is_none());
+        assert!(state.has_produced_mana_root());
     }
 }

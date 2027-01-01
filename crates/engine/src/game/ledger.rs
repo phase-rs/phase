@@ -43,8 +43,9 @@ pub fn resolve_and_apply_ledger_edit(
 pub fn record_spell_cast(
     state: &mut GameState,
     player: PlayerId,
-    record: SpellCastRecord,
+    mut record: SpellCastRecord,
 ) -> Result<CastOccurrence, ResolvedLedgerEditReplayInvariantError> {
+    record.from_zone_owner = state.sole_zone_owner(record.from_zone, record.from_zone_owner);
     let expected_turn_history_len = history_len(
         state
             .spells_cast_this_turn_by_player

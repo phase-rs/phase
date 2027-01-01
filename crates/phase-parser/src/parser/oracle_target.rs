@@ -5,7 +5,7 @@ use nom::combinator::{
     all_consuming, cut, eof, map, map_opt, not, opt, peek, success, value, verify,
 };
 use nom::multi::{many0, many_till, separated_list1};
-use nom::sequence::{delimited, preceded, separated_pair, terminated};
+use nom::sequence::{delimited, pair, preceded, separated_pair, terminated};
 use nom::Parser;
 
 use crate::types::ability::AttackRelationReading;
@@ -32,12 +32,13 @@ use super::oracle_effect::{
 };
 use super::oracle_ir::ast::AnaphorNumber;
 use super::oracle_ir::context::{
-    bind_controller_phrase, bind_player_anaphor, ChainPriorPublishers, ChosenColorQualifierScope,
-    DeclaredSlotRegistry, DemonstrativeObjectPin, ObjectPronounRole, ParseContext,
-    PlayerAntecedents, PriorZoneChoicePartition, SpellAnaphorBinding, TriggerConditionObjects,
+    bind_controller_phrase, bind_player_anaphor, BlockItSubject, ChainPriorPublishers,
+    ChosenColorQualifierScope, DeclaredSlotRegistry, DemonstrativeObjectPin, ObjectPronounRole,
+    ParseContext, PlayerAntecedents, PriorZoneChoicePartition, SpellAnaphorBinding,
+    TriggerConditionObjects,
 };
 use super::oracle_ir::diagnostic::OracleDiagnostic;
-use super::oracle_nom::condition::parse_apostrophe;
+use super::oracle_nom::condition::{parse_apostrophe, parse_apostrophe_s};
 use super::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use super::oracle_nom::filter as nom_filter;
 pub(crate) use super::oracle_nom::filter::parse_zone_word;
@@ -7024,8 +7025,8 @@ pub(crate) fn is_adjective_prefix_prop(prop: &FilterProp) -> bool {
             // named jiang yanggu") would empty that leg's match set. Named is
             // inherently leg-local, the same class as HasKeywordKind/WithKeyword.
             // This is defense-in-depth: no current card routes a `Named` leg
-            // through the Or distributor (name-disjunction cards either use bare
-            // "and", which takes the dual-filter MatchEachFilter path and never
+            // through the Or distributor (name-disjunction cards either use "and"
+            // or "and/or", which takes the dual-filter MatchEachFilter path and never
             // reaches this distributor, or carry `Named` on every leg and are
             // deduped by `same_kind`), but excluding it future-proofs the guard.
             | FilterProp::Named { .. }
@@ -7222,6 +7223,7 @@ fn prop_reads_creature_pt(prop: &FilterProp) -> bool {
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
         | FilterProp::Targets { .. }
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
         | FilterProp::HasXInManaCost
         | FilterProp::HasXInActivationCost
@@ -8281,52 +8283,106 @@ pub(crate) fn parse_block_pairing_clause(
         .parse(rest)?,
         BlockPairingForm::BlockedBy => parse_source_subject_word(rest)?,
     };
-    let (rest, _) = peek(alt((value((), eof), value((), one_of(" ,."))))).parse(rest)?;
     let (rest, _) = match form {
-        BlockPairingForm::BlockingOrBlockedBy => success(()).parse(rest)?,
-        BlockPairingForm::BlockedBy => {
-            not(alt((tag(" this combat"), tag(" this turn")))).parse(rest)?
-        }
+        BlockPairingForm::BlockingOrBlockedBy => parse_relation_word_boundary(rest)?,
+        BlockPairingForm::BlockedBy => parse_current_pairing_end(rest)?,
     };
     Ok((rest, (form, subject)))
 }
 
-/// CR 509.1g: the prenominal-relative current block pairing "<creatures> it's
-/// blocking" / "<creatures> it is blocking" (Wall of Vapor's "creatures it's
-/// blocking") — the active voice of the passive "blocked by it" clause, so it is
-/// the same `SubjectIsBlocker` relation. Splits the clause off the end of a
-/// lowercase damage-source subject and returns the head noun phrase with the
-/// `CombatRelation` prop to add to it. The bare pronoun binds only to the
-/// ability's own source (`resolve_relation_subject`), so a caller whose context
-/// is not armed for the source gets `None`. Deliberately NOT a form of
-/// `parse_block_pairing_clause`: that clause is a postnominal suffix read by the
-/// swallow audit over whole Oracle lines, and "it's blocking" also heads
-/// conditions ("if it's blocking") that audit must not claim.
-pub(crate) fn split_source_is_blocking_relative<'a>(
-    subject: &'a str,
-    ctx: &ParseContext,
-) -> Option<(&'a str, FilterProp)> {
-    let (_, (head, tail)) = nom_primitives::split_once_on(subject, " it's blocking")
-        .or_else(|_| nom_primitives::split_once_on(subject, " it is blocking"))
-        .ok()?;
-    all_consuming(terminated(
-        multispace0,
-        opt(tag::<_, _, OracleError<'_>>(".")),
-    ))
-    .parse(tail)
-    .ok()?;
-    let relation_subject = resolve_relation_subject(
-        CombatRelationSubjectWord::Pronoun,
-        CombatClauseKind::Pairing,
-        ctx,
-    )?;
-    Some((
-        head,
-        FilterProp::CombatRelation {
-            relation: BlockPairingForm::BlockedBy.relation(),
-            subject: relation_subject,
-        },
-    ))
+/// CR 509.1g: the active-voice current block pairing "<it|~|this creature>
+/// <'s|is> blocking" ("creatures it's blocking", "creature this creature is
+/// blocking") — the subject is the blocker, so it is the same
+/// `BlockPairingForm::BlockedBy` relation as "blocked by it". Deliberately NOT a
+/// form of `parse_block_pairing_clause`: the swallow audit runs that over whole
+/// Oracle lines, and "it's blocking" also heads conditions ("if it's blocking")
+/// that audit must not claim. Returns the subject word.
+fn parse_source_is_blocking_clause(input: &str) -> OracleResult<'_, CombatRelationSubjectWord> {
+    terminated(
+        parse_source_subject_word,
+        (
+            alt((tag("'s"), tag(" is"))),
+            tag(" blocking"),
+            parse_current_pairing_end,
+        ),
+    )
+    .parse(input)
+}
+
+/// The word boundary that ends a block-pairing clause. Consumes nothing.
+fn parse_relation_word_boundary(input: &str) -> OracleResult<'_, ()> {
+    peek(alt((value((), eof), value((), one_of(" ,."))))).parse(input)
+}
+
+/// CR 509.1g: the end of a current-pairing clause — a word boundary with no
+/// " this turn" / " this combat" window after it, since a windowed clause is not
+/// the current pairing. Consumes nothing.
+fn parse_current_pairing_end(input: &str) -> OracleResult<'_, ()> {
+    terminated(
+        parse_relation_word_boundary,
+        not(alt((tag(" this turn"), tag(" this combat")))),
+    )
+    .parse(input)
+}
+
+/// CR 509.1g: which current-pairing suffix `parse_current_pairing_suffix` matched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CurrentPairingForm {
+    /// "blocking <subject>": the candidate blocks the subject
+    /// (`blocking_subject_prop`).
+    BlocksSubject,
+    /// Every other form, as the `CombatRelation` its `BlockPairingForm` denotes.
+    Relation(BlockPairingForm),
+}
+
+/// CR 509.1g + CR 509.1h: a current-pairing suffix with its leading space, in any
+/// of its forms. Returns the form and the subject word, which the caller binds.
+fn parse_current_pairing_suffix(
+    input: &str,
+) -> OracleResult<'_, (CurrentPairingForm, CombatRelationSubjectWord)> {
+    preceded(
+        tag(" "),
+        alt((
+            // CR 509.1g + CR 608.2c: "blocking <it|~|this creature>", bare or as
+            // the relative clause "that's blocking it" (Arc Spitter, Labyrinth
+            // Raptor) — the creatures currently blocking the named creature
+            // (Plague Wight's "each creature blocking it"). A negated intro
+            // ("that isn't blocking it") is declined. Tried before the pairing
+            // clause; its "blocking or blocked by" head fails the subject-word
+            // parse here, so the two never overlap. Only the relative-clause form
+            // declines a trailing time window.
+            map(
+                alt((
+                    delimited(
+                        tag("blocking "),
+                        parse_source_subject_word,
+                        parse_relation_word_boundary,
+                    ),
+                    delimited(
+                        (
+                            alt((tag("that's "), tag("that is "), tag("that are "))),
+                            tag("blocking "),
+                        ),
+                        parse_source_subject_word,
+                        parse_current_pairing_end,
+                    ),
+                )),
+                |word| (CurrentPairingForm::BlocksSubject, word),
+            ),
+            // CR 509.1g + CR 608.2c: "<it|~|this creature><'s| is> blocking" — the
+            // creatures the source is currently blocking (Tinder Wall, Wall of Vapor).
+            map(parse_source_is_blocking_clause, |word| {
+                (
+                    CurrentPairingForm::Relation(BlockPairingForm::BlockedBy),
+                    word,
+                )
+            }),
+            map(parse_block_pairing_clause, |(form, word)| {
+                (CurrentPairingForm::Relation(form), word)
+            }),
+        )),
+    )
+    .parse(input)
 }
 
 /// One block-history clause: who blocked whom, against which partner, in which window.
@@ -8618,7 +8674,7 @@ pub(crate) fn restricting_block_pairings(filter: &TargetFilter) -> Vec<BlockHist
 /// context, where that fallback would bind the source for "destroy target
 /// creature and all creatures it blocked this turn". It answers for the source
 /// only: `resolve_relation_subject` handles a `ParentTarget` pin first, and any
-/// other antecedent leaves the clause unconsumed for the swallow audit.
+/// other antecedent leaves the clause unconsumed.
 pub(crate) fn bare_pronoun_names_ability_source(ctx: &ParseContext) -> bool {
     match &ctx.object_pronoun_ref {
         Some(pin) => matches!(pin, TargetFilter::SelfRef),
@@ -8639,7 +8695,11 @@ enum CombatClauseKind {
 /// bound to an earlier instruction's target, or "one of those creatures" bound to the
 /// creature targets an earlier instruction announced, gives `AnaphoricTarget`. A self-reference, or a
 /// pronoun whose antecedent is the source, gives `Source`. Any other antecedent, or none,
-/// has no subject, and the clause stays unconsumed for the swallow audit.
+/// has no subject, and the clause stays unconsumed.
+///
+/// CR 608.2k + CR 509.3c: in a pairing clause a bare "it" whose antecedent is the
+/// blocked attacker of a bare "becomes blocked" trigger
+/// (`ParseContext::blocking_it_subject`) gives `EventParentTarget`.
 fn resolve_relation_subject(
     word: CombatRelationSubjectWord,
     kind: CombatClauseKind,
@@ -8654,6 +8714,12 @@ fn resolve_relation_subject(
             if names_earlier_target(ctx.object_pronoun_ref.as_ref()) =>
         {
             Some(CombatRelationSubject::AnaphoricTarget)
+        }
+        CombatRelationSubjectWord::Pronoun
+            if kind == CombatClauseKind::Pairing
+                && ctx.blocking_it_subject() == BlockItSubject::EventSubject =>
+        {
+            Some(CombatRelationSubject::EventParentTarget)
         }
         CombatRelationSubjectWord::Pronoun => {
             bare_pronoun_names_ability_source(ctx).then_some(CombatRelationSubject::Source)
@@ -8694,11 +8760,19 @@ fn resolve_relation_subject(
 ///   target) or the ability's own source ("... by ~" / "... by this creature" /
 ///   "... by it" — Cromat, Abu Ja'far, Wall of Nets). The source form mirrors
 ///   the static-subject grammar in `oracle_static::shared`.
+/// * CR 509.1g: the active voice of the same current pairing — "<it|~|this
+///   creature><'s| is> blocking" (`parse_source_is_blocking_clause`, the
+///   `BlockedBy` relation), and "[that's] blocking <it|~|this creature>"
+///   (Labyrinth Raptor, Arc Spitter): the candidates blocking the ability's
+///   source or the becomes-blocked trigger's attacker (`blocking_subject_prop`).
+///   The "it's blocking" and "that's blocking it" forms decline a time window;
+///   the bare "blocking it" form leaves one in the remainder.
 ///
 /// A `SelfName` subject anchors to the source outright; a bare "it" or "that
 /// creature" binds per `resolve_relation_subject`, otherwise the clause is left
-/// unconsumed for the swallow audit to report. `game::filter` evaluates both
-/// relations and every subject.
+/// unconsumed. The swallow audit reports the history and "blocked by" forms, not
+/// the active-voice ones. `game::filter` evaluates both relations and every
+/// subject.
 fn parse_combat_relation_suffix(text: &str, ctx: &ParseContext) -> Option<(FilterProp, usize)> {
     if let Ok((rest, clause)) = preceded(tag(" "), parse_block_history_clause).parse(text) {
         let HistoryPartner::Subject(word) = clause.partner else {
@@ -8715,33 +8789,22 @@ fn parse_combat_relation_suffix(text: &str, ctx: &ParseContext) -> Option<(Filte
             text.len() - rest.len(),
         ));
     }
-    // CR 509.1g: "blocking <it|~|this creature>" — the creatures currently
-    // blocking the ability's source (Plague Wight's "each creature blocking
-    // it"). Tried before the pairing clause; its "blocking or blocked by" head
-    // fails the subject-word parse here, so the two never overlap.
-    if let Ok((rest, word)) = delimited(
-        tag::<_, _, OracleError<'_>>(" blocking "),
-        parse_source_subject_word,
-        peek(alt((value((), eof), value((), one_of(" ,."))))),
-    )
-    .parse(text)
-    {
-        return matches!(
-            resolve_relation_subject(word, CombatClauseKind::Pairing, ctx)?,
-            CombatRelationSubject::Source
-        )
-        .then(|| (FilterProp::BlockingSource, text.len() - rest.len()));
-    }
-    let (rest, (form, word)) = preceded(tag(" "), parse_block_pairing_clause)
-        .parse(text)
-        .ok()?;
-    Some((
-        FilterProp::CombatRelation {
+    let (rest, (form, word)) = parse_current_pairing_suffix(text).ok()?;
+    let subject = resolve_relation_subject(word, CombatClauseKind::Pairing, ctx)?;
+    let prop = match form {
+        CurrentPairingForm::BlocksSubject => nom_quantity::blocking_subject_prop(match subject {
+            CombatRelationSubject::Source => BlockItSubject::Source,
+            CombatRelationSubject::EventParentTarget => BlockItSubject::EventSubject,
+            CombatRelationSubject::ParentTarget | CombatRelationSubject::AnaphoricTarget => {
+                return None
+            }
+        }),
+        CurrentPairingForm::Relation(form) => FilterProp::CombatRelation {
             relation: form.relation(),
-            subject: resolve_relation_subject(word, CombatClauseKind::Pairing, ctx)?,
+            subject,
         },
-        text.len() - rest.len(),
-    ))
+    };
+    Some((prop, text.len() - rest.len()))
 }
 
 /// CR 508.1b: Postnominal "attacking you" / "attacking your opponents" on a
@@ -10705,6 +10768,24 @@ fn parse_ownership_or_controller_suffix(
         });
         return own_ctrl_offset + "you own and control".len();
     }
+    // CR 108.3 + CR 102.2 + CR 102.3: "you own but don't control" — ownership
+    // without control (Jon Irenicus, Shattered One; Coveted Falcon). The
+    // control leg is a negation, not `Opponent`, so a teammate's control
+    // still counts: the opponent relation is team-aware and would wrongly
+    // exclude it. Beside "you own and control", before the plain "you own"
+    // branch, so "you own" never leaves the negation behind.
+    if let Ok((rest, _)) = alt((
+        tag::<_, _, OracleError<'_>>("you own but don't control"),
+        tag::<_, _, OracleError<'_>>("you own but do not control"),
+    ))
+    .parse(own_ctrl)
+    {
+        properties.push(FilterProp::Owned {
+            controller: ControllerRef::You,
+        });
+        properties.push(super::oracle_util::not_controlled_by());
+        return own_ctrl_offset + (own_ctrl.len() - rest.len());
+    }
     if tag::<_, _, OracleError<'_>>("you own")
         .parse(own_ctrl)
         .is_ok()
@@ -11998,11 +12079,11 @@ fn parse_descriptive_attachment_host<'a>(
 
 fn filter_props_include_cast_origin(props: &[FilterProp]) -> bool {
     props.iter().any(|prop| {
-        matches!(prop, FilterProp::CastFromZone { zone: _ })
+        matches!(prop, FilterProp::CastFromZone { .. })
             || matches!(
                 prop,
                 FilterProp::Not { prop }
-                    if matches!(prop.as_ref(), FilterProp::CastFromZone { zone: _ })
+                    if matches!(prop.as_ref(), FilterProp::CastFromZone { .. })
             )
     })
 }
@@ -12181,11 +12262,11 @@ pub(crate) fn parse_that_clause_suffix<'a>(
     ))
     .parse(after_that)
     {
-        if let Some((FilterProp::CastFromZone { zone }, suffix_len)) =
+        if let Some((origin @ FilterProp::CastFromZone { .. }, suffix_len)) =
             parse_cast_from_zone_suffix(after_verb)
         {
             let prop = FilterProp::Not {
-                prop: Box::new(FilterProp::CastFromZone { zone }),
+                prop: Box::new(origin),
             };
             return Some((vec![prop], that_len + verb_len + suffix_len));
         }
@@ -12465,7 +12546,7 @@ fn parse_cast_from_zone_suffix(input: &str) -> Option<(FilterProp, usize)> {
         .parse(rest)
         .ok()?;
     let consumed = leading_ws + trimmed.len() - rest.len();
-    Some((FilterProp::CastFromZone { zone }, consumed))
+    Some((FilterProp::CastFromZone { zone, owner: None }, consumed))
 }
 
 /// CR 105.2 + CR 608.2c: apply the relative clause's polarity to the whole
@@ -13866,7 +13947,7 @@ pub(super) enum ZonePrep {
 /// ("an opponent's", "your") from plain determiners ("a", "the") and bare forms.
 /// The bare form is a zero-width match, so `parse_zone_qual` always succeeds.
 #[derive(Clone, PartialEq)]
-enum ZoneQual {
+pub(super) enum ZoneQual {
     /// A possessive that binds the zone's owner — produces `Owned{owner}`
     /// (CR 108.3: cards in a player's zone are owned by that player):
     /// - "an opponent's ", "each opponent's " → `Opponent`
@@ -13878,9 +13959,11 @@ enum ZoneQual {
     Owner(ControllerRef),
     /// "your " — sets `ControllerRef::You` on the parent filter.
     You,
-    /// "its owner's ", "that player's ", "each player's ", "a player's ".
+    /// "its owner's ", "that player's ", "each player's ".
     /// No ownership constraint emitted; referent is resolved by context upstream.
     OtherPoss,
+    /// "a player's " or "any " names a zone without binding a particular player.
+    AnyPlayer,
     /// "the chosen player's " — the player persisted on the source via an earlier
     /// "choose a player" (Haunting Apparition: "green creature cards in the chosen
     /// player's graveyard"). Sets `ControllerRef::SourceChosenPlayer`, mirroring
@@ -14009,7 +14092,7 @@ fn zone_qualifier_owner(qual: &ZoneQual) -> Option<ControllerRef> {
         // "its owner's" / "that player's" / "each player's" do not bind one
         // concrete ControllerRef, so a mixed list cannot prove the noun phrase
         // and the qualifier name the same player.
-        ZoneQual::OtherPoss | ZoneQual::Plain => None,
+        ZoneQual::OtherPoss | ZoneQual::AnyPlayer | ZoneQual::Plain => None,
     }
 }
 
@@ -14090,6 +14173,7 @@ pub(crate) fn parse_exile_graveyard_source(text: &str) -> Option<(Vec<FilterProp
     }
     match qualifier {
         ZoneQual::OtherPoss
+        | ZoneQual::AnyPlayer
         | ZoneQual::Owner(ControllerRef::TargetPlayer)
         | ZoneQual::Owner(ControllerRef::TargetOpponent) => return None,
         ZoneQual::Plain => {
@@ -14133,7 +14217,10 @@ pub(crate) fn parse_cast_origin_zones(
             ZoneQual::Plain => Some((None, zone)),
             ZoneQual::You => Some((Some(ControllerRef::You), zone)),
             ZoneQual::Owner(owner @ ControllerRef::Opponent) => Some((Some(owner), zone)),
-            ZoneQual::Owner(_) | ZoneQual::OtherPoss | ZoneQual::ChosenPlayer => None,
+            ZoneQual::Owner(_)
+            | ZoneQual::OtherPoss
+            | ZoneQual::AnyPlayer
+            | ZoneQual::ChosenPlayer => None,
         }),
     )
     .parse(i)
@@ -14198,9 +14285,7 @@ fn parse_zone_phrase_entry(
     i: &str,
 ) -> super::oracle_nom::error::OracleResult<'_, (ZoneQual, Zone)> {
     let (i, prep) = alt((parse_zone_in_or_from, value(ZonePrep::On, tag("on ")))).parse(i)?;
-    let (i, qual) = parse_zone_qual(i)?;
-    let (i, zone) = parse_zone_word(i)?;
-    let (i, _) = peek_zone_boundary(i)?;
+    let (i, (qual, zone)) = qualified_zone(parse_zone_qual).parse(i)?;
 
     if prep == ZonePrep::On && zone != Zone::Battlefield {
         // An invalid first entry, not a deliberately declined zone list: a
@@ -14214,6 +14299,20 @@ fn parse_zone_phrase_entry(
     }
 
     Ok((i, (qual, zone)))
+}
+
+fn qualified_zone<'a>(
+    qualifier: impl Parser<&'a str, Output = ZoneQual, Error = OracleError<'a>>,
+) -> impl Parser<&'a str, Output = (ZoneQual, Zone), Error = OracleError<'a>> {
+    terminated(pair(qualifier, parse_zone_word), peek_zone_boundary)
+}
+
+pub(super) fn parse_cast_trigger_zone(i: &str) -> OracleResult<'_, (ZoneQual, Zone)> {
+    qualified_zone(alt((
+        value(ZoneQual::AnyPlayer, tag("any ")),
+        parse_zone_qual,
+    )))
+    .parse(i)
 }
 
 /// CR 400.1: the plural card noun "cards" qualified directly by a zone phrase —
@@ -14402,7 +14501,7 @@ fn lower_zone_qual(
         ZoneQual::Owner(owner) => (owned_zone_props(zone_prop, owner.clone()).into(), None),
         ZoneQual::You => (vec![zone_prop], Some(ControllerRef::You)),
         ZoneQual::ChosenPlayer => (vec![zone_prop], Some(ControllerRef::SourceChosenPlayer)),
-        ZoneQual::OtherPoss | ZoneQual::Plain => (vec![zone_prop], None),
+        ZoneQual::OtherPoss | ZoneQual::AnyPlayer | ZoneQual::Plain => (vec![zone_prop], None),
     }
 }
 
@@ -14637,8 +14736,15 @@ fn parse_zone_qual(i: &str) -> super::oracle_nom::error::OracleResult<'_, ZoneQu
             ZoneQual::Owner(ControllerRef::Opponent),
             alt((
                 preceded(tag("your "), parse_opponents_possessive),
-                value((), tag("an opponent's ")),
-                value((), tag("each opponent's ")),
+                value(
+                    (),
+                    (
+                        alt((tag("an "), tag("each "))),
+                        tag("opponent"),
+                        parse_apostrophe_s,
+                        tag(" "),
+                    ),
+                ),
             )),
         ),
         value(ZoneQual::You, tag("your ")),
@@ -14671,11 +14777,12 @@ fn parse_zone_qual(i: &str) -> super::oracle_nom::error::OracleResult<'_, ZoneQu
                 nom::combinator::recognize(parse_demonstrative_player_possessive),
                 tag("each player's "),
                 tag("each player’s "),
-                // CR 404.1: "a player's graveyard" names a zone without binding an
-                // owner (Lodestone Bauble), so it contributes `InZone` alone.
-                tag("a player's "),
-                tag("a player’s "),
             )),
+        ),
+        // CR 404.1: "a player's graveyard" names a zone without binding an owner.
+        value(
+            ZoneQual::AnyPlayer,
+            (tag("a player"), parse_apostrophe_s, tag(" ")),
         ),
         // CR 400.7: Adjective- and quantity-qualified zone references — "all
         // graveyards", "each graveyard", "a single graveyard", "a random
@@ -17400,48 +17507,198 @@ mod tests {
         }
     }
 
-    /// CR 509.1g: "creatures it's blocking" splits into its head noun phrase and
-    /// the `SubjectIsBlocker` pairing relation only under a context that names the
-    /// ability's source; a blank context, another tail and a window decline.
+    fn source_is_blocking_creatures() -> TargetFilter {
+        pairing_creatures(
+            BlockPairingForm::BlockedBy.relation(),
+            CombatRelationSubject::Source,
+        )
+    }
+
+    fn blocking_source_creatures() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::BlockingSource]))
+    }
+
+    fn source_subject_context() -> ParseContext {
+        ParseContext {
+            subject: Some(TargetFilter::SelfRef),
+            ..ParseContext::default()
+        }
+    }
+
+    /// CR 509.1g: the active-voice current pairing folds into the type phrase in
+    /// every spelling under a context that names the ability's source; the
+    /// self-name spellings need no context.
     #[test]
     fn source_is_blocking_relative_binds_only_for_the_source() {
-        let armed = ParseContext {
+        for (text, expected, remainder) in [
+            (
+                "creatures it's blocking",
+                source_is_blocking_creatures(),
+                "",
+            ),
+            (
+                "creatures it is blocking",
+                source_is_blocking_creatures(),
+                "",
+            ),
+            (
+                "creatures it's blocking.",
+                source_is_blocking_creatures(),
+                ".",
+            ),
+            ("creature ~ is blocking", source_is_blocking_creatures(), ""),
+            (
+                "creature this creature is blocking",
+                source_is_blocking_creatures(),
+                "",
+            ),
+            (
+                "creature that's blocking it",
+                blocking_source_creatures(),
+                "",
+            ),
+            (
+                "creature that is blocking it",
+                blocking_source_creatures(),
+                "",
+            ),
+            (
+                "creatures that are blocking it",
+                blocking_source_creatures(),
+                "",
+            ),
+            ("creatures blocking it", blocking_source_creatures(), ""),
+            (
+                "creatures it's blocking and attacking",
+                source_is_blocking_creatures(),
+                " and attacking",
+            ),
+        ] {
+            let (filter, rest) =
+                parse_type_phrase_folding_with_ctx(text, &mut source_subject_context());
+            assert_eq!(filter, expected, "{text:?}");
+            assert_eq!(rest, remainder, "{text:?}");
+        }
+        for text in [
+            "creature ~ is blocking",
+            "creature this creature is blocking",
+        ] {
+            let (filter, rest) =
+                parse_type_phrase_folding_with_ctx(text, &mut ParseContext::default());
+            assert_eq!(filter, source_is_blocking_creatures(), "{text:?}");
+            assert_eq!(rest, "", "{text:?}");
+        }
+    }
+
+    /// CR 608.2c: a bare "it" binds only to a source antecedent. A blank context
+    /// and a `ParentTarget` pin (which outranks a `SelfRef` subject) leave the
+    /// clause unconsumed; the armed context on the same text is the reach guard.
+    #[test]
+    fn source_is_blocking_relative_declines_without_a_source_antecedent() {
+        let pronoun_pin = || ParseContext {
+            object_pronoun_ref: Some(TargetFilter::ParentTarget),
             subject: Some(TargetFilter::SelfRef),
             ..ParseContext::default()
         };
-        let expected = FilterProp::CombatRelation {
-            relation: CombatRelation::BlockPairing {
-                direction: BlockPairDirection::SubjectIsBlocker,
-                scope: None,
-            },
-            subject: CombatRelationSubject::Source,
-        };
-        for text in [
-            "creatures it's blocking",
-            "creatures it is blocking",
-            "creatures it's blocking.",
+        for (noun, clause, expected) in [
+            (
+                "creatures",
+                " it's blocking",
+                source_is_blocking_creatures(),
+            ),
+            (
+                "creature",
+                " that's blocking it",
+                blocking_source_creatures(),
+            ),
         ] {
-            assert_eq!(
-                split_source_is_blocking_relative(text, &armed),
-                Some(("creatures", expected.clone())),
-                "{text:?}"
-            );
-            assert_eq!(
-                split_source_is_blocking_relative(text, &ParseContext::default()),
-                None,
-                "a blank context must not bind the bare pronoun: {text:?}"
-            );
+            let text = format!("{noun}{clause}");
+            let (filter, rest) =
+                parse_type_phrase_folding_with_ctx(&text, &mut source_subject_context());
+            assert_eq!((filter, rest), (expected, ""), "reach guard: {text:?}");
+            for mut ctx in [ParseContext::default(), pronoun_pin()] {
+                let (filter, rest) = parse_type_phrase_folding_with_ctx(&text, &mut ctx);
+                assert_eq!(rest, clause, "{text:?}");
+                assert_eq!(
+                    filter,
+                    TargetFilter::Typed(TypedFilter::creature()),
+                    "{text:?}"
+                );
+            }
         }
-        for text in [
-            "creatures it's blocking this turn",
-            "creatures it's blocking and attacking",
-            "creatures blocking it",
+    }
+
+    /// CR 509.1g: a time window makes the clause something other than the current
+    /// pairing, and "that creature" is not a source word. Each case is paired with
+    /// the accepted text it extends or alters.
+    #[test]
+    fn source_is_blocking_relative_declines_windows_and_other_subjects() {
+        for (noun, clause, expected) in [
+            (
+                "creatures",
+                " it's blocking",
+                source_is_blocking_creatures(),
+            ),
+            (
+                "creature",
+                " that's blocking it",
+                blocking_source_creatures(),
+            ),
         ] {
-            assert_eq!(
-                split_source_is_blocking_relative(text, &armed),
-                None,
-                "{text:?}"
-            );
+            let text = format!("{noun}{clause}");
+            let (filter, rest) =
+                parse_type_phrase_folding_with_ctx(&text, &mut source_subject_context());
+            assert_eq!((filter, rest), (expected, ""), "reach guard: {text:?}");
+            for window in [" this turn", " this combat"] {
+                let windowed = format!("{text}{window}");
+                let (filter, rest) =
+                    parse_type_phrase_folding_with_ctx(&windowed, &mut source_subject_context());
+                assert_eq!(rest, format!("{clause}{window}"), "{windowed:?}");
+                assert_eq!(
+                    filter,
+                    TargetFilter::Typed(TypedFilter::creature()),
+                    "{windowed:?}"
+                );
+            }
+        }
+        let (filter, rest) = parse_type_phrase_folding_with_ctx(
+            "creature that's blocking that creature",
+            &mut source_subject_context(),
+        );
+        assert_eq!(rest, " that's blocking that creature");
+        assert_eq!(filter, TargetFilter::Typed(TypedFilter::creature()));
+    }
+
+    /// CR 509.1g: the bare "blocking it" form keeps its restriction before a time
+    /// window and leaves the window in the remainder; the relative-clause form of
+    /// the same text declines (the contrast row).
+    #[test]
+    fn bare_blocking_source_keeps_its_restriction_before_a_window() {
+        for window in [" this turn", " this combat"] {
+            for subject in ["it", "~", "this creature"] {
+                let bare = format!("creatures blocking {subject}{window}");
+                let (filter, rest) =
+                    parse_type_phrase_folding_with_ctx(&bare, &mut source_subject_context());
+                assert_eq!(
+                    (filter, rest),
+                    (blocking_source_creatures(), window),
+                    "{bare:?}"
+                );
+
+                let relative = format!("creatures that are blocking {subject}{window}");
+                let (filter, rest) =
+                    parse_type_phrase_folding_with_ctx(&relative, &mut source_subject_context());
+                assert_eq!(
+                    filter,
+                    TargetFilter::Typed(TypedFilter::creature()),
+                    "{relative:?}"
+                );
+                assert_eq!(
+                    rest,
+                    format!(" that are blocking {subject}{window}"),
+                    "{relative:?}"
+                );
+            }
         }
     }
 
@@ -17517,7 +17774,9 @@ mod tests {
 
     /// CR 509.1g: the postnominal "blocking <it|~|this creature>" clause folds
     /// to `BlockingSource` on a type phrase (Plague Wight), binding a bare "it"
-    /// only on `SelfRef` evidence, and never swallowing "blocking or blocked by".
+    /// only on evidence: `SelfRef`, or the attacker a bare "becomes blocked"
+    /// trigger names (Ib Halfheart). The relative form "that's blocking it"
+    /// (Labyrinth Raptor, Arc Spitter) answers alike.
     #[test]
     fn type_phrase_folds_blocking_source_clause() {
         let blocking_source = TargetFilter::Typed(
@@ -17536,11 +17795,57 @@ mod tests {
             assert_eq!(rest, "", "{text}");
             assert_eq!(filter, blocking_source, "{text}");
         }
-        // A bare "it" with no source evidence stays unconsumed.
-        let mut blank = ParseContext::default();
-        let (filter, rest) = parse_type_phrase_folding_with_ctx("creature blocking it", &mut blank);
-        assert_eq!(rest, " blocking it");
-        assert_eq!(filter, TargetFilter::Typed(TypedFilter::creature()));
+        let self_ctx = ParseContext {
+            subject: Some(TargetFilter::SelfRef),
+            ..Default::default()
+        };
+        let event_ctx = ParseContext {
+            subject: Some(TargetFilter::Typed(TypedFilter::creature())),
+            object_pronoun_ref: Some(TargetFilter::ParentTarget),
+            condition_object_antecedent: Some(
+                super::super::oracle_ir::context::ConditionObjectAntecedent::BlockedAttacker,
+            ),
+            ..Default::default()
+        };
+        // Feint: "it" is an announced target, not a trigger's blocked attacker.
+        let announced_ctx = ParseContext {
+            object_pronoun_ref: Some(TargetFilter::ParentTarget),
+            ..Default::default()
+        };
+        let blocking_event_attacker = pairing_creatures(
+            CombatRelation::BlockPairing {
+                direction: BlockPairDirection::CandidateIsBlocker,
+                scope: None,
+            },
+            CombatRelationSubject::EventParentTarget,
+        );
+        let unbound = TargetFilter::Typed(TypedFilter::creature());
+        for clause in [
+            " blocking it",
+            " that's blocking it",
+            " that is blocking it",
+        ] {
+            let text = format!("creature{clause}");
+            for (label, ctx, expected, expected_rest) in [
+                ("event", &event_ctx, &blocking_event_attacker, ""),
+                ("self", &self_ctx, &blocking_source, ""),
+                ("announced", &announced_ctx, &unbound, clause),
+                ("blank", &ParseContext::default(), &unbound, clause),
+            ] {
+                let (filter, rest) = parse_type_phrase_folding_with_ctx(&text, &mut ctx.clone());
+                assert_eq!(rest, expected_rest, "{label}: {text}");
+                assert_eq!(&filter, expected, "{label}: {text}");
+            }
+        }
+        // A negated relative clause is not this relation.
+        for ctx in [&event_ctx, &self_ctx] {
+            let (filter, rest) = parse_type_phrase_folding_with_ctx(
+                "creature that isn't blocking it",
+                &mut ctx.clone(),
+            );
+            assert_eq!(rest, " that isn't blocking it");
+            assert_eq!(filter, unbound);
+        }
     }
 
     /// CR 608.2k: a bare "it" subject of the pairing clause binds the source
@@ -22184,7 +22489,7 @@ mod tests {
             assert_eq!(remainder.trim(), "", "{text}");
             assert!(filter_has_property(
                 &filter,
-                &FilterProp::CastFromZone { zone }
+                &FilterProp::CastFromZone { zone, owner: None }
             ));
             assert!(
                 !filter_has_property(&filter, &FilterProp::InZone { zone }),
@@ -22214,7 +22519,7 @@ mod tests {
             assert!(filter_has_property(
                 &filter,
                 &FilterProp::Not {
-                    prop: Box::new(FilterProp::CastFromZone { zone }),
+                    prop: Box::new(FilterProp::CastFromZone { zone, owner: None }),
                 }
             ));
         }
@@ -22234,7 +22539,10 @@ mod tests {
             assert!(filter_has_property(
                 &base,
                 &FilterProp::Not {
-                    prop: Box::new(FilterProp::CastFromZone { zone: Zone::Hand }),
+                    prop: Box::new(FilterProp::CastFromZone {
+                        zone: Zone::Hand,
+                        owner: None
+                    }),
                 }
             ));
         }
@@ -22243,7 +22551,10 @@ mod tests {
         assert_eq!(cleave_remainder.trim(), "");
         assert!(!filter_has_property(
             &cleave,
-            &FilterProp::CastFromZone { zone: Zone::Hand }
+            &FilterProp::CastFromZone {
+                zone: Zone::Hand,
+                owner: None
+            }
         ));
     }
 
@@ -29767,8 +30078,7 @@ mod tests {
 
     #[test]
     fn parse_target_a_players_graveyard_binds_the_zone() {
-        // "a player's graveyard" must reach the OtherPoss arm, not the bare "a "
-        // article, so the zone is extracted with no owner binding.
+        // Read the full "a player's" qualifier without binding a specific owner.
         let (f, rest) = parse_target("basic land cards from a player's graveyard");
         assert_eq!(rest, "");
         let tf = typed_leg(&f).expect("typed filter");

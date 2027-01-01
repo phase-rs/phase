@@ -12,7 +12,8 @@ use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 use engine::types::TargetRef;
 
-const LEGACY_ERROR: &str = "legacy deferred_random_discard_cost snapshot";
+const LEGACY_ERROR: &str =
+    "RESTORE_INCOMPATIBLE_RANDOM_DISCARD_COST: legacy deferred_random_discard_cost snapshot";
 
 const ACCEPTABLE_LOSSES: &str = "As an additional cost to cast this spell, discard a card at random.\nAcceptable Losses deals 5 damage to target creature.";
 

@@ -5,7 +5,7 @@
  * with the draft-specific codec and session lifecycle.
  */
 
-import type { DraftP2PMessage } from "./draftProtocol";
+import type { DraftP2PMessage, DraftReceivedMessage } from "./draftProtocol";
 import { decodeDraftWireMessage, encodeDraftWireMessage } from "./draftProtocol";
 import type { BufferedGuestFrame } from "./connection";
 import type { TransportConnection } from "./transport";
@@ -13,7 +13,7 @@ import type { TransportConnection } from "./transport";
 export interface DraftPeerSession {
   /** Resolves after submitting bytes to an open connection, not after peer acknowledgement. */
   send(msg: DraftP2PMessage): Promise<void>;
-  onMessage(handler: (msg: DraftP2PMessage) => void | Promise<void>): () => void;
+  onMessage(handler: (msg: DraftReceivedMessage) => void | Promise<void>): () => void;
   onDisconnect(handler: (reason: string) => void): () => void;
   close(reason?: string): void;
 }
@@ -33,7 +33,7 @@ export function createDraftPeerSession(
   firstFrame?: BufferedGuestFrame,
 ): DraftPeerSession {
   const { onSessionEnd } = options;
-  const messageHandlers = new Set<(msg: DraftP2PMessage) => void | Promise<void>>();
+  const messageHandlers = new Set<(msg: DraftReceivedMessage) => void | Promise<void>>();
   const disconnectHandlers = new Set<(reason: string) => void>();
   let lifecycle: "open" | "draining" | "closed" = "open";
 
@@ -70,7 +70,7 @@ export function createDraftPeerSession(
     receiveChain = receiveChain.then(async () => {
       if (isClosed() || !(raw instanceof ArrayBuffer || raw instanceof Uint8Array)) return;
       const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
-      let msg: DraftP2PMessage;
+      let msg: DraftReceivedMessage;
       try {
         msg = await decodeDraftWireMessage(bytes);
       } catch (err) {
