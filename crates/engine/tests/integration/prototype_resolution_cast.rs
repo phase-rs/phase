@@ -1031,34 +1031,33 @@ fn assert_may_cast(runner: &GameRunner, asked: PlayerId) {
     );
 }
 
-/// Only P0 sees the face of `card`, which is in P2's library.
-#[track_caller]
-fn assert_only_p0_sees(runner: &GameRunner, card: ObjectId) {
+/// Which of P0 and P2 see the face of `card`, which is in P2's library.
+fn seen_by(runner: &GameRunner, card: ObjectId) -> [bool; 2] {
     let name = &runner.state().objects[&card].name;
-    for (viewer, sees_it) in [(P0, true), (P2, false)] {
+    [P0, P2].map(|viewer| {
         let view = filter_state_for_viewer(runner.state(), viewer);
-        let named = view
-            .objects
+        view.objects
             .get(&card)
-            .is_some_and(|card| card.name == *name);
-        assert_eq!(named, sees_it, "{viewer:?}");
-    }
+            .is_some_and(|card| card.name == *name)
+    })
 }
 
 /// CR 109.5 + CR 608.2d: P1, who had taken Knowledge Exploitation, leaves while asked
-/// whether to cast the card it found. P0 is asked instead, and sees the card.
+/// whether to cast the card it found. P0 is asked instead, and sees the card until it
+/// is shuffled away.
 #[test]
 fn a_stolen_spells_may_passes_to_its_caster_when_the_thief_leaves() {
     let (mut runner, exploitation, mind_rot) = stolen_exploitation();
     let concession = GameAction::Concede { player_id: P1 };
     assert_eq!(times_resolved(&mut runner, concession, exploitation), 0);
     assert_may_cast(&runner, P0);
-    assert_only_p0_sees(&runner, mind_rot);
+    assert_eq!(seen_by(&runner, mind_rot), [true, false]);
 
     let mut declined = reload(&runner);
     let decline = GameAction::DecideOptionalEffect { accept: false };
     assert_eq!(times_resolved(&mut declined, decline, exploitation), 1);
     assert_at_rest(&declined);
+    assert_eq!(seen_by(&declined, mind_rot), [false, false]);
 
     accept_optional(&mut runner);
     assert_announcing(&runner, P0, mind_rot);
@@ -1076,18 +1075,19 @@ fn a_stolen_spells_one_card_passes_to_its_caster_when_the_thief_leaves() {
     let concession = GameAction::Concede { player_id: P1 };
     assert_eq!(times_resolved(&mut runner, concession, exploitation), 0);
     assert_offered_to(&runner, P0, &[mind_rot], None);
-    assert_only_p0_sees(&runner, mind_rot);
+    assert_eq!(seen_by(&runner, mind_rot), [true, false]);
     pick(&mut runner, mind_rot);
     assert_announcing(&runner, P0, mind_rot);
-    assert_only_p0_sees(&runner, mind_rot);
+    assert_eq!(seen_by(&runner, mind_rot), [true, false]);
     act(&mut runner, GameAction::CancelCast);
     assert_offered_to(&runner, P0, &[mind_rot], None);
-    assert_only_p0_sees(&runner, mind_rot);
+    assert_eq!(seen_by(&runner, mind_rot), [true, false]);
 
     let mut declined = reload(&runner);
     let decline = GameAction::FreeCastWindowChoice { selection: None };
     assert_eq!(times_resolved(&mut declined, decline, exploitation), 1);
     assert_at_rest(&declined);
+    assert_eq!(seen_by(&declined, mind_rot), [false, false]);
     assert_uncast(
         &declined,
         mind_rot,

@@ -14733,7 +14733,8 @@ pub(super) fn ripple_resolution_cast_in_flight(state: &GameState) -> bool {
 /// The window survives while either holds:
 /// - the prompt is a `DigBottomOrder`, `OptionalEffectChoice` or `RevealChoice`
 ///   (kept unconditionally, as before: these cover the dependent "you may
-///   reveal that card" decision and a private look-at-hand); or
+///   reveal that card" decision and a private look-at-hand), or a free-cast
+///   window, which can offer a looked-at library card; or
 /// - CR 608.2c: a parked ability continuation still holds an instruction that
 ///   reads them — a `DigSource::PriorLook` Dig on any `sub_ability` /
 ///   `else_ability` link (Birthing Ritual's "from among those cards" Dig,

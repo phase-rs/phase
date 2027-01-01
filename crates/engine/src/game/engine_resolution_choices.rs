@@ -2574,9 +2574,9 @@ fn settle_zone_pick_candidates_after_departure(
 /// cast a spell from your hand", Baral's Expertise; "from that player's graveyard",
 /// Sorcerous Squall) back in line with the game. Cards that left can't be picked. When
 /// the player picking had only taken control of the resolving spell, its controller now
-/// picks instead, from their own hand or the same graveyard; a pick from among other
-/// cards (looked at, exiled) keeps those that are left. With nothing to pick, nothing
-/// is cast and the resolution goes on.
+/// picks instead: from their own hand or graveyard for "your", or from the same
+/// player's graveyard. A pick from among other cards (looked at, exiled) keeps those
+/// that are left. With nothing to pick, nothing is cast and the resolution goes on.
 fn settle_cast_pick_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
