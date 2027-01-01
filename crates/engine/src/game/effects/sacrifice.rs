@@ -2,7 +2,8 @@ use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::types::ability::{
     ControllerRef, CostCategory, Effect, EffectError, EffectKind, EffectResolutionResult,
-    FilterProp, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef, ThisWayCause,
+    FilterProp, QuantityExpr, ResolvedAbility, SacrificeCost, SacrificeRequirement, TargetFilter,
+    TargetRef, ThisWayCause,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, PendingPlayerScopeSacrificeCompletion, WaitingFor};
@@ -256,12 +257,19 @@ fn sacrifice_is_unbarred(
 ) -> bool {
     // CR 109.5 + CR 701.21a: actor-aware object bar — the same authority as
     // selection, cost guards and execution (`object_cant_be_sacrificed_by`).
-    !crate::game::static_abilities::forced_action_muzzled(
+    !opponent_cause_muzzles(state, cause_controller, player)
+        && !crate::game::static_abilities::object_cant_be_sacrificed_by(state, player, object_id)
+}
+
+/// CR 701.21a + CR 609.3: whether `cause_controller`'s spells and abilities can't make
+/// `player` sacrifice anything (Sigarda, Host of Herons).
+fn opponent_cause_muzzles(state: &GameState, cause_controller: PlayerId, player: PlayerId) -> bool {
+    crate::game::static_abilities::forced_action_muzzled(
         state,
         cause_controller,
         player,
         CostCategory::SacrificesPermanent,
-    ) && !crate::game::static_abilities::object_cant_be_sacrificed_by(state, player, object_id)
+    )
 }
 
 /// CR 701.21a + CR 608.2d: The permanents the sacrifice resolver may offer
@@ -317,13 +325,23 @@ pub(crate) fn can_sacrifice_for_ability(
     object_id: ObjectId,
     player: PlayerId,
 ) -> bool {
+    !trigger_cannot_take(state, ability, object_id, player)
+        && sacrifice_is_unbarred(state, ability.cause_controller(), object_id, player)
+}
+
+/// CR 609.3: whether `ability` is a trigger that can't make `player` sacrifice
+/// `object_id` (The Master, Multiplied).
+fn trigger_cannot_take(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    object_id: ObjectId,
+    player: PlayerId,
+) -> bool {
     // CR 702.82a: devour is a static ability, so a creature a trigger puts onto the
     // battlefield still devours; that trigger isn't what causes the sacrifice.
-    let muzzled =
-        crate::game::static_abilities::triggered_cause_sacrifice_or_exile_muzzled(
-            state, ability, object_id, player,
-        ) && !crate::game::engine_replacement::is_devour_sacrifice_for_ability(state, ability);
-    !muzzled && sacrifice_is_unbarred(state, ability.cause_controller(), object_id, player)
+    crate::game::static_abilities::triggered_cause_sacrifice_or_exile_muzzled(
+        state, ability, object_id, player,
+    ) && !crate::game::engine_replacement::is_devour_sacrifice_for_ability(state, ability)
 }
 
 /// CR 118.3 + CR 118.12 + CR 614.17b: what `payer` can sacrifice for a cost
@@ -334,16 +352,71 @@ pub(crate) fn resolution_cost_sacrifice_candidates(
     payer: PlayerId,
     filter: &TargetFilter,
 ) -> Vec<ObjectId> {
-    crate::game::casting::find_eligible_sacrifice_targets(
+    if opponent_cause_muzzles(state, ability.cause_controller(), payer) {
+        return Vec::new();
+    }
+    // The pool already leaves out what `payer` can't sacrifice at all.
+    let mut pool = crate::game::casting::find_eligible_sacrifice_targets(
         state,
         payer,
         ability.source_id,
         ability.context.granting_object,
         filter,
-    )
-    .into_iter()
-    .filter(|id| can_sacrifice_for_ability(state, ability, *id, payer))
-    .collect()
+    );
+    pool.retain(|id| !trigger_cannot_take(state, ability, *id, payer));
+    pool
+}
+
+/// CR 614.17b: whether `payer` can't choose to pay `cost` because `ability` can't
+/// make them sacrifice what the cost needs: nothing at all (Tamiyo, Collector of
+/// Tales; Sigarda, Host of Herons), or too little of what they have (The Master,
+/// Multiplied). Too few permanents with no such refusal is CR 118.3, not this.
+pub(crate) fn resolution_cost_sacrifice_is_impossible(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    payer: PlayerId,
+    cost: &SacrificeCost,
+) -> bool {
+    if opponent_cause_muzzles(state, ability.cause_controller(), payer) {
+        return true;
+    }
+    // Not the casting candidates: a bar on paying to cast or activate (Angel of
+    // Jubilation) says nothing about what this cost could take.
+    let (refused, allowed): (Vec<_>, Vec<_>) = state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|&id| {
+            crate::game::casting::is_sacrifice_cost_candidate(
+                state,
+                payer,
+                ability.source_id,
+                ability.context.granting_object,
+                &cost.target,
+                id,
+            ) && !crate::game::static_abilities::object_cant_be_sacrificed_by(state, payer, id)
+        })
+        .partition(|id| trigger_cannot_take(state, ability, *id, payer));
+    if refused.is_empty() {
+        return false;
+    }
+    match &cost.requirement {
+        SacrificeRequirement::ObjectCount { bounds } => allowed.len() < bounds.min_count(),
+        SacrificeRequirement::Aggregate {
+            stat,
+            comparator,
+            value,
+        } => !crate::game::engine_payment_choices::sacrifice_pool_meets_aggregate_constraint(
+            state,
+            &allowed,
+            *stat,
+            *comparator,
+            *value,
+        ),
+        // CR 107.1c: "any number" may be none.
+        SacrificeRequirement::Variable => false,
+        SacrificeRequirement::All => true,
+    }
 }
 
 /// CR 608.2d + CR 701.21a: Whether a "you may sacrifice <filter>" option has no

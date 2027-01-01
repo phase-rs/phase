@@ -458,23 +458,32 @@ fn unless_sacrifice_list(r: &GameRunner, player: PlayerId) -> Vec<ObjectId> {
     }
 }
 
-// T6a. CR 118.12a + CR 614.17b: with only a protected token, the cost can't be
-// paid, so the enchantment goes.
+// T6a. CR 118.12a + CR 614.17b: with only a protected token, paying can't be
+// chosen, so no payment is offered and the enchantment goes. Angel of Jubilation
+// bars only costs to cast or activate, so it changes nothing.
 #[test]
 fn a_protected_token_cannot_pay_contaminations_upkeep() {
-    let mut s = table();
-    let master = card(&mut s, P0, MASTER, Zone::Battlefield);
-    let contamination = card(&mut s, P0, "Contamination", Zone::Battlefield);
-    let quasi = card(&mut s, P0, "Quasiduplicate", Zone::Hand);
-    let murder = card(&mut s, P0, "Murder", Zone::Hand);
-    let mut r = s.build();
-    let token = token_master(&mut r, quasi, murder, master);
-    to_contamination_prompt(&mut r);
-    pay_unless(&mut r, true);
-    // A sacrifice list here would be an unexpected prompt.
-    finish(&mut r);
-    assert_eq!(zone(&r, contamination), Zone::Graveyard);
-    assert!(on_battlefield(&r, token));
+    for with_angel in [false, true] {
+        let mut s = table();
+        let master = card(&mut s, P0, MASTER, Zone::Battlefield);
+        let contamination = card(&mut s, P0, "Contamination", Zone::Battlefield);
+        let quasi = card(&mut s, P0, "Quasiduplicate", Zone::Hand);
+        let murder = card(&mut s, P0, "Murder", Zone::Hand);
+        if with_angel {
+            card(&mut s, P1, "Angel of Jubilation", Zone::Battlefield);
+        }
+        let mut r = s.build();
+        let token = token_master(&mut r, quasi, murder, master);
+        // An offer to pay here would be an unexpected prompt.
+        drive(&mut r, Offers::Refuse, |r| {
+            zone(r, contamination) == Zone::Graveyard
+        });
+        assert_eq!(
+            (r.state().active_player, r.state().phase),
+            (P0, Phase::Upkeep)
+        );
+        assert!(on_battlefield(&r, token));
+    }
 }
 
 // T6b. CR 614.17b: only the nontokens are offered while The Master is there.
@@ -545,6 +554,33 @@ fn phyrexian_dreadnoughts_cost_offers_only_nontokens_beside_the_master() {
         assert_eq!(on_battlefield(&r, token), with_master);
         assert!(on_battlefield(&r, other));
     }
+}
+
+// T6d. CR 614.17b + CR 609.3: with only protected tokens the total power can't be
+// reached, so no payment is offered; the token Dreadnought can't be sacrificed either.
+#[test]
+fn a_token_dreadnought_offers_no_payment_with_only_protected_tokens() {
+    let mut s = table();
+    let master = card(&mut s, P0, MASTER, Zone::Battlefield);
+    let dreadnought = card(&mut s, P0, "Phyrexian Dreadnought", Zone::Battlefield);
+    let quasis = [(); 2].map(|()| card(&mut s, P0, "Quasiduplicate", Zone::Hand));
+    let murders = [(); 2].map(|()| card(&mut s, P0, "Murder", Zone::Hand));
+    let mut r = s.build();
+    let token = token_master(&mut r, quasis[0], murders[0], master);
+    r.cast(quasis[1]).target_object(dreadnought).commit();
+    drive(&mut r, Offers::Refuse, |r| {
+        !tokens(r, P0, "Phyrexian Dreadnought").is_empty()
+    });
+    assert_eq!(r.state().stack.len(), 1, "the enters trigger is waiting");
+    r.cast(murders[1]).target_object(dreadnought).commit();
+    drive(&mut r, Offers::Refuse, |r| {
+        zone(r, dreadnought) == Zone::Graveyard
+    });
+    assert_eq!(r.state().stack.len(), 1, "the enters trigger is waiting");
+    // An offer to pay here would be an unexpected prompt.
+    finish(&mut r);
+    assert!(on_battlefield(&r, token));
+    assert_eq!(tokens(&r, P0, "Phyrexian Dreadnought").len(), 1);
 }
 
 /// Crypt Lurker's "sacrifice a creature or discard a creature card": the

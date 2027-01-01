@@ -4770,7 +4770,7 @@ pub(crate) fn eligible_unless_sacrifice_permanents(
         .collect()
 }
 
-fn sacrifice_pool_meets_aggregate_constraint(
+pub(crate) fn sacrifice_pool_meets_aggregate_constraint(
     state: &GameState,
     eligible: &[ObjectId],
     stat: crate::types::ability::SacrificeAggregateStat,

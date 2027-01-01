@@ -36428,7 +36428,7 @@ pub(crate) fn arrange_determined_sacrifice_set(
     Ok(ordered)
 }
 
-fn is_sacrifice_cost_candidate(
+pub(crate) fn is_sacrifice_cost_candidate(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
