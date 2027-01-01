@@ -1018,6 +1018,44 @@ fn mana_that_triggers_add_pays_only_for_symbols_of_its_color() {
 }
 
 #[test]
+fn sources_pay_only_for_symbols_of_a_color_they_make() {
+    // How much mana these make depends on the order or on a choice, but none of it is {R} or {B}.
+    // Crystal Vein: "{T}: Add {C}." and "{T}, Sacrifice this land: Add {C}{C}." Cabal Coffers:
+    // "{2}, {T}: Add {B} for each Swamp you control."
+    let forests = ["Forest", "Forest"];
+    for (spell, others, options, damage) in [
+        ("Gut Shot", &["Crystal Vein"][..], &[LifeOnly][..], 0),
+        ("Dismember", &["Crystal Vein"], &[LifeOnly, LifeOnly], 0),
+        ("Gut Shot", &["Cabal Coffers", "Forest"], &[LifeOnly], 0),
+        ("Gut Shot", &["Havenwood Battleground"], &[LifeOnly], 0),
+        // Ancient Tomb: "{T}: Add {C}{C}. This land deals 2 damage to you."
+        ("Dismember", &["Ancient Tomb"], &[LifeOnly, LifeOnly], 2),
+        ("Gut Shot", &["Mana Flare", "Ancient Tomb"], &[LifeOnly], 2),
+    ] {
+        let sources = [&["Trinisphere"], &forests[..], others].concat();
+        let mut by_mana = board(spell, &sources, 20);
+        by_mana.cast_to_prompt(options);
+        let only_mana = GameAction::SubmitPhyrexianChoices {
+            choices: vec![PayMana; options.len()],
+        };
+        assert!(by_mana.runner.act(only_mana).is_err(), "{spell} {others:?}");
+        let mut board = board(spell, &sources, 20);
+        let choices = vec![PayLife; options.len()];
+        let life = damage + 2 * choices.len() as i32;
+        assert_eq!(
+            cast_beside_trinisphere(&mut board, options, &choices),
+            (3, life),
+            "{spell} {others:?}"
+        );
+    }
+    // Skirk Prospector makes {R}, so the mana stays a choice.
+    for other in ["Crystal Vein", "Mana Flare"] {
+        let sources = ["Trinisphere", "Forest", "Forest", other, "Skirk Prospector"];
+        board("Gut Shot", &sources, 20).cast_to_prompt(&[ManaOrLife]);
+    }
+}
+
+#[test]
 fn trinisphere_tapped_for_the_spell_still_counts() {
     // Urza, Lord High Artificer: "Tap an untapped artifact you control: Add {U}." Trinisphere
     // stops when it is tapped, but the total was determined before that (CR 601.2f).

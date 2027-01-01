@@ -30434,7 +30434,7 @@ pub(super) fn life_counts_under_minimum<'a>(
         }
     };
     let may_pay_by_hand = std::cell::OnceCell::new();
-    let all_tapped = std::cell::OnceCell::new();
+    let most_mana = std::cell::OnceCell::new();
     let counts = (0..=most).rev();
     let counts = counts.filter(move |by_life| announced.is_none_or(|only| only == *by_life));
     Some(counts.filter(move |&by_life| {
@@ -30443,11 +30443,14 @@ pub(super) fn life_counts_under_minimum<'a>(
         *may_pay_by_hand.get_or_init(|| {
             usable_mana_coverage(state, player, spell_id) == ManaCoverage::MayFallShort
                 && is_payable(0, cost)
-        }) && all_tapped
-            .get_or_init(|| after_tapping_every_source(state, player, spell_id))
+        }) && most_mana
+            .get_or_init(|| {
+                after_tapping_every_source(state, player, spell_id)
+                    .or_else(|| with_mana_of_every_source_type(state, player, spell_id, cost))
+            })
             .as_ref()
-            .is_none_or(|tapped| {
-                after_auto_tap(tapped, player, spell_id, &total, &HashSet::new()).is_some()
+            .is_none_or(|most_mana| {
+                after_auto_tap(most_mana, player, spell_id, &total, &HashSet::new()).is_some()
             })
             || is_payable(by_life, &total)
     }))
@@ -30473,6 +30476,25 @@ fn after_tapping_every_source(
         && tapped.deferred_triggers.len() == state.deferred_triggers.len()
         && !mana_ability_cost_payment_is_paused(&tapped);
     is_all.then_some(tapped)
+}
+
+/// The game with more than enough mana for `cost` of every type that `player`'s sources can make,
+/// where how much they make isn't certain. `None` where the types aren't either.
+fn with_mana_of_every_source_type(
+    state: &GameState,
+    player: PlayerId,
+    spell_id: ObjectId,
+    cost: &ManaCost,
+) -> Option<GameState> {
+    let types = super::mana_sources::types_sources_can_make(state, player, spell_id)?;
+    let mut filled = state.clone();
+    let pool = &mut filled.players[player.0 as usize].mana_pool;
+    for mana_type in types {
+        for _ in 0..cost.mana_value() {
+            pool.add(ManaUnit::new(mana_type, spell_id, false, Vec::new()));
+        }
+    }
+    Some(filled)
 }
 
 /// The game after auto-tap has made the mana for `cost` without the `excluded` sources, or `None`

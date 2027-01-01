@@ -3623,7 +3623,7 @@ pub(super) fn sources_only_tap(state: &GameState, player: PlayerId, spell: Objec
                 };
                 sources.insert(*id)
                     && matches!(ability.cost, Some(AbilityCost::Tap))
-                    && ability.sub_ability.is_none()
+                    && adds_mana_only_first(ability)
                     && ability.activation_restrictions.is_empty()
                     && matches!(&*ability.effect, Effect::Mana { produced, .. } if one_type(produced))
                     && state.objects[id].zone == Zone::Battlefield
@@ -3636,6 +3636,63 @@ pub(super) fn sources_only_tap(state: &GameState, player: PlayerId, spell: Objec
                         context.as_ref(),
                     )
             })
+}
+
+/// Whether `ability`'s first effect is the only one that can add mana: nothing follows it, or
+/// harm to its controller (Ancient Tomb).
+fn adds_mana_only_first(ability: &AbilityDefinition) -> bool {
+    ability.else_ability.is_none()
+        && ability.sub_ability.as_deref().is_none_or(|next| {
+            effect_controller_harm_amount(&next.effect).is_some() && adds_mana_only_first(next)
+        })
+}
+
+/// Every type of mana `player` can make for `spell`, in whatever order and number the sources are
+/// used (Crystal Vein's second ability). `None` where a mana trigger, a replacement, convoke or a
+/// sacrificed static ability (Magus of the Moon) can add another type.
+pub(super) fn types_sources_can_make(
+    state: &GameState,
+    player: PlayerId,
+    spell: ObjectId,
+) -> Option<Vec<ManaType>> {
+    let mut sources = super::casting::witness_mana_ability_candidates(state, player);
+    sources.retain(|(id, _, ability)| {
+        *id != spell && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
+    });
+    let can_change = super::casting::spell_tap_payment_mode(state, player, spell).is_some()
+        || has_uncounted_mana_effect(state, player, &sources)
+        || sources
+            .iter()
+            .any(|(id, _, ability)| can_sacrifice_static_ability(state, player, *id, ability, &[]));
+    (!can_change).then(|| {
+        let types_of = |(id, _, ability): &(ObjectId, usize, AbilityDefinition)| {
+            let mut is_plain = adds_mana_only_first(ability);
+            if let Some(cost) = &ability.cost {
+                cost.for_each_cost_node(&mut |node| {
+                    is_plain &= matches!(
+                        node,
+                        AbilityCost::Composite { .. }
+                            | AbilityCost::Tap
+                            | AbilityCost::Mana { .. }
+                            | AbilityCost::Sacrifice(_)
+                    );
+                });
+            }
+            let types = match &*ability.effect {
+                Effect::Mana { produced, .. } if is_plain => {
+                    mana_options_from_production(state, player, *id, produced)
+                }
+                _ => Vec::new(),
+            };
+            // No answer isn't "none" (the type a sacrificed land could make).
+            if types.is_empty() {
+                ManaType::ALL.to_vec()
+            } else {
+                types
+            }
+        };
+        sources.iter().flat_map(types_of).collect()
+    })
 }
 
 /// Whether `player` can still make mana for a life total (Sanctum of the Sun, untapped).
