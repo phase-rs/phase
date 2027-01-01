@@ -20,7 +20,7 @@ use engine::types::game_state::{
     WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::log::{GameLogEntry, LogSegment};
+use engine::types::log::{GameLogEntry, LogRowKind, LogSegment};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -853,28 +853,42 @@ fn stifles_log_lines_name_the_countered_triggers_source() {
     } = cascade_board("Stifle", 1);
     let card_id = runner.state().objects[&answer].card_id;
     let mut cast = Trace::default();
-    cast.absorb(
-        runner
-            .act(GameAction::CastSpell {
-                object_id: answer,
-                card_id,
-                targets: vec![],
-                payment_mode: CastPaymentMode::Auto,
+    let mut commit = runner
+        .act(GameAction::CastSpell {
+            object_id: answer,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Stifle");
+    if let WaitingFor::TargetSelection {
+        player,
+        target_slots,
+        ..
+    } = &commit.waiting_for
+    {
+        assert_eq!(*player, P1);
+        assert!(target_slots[0]
+            .legal_targets
+            .contains(&TargetRef::Object(cascade)));
+        cast.absorb(commit);
+        commit = runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(cascade)),
             })
-            .expect("cast Stifle"),
-    );
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::TargetSelection { .. }
-    ) {
-        cast.absorb(
-            runner
-                .act(GameAction::ChooseTarget {
-                    target: Some(TargetRef::Object(cascade)),
-                })
-                .expect("target the cascade trigger"),
-        );
+            .expect("target the cascade trigger");
     }
+    assert!(commit.events.iter().any(|event| matches!(event,
+        GameEvent::BecomesTarget { source_id, target: TargetRef::Object(id), .. }
+            if *source_id == answer && *id == cascade)));
+    let row = commit
+        .log_entries
+        .iter()
+        .find(|row| row.presentation.kind == Some(LogRowKind::Cast))
+        .unwrap();
+    assert!(matches!(row.segments.as_slice(),
+        [_, _, LogSegment::CardName { object_id, .. }] if *object_id == answer));
+    cast.absorb(commit);
     assert_eq!(
         runner
             .state()

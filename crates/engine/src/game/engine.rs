@@ -3501,7 +3501,17 @@ pub(super) fn publish_applied_boundary(
     result: &mut ActionResult,
     mode: PublicFinalizeMode,
 ) {
-    result.log_entries = super::log::resolve_log_entries(&result.events, before, after);
+    publish_boundary(before, after, result, mode, super::log::resolve_log_entries);
+}
+
+fn publish_boundary(
+    before: &GameState,
+    after: &GameState,
+    result: &mut ActionResult,
+    mode: PublicFinalizeMode,
+    resolve: fn(&[GameEvent], &GameState, &GameState) -> Vec<crate::types::log::GameLogEntry>,
+) {
+    result.log_entries = resolve(&result.events, before, after);
     if mode != PublicFinalizeMode::RulesOnly {
         emit_power_toughness_presentation(before, after, &mut result.events);
     }
@@ -3820,7 +3830,22 @@ fn finish_action_boundary_with_lifecycle(
     if reversed {
         result.log_entries.clear();
     } else {
-        publish_applied_boundary(&boundary_snapshot, state, &mut result, mode);
+        // Only the ordinary applied path pairs a fresh declaration buffer with its
+        // post-ingress snapshot and settled state. Payment replay can join actions.
+        let resolve = if mode == PublicFinalizeMode::Immediate
+            && matches!(
+                boundary_snapshot.waiting_for,
+                WaitingFor::Priority { .. } | WaitingFor::TargetSelection { .. }
+            )
+            && [boundary_snapshot.as_ref(), &*state]
+                .iter()
+                .all(|s| s.payment_transaction.is_none() && !s.payment_transaction_replay)
+        {
+            super::log::resolve_action_log_entries
+        } else {
+            super::log::resolve_log_entries
+        };
+        publish_boundary(&boundary_snapshot, state, &mut result, mode, resolve);
     }
     // CR 117.3d: auto-pass is a pass, handing priority on; a boundary the loop advanced is a
     // new decision whatever the action was.
@@ -34122,23 +34147,55 @@ mod pt_publication_work_tests {
                 crate::types::zones::Zone::Battlefield,
                 &db,
             );
-            let growth = s.add_real_card(P0, "Giant Growth", crate::types::zones::Zone::Hand, &db);
+            s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+            let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, &db);
             s.add_basic_land(P0, crate::types::mana::ManaColor::Green);
             let mut r = s.build();
-            r.cast(growth).target_object(bear).commit();
-            apply(r.state_mut(), P0, GameAction::PassPriority).unwrap();
-            let result = if admitted {
-                apply_admitted_recorded_action(
-                    r.state_mut(),
-                    P1,
-                    P1,
-                    GameAction::PassPriority,
-                    AnswerJournal::Record,
-                )
-            } else {
-                apply_recorded_action(r.state_mut(), P1, GameAction::PassPriority)
-            }
+            let replay = |state: &mut GameState, player, action| {
+                if admitted {
+                    apply_admitted_recorded_action(
+                        state,
+                        player,
+                        player,
+                        action,
+                        AnswerJournal::Record,
+                    )
+                } else {
+                    apply_recorded_action(state, player, action)
+                }
+                .unwrap()
+            };
+            r.act(GameAction::CastSpell {
+                object_id: growth,
+                card_id: r.state().objects[&growth].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
             .unwrap();
+            let target = TargetRef::Object(bear);
+            assert!(matches!(&r.state().waiting_for,
+                WaitingFor::TargetSelection { player: P0, target_slots, .. }
+                    if target_slots[0].legal_targets.contains(&target)));
+            let cast = replay(
+                r.state_mut(),
+                P0,
+                GameAction::ChooseTarget {
+                    target: Some(target),
+                },
+            );
+            assert!(cast.events.iter().any(|e| matches!(e,
+                GameEvent::BecomesTarget { source_id, target: TargetRef::Object(id), .. }
+                    if *source_id == growth && *id == bear)));
+            assert!(cast.events.iter().any(|e| matches!(e,
+                GameEvent::SpellCast { object_id, .. } if *object_id == growth)));
+            let row = cast
+                .log_entries
+                .iter()
+                .find(|row| row.presentation.kind == Some(crate::types::LogRowKind::Cast))
+                .unwrap();
+            assert_eq!(row.segments.len(), 3);
+            apply(r.state_mut(), P0, GameAction::PassPriority).unwrap();
+            let result = replay(r.state_mut(), P1, GameAction::PassPriority);
             assert_eq!(r.state().objects[&bear].power(Reader::Outside), Some(5));
             assert!(result.events.iter().all(
                 |e| serde_json::to_value(e).unwrap()["data"]["kind"] != "BoundaryPresentation"

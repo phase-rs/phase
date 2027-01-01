@@ -2,7 +2,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::game::combat::AttackTarget;
-use crate::game::game_object::{DisplaySource, GameObject};
+use crate::game::game_object::{DisplaySource, GameObject, ObjectIdentityBindingExt};
 use crate::game::match_flow::game_on_board;
 use crate::game::planechase::PlanarDieFace;
 use crate::types::ability::{AbilityTag, EffectKind, KeywordAction, TargetRef};
@@ -14,7 +14,7 @@ use crate::types::events::{
 use crate::types::game_state::{
     FaceState, GameState, StackEntryKind, StackObjectClass, StackReportDebt, ZoneChangeRecord,
 };
-use crate::types::identifiers::ObjectId;
+use crate::types::identifiers::{ObjectId, ObjectIdentityBinding};
 use crate::types::log::{
     GameLogEntry, LogBoundary, LogCategory, LogImportance, LogPresentation, LogRowKind, LogSegment,
     LogTone, LogVisibility,
@@ -39,6 +39,24 @@ pub fn resolve_log_entries(
     before: &GameState,
     after: &GameState,
 ) -> Vec<GameLogEntry> {
+    resolve_log_entries_inner(events, before, after, false)
+}
+
+pub(super) fn resolve_action_log_entries(
+    events: &[GameEvent],
+    before: &GameState,
+    after: &GameState,
+) -> Vec<GameLogEntry> {
+    resolve_log_entries_inner(events, before, after, true)
+}
+
+fn resolve_log_entries_inner(
+    events: &[GameEvent],
+    before: &GameState,
+    after: &GameState,
+    action: bool,
+) -> Vec<GameLogEntry> {
+    let mut declarations = 0..0;
     let has_game_start = events.iter().any(|event| {
         matches!(
             event,
@@ -98,6 +116,39 @@ pub fn resolve_log_entries(
                 // to the face-down permanent it became.
                 name_at_event_time(&mut segments, event, &batch, index + 1);
                 let token_image_ref = first_named_token_image(&segments, &batch, index + 1, after);
+                match event {
+                    GameEvent::BecomesTarget { .. } if action => {
+                        if declarations.is_empty() {
+                            declarations.start = index;
+                        }
+                        declarations.end = index + 1;
+                    }
+                    GameEvent::SpellCast {
+                        object_id,
+                        controller,
+                        cast_incarnation,
+                        ..
+                    } if !declarations.is_empty() => {
+                        // Payment may follow the declaration, but never split its run.
+                        let run = &events[std::mem::take(&mut declarations)];
+                        if let Some(spell) = after.objects.get(object_id).filter(|spell| {
+                            spell.zone == Zone::Stack
+                                && Some(spell.incarnation) == *cast_incarnation
+                                && named_face(spell)
+                        }) {
+                            append_cast_targets(
+                                &mut segments,
+                                spell,
+                                *controller,
+                                run,
+                                before,
+                                after,
+                                &batch,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
                 (!segments.is_empty()).then(|| GameLogEntry {
                     seq: 0, // Assigned by frontend
                     game_number,
@@ -1090,6 +1141,79 @@ fn named_card(id: ObjectId, name: &str) -> Option<LogSegment> {
             object_id: id,
         }
     })
+}
+
+fn named_face(object: &GameObject) -> bool {
+    !object.face_down
+        && !object.is_face_down_component()
+        && !object.name.trim().is_empty()
+        && object.name != super::visibility::HIDDEN_CARD_NAME
+}
+
+/// CR 601.2c: cite only this spell's announcement, not a later choice of new targets.
+/// CR 400.7 + CR 708.5: every occurrence must still have the same public face.
+fn append_cast_targets(
+    segments: &mut Vec<LogSegment>,
+    spell: &GameObject,
+    controller: PlayerId,
+    run: &[GameEvent],
+    before: &GameState,
+    after: &GameState,
+    batch: &BatchIndex,
+) {
+    let Some(stamp) = super::casting::spell_targeter(after, spell.id) else {
+        return;
+    };
+    let project = |event: &GameEvent| {
+        let GameEvent::BecomesTarget {
+            source_id,
+            source_controller,
+            targeter,
+            target,
+        } = event
+        else {
+            return None;
+        };
+        if (*source_id, *source_controller, *targeter) != (spell.id, controller, Some(stamp)) {
+            return None;
+        }
+        match target {
+            TargetRef::Player(id) => Some(player_seg(after, *id)),
+            TargetRef::Object(id) => {
+                let old = before.objects.get(id)?;
+                let new = after.objects.get(id)?;
+                // Exile can hold hidden-origin cards even without a departure mark.
+                if !matches!(old.zone, Zone::Battlefield | Zone::Stack | Zone::Graveyard)
+                    || ObjectIdentityBinding::from_object(old)
+                        != ObjectIdentityBinding::from_object(new)
+                    || batch.moves.contains_key(id)
+                    || batch.turnings.contains_key(id)
+                    || !named_face(old)
+                    || !named_face(new)
+                    || old.name != new.name
+                {
+                    return None;
+                }
+                named_card(*id, &old.name)
+            }
+        }
+    };
+    // Build in the unpublished row; reject the whole suffix before emitting any of it.
+    let prefix = segments.len();
+    for (i, event) in run.iter().enumerate() {
+        let Some(target) = project(event) else {
+            segments.truncate(prefix);
+            return;
+        };
+        segments.push(text(if i == 0 {
+            " on "
+        } else if i + 1 == run.len() {
+            " and "
+        } else {
+            ", "
+        }));
+        segments.push(target);
+    }
 }
 
 /// CR 400.2 + CR 708.5: a card's name, only if the whole table could see its face
@@ -3372,37 +3496,84 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "test-support")]
     #[test]
     fn spell_cast_resolves_card_name() {
-        let mut state = GameState::new_two_player(42);
-        let id = create_object(
-            &mut state,
-            CardId(1),
-            PlayerId(0),
-            "Lightning Bolt".to_string(),
-            crate::types::zones::Zone::Stack,
-        );
-        let event = GameEvent::SpellCast {
-            card_id: CardId(1),
-            controller: PlayerId(0),
-            object_id: id,
-            cast_mana_value: None,
-            cast_mana_spent: None,
-            cast_incarnation: None,
-            linked_exile: Vec::new(),
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::game_state::CastPaymentMode;
+
+        let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let bolt = s.add_real_card(P0, "Lightning Bolt", Zone::Hand, &db);
+        let swat = s.add_real_card(P0, "Deflecting Swat", Zone::Hand, &db);
+        for _ in 0..4 {
+            s.add_basic_land(P0, ManaColor::Red);
+        }
+        let mut r = s.build();
+        r.act(GameAction::CastSpell {
+            object_id: bolt,
+            card_id: r.state().objects[&bolt].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+        let before = r.state().clone();
+        assert!(matches!(&before.waiting_for,
+            WaitingFor::TargetSelection { player: P0, target_slots, .. }
+                if target_slots[0].legal_targets.contains(&TargetRef::Player(P1))));
+        let answer = r
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            })
+            .unwrap();
+        let cast = |rows: Vec<GameLogEntry>| {
+            let row = rows
+                .into_iter()
+                .find(|row| row.presentation.kind == Some(LogRowKind::Cast))
+                .unwrap();
+            assert_eq!(row.category, LogCategory::Stack);
+            assert!(
+                matches!(&row.segments[2], LogSegment::CardName { name, object_id }
+                if name == "Lightning Bolt" && *object_id == bolt)
+            );
+            row.segments
         };
-        let entries = resolve_log_entries(&[event], &state, &state);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].category, LogCategory::Stack);
-        // Verify card name is resolved
-        let has_card_name = entries[0]
-            .segments
-            .iter()
-            .any(|s| matches!(s, LogSegment::CardName { name, .. } if name == "Lightning Bolt"));
-        assert!(
-            has_card_name,
-            "Expected CardName segment with 'Lightning Bolt'"
+        let original = cast(answer.log_entries);
+        assert_eq!(original[3..], [text(" on "), player_seg(&before, P1)]);
+        r.cast(swat).target_object(bolt).commit();
+        r.resolve_top();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+        r.act(GameAction::DecideOptionalEffect { accept: true })
+            .unwrap();
+        assert!(matches!(&r.state().waiting_for,
+            WaitingFor::RetargetChoice { player: P0, legal_new_targets, .. }
+                if legal_new_targets.contains(&TargetRef::Player(P0))));
+        r.act(GameAction::RetargetSpell {
+            new_targets: vec![Some(TargetRef::Player(P0))],
+        })
+        .unwrap();
+
+        // Supplemental re-projection against the changed endpoint, not a second publication.
+        assert_eq!(
+            cast(resolve_action_log_entries(
+                &answer.events,
+                &before,
+                r.state()
+            )),
+            original
         );
+        assert_eq!(
+            cast(resolve_log_entries(&answer.events, &before, r.state())),
+            original[..3]
+        );
+        r.resolve_top();
+        assert_eq!((r.life(P0), r.life(P1)), (17, 20));
+        assert_eq!(r.state().waiting_for, WaitingFor::Priority { player: P0 });
     }
 
     /// CR 309.4b-c: Most room entries are automatic, so the log is where a
