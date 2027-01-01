@@ -301,6 +301,13 @@ describe("chooseBow", () => {
     expect(chooseBow({ x: 198, y: 370 }, { x: 198, y: 430 }, [halfCovered, small], [], [], panel)).not.toBe(0);
   });
 
+  it("counts a name the straight line runs along from inside, just past the graze", () => {
+    // The name's graze ends exactly at x = 200, and both ends of the line lie on it.
+    const along: Label = { x: 207.499999998, y: 350, width: 16, height: 160, turn: 0, ids: ["7"] };
+    const small: Label = { x: 200, y: 350, width: 3, height: 10, turn: 0, ids: ["8"] };
+    expect(chooseBow({ x: 200, y: 300 }, { x: 200, y: 400 }, [along, small], [], [])).not.toBe(0);
+  });
+
   it("looks for the screen's edge at the same points of a curve as before", () => {
     // The 60% bend dips 0.004 px into the edge's margin halfway between the points looked at.
     const [start, end] = [{ x: 24.937645, y: 700 }, { x: 26.35698926229508, y: 219 }];
@@ -329,6 +336,7 @@ describe("chooseBow", () => {
   ])("counts a name only where the line passes it in sight: %s", (_, x, y, width, height, turn, start, end, counts) => {
     const label: Label = { x, y, width, height, turn, ids: ["7"] };
     const panel = { left: 500, top: 80, width: 160, height: 220 };
+    expect(chooseBow(start, end, [label], [], []) !== 0, "without the panel the name is in the way").toBe(true);
     expect(chooseBow(start, end, [label], [], [], panel) !== 0).toBe(counts);
   });
 

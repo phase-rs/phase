@@ -409,12 +409,12 @@ function reachesEdge(p: Point, q: Point, { from, bend, tip }: Curve): boolean {
   });
 }
 
-/** Whether a curve meets a convex `shape`, its corners clockwise: it starts inside, or
- *  reaches one of the edges. */
+/** Whether a curve meets a convex `shape`, its corners clockwise: it starts inside or on an
+ *  edge, or reaches one of the edges. */
 function meets(shape: readonly Point[], curve: Curve): boolean {
   const next = (i: number) => shape[(i + 1) % shape.length];
   const inside = shape.every((p, i) =>
-    (next(i).x - p.x) * (curve.from.y - p.y) - (next(i).y - p.y) * (curve.from.x - p.x) > 0);
+    (next(i).x - p.x) * (curve.from.y - p.y) - (next(i).y - p.y) * (curve.from.x - p.x) >= 0);
   return inside || shape.some((p, i) => reachesEdge(p, next(i), curve));
 }
 
@@ -429,7 +429,8 @@ function shownParts(label: Box, cover: LiveRect | null): Point[][] {
   if (!cover || Math.max(...xs) <= cover.left || Math.min(...xs) >= cover.left + cover.width
     || Math.max(...ys) <= cover.top || Math.min(...ys) >= cover.top + cover.height) return [shape];
   // With round corners a pixel tighter than the panel's, the outline holds the whole panel, so
-  // nothing under it counts. A sliver under GRAZE showing at a corner may count as covered.
+  // nothing under it counts, though touching exactly on its edge does. A sliver under GRAZE
+  // showing at a corner may count as covered.
   const { left, top, width, height } = cover;
   const outline = polygonOf({ x: left + width / 2, y: top + height / 2, w: width, h: height, angleDeg: 0, radius: PANEL_CORNER - 1 });
   return outline.flatMap(([x, y], i) => {
