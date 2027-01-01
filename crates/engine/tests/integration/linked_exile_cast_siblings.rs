@@ -48,6 +48,10 @@
 //!      Bolt through the real ETB triggers and DigChoice picks; the second
 //!      prompt ({Shock} vs {}) projects identically to unauthorized viewers,
 //!      declines cleanly, and settles in both.
+//! (F1r9) One offer decision: the {Bolt, Shock, Island} hidden pile opens at
+//!      entry, re-opens on a cancelled Bolt (resume re-offer), re-opens
+//!      empty over the hidden Island after both casts (success re-offer),
+//!      and closes on decline with the Island still exiled face down.
 
 use std::collections::BTreeSet;
 
@@ -4521,6 +4525,118 @@ fn smugglers_buggy_hidden_batch_full_lifecycle_projects_identically() {
     );
     assert_eq!(
         live_linked_exile_count(runner_b.state(), buggy_b),
+        1,
+        "the uncastable Island stays linked"
+    );
+}
+
+/// F1 (round 9): CR 406.3 + CR 601.2 — one offer decision governs the entry
+/// open, the resume re-offer, AND the success re-offer over the same hidden
+/// batch. The {Bolt, Shock, Island} pile opens at entry; choosing Bolt then
+/// cancelling at target selection resumes the SAME window (the resume
+/// re-offer re-opens with Bolt still offered — the one path with no
+/// hidden-batch pin before this round); casting Bolt then Shock re-opens the
+/// success re-offer with zero candidates over the hidden Island; declining
+/// closes with the Island still exiled, face down, and linked.
+#[test]
+fn smugglers_buggy_hidden_batch_cancel_resume_reopens_one_decision() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let (mut runner, buggy, [bolt, shock, island]) = hidden_buggy_board(db, "Island");
+    run_combat(&mut runner, vec![buggy], vec![]);
+    drive_to_buggy_offer(&mut runner, P0, buggy);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept the cast");
+
+    // Entry: the window opens over {Bolt, Shock}; the Island hides in the batch.
+    let got = window_candidates_for_viewer(runner.state(), P0);
+    assert_eq!(got.len(), 2, "entry offers Bolt + Shock");
+    for id in [bolt, shock] {
+        assert!(got.contains(&id), "entry offers {id:?}");
+    }
+
+    // Resume: choose Bolt, cancel at target selection — the resume re-offer
+    // re-opens the same window instead of closing it.
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(bolt),
+        })
+        .expect("choose Bolt");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ),
+        "Bolt needs a target, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::CancelCast)
+        .expect("cancel the Bolt cast");
+    let got = window_candidates_for_viewer(runner.state(), P0);
+    assert_eq!(got.len(), 2, "the resume re-offer keeps Bolt + Shock");
+    for id in [bolt, shock] {
+        assert!(got.contains(&id), "the resume re-offer keeps {id:?}");
+    }
+    assert_eq!(
+        runner.state().objects[&bolt].zone,
+        Zone::Exile,
+        "the cancelled Bolt returns to exile"
+    );
+
+    // Success: cast Bolt, cast Shock — the success re-offer opens with zero
+    // candidates over the hidden Island.
+    cast_window_spell_at_p1(&mut runner, bolt, "re-offer 1");
+    cast_window_spell_at_p1(&mut runner, shock, "re-offer 2");
+    assert!(
+        window_candidates_for_viewer(runner.state(), P0).is_empty(),
+        "the success re-offer holds zero candidates over the hidden batch"
+    );
+    let WaitingFor::CastOffer { kind, .. } = runner.state().waiting_for.clone() else {
+        panic!("a window prompt is still current");
+    };
+    let CastOfferKind::FreeCastWindow { member_pool, .. } = kind else {
+        panic!("the prompt is a free-cast window");
+    };
+    assert!(
+        member_pool.contains(&island),
+        "the hidden Island keeps the batch open, got {member_pool:?}"
+    );
+
+    // Decline closes; the pile settles with the Island still hidden.
+    runner
+        .act(GameAction::FreeCastWindowChoice { selection: None })
+        .expect("decline the empty re-offer");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "priority is current after the decline, got {:?}",
+        runner.state().waiting_for
+    );
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "resolution reaches an empty stack"
+    );
+    assert_eq!(runner.life(P1), 10, "5 combat + Bolt + Shock resolved");
+    assert_eq!(
+        runner.state().objects[&buggy].zone,
+        Zone::Hand,
+        "the Buggy bounced (a cast happened)"
+    );
+    assert_eq!(
+        runner.state().objects[&island].zone,
+        Zone::Exile,
+        "the uncastable Island stays exiled"
+    );
+    assert!(
+        runner.state().objects[&island].face_down,
+        "the uncastable Island stays face down"
+    );
+    assert_eq!(
+        live_linked_exile_count(runner.state(), buggy),
         1,
         "the uncastable Island stays linked"
     );

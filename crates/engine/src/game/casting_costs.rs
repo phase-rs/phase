@@ -26236,9 +26236,6 @@ fn handle_resolution_cast_success(
             // CR 202.3: shrink the shared budget by what was actually spent on
             // mana value (resulting MV after X, copies, etc.).
             let budget_left = remaining_mv_budget.map(|b| b.saturating_sub(resulting_mv));
-            if casts_left == Some(0) {
-                return None;
-            }
             let request = super::effects::free_cast_from_zones::free_cast_window_resolution_request(
                 controller,
                 casts_left,
@@ -26258,17 +26255,17 @@ fn handle_resolution_cast_success(
                 &member_pool,
                 &request,
             );
-            // CR 406.3: the resume honors the entry's private-offer rule — over
+            // CR 406.3: the re-offer honors the entry's private-offer rule — over
             // a hidden batch the window re-opens with zero candidates, since
             // closing it would disclose that no castable card remains; the
-            // chooser's decline closes it. Consumes the shared
-            // `free_cast_window_batch_hidden` verdict, so a zone-scan window
-            // keeps the skip.
-            let batch_hidden = super::effects::free_cast_from_zones::free_cast_window_batch_hidden(
+            // chooser's decline closes it. Consumes the window's single offer
+            // decision, shared with the entry open and the resume re-offer.
+            if !super::effects::free_cast_from_zones::free_cast_window_should_offer(
                 state,
+                &candidates,
                 &member_pool,
-            );
-            if candidates.is_empty() && !batch_hidden {
+                casts_left,
+            ) {
                 return None;
             }
             Some(WaitingFor::CastOffer {

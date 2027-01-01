@@ -14408,8 +14408,8 @@ impl FreeCastWindowResume {
     /// when none remain over a public batch. CR 406.3: over a hidden batch
     /// the window re-opens with zero candidates — closing it would disclose
     /// that no castable card remains — and the chooser's decline closes it.
-    /// Consumes the shared `free_cast_window_batch_hidden` verdict, so a
-    /// zone-scan window keeps the skip.
+    /// Consumes the window's single offer decision, shared with the entry
+    /// open and the success re-offer; exhaustion closes here too.
     fn reoffer(self, state: &GameState) -> Option<WaitingFor> {
         let candidates = effects::free_cast_from_zones::eligible_candidates(
             state,
@@ -14417,9 +14417,12 @@ impl FreeCastWindowResume {
             &self.member_pool,
             &self.resolution_request(),
         );
-        let batch_hidden =
-            effects::free_cast_from_zones::free_cast_window_batch_hidden(state, &self.member_pool);
-        if candidates.is_empty() && !batch_hidden {
+        if !effects::free_cast_from_zones::free_cast_window_should_offer(
+            state,
+            &candidates,
+            &self.member_pool,
+            self.remaining_casts,
+        ) {
             return None;
         }
         Some(WaitingFor::CastOffer {
@@ -17744,13 +17747,19 @@ mod tests {
     /// the entry's private-offer rule. Over a hidden batch (a face-down
     /// member still in exile) it re-opens with zero candidates instead of
     /// closing, since closing would disclose that no castable card remains;
-    /// over a public batch it still closes.
+    /// over a public batch it still closes. Round 9: exhaustion closes the
+    /// resume too, even over a hidden batch — the single offer decision's
+    /// verdict, shared with the entry open and the success re-offer.
     #[test]
     fn window_resume_reoffers_empty_over_hidden_batch() {
-        fn hidden_batch_resume(hidden: ObjectId, source: ObjectId) -> FreeCastWindowResume {
+        fn hidden_batch_resume(
+            hidden: ObjectId,
+            source: ObjectId,
+            remaining_casts: Option<u8>,
+        ) -> FreeCastWindowResume {
             FreeCastWindowResume {
                 controller: PlayerId(0),
-                remaining_casts: None,
+                remaining_casts,
                 remaining_mv_budget: None,
                 face_policy: ResolutionCastFacePolicy::new(
                     TargetFilter::Any,
@@ -17794,7 +17803,7 @@ mod tests {
                     ..
                 },
             ..
-        } = hidden_batch_resume(hidden, source)
+        } = hidden_batch_resume(hidden, source, None)
             .reoffer(&state)
             .expect("the hidden batch re-opens")
         else {
@@ -17810,6 +17819,14 @@ mod tests {
             "the hidden batch member is retained"
         );
 
+        // Exhaustion closes the resume even over the hidden batch.
+        assert!(
+            hidden_batch_resume(hidden, source, Some(0))
+                .reoffer(&state)
+                .is_none(),
+            "an exhausted window closes despite the hidden member"
+        );
+
         // Paired negative: the same batch face up is a public empty verdict,
         // so the resume closes.
         state
@@ -17818,7 +17835,7 @@ mod tests {
             .expect("created card exists")
             .face_down = false;
         assert!(
-            hidden_batch_resume(hidden, source)
+            hidden_batch_resume(hidden, source, None)
                 .reoffer(&state)
                 .is_none(),
             "a public empty batch still closes the window"

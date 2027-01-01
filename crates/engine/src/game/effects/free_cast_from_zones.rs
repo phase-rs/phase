@@ -85,12 +85,10 @@ pub(in crate::game) fn free_cast_window_resolution_request(
 
 /// CR 406.3: whether the window's member batch is hidden — a member still in
 /// exile face down. The SINGLE face-down-pile verdict for the free-cast
-/// window's private-offer rule: the entry open (`resolve_with_face_policy`),
-/// the success re-offer (`FreeCastOfferRemaining`), and the resume re-offer
-/// (`FreeCastWindowResume::reoffer`) all consume this result, so the same
-/// pool opens, re-opens, and resumes identically. An empty pool (a zone-scan
-/// window, which never forwards a batch) reads hidden for no member and keeps
-/// the skip; the printed-zero skip stays with the callers.
+/// window's private-offer rule, consumed through
+/// [`free_cast_window_should_offer`]. An empty pool (a zone-scan window,
+/// which never forwards a batch) reads hidden for no member and keeps the
+/// skip.
 pub(in crate::game) fn free_cast_window_batch_hidden(
     state: &GameState,
     member_pool: &[ObjectId],
@@ -101,6 +99,28 @@ pub(in crate::game) fn free_cast_window_batch_hidden(
             .get(id)
             .is_some_and(|obj| obj.zone == Zone::Exile && obj.face_down)
     })
+}
+
+/// CR 601.2 + CR 406.3: THE offer decision for the free-cast window's
+/// private-offer rule — the single verdict the entry open
+/// (`resolve_with_face_policy`), the success re-offer
+/// (`FreeCastOfferRemaining`), and the resume re-offer
+/// (`FreeCastWindowResume::reoffer`) all consume for the same candidates and
+/// member pool, so the same pool opens, re-opens, and resumes identically.
+/// Cast-count exhaustion (`Some(0)`, the printed-zero case included) closes
+/// even over a hidden batch; otherwise the window opens unless its candidates
+/// run dry over a public pool. `None` is the unbounded "any number of spells"
+/// form and never exhausts.
+pub(in crate::game) fn free_cast_window_should_offer(
+    state: &GameState,
+    candidates: &[ObjectId],
+    member_pool: &[ObjectId],
+    remaining_casts: Option<u8>,
+) -> bool {
+    if remaining_casts == Some(0) {
+        return false;
+    }
+    !candidates.is_empty() || free_cast_window_batch_hidden(state, member_pool)
 }
 
 /// CR 608.2g + CR 601.2 + CR 118.9: Open an interactive free-cast window.
@@ -290,9 +310,9 @@ pub(crate) fn resolve_with_face_policy(
     // `count == Some(0)` is the printed-zero case only. `None` is the unbounded
     // "any number of spells" form and must NOT short-circuit: its
     // bound is the candidate list, which the emptiness check above already
-    // covers.
-    let batch_hidden = free_cast_window_batch_hidden(state, &member_pool);
-    if (candidates.is_empty() && !batch_hidden) || count == Some(0) {
+    // covers. The open consumes the window's single offer decision, shared
+    // with the success and resume re-offers.
+    if !free_cast_window_should_offer(state, &candidates, &member_pool, count) {
         return Ok(());
     }
 
@@ -2195,6 +2215,60 @@ mod tests {
                 }
             )),
             "the rider is metadata and must never resolve standalone"
+        );
+    }
+
+    /// F1 (round 9): THE offer decision — one verdict for the entry open and
+    /// both re-offers. Cast-count exhaustion closes even over a hidden batch;
+    /// otherwise an empty pool opens only while a member hides face down.
+    #[test]
+    fn one_offer_decision_closes_on_exhaustion_and_public_empties() {
+        let mut state = GameState::new_two_player(1);
+        let hidden = add_card(&mut state, PlayerId(0), Zone::Exile, CoreType::Instant, 1);
+        state.objects.get_mut(&hidden).unwrap().face_down = true;
+        let public = add_card(&mut state, PlayerId(0), Zone::Exile, CoreType::Instant, 1);
+        let hidden_pool = vec![hidden];
+        let public_pool = vec![public];
+
+        // Exhaustion closes even over a hidden batch, with or without candidates.
+        assert!(
+            !free_cast_window_should_offer(&state, &[], &hidden_pool, Some(0)),
+            "exhaustion closes the hidden empty"
+        );
+        assert!(
+            !free_cast_window_should_offer(&state, &[hidden], &hidden_pool, Some(0)),
+            "exhaustion closes under candidates too"
+        );
+        assert!(
+            !free_cast_window_should_offer(&state, &[public], &public_pool, Some(0)),
+            "exhaustion closes over a public pool"
+        );
+        // A public empty closes at every remaining count, bounded or not.
+        assert!(
+            !free_cast_window_should_offer(&state, &[], &public_pool, Some(1)),
+            "a public empty closes"
+        );
+        assert!(
+            !free_cast_window_should_offer(&state, &[], &public_pool, None),
+            "a public empty closes unbounded too"
+        );
+        assert!(
+            !free_cast_window_should_offer(&state, &[], &[], Some(1)),
+            "a zone-scan empty closes"
+        );
+        // A hidden empty opens while casts remain.
+        assert!(
+            free_cast_window_should_offer(&state, &[], &hidden_pool, Some(1)),
+            "a hidden empty opens"
+        );
+        assert!(
+            free_cast_window_should_offer(&state, &[], &hidden_pool, None),
+            "a hidden empty opens unbounded too"
+        );
+        // Candidates open while casts remain, even over a public pool.
+        assert!(
+            free_cast_window_should_offer(&state, &[public], &public_pool, Some(1)),
+            "candidates open"
         );
     }
 }
