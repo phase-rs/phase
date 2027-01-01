@@ -1,0 +1,129 @@
+Frozen released-writer save fixture: the persisted save the released v0.153.0
+engine writes while a card its caster has already cast once is cast again.
+
+Never regenerate this file with a newer engine: its value is that it is what
+v0.153.0 wrote, byte for byte. It is written by the generator below, which runs
+on a clean checkout of the tag.
+
+P0 starts with eleven Islands on the battlefield and Memory Deluge in hand. P0
+casts it with four Islands' mana, looks at four cards and takes two. P0 then taps
+the other seven Islands and casts Memory Deluge from the graveyard with
+flashback, paying manually. The save is taken there: turn 2, seven mana are in
+the pool and nothing is paid yet. The record of the mana spent on Memory Deluge
+still holds the four mana of its first cast, which v0.153.0 replaced only when
+the caster paid.
+
+Generating tag and commit: v0.153.0, b0426e07d890f4064c8de2a241d5fec1fa9bf189
+Toolchain: the tag's `rust-toolchain.toml` (nightly-2026-11-19), rustc
+1.102.0-nightly (65ce8611f 2026-11-18).
+Writer: serde_json::to_string(&PersistedGameState::capture(state)), the released
+  engine's persisted save. The starting board is set up with `GameScenario`; from
+  there on, public actions only, no Debug action. Card data: v0.153.0's committed
+  integration fixture.
+
+Command, in a clean checkout of the tag, with the generator below saved as
+crates/engine/examples/rain_of_riches_v0_153_recast_gen.rs:
+
+  cargo run --locked -p phase-engine --features test-support \
+    --example rain_of_riches_v0_153_recast_gen -- \
+    <out>/rain_of_riches_v0_153_recast_save.json
+
+Output fixture: copy `<out>/rain_of_riches_v0_153_recast_save.json` to
+  crates/engine/tests/fixtures/rain_of_riches_v0_153_recast_save.json.gz after
+`gzip -9n` (the size and SHA-256 below are of the uncompressed JSON)
+Result of the run:
+
+  turn=2 phase=PreCombatMain deluge=ObjectId(44) zone=Graveyard pool=7
+    mana_spent_to_cast_amount=4 spent_this_turn={PlayerId(0): 4}
+  rain_of_riches_v0_153_recast_save.json: 238380 bytes,
+  SHA-256 3966c215bcba5d3917b1afcc326e1d7206a61e859e9a6a220f67adc2858adb27
+
+Do not edit the JSON save by hand.
+
+Generator:
+
+//! v0.153.0 save made while a card already cast once is being cast again.
+use engine::ai_support::legal_actions_full;
+use engine::database::card_db::CardDatabase;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+fn tap(runner: &mut GameRunner, land: ObjectId) {
+    let (_, _, actions) = legal_actions_full(runner.state());
+    let action = actions[&land]
+        .iter()
+        .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+        .expect("the land taps for mana")
+        .clone();
+    runner.act(action).expect("tap");
+}
+
+fn main() {
+    let db = CardDatabase::from_integration_fixture_cached().expect("the tag's card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for _ in 0..16 {
+            scenario.add_real_card(player, "Island", Zone::Library, &db);
+        }
+    }
+    let islands: Vec<ObjectId> = (0..11)
+        .map(|_| scenario.add_real_card(P0, "Island", Zone::Battlefield, &db))
+        .collect();
+    let deluge = scenario.add_real_card(P0, "Memory Deluge", Zone::Hand, &db);
+    let mut runner = scenario.build();
+
+    for land in &islands[..4] {
+        tap(&mut runner, *land);
+    }
+    runner.cast(deluge).resolve();
+    while let WaitingFor::DigChoice { cards, .. } = &runner.state().waiting_for {
+        assert_eq!(cards.len(), 4);
+        let cards = cards[..2].to_vec();
+        runner
+            .act(GameAction::SelectCards { cards })
+            .expect("take two cards");
+    }
+    assert_eq!(runner.state().objects[&deluge].zone, Zone::Graveyard);
+
+    for land in &islands[4..] {
+        tap(&mut runner, *land);
+    }
+    let card_id = runner.state().objects[&deluge].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: deluge,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("cast Memory Deluge with flashback");
+    let state = runner.state();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::ManaPayment { .. }),
+        "{:?}",
+        state.waiting_for
+    );
+    let spell = &state.objects[&deluge];
+    eprintln!(
+        "turn={} phase={:?} deluge={deluge:?} zone={:?} pool={} mana_spent_to_cast_amount={} spent_this_turn={:?}",
+        state.turn_number,
+        state.phase,
+        spell.zone,
+        state.players[0].mana_pool.total(),
+        spell.mana_spent_to_cast_amount,
+        state.mana_spent_on_spells_this_turn,
+    );
+    assert_ne!(spell.mana_spent_to_cast_amount, 0);
+    let save = PersistedGameState::capture(state.clone());
+    std::fs::write(
+        std::env::args().nth(1).expect("output path"),
+        serde_json::to_string(&save).expect("serialize"),
+    )
+    .expect("write");
+}

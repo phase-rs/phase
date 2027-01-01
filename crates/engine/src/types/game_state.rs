@@ -48,7 +48,7 @@ use super::actions::{DebugCardCreationKind, GameAction, ResolveAllScope};
 use super::attribution::ObjectAttribution;
 use super::card::{CardFace, PrintedCardRef, TokenImageRef};
 use super::card_printing::{DeckPrintingRecord, SharedPrinting};
-use super::card_type::{CoreType, Supertype};
+use super::card_type::{CardType, CoreType, Supertype};
 use super::counter::{CounterMatch, CounterType};
 use super::display_only::{
     reported_rules_projection, DisplayOnly, OmittedDisplayData, ReportedRulesProjection,
@@ -1272,6 +1272,19 @@ pub enum AssistState {
     Paid { helper: PlayerId, generic: u32 },
 }
 
+impl AssistState {
+    /// CR 702.132a: the mana the helper has paid, which the spell's record holds.
+    pub(crate) fn helper_mana(self) -> u32 {
+        match self {
+            Self::Paid { generic, .. } => generic,
+            Self::NotOffered
+            | Self::Offered
+            | Self::Committed { .. }
+            | Self::PaymentStarted { .. } => 0,
+        }
+    }
+}
+
 /// CR 500.11 + CR 614.10a: One pending "[player] skips their next combat phase"
 /// (Revenant Patriarch, Stonehorn Dignitary, Blinding Angel, Moment of Silence).
 /// It is a virtual replacement of that player's combat phase beginning, used up
@@ -2416,7 +2429,7 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
 ///
 /// Mana remembers the source that produced it, and source-qualified Oracle text
 /// ("mana from a Treasure", "mana from an artifact source") needs the source's
-/// characteristics as they existed when the mana was paid, not a post-hoc lookup
+/// characteristics as it was when it made the mana, not a post-hoc lookup
 /// after the source may have left the battlefield or changed characteristics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManaSpentSourceSnapshot {
@@ -2685,6 +2698,11 @@ pub struct SpellCastRecord {
     /// pre-cast probes and the recorded cast agree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared_copy_source: Option<ObjectId>,
+    /// CR 106.3 + CR 601.2h: the distinct type lines of the sources whose mana was
+    /// spent to cast this spell, as each was when it made the mana, or `None` in a
+    /// save written before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mana_source_types: Option<Vec<CardType>>,
 }
 
 /// Snapshot of a land play's cast-capable origin for per-turn history queries.
@@ -2723,6 +2741,7 @@ impl Default for SpellCastRecord {
             spell_object_id: None,
             prepared_copy_source: None,
             linked_exile: Vec::new(),
+            mana_source_types: None,
         }
     }
 }
@@ -15630,9 +15649,9 @@ pub struct PendingCast {
     pub ability: Box<ResolvedAbility>,
     pub cost: ManaCost,
     /// CR 601.2h + CR 616.1: Mana already committed before a life-payment
-    /// replacement's post-effect paused. The resumed cast uses `NoCost` and
-    /// carries this amount into final cast bookkeeping instead of spending or
-    /// measuring the same mana twice.
+    /// replacement's post-effect paused. The resumed cast uses `NoCost` instead
+    /// of spending the same mana twice. Only whether this is set is read: the
+    /// spell's own record holds what every payer spent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepaid_actual_mana_spent: Option<u32>,
     /// CR 601.2f: The tax-inclusive base mana cost captured at announcement,
@@ -20916,9 +20935,9 @@ pub enum AlternativeCastKeyword {
     /// permanent enters with N time counters and isn't a creature until the last
     /// is removed. An end-step trigger removes one counter per turn.
     Impending,
-    /// CR 702.160a: Prototype alternative cost paid from hand. The resulting
-    /// spell/permanent uses the secondary power, toughness, and mana cost
-    /// characteristics while it is a creature.
+    /// CR 702.160a + CR 719.3: cast the card as a prototyped spell. The spell and
+    /// the permanent it becomes have only the secondary power, toughness, and mana
+    /// cost (CR 719.3b). This is not an alternative cost, so one can be paid for it.
     Prototype,
     /// CR 702.140a: Mutate alternative cost paid from hand. The spell becomes a
     /// mutating creature spell targeting a non-Human creature the caster owns
@@ -25416,7 +25435,8 @@ pub(crate) fn validate_owed_spell_final_part_coherence(state: &GameState) -> Res
 /// resolution is not done, also when none of its instructions follow the cast.
 fn announces_resolution_cast(state: &GameState) -> bool {
     let card = match &state.waiting_for {
-        WaitingFor::ModalFaceChoice { object_id, .. } => Some(*object_id),
+        WaitingFor::ModalFaceChoice { object_id, .. }
+        | WaitingFor::AlternativeCastChoice { object_id, .. } => Some(*object_id),
         prompt => prompt.pending_cast_ref().map(|pending| pending.object_id),
     };
     card.and_then(|card| state.objects.get(&card))
@@ -30226,6 +30246,12 @@ pub enum PersistedRestoreError {
     /// (`combat::validate_legacy_attack_requirements`).
     #[error("RESTORE_INCOMPATIBLE_ATTACK_REQUIREMENTS: This saved game was made during combat by an earlier version of the game that did not record which creatures had to attack. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save from before attackers were declared or start a new game.")]
     LegacyAttackRequirementsNotRestorable,
+    /// CR 106.3 + CR 601.2i: a save written before the game recorded what made mana, with
+    /// a spell cast this turn or still being cast, or mana still in a pool, and an ability
+    /// that may ask. CR 702.132a: such a save also left what an assisting player paid out of
+    /// the mana spent on a spell.
+    #[error("RESTORE_INCOMPATIBLE_CAST_MANA_SOURCES: This saved game was made by an earlier version of the game that did not fully record the mana spent on spells this turn or still unspent. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save made before anyone started to cast a spell that turn, while no player had unspent mana, or start a new game.")]
+    LegacyCastManaSourcesNotRestorable,
     /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
     /// from the current turn's journal or an object's per-kind latch.
     #[error("RESTORE_INCOMPATIBLE_PLAYER_DAMAGE_HISTORY: This saved game did not record which players were dealt damage in earlier turns. An ability needs that history, so the game cannot be continued.")]
@@ -30676,7 +30702,9 @@ impl PreparedPersistedGameState {
                 &mut checkpoint.state,
                 outside,
             )?;
+            crate::game::restrictions::validate_legacy_mana_sources(&checkpoint.state, outside)?;
         }
+        crate::game::restrictions::validate_legacy_mana_sources(&state, outside)?;
         // CR 608.2i: either board may become authoritative. The callback can
         // introduce a reader that the saved definitions did not yet contain.
         let missing = std::mem::take(&mut state.missing_player_damage_history);
@@ -31062,6 +31090,7 @@ impl PersistedGameState {
         state.restore_or_refuse_legacy_activation_commitment()?;
         state.restore_legacy_departure_report_incarnations()?;
         crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(&mut state);
+        crate::game::restrictions::restore_or_refuse_legacy_assist_payments(&mut state)?;
         // The recovery checkpoint becomes the game when its payment settles,
         // so it must pass the same repair or refusal.
         if let Some(checkpoint) = state
@@ -31094,6 +31123,9 @@ impl PersistedGameState {
             crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(
                 &mut checkpoint.state,
             );
+            crate::game::restrictions::restore_or_refuse_legacy_assist_payments(
+                &mut checkpoint.state,
+            )?;
         }
         state.rehydrate_recovered_checkpoint_rng();
         crate::game::engine_casting::restore_legacy_cast_timing_routes(&mut state)?;
@@ -31229,6 +31261,33 @@ pub struct ResolutionOptionalPaymentOption {
 /// save whose vote is open is refused ([`reject_legacy_open_vote`]).
 fn default_vote_choice_scope() -> super::ability::VoterScope {
     super::ability::VoterScope::AllPlayers
+}
+
+/// CR 608.2c: the standing bid of an open life auction. It outlives its bidder
+/// if that player leaves the game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HighBid {
+    pub bidder: PlayerId,
+    pub amount: u32,
+}
+
+/// CR 608.2c: an open life auction as one value: every field of
+/// `WaitingFor::AuctionBid` except the derived `raise`. A bid and a departure
+/// advance this value, and the election of a substitute for a departed opener
+/// suspends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuctionRound {
+    /// The player deciding now. CR 800.4g: at the opening this can be a
+    /// substitute for a departed controller, who still holds the opening bid.
+    pub player: PlayerId,
+    /// `None` until the controller's chosen opening is made.
+    pub high: Option<HighBid>,
+    /// Players who have not answered the standing bid, in turn order.
+    pub outstanding: Vec<PlayerId>,
+    /// Everyone still in the bidding, in turn order from the last raise.
+    pub bidders: Vec<PlayerId>,
+    pub controller: PlayerId,
+    pub source_id: ObjectId,
 }
 
 /// CR 701.38: The round an open vote carries, as one value: every field of
@@ -31610,6 +31669,41 @@ pub enum DigChoiceMode {
 pub enum NamedChoicePurpose {
     /// CR 805.6: choose which teammate's outstanding decision comes next.
     PerPlayerChoiceOrder,
+}
+
+/// CR 701.20a: what answering a [`WaitingFor::RevealChoice`] does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RevealChoicePurpose {
+    /// Every other prompt: a pick among cards already revealed or looked at
+    /// (Duress), or a reveal land's optional reveal (Port Town). Default,
+    /// omitted on the wire.
+    #[default]
+    PickFromRevealed,
+    /// The selection is the reveal: nothing is shown until it is answered
+    /// (Blackmail, Metalworker).
+    SelectCardsToReveal,
+}
+
+impl RevealChoicePurpose {
+    fn is_pick_from_revealed(&self) -> bool {
+        matches!(self, Self::PickFromRevealed)
+    }
+
+    /// CR 701.20a + CR 107.1c: whether the selected cards are the ones revealed.
+    /// An any-number selection always is, whatever the purpose says: a prompt
+    /// saved before the field existed reads back with the default purpose.
+    pub fn selection_is_the_reveal(
+        self,
+        cardinality: super::ability::ObjectSelectionCardinality,
+    ) -> bool {
+        match cardinality {
+            super::ability::ObjectSelectionCardinality::AnyNumber => true,
+            super::ability::ObjectSelectionCardinality::Exactly { .. } => match self {
+                Self::PickFromRevealed => false,
+                Self::SelectCardsToReveal => true,
+            },
+        }
+    }
 }
 
 /// CR 702.21a + CR 118.12a: Re-exported from the AST so the parser and the
@@ -32646,6 +32740,14 @@ pub enum WaitingFor {
             skip_serializing_if = "super::ability::ObjectSelectionCardinality::is_single"
         )]
         cardinality: super::ability::ObjectSelectionCardinality,
+        /// CR 701.20a: whether answering a mandatory selection reveals the
+        /// selected cards. Read it through
+        /// [`RevealChoicePurpose::selection_is_the_reveal`].
+        #[serde(
+            default,
+            skip_serializing_if = "RevealChoicePurpose::is_pick_from_revealed"
+        )]
+        purpose: RevealChoicePurpose,
         /// CR 605.3b: the activated mana ability this reveal belongs to, when the
         /// choice is part of a mana ability's immediate resolution (Metalworker).
         /// Its production resumes from this record once the selection is made.
@@ -33441,9 +33543,9 @@ pub enum WaitingFor {
         resolution_additional_cost: Option<ManaCost>,
     },
     /// CR 118.9: Player chooses between paying the spell's printed mana cost
-    /// and paying a keyword-granted alternative mana cost. Only presented when
-    /// both costs are affordable (and, for Bestow, a legal Aura target exists
-    /// per CR 702.103a + CR 303.4a). The `keyword` axis disambiguates the
+    /// and paying a keyword-granted alternative mana cost. For a cast at priority,
+    /// only presented when both costs are affordable (and, for Bestow, a legal
+    /// Aura target exists per CR 702.103a + CR 303.4a). The `keyword` axis disambiguates the
     /// post-payment semantics; the prompt shape is uniform per CR 118.9 ("you
     /// may pay [cost] rather than this spell's mana cost").
     ///
@@ -33456,6 +33558,12 @@ pub enum WaitingFor {
     ///   every "target" in the spell's text to "each" (CR 702.96b-c).
     /// - `Bestow` (CR 702.103a) — substitutes the bestow cost and turns the
     ///   spell into an Aura with enchant creature (CR 702.103b).
+    /// - `Prototype` (CR 719.3) — not an alternative cost: the player chooses
+    ///   whether to cast the card as a prototyped spell. A cast made during a
+    ///   resolution (CR 608.2g) also opens this prompt, when both forms may be
+    ///   cast; that prompt can be cancelled. There `normal_cost` and
+    ///   `alternative_cost` are the mana costs of the two forms, and
+    ///   `resolution_cost` says what the effect charges for the spell.
     AlternativeCastChoice {
         player: PlayerId,
         object_id: ObjectId,
@@ -33490,6 +33598,11 @@ pub enum WaitingFor {
         /// wording. The frontend localizes this descriptor.
         #[serde(default)]
         alternative_additional_cost_description: Option<AlternativeAdditionalCostDescription>,
+        /// CR 118.9 + CR 608.2g: how a cast made during a resolution is paid
+        /// for, whichever form is chosen. `None` for a cast at priority, where
+        /// each cost above is what that choice costs.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolution_cost: Option<crate::types::ability::ResolutionCastCost>,
     },
     /// CR 702.140c + CR 731.2a: As a mutating creature spell resolves with a
     /// legal target, the spell's controller chooses whether the spell is put on
@@ -34176,6 +34289,10 @@ pub enum WaitingFor {
         /// picks who makes the remaining labels. `None` for every other choice.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suspended_vote: Option<Box<VoteRoundState>>,
+        /// CR 800.4g: the auction a `SubstituteChooser` choice suspended while the
+        /// elector picks who makes a departed controller's opening bid.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suspended_auction: Option<Box<AuctionRound>>,
     },
     /// CR 601.2c + CR 115.1: A spell with an "of an opponent's choice" target slot
     /// is being cast in a multiplayer game; the controller (`player`) chooses
@@ -34226,6 +34343,18 @@ pub enum WaitingFor {
     PhysicalContest {
         contest: Box<crate::types::contest::ContestState>,
         /// The resolving ability's source, for the settled `EffectResolved` event.
+        source_id: ObjectId,
+    },
+    /// CR 608.2c + CR 608.2d: a player opens, tops or declines a life auction.
+    /// The fields other than `raise` are the `AuctionRound` they come from.
+    AuctionBid {
+        player: PlayerId,
+        high: Option<HighBid>,
+        /// The legal bids. `None` when the standing bid cannot be topped.
+        raise: Option<crate::types::ability::FreeEntry>,
+        outstanding: Vec<PlayerId>,
+        bidders: Vec<PlayerId>,
+        controller: PlayerId,
         source_id: ObjectId,
     },
     /// CR 701.38: A player is voting on the listed choices. After this player
@@ -35987,6 +36116,7 @@ impl WaitingFor {
             WaitingFor::ChooseAnnouncingOpponent { .. } => "ChooseAnnouncingOpponent",
             WaitingFor::ClashCardPlacement { .. } => "ClashCardPlacement",
             WaitingFor::PhysicalContest { .. } => "PhysicalContest",
+            WaitingFor::AuctionBid { .. } => "AuctionBid",
             WaitingFor::VoteChoice { .. } => "VoteChoice",
             WaitingFor::SeparatePilesChooseOpponent { .. } => "SeparatePilesChooseOpponent",
             WaitingFor::SeparatePilesPartition { .. } => "SeparatePilesPartition",
@@ -36151,6 +36281,7 @@ impl WaitingFor {
             | WaitingFor::RepeatDecision { player, .. }
             | WaitingFor::TopOrBottomChoice { player, .. }
             | WaitingFor::PopulateChoice { player, .. }
+            | WaitingFor::AuctionBid { player, .. }
             | WaitingFor::ClashChooseOpponent { player, .. }
             | WaitingFor::ChooseFromZoneOpponentChooser { player, .. }
             | WaitingFor::ChooseAnnouncingOpponent { player, .. }
@@ -36452,6 +36583,7 @@ impl WaitingFor {
             | WaitingFor::ChooseAnnouncingOpponent { .. }
             | WaitingFor::ClashCardPlacement { .. }
             | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::VoteChoice { .. }
             | WaitingFor::SeparatePilesChooseOpponent { .. }
             | WaitingFor::SeparatePilesPartition { .. }
@@ -36742,6 +36874,7 @@ impl WaitingFor {
             | WaitingFor::ChooseAnnouncingOpponent { .. }
             | WaitingFor::ClashCardPlacement { .. }
             | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::VoteChoice { .. }
             | WaitingFor::SeparatePilesChooseOpponent { .. }
             | WaitingFor::SeparatePilesPartition { .. }
@@ -36968,6 +37101,7 @@ impl WaitingFor {
             | WaitingFor::ChooseAnnouncingOpponent { .. }
             | WaitingFor::ClashCardPlacement { .. }
             | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::AuctionBid { .. }
             | WaitingFor::VoteChoice { .. }
             | WaitingFor::SeparatePilesChooseOpponent { .. }
             | WaitingFor::SeparatePilesPartition { .. }
@@ -38615,9 +38749,9 @@ fn layers_read_current_step_unknown() -> bool {
 /// the graveyard) is INTENTIONALLY NOT indexed. A source's arrival in or
 /// departure from a zone its own `active_zones` declares NOW marks `layers_dirty`
 /// (#10400, via `zones::move_to_zone` and `zones::move_to_library_at_index` →
-/// `static_layer_dependency_for_zone_transition`), but indexing the arm remains a
-/// separate optimization with no measured need, so it keeps its live
-/// `state.objects` scan in `for_each_static_effect_source`.
+/// `static_layer_dependency_for_zone_transition`), but the arm is not part of this
+/// index: `for_each_static_effect_source` finds its sources among
+/// `ObjectMap::walk_candidates`.
 ///
 /// Backed by `im::Vector` so `GameState::clone()` stays O(1) structural share
 /// (and `GameState: Send` is preserved — no `Rc`). Rebuilt at the TOP of
@@ -40183,7 +40317,7 @@ fn without_client_unread_journals<T>(serialize: impl FnOnce() -> T) -> T {
     serialize()
 }
 
-fn omit_client_unread<T: ?Sized>(_: &T) -> bool {
+pub(crate) fn omit_client_unread<T: ?Sized>(_: &T) -> bool {
     OMIT_CLIENT_UNREAD_JOURNALS.get()
 }
 
@@ -45770,6 +45904,7 @@ fn visit_waiting_for_chains<'a>(
         | WaitingFor::PopulateChoice { .. }
         | WaitingFor::ClashCardPlacement { .. }
         | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::AuctionBid { .. }
         | WaitingFor::VoteChoice { .. }
         | WaitingFor::SeparatePilesChooseOpponent { .. }
         | WaitingFor::SeparatePilesPartition { .. }
@@ -53500,6 +53635,9 @@ impl GameState {
         if command.unit.pip_id.0 == 0 {
             return Err(ResolvedManaReplayInvariantError::UnstampedManaPip);
         }
+        let source = (!command.unit.is_convoke_payment())
+            .then(|| crate::game::casting::current_mana_source(self, command.unit.source_id))
+            .flatten();
         let player = self
             .players
             .iter_mut()
@@ -53512,7 +53650,9 @@ impl GameState {
                 command.unit.pip_id,
             ));
         }
-        player.mana_pool.insert_journaled(command.unit.clone());
+        player
+            .mana_pool
+            .insert_journaled(command.unit.clone(), source);
         self.advance_pip_high_water(command.unit.pip_id)
     }
 
@@ -53767,6 +53907,13 @@ impl GameState {
     /// record.
     pub(crate) fn reset_resolved_rules_journal(&mut self) {
         self.resolved_rules_journal = Default::default();
+        self.mark_mana_pools_unverified();
+    }
+
+    /// CR 106.4 + CR 118.3a: the journal no longer vouches for any live pool's
+    /// pips, so every pool is marked unverified and the next payment entry
+    /// (`restamp_pool_pip_ids`) re-journals each retained unit's producer.
+    pub(crate) fn mark_mana_pools_unverified(&mut self) {
         for player in &mut self.players {
             player.mana_pool.mark_unverified();
         }
@@ -62785,8 +62932,42 @@ mod option_point_tests {
             optional,
             decline_runs_continuation: false,
             cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
+            purpose: RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,
         }
+    }
+
+    /// CR 701.20a + CR 107.1c: a prompt saved without `purpose` reads back as a
+    /// pick from revealed cards, and an any-number one is still the reveal itself
+    /// (Kamahl's Summons).
+    #[test]
+    fn a_reveal_prompt_saved_without_a_purpose_keeps_its_meaning() {
+        let restored = |saved: serde_json::Value| {
+            let WaitingFor::RevealChoice {
+                purpose,
+                cardinality,
+                ..
+            } = serde_json::from_value(saved).expect("an older prompt loads")
+            else {
+                panic!("expected a RevealChoice");
+            };
+            (purpose, purpose.selection_is_the_reveal(cardinality))
+        };
+        let duress = serde_json::to_value(reveal_choice(vec![ObjectId(13)], false)).unwrap();
+        assert!(duress["data"].get("purpose").is_none(), "{duress}");
+        let mut any_number = duress.clone();
+        any_number["data"]["cardinality"] =
+            serde_json::to_value(crate::types::ability::ObjectSelectionCardinality::AnyNumber)
+                .unwrap();
+
+        assert_eq!(
+            restored(any_number),
+            (RevealChoicePurpose::PickFromRevealed, true)
+        );
+        assert_eq!(
+            restored(duress),
+            (RevealChoicePurpose::PickFromRevealed, false)
+        );
     }
 
     /// CR 603.3b + CR 601.2c + CR 608.2d: a trigger order, a required target with several legal
@@ -87428,6 +87609,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 alternative_cost: None,
                 alternative_additional_cost: None,
                 alternative_additional_cost_description: None,
+                resolution_cost: None,
             },
             WaitingFor::CastingVariantChoice {
                 player,
@@ -91074,6 +91256,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             spell_object_id: None,
             prepared_copy_source: None,
             from_outside_game: false,
+            mana_source_types: None,
         };
         let json = serde_json::to_string(&original).unwrap();
         let round_tripped: SpellCastRecord = serde_json::from_str(&json).unwrap();
@@ -97588,7 +97771,7 @@ mod client_unread_journal_tests {
     use crate::types::events::PlayerActionKind;
     use crate::types::identifiers::{ObjectIncarnationRef, TrackedSetId};
 
-    /// Every field whose `skip_serializing_if` names an `omit_client_unread` predicate.
+    /// Every `GameState` field whose `skip_serializing_if` names an `omit_client_unread` predicate.
     const MEMBERS: &[&str] = &[
         "zone_changes_this_turn",
         "created_tokens_this_turn",
@@ -97831,8 +98014,8 @@ mod client_unread_journal_tests {
         state.trigger_fire_counts_this_turn.insert(trigger, 1);
     }
 
-    /// Asserts the projection serializes as its in-memory content minus the members; returns the
-    /// members that content carries.
+    /// Asserts the projection serializes as its in-memory content minus the members and the
+    /// sources of each mana pool; returns the members that content carries.
     fn assert_trims_exactly_the_members(projection: &GameState) -> BTreeSet<&'static str> {
         let viewer = serde_json::to_value(projection).unwrap();
         let Value::Object(mut plain) = projection.to_value_with_client_unread_journals().unwrap()
@@ -97844,6 +98027,13 @@ mod client_unread_journal_tests {
             .copied()
             .filter(|member| plain.remove(*member).is_some())
             .collect();
+        for player in plain["players"].as_array_mut().expect("players") {
+            player["mana_pool"]
+                .as_object_mut()
+                .expect("a pool")
+                .remove("sources")
+                .expect("in-memory content always has a pool's sources");
+        }
         assert_eq!(viewer, Value::Object(plain));
         carried
     }
