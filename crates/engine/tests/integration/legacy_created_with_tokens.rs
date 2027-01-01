@@ -781,9 +781,10 @@ fn a_token_sacrificed_in_the_mana_window_is_linked_again() {
 }
 
 /// CR 734.1 + CR 613.1f: the inverse edits were recorded against granted keywords, which the
-/// refreshed card faces lack until the layers are applied again. No permanent here refers to
-/// created tokens, so the save must load. Knighthood ("Creatures you control have first strike.")
-/// and Mass Hysteria ("All creatures have haste.") grant the keywords of P1's Bears.
+/// refreshed card faces lack until the layers are applied again. The Artisans stays in the library,
+/// so no permanent here refers to created tokens and the save must load. Knighthood ("Creatures
+/// you control have first strike.") and Mass Hysteria ("All creatures have haste.") grant the
+/// keywords of P1's Bears.
 #[test]
 fn an_open_cast_that_ended_a_granted_keyword_still_loads() {
     let mut scenario = GameScenario::new();
@@ -793,6 +794,7 @@ fn an_open_cast_that_ended_a_granted_keyword_still_loads() {
             scenario.add_real_card(player, "Plains", Zone::Library, db());
         }
     }
+    scenario.add_real_card(P0, ARTISANS, Zone::Library, db());
     scenario.add_real_card(P1, "Knighthood", Zone::Battlefield, db());
     let bears = scenario.add_real_card(P1, BEARS, Zone::Battlefield, db());
     let hysteria = scenario.add_real_card(P0, "Mass Hysteria", Zone::Battlefield, db());
@@ -818,10 +820,7 @@ fn an_open_cast_that_ended_a_granted_keyword_still_loads() {
         "reach: the sacrifice ended the later grant"
     );
 
-    // The board has no reader, so only the envelope marker and the links tell the old save apart.
-    let mut old = save(&runner);
-    old.as_object_mut().unwrap().remove("token_link_format");
-    assert!(!reads_created_tokens(&old) && !old.to_string().contains("linked_ability_source"));
+    let old = as_old_writer(&save(&runner));
     let mut runner = restore(&old).expect("no permanent reads the link");
     runner
         .act(GameAction::CancelCast)
