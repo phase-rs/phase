@@ -25,6 +25,7 @@ const wasm = vi.hoisted(() => ({
   resume_restored_game_state: vi.fn(),
   resume_multiplayer_host_state: vi.fn(),
   restore_game_state: vi.fn(),
+  import_game_state: vi.fn(),
   clear_game_state: vi.fn(),
   is_multiplayer_mode: vi.fn(),
   load_card_database: vi.fn(),
