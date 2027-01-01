@@ -465,6 +465,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         controller: _,           // player id
         original_controller: _,  // player id
         scoped_player: _,        // player id (iteration binding)
+        scoped_player_target_slot: _, // CR 608.2b which declared slot named the bound player
         kind: _,                 // AbilityKind tag (no payload)
         context: _,              // SpellContext: cast-time fact snapshot, not a live read
         optional_targeting: _,   // bool
@@ -491,6 +492,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         copy_count_status: _,            // status tag
         forward_result: _,               // bool
         distribution: _,                 // concrete pre-assigned (TargetRef, u32) portions
+        distribution_order: _,           // order tag of those portions
         chosen_x: _,                     // concrete cast-time X
         cost_paid_object: _,             // concrete captured-object snapshot
         cost_paid_objects: _,            // concrete cost-paid membership records
@@ -2862,6 +2864,10 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_target_filter(player, target_ctx, mode));
             acc
         }
+        Effect::BidLife {
+            bidders,
+            opening: _,
+        } => scan_player_filter(bidders, mode),
         Effect::PhysicalContest {
             kind: _,
             contestant,
@@ -3808,11 +3814,12 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_count_scope(scope));
             acc
         }
-        // CR 122.1f + CR 115.1: the target's controller's player-counter total.
-        // Target-relative (the chosen object target) and player-counter-
-        // projected; conservatively depends on all axes (over-approximation is
-        // always safe — it only forces an extra re-scan, never a stale read).
-        QuantityRef::TargetControllerCounter { kind: _ } => Axes::CONSERVATIVE,
+        // CR 122.1 + CR 109.4: one player's player-counter total, whatever
+        // single-player scope names that player (the chosen target's controller,
+        // the recipient's controller, the defending player). Conservatively
+        // depends on all axes for every scope (over-approximation is always
+        // safe — it only forces an extra re-scan, never a stale read).
+        QuantityRef::SinglePlayerCounter { kind: _, player: _ } => Axes::CONSERVATIVE,
         QuantityRef::Variable { name: _ } => Axes::NONE,
         QuantityRef::Power { scope, target_slot } => {
             let reads = Axes {
@@ -7171,6 +7178,8 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         }
         FilterProp::TargetsOnly { filter } => scan_target_filter(filter, FilterReadContext::LiveBoardCensus, mode),
         FilterProp::Targets { filter } => scan_target_filter(filter, FilterReadContext::LiveBoardCensus, mode),
+        // CR 601.2h: the sources are a snapshot taken when they made the mana.
+        FilterProp::CastWithManaFrom { filter } => scan_target_filter(filter, FilterReadContext::SnapshotOrEvent, mode),
 
         // --- Box<PlayerFilter>-bearing: recurse (OpponentLostLife/… is projected).
         FilterProp::ControllerMatches { player } => scan_player_filter(player, mode),
@@ -7323,6 +7332,13 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
         // AttachedTo host. Neither is an event-context or projected-growth
         // resource, matching the `OpponentAttacked` / `DefendingPlayer` arms.
         PlayerFilter::OpponentAttackingEnchantedPlayer => Axes::NONE,
+        // CR 506.4 + CR 603.3b: a live combat population a sibling resolving first
+        // can change (remove from combat, destroy an attacker), mirroring
+        // TargetFilter::AttackedPlayerOrPlaneswalker without its event read.
+        PlayerFilter::BeingAttacked => Axes {
+            sibling: SiblingReads::Any,
+            ..Axes::NONE
+        },
         PlayerFilter::All => Axes::NONE,
         PlayerFilter::AllExcept {
             exclude,
@@ -7332,7 +7348,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_player_filter(exclude, mode));
             acc
         }
-        PlayerFilter::AnyOf { filters } => filters
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => filters
             .iter()
             .fold(Axes::NONE, |acc, f| acc.or(scan_player_filter(f, mode))),
         // CR 115.1: a declared-target read, the same read as
@@ -8063,6 +8079,7 @@ pub(crate) fn ability_reads_event_target(ability: &ResolvedAbility) -> bool {
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -11442,6 +11459,7 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -11712,6 +11730,7 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         | Effect::ExileFromTopUntil { .. }
         | Effect::ExileResolvingSpellInsteadOfGraveyard { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Cascade
         | Effect::Ripple { .. }
@@ -18776,6 +18795,44 @@ mod attacked_referent_scan_tests {
                 mode,
             );
             assert!(!none.event && !none.sibling.is_read(), "contrast: {mode:?}");
+        }
+    }
+
+    /// CR 506.4 + CR 603.3b: "players being attacked" is a live combat
+    /// population; a sibling trigger resolving first can remove an attacker from
+    /// combat and change it. No bound event is read (unlike
+    /// AttackedPlayerOrPlaneswalker) and no projected player resource.
+    #[test]
+    fn being_attacked_scan_axes() {
+        for mode in [ScanMode::Conservative, ScanMode::LoopFirewall] {
+            let axes = scan_player_filter(&PlayerFilter::BeingAttacked, mode);
+            assert!(
+                axes.sibling.is_read() && !axes.event && !axes.projected,
+                "{mode:?}"
+            );
+            let inert = scan_player_filter(&PlayerFilter::Controller, mode);
+            assert!(
+                !inert.sibling.is_read() && !inert.event && !inert.projected,
+                "contrast: {mode:?}"
+            );
+        }
+    }
+
+    /// CR 102.1 + CR 608.2c: an intersection reads what any member reads, so its
+    /// scan axes are the union of the members' axes.
+    #[test]
+    fn all_of_scan_axes_are_the_union_of_members() {
+        let attacked_controller = PlayerFilter::AllOf {
+            filters: vec![PlayerFilter::Controller, PlayerFilter::BeingAttacked],
+        };
+        let controller_only = PlayerFilter::AllOf {
+            filters: vec![PlayerFilter::Controller],
+        };
+        for mode in [ScanMode::Conservative, ScanMode::LoopFirewall] {
+            let axes = scan_player_filter(&attacked_controller, mode);
+            assert!(axes.sibling.is_read(), "{mode:?}");
+            let inert = scan_player_filter(&controller_only, mode);
+            assert!(!inert.sibling.is_read(), "contrast: {mode:?}");
         }
     }
 }

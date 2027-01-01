@@ -9630,15 +9630,18 @@ fn collect_matching_players(
                             source_id,
                         )
                     }
-                    // CR 102.1 + CR 608.2c: the union of the members, answered
-                    // member by member by the generic predicate authority.
-                    PlayerFilter::AnyOf { .. } => crate::game::effects::matches_player_scope(
-                        state,
-                        p.id,
-                        &player_filter,
-                        source_controller,
-                        source_id,
-                    ),
+                    // CR 102.1 + CR 608.2c: the union / intersection of the
+                    // members, answered member by member by the generic
+                    // predicate authority.
+                    PlayerFilter::AnyOf { .. } | PlayerFilter::AllOf { .. } => {
+                        crate::game::effects::matches_player_scope(
+                            state,
+                            p.id,
+                            &player_filter,
+                            source_controller,
+                            source_id,
+                        )
+                    }
                     // CR 102.2 + CR 102.3: opponents are all players not on the
                     // controller's team (teammates excluded); single authority
                     // `players::is_opponent`.
@@ -9713,6 +9716,15 @@ fn collect_matching_players(
                             source_id,
                         )
                     }
+                    // CR 506.3 + CR 508.6 + CR 506.4: each player being attacked
+                    // right now. Delegates to the single scope authority.
+                    PlayerFilter::BeingAttacked => crate::game::effects::matches_player_scope(
+                        state,
+                        p.id,
+                        &player_filter,
+                        source_controller,
+                        source_id,
+                    ),
                     PlayerFilter::HighestSpeed => {
                         crate::game::speed::effective_speed(state, p.id)
                             == crate::game::speed::highest_speed(state)
@@ -10080,15 +10092,18 @@ fn collect_each_player_damage<'a>(
                             *relation,
                         ) && !excluded.contains(&p.id)
                     }
-                    // CR 102.1 + CR 608.2c: the union of the members, answered
-                    // member by member by the generic predicate authority.
-                    PlayerFilter::AnyOf { .. } => crate::game::effects::matches_player_scope(
-                        state,
-                        p.id,
-                        &player_filter,
-                        ability.controller,
-                        ability.source_id,
-                    ),
+                    // CR 102.1 + CR 608.2c: the union / intersection of the
+                    // members, answered member by member by the generic
+                    // predicate authority.
+                    PlayerFilter::AnyOf { .. } | PlayerFilter::AllOf { .. } => {
+                        crate::game::effects::matches_player_scope(
+                            state,
+                            p.id,
+                            &player_filter,
+                            ability.controller,
+                            ability.source_id,
+                        )
+                    }
                     // CR 102.2 + CR 102.3: opponents are all players not on the
                     // controller's team (teammates excluded); single authority
                     // `players::is_opponent`.
@@ -10142,15 +10157,16 @@ fn collect_each_player_damage<'a>(
                     // CR 508.6 + CR 102.2: opponent of the controller attacking
                     // the enchanted player. Delegates to the single scope
                     // authority (live, kind-preserving, team-aware).
-                    PlayerFilter::OpponentAttackingEnchantedPlayer => {
-                        crate::game::effects::matches_player_scope(
-                            state,
-                            p.id,
-                            &player_filter,
-                            ability.controller,
-                            ability.source_id,
-                        )
-                    }
+                    // CR 506.3 + CR 508.6 + CR 506.4: each player being attacked
+                    // right now, through the same authority.
+                    PlayerFilter::OpponentAttackingEnchantedPlayer
+                    | PlayerFilter::BeingAttacked => crate::game::effects::matches_player_scope(
+                        state,
+                        p.id,
+                        &player_filter,
+                        ability.controller,
+                        ability.source_id,
+                    ),
                     // CR 508.6 + CR 102.3: opponent the subject attacked within
                     // scope; team-aware gate via `players::is_opponent`.
                     PlayerFilter::OpponentAttacked { subject, scope } => {

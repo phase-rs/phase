@@ -14,7 +14,7 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
-use engine::types::events::{GameEvent, StackResolutionOutcome};
+use engine::types::events::{GameEvent, StackResolutionOutcome, Targeter};
 use engine::types::game_state::{
     ActionResult, CastOfferKind, CastPaymentMode, PersistedGameState, ShardChoice, StackEntryKind,
     WaitingFor,
@@ -1497,6 +1497,86 @@ fn decline_ward(runner: &mut GameRunner, payer: PlayerId) -> Trace {
         "the ward trigger resolved"
     );
     trace
+}
+
+// CR 707.10 + CR 702.21a: Ward counters the opponent's copy unless its controller pays {2}.
+#[test]
+fn twincast_copy_alone_is_countered_by_ward() {
+    let db = shared_card_db().unwrap();
+    let mut s = scenario();
+    s.with_mana_pool(P0, pool(&[(2, ManaType::Blue), (2, ManaType::Colorless)]));
+    s.with_mana_pool(P1, pool(&[(1, ManaType::Red)]));
+    let twincast = s.add_real_card(P0, "Twincast", Zone::Hand, db);
+    let shock = s.add_real_card(P1, "Shock", Zone::Hand, db);
+    let terror = s.add_real_card(P1, "Tolarian Terror", Zone::Battlefield, db);
+    let mut r = build(s);
+    let mut trace = Trace::default();
+    pass(&mut r, &mut trace);
+    r.cast(shock).target_player(P0).commit();
+    let original = r.state().objects[&shock].spell_announcement.unwrap();
+    pass(&mut r, &mut trace);
+    r.cast(twincast).target_object(shock).commit();
+    pass(&mut r, &mut trace);
+    pass(&mut r, &mut trace);
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id,
+        ..
+    } = r.state().waiting_for
+    else {
+        panic!("expected Twincast copy choice")
+    };
+    assert!(!trace
+        .events
+        .iter()
+        .any(|e| matches!(e, GameEvent::BecomesTarget { source_id, .. } if *source_id == copy_id)));
+    trace.absorb(
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(terror)),
+        })
+        .unwrap(),
+    );
+    let announcement = r.state().objects[&copy_id].spell_announcement.unwrap();
+    assert_ne!(announcement, original);
+    assert_eq!(r.state().objects[&shock].controller, P1);
+    assert_eq!(r.state().objects[&copy_id].controller, P0);
+    let targets: Vec<_> = trace
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::BecomesTarget {
+                target,
+                source_id,
+                source_controller,
+                targeter,
+            } if *source_id == copy_id => Some((target, *source_id, *source_controller, *targeter)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        targets.len(),
+        1,
+        "expected one targeting event from the Twincast copy"
+    );
+    let (target, source, controller, targeter) = targets[0];
+    assert_eq!(target, &TargetRef::Object(terror));
+    assert_eq!(source, copy_id);
+    assert_eq!(controller, P0);
+    assert_eq!(targeter, Some(Targeter::Spell(announcement)));
+    assert!(!trace
+        .events
+        .iter()
+        .any(|e| matches!(e, GameEvent::SpellCast { object_id, .. } if *object_id == copy_id)));
+    assert!(on_stack(&r, copy_id));
+    assert_eq!(decline_ward(&mut r, P0).countered(), [copy_id]);
+    assert!(!on_stack(&r, copy_id));
+    assert!(on_stack(&r, shock));
+    let life = r.state().players[0].life;
+    r.resolve_top();
+    assert_eq!(r.state().players[0].life, life - 2);
+    assert!(
+        r.state().stack.is_empty() && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+    );
 }
 
 struct BattlemageBoard {

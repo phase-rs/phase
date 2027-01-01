@@ -4593,10 +4593,6 @@ mod tests {
         use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
         use engine::types::player::CompanionInfo;
 
-        // Living Wish rather than Mastermind's Acquisition: card-data.json
-        // parses the Acquisition's "Put a card you own from outside the game
-        // into your hand." as a `ChangeZone`, which never reaches the search
-        // that offers the companion.
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         scenario.add_basic_land(PlayerId(0), ManaColor::Green);
