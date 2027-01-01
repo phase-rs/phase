@@ -8626,29 +8626,51 @@ fn rw_player_count(x: &PlayerFilter) -> RwProfile {
         | PlayerFilter::OpponentLostLife
         | PlayerFilter::OpponentGainedLife
         | PlayerFilter::HasLostTheGame
-        | PlayerFilter::OpponentDealtDamage { .. }
-        | PlayerFilter::OpponentAttacked { .. }
+        | PlayerFilter::OpponentDealtDamage {
+            window: _,
+            kind: _,
+            source: _,
+            min_sources: _,
+            relation: _,
+        }
+        | PlayerFilter::OpponentAttacked {
+            subject: _,
+            scope: _,
+        }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
         | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
-        | PlayerFilter::PerformedActionThisWay { .. }
+        | PlayerFilter::PerformedActionThisWay {
+            relation: _,
+            action: _,
+        }
         | PlayerFilter::OwnersOfCardsExiledBySource
         | PlayerFilter::TriggeringPlayer
         | PlayerFilter::TriggeringSourceController
         | PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
-        | PlayerFilter::VotedFor { .. }
+        | PlayerFilter::VotedFor { choice_index: _ }
         | PlayerFilter::ParentObjectTargetController
         | PlayerFilter::ParentObjectTargetOwner
         | PlayerFilter::GrantingObjectCaster
-        | PlayerFilter::PlayerAttribute { .. }
-        | PlayerFilter::ChosenPlayer { .. }
+        | PlayerFilter::PlayerAttribute {
+            relation: _,
+            attr: _,
+            comparator: _,
+            value: _,
+        }
+        | PlayerFilter::ChosenPlayer { index: _ }
         | PlayerFilter::TargetPlayer
-        | PlayerFilter::DeclaredPlayers { .. }
-        | PlayerFilter::TrackedSetPossessor { .. } => RwProfile::empty(),
+        | PlayerFilter::DeclaredPlayers { group: _ }
+        | PlayerFilter::TrackedSetPossessor {
+            relation: _,
+            possession: _,
+            filter: _,
+            caused_by: _,
+        } => RwProfile::empty(),
     }
 }
 
