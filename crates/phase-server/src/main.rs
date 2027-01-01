@@ -25148,11 +25148,13 @@ async fn handle_client_message(
                     }
                     (_, None) => lock_session(state, &game_code).await,
                 };
-                // The sweep is writing this game's end: wait for the attempt
-                // without holding the game, then let the key below decide.
+                // The sweep is writing this game's end: a token with a seat
+                // here waits for the attempt without holding the game, then
+                // the key below decides.
                 while let Some(mut write) = session
                     .as_ref()
                     .ok()
+                    .filter(|session| session.player_for_token(&player_token).is_some())
                     .and_then(|session| session.terminal_write_pending())
                 {
                     drop(session);
@@ -48386,6 +48388,72 @@ mod issue_4548_full_create_tests {
                 panic!("expected the return's GameStarted");
             };
             assert_eq!(your_player, PlayerId(0));
+        })
+        .await;
+    }
+
+    /// While a game's end is being written, a token with no seat there is answered at once and the seated return waits.
+    #[tokio::test]
+    async fn a_token_with_no_seat_is_answered_while_the_seated_return_waits() {
+        let (url, server, _dir, app) = spawn_full_mode_server().await;
+        timed(server, async {
+            let mut room = host_room(&url, 2, true, None).await;
+            let elsewhere = host_room(&url, 2, true, None).await;
+            let mut guest = connect_and_hello(url.clone()).await;
+            let ServerMessage::GameStarted { .. } =
+                send_and_reply(&mut guest, &password_join(&room.code, None, None)).await
+            else {
+                panic!("expected the guest's GameStarted");
+            };
+            app.sessions.lock().await.reconnect.grace_period = UNLAPSING_FULL_GRACE;
+            drop(guest);
+            await_seat_departed(&app, &room.code, 1).await;
+            lapse_full_seat(&app, &room.code, PlayerId(1)).await;
+            drop(room.host.take().expect("host socket"));
+            await_seat_departed(&app, &room.code, 0).await;
+            super::game_submission_tests::no_save_pending(&app).await;
+
+            let mut parked = park_first_terminal_commit(&app);
+            let sweep = tokio::spawn({
+                let app = app.clone();
+                async move { full_grace_sweep(&app).await }
+            });
+            tokio::time::timeout(Duration::from_secs(20), parked.entered.notified())
+                .await
+                .expect("the sweep's parked commit");
+
+            let queued = app.context.socket_hooks.arm_reconnect_queued();
+            let mut returning = connect_and_hello(url.clone()).await;
+            send_test_message(&mut returning, &room.reconnect(), false).await;
+            tokio::time::timeout(Duration::from_secs(20), queued.entered.notified())
+                .await
+                .expect("the seated return waits on the mark");
+            queued.release.notify_one();
+            tokio::time::timeout(Duration::from_secs(20), queued.still_waiting.notified())
+                .await
+                .expect("the seated return is still waiting");
+
+            for token in ["no-such-token", elsewhere.host_token.as_str()] {
+                let mut stranger = connect_and_hello(url.clone()).await;
+                send_test_message(
+                    &mut stranger,
+                    &reconnect_frame(&room.code, token, &room.full_key),
+                    false,
+                )
+                .await;
+                let reply =
+                    tokio::time::timeout(Duration::from_secs(5), settled_reply(&mut stranger))
+                        .await
+                        .expect("a token with no seat is answered while the write is parked");
+                assert_eq!(refusal(reply), "Invalid player token");
+            }
+
+            parked.release();
+            sweep.await.expect("sweep");
+            assert!(matches!(
+                settled_reply(&mut returning).await,
+                ServerMessage::Error { .. }
+            ));
         })
         .await;
     }
