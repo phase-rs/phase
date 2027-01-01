@@ -34575,19 +34575,18 @@ fn has_typed_target_widened(effect: &Effect) -> bool {
     filter_introduces_typed_object(target)
 }
 
-/// CR 608.2c + CR 201.5a: when the immediately prior clause names the granter,
-/// the bare "it" of a leading counter gate reads the granter, whether or not
-/// that clause ran.
-fn prior_clause_granter_referent(clauses: &[ClauseIr]) -> Option<ObjectScope> {
-    clauses
-        .last()
-        .filter(|prev| {
-            matches!(
-                prev.parsed.effect.target_filter(),
-                Some(TargetFilter::GrantingObject { .. })
-            )
-        })
-        .map(|_| ObjectScope::GrantingObject)
+/// CR 608.2c: the object the immediately prior clause acted on, as the scope a
+/// bare "it" in a leading counter gate reads, whether or not that clause ran.
+/// `None` leaves the gate on the ability's source.
+fn prior_clause_named_referent(clauses: &[ClauseIr]) -> Option<ObjectScope> {
+    match clauses.last()?.parsed.effect.target_filter()? {
+        // CR 201.5a: a granted ability that names its granter.
+        TargetFilter::GrantingObject { .. } => Some(ObjectScope::GrantingObject),
+        // CR 608.2k: the object the trigger condition named (the Ordeals'
+        // attacking creature).
+        TargetFilter::TriggeringSource => Some(ObjectScope::EventSource),
+        _ => None,
+    }
 }
 
 /// CR 608.2c: Does an earlier clause establish a chosen object referent
@@ -60923,7 +60922,7 @@ fn parse_effect_chain_ir_body(
         let prior_typed_referent = chain_has_prior_typed_referent(builder.clauses(), false);
         let bare_gate_referent = prior_typed_referent
             .then_some(ObjectScope::Recipient)
-            .or_else(|| prior_clause_granter_referent(builder.clauses()));
+            .or_else(|| prior_clause_named_referent(builder.clauses()));
         if let Some(scope) = bare_gate_referent {
             if has_bare_recipient_counter_gate
                 && condition.as_ref().is_some_and(condition_refs_source_object)
