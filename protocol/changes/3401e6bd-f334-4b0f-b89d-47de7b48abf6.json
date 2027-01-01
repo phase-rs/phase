@@ -1,0 +1,6 @@
+{
+  "surfaces": [
+    "draft"
+  ],
+  "reason": "P2P draft messages split into legacy, common and FIFO families; the FIFO family adds filtered snapshots, prompt-bound exact selections and correlated selection results, which a runtime that does not admit FIFO refuses, and older draft peers refuse this version at first contact"
+}
