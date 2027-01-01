@@ -15495,7 +15495,6 @@ pub(crate) struct ActivationReversal {
 pub(crate) struct ManaHistory {
     pub owner: PlayerId,
     pub base: Vec<SpellCastUndo>,
-    pub rng_position: u128,
     pub knowledge: Box<ProductKnowledgeState>,
     pub abilities: Vec<crate::game::derived_views::VisibleCard>,
     pub steps: Vec<ManaStep>,
@@ -15509,6 +15508,7 @@ pub(crate) enum ManaHistoryPhase {
     },
     Offered {
         leaver: Option<PlayerId>,
+        rng_position: u128,
         later: Vec<ManaStep>,
         eligible: Vec<usize>,
     },
@@ -15525,6 +15525,8 @@ pub(crate) enum ManaHistoryPhase {
 pub(crate) struct ManaStep {
     pub action: ResolutionPaymentTranscriptEntry,
     pub occurrence: Option<usize>,
+    /// The generator's position before and after the step.
+    pub rng: std::ops::Range<u128>,
     pub journal: std::ops::Range<usize>,
     pub next_pip_id: u64,
     pub next_object_id: u64,

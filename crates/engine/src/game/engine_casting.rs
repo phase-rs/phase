@@ -1002,6 +1002,7 @@ impl ManaStep {
         Self {
             action,
             occurrence,
+            rng: before.rng.get_word_pos()..state.rng.get_word_pos(),
             journal: start..state.resolved_rules_journal.entries().len(),
             next_pip_id: before.next_pip_id,
             next_object_id: before.next_object_id,
@@ -1028,6 +1029,7 @@ impl ManaStep {
         .ok()?;
         game.activation_reversal = None;
         if !result.disposition.is_applied()
+            || game.rng.get_word_pos() != self.rng.end
             || !same_receipts(live, self.journal.clone(), game, start)
             || library_barrier_in(live, self.journal.clone(), leaver)
                 != library_barrier_in(
@@ -1048,7 +1050,6 @@ impl ManaHistory {
         Some(Self {
             owner: state.waiting_for.acting_player()?,
             base: Vec::new(),
-            rng_position: state.rng.get_word_pos(),
             knowledge: state.product_knowledge_state.clone(),
             abilities: Vec::new(),
             steps: Vec::new(),
@@ -1183,7 +1184,6 @@ impl ManaHistory {
         let frame = super::lifecycle::enter_action_frame();
         let mut game = inverse_base(live, &self.base, None).ok()?;
         game.play_trace = None;
-        game.rng.set_word_pos(self.rng_position);
         game.product_knowledge_state.clone_from(&self.knowledge);
         let pending = game.active_cast_announcement()?.clone();
         if pending.activation_ability_index.is_none() || pending.ability.controller != self.owner {
@@ -1191,17 +1191,22 @@ impl ManaHistory {
         }
         let mut kept = self.clone();
         kept.remove(omit);
-        for step in &mut kept.steps {
-            step.replay(live, &mut game)?;
-        }
         let ManaHistoryPhase::Offered {
             leaver,
+            rng_position,
             later,
             eligible,
         } = &mut kept.phase
         else {
             return None;
         };
+        // CR 734.1: the abilities that stand keep their random results, and what was drawn
+        // for the omitted one is not drawn again.
+        for step in &mut kept.steps {
+            game.rng.set_word_pos(step.rng.start);
+            step.replay(live, &mut game)?;
+        }
+        game.rng.set_word_pos(*rng_position);
         eligible.clear();
         Self::hold_undecided_losses(live, later, &mut game)?;
         game.next_object_id = game.next_object_id.max(live.next_object_id);
@@ -1389,6 +1394,7 @@ pub(super) fn refund_activation(
     if let Some(mut history) = std::sync::Arc::unwrap_or_clone(root).history {
         history.phase = ManaHistoryPhase::Offered {
             leaver,
+            rng_position: state.rng.get_word_pos(),
             later: Vec::new(),
             eligible: Vec::new(),
         };
@@ -1624,7 +1630,6 @@ fn same_receipts(
 fn same_library_play(live: &GameState, replay: &GameState) -> bool {
     live.rng_seed == replay.rng_seed
         && live.rng.get_word_pos() == replay.rng.get_word_pos()
-        && live.rng.high_water() == replay.rng.high_water()
         && live
             .players
             .iter()
@@ -1637,8 +1642,6 @@ fn same_library_play(live: &GameState, replay: &GameState) -> bool {
         && live.revealed_cards == replay.revealed_cards
         && live.public_revealed_cards == replay.public_revealed_cards
         && live.stack_bound_reveals == replay.stack_bound_reveals
-        && live.last_revealed_ids == replay.last_revealed_ids
-        && live.scoped_reveal_sets == replay.scoped_reveal_sets
         && live.unindexed_library_pile_reveals == replay.unindexed_library_pile_reveals
         && live.product_knowledge_state.facts == replay.product_knowledge_state.facts
         && live.product_knowledge_state.departed_hidden_cards

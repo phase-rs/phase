@@ -2366,22 +2366,32 @@ fn activate_gift_with_petal(r: &mut GameRunner, gift: ObjectId, petal: ObjectId,
     use_petal(r, petal, color);
 }
 
-fn use_petal(r: &mut GameRunner, petal: ObjectId, color: ManaType) {
-    r.act(GameAction::ActivateAbility {
-        source_id: petal,
-        ability_index: 0,
-        payment_mode: CastPaymentMode::Auto,
-    })
-    .unwrap();
+fn choose_mana(r: &mut GameRunner, source: ObjectId, color: ManaType) -> Vec<GameEvent> {
+    let mut events = r
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap()
+        .events;
     assert!(matches!(
         r.state().waiting_for,
         WaitingFor::ChooseManaColor { player: P0, .. }
     ));
-    r.act(GameAction::ChooseManaColor {
-        choice: ManaChoice::SingleColor(color),
-        count: 1,
-    })
-    .unwrap();
+    events.extend(
+        r.act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(color),
+            count: 1,
+        })
+        .unwrap()
+        .events,
+    );
+    events
+}
+
+fn use_petal(r: &mut GameRunner, petal: ObjectId, color: ManaType) {
+    choose_mana(r, petal, color);
     assert_eq!(r.state().objects[&petal].zone, Zone::Graveyard);
     assert_eq!(r.state().players[0].mana_pool.count_color(color), 1);
 }
@@ -3398,6 +3408,197 @@ fn simultaneous_losses_wait_for_the_mana_reversal_choice() {
     }
 }
 
+fn roll_for_mana(r: &mut GameRunner, source: ObjectId, color: ManaType) -> u32 {
+    let events = choose_mana(r, source, color);
+    assert!(r.state().objects[&source].tapped);
+    let mut rolls = events.iter().filter_map(|event| match event {
+        GameEvent::DieRolled {
+            player_id: P0,
+            sides: 20,
+            result: Some(n),
+            ..
+        } => Some(u32::from(*n)),
+        _ => None,
+    });
+    let result = rolls.next().expect("Puzzlebox rolled a d20");
+    assert_eq!(rolls.next(), None);
+    result
+}
+
+fn charges(r: &GameRunner, id: ObjectId) -> u32 {
+    r.state().objects[&id]
+        .counters(Reader::Outside)
+        .get(&CounterType::Generic("charge".into()))
+        .copied()
+        .unwrap_or_default()
+}
+
+fn assert_roll_retracted(r: &GameRunner, puzzlebox: ObjectId) {
+    let state = r.state();
+    assert!(!state.objects[&puzzlebox].tapped);
+    assert_eq!(state.players[0].mana_pool.count_color(ManaType::White), 0);
+    assert!(state.stack.is_empty());
+    assert!(state.pending_trigger.is_none() && state.pending_trigger_order.is_none());
+    assert!(state.deferred_triggers.is_empty());
+    assert_eq!(charges(r, puzzlebox), 0);
+}
+
+// CR 734.1: reversing the mana ability also retracts the trigger from its roll.
+#[test]
+fn gift_reversal_takes_back_a_die_roll() {
+    let mut s = gift_loss_scenario(3, 20);
+    let xantcha = s.add_real_card(P1, "Xantcha, Sleeper Agent", Zone::Hand, db());
+    let gift = s.add_real_card(P0, "Evershrike's Gift", Zone::Graveyard, db());
+    let [mountain, puzzlebox, plains] = ["Mountain", "Vexing Puzzlebox", "Plains"]
+        .map(|name| s.add_real_card(P0, name, Zone::Battlefield, db()));
+    let mut r = start_gift_with_xantcha(s, xantcha, gift);
+    tap_for_gift(&mut r, mountain);
+    let roll = roll_for_mana(&mut r, puzzlebox, ManaType::White);
+    let position = r.state().rng.get_word_pos();
+    reach_blight(&mut r, xantcha);
+    assert!(!r.state().objects[&plains].tapped);
+    r.act(GameAction::Concede { player_id: P1 }).unwrap();
+
+    for restore in [false, true] {
+        if restore {
+            reload(&mut r, |_| {});
+        }
+        assert_eq!(r.state().rng.get_word_pos(), position);
+        assert_eq!(r.state().stack.len(), 1);
+        assert_eq!(r.state().stack[0].source_id, puzzlebox);
+        assert_eq!(charges(&r, puzzlebox), 0);
+        assert_eq!(
+            r.state().players[0].mana_pool.count_color(ManaType::White),
+            1
+        );
+        assert_eq!(r.state().objects[&gift].zone, Zone::Graveyard);
+        for [first, second] in [[puzzlebox, mountain], [mountain, puzzlebox]] {
+            let mut branch = GameRunner::from_state(r.state().clone());
+            undo_mana(&mut branch, first);
+            assert_eq!(branch.state().players[0].mana_pool.total(), 1);
+            assert!(branch.state().objects[&second].tapped);
+            assert!(!branch.state().objects[&first].tapped);
+            if first == puzzlebox {
+                assert_roll_retracted(&branch, puzzlebox);
+                assert_eq!(
+                    branch.state().players[0]
+                        .mana_pool
+                        .count_color(ManaType::Red),
+                    1
+                );
+                let mut passed = GameRunner::from_state(branch.state().clone());
+                for _ in 0..2 {
+                    passed.act(GameAction::PassPriority).unwrap();
+                }
+                assert_roll_retracted(&passed, puzzlebox);
+            } else {
+                assert_eq!(branch.state().stack.len(), 1);
+                assert_eq!(branch.state().stack[0].source_id, puzzlebox);
+            }
+            if restore {
+                reload(&mut branch, |_| {});
+            }
+            undo_mana(&mut branch, second);
+            assert_roll_retracted(&branch, puzzlebox);
+            assert_eq!(branch.state().players[0].mana_pool.total(), 0);
+            assert!(!branch.state().objects[&mountain].tapped);
+            assert!(!branch.state().objects[&plains].tapped);
+        }
+    }
+    finish(&mut r);
+    assert_eq!(charges(&r, puzzlebox), roll);
+}
+
+#[test]
+fn a_standing_die_roll_keeps_its_result() {
+    let (mut b, [first, second]) = gift_board(["Vexing Puzzlebox", "Vexing Puzzlebox"]);
+    b.announce(CastPaymentMode::Manual);
+    let first_roll = roll_for_mana(&mut b.runner, first, ManaType::Red);
+    let second_roll = roll_for_mana(&mut b.runner, second, ManaType::White);
+    assert_ne!(first_roll, second_roll);
+    reach_blight(&mut b.runner, b.borrowed);
+    b.concede();
+    let r = &mut b.runner;
+    engine::game::triggers::drain_order_triggers_with_identity(r.state_mut());
+    assert_eq!(r.state().stack.len(), 4);
+    for restore in [false, true] {
+        if restore {
+            reload(r, |_| {});
+        }
+        for (omit, standing, roll) in [(first, second, second_roll), (second, first, first_roll)] {
+            let mut branch = GameRunner::from_state(r.state().clone());
+            undo_mana(&mut branch, omit);
+            assert!(!branch.state().objects[&omit].tapped);
+            assert!(branch.state().objects[&standing].tapped);
+            finish(&mut branch);
+            for id in [first, second] {
+                assert_eq!(charges(&branch, id), roll);
+            }
+        }
+    }
+}
+
+// With Pixie Guide back, the standing roll would have used two dice.
+#[test]
+fn a_sacrifice_that_changed_a_standing_roll_waits_for_it() {
+    let (mut b, [puzzlebox, altar, guide]) =
+        gift_board(["Vexing Puzzlebox", "Ashnod's Altar", "Pixie Guide"]);
+    b.announce(CastPaymentMode::Manual);
+    let r = &mut b.runner;
+    activate_altar(r, altar, guide);
+    r.act(GameAction::SelectCards { cards: vec![guide] })
+        .unwrap();
+    roll_for_mana(r, puzzlebox, ManaType::White);
+    reach_blight(r, b.borrowed);
+    b.concede();
+    let r = &mut b.runner;
+    assert!(r
+        .act(GameAction::UntapLandForMana { object_id: altar })
+        .is_err());
+    undo_mana(r, puzzlebox);
+    undo_mana(r, altar);
+    assert_eq!(r.state().objects[&guide].zone, Zone::Battlefield);
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+}
+
+#[test]
+fn reversing_a_two_die_roll_preserves_a_shuffle_on_either_side() {
+    for shuffle_first in [false, true] {
+        let (mut b, [puzzlebox, _, altar, colossus]) = gift_board([
+            "Vexing Puzzlebox",
+            "Barbarian Class",
+            "Ashnod's Altar",
+            "Darksteel Colossus",
+        ]);
+        b.announce(CastPaymentMode::Manual);
+        let r = &mut b.runner;
+        if shuffle_first {
+            sacrifice_colossus(r, altar, colossus);
+        }
+        let draws = r.state().rng.outcome_draws();
+        roll_for_mana(r, puzzlebox, ManaType::White);
+        assert_eq!(r.state().rng.outcome_draws(), draws + 2);
+        reload(r, |_| {});
+        if !shuffle_first {
+            sacrifice_colossus(r, altar, colossus);
+        }
+        reach_blight(r, b.borrowed);
+        b.concede();
+        let r = &mut b.runner;
+        assert_eq!(r.state().stack.len(), 1);
+        undo_mana(r, puzzlebox);
+        assert_roll_retracted(r, puzzlebox);
+        assert_colossus_shuffles(r, &[colossus]);
+        assert_eq!(
+            r.state().players[0]
+                .mana_pool
+                .count_color(ManaType::Colorless),
+            2
+        );
+        assert!(!buttons(r).contains(&altar) && !published_mana_undos(r).contains(&altar));
+    }
+}
+
 #[test]
 fn gift_reversal_lets_the_player_keep_or_reverse_each_mana_ability() {
     let mut s = GameScenario::new_n_player(3, 42);
@@ -3608,8 +3809,7 @@ fn legacy_undo_only_activation_keeps_its_whole_inverse() {
 }
 
 fn pay_and_reverse(b: &mut GiftBoard) {
-    b.runner.act(GameAction::PassPriority).unwrap();
-    assert_eq!(assert_blight(&b.runner, b.borrowed, 2), [b.borrowed]);
+    reach_blight(&mut b.runner, b.borrowed);
     b.concede();
     b.assert_retired();
 }
