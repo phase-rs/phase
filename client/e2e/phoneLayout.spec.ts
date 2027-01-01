@@ -710,6 +710,12 @@ test.describe("phone 568x320: a choice over the phase button", () => {
       expect(await cancelTakesTheOverlap()).toBe(true);
     };
     await expectHidden();
+    // Focus that did not come from the keyboard does not draw the button.
+    await chip.evaluate((el: HTMLElement) => el.focus());
+    await expect(chip).toBeFocused();
+    expect(await chip.evaluate((el) => el.matches(":focus-visible"))).toBe(false);
+    await expectHidden();
+    await chip.blur();
 
     // Keyboard focus draws the button again. Cancel lies over part of it there, as on main.
     for (let press = 0; press < 60 && !(await chip.evaluate((el) => el === document.activeElement)); press++) {
@@ -721,6 +727,14 @@ test.describe("phone 568x320: a choice over the phase button", () => {
     expect(await cancelTakesTheOverlap()).toBe(true);
     await chip.blur();
     await expectHidden();
+    // A choice holding focus does not draw it either.
+    await cancel.focus();
+    await expect(cancel).toBeFocused();
+    await expectHidden();
+    // Choices that are all disabled are still up.
+    await choices.evaluateAll((buttons) => buttons.forEach((button) => button.setAttribute("disabled", "")));
+    await expectHidden();
+    await choices.evaluateAll((buttons) => buttons.forEach((button) => button.removeAttribute("disabled")));
 
     await page.touchscreen.tap(...overlap);
     // Object 1 is the Lightning Bolt being cast: cancelling leaves it in hand, with nothing on the stack.
