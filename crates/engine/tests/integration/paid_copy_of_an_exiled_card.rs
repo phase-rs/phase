@@ -677,6 +677,18 @@ fn attack(runner: &mut GameRunner, attacker: ObjectId) {
     panic!("no target prompt: {:?}", runner.state().waiting_for);
 }
 
+/// Both players pass until P0's next precombat main phase.
+fn to_own_main_phase(runner: &mut GameRunner) {
+    for _ in 0..40 {
+        let state = runner.state();
+        if (state.active_player, state.phase) == (P0, Phase::PreCombatMain) {
+            return;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    panic!("still in {:?}", runner.state().phase);
+}
+
 /// Both players pass until P0 has priority in the postcombat main phase.
 fn to_second_main_phase(runner: &mut GameRunner) {
     for _ in 0..12 {
@@ -746,8 +758,9 @@ fn jacob_frye_without_a_target_does_nothing() {
     assert_nothing_happens(runner, cards[0], 17);
 }
 
-/// Demilich exiles Divination in one attack and Shock in the next. "It" is the card that this
-/// resolution exiled, not an earlier card exiled with Demilich.
+/// Demilich exiles Divination in one attack and Shock in the next. Each attack offers a copy of
+/// the card that it exiled, and neither card can be cast. Demilich doesn't record the cards it
+/// exiled; [`wizards_spellbook_copies_the_card_of_this_activation`] covers a source that does.
 #[test]
 fn demilich_copies_the_card_of_this_attack() {
     let (mut runner, demilich, cards) =
@@ -764,13 +777,7 @@ fn demilich_copies_the_card_of_this_attack() {
     to_second_main_phase(&mut runner);
     assert_stays_exiled(&runner, divination, &[BLUE; 3]);
 
-    for _ in 0..40 {
-        let state = runner.state();
-        if (state.active_player, state.phase) == (P0, Phase::PreCombatMain) {
-            break;
-        }
-        runner.act(GameAction::PassPriority).expect("pass priority");
-    }
+    to_own_main_phase(&mut runner);
     attack(&mut runner, demilich);
     assert_eq!(runner.state().active_player, P0);
     add_mana(&mut runner, P0, &[ManaType::Red]);
@@ -862,30 +869,35 @@ fn spellbook(results: RangeInclusive<u8>, owner: PlayerId) -> (GameRunner, Objec
         let mut runner = scenario.build();
         rehydrate_game_from_card_db(runner.state_mut(), db);
         add_mana(&mut runner, P0, &[BLUE; 3]);
-        let activated = runner.act(GameAction::ActivateAbility {
-            source_id: book,
-            ability_index: 0,
-            payment_mode: CastPaymentMode::Auto,
-        });
-        activated.expect("activate Wizard's Spellbook");
-        if at_target(runner.state()) {
-            let target = Some(TargetRef::Object(divination));
-            let chosen = runner.act(GameAction::ChooseTarget { target });
-            chosen.expect("target Divination");
-        }
-        let mut events = Vec::new();
-        for _ in 0..2 {
-            let passed = runner.act(GameAction::PassPriority);
-            events.extend(passed.expect("pass priority").events);
-        }
-        let result = events.iter().find_map(|event| match event {
-            GameEvent::DieRolled { result, .. } => *result,
-            _ => None,
-        });
-        let result = result.expect("a d20 is rolled");
+        let result = activate_spellbook(&mut runner, book, divination);
         results.contains(&result).then_some((runner, divination))
     });
     rolled.expect("a seed with such a roll")
+}
+
+/// P0 activates `book` for `card`. The ability resolves up to its first prompt. Returns the roll.
+fn activate_spellbook(runner: &mut GameRunner, book: ObjectId, card: ObjectId) -> u8 {
+    let activated = runner.act(GameAction::ActivateAbility {
+        source_id: book,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    });
+    activated.expect("activate Wizard's Spellbook");
+    if at_target(runner.state()) {
+        let target = Some(TargetRef::Object(card));
+        let chosen = runner.act(GameAction::ChooseTarget { target });
+        chosen.expect("target the card");
+    }
+    let mut events = Vec::new();
+    for _ in 0..2 {
+        let passed = runner.act(GameAction::PassPriority);
+        events.extend(passed.expect("pass priority").events);
+    }
+    let result = events.iter().find_map(|event| match event {
+        GameEvent::DieRolled { result, .. } => *result,
+        _ => None,
+    });
+    result.expect("a d20 is rolled")
 }
 
 /// "If your result is 1–9, you must still pay all costs to cast the copy."
@@ -941,4 +953,52 @@ fn blue_mages_cane_keeps_the_opponents_card_in_exile() {
         assert_eq!(hand(&runner, 0), drawn);
         assert_eq!(copies(&runner), []);
     }
+}
+
+/// "Copy that card" is the card that this activation exiled, not the first card exiled with
+/// Wizard's Spellbook, which records them for its last result ("each card exiled with this
+/// artifact"). P0 exiles Divination in one turn and Shock in the next, with a roll of 1–9 each.
+#[test]
+fn wizards_spellbook_copies_the_card_of_this_activation() {
+    let db = shared_card_db().expect("the integration card database");
+    let rolled = (0..400).find_map(|seed| {
+        let mut scenario = GameScenario::new_n_player(2, seed);
+        scenario.at_phase(Phase::PreCombatMain);
+        for player in [P0, P1] {
+            for _ in 0..3 {
+                scenario.add_real_card(player, "Swamp", Zone::Library, db);
+            }
+        }
+        let book = scenario.add_real_card(P0, "Wizard's Spellbook", Zone::Battlefield, db);
+        let cards = ["Divination", "Shock"]
+            .map(|name| scenario.add_real_card(P0, name, Zone::Graveyard, db));
+        let mut runner = scenario.build();
+        rehydrate_game_from_card_db(runner.state_mut(), db);
+        if activate_spellbook(&mut runner, book, cards[0]) > 9 {
+            return None;
+        }
+        assert_offers_a_copy_of(&runner, cards[0]);
+        settle(&mut runner, &Answers::new(None, Offer::Decline));
+        to_second_main_phase(&mut runner);
+        to_own_main_phase(&mut runner);
+        let roll = activate_spellbook(&mut runner, book, cards[1]);
+        (roll <= 9).then_some((runner, book, cards))
+    });
+    let (mut runner, book, [divination, shock]) = rolled.expect("a seed with two such rolls");
+
+    let links = runner.state().exile_links.iter();
+    let exiled_with_book: Vec<_> = links
+        .filter(|link| link.source_id == book)
+        .map(|link| link.exiled_id)
+        .collect();
+    assert_eq!(exiled_with_book, [divination, shock]);
+
+    assert_offers_a_copy_of(&runner, shock);
+    add_mana(&mut runner, P0, &[ManaType::Red]);
+    let life = runner.life(P1);
+    let answers = Answers::new(None, Offer::Cast).targeting(TargetRef::Player(P1));
+    settle(&mut runner, &answers);
+    assert_eq!((life - runner.life(P1), mana_left(&runner)), (2, 0));
+    assert_stays_exiled(&runner, divination, &[BLUE; 3]);
+    assert_stays_exiled(&runner, shock, &[ManaType::Red]);
 }

@@ -5696,8 +5696,9 @@ pub(super) fn bind_cast_of_created_card_copy(defs: &mut [AbilityDefinition]) {
 /// the cast would name the exiled card instead of its copy.
 ///
 /// The `CopySpell` keeps `ParentTarget`, the card that this resolution exiled.
-/// `ExiledBySource` would name the first card linked to the source, which is an
-/// earlier one from the second resolution on.
+/// `ExiledBySource` reads the cards recorded as exiled with the source: none for
+/// Kaervek and Demilich, and the first one for a source that records them, which
+/// from the second resolution on is an earlier card (Wizard's Spellbook).
 ///
 /// Every field is listed, so that a new one decides here whether it belongs to
 /// this class.
