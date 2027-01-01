@@ -10931,13 +10931,30 @@ pub(crate) fn restore_casting_variant_choices(
             "saved casting menu no longer identifies card {card_id:?} on object {object_id:?}"
         )));
     }
-    let options = casting_variant_choice_set(state, player, object_id, None).options;
+    // CR 305.9: a land is played, never cast, so its menu lists the land play's
+    // permissions.
+    let land_play = super::engine::is_land_play_menu(state);
+    let options = if land_play {
+        land_play_permission_options(state, player, object_id)
+    } else {
+        casting_variant_choice_set(state, player, object_id, None).options
+    };
     if options.is_empty() {
         return Err(PersistedRestoreError::RehydrationFailed(format!(
             "saved casting menu for object {object_id:?} has no legal choices"
         )));
     }
-    let prompt = casting_cost_prompt(state, player, object_id, card_id, payment_mode, options);
+    let prompt = if land_play {
+        WaitingFor::CastingVariantChoice {
+            player,
+            object_id,
+            card_id,
+            payment_mode,
+            options,
+        }
+    } else {
+        casting_cost_prompt(state, player, object_id, card_id, payment_mode, options)
+    };
     state.set_waiting_for(prompt);
     Ok(())
 }

@@ -23885,6 +23885,15 @@ fn is_land_object(state: &GameState, object_id: ObjectId) -> bool {
     })
 }
 
+/// CR 305.9: a `CastingVariantChoice` for a land is a land play's permission
+/// menu, which can be backed out of with `CancelCast`.
+pub(crate) fn is_land_play_menu(state: &GameState) -> bool {
+    matches!(
+        state.waiting_for,
+        WaitingFor::CastingVariantChoice { object_id, .. } if is_land_object(state, object_id)
+    )
+}
+
 /// CR 601.2 + CR 712.8a: back out of a land play still asking a question,
 /// restoring the face chosen for it. Nothing else has been spent.
 fn cancel_land_play(state: &mut GameState, player: PlayerId, object_id: ObjectId) -> WaitingFor {

@@ -340,6 +340,7 @@ pub fn derive_display_state(state: &mut GameState) {
     state.allows_cancel_cast = state
         .waiting_for
         .allows_cancel_cast(state.pending_cast.as_deref())
+        || super::engine::is_land_play_menu(state)
         || (matches!(state.waiting_for, WaitingFor::DistributeAmong { .. })
             && state
                 .pending_cast

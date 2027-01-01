@@ -84,9 +84,9 @@ function CastingVariantContent({
   const obj = useGameStore((s) => s.gameState?.objects[data.object_id]);
   const objects = useGameStore((s) => s.gameState?.objects);
   const legalActions = useGameStore((s) => s.legalActions);
+  const allowsCancel = useGameStore((s) => s.gameState?.allows_cancel_cast);
   if (!obj) return null;
-  // CR 305.9: a land is played, never cast, so its menu is a land play's and
-  // can be backed out of.
+  // CR 305.9: a land is played, never cast, so its menu is a land play's.
   const isLandPlay = obj.card_types.core_types.includes("Land");
 
   return (
@@ -96,7 +96,7 @@ function CastingVariantContent({
       subtitle={obj.name}
       previewObjectId={data.object_id}
       footer={
-        isLandPlay ? (
+        allowsCancel ? (
           <button
             onClick={() => dispatch({ type: "CancelCast" })}
             className="rounded-[16px] border border-white/8 bg-white/5 px-4 py-2 text-sm text-slate-200 transition hover:bg-white/8"

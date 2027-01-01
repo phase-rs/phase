@@ -403,7 +403,7 @@ describe("CastingVariantModal", () => {
           ],
         },
       })
-      .build();
+      .build({ allows_cancel_cast: true });
     setGameStoreForTest({
       gameState,
       legalActions: [{ type: "ChooseCastingVariant", data: { index: 0 } }],

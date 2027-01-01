@@ -4,13 +4,16 @@
 
 use super::blitz_em_dash_graveyard_cast::{add_mana, offered_cast};
 use crate::support::shared_card_db as load_db;
+use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
 use engine::game::scenario::{CardBuilder, GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::{ContinuousModification, Duration, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{CastingVariantChoiceOption, WaitingFor};
+use engine::types::game_state::{CastingVariantChoiceOption, PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::interaction::InteractionSessionId;
 use engine::types::mana::{ManaCost, ManaType};
 use engine::types::phase::Phase;
 use engine::types::statics::StaticMode;
@@ -681,4 +684,71 @@ fn a_transient_grant_with_a_missing_source_rejects_no_x() {
         let result = runner.act(GameAction::ChooseX { value: 2 });
         assert_eq!(result.is_err(), source_exists, "{result:?}");
     }
+}
+
+/// Save the game and load it again through the persisted-restore boundary.
+fn save_and_restore(runner: &mut GameRunner) {
+    let wire = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the state serializes");
+    let restored = serde_json::from_value::<PersistedGameState>(wire)
+        .expect("the save deserializes")
+        .into_game_state()
+        .expect("a save paused on the land menu restores");
+    *runner.state_mut() = restored;
+}
+
+#[test]
+fn a_game_saved_on_the_land_menu_restores_and_plays() {
+    for (land_name, back_face) in [("Forest", false), ("Branchloft Pathway", true)] {
+        let mut scenario = scenario();
+        let paragon = real(&mut scenario, "Serra Paragon", Zone::Battlefield);
+        real(&mut scenario, "Crucible of Worlds", Zone::Battlefield);
+        let land = real(&mut scenario, land_name, Zone::Graveyard);
+        let mut runner = build(scenario);
+        play_land(&mut runner, land);
+        if back_face {
+            runner
+                .act(GameAction::ChooseModalFace { back_face })
+                .expect("the back face is a land");
+        }
+        let saved = current_menu(&runner);
+        save_and_restore(&mut runner);
+        let options = current_menu(&runner);
+        assert_eq!(options, saved, "{land_name}");
+        choose(&mut runner, under(&options, Some(paragon)));
+        assert_eq!(zone(&runner, land), Zone::Battlefield, "{land_name}");
+        assert!(runner
+            .state()
+            .graveyard_cast_permissions_used
+            .contains(&paragon));
+        if back_face {
+            assert_eq!(runner.state().objects[&land].name, "Boulderloft Pathway");
+        }
+    }
+}
+
+#[test]
+fn the_land_menu_publishes_cancel_to_players_only() {
+    let mut scenario = scenario();
+    real(&mut scenario, "Serra Paragon", Zone::Battlefield);
+    real(&mut scenario, "Crucible of Worlds", Zone::Battlefield);
+    let land = scenario.add_land_to_graveyard(P0, "Forest").id();
+    let mut runner = build(scenario);
+    play_land(&mut runner, land);
+    assert!(runner.state().allows_cancel_cast);
+    assert!(engine::ai_support::legal_actions(runner.state()).contains(&GameAction::CancelCast));
+    assert!(!engine::ai_support::candidate_actions(runner.state())
+        .iter()
+        .any(|candidate| candidate.action == GameAction::CancelCast));
+
+    let mut bound = runner.state().clone();
+    bind_interaction_authority(&mut bound, InteractionSessionId("land-menu".to_string()))
+        .expect("interaction authority binds");
+    let filtered = filter_state_for_viewer(&bound, P0);
+    let view = derive_viewer_interaction(&bound, &filtered, P0);
+    assert!(
+        format!("{:?}", view.opportunities).contains("CancelCast"),
+        "{:?}",
+        view.opportunities
+    );
 }

@@ -3223,7 +3223,9 @@ fn with_flat_legal_actions_inner<R>(
 
     // Withdrawal is a human escape, not a tactical answer: offering it to
     // search would permit an endless open/cancel cycle at a shortened place.
-    if state.waiting_for.is_turn_face_up_announcement() {
+    if state.waiting_for.is_turn_face_up_announcement()
+        || crate::game::engine::is_land_play_menu(state)
+    {
         actions.push(GameAction::CancelCast);
     }
 
