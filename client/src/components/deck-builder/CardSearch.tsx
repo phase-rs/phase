@@ -50,10 +50,10 @@ export interface CardSearchFilters {
 interface CardSearchProps {
   /**
    * Receives each result batch stamped with the scope key (browse format +
-   * color identity + wildcards) that produced it. The owner feeds the stamp
-   * back to the tiles, so a tile from a scope that is no longer active —
-   * e.g. an All-cards batch still exiting while Legal is already active —
-   * reports its old scope and its add is refused.
+   * deck format + color identity + wildcards) that produced it. The owner
+   * feeds the stamp back to the tiles, so a tile from a scope that is no
+   * longer active — e.g. an All-cards batch still exiting while Legal is
+   * already active — reports its old scope and its add is refused.
    */
   onResults: (cards: ScryfallCard[], total: number, scope: string) => void;
   onSearchTrigger?: () => void;
@@ -180,6 +180,7 @@ export function CardSearch({
       cmc: number | undefined,
       sets: string[],
       browseFormat: BrowserLegalityFilter,
+      deckFormatAtSearch: GameFormat | undefined,
       colorIdentityWithin: ManaColor[] | undefined,
       colorIdentityWildcards: number | undefined,
     ) => {
@@ -195,9 +196,13 @@ export function CardSearch({
       };
 
       // Stamp the batch with the scope that produced it: browse format plus
-      // the identity filter, mirroring the effect's scopeKey below.
+      // the deck format it ran under plus the identity filter, mirroring the
+      // effect's scopeKey below. The deck format matters: pinned format-only
+      // browsing (Commander results under an active Modern deck) must stamp
+      // differently from Legal mode under an active Commander deck, or an
+      // exiting tile from the former still matches the latter's key.
       const batchScope =
-        `${browseFormat}|${colorIdentityWithin?.join(",") ?? ""}|${colorIdentityWildcards ?? ""}`;
+        `${browseFormat}|${deckFormatAtSearch ?? ""}|${colorIdentityWithin?.join(",") ?? ""}|${colorIdentityWildcards ?? ""}`;
 
       if (!hasSearchCriteria(nextFilters)) {
         onResults([], 0, batchScope);
@@ -248,6 +253,7 @@ export function CardSearch({
   const scheduleSearch = useCallback(
     (
       nextFilters: CardSearchFilters,
+      deckFormatAtSearch: GameFormat | undefined,
       colorIdentityWithin: ManaColor[] | undefined,
       colorIdentityWildcards: number | undefined,
     ) => {
@@ -263,6 +269,7 @@ export function CardSearch({
           nextFilters.cmcMax,
           nextFilters.sets,
           nextFilters.browseFormat,
+          deckFormatAtSearch,
           colorIdentityWithin,
           colorIdentityWildcards,
         ),
@@ -284,10 +291,11 @@ export function CardSearch({
   const legalPending = Boolean(legalColorIdentityPending) && inLegalMode;
   const legalFailed = Boolean(legalColorIdentityFailed) && inLegalMode;
 
-  // The search scope: format plus color identity. When it changes, the old
-  // results belong to the previous scope and must stop being actionable at
-  // once — the debounce must not leave them addable from the new scope.
-  const scopeKey = `${filters.browseFormat}|${colorIdentityKey ?? ""}|${effectiveWildcards ?? ""}`;
+  // The search scope: browse format plus the deck format it ran under plus
+  // color identity. When it changes, the old results belong to the previous
+  // scope and must stop being actionable at once — the debounce must not
+  // leave them addable from the new scope.
+  const scopeKey = `${filters.browseFormat}|${deckFormat ?? ""}|${colorIdentityKey ?? ""}|${effectiveWildcards ?? ""}`;
   const prevScopeKeyRef = useRef(scopeKey);
 
   useEffect(() => {
@@ -315,8 +323,8 @@ export function CardSearch({
       setError(null);
     }
     prevScopeKeyRef.current = scopeKey;
-    scheduleSearch(filters, stableColorIdentity, effectiveWildcards);
-  }, [filters, stableColorIdentity, effectiveWildcards, scheduleSearch, legalPending, legalFailed, onResults, scopeKey, t]);
+    scheduleSearch(filters, deckFormat, stableColorIdentity, effectiveWildcards);
+  }, [filters, deckFormat, stableColorIdentity, effectiveWildcards, scheduleSearch, legalPending, legalFailed, onResults, scopeKey, t]);
 
   const handleTextChange = (value: string) => {
     onFiltersChange({

@@ -387,11 +387,15 @@ export function DeckBuilder({
   // the one committed render between a filter change and the clear effect,
   // or the debounce window before the replacement search lands). Anything
   // that does not match the current scope is stale.
-  // Mirrors CardSearch's scopeKey: the identity filter only applies in the
-  // deck's own Legal mode, so All-cards batches stamp (and compare) empty.
+  // Mirrors CardSearch's scopeKey: browse format plus the deck format it runs
+  // under plus the identity filter. The identity filter only applies in the
+  // deck's own Legal mode, so other-mode batches stamp (and compare) empty —
+  // but the deck format still differs, so a pinned format-only batch (e.g.
+  // Commander results browsed under an active Modern deck) never matches a
+  // later Legal-mode key for the same browse format.
   const searchScopeKey = searchFilters.browseFormat === format
-    ? `${searchFilters.browseFormat}|${(legalColorIdentity ?? []).join(",")}|${legalWildcards ?? ""}`
-    : `${searchFilters.browseFormat}||`;
+    ? `${searchFilters.browseFormat}|${format}|${(legalColorIdentity ?? []).join(",")}|${legalWildcards ?? ""}`
+    : `${searchFilters.browseFormat}|${format}||`;
   const searchScopeRef = useRef(searchScopeKey);
   searchScopeRef.current = searchScopeKey;
   const handleGridAddCard = useCallback((card: ScryfallCard, scope?: string) => {

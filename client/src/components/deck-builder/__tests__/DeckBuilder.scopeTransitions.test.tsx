@@ -19,6 +19,18 @@ import {
 const { cardImageMock } = vi.hoisted(() => ({ cardImageMock: vi.fn() }));
 vi.mock("../../../hooks/useCardImage", () => ({ useCardImage: cardImageMock }));
 
+const { staleCalls } = vi.hoisted(() => ({ staleCalls: [] as [string | undefined, string][] }));
+vi.mock("../searchFilters", async (original) => {
+  const actual = await original<typeof import("../searchFilters")>();
+  return {
+    ...actual,
+    isStaleResultScope: (renderedScope: string | undefined, currentScope: string) => {
+      staleCalls.push([renderedScope, currentScope]);
+      return actual.isStaleResultScope(renderedScope, currentScope);
+    },
+  };
+});
+
 vi.mock("../../../hooks/useIsMobile", () => ({
   useIsMobile: vi.fn(() => false),
 }));
@@ -179,22 +191,29 @@ function fixedNoChoiceAnswer(identity: ManaColor[]): DeckCompatibilityResult {
 const setFiltersRef: { current: null | ((updater: (filters: CardSearchFilters) => CardSearchFilters) => void) } = {
   current: null,
 };
+const setFormatRef: { current: null | ((format: GameFormat) => void) } = {
+  current: null,
+};
 
 function Harness({
   initialDeckName,
   initialFilters,
+  initialFormat = "Commander",
 }: {
   initialDeckName: string;
   initialFilters: CardSearchFilters;
+  initialFormat?: GameFormat;
 }) {
   const [filters, setFilters] = useState(initialFilters);
+  const [format, setFormat] = useState<GameFormat>(initialFormat);
   useEffect(() => {
     setFiltersRef.current = (updater) => setFilters((prev) => updater(prev));
+    setFormatRef.current = (next) => setFormat(next);
   }, []);
   return (
     <DeckBuilder
-      format="Commander"
-      onFormatChange={vi.fn()}
+      format={format}
+      onFormatChange={(next) => setFormat(next)}
       initialDeckName={initialDeckName}
       searchFilters={filters}
       onSearchFiltersChange={setFilters}
@@ -242,6 +261,8 @@ describe("DeckBuilder scope transitions", () => {
     localStorage.clear();
     vi.clearAllMocks();
     setFiltersRef.current = null;
+    setFormatRef.current = null;
+    staleCalls.length = 0;
   });
 
   it("a spent Piper scope cannot add after loading a new deck", async () => {
@@ -397,5 +418,152 @@ describe("DeckBuilder scope transitions", () => {
       expect(within(listSurface).getByText("1 Brainstorm")).toBeInTheDocument();
     });
     expect(within(listSurface).queryByText("2 Brainstorm")).toBeNull();
+  });
+
+  it("a pinned format-only tile cannot add after loading another deck in Legal", async () => {
+    // Review round-4 F1: pinned Commander browsing under an active Modern
+    // deck stamps Commander|Modern||. Loading a Commander Mountains deck with
+    // the replacement compat held moves Legal to Commander|Commander||, so
+    // the exiting format-only Regal Force tile must not add — even though
+    // both stamps share the Commander browse segment. The control click
+    // first proves the same tile adds in its original format-only scope.
+    const user = userEvent.setup();
+    seedDeck(
+      "Piper Green",
+      [
+        { name: "Forest", count: 99 },
+        { name: "The Prismatic Piper", count: 1 },
+      ],
+      ["The Prismatic Piper"],
+    );
+    seedDeck(
+      "Piper Red",
+      [
+        { name: "Mountain", count: 99 },
+        { name: "The Prismatic Piper", count: 1 },
+      ],
+      ["The Prismatic Piper"],
+    );
+    // Hold compatibility from here on: the format switch, the control add,
+    // and the deck load must all leave the last resolved answer (green,
+    // Commander) in place, so the post-load scope is genuinely stale.
+    // Only the load's evaluation is resolved at the end; the earlier held
+    // requests are superseded and left pending.
+    const heldCompatResolvers: ((value: DeckCompatibilityResult) => void)[] = [];
+    let holdCompat = false;
+    compatMock.mockImplementation(async (request: unknown) => {
+      if (holdCompat) {
+        return new Promise<DeckCompatibilityResult>((resolve) => {
+          heldCompatResolvers.push(resolve);
+        });
+      }
+      return mainNames(request).includes("Mountain")
+        ? spentChoiceAnswer(["Red"])
+        : spentChoiceAnswer(["Green"]);
+    });
+    engineMocks.searchCards.mockImplementation(async (query: {
+      colorIdentityWithin?: ManaColor[];
+    }) => {
+      const within = query.colorIdentityWithin ?? [];
+      return within.includes("Red")
+        ? { cards: [], total: 0 }
+        : { cards: [REGAL_FORCE], total: 1 };
+    });
+
+    render(
+      <Harness
+        initialDeckName="Piper Green"
+        initialFilters={{ text: "regal", colors: [], type: "", sets: [], browseFormat: "Commander" }}
+      />,
+    );
+    await screen.findByRole("button", { name: /Regal Force/ }, { timeout: 8000 });
+
+    // Pin Commander browsing, then switch the active deck to Modern: the
+    // format-only search still returns Regal Force under a new stamp.
+    holdCompat = true;
+    const searchesBeforeSwitch = engineMocks.searchCards.mock.calls.length;
+    act(() => {
+      setFormatRef.current!("Modern");
+    });
+    // Wait for the format-only replacement batch (no identity filter), then
+    // for the old Legal tile's exit to finish so exactly the new tile
+    // remains — the click below must hit the new scope's tile.
+    await waitFor(() => {
+      const fresh = engineMocks.searchCards.mock.calls.slice(searchesBeforeSwitch);
+      expect(
+        fresh.some(
+          ([query]) =>
+            (query as { legalFormat?: string }).legalFormat === "commander" &&
+            (query as { colorIdentityWithin?: ManaColor[] }).colorIdentityWithin === undefined,
+        ),
+      ).toBe(true);
+    });
+    await waitFor(
+      () => {
+        expect(screen.getAllByRole("button", { name: /Regal Force/ })).toHaveLength(1);
+      },
+      { timeout: 5000 },
+    );
+
+    // Control: in its original format-only scope the tile adds.
+    fireEvent.click(screen.getByRole("button", { name: /Regal Force/ }));
+    act(() => {
+      setFiltersRef.current!(() => ({ text: "", colors: [], type: "", sets: [], browseFormat: "Commander" }));
+    });
+    const listAfterControl = await screen.findByLabelText("List surface");
+    await waitFor(() => {
+      expect(within(listAfterControl).getByText("1 Regal Force")).toBeInTheDocument();
+    });
+
+    // Back to the pinned format-only search for the stale-click phase.
+    act(() => {
+      setFiltersRef.current!(() => ({ text: "regal", colors: [], type: "", sets: [], browseFormat: "Commander" }));
+    });
+    await screen.findByRole("button", { name: /Regal Force/ }, { timeout: 8000 });
+
+    // Load the Mountains deck. The control click dirtied the deck, so
+    // discard through the unsaved dialog; the load flips the active format
+    // back to Commander while the replacement compat stays held.
+    await user.click(screen.getByRole("button", { name: "Load deck..." }));
+    await user.click(screen.getByRole("option", { name: "Piper Red" }));
+    await user.click(await screen.findByRole("button", { name: "Discard" }));
+    await screen.findByDisplayValue("Piper Red", undefined, { timeout: 8000 });
+
+    // The exiting format-only tile (Commander|Modern||) no longer matches
+    // Legal under the new deck (Commander|Commander||): the guard must see
+    // exactly that mismatch and refuse the add.
+    staleCalls.length = 0;
+    fireEvent.click(screen.getByRole("button", { name: /Regal Force/ }));
+    expect(staleCalls.at(-1)).toEqual(["Commander|Modern||", "Commander|Commander||"]);
+
+    // The post-load evaluation fires after the debounce — wait for it to
+    // take the held response before resolving with the red scope.
+    await waitFor(() => {
+      const sawMountainEval = compatMock.mock.calls.some(([request]) =>
+        mainNames(request).includes("Mountain"),
+      );
+      expect(sawMountainEval).toBe(true);
+    });
+    act(() => {
+      heldCompatResolvers.at(-1)!(spentChoiceAnswer(["Red"]));
+    });
+    await waitFor(() => {
+      expect(engineMocks.searchCards).toHaveBeenCalledWith(
+        expect.objectContaining({ colorIdentityWithin: ["Red"] }),
+      );
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /Regal Force/ })).toBeNull();
+    });
+
+    // Back to the deck: Mountains, and no Regal Force was added.
+    act(() => {
+      setFiltersRef.current!(() => ({ text: "", colors: [], type: "", sets: [], browseFormat: "Commander" }));
+    });
+    const listSurface = await screen.findByLabelText("List surface");
+    await waitFor(() => {
+      expect(within(listSurface).getByText("99 Mountain")).toBeInTheDocument();
+    });
+    expect(within(listSurface).queryByText(/Regal Force/)).toBeNull();
   });
 });
