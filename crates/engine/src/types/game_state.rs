@@ -29566,14 +29566,21 @@ impl GameState {
             .map(|(pending, _)| pending.object_id);
         // CR 608.2h + CR 616.1: once a replacement choice has paused resolution,
         // the convoked recipients have already been selected from this record,
-        // so it is no longer a pending read and must not trigger refusal.
-        let paused = self.resolution_stack.paused_abilities().next().is_some();
+        // so it is no longer a pending read and must not trigger refusal. The typed
+        // counter continuation (CounterAdditions frame) is the authoritative signal
+        // that recipients were already bound; a paused ability alone is not enough,
+        // because the choice may belong to a resolving triggered ability rather than
+        // the spell-resolution frame.
+        let counter_choice_paused = self
+            .resolution_stack
+            .iter()
+            .any(|frame| matches!(frame, ResolutionFrame::CounterAdditions(_)));
         let entering = self
             .resolution_stack
             .iter()
             .filter_map(|frame| match frame {
                 ResolutionFrame::SpellResolution(pending) if bare(&pending.convoked_creatures) => {
-                    if paused {
+                    if counter_choice_paused {
                         None
                     } else {
                         Some(pending.object_id)
@@ -29599,6 +29606,7 @@ impl GameState {
                     .is_some_and(|source| bare(&source.convoked_creatures));
             if found.is_none()
                 && recorded_bare
+                && !counter_choice_paused
                 && resolving_chain_reads_filter_population(ability, &names_convoked_source)
             {
                 found = Some(source_id);
