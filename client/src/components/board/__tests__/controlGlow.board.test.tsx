@@ -1,5 +1,5 @@
 import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { nextSnapshotSeq, type GameEvent, type GameState, type ManaColor, type UndoOutcome } from "../../../adapter/types.ts";
 import type * as DrawTiming from "../../../animation/cardFlightTiming.ts";
@@ -16,6 +16,7 @@ import { buildCommanderFormatConfig, buildLegalActionsResult, buildStackEntry, g
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
 import { BattlefieldRow } from "../BattlefieldRow.tsx";
+import { PermanentCard } from "../PermanentCard.tsx";
 
 vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
   ...await importOriginal<typeof Dispatch>(), dispatchAction: vi.fn(),
@@ -339,4 +340,101 @@ it.each([1, 4])("glows on an individual staggered Rat, not a collapsed pile repr
     expect(tile()).toHaveAttribute("data-permanent-count-anchor", "pile");
     expect(glow()).toBeNull();
   }
+});
+
+describe("mutate", () => {
+  const merge: GameEvent = { type: "Mutated", data: { merged_id: 1, merging_id: 30, controller: 0 } };
+  const gemrazer = bear.named("Gemrazer").params({ power: 4, toughness: 4, keywords: ["Reach", "Trample"] });
+  const lifts: { frames: Keyframe[]; options: KeyframeAnimationOptions; startTime: number | null; cancel: () => void }[] = [];
+  const running = () => lifts.filter((lift) => !vi.mocked(lift.cancel).mock.calls.length);
+  beforeEach(() => {
+    lifts.length = 0;
+    Object.defineProperty(document, "timeline", { configurable: true, value: { currentTime: 1234 } });
+    HTMLElement.prototype.animate = function (frames, options) {
+      const lift = { frames: frames as Keyframe[], options: options as KeyframeAnimationOptions, startTime: null, cancel: vi.fn() };
+      if (lift.frames[0]?.scale) lifts.push(lift);
+      return lift as unknown as Animation;
+    };
+  });
+  afterEach(() => {
+    Reflect.deleteProperty(HTMLElement.prototype, "animate");
+    Reflect.deleteProperty(document, "timeline");
+  });
+  const expectLift = (duration: number) => {
+    expect(running().length).toBeGreaterThan(0);
+    for (const lift of running()) {
+      expect(lift.frames.map((frame) => frame.scale)).toEqual(["1", "1.08", "1"]);
+      expect(lift).toMatchObject({ startTime: 1234, options: { duration } });
+    }
+  };
+
+  it.each([
+    { kind: "on top", host: bear, merged: gemrazer },
+    { kind: "underneath", host: bear, merged: bear.params({ keywords: ["Reach"] }) },
+    { kind: "onto an opponent's creature", host: bear.controlledBy(1), merged: gemrazer.controlledBy(1) },
+    { kind: "onto a token", host: bear.params({ is_token: true }), merged: gemrazer },
+    { kind: "with its trigger on the stack", host: bear, merged: gemrazer, trigger: true },
+  ])("glows gold and pulses once $kind", ({ host, merged, trigger }) => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 2 });
+    show(board(host).build());
+    const after = board(merged);
+    publish(trigger ? after.withStack(activate(40, 1, 0)).build() : after.build(), [merge]);
+    expect(glow()?.parentElement).toBe(tile());
+    expect(glow()).toHaveStyle({ color: "#ffd66e", animationDuration: "900ms" });
+    expectLift(900);
+  });
+
+  it("restarts for a second merge and keeps its clock on a new tile", () => {
+    const view = show(board(bear).build());
+    publish(board(gemrazer).build(), [merge]);
+    const first = glow();
+    act(() => vi.advanceTimersByTime(300));
+    publish(board(gemrazer).build(), [{ ...merge }]);
+    expect(glow()).not.toBe(first);
+    const count = running().length;
+    view.rerender(<Rows revision={1} />);
+    expectLift(450);
+    expect(running()).toHaveLength(count);
+    act(() => vi.advanceTimersByTime(450));
+    expect(glow()).toBeNull();
+    expect(running()).toHaveLength(0);
+  });
+
+  it.each([
+    { kind: "undo", end: () => useGameStore.setState({ pendingUndoId: 1 }) },
+    { kind: "rewind", end: () => useGameStore.setState((s) => ({ rewindCount: s.rewindCount + 1 })) },
+    { kind: "another game", end: () => useGameStore.setState((s) => ({ gameSessionGeneration: s.gameSessionGeneration + 1 })) },
+    { kind: "speed set to instant", end: () => usePreferencesStore.setState({ animationSpeedMultiplier: 0 }) },
+  ])("ends the glow and the pulse on $kind", ({ end }) => {
+    show(board(bear).build());
+    publish(board(gemrazer).build(), [merge]);
+    expect(running().length).toBeGreaterThan(0);
+    act(() => { end(); });
+    expect(glow()).toBeNull();
+    expect(running()).toHaveLength(0);
+  });
+
+  it.each([
+    { kind: "history without a live report", present: false, reduced: false },
+    { kind: "reduced motion", present: true, reduced: true },
+  ])("stays dark for $kind", ({ present, reduced }) => {
+    media.reduced = reduced;
+    show(board(bear).build());
+    publish(board(gemrazer).build(), [merge], present);
+    expect(glow()).toBeNull();
+    expect(lifts).toHaveLength(0);
+  });
+
+  it("leaves a collapsed pile dark, and a control change unpulsed", () => {
+    setGameStoreForTest({ gameState: board(bear).build() });
+    const pile = render(<PermanentCard objectId={1} coveredIds={[1, 2]} />);
+    publish(board(gemrazer).build(), [merge]);
+    expect(glow()).toBeNull();
+    pile.unmount();
+    useGameStore.getState().reset();
+    show();
+    publish();
+    expect(glow()).not.toBeNull();
+    expect(lifts).toHaveLength(0);
+  });
 });
