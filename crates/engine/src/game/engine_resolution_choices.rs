@@ -2253,6 +2253,8 @@ pub(crate) fn settle_proliferate_choice_after_departure(
         _ => return Ok(DepartureSettlement::NotSettled),
     };
     if choice_stands {
+        // CR 800.4a + CR 701.34a: a player who left, and what left with them, can't be chosen.
+        effects::proliferate::restore_proliferate_choice(state);
         return Ok(DepartureSettlement::NotSettled);
     }
     let Some(mut pending) = state
@@ -6745,6 +6747,14 @@ pub(super) fn handle_resolution_choice(
                     if state.active_proliferate_frame().is_some() =>
                 {
                     effects::proliferate::seat_elected_proliferate_chooser(state, opponent);
+                    ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
+                }
+                ZoneOpponentChooserPurpose::SubstituteChooser
+                    if state
+                        .active_optional_effect_frame()
+                        .is_some_and(|frame| frame.parked_poll.is_none()) =>
+                {
+                    effects::seat_elected_optional_offer_chooser(state, opponent);
                     ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
                 }
                 ZoneOpponentChooserPurpose::SubstituteChooser

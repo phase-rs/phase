@@ -29111,6 +29111,9 @@ mod stage2_injector_tests {
                 || lines[fn_start..n]
                     .iter()
                     .any(|prior| code_of(prior).contains(".install_direct_choice_frame("))
+                // `effects::optional_offer_prompt` returns the prompt it mints to the gate
+                // and to the departure settlement, which install it.
+                || enclosing == "optional_offer_prompt"
             {
                 let body = fields(&lines, n, open + needle.len());
                 let trimmed = body.trim_end_matches(',');
@@ -29200,6 +29203,11 @@ mod stage2_injector_tests {
     ///
     /// `game/derived_views.rs::library_search` checks the filtered and the authoritative
     /// prompt in one loop, adding one reader and no producer: `4 / 20 / 53`.
+    ///
+    /// The gate's mint moved from `resolve_chain_body` to the builder it shares with the
+    /// departure settlement, `effects::optional_offer_prompt`, which puts a departed
+    /// controller's offer to an elected player (CR 800.4g). One producer replaced another,
+    /// so the partition is unchanged.
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_fifth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -29286,7 +29294,7 @@ mod stage2_injector_tests {
             producers,
             vec![
                 "game/effects/mod.rs::offer_repeated_payment {player,decision_subject_id:None,source_id:payment_unit.source_id,source_display_name:crate::types::display_only::DisplayOnly::new(crate::game::triggers::prompt_source_display_name(state,payment_unit.source_id,payment_unit,payment_unit.description.as_deref(),),),description:payment_unit.description.clone(),may_trigger_key:None,same_card_may_trigger_choice_available:false}".to_string(),
-                "game/effects/mod.rs::resolve_chain_body {player:prompt_player,decision_subject_id,source_id:ability.source_id,source_display_name,description,may_trigger_key,same_card_may_trigger_choice_available}".to_string(),
+                "game/effects/mod.rs::optional_offer_prompt {player,decision_subject_id:resolved_optional_decision_subject_id(state,ability),source_id:ability.source_id,source_display_name:DisplayOnly::new(crate::game::triggers::prompt_source_display_name(state,ability.source_id,ability,description.as_deref(),)),description,may_trigger_key,same_card_may_trigger_choice_available}".to_string(),
                 "game/effects/scoped_library_search.rs::offer_acceptance {player,decision_subject_id:None,source_id,source_display_name,description,may_trigger_key:None,same_card_may_trigger_choice_available:false}".to_string(),
                 "game/engine.rs::begin_pending_trigger_target_selection {player,decision_subject_id:None,source_id,source_display_name,description:trigger_description,may_trigger_key,same_card_may_trigger_choice_available}".to_string(),
             ],
@@ -29312,13 +29320,16 @@ mod stage2_injector_tests {
             .filter(|l| l.contains(&authority))
             .count();
         assert_eq!(
-            authority_code_hits, 5,
-            "one definition + four calls — the CR 603.5 gate's `let prompt_player = ..`, the \
+            authority_code_hits, 7,
+            "one definition + six calls — the CR 603.5 gate's `let prompt_player = ..`, the \
              repeated-payment offer, which asks the named player per iteration, \
              `optional_rider_chooser`, which only names who a combat prevention rider's \
              \"may\" would ask so Phase D orders the choices in APNAP order, and the `Mill` \
              arm of `optional_instruction_is_infeasible`, which only asks whether the chooser \
-             is the player who mills (CR 701.17b). A fifth call \
+             is the player who mills (CR 701.17b), and the two departure queries \
+             `departed_controller_owes_optional_choice` and `optional_offer_after_departure`, \
+             which ask whether a \"may\" was its departed controller's own (CR 800.4g). A \
+             seventh call \
              inside `effects/mod.rs` means another producer started consulting the authority \
              and this row's partition needs re-deriving"
         );
@@ -30342,7 +30353,7 @@ mod bounded_offer_conjunct_tests {
     ///
     /// The original plan and census agreed at `2 / 2 / 2 / 1 / 2`. The gate's
     /// decline route later moved from the wrapper spelling to the reason spelling.
-    /// The current pins are `2 / 3 / 2 / 4 / 1 / 2`; each new consumer must be
+    /// The current pins are `2 / 3 / 2 / 7 / 1 / 3`; each new consumer must be
     /// adjudicated as a driver, a read-only query, or a duplicate gate.
     ///
     /// | predicate | production sites | where |
@@ -30350,9 +30361,9 @@ mod bounded_offer_conjunct_tests {
     /// | `has_kind_driven_repeat` | 2 | `upfront_optional_gate` + `repeat_for_outermost_with_scope_or_unless` |
     /// | `has_member_driven_repeat_after_hydration` | 3 | `upfront_optional_gate` + `resolve_chain_body`'s driver guard and per-member unless-payment gate |
     /// | `is_repeated_optional_payment` | 2 | `upfront_optional_gate` + `resolve_chain_body`'s driver dispatch |
-    /// | `optional_prompt_player` | 4 | `upfront_optional_gate` + three chooser-only consumers: `offer_repeated_payment`, `optional_rider_chooser`, and `direct_optional_sacrifice_is_admitted` |
+    /// | `optional_prompt_player` | 7 | `upfront_optional_gate` + six chooser-only consumers: `offer_repeated_payment`, `optional_rider_chooser`, `direct_optional_sacrifice_is_admitted`, the `Mill` arm of `optional_instruction_is_infeasible`, and the departure queries `departed_controller_owes_optional_choice` and `optional_offer_after_departure` |
     /// | `optional_effect_is_infeasible` | 1 | `upfront_optional_gate`'s probe arm (the decline route moved to the reason authority below) |
-    /// | `optional_effect_infeasibility` | 2 | the boolean wrapper's own body (`.is_some()`) + `resolve_chain_body`'s decline route, which needs the `Conjunction`/`Instruction` reason |
+    /// | `optional_effect_infeasibility` | 3 | the boolean wrapper's own body (`.is_some()`) + `resolve_chain_body`'s decline route, which needs the `Conjunction`/`Instruction` reason + `optional_offer_after_departure`, which declines an offer a departure made impossible |
     ///
     /// **THE NON-AUTHORITY SITES ARE NOT COPIES, AND FOLDING THEM IN WOULD BE WRONG.**
     /// The driver sites decide which repeat, payment, or decline path runs, not whether
@@ -30426,7 +30437,7 @@ mod bounded_offer_conjunct_tests {
                 3,
             ),
             (format!("is_repeated_optional{}payment(", '_'), 2),
-            (format!("optional_prompt{}player(", '_'), 5),
+            (format!("optional_prompt{}player(", '_'), 7),
             // The boolean wrapper and the reason-returning authority are ONE gate
             // family, counted in the same census: the wrapper is the authority's
             // `.is_some()`, and the decline route in `resolve_chain_body` reads the
@@ -30434,7 +30445,7 @@ mod bounded_offer_conjunct_tests {
             // instruction without re-probing.
             (format!("optional_effect_is{}infeasible(", '_'), 1),
             // ASSEMBLED from two literals, so this row's line cannot contain it.
-            (format!("{}_infeasibility(", "optional_effect"), 2),
+            (format!("{}_infeasibility(", "optional_effect"), 3),
         ];
 
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -30516,7 +30527,10 @@ mod bounded_offer_conjunct_tests {
              `direct_optional_sacrifice_is_admitted`, which only names the announced \
              chooser to prove ownership of the already-open direct sacrifice picker at \
              departure, and the `Mill` arm of `optional_instruction_is_infeasible`, which only \
-             asks whether the chooser is the player who mills (CR 701.17b). A NEW site is a decision to adjudicate here and not a number to \
+             asks whether the chooser is the player who mills (CR 701.17b), and \
+             `departed_controller_owes_optional_choice` and `optional_offer_after_departure`, \
+             which only settle who still answers a \"may\" after a player leaves (CR 800.4g), \
+             the latter declining an option that became impossible. A NEW site is a decision to adjudicate here and not a number to \
              move. Within the gate family \
              itself, moving a site between the wrapper spelling (`optional_effect_is_infeasible`) \
              and the reason spelling (`optional_effect_infeasibility`) is not a count change.\

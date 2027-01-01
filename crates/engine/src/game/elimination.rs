@@ -310,29 +310,23 @@ fn stage_resolution_optional_sacrifice_decline_for_departing_payer(
 /// continuation resolves exactly as it does for a live decline and the parked
 /// optional-effect frame is consumed.
 ///
-/// CR 800.4a: if the instruction's controller has left, this helper defers to
-/// departure handling; settling it here would resolve the instruction for a
-/// player no longer in the game. The paused-spell retirement owns that case.
+/// CR 800.4g + CR 608.2m: the offer of an instruction's controller who has left is put to
+/// another player while the option can still be taken, and answered as a decline otherwise
+/// (`effects::optional_offer_after_departure`). Reports whether it was answered, so that a
+/// departed controller's spell it continued is not retired as eliminated.
 fn settle_departed_optional_effect_choice_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
-) {
-    let player = match &state.waiting_for {
-        WaitingFor::OptionalEffectChoice { player, .. } => *player,
-        _ => return,
-    };
-    if players::is_alive(state, player) {
-        return;
-    }
-    let Some(controller) = state
-        .active_optional_effect_frame()
-        .filter(|frame| frame.parked_poll.is_none())
-        .map(|frame| frame.ability.controller)
-    else {
-        return;
-    };
-    if !players::is_alive(state, controller) {
-        return;
+) -> super::engine_resolution_choices::DepartureSettlement {
+    use super::effects::OfferAfterDeparture;
+    use super::engine_resolution_choices::DepartureSettlement;
+    match super::effects::optional_offer_after_departure(state) {
+        OfferAfterDeparture::Stands => return DepartureSettlement::NotSettled,
+        OfferAfterDeparture::AskAgain(prompt) => {
+            state.set_waiting_for(*prompt);
+            return DepartureSettlement::NotSettled;
+        }
+        OfferAfterDeparture::Declined => {}
     }
     if let Err(error) =
         super::engine_payment_choices::handle_optional_effect_choice(state, false, events)
@@ -342,7 +336,9 @@ fn settle_departed_optional_effect_choice_after_departure(
             false,
             "optional effect was not declined after its chooser left: {error}"
         );
+        return DepartureSettlement::NotSettled;
     }
+    DepartureSettlement::Settled
 }
 
 /// Eliminate a player from the game per CR 800.4.
@@ -1178,7 +1174,9 @@ pub(crate) fn eliminate_players(
     // the generic dead-actor repoint inside the block below would give priority
     // with the optional-effect frame still parked.
     // CR 104.1: nothing is settled once the game has ended.
-    if !matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
+    let departed_optional_offer = if matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
+        super::engine_resolution_choices::DepartureSettlement::NotSettled
+    } else {
         // CR 800.4f + CR 605.3a + CR 605.4a: an offer whose payer left while a
         // mana ability they activated at it was unfinished (its own question,
         // a triggered mana ability it raised, a cost paused at a replacement
@@ -1186,8 +1184,8 @@ pub(crate) fn eliminate_players(
         // the departed-seat settlement below) like any offer a departed payer
         // left open.
         super::engine_payment_choices::return_departed_payer_to_optional_offer(state);
-        settle_departed_optional_effect_choice_after_departure(state, events);
-    }
+        settle_departed_optional_effect_choice_after_departure(state, events)
+    };
 
     // CR 704.3 + CR 104.4a: read the game-over result of the departure — and of
     // the settled decline above, whose rider can itself end the game.
@@ -2168,6 +2166,10 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    departed_optional_offer,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     departed_seat_optional_offer,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -2253,6 +2255,7 @@ pub(crate) fn eliminate_players(
                 vote_choice,
                 private_pile_settlement,
                 departed_seat_zone_choice,
+                departed_optional_offer,
                 departed_seat_optional_offer,
                 zone_choice_candidates,
                 proliferate_choice,

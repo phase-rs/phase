@@ -748,6 +748,81 @@ fn augury_departure_while_proliferating() {
     proliferated_by(&mut state, P2, grown);
 }
 
+// CR 800.4a + CR 701.34a: a player who leaves while another player proliferates can't be
+// chosen. The player making the choice keeps it, whether elected or the spell's controller.
+#[test]
+fn a_poisoned_player_leaves_while_another_proliferates() {
+    let p3 = PlayerId(3);
+    let mut s = GameScenario::new_n_player(4, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let elf = printed(&mut s, P0, "Glistener Elf", Battlefield);
+    for _ in 0..2 {
+        s.add_basic_land(P1, Blue);
+    }
+    let spell = s
+        .add_spell_to_hand_from_oracle(P1, "Experimental Augury", true, AUGURY)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 1,
+        })
+        .id();
+    let stolen = s
+        .add_creature(p3, "Grizzly Bears", 2, 2)
+        .with_plus_counters(1)
+        .id();
+    for _ in 0..4 {
+        s.add_card_to_library_top(P1, "Trained Armodon");
+    }
+    let mut r = s.build();
+    r.advance_to_combat();
+    r.declare_attackers(&[(elf, AttackTarget::Player(p3))])
+        .unwrap();
+    r.combat_damage();
+    r.declare_blockers(&[]).unwrap();
+    r.combat_damage();
+    assert_eq!(r.state().players[3].poison_counters, 1);
+    r.act(PassPriority).unwrap();
+    r.cast(spell).resolve();
+    let look = r.state().waiting_for.clone();
+    let WaitingFor::DigChoice {
+        player: P1, cards, ..
+    } = look
+    else {
+        panic!("the caster looks: {look:?}");
+    };
+    r.act(select(&cards[1..2])).unwrap();
+    let rest = [cards[0], cards[2]];
+
+    let mut ordered = r.state().clone();
+    apply(&mut ordered, P1, select(&rest)).unwrap();
+    let mut elected = r.state().clone();
+    apply(&mut elected, P1, Concede { player_id: P1 }).unwrap();
+    elect(&mut elected, P2, &[P0, P2, p3], P2);
+
+    for (mut state, chooser) in [(ordered, P1), (elected, P2)] {
+        let both = [TargetRef::Object(stolen), TargetRef::Player(p3)];
+        assert!(
+            matches!(&state.waiting_for, WaitingFor::ProliferateChoice { player, eligible }
+            if *player == chooser && both.iter().all(|target| eligible.contains(target)))
+        );
+        apply(&mut state, p3, Concede { player_id: p3 }).unwrap();
+        for mut state in copies(&state) {
+            assert!(
+                matches!(&state.waiting_for, WaitingFor::ProliferateChoice { player, eligible }
+                if *player == chooser && eligible.is_empty())
+            );
+            for target in both.clone() {
+                let targets = vec![target];
+                assert!(apply(&mut state, chooser, SelectTargets { targets }).is_err());
+            }
+            assert!(!legal_actions(&state).is_empty());
+            apply(&mut state, chooser, SelectTargets { targets: vec![] }).unwrap();
+            assert!(state.resolving_stack_entry.is_none());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        }
+    }
+}
+
 const BLOOD_PRICE: &str = "Look at the top four cards of your library. Put two of them into your hand and the rest on the bottom of your library in any order. You lose 2 life.";
 const ASPIRANT: &str = "Whenever you proliferate, each opponent loses 2 life and you gain 2 life.";
 const COMMANDEER: &str = "You may exile two blue cards from your hand rather than pay this spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it.";
@@ -907,6 +982,271 @@ fn zurgo_departure() {
     assert!(r.state().resolving_stack_entry.is_none());
     done(r.state(), &[]);
     r.act(PassPriority).unwrap();
+}
+
+/// A four-player game at the bottom ordering of a look by P1's creature, which P0 borrowed with
+/// Act of Treason: Zurgo and Ojutai, the only printed ordered look followed by a "you may", or
+/// an invented one whose look ends in `may`. The second of three cards is kept.
+fn borrowed(may: Option<&str>) -> (GameState, ObjectId, [ObjectId; 2]) {
+    let mut s = GameScenario::new_n_player(4, 42);
+    s.at_phase(Phase::PreCombatMain);
+    for _ in 0..3 {
+        s.add_basic_land(P0, Red);
+    }
+    let lent = match may {
+        None => printed(&mut s, P1, "Zurgo and Ojutai", Battlefield),
+        Some(may) => {
+            let text = format!("Whenever this creature deals combat damage to a player, look at the top three cards of your library. Put one of them into your hand and the rest on the bottom of your library in any order. {may}");
+            s.add_creature_from_oracle(P1, "Lent Scout", 2, 2, &text)
+                .id()
+        }
+    };
+    let treason = printed(&mut s, P0, "Act of Treason", Hand);
+    let mut ids: [ObjectId; 4] = std::array::from_fn(|_| armodon(&mut s));
+    ids.reverse();
+    let [a, b, c, _] = ids;
+    let mut r = s.build();
+    r.cast(treason).target_object(lent).resolve();
+    r.advance_to_combat();
+    r.declare_attackers(&[(lent, AttackTarget::Player(P2))])
+        .unwrap();
+    r.combat_damage();
+    private_keep(&r, &[a, b, c], false);
+    r.act(select(&[b])).unwrap();
+    order(r.state(), &[a, c]);
+    (r.state().clone(), lent, [a, c])
+}
+
+/// `chooser` is asked the departed player's "may", and the trigger is done either way.
+fn offered_to(state: &GameState, chooser: PlayerId) {
+    for accept in [true, false] {
+        for mut state in copies(state) {
+            assert!(
+                matches!(&state.waiting_for, WaitingFor::OptionalEffectChoice { player, may_trigger_key: None, .. }
+                if *player == chooser)
+            );
+            let choice = DecideOptionalEffect { accept };
+            let other = state.players.iter().map(|player| player.id);
+            for other in other.filter(|&other| other != chooser) {
+                assert!(apply(&mut state.clone(), other, choice.clone()).is_err());
+            }
+            apply(&mut state, chooser, choice).unwrap();
+            assert!(state.resolving_stack_entry.is_none());
+            done(&state, &[]);
+            let player = state.priority_player;
+            apply(&mut state, player, PassPriority).unwrap();
+        }
+    }
+}
+
+// CR 800.4g + CR 800.4h: a later "you may" of a player who left while ordering, or at the
+// offer itself, is answered by the player the next one in turn order names. What Zurgo and
+// Ojutai's offer names is a listed misparse; this asks only who gets it.
+#[test]
+fn borrowed_zurgo_departure() {
+    let p3 = PlayerId(3);
+    let (ordering, _, [a, c]) = borrowed(None);
+    let mut offered = ordering.clone();
+    apply(&mut offered, P0, select(&[c, a])).unwrap();
+    assert!(matches!(
+        offered.waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ));
+    for mut open in [ordering, offered] {
+        apply(&mut open, P0, Concede { player_id: P0 }).unwrap();
+        for mut state in copies(&open) {
+            elect(&mut state, P1, &[P1, P2, p3], p3);
+            offered_to(&state, p3);
+        }
+
+        // The elector leaves with Zurgo and Ojutai: nothing is left to return.
+        let mut state = open.clone();
+        apply(&mut state, P1, Concede { player_id: P1 }).unwrap();
+        assert!(state.resolving_stack_entry.is_none());
+        done(&state, &[]);
+
+        // A candidate leaves.
+        let mut state = open.clone();
+        apply(&mut state, p3, Concede { player_id: p3 }).unwrap();
+        elect(&mut state, P1, &[P1, P2], P2);
+        offered_to(&state, P2);
+
+        // So it goes once another player has been elected.
+        elect(&mut open, P1, &[P1, P2, p3], P2);
+        let mut state = open.clone();
+        apply(&mut state, P1, Concede { player_id: P1 }).unwrap();
+        assert!(state.resolving_stack_entry.is_none());
+        done(&state, &[]);
+
+        // A bystander leaves, or the elected player does.
+        let mut state = open.clone();
+        apply(&mut state, p3, Concede { player_id: p3 }).unwrap();
+        offered_to(&state, P2);
+        apply(&mut open, P2, Concede { player_id: P2 }).unwrap();
+        elect(&mut open, P1, &[P1, p3], P1);
+        offered_to(&open, P1);
+    }
+}
+
+// CR 800.4g: taking the option does what it says, and declining it doesn't. Nobody is asked
+// where only the departed player could draw the card or make the choice that follows, and "if
+// you don't" applies.
+#[test]
+fn a_departed_controllers_optional_instruction() {
+    let lives = |state: &GameState| [P1, P2, PlayerId(3)].map(|p| state.players[p.0 as usize].life);
+    let before = [20, 18, 20];
+    let after = [19, 17, 19];
+    let departures = |may: &str| {
+        let (ordering, lent, rest) = borrowed(Some(may));
+        let mut offered = ordering.clone();
+        apply(&mut offered, P0, select(&rest)).unwrap();
+        let states = [ordering, offered].map(|mut state| {
+            apply(&mut state, P0, Concede { player_id: P0 }).unwrap();
+            state
+        });
+        (states, lent)
+    };
+    let (states, lent) = departures(
+        "You may return this creature to its owner's hand. If you do, each player loses 1 life.",
+    );
+    for mut state in states {
+        elect(&mut state, P1, &[P1, P2, PlayerId(3)], P2);
+        for (accept, zone, life) in [(true, Hand, after), (false, Battlefield, before)] {
+            let mut state = state.clone();
+            apply(&mut state, P2, DecideOptionalEffect { accept }).unwrap();
+            assert_eq!(state.objects[&lent].zone, zone);
+            assert_eq!(lives(&state), life);
+            done(&state, &[]);
+        }
+    }
+    for (may, life) in [
+        (
+            "You may draw a card. If you don't, each player loses 1 life.",
+            after,
+        ),
+        (
+            "You may return this creature to its owner's hand. If you do, choose an opponent. That player draws a card.",
+            before,
+        ),
+    ] {
+        let (states, lent) = departures(may);
+        for state in states {
+            assert_eq!(lives(&state), life);
+            assert_eq!(state.objects[&lent].zone, Battlefield);
+            assert!(state.resolving_stack_entry.is_none());
+            done(&state, &[]);
+        }
+    }
+}
+
+// CR 800.4g: the same at a trigger's own "you may", for an instruction about another player's
+// creature.
+#[test]
+fn a_departed_controllers_offer_about_another_players_creature() {
+    let mut s = GameScenario::new_n_player(3, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let homunculus = s
+        .add_creature_to_hand_from_oracle(P0, "Jeering Homunculus", 1, 1, "Defender\nWhen this creature enters, you may goad target creature. (Until your next turn, that creature attacks each combat if able and attacks a player other than you if able.)")
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let bears = s.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let mut r = s.build();
+    r.cast(homunculus).commit();
+    loop {
+        let action = match &r.state().waiting_for {
+            WaitingFor::Priority { .. } => PassPriority,
+            WaitingFor::TriggerTargetSelection { .. } => ChooseTarget {
+                target: Some(TargetRef::Object(bears)),
+            },
+            WaitingFor::OptionalEffectChoice { player: P0, .. } => break,
+            other => panic!("unexpected prompt {other:?}"),
+        };
+        r.act(action).unwrap();
+    }
+    r.act(Concede { player_id: P0 }).unwrap();
+    for accept in [true, false] {
+        let mut state = r.state().clone();
+        elect(&mut state, P1, &[P1, P2], P2);
+        apply(&mut state, P2, DecideOptionalEffect { accept }).unwrap();
+        assert_eq!(!state.objects[&bears].goaded_by.is_empty(), accept);
+        assert!(state.resolving_stack_entry.is_none());
+    }
+}
+
+// CR 608.2m + CR 608.2n: a spell whose controller leaves at its "you may" goes on, and is
+// reported resolved once, whether the option is gone or another player takes it. No printed
+// spell orders a look and then asks; Zurgo and Ojutai's trigger is the nearest.
+#[test]
+fn a_spell_resolves_after_its_controller_leaves_at_the_offer() {
+    for (may, elects) in [
+        (
+            "You may draw a card. If you don't, each player loses 1 life.",
+            false,
+        ),
+        (
+            "You may destroy all creatures. If you do, each player loses 1 life.",
+            true,
+        ),
+    ] {
+        let mut s = GameScenario::new_n_player(3, 42);
+        s.at_phase(Phase::PreCombatMain);
+        let text = format!("Look at the top three cards of your library. Put one of them into your hand and the rest on the bottom of your library in any order. {may}");
+        let spell = s
+            .add_spell_to_hand_from_oracle(P0, "Costly Glimpse", true, &text)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let bears = s.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let mut ids: [ObjectId; 4] = std::array::from_fn(|_| armodon(&mut s));
+        ids.reverse();
+        let mut r = s.build();
+        r.cast(spell).resolve();
+        r.act(select(&ids[1..2])).unwrap();
+        r.act(select(&[ids[0], ids[2]])).unwrap();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+        let mut events = r.act(Concede { player_id: P0 }).unwrap().events;
+        let mut state = r.state().clone();
+        if elects {
+            elect(&mut state, P1, &[P1, P2], P2);
+            let choice = DecideOptionalEffect { accept: true };
+            events.extend(apply(&mut state, P2, choice).unwrap().events);
+            assert_eq!(state.objects[&bears].zone, Zone::Graveyard);
+        }
+        let resolved = events.iter().filter(
+            |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == spell),
+        );
+        assert_eq!(resolved.count(), 1);
+        assert_eq!([1, 2].map(|p| state.players[p].life), [19, 19]);
+        done(&state, &[]);
+    }
+}
+
+// CR 800.4a + CR 109.5: a stolen spell's "you may" is its caster's again when the thief leaves,
+// whichever prompt the thief left at. No printed spell orders a look and then asks.
+#[test]
+fn stolen_optional_departure() {
+    let text = "Look at the top three cards of your library. Put one of them into your hand and the rest on the bottom of your library in any order. You may draw a card.";
+    let mut s = GameScenario::new_n_player(3, 42);
+    let drawn = armodon(&mut s);
+    let (r, _, _) = stolen("Curious Glimpse", text, 1, P2, s);
+    let mut ordered = r.state().clone();
+    thief_orders(&mut ordered);
+    assert!(matches!(
+        ordered.waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P1, .. }
+    ));
+    for mut state in [r.state().clone(), ordered] {
+        apply(&mut state, P1, Concede { player_id: P1 }).unwrap();
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+        apply(&mut state, P0, DecideOptionalEffect { accept: true }).unwrap();
+        assert_eq!(state.objects[&drawn].zone, Hand);
+        done(&state, &[]);
+    }
 }
 
 fn bolt(n: usize) -> (GameRunner, Vec<ObjectId>) {

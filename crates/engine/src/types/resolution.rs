@@ -1452,7 +1452,7 @@ impl DirectChoiceGate {
                 | (Self::Proliferate, WaitingFor::ProliferateChoice { .. })
                 // CR 800.4g: the election of who makes a departed player's choice.
                 | (
-                    Self::Proliferate,
+                    Self::Proliferate | Self::OptionalEffect,
                     WaitingFor::ChooseFromZoneOpponentChooser {
                         purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
                         suspended_vote: None,
