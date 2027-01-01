@@ -546,26 +546,26 @@ fn effect_loses_game_for_controller(effect: &Effect) -> bool {
     }
 }
 
-/// The face of its source that a self-entry puts onto the battlefield (CR 712.11a),
+/// The face of its source that a self-entry puts onto the battlefield (CR 712.14a),
 /// or that a self-transform turns up (CR 701.27a).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EntryFace {
     /// The face the source shows now: its front face off the battlefield
-    /// (CR 712.11), its current face on it (CR 707.8a + CR 712.11 for a token copy).
+    /// (CR 712.14), its current face on it (CR 707.8a for a token copy).
     Current,
     /// Put onto the battlefield "transformed": back face up.
     Back,
-    /// CR 701.27a + CR 701.27c: the battlefield source itself, turned over by the
+    /// CR 701.27a + CR 712.18: the battlefield source itself, turned over by the
     /// ability so its other face is up: the same permanent, under that face's name.
     Transformed,
-    /// CR 400.7 + CR 712.11a: the battlefield source, exiled by the ability and
+    /// CR 400.7 + CR 712.14a: the battlefield source, exiled by the ability and
     /// returned to the battlefield transformed: a new object, back face up, under
     /// its owner's control (the parse drops "under its owner's control").
     ReturnedTransformed,
 }
 
 /// CR 704.5j: the name of the legendary permanent `source` enters as with `face` up,
-/// or `None` when that face is not legendary or does not exist (CR 712.11a: a card
+/// or `None` when that face is not legendary or does not exist (CR 712.14a: a card
 /// without a back face put onto the battlefield transformed stays where it is).
 /// `back_face` holds the face not showing: the back face while front face up, the
 /// front face once transformed (`printed_cards::swap_object_faces`).
@@ -583,10 +583,10 @@ fn legendary_entrant_name(source: &GameObject, face: EntryFace) -> Option<&str> 
         .then_some(name)
 }
 
-/// The face a card moving itself onto the battlefield enters with (CR 712.11a).
+/// The face a card moving itself onto the battlefield enters with (CR 712.14–14a).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReturnFace {
-    /// Front face up (CR 712.11).
+    /// Front face up (CR 712.14).
     FrontUp,
     /// Put onto the battlefield "transformed": back face up.
     BackUp,
@@ -655,7 +655,7 @@ fn card_move_still_enters(state: &GameState, source: &GameObject, face: ReturnFa
 /// CR 704.5j: the name of the legendary permanent this candidate puts onto the
 /// battlefield, or `None` when the candidate adds no legendary permanent built
 /// from its source. The name and supertype are read from the face that enters
-/// (CR 712.11a).
+/// (CR 712.14a).
 ///
 /// - A cast of a legendary card is an entrant: a permanent spell resolves into a
 ///   permanent on the battlefield (CR 608.3a).
@@ -670,7 +670,7 @@ fn card_move_still_enters(state: &GameState, source: &GameObject, face: ReturnFa
 ///   the source show its other face. That face is the entrant when the transform
 ///   is unconditional (CR 608.2c).
 /// - An activation that exiles its battlefield source and returns it transformed
-///   puts a new object onto the battlefield back face up (CR 400.7 + CR 712.11a),
+///   puts a new object onto the battlefield back face up (CR 400.7 + CR 712.14a),
 ///   under its owner's control. Its back face is the AI's entrant when the return
 ///   is unconditional (CR 608.2c), returns the source, and the AI owns the source,
 ///   and the source is not a token (CR 111.8).
@@ -912,7 +912,7 @@ fn returns_its_source(ability: &AbilityDefinition, node: &AbilityDefinition) -> 
 /// [`legend_rule_entrant`] decides whether it returns the source, under the AI.
 fn own_permanent_entry(effect: &Effect, source: &GameObject) -> Option<EntryFace> {
     match effect {
-        // CR 400.7 + CR 712.11a: a battlefield source exiled and returned
+        // CR 400.7 + CR 712.14a: a battlefield source exiled and returned
         // transformed ("Exile ~, then return it/him to the battlefield transformed")
         // is a new object that enters back face up, so its back face's name can
         // match a legend the AI already controls. A `ParentTarget` return is the
@@ -931,11 +931,11 @@ fn own_permanent_entry(effect: &Effect, source: &GameObject) -> Option<EntryFace
         // battlefield, under the ability's controller (CR 110.2a). This arm judges
         // only a source off the battlefield. A battlefield source's untransformed
         // return is a new object (CR 400.7) that enters front face up by default
-        // (CR 712.11). When the source shows its front face, the source itself,
+        // (CR 712.14). When the source shows its front face, the source itself,
         // which has left, is its only same-name partner. A source showing its back
         // face returns under its front face's name, and that return is not judged
         // here. A self-transform, which is the same permanent rather than a new one
-        // (CR 701.27c), is judged by its own arm below. CR 712.11a: a transformed
+        // (CR 712.18), is judged by its own arm below. CR 712.14a: a transformed
         // return enters back face up, so the back face's name and supertype are
         // compared.
         Effect::ChangeZone {
@@ -950,7 +950,7 @@ fn own_permanent_entry(effect: &Effect, source: &GameObject) -> Option<EntryFace
             EntryFace::Current
         }),
         // CR 702.141a + CR 707.2: Encore creates token copies of the card from the
-        // graveyard; each copies its name and supertypes. CR 707.8a + CR 712.11: a
+        // graveyard; each copies its name and supertypes. CR 707.8a: a
         // token copy of a double-faced card enters front face up.
         Effect::Encore => (source.zone != Zone::Battlefield).then_some(EntryFace::Current),
         // CR 702.128a / CR 702.129a + CR 707.2: an Embalm / Eternalize token copy
@@ -11295,7 +11295,7 @@ mod tests {
     }
 
     /// R4a: Terra, Magical Adept's Trance exiles Terra and returns it transformed: a new object
-    /// (CR 400.7) that enters back face up as Esper Terra (CR 712.11a). Beside a controlled
+    /// (CR 400.7) that enters back face up as Esper Terra (CR 712.14a). Beside a controlled
     /// Esper Terra that is a second legend with that name, so the legend rule puts one into the
     /// graveyard (CR 704.5j).
     #[test]
@@ -11317,7 +11317,7 @@ mod tests {
 
     /// R4c: Nicol Bolas, the Ravager's `{4}{U}{B}{R}` exiles him, then returns "him" — the card
     /// its parent exiled, the ability's source (CR 608.2c) — transformed, as Nicol Bolas, the
-    /// Arisen (CR 400.7 + CR 712.11a). Beside a controlled Arisen that is a legend-rule
+    /// Arisen (CR 400.7 + CR 712.14a). Beside a controlled Arisen that is a legend-rule
     /// duplicate (CR 704.5j).
     #[test]
     fn nicol_bolas_returning_beside_a_controlled_arisen_is_a_legend_rule_duplicate() {
@@ -11437,7 +11437,7 @@ mod tests {
     }
 
     /// R4h: on the same board the legend choice keeps the card B instead: the card returns
-    /// transformed (CR 400.7 + CR 712.11a) beside the controlled Arisen, a duplicate
+    /// transformed (CR 400.7 + CR 712.14a) beside the controlled Arisen, a duplicate
     /// (CR 704.5j).
     #[test]
     fn the_card_nicol_bolas_beside_the_token_path_is_still_penalised() {
@@ -12109,7 +12109,7 @@ mod tests {
     }
 
     /// R10a: Garland returns transformed, back face up as the legendary Chaos, the Endless
-    /// (CR 712.11a), beside a Chaos the AI controls: a legend-rule duplicate (CR 704.5j).
+    /// (CR 712.14a), beside a Chaos the AI controls: a legend-rule duplicate (CR 704.5j).
     #[test]
     fn returning_garland_transformed_beside_a_controlled_chaos_is_a_legend_rule_duplicate() {
         let (delta, penalty) = garland_return_delta(true);
@@ -12204,7 +12204,7 @@ mod tests {
     }
 
     /// R10b: the same return beside a front-face Garland: Chaos, the Endless enters under a
-    /// different name, so the legend rule does not apply (CR 712.11a + CR 704.5j).
+    /// different name, so the legend rule does not apply (CR 712.14a + CR 704.5j).
     #[test]
     fn returning_garland_transformed_beside_only_a_front_face_garland_is_not_a_duplicate() {
         let (delta, _) = garland_return_delta(false);
