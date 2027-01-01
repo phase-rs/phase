@@ -3804,6 +3804,149 @@ fn intervening_if_fewer_than_four_plus1_ayara() {
     assert_fewer_than_put_counter(&def, CounterType::Plus1Plus1, TargetFilter::SelfRef);
 }
 
+/// Each `PutCounter` recipient and each `CountersOn` count in `execute`'s chain, in order.
+#[allow(clippy::type_complexity)]
+fn counter_recipients_and_counts(
+    execute: &AbilityDefinition,
+) -> (Vec<TargetFilter>, Vec<(ObjectScope, Option<CounterType>)>) {
+    let mut recipients = Vec::new();
+    let mut counts = Vec::new();
+    let mut link = Some(execute);
+    while let Some(ability) = link {
+        if let Effect::PutCounter { target, .. } = ability.effect.as_ref() {
+            recipients.push(target.clone());
+        }
+        if let Some(QuantityExpr::Ref {
+            qty:
+                QuantityRef::CountersOn {
+                    scope,
+                    counter_type,
+                },
+        }) = ability.effect.count_expr()
+        {
+            counts.push((*scope, counter_type.clone()));
+        }
+        link = ability.sub_ability.as_deref();
+    }
+    (recipients, counts)
+}
+
+/// SHAPE. CR 608.2k: "counters on it" are on the object the trigger is about, unless the text
+/// has just named the source. Lines are the cards' Oracle text without ability words.
+#[test]
+fn pronoun_counters_read_the_object_the_trigger_is_about() {
+    let golem = parse_trigger_line(
+        "Whenever a creature you control enters, if it has one or more oil counters on it, put an oil counter on it.",
+        "Ichorplate Golem",
+    );
+    assert_eq!(
+        golem.condition,
+        Some(TriggerCondition::ZoneChangeObjectMatchesFilter {
+            origin: None,
+            destination: Zone::Battlefield,
+            filter: TargetFilter::Typed(TypedFilter::default().properties(vec![
+                FilterProp::Counters {
+                    counters: CounterMatch::OfType(CounterType::Generic("oil".to_string())),
+                    comparator: Comparator::GE,
+                    count: QuantityExpr::Fixed { value: 1 },
+                }
+            ])),
+        })
+    );
+    assert_fewer_than_put_counter(
+        &golem,
+        CounterType::Generic("oil".to_string()),
+        TargetFilter::TriggeringSource,
+    );
+
+    let event = ObjectScope::EventSource;
+    let source = ObjectScope::Source;
+    let voyage = CounterType::Generic("voyage".to_string());
+    let rally = CounterType::Generic("rally".to_string());
+    for (card, line, recipients, count) in [
+        (
+            "Spider-Man Noir",
+            "Whenever a creature you control attacks alone, put a +1/+1 counter on it. Then surveil X, where X is the number of counters on it.",
+            vec![TargetFilter::TriggeringSource],
+            (event, None),
+        ),
+        (
+            "Cleopatra, Exiled Pharaoh",
+            "Whenever a legendary creature with counters on it dies, draw a card for each counter on it. You lose 2 life.",
+            vec![],
+            (event, None),
+        ),
+        (
+            "The Ooze",
+            "Whenever a creature you control with a +1/+1 counter on it leaves the battlefield, create a Mutagen token for each +1/+1 counter on it.",
+            vec![],
+            (event, Some(CounterType::Plus1Plus1)),
+        ),
+        // The trigger that Cosima gains.
+        (
+            "Cosima, God of the Voyage",
+            "Whenever a land you control enters, if Cosima is exiled, you may put a voyage counter on it. If you don't, return Cosima to the battlefield with X +1/+1 counters on it and draw X cards, where X is the number of voyage counters on it.",
+            vec![TargetFilter::SelfRef],
+            (source, Some(voyage)),
+        ),
+        (
+            "Aligned Heart",
+            "Whenever you cast your second spell each turn, put a rally counter on this enchantment. Then create a 1/1 white Monk creature token with prowess for each rally counter on it.",
+            vec![TargetFilter::SelfRef],
+            (source, Some(rally)),
+        ),
+    ] {
+        let def = parse_trigger_line(line, card);
+        let execute = def.execute.as_deref().expect(card);
+        assert_no_unimplemented(execute);
+        assert_eq!(
+            counter_recipients_and_counts(execute),
+            (recipients, vec![count]),
+            "{card}"
+        );
+    }
+
+    // CR 608.2c: two instructions. The first puts one counter on the source; the second counts
+    // "on it", still the source. The Serra Angel token is an `Unimplemented` gap.
+    let treizeci = parse_trigger_line(
+        "Whenever you cast a nostalgic spell, you may pay {2}. If you do, put a +1/+1 counter on Treizeci, then for each +1/+1 counter on it, create a Serra Angel token.",
+        "Treizeci, Sun of Serra",
+    );
+    let placement = treizeci
+        .execute
+        .as_deref()
+        .and_then(|pay| pay.sub_ability.as_deref())
+        .expect("Treizeci puts a counter after the payment");
+    assert_eq!(
+        *placement.effect,
+        Effect::PutCounter {
+            counter_type: CounterType::Plus1Plus1,
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::SelfRef,
+        }
+    );
+    assert_eq!(placement.repeat_for, None);
+    let token = placement
+        .sub_ability
+        .as_deref()
+        .expect("Treizeci creates tokens after the counter");
+    assert!(
+        matches!(*token.effect, Effect::Unimplemented { .. }),
+        "{:?}",
+        token.effect
+    );
+    assert_eq!(
+        token.repeat_for,
+        Some(QuantityExpr::Ref {
+            qty: QuantityRef::CountersOn {
+                scope: source,
+                counter_type: Some(CounterType::Plus1Plus1),
+            },
+        })
+    );
+    assert!(token.sub_ability.is_none());
+}
+
 #[test]
 fn trigger_etb_self() {
     let def = parse_trigger_line(
@@ -42202,6 +42345,126 @@ fn septic_rats_defending_player_poisoned_gates_the_pump() {
     assert_eq!(execute.duration, Some(Duration::UntilEndOfTurn));
 }
 
+/// Norn's Decree, second trigger: "Whenever a player attacks, if one or more
+/// players being attacked are poisoned, the attacking player draws a card."
+/// CR 603.4: the guard hoists as an intervening-if over the live attacked
+/// population (CR 508.6) intersected with the poisoned predicate (CR 122.1f);
+/// "the attacking player" is the player who declared the attack — the
+/// triggering player (CR 506.2 + CR 508.3d).
+/// Before the fix the whole clause stayed `Unimplemented{unparsed_condition}`.
+#[test]
+fn norns_decree_attack_trigger_hoists_poisoned_attacked_player_condition() {
+    let def = parse_trigger_line(
+        "Whenever a player attacks, if one or more players being attacked are poisoned, the attacking player draws a card.",
+        "Norn's Decree",
+    );
+    assert_eq!(def.mode, TriggerMode::Attacks);
+    assert_eq!(
+        def.condition,
+        Some(TriggerCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::AllOf {
+                        filters: vec![
+                            PlayerFilter::BeingAttacked,
+                            PlayerFilter::PlayerAttribute {
+                                relation: PlayerRelation::All,
+                                attr: Box::new(QuantityRef::PlayerCounter {
+                                    kind: PlayerCounterKind::Poison,
+                                    scope: CountScope::ScopedPlayer,
+                                }),
+                                comparator: Comparator::GE,
+                                value: Box::new(QuantityExpr::Fixed { value: 1 }),
+                            },
+                        ],
+                    },
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        }),
+        "the guard must hoist as the poisoned-attacked-player count, got {:?}",
+        def.condition
+    );
+    let execute = def.execute.as_ref().expect("should have execute");
+    assert_eq!(
+        *execute.effect,
+        Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::TriggeringPlayer,
+        },
+        "the attacking player draws"
+    );
+    assert!(!has_unimplemented(execute));
+}
+
+/// CR 506.2 + CR 508.3d: only an attack head rebinds "the attacking player"
+/// to the declaring player. A damage-done head also sets the triggering-player
+/// scope (that player is the damaged one), so "the attacking player" there
+/// keeps its event-context reading, the damage source's controller. No
+/// printed card has this shape; it pins the boundary of Norn's Decree's
+/// binding.
+#[test]
+fn attacking_player_keeps_source_controller_after_damage_done_head() {
+    let def = parse_trigger_line(
+        "Whenever ~ deals combat damage to a player, the attacking player draws a card.",
+        "Test Source",
+    );
+    let execute = def.execute.as_ref().expect("should have execute");
+    assert_eq!(
+        *execute.effect,
+        Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::TriggeringSourceController,
+        },
+        "a damage head is not an attack head"
+    );
+}
+
+/// Norn's Decree, first trigger: "Whenever one or more creatures an opponent
+/// controls deal combat damage to you, that opponent gets a poison counter."
+/// CR 120.1 + CR 510.2 + CR 603.2c: the simultaneous combat damage is one
+/// batched event and "that opponent" is the controller of the creatures that
+/// dealt it (`ParentTargetController`), not the defending player.
+#[test]
+fn norns_decree_batched_damage_trigger_binds_that_opponent_to_source_controller() {
+    let def = parse_trigger_line(
+        "Whenever one or more creatures an opponent controls deal combat damage to you, that opponent gets a poison counter.",
+        "Norn's Decree",
+    );
+    assert_eq!(def.mode, TriggerMode::DamageDoneOnceByController);
+    assert!(def.batched);
+    assert_eq!(def.valid_target, Some(TargetFilter::Controller));
+    let execute = def.execute.as_ref().expect("should have execute");
+    assert_eq!(
+        *execute.effect,
+        Effect::GivePlayerCounter {
+            counter_kind: PlayerCounterKind::Poison,
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::ParentTargetController,
+        },
+        "\"that opponent\" is the damage sources' controller"
+    );
+    assert_eq!(
+        relative_player_scope_for_condition(
+            "whenever one or more creatures an opponent controls deal combat damage to you"
+        ),
+        Some(ControllerRef::ParentTargetController)
+    );
+    // Hostile: batched heads whose sources are not opponent-controlled, or
+    // whose recipient is not "you", introduce no damage-source controller.
+    for cond in [
+        "whenever one or more pirates you control deal damage to your opponents",
+        "whenever one or more creatures you control deal combat damage to a player",
+    ] {
+        assert_ne!(
+            relative_player_scope_for_condition(cond),
+            Some(ControllerRef::ParentTargetController),
+            "{cond:?} must not bind the damage-source controller"
+        );
+    }
+}
+
 /// Siege Dragon: "Whenever this creature attacks, if defending player
 /// controls no Walls, it deals 2 damage to each creature without flying
 /// that player controls." A before/after parse-diff audit of every printed
@@ -49073,12 +49336,41 @@ fn defiant_vanguard_destroys_itself_and_creatures_it_blocked_this_turn() {
     assert_eq!(sub.duration, None);
 }
 
+#[test]
+fn plural_block_requires_a_complete_event() {
+    let mut ctx = ParseContext::default();
+    // Bebop & Rocksteady: the second event of "Whenever Bebop & Rocksteady attack or block".
+    let (mode, def) = parse_trigger_condition("~ block", &mut ctx);
+    assert_eq!(mode, TriggerMode::Blocks);
+    assert_eq!(def.valid_card, Some(TargetFilter::SelfRef));
+    assert_eq!(def.valid_target, None);
+
+    for condition in [
+        // These three unprinted variants of Bebop & Rocksteady check that the
+        // verb ends the event, with no object, suffix or count after it.
+        "~ block a creature",
+        "~ blocked",
+        "~ block two creatures",
+        // Tide of War: "Whenever one or more creatures block, flip a coin."
+        "one or more creatures block",
+    ] {
+        let (mode, _) = parse_trigger_condition(condition, &mut ParseContext::default());
+        assert!(matches!(mode, TriggerMode::Unknown(_)), "{condition}");
+    }
+}
+
 /// P6 — CR 509.3a + CR 608.2k: the self-subject intransitive block condition
 /// pins a bare "it" to the source. Conditions that name another object, fuse
 /// "becomes blocked", have a typed subject, or are not block conditions do not.
 #[test]
 fn self_subject_intransitive_block_condition_pins_it_to_source() {
-    for condition in ["When ~ blocks", "Whenever ~ attacks or blocks"] {
+    for condition in [
+        "When ~ blocks",
+        "Whenever ~ attacks or blocks",
+        // No printed plural pair refers back with "it". The nearest example
+        // is Zephyr Spirit: "When this creature blocks, return it to its owner's hand."
+        "Whenever ~ attack or block",
+    ] {
         assert_eq!(
             trigger_object_pronoun_ref_for_condition(condition, &TargetFilter::SelfRef),
             Some((TargetFilter::SelfRef, ObjectPronounRole::SubjectAndObject)),
@@ -49087,6 +49379,8 @@ fn self_subject_intransitive_block_condition_pins_it_to_source() {
     }
     for (condition, subject) in [
         ("Whenever ~ blocks a creature", TargetFilter::SelfRef),
+        // Unprinted variant of Zephyr Spirit: an explicit object makes "it" ambiguous.
+        ("Whenever ~ block a creature", TargetFilter::SelfRef),
         (
             "Whenever ~ blocks or becomes blocked",
             TargetFilter::SelfRef,
@@ -57371,4 +57665,71 @@ fn dying_object_mana_value_positive_gate_ne_zero_respects_signedness() {
         None,
         "signed power != 0 can be negative and must not bind EventContextAmount"
     );
+}
+
+// CR 608.2k + CR 707.10d: The cast target supplies the exclusion.
+#[test]
+fn precursor_full_oracle_binds_the_only_golem() {
+    let text =
+        "When this creature enters, create two 3/3 colorless Golem artifact creature tokens.\n\
+        Whenever a player casts an instant or sorcery spell that targets only a single Golem, \
+        that player copies that spell for each other Golem that spell could target. \
+        Each copy targets a different one of those Golems.";
+    let parse = |text: &str| {
+        parse_oracle_text(
+            text,
+            "Precursor Golem",
+            &[],
+            &["Artifact".into(), "Creature".into()],
+            &["Golem".into()],
+        )
+    };
+    let parsed = parse(text);
+    assert_eq!(parsed.triggers.len(), 2);
+    let trigger = &parsed.triggers[1];
+    assert_eq!(trigger.mode, TriggerMode::SpellCast);
+    let execute = trigger.execute.as_deref().unwrap();
+    assert!(execute.sub_ability.is_none());
+    assert!(matches!(
+        *execute.effect,
+        Effect::CopySpell {
+            target: TargetFilter::TriggeringSource,
+            copier: Some(ControllerRef::TriggeringPlayer),
+            retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
+            ..
+        }
+    ));
+    let Some(QuantityExpr::Ref {
+        qty:
+            QuantityRef::ObjectCount {
+                filter: TargetFilter::Typed(population),
+            },
+    }) = &execute.repeat_for
+    else {
+        panic!("missing copy population")
+    };
+    assert_eq!(
+        population.type_filters,
+        [TypeFilter::Subtype("Golem".into())]
+    );
+    assert_eq!(population.controller, None);
+    assert_eq!(
+        population.properties,
+        [
+            FilterProp::CouldBeTargetedByTriggeringSpell,
+            FilterProp::DistinctFrom {
+                reference: Box::new(TargetFilter::EventTarget)
+            },
+        ]
+    );
+
+    // Unprinted grammar negative based on Precursor Golem.
+    let mismatch = parse(&text.replace("those Golems", "those Elves"));
+    let head = mismatch.triggers[1].execute.as_deref().unwrap();
+    assert_eq!(head.effect, execute.effect);
+    assert_eq!(head.repeat_for, execute.repeat_for);
+    assert!(matches!(
+        *head.sub_ability.as_deref().unwrap().effect,
+        Effect::Unimplemented { .. }
+    ));
 }

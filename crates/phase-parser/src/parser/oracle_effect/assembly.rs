@@ -34,7 +34,7 @@ use crate::types::ability::{
     ChoiceType, ChosenGroupId, Comparator, ControllerRef, DamageChannel, DelayedTriggerCondition,
     DigRestOrder, DigRestRemainder, DigSource, Duration, Effect, EffectOutcomeSignal, EffectScope,
     FilterProp, InstructionJoin, LibraryPosition, MultiTargetSpec, PlayerFilter, PlayerScope,
-    QuantityExpr, QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality,
+    PreventionAmount, QuantityExpr, QuantityRef, RepeatContinuation, ReturnResultId, SharedQuality,
     SharedQualityRelation, SiblingCondition, StaticCondition, SubAbilityLink, TapStateChange,
     TargetChoiceTiming, TargetFilter, TypedFilter,
 };
@@ -65,7 +65,7 @@ use super::lower::{
     gate_reflexive_rider_on_declined_optional_target, inherit_this_way_cause_from_antecedent,
     is_exile_until_hit_bottom_cleanup, is_land_enters_tapped_rider,
     is_linked_exile_cast_bottom_cleanup, is_stable_branch_amount, is_won_flip_count,
-    nest_whenever_this_turn_token_cleanup_delayed_trigger,
+    multi_target_for_distribute_among, nest_whenever_this_turn_token_cleanup_delayed_trigger,
     normalize_exile_until_hit_bottom_cleanup, normalize_linked_exile_cast_bottom_cleanup,
     order_source_damage_prevention_disabled_before_its_damage,
     parse_controlled_by_different_players_target_constraint,
@@ -2556,6 +2556,53 @@ fn collective_token_rider(def: &AbilityDefinition) -> bool {
     }
 }
 
+/// CR 608.2c + CR 118.12: `greater` is the difference payment gated by the exact
+/// complement of `lesser`'s "less than or equal to" comparison.
+fn is_greater_difference_payment_branch(
+    lesser: &AbilityDefinition,
+    greater: &AbilityDefinition,
+) -> bool {
+    let (
+        None,
+        None,
+        Some(AbilityCondition::QuantityCheck {
+            lhs,
+            comparator: Comparator::LE,
+            rhs,
+        }),
+        Some(AbilityCondition::QuantityCheck {
+            lhs: greater_lhs,
+            comparator: Comparator::GT,
+            rhs: greater_rhs,
+        }),
+    ) = (
+        &lesser.sub_ability,
+        &lesser.else_ability,
+        &lesser.condition,
+        &greater.condition,
+    )
+    else {
+        return false;
+    };
+    lhs == greater_lhs
+        && rhs == greater_rhs
+        && matches!(
+            *greater.effect,
+            Effect::PayCost {
+                scale: Some(QuantityExpr::Difference { .. }),
+                ..
+            }
+        )
+}
+
+/// The "Then shuffle" both branches end with.
+fn find_shuffle_tail(def: &AbilityDefinition) -> Option<&AbilityDefinition> {
+    if matches!(*def.effect, Effect::Shuffle { .. }) {
+        return Some(def);
+    }
+    def.sub_ability.as_deref().and_then(find_shuffle_tail)
+}
+
 #[cfg(test)]
 pub(crate) fn assemble_effect_chain(ir: &EffectChainIr) -> AbilityDefinition {
     assemble_effect_chain_with_provenance(ir).value
@@ -2791,6 +2838,7 @@ fn optional_decline_exile_origin(
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -2987,6 +3035,31 @@ fn effect_acts_on_trigger_subject(effect: &Effect) -> bool {
     crate::types::ability::effect_parent_ref_slots(effect)
         .into_iter()
         .any(|filter| matches!(filter, TargetFilter::TriggeringSource))
+}
+
+/// CR 608.2d: "you may" plus exactly one card from outside the game is a choice
+/// of zero or one card, so the card choice itself offers the decline and this
+/// clause needs no yes/no question. An "up to N" count already allows zero. An
+/// exact count above one keeps the question: "you may reveal exactly two cards"
+/// (Extrapolate the Impossible) never allows one.
+///
+/// A trigger's leading "you may" is stamped again after assembly (CR 603.5), so
+/// North Wind Avatar and Wizened Arbiter still ask first.
+fn fold_may_into_outside_game_choice(def: &mut AbilityDefinition) {
+    let Effect::SearchOutsideGame { count, .. } = &mut *def.effect else {
+        return;
+    };
+    let one = QuantityExpr::Fixed { value: 1 };
+    if !def.optional || !(count.is_up_to() || *count == one) {
+        return;
+    }
+    if *count == one {
+        *count = QuantityExpr::up_to(one);
+    }
+    def.optional = false;
+    def.optional_for = None;
+    // CR 608.2d: no gate opens, so no announcer exists.
+    def.optional_player = None;
 }
 
 pub(crate) fn assemble_effect_chain_with_provenance(
@@ -4140,10 +4213,6 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         if clause_ir.is_optional
             && !matches!(
                 &clause_ir.parsed.effect,
-                Effect::SearchOutsideGame { count, .. } if count.is_up_to()
-            )
-            && !matches!(
-                &clause_ir.parsed.effect,
                 Effect::GrantCastingPermission { .. }
             )
             && !is_lingering_cast_from_zone
@@ -4236,7 +4305,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             // The `optional_player.is_none()` conjunct is the PRECEDENCE guard:
             // never overwrite an announcer another producer already recorded.
             // Vacuous today — the only writers of this field are this block, the
-            // `SearchOutsideGame` clear below, the delayed wrap, and
+            // `SearchOutsideGame` fold below, the delayed wrap, and
             // `oracle_trigger::optional_player_from_effect_body`, which runs
             // AFTER assembly and is itself `is_none()`-guarded — so `def`
             // provably arrives here unstamped. Stated explicitly because the
@@ -4291,17 +4360,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                         .or_else(|| clause_ir.optional_player_actor.clone());
             }
         }
-        if matches!(
-            &clause_ir.parsed.effect,
-            Effect::SearchOutsideGame { count, .. } if count.is_up_to()
-        ) {
-            def.optional = false;
-            def.optional_for = None;
-            // CR 608.2d: no gate opens, so no announcer exists. Inert at runtime
-            // (`upfront_optional_gate` requires `ability.optional`) but a stray key
-            // here would land in `card-data.json` and break V7's acceptance diff.
-            def.optional_player = None;
-        }
+        fold_may_into_outside_game_choice(&mut def);
         if let Effect::Token {
             attack_requirement: Some(requirement),
             ..
@@ -5290,6 +5349,18 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             }
         }
 
+        if let Some(body) = current_defs.first_mut() {
+            if let Some(antecedent) =
+                env.resolve(&defs, AntecedentSelector::LastEmitted, None, OnMiss::Ignore)
+            {
+                restate_divided_prevention(
+                    body,
+                    &defs[antecedent],
+                    clause_ir.source.fragment().unwrap_or_default(),
+                );
+            }
+        }
+
         // CR 608.2c: this clause's definitions begin here. A nested delayed
         // payload relocation records exactly this range for the post-loop pass.
         let nest_base = defs.len();
@@ -5652,6 +5723,15 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 chain = prev;
                 continue;
             }
+            // CR 608.2c + CR 707.5: "If it's greater" is the other branch of
+            // the preceding comparison, not a later step that compares again
+            // after the card has entered (possibly as a copy).
+            if is_greater_difference_payment_branch(&prev, &chain) {
+                prev.sub_ability = find_shuffle_tail(&chain).map(|tail| Box::new(tail.clone()));
+                prev.else_ability = Some(Box::new(chain));
+                chain = prev;
+                continue;
+            }
             // CR 608.2c: an independent sentence after an if/otherwise choice
             // resolves after either branch (for example, Wedding Announcement's
             // three-counter transform also follows its Human-token branch).
@@ -5941,13 +6021,6 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // with ~" pick as the host's last chosen card (Koh, the Face Stealer).
     append_remember_card_to_standalone_exiled_choice(&mut result);
     fold_search_choose_type_conditional_destination(&mut result);
-    if matches!(
-        &*result.effect,
-        Effect::SearchOutsideGame { count, .. } if count.is_up_to()
-    ) {
-        result.optional = false;
-        result.optional_for = None;
-    }
 
     // CR 608.2c: the final tree must prove a multiplayer reveal for the
     // "card revealed by the other player" reader.
@@ -6418,6 +6491,52 @@ fn bind_instead_body_to_antecedent(body: &mut AbilityDefinition, antecedent: &Ab
     if rewrite_counter_instead_target_from_antecedent(&mut body.effect, &antecedent.effect) {
         body.target_choice_timing = antecedent.target_choice_timing;
     }
+}
+
+/// CR 608.2c + CR 702.33g: "prevent the next 6 damage this way instead" (Pollen
+/// Remedy) restates the divided prevention before it with a new amount, so the
+/// override declares its own targets and division.
+fn restate_divided_prevention(
+    body: &mut AbilityDefinition,
+    antecedent: &AbilityDefinition,
+    source: &str,
+) {
+    if body.condition != Some(AbilityCondition::AdditionalCostPaidInstead)
+        || antecedent.distribute.is_none()
+    {
+        return;
+    }
+    let Effect::PreventDamage {
+        amount: amount @ PreventionAmount::Next(n),
+        amount_dynamic: None,
+        ..
+    } = body.effect.as_ref()
+    else {
+        return;
+    };
+    if !scan_contains_phrase(&source.to_lowercase(), "damage this way") {
+        return;
+    }
+    let (restated, Ok(value)) = (*amount, i32::try_from(*n)) else {
+        return;
+    };
+    let mut effect = antecedent.effect.clone();
+    let Effect::PreventDamage {
+        amount,
+        amount_dynamic,
+        ..
+    } = effect.as_mut()
+    else {
+        return;
+    };
+    *amount = restated;
+    *amount_dynamic = None;
+    body.effect = effect;
+    body.distribute = antecedent.distribute.clone();
+    body.target_choice_timing = antecedent.target_choice_timing;
+    body.multi_target = Some(multi_target_for_distribute_among(&QuantityExpr::Fixed {
+        value,
+    }));
 }
 
 /// CR 608.2c + CR 614.15: a bounded move ("return up to two ...") and a mass move
@@ -9042,6 +9161,53 @@ mod arena_tests {
             Effect::GenericEffect { target: None, .. }
         ));
         assert_eq!(chain_nodes(base).len(), 4);
+    }
+
+    #[test]
+    fn paid_instead_restates_only_a_divided_prevention() {
+        let instant = |name: &str, text: &str| {
+            crate::parser::oracle::parse_oracle_text(text, name, &[], &["Instant".into()], &[])
+        };
+        let pollen = instant(
+            "Pollen Remedy",
+            "Kicker—Sacrifice a land. (You may sacrifice a land in addition to any other costs as you cast this spell.)\nPrevent the next 3 damage that would be dealt this turn to any number of targets, divided as you choose. If this spell was kicked, prevent the next 6 damage this way instead.",
+        );
+        let base = &pollen.abilities[0];
+        let kicked = base.sub_ability.as_deref().unwrap();
+        assert_eq!(
+            kicked.condition,
+            Some(AbilityCondition::AdditionalCostPaidInstead)
+        );
+        let mut restated = base.effect.clone();
+        let Effect::PreventDamage { amount, .. } = restated.as_mut() else {
+            panic!("expected a prevention, got {:?}", base.effect);
+        };
+        assert_eq!(*amount, PreventionAmount::Next(3));
+        *amount = PreventionAmount::Next(6);
+        assert_eq!(kicked.effect, restated);
+        assert_eq!(base.multi_target, Some(MultiTargetSpec::fixed(0, 3)));
+        assert_eq!(kicked.multi_target, Some(MultiTargetSpec::fixed(0, 6)));
+        assert!(base.distribute.is_some());
+        assert_eq!(kicked.distribute, base.distribute);
+
+        let orim = instant(
+            "Orim's Touch",
+            "Kicker {1} (You may pay an additional {1} as you cast this spell.)\nPrevent the next 2 damage that would be dealt to any target this turn. If this spell was kicked, prevent the next 4 damage that would be dealt to that permanent or player this turn instead.",
+        );
+        let kicked = orim.abilities[0].sub_ability.as_deref().unwrap();
+        assert_eq!(
+            kicked.condition,
+            Some(AbilityCondition::AdditionalCostPaidInstead)
+        );
+        assert!(matches!(
+            kicked.effect.as_ref(),
+            Effect::PreventDamage {
+                amount: PreventionAmount::Next(4),
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ));
+        assert_eq!(kicked.distribute, None);
     }
 
     #[test]
