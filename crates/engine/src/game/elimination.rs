@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::game::engine::EngineError;
 use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
-use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter, TargetRef};
+use crate::types::ability::{
+    CastingPermission, Effect, EventOutcomes, ResolvedAbility, TargetFilter, TargetRef,
+};
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
     ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameEndCause, GameState,
@@ -181,6 +183,8 @@ fn abandon_pending_casts(
     // can name the one announcement, so the history is written once, after the
     // loop.
     let mut dilemma_chooser = None;
+    // The survivors' cards those announcements were for, released once each.
+    let mut uncast_cards = BTreeMap::new();
     for owner in state.live_pending_cast_owners() {
         let Some(pending) = state.pending_cast_at(owner) else {
             continue;
@@ -192,6 +196,19 @@ fn abandon_pending_casts(
             continue;
         }
         let object_id = pending.object_id;
+        if pending.activation_ability_index.is_none()
+            && state.objects.get(&object_id).is_some_and(|card| {
+                card.zone != Zone::Stack && players::is_alive(state, card.owner)
+            })
+        {
+            uncast_cards.insert(
+                object_id,
+                (
+                    pending.casting_variant,
+                    pending.restore_face_down_in_origin_zone.unwrap_or(false),
+                ),
+            );
+        }
         dilemma_chooser = dilemma_chooser.or(pending.ability.context.mode_chooser);
         // CR 800.4a: retire this cast's parked counter-cost placement (a Blight, or
         // counters on a chosen permanent) with the cast, even if the borrowed
@@ -230,11 +247,50 @@ fn abandon_pending_casts(
             state.spell_cast_reversal = None;
         }
     }
+    for (card, (casting_variant, restore_face_down)) in uncast_cards {
+        super::casting::release_card_from_abandoned_cast(
+            state,
+            card,
+            casting_variant,
+            restore_face_down,
+        );
+    }
     // CR 104.3a + CR 800.4a + CR 603.2: the departure is not an undone action
     // (CR 734.1), so the surviving chooser still faced a dilemma by choosing
     // modes for the abandoned announcement (CR 700.2e); placement never records it.
     if let Some(chooser) = dilemma_chooser {
         super::ability_utils::record_face_dilemma_history(state, chooser);
+    }
+}
+
+/// CR 608.2g + CR 800.4a: a permission to cast a card while a spell or ability
+/// resolves ends when the player it was granted to leaves, wherever that cast was
+/// paused (its form, its targets, its payment). A survivor's card (Silent-Blade
+/// Oni picks from the damaged player's hand) stays in the game, and left on it
+/// the permission would exempt the owner's own cast from timing rules.
+fn retire_resolution_cast_permissions(state: &mut GameState, departing_player: PlayerId) {
+    let is_retired = |permission: &CastingPermission| {
+        matches!(
+            permission,
+            CastingPermission::ExileWithAltCost {
+                granted_to: Some(grantee),
+                resolution_cleanup: Some(_),
+                ..
+            } if *grantee == departing_player
+        )
+    };
+    let holders: Vec<_> = state
+        .objects
+        .iter()
+        .filter(|(_, object)| object.casting_permissions.iter().any(is_retired))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in holders {
+        if let Some(object) = state.objects.get_mut(&id) {
+            object
+                .casting_permissions
+                .retain(|permission| !is_retired(permission));
+        }
     }
 }
 
@@ -887,6 +943,9 @@ pub(crate) fn eliminate_players(
     };
     let fanout_labels = (!leaving_set.is_empty())
         .then(|| fanout_mode_labels(state))
+        .flatten();
+    let resolution_cast_offer = (!leaving_set.is_empty())
+        .then(|| super::engine_resolution_choices::capture_resolution_cast_offer(state))
         .flatten();
     super::game_record::record_departure(state, &leaving, losses);
     // CR 104.3: every leaving player loses the game. Emitted inside
@@ -1637,6 +1696,30 @@ pub(crate) fn eliminate_players(
                 }
             };
 
+        // CR 800.4a + CR 109.5 + CR 608.2g: an open cast during a resolution whose card
+        // left with its owner is settled as declined, and its resolution goes on. A
+        // free-cast window whose player had only taken control of the resolving spell
+        // opens again for the spell's controller. Placed with the settlements above,
+        // for the same reasons.
+        let resolution_cast_settlement =
+            match super::engine_resolution_choices::settle_resolution_cast_offer_after_departure(
+                state,
+                events,
+                resolution_cast_offer,
+                first_event..sweep_end,
+                departure_triggers,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "resolution cast offer was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "resolution cast offer was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
+
         // CR 117.2e + CR 608.2c + CR 117.5: a delivered choose-all-then-act poll leaves
         // its resolution's tail owed; the caller resumes it and settles the action.
         if simultaneous_unless == DepartureResume::ResolutionTail {
@@ -2181,6 +2264,10 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    resolution_cast_settlement,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     scoped_unless_poll,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -2257,6 +2344,7 @@ pub(crate) fn eliminate_players(
                 departed_seat_zone_choice,
                 departed_seat_optional_offer,
                 zone_choice_candidates,
+                resolution_cast_settlement,
                 staged_batch_settlement,
                 scoped_unless_poll,
                 token_unless_poll,
@@ -3965,6 +4053,12 @@ fn abandon_pending_zone_change_member_for_player_left(
 /// degrades to `entry.controller` (CR 113.8), so one predicate serves both
 /// steps.
 ///
+/// CR 601.2a: a spell that is still being cast is on the stack under its caster's
+/// control, but its card keeps its zone and its owner's control until the cast is
+/// finalized. Its entry goes when either of them leaves: with the caster
+/// (`stack_display_controller`), or with an owner whose card left in step 1. A
+/// survivor's card gets its normal look back in `abandon_pending_casts`.
+///
 /// CR 734: each removal is journaled under the departing player's OWN leave
 /// node, re-installed here around that player's sweep, so relocating the sweep
 /// out of `do_eliminate` does not re-attribute the removals to whatever rules
@@ -3984,11 +4078,10 @@ fn remove_stack_objects_controlled_by_leaving_players(
         // with the index it occupied at the moment IT was removed, so a replay
         // reproduces both the count and the surviving entries' relative order.
         let mut abandoned_spell_ids = Vec::new();
-        while let Some(idx) = state
-            .stack
-            .iter()
-            .position(|entry| super::stack::stack_object_controller(state, entry) == player)
-        {
+        while let Some(idx) = state.stack.iter().position(|entry| {
+            super::stack::stack_object_controller(state, entry) == player
+                || super::stack::stack_display_controller(state, entry) == player
+        }) {
             let removed = super::stack::remove_nonresolving_stack_entry_at(
                 state,
                 idx,
@@ -4003,6 +4096,7 @@ fn remove_stack_objects_controlled_by_leaving_players(
             }
         }
         abandon_pending_casts(state, player, &abandoned_spell_ids);
+        retire_resolution_cast_permissions(state, player);
 
         // CR 800.4a fourth step: a CARD-represented stack object is EXILED, not
         // merely un-stacked. A leaver-OWNED spell already left in step 1 (which

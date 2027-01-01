@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29 (numbered 1–31; 22 and 29 have no entries)
-- **Distinct cards implicated:** 4072
-- **Total card appearances across root causes:** 4099 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4071
+- **Total card appearances across root causes:** 4098 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -96,12 +96,12 @@ per-player target announcement.
 | 24 | Variable X / where-X count unbound (sentinel or unresolved Variable) | 28 | oracle_cost.rs / oracle_quantity.rs — allow QuantityExpr in count fields and bind trailing 'where X is' clauses |
 | 25 | Wrong / dropped effect duration | 16 | oracle_nom/duration.rs — add until-event / two-turn / permanent duration variants |
 | 26 | Delayed / future-phase trigger flattened to immediate effect | 18 | add-trigger: wrap future-phase effects in CreateDelayedTrigger |
-| 27 | Cross-target group / shared-quality constraint dropped | 8 | oracle_target.rs multi_target — add SameController/SameZone/DistinctNames/Parity constraints |
+| 27 | Cross-target group / shared-quality constraint dropped | 7 | oracle_target.rs multi_target — add SameController/SameZone/DistinctNames/Parity constraints |
 | 28 | Trigger/activation timing or ordinal restriction dropped | 10 | oracle_casting.rs scan_timing_restrictions + trigger constraint parsing |
 | 30 | Token/named-card name corrupted by normalization or overrun | 5 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The first **5** root causes cover 2129 of the 4099 card bullets below (≈ 51.9%); the first 10 cover 3047 (≈ 74.3%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The first **5** root causes cover 2129 of the 4098 card bullets below (≈ 52.0%); the first 10 cover 3047 (≈ 74.4%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
@@ -4487,7 +4487,7 @@ are outside the detector's class.
 
 </details>
 
-### 27. Cross-target group / shared-quality constraint dropped  (8 cards)
+### 27. Cross-target group / shared-quality constraint dropped  (7 cards)
 
 **Signature.** A multi-target group constraint ('from a single graveyard', 'with different names', same controller, parity) is not carried; the FilterProp/SharedQuality linkage is missing.
 
@@ -4496,7 +4496,6 @@ are outside the detector's class.
 <details><summary>Cards</summary>
 
 - Echoing Echo
-- Rain of Riches
 - Rashmi, Eternities Crafter
 - Soundwave, Superior Captain
 - Thanos, the Mad Titan
