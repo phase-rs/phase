@@ -4517,6 +4517,7 @@ impl ReflexiveGateParent {
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
@@ -9732,8 +9733,10 @@ fn strip_performed_action_this_way_clause(
         | PlayerFilter::OpponentDealtDamage { .. }
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::AllExcept { .. }
         | PlayerFilter::AnyOf { .. }
+        | PlayerFilter::AllOf { .. }
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
         | PlayerFilter::PerformedActionThisWay { .. }
@@ -12880,7 +12883,9 @@ fn parse_leading_command_return_destination(input: &str) -> OracleResult<'_, Ret
 /// damage and the assign step deadlocks (each chosen target must receive at
 /// least one). "Any number" always permits zero targets, even when the pool is
 /// fixed and positive (Stolen Goodies).
-fn multi_target_for_distribute_among(distribution_amount: &QuantityExpr) -> MultiTargetSpec {
+pub(super) fn multi_target_for_distribute_among(
+    distribution_amount: &QuantityExpr,
+) -> MultiTargetSpec {
     let (inner, _) = distribution_amount.peel_up_to();
     MultiTargetSpec::bounded_expr(QuantityExpr::Fixed { value: 0 }, inner.clone())
 }
@@ -13028,6 +13033,7 @@ pub(super) fn try_parse_distribute_damage(
     let untargeted = match distribute_kind {
         DistributionUnit::Damage => parse_untargeted_division_recipient(target_text),
         DistributionUnit::EvenSplitDamage
+        | DistributionUnit::Prevention
         | DistributionUnit::Counters(_)
         | DistributionUnit::Life => None,
     };
@@ -13167,75 +13173,57 @@ pub(super) fn try_parse_distribute_counters(lower: &str, text: &str) -> Option<P
     })
 }
 
-/// CR 601.2d + CR 615.7: Parse "prevent [qty] damage divided/distributed among [targets]"
-/// → Effect::PreventDamage with distribute flag. Called from the Prevent intercept arm
-/// in `lower_imperative_family_ast` before the standard prevent resolver.
+/// CR 601.2d: ", divided as you choose" printed after the recipients (Remedy).
+/// [`parse_division_marker`] reads the order that names them last.
+fn parse_trailing_division(i: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag(", divided as "),
+            verify(parse_division_chooser, Option::is_none),
+            opt(tag(".")),
+            eof,
+        ),
+    )
+    .parse(i)
+}
+
+/// CR 601.2d + CR 615.7: a counted prevention divided among its targets (Remedy).
+/// The ordinary prevention parser reads everything before the division; the amount
+/// caps the number of targets. A trailing "where X is" (Serra's Hymn, CR 107.3c) is
+/// only stripped here: `apply_where_x_ability_expression` binds it in both.
 pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectClause> {
     let lower = text.to_lowercase();
-    // Quick-reject: require a distribution marker before spending effort on parsing.
-    if !scan_contains_phrase(&lower, "distributed among")
-        && !scan_contains_phrase(&lower, "divided as you choose among")
-    {
-        return None;
-    }
-    // Parse "prevent " prefix via nom combinator.
-    let (after_prevent, _) = tag::<_, _, OracleError<'_>>("prevent ")
-        .parse(lower.as_str())
+    let clause = TextPair::new(text, &lower);
+    let clause = strip_terminal_where_x(clause).map_or(clause, |(head, _)| head);
+    let (_, undivided) = terminated(take_until(", divided as "), parse_trailing_division)
+        .parse(clause.lower)
         .ok()?;
-    // CR 615.7: strip the optional "the next "/"next " quantifier and parse the
-    // counted shield through the shared prevention-amount authority.
-    let (qty, rem) = super::imperative::parse_counted_prevention_quantity(after_prevent)?;
-    // CR 615.7: Require "damage" immediately after the quantity.
-    let (after_damage, _) = tag::<_, _, OracleError<'_>>("damage").parse(rem).ok()?;
+    let (undivided, _) = clause.split_at(undivided.len());
 
-    // Locate the distribution keyword using TextPair-style strip_after.
-    let tp = TextPair::new(text, &lower);
-    // Reconstruct byte offset into after_damage in the lower string.
-    let after_damage_offset = lower.len() - after_damage.len();
-    let (_, after_damage_tp) = tp.split_at(after_damage_offset);
-
-    let target_tp = after_damage_tp
-        .strip_after("divided as you choose among ")
-        .or_else(|| after_damage_tp.strip_after("distributed among "))?;
-    let target_text = target_tp.original.trim();
-
-    let (stripped_target, multi_target) =
-        strip_distribute_among_target_quantifier(target_text, &qty);
-    let (target, _) = parse_target(stripped_target);
-
-    // Convert the parsed QuantityExpr to PreventionAmount.
-    // CR 615.7: Fixed amounts use Next(n); dynamic amounts use amount_dynamic.
-    let (amount, amount_dynamic) = match &qty {
-        QuantityExpr::Fixed { value } => (PreventionAmount::Next(*value as u32), None),
-        _ => (PreventionAmount::All, Some(qty)),
+    let effect =
+        super::imperative::parse_prevent_effect_with_context(undivided.original, false, None);
+    let Effect::PreventDamage {
+        amount: PreventionAmount::Next(n),
+        amount_dynamic,
+        recipient_scope: EffectScope::Single,
+        ..
+    } = &effect
+    else {
+        return None;
     };
+    let pool = amount_dynamic.clone().unwrap_or(QuantityExpr::Fixed {
+        value: i32::try_from(*n).ok()?,
+    });
+    let mut multi_target = super::imperative::parse_prevent_recipient_count(undivided.original)?;
+    if multi_target.max.is_none() {
+        multi_target = multi_target_for_distribute_among(&pool);
+    }
 
-    Some(ParsedEffectClause {
-        history: Vec::new(),
-        damage_source_subject: None,
-        head_text: None,
-        optional_targeting: false,
-        unlowered_guard: None,
-        linked_exile_return: None,
-        effect: Effect::PreventDamage {
-            amount,
-            amount_dynamic,
-            target,
-            recipient_scope: EffectScope::Single,
-            scope: PreventionScope::AllDamage,
-            damage_source_filter: None,
-            prevention_duration: None,
-            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
-        },
-        duration: None,
-        sub_ability: None,
-        distribute: Some(DistributionUnit::Damage),
-        multi_target,
-        condition: None,
-        optional: false,
-        unless_pay: None,
-        entry_onset: ContinuousEffectOnset::WhenFollowed,
-    })
+    let mut clause = parsed_clause(effect);
+    clause.multi_target = Some(multi_target);
+    clause.distribute = Some(DistributionUnit::Prevention);
+    Some(clause)
 }
 
 /// CR 615.1a + CR 608.2c: Parse "prevent [amount] [combat] damage
@@ -13247,8 +13235,7 @@ pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectCla
 /// `SequentialSibling` — a recipient-scoped ("to") shield and a
 /// source-scoped-only ("by") shield with no recipient restriction. Called from
 /// the Prevent intercept arm in `lower_imperative_family_ast` BEFORE
-/// `try_parse_prevent_distribute` — mutually exclusive markers in the corpus
-/// (no card combines "distributed among" with "dealt to and dealt by").
+/// `try_parse_prevent_distribute`.
 /// Issue #1094 (Maze of Ith).
 pub(super) fn try_parse_bidirectional_prevent(
     text: &str,
@@ -19303,32 +19290,41 @@ mod tests {
 
     #[test]
     fn distribute_prevent_damage_fixed() {
-        // Gap 3: fixed-N prevent-divide
-        use crate::types::ability::PreventionAmount;
+        use crate::types::ability::{Duration, PreventionAmount};
         use crate::types::game_state_kinds::DistributionUnit;
-        let text =
-            "prevent the next 5 damage divided as you choose among any number of target creatures";
-        let clause = super::try_parse_prevent_distribute(text).expect("Gap 3 should parse");
-        assert!(matches!(clause.distribute, Some(DistributionUnit::Damage)));
-        assert!(clause.multi_target.is_some());
-        assert!(matches!(
-            clause.effect,
-            Effect::PreventDamage {
-                amount: PreventionAmount::Next(5),
-                ..
-            }
-        ));
+        let text = "prevent the next 5 damage that would be dealt this turn to any number of targets, divided as you choose.";
+        let clause =
+            super::try_parse_prevent_distribute(text).expect("Remedy's divided prevention");
+        assert_eq!(clause.distribute, Some(DistributionUnit::Prevention));
+        assert_eq!(clause.multi_target, Some(MultiTargetSpec::fixed(0, 5)));
+        assert!(
+            matches!(
+                clause.effect,
+                Effect::PreventDamage {
+                    amount: PreventionAmount::Next(5),
+                    amount_dynamic: None,
+                    target: TargetFilter::Any,
+                    recipient_scope: EffectScope::Single,
+                    prevention_duration: Some(Duration::UntilEndOfTurn),
+                    ..
+                }
+            ),
+            "got {:?}",
+            clause.effect
+        );
+        let redeem =
+            "prevent all damage that would be dealt this turn to up to two target creatures.";
+        assert!(super::try_parse_prevent_distribute(redeem).is_none());
     }
 
     /// CR 615 (issue #1094): the bidirectional interceptor must NOT claim a
-    /// "distributed among" clause — it lacks the "dealt to and dealt by"
+    /// divided prevention (Remedy) — it lacks the "dealt to and dealt by"
     /// marker, so `try_parse_bidirectional_prevent` returns `None` and the
     /// distribute path (tried next in the family arm) still owns it. Regression
     /// guard on the step-9 ordering.
     #[test]
     fn bidirectional_prevent_ignores_distribute_clause() {
-        let text =
-            "prevent the next 5 damage divided as you choose among any number of target creatures";
+        let text = "prevent the next 5 damage that would be dealt this turn to any number of targets, divided as you choose.";
         assert!(
             super::try_parse_bidirectional_prevent(text, true).is_none(),
             "distribute clause must not be claimed by the bidirectional interceptor"
