@@ -5690,6 +5690,7 @@ impl CountableMana {
     /// the board has only so much of, so whatever part of its cost is looked at, that part's
     /// units, each worth the most mana an ability makes of it, limit all activations together.
     /// The mana of one needed color, with the colors it is made from, is counted alone too.
+    #[expect(clippy::disallowed_methods, reason = "mana capacity search")]
     pub(super) fn may_cover(&self, state: &GameState, cost: &ManaCost) -> bool {
         use super::mana_payment::{shard_to_mana_type, ShardRequirement};
         let player = self.player;

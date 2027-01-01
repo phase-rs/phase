@@ -39360,7 +39360,7 @@ pub(super) fn are_interchangeable(state: &GameState, a: ObjectId, b: ObjectId) -
     let mut twin = other.clone();
     (twin.id, twin.card_id, twin.timestamp) = (one.id, one.card_id, one.timestamp);
     (twin.incarnation, twin.entry_group) = (one.incarnation, one.entry_group);
-    twin.trigger_base_set_instance = one.trigger_base_set_instance.clone();
+    twin.trigger_base_set_instance = one.trigger_base_set_instance;
     twin.entered_battlefield_turn = one.entered_battlefield_turn;
     twin.entered_via_ability_source = one.entered_via_ability_source;
     let mut used = (state.activated_abilities_this_turn.keys())
