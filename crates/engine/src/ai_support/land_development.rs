@@ -8,9 +8,11 @@ use crate::game::{
     },
     functioning_abilities::active_static_definitions_indexed,
     game_object::{GameObject, ObjectIncarnationRefExt},
+    mana_abilities::ManaActivationPurpose,
     mana_sources::{
-        activatable_mana_actions_for_player, mana_source_option_has_drawback,
-        resolved_mana_for_action, taps_for_mana_trigger_has_non_mana_effect,
+        board_has_mana_observer, mana_actions_where, mana_source_option_costs_only_tap,
+        mana_source_option_has_drawback, resolved_mana_for_action,
+        taps_for_mana_trigger_has_non_mana_effect,
     },
     replacement,
     static_abilities::land_allowance_reached,
@@ -63,8 +65,9 @@ pub struct LandPlayFacts {
 /// Engine-projected mana bundles, one per currently activatable entrant action.
 #[derive(Debug, PartialEq)]
 pub struct LandMana {
-    /// Unknown if a replacement of produced mana is active or even one
-    /// action's output cannot be read.
+    /// Unknown under a mana replacement, or if any action costs more than
+    /// a tap or has unreadable output. On boards with mana observers we
+    /// simulate the tap and require it to finish without pausing for a choice.
     pub all: Option<Vec<Vec<ManaType>>>,
     /// Readable bundles without an activation drawback or spending restriction.
     /// An active replacement of produced mana makes every output unknown.
@@ -114,6 +117,7 @@ pub struct LandAnalysisWork {
     pub payment_queries: u32,
     pub mana_scans: u32,
     pub output_reads: u32,
+    pub tap_simulations: u32,
 }
 
 /// Supply every issued action in order. A refusal or deadline discards all facts.
@@ -444,34 +448,74 @@ impl Forecast<'_> {
         }
         // CR 605.3a: use the actions available at this successor's priority.
         count(self.deadline, &mut self.work.mana_scans)?;
-        // CR 605.4a: triggered mana abilities resolve immediately after the
-        // activating ability. Use the payment planner's battlefield-wide check.
-        let every_tap_has_effects = taps_for_mana_trigger_has_non_mana_effect(state);
-        // CR 614.1a + CR 106.12b: a replacement can change the mana produced
-        // as the ability resolves. Use the payment planner's same conservative check.
-        let may_replace = replacement::produced_mana_may_be_replaced(state);
-        let mut all = (!may_replace).then(Vec::new);
+        // CR 106.12b: a replacement can change the mana as it is produced.
+        if replacement::produced_mana_may_be_replaced(state) {
+            return Some(Some(LandMana {
+                all: None,
+                free: vec![],
+            }));
+        }
+        let observed = board_has_mana_observer(state);
+        let every_tap_has_effects = observed && taps_for_mana_trigger_has_non_mana_effect(state);
+        let mut all = Some(Vec::new());
         let mut free = Vec::new();
-        for action in activatable_mana_actions_for_player(state, self.actor)
-            .into_iter()
-            .filter(|action| action.source_object() == Some(land))
-        {
+        let actor = self.actor;
+        for action in mana_actions_where(state, actor, ManaActivationPurpose::Planning, |object| {
+            object.id == land
+        }) {
             count(self.deadline, &mut self.work.output_reads)?;
-            if may_replace {
-                continue;
-            }
             let Some((option, units)) = resolved_mana_for_action(state, &action) else {
                 all = None;
                 continue;
             };
-            // CR 106.6: spending restrictions do not change the mana's type.
-            let bundle = units.iter().map(|unit| unit.mana_type).collect::<Vec<_>>();
+            // CR 602.1a + CR 602.2b + CR 601.2g: additional costs can require
+            // choices or leave mana from another source in the pool.
+            if !mana_source_option_costs_only_tap(state, &option) {
+                all = None;
+                continue;
+            }
+            // CR 106.6: check restrictions on the same units we count.
+            let (bundle, unrestricted) = if observed {
+                // CR 106.12a + CR 605.3b + CR 605.4a: let the tap and its
+                // triggered mana abilities finish before reading the pool.
+                count(self.deadline, &mut self.work.tap_simulations)?;
+                let mut probe = state.clone();
+                let result =
+                    apply_interaction_for_simulation(&mut probe, actor, actor, action.clone());
+                if !result.is_ok_and(|result| result.disposition.is_applied())
+                    || !matches!(probe.waiting_for, WaitingFor::Priority { player } if player == actor)
+                    || probe.withholds_priority()
+                {
+                    all = None;
+                    continue;
+                }
+                let seat = actor.0 as usize;
+                let existing: Vec<_> = state.players[seat]
+                    .mana_pool
+                    .slotted_units()
+                    .map(|(slot, _)| slot)
+                    .collect();
+                let mut bundle = Vec::new();
+                let mut unrestricted = true;
+                for (slot, unit) in probe.players[seat].mana_pool.slotted_units() {
+                    if existing.binary_search(&slot).is_err() {
+                        bundle.push(unit.color);
+                        unrestricted &= unit.restrictions.is_empty();
+                    }
+                }
+                (bundle, unrestricted)
+            } else {
+                (
+                    units.iter().map(|unit| unit.mana_type).collect(),
+                    units.iter().all(|unit| unit.restrictions.is_empty()),
+                )
+            };
             if let Some(rows) = &mut all {
                 rows.push(bundle.clone());
             }
             if !every_tap_has_effects
                 && !mana_source_option_has_drawback(state, &option)
-                && units.iter().all(|unit| unit.restrictions.is_empty())
+                && unrestricted
             {
                 free.push(bundle);
             }
