@@ -91,13 +91,9 @@ fn resolve_damage(r: &mut GameRunner, source: ObjectId, expected: &[Hit]) {
     assert_complete(r.state());
 }
 
-fn recipients(pair: [ObjectId; 2], opponents: [PlayerId; 2]) -> [TargetRef; 4] {
-    [
-        TargetRef::Player(opponents[0]),
-        TargetRef::Player(opponents[1]),
-        TargetRef::Object(pair[0]),
-        TargetRef::Object(pair[1]),
-    ]
+fn recipients(pair: [ObjectId; 2], opponents: &[PlayerId]) -> Vec<TargetRef> {
+    let players = opponents.iter().copied().map(TargetRef::Player);
+    players.chain(pair.map(TargetRef::Object)).collect()
 }
 
 // CR 603.3d + CR 608.2b: losing either target leaves the other
@@ -137,7 +133,7 @@ fn manticore_checks_each_target_independently() {
             &target_slots[0].legal_targets,
             &[body, m].map(TargetRef::Object),
         );
-        exact(&target_slots[1].legal_targets, &recipients(pair, [P1, P2]));
+        exact(&target_slots[1].legal_targets, &recipients(pair, &[P1, P2]));
         choose(&mut r, TargetRef::Object(body));
         let target = if walker {
             TargetRef::Object(pair[0])
@@ -236,7 +232,7 @@ fn reflect(
     source: ObjectId,
     pair: [ObjectId; 2],
     controller: PlayerId,
-    opponents: [PlayerId; 2],
+    opponents: &[PlayerId],
     target: TargetRef,
     amount: u32,
 ) {
@@ -252,10 +248,10 @@ fn reflect(
     assert_eq!(target_slots.len(), 1);
     assert!(!target_slots[0].optional);
     exact(&target_slots[0].legal_targets, &recipients(pair, opponents));
-    let before = [P0, P1, P2].map(|p| r.life(p));
+    let before: Vec<_> = r.state().players.iter().map(|p| (p.id, p.life)).collect();
     choose(r, target.clone());
     resolve_damage(r, source, &[(source, target.clone(), amount)]);
-    for (p, life) in [P0, P1, P2].into_iter().zip(before) {
+    for (p, life) in before {
         assert_eq!(
             r.life(p),
             life - if target == TargetRef::Player(p) {
@@ -344,7 +340,7 @@ fn wall_of_souls_reflects_only_combat_damage_to_itself() {
         } else {
             TargetRef::Player(P2)
         };
-        reflect(&mut r, wall, pair, P1, [P0, P2], target, power);
+        reflect(&mut r, wall, pair, P1, &[P0, P2], target, power);
     }
     let mut s = three();
     let wall = card(&mut s, P1, "Wall of Souls", Zone::Battlefield);
@@ -380,7 +376,79 @@ fn wall_of_souls_reflects_the_point_redirected_by_spirit_en_kor() {
         ],
     );
     assert_eq!((marked(&r, spirit), marked(&r, wall)), (1, 1));
-    reflect(&mut r, wall, pair, P1, [P0, P2], TargetRef::Player(P2), 1);
+    reflect(&mut r, wall, pair, P1, &[P0, P2], TargetRef::Player(P2), 1);
+}
+
+// CR 510.2 + CR 603.2c: the blocked attacker and the redirected point hit
+// the Wall in the same step, so it triggers once, for both.
+#[test]
+fn wall_of_souls_reflects_simultaneous_hits_from_two_sources_once() {
+    let mut s = table();
+    let giant = card(&mut s, P0, "Hill Giant", Zone::Battlefield);
+    let bear = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+    let wall = card(&mut s, P1, "Wall of Souls", Zone::Battlefield);
+    let spirit = card(&mut s, P1, "Spirit en-Kor", Zone::Battlefield);
+    let pair = walkers(&mut s);
+    let mut r = s.build();
+    attack(&mut r, &[giant, bear], P1);
+    r.declare_blockers(&[(wall, giant), (spirit, bear)])
+        .unwrap();
+    priority(&mut r, P1);
+    r.activate(spirit, 0).target_object(wall).resolve();
+    assert_complete(r.state());
+    damage_round(
+        &mut r,
+        true,
+        &[
+            (giant, TargetRef::Object(wall), 3),
+            (bear, TargetRef::Object(wall), 1),
+            (bear, TargetRef::Object(spirit), 1),
+            (spirit, TargetRef::Object(bear), 2),
+        ],
+    );
+    assert_eq!(zone(&r, wall), Zone::Graveyard);
+    reflect(&mut r, wall, pair, P1, &[P0], TargetRef::Player(P0), 4);
+}
+
+// CR 115.1d: "target opponent or planeswalker" leaves out a battle that
+// entered through its own spell, for its controller and for its protector.
+#[test]
+fn manticore_and_wall_of_souls_exclude_battles_from_their_damage_targets() {
+    let mut s = table();
+    let siege = card(&mut s, P0, "Invasion of Zendikar", Zone::Hand);
+    let m = card(&mut s, P0, "Manticore of the Gauntlet", Zone::Hand);
+    let giant = card(&mut s, P0, "Hill Giant", Zone::Battlefield);
+    let wall = card(&mut s, P1, "Wall of Souls", Zone::Battlefield);
+    let pair = walkers(&mut s);
+    let mut r = s.build();
+    r.cast(siege).resolve();
+    assert_complete(r.state());
+    let battle = &r.state().objects[&siege];
+    assert_eq!(
+        (battle.zone, battle.protector()),
+        (Zone::Battlefield, Some(P1))
+    );
+    assert_eq!(battle.defense(Reader::Outside), Some(3));
+    r.cast(m).commit();
+    round(&mut r);
+    let WaitingFor::TriggerTargetSelection {
+        player: P0,
+        target_slots,
+        ..
+    } = &r.state().waiting_for
+    else {
+        panic!("{:?}", r.state().waiting_for)
+    };
+    assert_eq!(target_slots.len(), 2);
+    exact(&target_slots[1].legal_targets, &recipients(pair, &[P1]));
+    choose(&mut r, TargetRef::Object(m));
+    choose(&mut r, TargetRef::Player(P1));
+    resolve_damage(&mut r, m, &[(m, TargetRef::Player(P1), 3)]);
+    attack(&mut r, &[giant], P1);
+    r.declare_blockers(&[(wall, giant)]).unwrap();
+    damage_round(&mut r, true, &[(giant, TargetRef::Object(wall), 3)]);
+    reflect(&mut r, wall, pair, P1, &[P0], TargetRef::Player(P0), 3);
+    assert_eq!(r.state().objects[&siege].defense(Reader::Outside), Some(3));
 }
 
 fn ping(r: &mut GameRunner, source: ObjectId, target: TargetRef) {
