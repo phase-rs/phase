@@ -1338,8 +1338,7 @@
     "actions": {
       "returnToMenu": "Powrót do menu",
       "returnToMenuLower": "Powrót do menu",
-      "concedeGame": "Poddaj grę",
-      "ok": "OK"
+      "concedeGame": "Poddaj grę"
     },
     "toasts": {
       "playerDisconnected": "{{name}} rozłączył się",
@@ -1360,9 +1359,6 @@
     "opponentDisconnected": {
       "title": "Przeciwnik rozłączony",
       "body": "Oczekiwanie na ponowne połączenie przeciwnika..."
-    },
-    "resumeReset": {
-      "message": "{{reason}} Rozpoczęto nową grę."
     },
     "playDraw": {
       "title": "Gra {{gameNumber}}: Wybierz zagrywanie lub dobieranie",
@@ -1593,8 +1589,10 @@
       "localSaveFailed": "Nie udało się zapisać bieżącej gry."
     },
     "resumeReset": {
-      "appUpdated": "Aplikacja została zaktualizowana, a zapisana gra jest niezgodna z nową wersją.",
-      "restoreFailed": "Nie udało się przywrócić zapisanej gry: {{error}}"
+      "restoreFailed": "Nie udało się przywrócić zapisanej gry: {{error}}",
+      "saveUnreadable": "Nie udało się odczytać zapisanej gry.",
+      "restoreUnavailable": "Nie udało się przywrócić zapisanej gry.",
+      "cardDataUnavailable": "Nie udało się wczytać danych kart potrzebnych do przywrócenia tej gry."
     },
     "notification": {
       "title": "Przeciwnik dołączył",
@@ -1775,6 +1773,10 @@
       "subtitleReveal": "Wybierz kartę do ujawnienia lub odmów",
       "subtitleChoose": "Wybierz kartę",
       "subtitleRevealAnyNumber": "Wybierz dowolną liczbę kart do ujawnienia",
+      "subtitleRevealCount_one": "Wybierz {{count}} kartę do ujawnienia",
+      "subtitleRevealCount_few": "Wybierz {{count}} karty do ujawnienia",
+      "subtitleRevealCount_many": "Wybierz {{count}} kart do ujawnienia",
+      "subtitleRevealCount_other": "Wybierz {{count}} karty do ujawnienia",
       "subtitleChooseCount": "Wybierz {{count}} kart"
     },
     "search": {
@@ -2333,7 +2335,9 @@
     "prototypeEyebrow": "Prototype",
     "prototypeNormalLabel": "Rzuć normalnie",
     "prototypeAltLabel": "Rzuć z Prototype",
-    "prototypeSubtitle": "Rzuć {{name}} normalnie lub zapłać jego koszt Prototype, aby rzucić go z mniejszą siłą, wytrzymałością i kolorem.",
+    "prototypeSubtitle": "Rzuć {{name}} normalnie lub rzuć go jako czar z Prototype, z mniejszym kosztem many, siłą i wytrzymałością oraz jego kolorem.",
+    "resolutionBaseManaCost": "Podstawowy koszt many:",
+    "resolutionTotalNote": "Zwiększenia i zmniejszenia kosztu mogą zmienić łączną kwotę, którą zapłacisz.",
     "spectacleEyebrow": "Spectacle",
     "spectacleNormalLabel": "Rzuć normalnie",
     "spectacleAltLabel": "Rzuć z Spectacle",
@@ -2749,6 +2753,7 @@
     "unitCounter": "znacznik {{counter}}",
     "unitDamage": "obrażeń",
     "unitLife": "życia",
+    "unitPrevention": "obrażeń do zapobieżenia",
     "title": "Rozdziel {{total}} {{unit}}",
     "subtitle": "Przydziel co najmniej 1 {{unit}} każdemu celowi. Pozostało: {{remaining}}",
     "subtitleAnyNumber": "Przydziel co najmniej 1 {{unit}} każdemu wybranemu, spośród dowolnej ich liczby. Pozostało: {{remaining}}"
@@ -2975,6 +2980,13 @@
       "lookAtTopPlayer_many": "Spójrz na {{count}} wierzchnich kart z biblioteki gracza {{player}}",
       "lookAtTopPlayer_other": "Spójrz na {{count}} wierzchnie karty z biblioteki gracza {{player}}"
     },
+    "searchQuestion": "Przeszukać twoją bibliotekę?",
+    "searchPlayerQuestion": "Przeszukać bibliotekę gracza {{player}}?",
+    "searchBasicQuestion": "Poszukać lądu podstawowego w twojej bibliotece?",
+    "searchBasicPlayerQuestion": "Poszukać lądu podstawowego w bibliotece gracza {{player}}?",
+    "search": "Przeszukaj twoją bibliotekę",
+    "searchPlayer": "Przeszukaj bibliotekę gracza {{player}}",
+    "dontSearch": "Nie szukaj",
     "shuffleQuestion": "Potasować twoją bibliotekę?",
     "shufflePlayerQuestion": "Potasować bibliotekę gracza {{player}}?",
     "keepOrder": "Zachowaj tę kolejność",
@@ -3233,6 +3245,17 @@
     "reportTitle": "Nieobsłużony WaitingFor: {{type}}",
     "reportWhatHappened": "**Co się stało**\n_opisz krótko, co robiłeś_\n\n**Diagnostyka**\n```\n{{diagnostic}}\n```"
   },
+  "auctionBid": {
+    "title": "Licytacja punktów życia",
+    "opening": "Wybierz swoją ofertę początkową",
+    "substitute": "Wybierz ofertę początkową w imieniu gracza {{player}}",
+    "high": "Najwyższa oferta: {{amount}} ({{player}})",
+    "outstanding": "Czekamy na odpowiedź: {{players}}",
+    "minimum": "Zaoferuj co najmniej {{min}}",
+    "cannotRaise": "Nie można przebić tej oferty.",
+    "bid": "Licytuj",
+    "decline": "Pasuj"
+  },
   "voteChoice": {
     "subjectName": "Gracz {{number}}",
     "titleLabel": "Oznacz gracza",
@@ -3433,6 +3456,8 @@
     "waitingFor": "Decyduje: <player/>",
     "waitingForReason": "Oczekiwanie na gracza: <player/> — {{reason}}",
     "reason": {
+      "openingBid": "wybór oferty początkowej",
+      "bidding": "licytacja (najwyższa oferta: {{amount}})",
       "declareAttackers": "wybór atakujących",
       "declareBlockers": "wybór blokujących",
       "assigningDamage": "przydzielanie obrażeń bojowych",
@@ -3449,6 +3474,8 @@
       "thinking": "decyzja"
     },
     "seat": {
+      "openingBid": "Wybór oferty początkowej",
+      "bidding": "Licytacja (najwyższa oferta: {{amount}})",
       "declareAttackers": "Atakowanie",
       "declareBlockers": "Blokowanie",
       "assigningDamage": "Przydzielanie obrażeń",

@@ -258,11 +258,13 @@
     "prototypeAltLabel": "以原型施放",
     "prototypeEyebrow": "原型",
     "prototypeNormalLabel": "正常施放",
-    "prototypeSubtitle": "正常施放{{name}}，或支付其原型费用，以它较小的力量、防御力和颜色施放。",
+    "prototypeSubtitle": "正常施放{{name}}，或将其作为原型咒语施放，使用较小的法术力费用、力量和防御力，并具有相应的颜色。",
     "prowlAltLabel": "以伺机施放",
     "prowlEyebrow": "伺机",
     "prowlNormalLabel": "正常施放",
     "prowlSubtitle": "正常施放{{name}}，或支付其伺机费用（因本回合中有符合条件的生物对牌手造成战斗伤害而可用）。",
+    "resolutionBaseManaCost": "基础法术力费用：",
+    "resolutionTotalNote": "费用增加或减少可能会改变你支付的总费用。",
     "spectacleAltLabel": "以揭幕施放",
     "spectacleEyebrow": "揭幕",
     "spectacleNormalLabel": "正常施放",
@@ -1011,6 +1013,10 @@
       "subtitleChooseCount": "选择{{count}}张牌",
       "subtitleReveal": "选择一张牌展示，或拒绝",
       "subtitleRevealAnyNumber": "选择任意数量的牌展示",
+      "subtitleRevealCount_one": "选择{{count}}张牌展示",
+      "subtitleRevealCount_few": "选择{{count}}张牌展示",
+      "subtitleRevealCount_many": "选择{{count}}张牌展示",
+      "subtitleRevealCount_other": "选择{{count}}张牌展示",
       "titleOpponentHand": "对手的手牌",
       "titleReveal": "从手牌展示"
     },
@@ -1645,7 +1651,8 @@
     "title": "分配{{total}}{{unit}}",
     "unitCounter": "个{{counter}}指示物",
     "unitDamage": "点伤害",
-    "unitLife": "点生命"
+    "unitLife": "点生命",
+    "unitPrevention": "点伤害防止"
   },
   "dungeonChoice": {
     "roomSubtitle": "在{{name}}中前进",
@@ -1727,7 +1734,6 @@
     },
     "actions": {
       "concedeGame": "认输",
-      "ok": "确定",
       "returnToMenu": "返回菜单",
       "returnToMenuLower": "返回菜单"
     },
@@ -1915,9 +1921,6 @@
       "bannerWithMax": "正在重连…（第 {{attempt}}/{{maxAttempts}} 次尝试）",
       "connectionLost": "连接已断开"
     },
-    "resumeReset": {
-      "message": "{{reason}}已开始新的一局游戏。"
-    },
     "sandbox": {
       "banner": "沙盒模式 —— 已启用调试操作",
       "bannerAria": "沙盒模式横幅"
@@ -1973,8 +1976,10 @@
     },
     "passwordPrompt": "此房间需要密码：",
     "resumeReset": {
-      "appUpdated": "应用已更新，你保存的游戏与新版本不兼容。",
-      "restoreFailed": "无法恢复保存的游戏：{{error}}"
+      "restoreFailed": "无法恢复保存的游戏：{{error}}",
+      "saveUnreadable": "无法读取游戏存档。",
+      "restoreUnavailable": "无法恢复游戏存档。",
+      "cardDataUnavailable": "无法加载恢复此游戏所需的卡牌数据。"
     },
     "toasts": {
       "connectionFailed": "连接失败。请在设置中重试或更改服务器。",
@@ -2680,6 +2685,13 @@
       "lookAtTopPlayer_many": "检视{{player}}牌库顶的{{count}}张牌",
       "lookAtTopPlayer_other": "检视{{player}}牌库顶的{{count}}张牌"
     },
+    "searchQuestion": "搜寻你的牌库吗？",
+    "searchPlayerQuestion": "搜寻{{player}}的牌库吗？",
+    "searchBasicQuestion": "从你的牌库中搜寻一张基本地吗？",
+    "searchBasicPlayerQuestion": "从{{player}}的牌库中搜寻一张基本地吗？",
+    "search": "搜寻你的牌库",
+    "searchPlayer": "搜寻{{player}}的牌库",
+    "dontSearch": "不搜寻",
     "shuffleQuestion": "洗你的牌库吗？",
     "shufflePlayerQuestion": "洗{{player}}的牌库吗？",
     "keepOrder": "保留此顺序",
@@ -3249,6 +3261,8 @@
   },
   "status": {
     "reason": {
+      "openingBid": "正在选择起拍价",
+      "bidding": "正在出价（最高价：{{amount}}）",
       "assigningDamage": "分配战斗伤害",
       "choosingTargets": "选择目标",
       "declareAttackers": "宣告攻击者",
@@ -3265,6 +3279,8 @@
       "thinking": "决策中"
     },
     "seat": {
+      "openingBid": "正在选择起拍价",
+      "bidding": "正在出价（最高价：{{amount}}）",
       "assigningDamage": "分配伤害",
       "choosingTargets": "选择目标",
       "declareAttackers": "宣告攻击者",
@@ -3400,6 +3416,17 @@
     "reportTitle": "未处理的 WaitingFor：{{type}}",
     "reportWhatHappened": "**发生了什么**\n_简要描述你当时在做什么_\n\n**诊断信息**\n```\n{{diagnostic}}\n```",
     "title": "需要你操作，但界面缺失"
+  },
+  "auctionBid": {
+    "title": "生命竞拍",
+    "opening": "选择你的起拍价",
+    "substitute": "为{{player}}选择起拍价",
+    "high": "最高出价：{{amount}}（{{player}}）",
+    "outstanding": "仍需回应：{{players}}",
+    "minimum": "出价至少为{{min}}",
+    "cannotRaise": "无法再加价。",
+    "bid": "出价",
+    "decline": "放弃加价"
   },
   "voteChoice": {
     "subjectName": "牌手 {{number}}",

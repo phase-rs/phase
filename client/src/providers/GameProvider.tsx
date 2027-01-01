@@ -14,6 +14,7 @@ import {
   type PersistedGameState,
 } from "../adapter/types";
 import { AdapterError, AdapterErrorCode } from "../adapter/types";
+import { CardDatabaseUnavailable, EngineRestoreRefusal } from "../adapter/restore-refusal";
 import { P2PHostAdapter, P2PGuestAdapter } from "../adapter/p2p-adapter";
 import type { P2PAdapterEvent } from "../adapter/p2p-adapter";
 import { WasmAdapter, getSharedAdapter } from "../adapter/wasm-adapter";
@@ -77,7 +78,6 @@ import {
 } from "../services/deckSubmission";
 import { formatSuppliesDeck } from "../data/formatRegistry";
 import { emptySeatDeck, pileSeatDeck, pileSourceFromParam, type PileSource } from "../services/pileSource";
-import { consumeRecentAutoUpdateMarker } from "../pwa/updateMarker";
 import { inspectActiveQuickDraftLifecycle, loadDraftRun } from "../services/quickDraftPersistence";
 import {
   CheckpointHistoryUnavailable,
@@ -109,7 +109,6 @@ import {
   clearGame,
   clearActiveGame,
   loadActiveGame,
-  loadGame,
   hasLocalInstallation,
   retireLocalInstallation,
   nextGameSessionGeneration,
@@ -897,7 +896,7 @@ export interface GameProviderProps {
   serverUrl?: string;
   /** The saved-deck name the host picked as a `HostPile` format's pile; absent = the default pile. */
   pile?: string;
-  /** Only the Start Match push that allocated this ID, never reload or Back. */
+  /** Only an explicit fresh local/AI launch push that allocated this ID, never reload or Back. */
   freshAiLaunch?: boolean;
   launchDeck?: LaunchDeckSnapshot;
   /** The AI seats this game was launched with, used when its resume pointer could not be stored. */
@@ -912,9 +911,9 @@ export interface GameProviderProps {
    *  cEDH table — lets callers show a typed modal rather than matching by
    *  string substring on the error message. */
   onNoDeck?: (reason?: string, bracketViolation?: boolean) => void;
+  /** Called when a saved game's resume fails and the user should be sent back to setup. */
+  onResumeFailed?: (reason: string) => void;
   onDraftMatchReturn?: (outcome: DraftMatchPodReturn) => void;
-  /** Called when a saved game could not be resumed and a fresh game was started instead. */
-  onResumeReset?: (reason: string) => void;
   children: ReactNode;
 }
 
@@ -942,8 +941,8 @@ export function GameProvider({
   onReady,
   onCardDataMissing,
   onNoDeck,
+  onResumeFailed,
   onDraftMatchReturn,
-  onResumeReset,
   children,
 }: GameProviderProps) {
   const { t } = useTranslation(["game", "common", "draft", "multiplayer"]);
@@ -962,8 +961,8 @@ export function GameProvider({
   const onReadyRef = useRef(onReady);
   const onCardDataMissingRef = useRef(onCardDataMissing);
   const onNoDeckRef = useRef(onNoDeck);
+  const onResumeFailedRef = useRef(onResumeFailed);
   const onDraftMatchReturnRef = useRef(onDraftMatchReturn);
-  const onResumeResetRef = useRef(onResumeReset);
   // `t` is referenced inside the game-setup effect. Keep it in a ref (like the
   // callback props above) so the effect dep array stays free of it — a language
   // switch must not re-run the heavy initGame/resumeGame pipeline.
@@ -974,8 +973,8 @@ export function GameProvider({
   onReadyRef.current = onReady;
   onCardDataMissingRef.current = onCardDataMissing;
   onNoDeckRef.current = onNoDeck;
+  onResumeFailedRef.current = onResumeFailed;
   onDraftMatchReturnRef.current = onDraftMatchReturn;
-  onResumeResetRef.current = onResumeReset;
   tRef.current = t;
 
   useEffect(() => {
@@ -2018,13 +2017,13 @@ export function GameProvider({
       return list;
     };
 
-    // AI or local mode — async setup (loadGame is async due to IndexedDB)
+    // AI or local mode — async setup (saved games are read from IndexedDB)
     //
     // Uses the shared singleton adapter so the WASM worker (and its V8 TurboFan-
     // optimized code, card database, and AI worker pool) persist across game sessions.
     // On cleanup, we clear the WASM game state but keep the worker alive.
     const localSetup: LocalGameSetup = {};
-    const fresh = freshAiLaunch && mode === "ai" && source !== "draft" && consumedLaunch.current !== gameId;
+    const fresh = freshAiLaunch && (mode === "ai" || mode === "local") && source !== "draft" && consumedLaunch.current !== gameId;
     const start = async (setup: () => Promise<void>) => {
       if (fresh) {
         // Let StrictMode retire its throwaway effect before claiming the ID.
@@ -2034,6 +2033,19 @@ export function GameProvider({
         consumedLaunch.current = gameId;
       }
       await setup();
+    };
+    const reportLocalResumeError = (error: unknown, fallback: "saveUnreadable" | "restoreUnavailable") => {
+      if (cancelled) return;
+      if (error instanceof GameDiscarded) return onNoDeckRef.current?.();
+      const translate = tRef.current;
+      onResumeFailedRef.current?.(
+        error instanceof CheckpointHistoryUnavailable ? translate("gameProvider.toasts.turnHistoryUnavailable")
+          : error instanceof CardDatabaseUnavailable ? translate("gameProvider.resumeReset.cardDataUnavailable")
+          : error instanceof EngineRestoreRefusal || (error instanceof AdapterError
+            && (error.code === AdapterErrorCode.ENGINE_OCCUPIED || error.code === AdapterErrorCode.RESTORE_INCOMPATIBLE))
+            ? translate("gameProvider.resumeReset.restoreFailed", { error: error.message })
+            : translate(`gameProvider.resumeReset.${fallback}`),
+      );
     };
     const setupLocal = async (preparedDeckList?: DeckListPayload, verifiedSave?: PersistedGameState) => {
       if (cancelled) return;
@@ -2136,10 +2148,18 @@ export function GameProvider({
       let draftDeckRaw: string | null = null;
       let savedState;
       try {
-        savedState = verifiedSave ?? (fresh ? null : await (soloDraft ? loadGameStrict(gameId) : loadGame(gameId)));
+        savedState = verifiedSave ?? (fresh ? null : await loadGameStrict(gameId));
       } catch (error) {
-        if (cancelled) return;
-        reportLocalSetupError(error);
+        if (soloDraft) reportLocalSetupError(error);
+        else {
+          // A resume this one superseded may have installed its game and skipped its cleanup.
+          if (!cancelled) {
+            void adapter.resetGameState().catch((resetError: unknown) => {
+              console.warn("Could not clear the unpublished saved game", resetError);
+            });
+          }
+          reportLocalResumeError(error, "saveUnreadable");
+        }
         return;
       }
       if (cancelled) return;
@@ -2232,72 +2252,10 @@ export function GameProvider({
           });
           controller.start();
           audioManager.setContext("battlefield");
-        } catch (err) {
+        } catch (error) {
           if (cancelled) return;
-          if (err instanceof CheckpointHistoryUnavailable || err instanceof GameDiscarded) {
-            reportLocalSetupError(err);
-            return;
-          }
-          if (err instanceof AdapterError && err.code === AdapterErrorCode.ENGINE_OCCUPIED) {
-            // An occupied engine has not inspected the save. Keep it and its
-            // checkpoints intact so the same URL can resume after host exit.
-            onNoDeckRef.current?.(err.message);
-            return;
-          }
-          if (err instanceof AdapterError && err.code === AdapterErrorCode.RESTORE_INCOMPATIBLE) {
-            // The save is intact, but this version cannot continue it. Deleting
-            // it is the player's decision, so keep it and its checkpoints and
-            // show the engine's explanation.
-            onNoDeckRef.current?.(err.message);
-            return;
-          }
-          console.warn("Failed to resume saved game, starting fresh:", err);
-          const wasAutoUpdate = consumeRecentAutoUpdateMarker();
-          const reason = wasAutoUpdate
-            ? tRef.current("gameProvider.resumeReset.appUpdated")
-            : tRef.current("gameProvider.resumeReset.restoreFailed", {
-                error: err instanceof Error ? err.message : String(err),
-              });
-          onResumeResetRef.current?.(reason);
-          clearGame(gameId);
-          if (!localSelection.parsedDeck && !suppliesDeck && !randomPlayerDeck) {
-            onNoDeckRef.current?.();
-            return;
-          }
-          let deckList: DeckListPayload;
-          try {
-            deckList = preparedDeckList ?? await buildLocalDeckList();
-          } catch (deckErr) {
-            onNoDeckRef.current?.(deckErr instanceof Error ? deckErr.message : String(deckErr));
-            return;
-          }
-          if (cancelled) return;
-          try {
-            const outcome = await initGame(gameId, adapter, deckList, initFormatConfig, playerCount, matchConfig, firstPlayer, "best-effort", localSetup);
-            if (cancelled || outcome !== "installed") return;
-            if (!adapter.cardDbLoaded) {
-              onCardDataMissingRef.current?.();
-            }
-            controller = createGameLoopController({
-              mode: mode === "local" ? "local" : "ai",
-              difficulty,
-              aiSeats: resolveAiSeatBindings(gameId, playerCount, difficulty, launchAiSeats),
-              playerCount,
-            });
-            controller.start();
-            audioManager.setContext("battlefield");
-          } catch (initErr) {
-            console.error("Deck validation failed:", initErr);
-            if (!cancelled) {
-              const isBracketViolation =
-                initErr instanceof AdapterError &&
-                initErr.code === AdapterErrorCode.BRACKET_VIOLATION;
-              onNoDeckRef.current?.(
-                initErr instanceof Error ? initErr.message : String(initErr),
-                isBracketViolation,
-              );
-            }
-          }
+          console.warn("Failed to resume saved game:", error);
+          reportLocalResumeError(error, "restoreUnavailable");
         }
         return;
       }
@@ -2467,9 +2425,7 @@ export function GameProvider({
             try {
               saved = await loadGameStrict(gameId);
             } catch (error) {
-              if (cancelled) return;
-              if (error instanceof GameDiscarded) return onNoDeckRef.current?.();
-              onNoDeckRef.current?.(error instanceof Error ? error.message : String(error));
+              reportLocalResumeError(error, "saveUnreadable");
               return;
             }
           }

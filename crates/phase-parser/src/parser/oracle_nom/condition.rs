@@ -3478,6 +3478,21 @@ fn parse_has_counters_axes(
     Ok((rest, (subject, counters, minimum, maximum)))
 }
 
+/// CR 122.1: "it has N [kind] counters on it", as (kind, minimum, maximum). Only the bare
+/// pronoun matches: `~` and "that creature" name other objects.
+pub(crate) fn parse_it_has_counters(
+    input: &str,
+) -> OracleResult<'_, (CounterMatch, u32, Option<u32>)> {
+    map_opt(
+        parse_has_counters_axes,
+        |(subject, counters, minimum, maximum)| {
+            matches!(subject, CounterConditionSubject::RecipientPronoun)
+                .then_some((counters, minimum, maximum))
+        },
+    )
+    .parse(input)
+}
+
 /// CR 122.1 + CR 608.2c: identifies only a leading `if it has … counter on it,`
 /// condition. The generic counter-condition parser resolves bare `it` to the
 /// source by default; effect-chain parsing uses this narrow lexical fact to
@@ -3487,9 +3502,9 @@ fn parse_has_counters_axes(
 pub(crate) fn is_leading_if_bare_recipient_counter_condition(input: &str) -> bool {
     let lower = input.to_lowercase();
     nom_on_lower(input, &lower, |i| {
-        terminated(preceded(tag("if "), parse_has_counters_axes), tag(",")).parse(i)
+        terminated(preceded(tag("if "), parse_it_has_counters), tag(",")).parse(i)
     })
-    .is_some_and(|((subject, ..), _)| matches!(subject, CounterConditionSubject::RecipientPronoun))
+    .is_some()
 }
 
 /// Subject axis for counter-has conditions. Accepts the canonical
@@ -5183,24 +5198,37 @@ fn parse_they_possess_count_ge(input: &str) -> OracleResult<'_, StaticCondition>
 /// plus the life-total suffix family ("N or less life" / "N or more life")
 /// used by Ezio Auditore da Firenze's combat-damage trigger. Graveyard
 /// variants will compose in here as more cards exercise them.
+///
+/// The subject may also be "[the] defending player" (CR 508.5), rechecked on
+/// resolution under CR 603.4.
 fn parse_that_player_has_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
     // CR 115.1 + CR 603.4: "that/target player/opponent has" decomposes the
     // reference axis ("that" vs. "target") from the subject noun
     // ("player" vs. "opponent"). "That" binds to the scoped event/iteration
     // player; "target" binds to the first player target of the ability.
+    // CR 508.5: "[the] defending player has" binds to the source attacker's
+    // live attack relation.
     let (rest, player) = alt((
-        value(
-            PlayerScope::ScopedPlayer,
+        preceded(
             tag::<_, _, OracleError<'_>>("that "),
+            value(
+                PlayerScope::ScopedPlayer,
+                alt((tag("player "), tag("opponent "))),
+            ),
         ),
-        value(PlayerScope::Target, tag::<_, _, OracleError<'_>>("target ")),
+        preceded(
+            tag("target "),
+            value(PlayerScope::Target, alt((tag("player "), tag("opponent ")))),
+        ),
+        value(
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            (opt(tag("the ")), tag("defending player ")),
+        ),
     ))
     .parse(input)?;
-    let (rest, _) = alt((
-        tag::<_, _, OracleError<'_>>("player has "),
-        tag::<_, _, OracleError<'_>>("opponent has "),
-    ))
-    .parse(rest)?;
+    let (rest, _) = tag::<_, _, OracleError<'_>>("has ").parse(rest)?;
 
     if let Some((rest, cond)) = parse_hand_size_predicate(rest, player.clone()) {
         return Ok((rest, cond));
@@ -7767,6 +7795,26 @@ fn parse_offered_card_mana_value_comparison(input: &str) -> OracleResult<'_, Sta
             rhs,
         },
     ))
+}
+
+/// CR 107.3a + CR 107.3i: "X is/was N or more/greater/less/fewer", asked about the
+/// value announced for the object's own X. "Was" (Delve too Deep) asks the same
+/// question as "is": X keeps its announced value while the spell is on the stack.
+///
+/// Deliberately not an arm of `parse_inner_condition`: whether X is the X of the
+/// object's own cost depends on the ability it is printed in (CR 107.3f), so each
+/// caller that knows it is opts in.
+pub(crate) fn parse_announced_x_threshold(input: &str) -> OracleResult<'_, (Comparator, u32)> {
+    let (rest, _) = alt((tag("x is "), tag("x was "))).parse(input)?;
+    let (rest, amount) = parse_number(rest)?;
+    let (rest, comparator) = alt((
+        value(Comparator::GE, tag(" or more")),
+        value(Comparator::LE, tag(" or less")),
+        value(Comparator::GE, tag(" or greater")),
+        value(Comparator::LE, tag(" or fewer")),
+    ))
+    .parse(rest)?;
+    Ok((rest, (comparator, amount)))
 }
 
 fn parse_quantity_quantity_comparison(input: &str) -> OracleResult<'_, StaticCondition> {
@@ -15977,6 +16025,40 @@ mod tests {
             }
             _ => panic!("expected QuantityComparison"),
         }
+    }
+
+    /// CR 508.5 + CR 603.4: "defending player has", with and without "the".
+    #[test]
+    fn test_parse_condition_defending_player_has_more_cards() {
+        for text in [
+            "if defending player has more cards in hand than you",
+            "if the defending player has more cards in hand than you",
+        ] {
+            let (rest, c) = parse_condition(text).unwrap();
+            assert_eq!(rest, "", "{text}");
+            let StaticCondition::QuantityComparison {
+                lhs, comparator, ..
+            } = c
+            else {
+                panic!("expected QuantityComparison, got {c:?}");
+            };
+            assert_eq!(
+                lhs,
+                QuantityExpr::Ref {
+                    qty: QuantityRef::HandSize {
+                        player: PlayerScope::DefendingPlayer {
+                            reading: AttackRelationReading::Current,
+                        },
+                    },
+                },
+            );
+            assert_eq!(comparator, Comparator::GT);
+        }
+        // "no cards with ..." is a different predicate and stays unparsed.
+        assert!(!matches!(
+            parse_condition("if defending player has no cards with the chosen name in their hand"),
+            Ok(("", _))
+        ));
     }
 
     /// CR 603.2b + CR 603.4 + CR 102.1: "if that player has no cards in hand" — the

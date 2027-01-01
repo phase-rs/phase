@@ -19,7 +19,7 @@ import {
   type DraftPeerSession,
 } from "../network/draftPeerSession";
 import { submitDeckList } from "../services/deckSubmission";
-import { parseRoomCode, type BufferedGuestFrame } from "../network/connection";
+import { parseRoomCode, peerIdForRoom, type BufferedGuestFrame } from "../network/connection";
 import type { TransportConnection, TransportPeer } from "../network/transport";
 import {
   deckPayloadFingerprint,
@@ -29,6 +29,8 @@ import {
   ownerArtRows,
   DRAFT_PROTOCOL_VERSION,
   DraftPauseReason,
+  FIFO_UNSUPPORTED_BY_RUNTIME,
+  isDraftFifoMessage,
 } from "../network/draftProtocol";
 import type {
   AcceptedDraftDeckOwner,
@@ -41,7 +43,9 @@ import type {
   DraftMatchLaunch,
   DraftMatchSettlement,
   DraftRoomBinding,
+  DraftFifoMessage,
   DraftP2PMessage,
+  DraftReceivedMessage,
   DraftReconnectRejectionKind,
 } from "../network/draftProtocol";
 import type { DeckCardCount, DeckPrinting, MatchConfig, MatchScore } from "./types";
@@ -50,6 +54,7 @@ import {
   clearOwnedDraftHostSession,
   isDraftRoomLaunchForSeat,
   releaseDraftHostSession,
+  releaseDraftHostSessionAfterSave,
   saveDraftHostSession,
   saveOwnedDraftHostSession,
   type DraftHostSessionOwner,
@@ -301,6 +306,12 @@ interface GuestLandSuggestionReservation {
   readonly requestId: string;
 }
 
+/**
+ * How the end of a draft came out: its record `deleted`; `kept`, because every
+ * try to delete it failed; or `takenOver` by another tab, which it now belongs to.
+ */
+export type DraftHostTerminalOutcome = "deleted" | "kept" | "takenOver";
+
 export type DraftHostEvent =
   | { type: "seatJoined"; seatIndex: number; displayName: string }
   | { type: "seatReconnected"; seatIndex: number }
@@ -384,7 +395,7 @@ type OwedPublication =
   | { kind: "views"; epoch: number; recipients: Map<number, string | null> }
   | { kind: "lobby"; epoch: number }
   | { kind: "pause"; epoch: number }
-  | { kind: "graceExpired"; epoch: number; seat: number; token: string | null }
+  | { kind: "graceExpired"; epoch: number; seat: number; token: string | null; reduced: boolean }
   | {
       kind: "kick";
       epoch: number;
@@ -436,6 +447,7 @@ type SeatMessage = Extract<
       | "draft_bo3_game_start"
       | "draft_bo3_intergame_authorized"
       | "draft_bo3_score_update"
+      | "draft_paused"
       | "draft_error";
   }
 >;
@@ -516,6 +528,8 @@ function owedSeatMessageKey(msg: SeatMessage): string | null {
       return `matchStart:${msg.launch.matchId}`;
     case "draft_bo3_score_update":
       return `score:${msg.matchId}`;
+    case "draft_paused":
+      return "pause";
     case "draft_error":
     case "draft_commander_launch":
       return null;
@@ -958,6 +972,13 @@ export class P2PDraftHost {
     { session: DraftPeerSession; token: string | undefined }
   >();
   private terminalOwner: DraftHostSessionOwner | null = null;
+  private terminalRetryStep = 0;
+  private terminalRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private settleTerminalOutcome!: (outcome: DraftHostTerminalOutcome) => void;
+  /** How this draft's end came out, once no try can change it any more. A try that fails and is made again settles nothing. */
+  readonly terminalOutcome = new Promise<DraftHostTerminalOutcome>((resolve) => {
+    this.settleTerminalOutcome = resolve;
+  });
 
   /**
    * The engine-owned per-kind axes, fetched once in `initialize()`. Snapshotted
@@ -1036,6 +1057,12 @@ export class P2PDraftHost {
   /** Durable state of the current host result until committed or rolled back. */
   private resultState: HostResultState = { kind: "clean", generation: 0 };
   private resultGeneration = 0;
+  /**
+   * The result generation at which a heal pass last failed. A flush that finds
+   * nothing newer to save does not ask for the pass again, so a failing pass and
+   * a failing drain cannot keep requesting each other.
+   */
+  private failedHealGeneration: number | null = null;
   private pendingPersistRequests = 0;
   private ownedReducerCount = 0;
   private pickTimerExpired = false;
@@ -1104,6 +1131,18 @@ export class P2PDraftHost {
   private cardDatabaseLoaded = false;
   private draftSettings: MultiplayerDraftSettings | undefined;
   private static readonly BACKUP_INTERVAL_PICKS = 5;
+  /** Long enough for a full snapshot on a slow uplink; the requests are best-effort. */
+  private static readonly BACKUP_REQUEST_TIMEOUT_MS = 30_000;
+  /** The upload in flight and the one waiting behind it; it never rejects. */
+  private backupUploads: Promise<void> = Promise.resolve();
+  /** The snapshot of the waiting upload; a newer one takes its place. */
+  private waitingBackup: PersistedDraftHostSession | null = null;
+  /** Set once the backup's delete was first asked for. No upload is sent from then on, whatever came of the delete. */
+  private backupEnded = false;
+  /** The backup delete that is open or succeeded, shared by everything that ends the draft. It never rejects. */
+  private backupDelete: Promise<void> | null = null;
+  /** The id the room is registered under. The peer has none while it reconnects, or once it is destroyed. */
+  private readonly hostPeerId: string;
 
   constructor(
     private readonly hostPeer: TransportPeer,
@@ -1125,6 +1164,7 @@ export class P2PDraftHost {
     if (persistenceId && (!roomCode || parseRoomCode(roomCode) !== roomCode)) {
       throw new Error("Persistent draft hosts require a canonical room code");
     }
+    this.hostPeerId = roomCode ? peerIdForRoom(roomCode) : hostPeer.id;
     // Host is always seat 0
     this.seatNames.set(0, hostDisplayName);
     this.activePodSize = podSize;
@@ -1146,13 +1186,17 @@ export class P2PDraftHost {
     return acceptedDeckOwner ? { acceptedDeckOwner } : {};
   }
 
-  private assertActiveReadAccess(allowClosingMutation = false): void {
+  private assertInstallationHeld(): void {
     if (this.lifecycle === "retired") {
       throw new Error("Stale draft host installation");
     }
     if (this.lifecycle === "blocked") {
       throw new Error("Blocked draft host installation");
     }
+  }
+
+  private assertActiveReadAccess(allowClosingMutation = false): void {
+    this.assertInstallationHeld();
     if (this.resultState.kind === "blocked") {
       throw new Error(this.resultState.reason);
     }
@@ -1440,7 +1484,7 @@ export class P2PDraftHost {
   private admittedLobbyView(): DraftPlayerView {
     // Enforce the guest wire contract before any admission or publication so an
     // invalid saved lobby can never be accepted and then dropped by peers.
-    return normalizeDraftPlayerView(this.admitHostView(this.buildLobbyView()));
+    return normalizeDraftPlayerView(this.admitHostView(this.buildLobbyView()), "LegacyBarrier");
   }
 
   /**
@@ -1598,15 +1642,22 @@ export class P2PDraftHost {
   }
 
   async captureInstallation(lease: DraftEngineOperationLease): Promise<void> {
-    if (!this.canResumeInstallation) {
-      throw new Error("Draft host is not quiesced for capture");
-    }
+    // Checked again before the save: a host ended meanwhile may have issued, or
+    // be about to issue, the delete of its record, and a save behind that delete
+    // would bring the record back.
+    const assertCapturable = () => {
+      if (!this.canResumeInstallation) {
+        throw new Error("Draft host is not quiesced for capture");
+      }
+    };
+    assertCapturable();
     const previousAdapter = this.adapter;
     this.adapter = DraftAdapter.forLease(lease, this.boundAdapter);
     try {
       await this.flushPendingResult();
       if (this.persistenceId) {
         const json = this.draftStarted ? await this.adapter.exportSession() : null;
+        assertCapturable();
         try {
           await this.saveOwnedSnapshot(this.buildPersistedSnapshot(json));
         } catch (error) {
@@ -1796,10 +1847,7 @@ export class P2PDraftHost {
     this.clearOwedPublications();
     this.guestLandSuggestionReservations.clear();
     this.closePreparedConnections();
-    if (this.storage?.type === "owned" && this.storage.owner !== this.terminalOwner) {
-      releaseDraftHostSession(this.storage.owner);
-    }
-    this.storage = null;
+    this.releaseInstalledStorage();
   }
 
   blockInstallation(): void {
@@ -1812,10 +1860,7 @@ export class P2PDraftHost {
     this.clearOwedPublications();
     this.guestLandSuggestionReservations.clear();
     this.closePreparedConnections();
-    if (this.storage?.type === "owned" && this.storage.owner !== this.terminalOwner) {
-      releaseDraftHostSession(this.storage.owner);
-    }
-    this.storage = null;
+    this.releaseInstalledStorage();
   }
 
   private subscribeGuests(): void {
@@ -1933,7 +1978,10 @@ export class P2PDraftHost {
     if (!resp.ok) {
       throw new Error(`Failed to load card data: ${resp.status}`);
     }
-    await this.adapter.loadCardDatabase(new Uint8Array(await resp.arrayBuffer()));
+    const cards = new Uint8Array(await resp.arrayBuffer());
+    // The download outlasts a host that is left meanwhile.
+    this.assertInstallationAccess();
+    await this.adapter.loadCardDatabase(cards);
     this.cardDatabaseLoaded = true;
   }
 
@@ -2158,7 +2206,7 @@ export class P2PDraftHost {
     }
 
     const reconnectSeat = seat;
-    let reconnectDeadlineAt: number | null = null;
+    let view: DraftPlayerView;
     let live = true;
     const stopWatching = session.onDisconnect?.(() => { live = false; }) ?? (() => {});
     try {
@@ -2207,9 +2255,6 @@ export class P2PDraftHost {
           await this.rejectAndClose(session, "NoReconnectWindow", "Reconnect window expired", "Reconnect window expired");
           return;
         }
-        reconnectDeadlineAt = grace.deadlineAt;
-        this.owed.delete(`disconnect:${reconnectSeat}`);
-        this.clearReconnectGrace(reconnectSeat);
         this.guestSessions.set(reconnectSeat, session);
         session.onMessage((msg) => {
           this.handleGuestSessionMessage(reconnectSeat, msg, session);
@@ -2221,16 +2266,19 @@ export class P2PDraftHost {
         // can use only the remaining grace window.
         await this.persistSessionStrict();
 
-        const view = this.draftStarted
+        view = this.draftStarted
           ? await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(reconnectSeat))
           : this.admittedLobbyView();
-        // Fetching a view yields to the transport. A close or grace expiry that
-        // occurs meanwhile must not publish a recovered workspace or ack.
+        if (view.status === "MatchInProgress") await this.prepareMatchStartsForSeat(view, reconnectSeat);
+        // Fetching a view and building a match start yield to the transport. A
+        // close that occurs meanwhile must not publish a recovered workspace or ack.
         if (!live || this.guestSessions.get(reconnectSeat) !== session) {
           throw new Error("Reconnect session ended before acknowledgement");
         }
         const reconciliation = this.reconcileRetainedWorkspace(reconnectSeat, view);
         if (reconciliation.changed) await this.persistSessionStrict();
+        // The last save may have landed just before this host was retired or blocked.
+        this.assertActiveReadAccess(true);
         await session.send({
           type: "draft_reconnect_ack",
           draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
@@ -2240,8 +2288,17 @@ export class P2PDraftHost {
           workspaceState: reconciliation.workspaceState,
           ...this.ownerProjection(reconnectSeat),
         });
-        if (this.draftStarted) await this.broadcastViews();
-        if (view.status === "MatchInProgress") await this.dispatchMatchLaunchesForSeat(view, reconnectSeat);
+        if (!live || this.guestSessions.get(reconnectSeat) !== session) {
+          throw new Error("Reconnect session ended during acknowledgement");
+        }
+        // The seat is saved and its acknowledgement was sent, so its outage ends here.
+        // The guest has yet to save its own recovery details: when that fails it
+        // closes this session and dials again, and the seat returns to its outage
+        // with what is left of its window. Every failure above leaves the grace
+        // record and an owed disconnect standing, so nothing has to be reinstalled
+        // after a compensation.
+        this.owed.delete(`disconnect:${reconnectSeat}`);
+        this.clearReconnectGrace(reconnectSeat);
       } catch (err) {
         console.error("[P2PDraftHost] reconnect view failed:", err);
         if (this.guestSessions.get(reconnectSeat) === session) {
@@ -2253,14 +2310,6 @@ export class P2PDraftHost {
             await this.awaitEngineMutation(() => this.adapter.setSeatConnected(reconnectSeat, false));
           } catch {
             compensated = false;
-          }
-        }
-        if (!this.disconnectedSeats.has(reconnectSeat) && reconnectDeadlineAt !== null) {
-          if (reconnectDeadlineAt > Date.now()) {
-            this.scheduleReconnectGrace(reconnectSeat, reconnectDeadlineAt);
-          } else {
-            this.reconnectDeadlines.delete(reconnectSeat);
-            this.expiredDisconnectedSeats.add(reconnectSeat);
           }
         }
         if (compensated) {
@@ -2280,18 +2329,29 @@ export class P2PDraftHost {
       stopWatching();
     }
 
-    for (const [otherSeat, otherSession] of this.guestSessions) {
-      if (otherSeat === reconnectSeat) continue;
-      otherSession.send({
-        type: "draft_lobby_update",
-        seats: this.buildSeatPublicViews(),
-        joined: this.occupiedSeatCount(),
-        total: this.podSize,
-      });
+    // The reconnect is committed on this side. Nothing below undoes it, and each
+    // publication the gate holds back stays owed until the gate opens again.
+    this.emit({ type: "seatReconnected", seatIndex: reconnectSeat });
+    if (this.draftStarted) {
+      this.recordViews();
+      await this.deliverViews();
+    }
+    if (view.status === "MatchInProgress") this.sendPreparedMatchStarts(view, reconnectSeat);
+    if (this.canPublish()) {
+      for (const [otherSeat, otherSession] of this.guestSessions) {
+        if (otherSeat === reconnectSeat) continue;
+        otherSession.send({
+          type: "draft_lobby_update",
+          seats: this.buildSeatPublicViews(),
+          joined: this.occupiedSeatCount(),
+          total: this.podSize,
+        });
+      }
+    } else {
+      this.recordOwed({ kind: "lobby", epoch: this.engineEpoch });
     }
 
     if (!this.guestSessions.has(reconnectSeat)) return;
-    this.emit({ type: "seatReconnected", seatIndex: reconnectSeat });
 
     // Resume if no other seats disconnected
     const standingPause = this.publishedPause;
@@ -2300,7 +2360,7 @@ export class P2PDraftHost {
     // pause's current reason. A reconcile that republishes has already reached it.
     const currentPause = this.effectivePauseReason();
     if (standingPause !== null && this.publishedPause === standingPause && currentPause !== null) {
-      this.guestSessions.get(reconnectSeat)?.send({ type: "draft_paused", reason: currentPause });
+      this.sendToSeat(reconnectSeat, { type: "draft_paused", reason: currentPause });
     }
     this.requestOwedDrain();
   }
@@ -2309,13 +2369,18 @@ export class P2PDraftHost {
 
   private handleGuestSessionMessage(
     seat: number,
-    msg: DraftP2PMessage,
+    msg: DraftReceivedMessage,
     session: DraftPeerSession,
   ): void {
     if (
       this.persistenceClosed
       || (this.lifecycle !== "standalone" && this.lifecycle !== "installed")
     ) {
+      return;
+    }
+    // Classified before any effect: a FIFO message never enters the queue.
+    if (isDraftFifoMessage(msg)) {
+      this.refuseFifoGuestMessage(seat, msg, session);
       return;
     }
     if (msg.type !== "draft_suggest_lands") {
@@ -2345,6 +2410,32 @@ export class P2PDraftHost {
     const reservation: GuestLandSuggestionReservation = { session, requestId: msg.requestId };
     this.guestLandSuggestionReservations.set(seat, reservation);
     void this.runGuestLandSuggestion(seat, msg.requestId, reservation);
+  }
+
+  /**
+   * This host does not admit FIFO, so a FIFO selection is answered with core's
+   * refusal on the session that sent it, and nothing is applied, queued or
+   * saved. A host-to-guest FIFO message arriving from a guest changes nothing.
+   */
+  private refuseFifoGuestMessage(seat: number, msg: DraftFifoMessage, session: DraftPeerSession): void {
+    switch (msg.type) {
+      case "draft_fifo_select": {
+        // A replaced DataChannel's late frame gets no answer.
+        if (this.guestSessions.get(seat) !== session) return;
+        void session.send({
+          type: "draft_fifo_selection_result",
+          requestId: msg.requestId,
+          prompt_id: msg.selection.prompt_id,
+          outcome: { type: "Rejected", data: { reason: FIFO_UNSUPPORTED_BY_RUNTIME } },
+        }).catch(() => undefined);
+        return;
+      }
+      case "draft_fifo_snapshot":
+      case "draft_fifo_selection_result":
+        return;
+      default:
+        assertNever(msg);
+    }
   }
 
   /**
@@ -2424,7 +2515,7 @@ export class P2PDraftHost {
 
   private async handleGuestMessage(
     seat: number,
-    msg: DraftP2PMessage,
+    msg: DraftReceivedMessage,
     originatingSession = this.guestSessions.get(seat),
   ): Promise<void> {
     // A queued message from a replaced DataChannel must never act on the seat
@@ -2668,6 +2759,9 @@ export class P2PDraftHost {
       this.picksThisRound.clear();
       this.pickStep = null;
       this.discardCompensatedResult();
+      // The pod is a lobby again, so the session this start created is no longer
+      // its own: whoever replaces that session leaves the lobby standing.
+      if (!this.isPersistenceFenced()) this.boundAdapter.rebind?.(null);
       throw err;
     }
 
@@ -3721,8 +3815,8 @@ export class P2PDraftHost {
       case "matchTail":
         return this.deliverMatchTail(entry);
       case "backupCleanup":
-        // Detached: the drain runs inside the authoritative mutation queue and a
-        // fetch has no timeout, so awaiting the request could stall every later mutation.
+        // Detached: the drain runs inside the authoritative mutation queue, so awaiting
+        // the request and the upload it waits for could stall every later mutation.
         if (!this.canPublish()) return "kept";
         this.owed.delete(owedKey(entry));
         void this.deleteServerBackup();
@@ -3910,6 +4004,7 @@ export class P2PDraftHost {
         await continuation.run(view);
       }
     } catch (error) {
+      this.failedHealGeneration = this.resultState.generation;
       if (started && !this.persistenceClosed && (this.lifecycle === "standalone" || this.lifecycle === "installed")) {
         discharge();
       }
@@ -4018,7 +4113,7 @@ export class P2PDraftHost {
     return "delivered";
   }
 
-  private deliverGraceExpired(entry: GraceExpiredEntry): OwedOutcome {
+  private async deliverGraceExpired(entry: GraceExpiredEntry): Promise<OwedOutcome> {
     if (
       !this.expiredDisconnectedSeats.has(entry.seat)
       || (this.seatTokens.get(entry.seat) ?? null) !== entry.token
@@ -4026,6 +4121,12 @@ export class P2PDraftHost {
       return "dropped";
     }
     if (!this.canPublish()) return "kept";
+    if (!entry.reduced) {
+      await this.awaitEngineMutation(() => this.adapter.setSeatConnected(entry.seat, false));
+      entry.reduced = true;
+      await this.persistSessionStrict();
+      if (!this.canPublish()) return "kept";
+    }
     this.owed.delete(owedKey(entry));
     this.emit({
       type: "seatKicked",
@@ -4123,6 +4224,10 @@ export class P2PDraftHost {
           command: { ...live, status: "Authorized" },
           acknowledgement: commandAcknowledgement(live),
         };
+      }
+      case "draft_paused": {
+        const reason = this.effectivePauseReason();
+        return reason === null ? null : { type: "draft_paused", reason };
       }
       case "draft_commander_launch":
       case "draft_error":
@@ -4410,14 +4515,20 @@ export class P2PDraftHost {
       this.emit({ type: "seatDisconnected", seatIndex: seat });
       return;
     }
-    await this.awaitEngineMutation(() => this.adapter.setSeatConnected(seat, false));
+    // The terminal outage stands before the engine is told, so a rejected call
+    // leaves a seat that still pauses the pod and an expiry that is still owed.
     this.expiredDisconnectedSeats.add(seat);
     // The clear comes first so it never removes the entry recorded here.
     this.clearOwedForSeat(seat, token);
-    const owed: GraceExpiredEntry = { kind: "graceExpired", epoch: this.engineEpoch, seat, token };
+    const owed: GraceExpiredEntry = { kind: "graceExpired", epoch: this.engineEpoch, seat, token, reduced: false };
     this.recordOwed(owed);
-    await this.persistSessionStrict();
-    this.deliverGraceExpired(owed);
+    try {
+      await this.deliverGraceExpired(owed);
+    } finally {
+      // Asked for once the queue is idle, so that the drain does not flush first
+      // and ask for itself again.
+      void this.mutationQueue.then(() => this.requestOwedDrain());
+    }
   }
 
   // ── Timer management ─────────────────────────────────────────────────
@@ -4450,11 +4561,11 @@ export class P2PDraftHost {
     }
   }
 
-  private resumeInstallationTimers(): void {
+  private resumeInstallationTimers(askHeal = true): void {
     if (!this.canArmTimers()) return;
     this.armUnscheduledReconnectGraces();
     this.requestOwedDrain();
-    this.requestHealContinuation();
+    if (askHeal) this.requestHealContinuation();
     if (this.timerContext && this.timerInterval === null) {
       const remaining = Math.max(0, this.timerEndAt - Date.now());
       switch (this.timerContext) {
@@ -5578,6 +5689,30 @@ export class P2PDraftHost {
     }
   }
 
+  /**
+   * Builds and saves a returning seat's match starts before it is acknowledged,
+   * so a failure refuses a reconnect the guest does not hold yet. The seat's
+   * outage still stands, which is what keeps the dispatch from sending it one.
+   */
+  private async prepareMatchStartsForSeat(view: DraftPlayerView, seat: number): Promise<void> {
+    try {
+      await this.dispatchMatchLaunchesForSeat(view, seat);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.emit({ type: "error", message: `Failed to launch matches: ${message}` });
+      throw err;
+    }
+  }
+
+  /** Sends a seat the saved match starts of its open pairings; one it cannot take yet stays owed. */
+  private sendPreparedMatchStarts(view: DraftPlayerView, seat: number): void {
+    for (const pairing of view.pairings) {
+      if (!isOpenPairing(view, pairing)) continue;
+      const launch = this.matchLaunches.get(pairing.match_id)?.get(seat);
+      if (launch) this.sendToSeat(seat, { type: "draft_match_start", launch });
+    }
+  }
+
   private isBotSeatFromView(view: DraftPlayerView, seat: number): boolean {
     return view.seats.find((s) => s.seat_index === seat)?.is_bot ?? this.isBotSeat(seat);
   }
@@ -6517,6 +6652,16 @@ export class P2PDraftHost {
     }
   }
 
+  /**
+   * Whether a save is dropped because this host is closed. A retired or blocked
+   * host throws instead: its connections are still open, and nothing that waited
+   * for the save may be acknowledged.
+   */
+  private refusesSave(): boolean {
+    this.assertInstallationHeld();
+    return this.isPersistenceFenced();
+  }
+
   private async savePendingResult(): Promise<void> {
     if (this.resultState.kind === "clean" || this.isPersistenceFenced()) return;
     if (this.resultState.kind === "blocked") {
@@ -6538,7 +6683,7 @@ export class P2PDraftHost {
         for (;;) {
           const deckRevision = this.deckAcceptanceRevision;
           const draftSessionJson = await this.adapter.exportSession();
-          if (this.isPersistenceFenced()) return;
+          if (this.refusesSave()) return;
           this.assertResultBinding(result);
           if (this.resultState !== result) return;
           if (deckRevision === this.deckAcceptanceRevision) {
@@ -6577,16 +6722,14 @@ export class P2PDraftHost {
     }
 
     await this.saveOwnedSnapshot(captured.snapshot);
-    if (this.isPersistenceFenced()) return;
-    this.assertResultBinding(captured);
     if (this.resultState !== captured) return;
-
+    // The write landed, whatever has become of the host meanwhile.
     if (captured.deckRevision !== undefined) {
       this.persistedDeckAcceptanceRevision = captured.deckRevision;
     }
     this.resultState = { kind: "clean", generation: captured.generation };
 
-    if (this.lifecycle === "provisional") return;
+    if (this.isPersistenceFenced() || this.lifecycle === "provisional") return;
 
     // Server backup upload (D-08, T-60-11: rate-limited to every N picks)
     if (captured.forceBackupUpload) {
@@ -6599,7 +6742,9 @@ export class P2PDraftHost {
       && this.picksSinceLastBackup >= P2PDraftHost.BACKUP_INTERVAL_PICKS
     ) {
       this.picksSinceLastBackup = 0;
-      void this.uploadBackupSnapshot(captured.snapshot);
+      const waiting = this.waitingBackup !== null;
+      this.waitingBackup = captured.snapshot;
+      if (!waiting) this.backupUploads = this.backupUploads.then(() => this.uploadWaitingBackup());
     }
   }
 
@@ -6611,14 +6756,14 @@ export class P2PDraftHost {
     if (this.resultState.kind === "blocked") {
       throw new Error(this.resultState.reason);
     }
-    if (!this.persistenceId || this.isPersistenceFenced()) return;
+    if (!this.persistenceId || this.refusesSave()) return;
     await this.persistQueue;
     const afterQueue = this.readResultState();
     if (afterQueue.kind === "blocked") {
       throw new Error(afterQueue.reason);
     }
     if (afterQueue.kind === "clean") {
-      this.resumeInstallationTimers();
+      this.resumeInstallationTimers(this.failedHealGeneration !== afterQueue.generation);
       return;
     }
     await this.enqueuePersistSession(undefined, false, true);
@@ -6669,7 +6814,6 @@ export class P2PDraftHost {
     if (this.resultState.kind === "blocked") {
       return Promise.reject(new Error(this.resultState.reason));
     }
-    if (!this.persistenceId || this.isPersistenceFenced()) return Promise.resolve();
     return this.enqueuePersistSession(
       undefined,
       options.forceBackupUpload ?? false,
@@ -6690,7 +6834,11 @@ export class P2PDraftHost {
     if (this.resultState.kind === "blocked") {
       return Promise.reject(new Error(this.resultState.reason));
     }
-    if (!this.persistenceId || this.isPersistenceFenced()) return Promise.resolve();
+    try {
+      if (!this.persistenceId || this.refusesSave()) return Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error);
+    }
     const capturedLocal = flushOnly
       ? undefined
       : structuredClone(snapshotAtMutation ?? this.buildPersistedSnapshot(null));
@@ -6715,14 +6863,14 @@ export class P2PDraftHost {
         if (this.resultState.kind === "blocked") {
           throw new Error(this.resultState.reason);
         }
-        if (this.isPersistenceFenced()) return;
+        if (this.refusesSave()) return;
         if (ownsInitialDirty || flushOnly) {
           await this.savePendingResult();
           return;
         }
         if (this.resultState.kind !== "clean") {
           await this.savePendingResult();
-          if (this.isPersistenceFenced()) return;
+          if (this.refusesSave()) return;
         }
         this.markResultDirty({ forceBackupUpload });
         if (this.resultState.kind === "dirty") {
@@ -6742,6 +6890,34 @@ export class P2PDraftHost {
       console.warn("[P2PDraftHost] persist failed:", err);
     });
     return persist;
+  }
+
+  /**
+   * Gives up the installed storage owner. A result whose own save failed is held
+   * by this host alone, so it gets one last save before the owner is released.
+   * While a mutation runs, the result may still be one it is about to undo. A
+   * record another tab has taken meanwhile is that tab's.
+   */
+  private releaseInstalledStorage(): void {
+    const owner = this.installedStorageOwner;
+    this.storage = null;
+    if (!owner || owner === this.terminalOwner) return;
+    const unsaved = this.resultState;
+    if (unsaved.kind !== "captured" || this.pendingMutations > 0) {
+      releaseDraftHostSession(owner);
+      return;
+    }
+    this.persistQueue = this.persistQueue.then(async () => {
+      if (this.resultState !== unsaved) {
+        releaseDraftHostSession(owner);
+        return;
+      }
+      try {
+        await releaseDraftHostSessionAfterSave(owner, unsaved.snapshot);
+      } catch (error) {
+        console.warn("[P2PDraftHost] last save failed:", error);
+      }
+    });
   }
 
   private buildPersistedSnapshot(draftSessionJson: string | null): PersistedDraftHostSession {
@@ -6786,6 +6962,17 @@ export class P2PDraftHost {
   }
 
   /**
+   * Sends the waiting upload, unless the backup's delete was asked for meanwhile, or the
+   * host was set down and the backup may be its successor's.
+   */
+  private async uploadWaitingBackup(): Promise<void> {
+    const snapshot = this.waitingBackup;
+    this.waitingBackup = null;
+    if (!snapshot || this.backupEnded || this.isPersistenceFenced()) return;
+    await this.uploadBackupSnapshot(snapshot);
+  }
+
+  /**
    * Upload a backup snapshot to the phase-server (best-effort, D-08).
    * Failures are silently logged — P2P works without server backup.
    */
@@ -6798,9 +6985,10 @@ export class P2PDraftHost {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           draft_code: this.draftCode,
-          host_peer_id: this.hostPeer.id,
+          host_peer_id: this.hostPeerId,
           snapshot_json: JSON.stringify(publicSnapshot),
         }),
+        signal: AbortSignal.timeout(P2PDraftHost.BACKUP_REQUEST_TIMEOUT_MS),
       });
     } catch (err) {
       console.warn("[P2PDraftHost] server backup upload failed:", err);
@@ -6822,16 +7010,33 @@ export class P2PDraftHost {
     await this.deleteServerBackup();
   }
 
-  private async deleteServerBackup(): Promise<void> {
-    if (!this.backupEndpoint) return;
+  /**
+   * Best effort: no upload is sent once it was asked for, and it goes out only
+   * after the open upload was answered or given up. Ends that ask while it is open
+   * or after it succeeded share the one request; after it failed, a later end sends
+   * another. An upload the host gave up may still reach the server after the
+   * delete, which then leaves a backup for the server's own expiry to remove.
+   */
+  private deleteServerBackup(): Promise<void> {
+    this.backupEnded = true;
+    return this.backupDelete ??= this.sendBackupDelete().then((deleted) => {
+      if (!deleted) this.backupDelete = null;
+    });
+  }
+
+  /** Whether the server answered that it holds no backup of this draft any more. */
+  private async sendBackupDelete(): Promise<boolean> {
+    if (!this.backupEndpoint) return true;
+    await this.backupUploads;
     try {
-      const params = new URLSearchParams({ host_peer_id: this.hostPeer.id });
-      await fetch(
+      const params = new URLSearchParams({ host_peer_id: this.hostPeerId });
+      const response = await fetch(
         `${this.backupEndpoint}/p2p-draft-backup/${this.draftCode}?${params}`,
-        { method: "DELETE" },
+        { method: "DELETE", signal: AbortSignal.timeout(P2PDraftHost.BACKUP_REQUEST_TIMEOUT_MS) },
       );
+      return response.ok || response.status === 404;
     } catch {
-      // Best-effort cleanup
+      return false;
     }
   }
 
@@ -7191,6 +7396,7 @@ export class P2PDraftHost {
     this.engineEpoch++;
     this.boundAdapter.retire?.();
     this.cancelDurabilityRetry();
+    this.releaseInstalledStorage();
     const disposal = this.persistQueue;
     this.disposal = disposal;
     this.clearActiveTimer();
@@ -7219,21 +7425,56 @@ export class P2PDraftHost {
     }
     this.guestSessions.clear();
     this.listeners = [];
-    if (this.storage?.type === "owned" && this.storage.owner !== this.terminalOwner) {
-      releaseDraftHostSession(this.storage.owner);
-    }
-    this.storage = null;
+    this.retryTerminalClear();
     return disposal;
   }
 
   terminateDraft(): Promise<void> {
     if (this.terminalSettlement) return this.terminalSettlement;
-    const terminal: Promise<void> = this.terminateOwnedDraft().catch((error: unknown) => {
+    const terminal: Promise<void> = this.terminateOwnedDraft().then(() => {
+      this.settleTerminalOutcome("deleted");
+    }, (error: unknown) => {
       if (this.terminalSettlement === terminal) this.terminalSettlement = null;
+      // A record another tab has taken over is not this host's to delete. Any
+      // other block, such as a guest's command cut off by this end, is no reason
+      // to stop trying.
+      if (this.classifyOwnerWriteFailure(error) === "blocked") {
+        this.terminalRetryStep = P2PDraftHost.DURABILITY_RETRY_DELAYS_MS.length;
+        this.settleTerminalOutcome("takenOver");
+      }
+      this.retryTerminalClear();
       throw error;
     });
     this.terminalSettlement = terminal;
     return terminal;
+  }
+
+  /**
+   * A rejected terminal clear keeps its storage owner and is tried again on the
+   * schedule of a failed save, whether or not the page that asked for it is
+   * still there. After the last try the owner is released, so the record it could
+   * not delete can be opened again; until then a player's own Leave may still
+   * end it. An end still under way comes back here itself if it fails.
+   */
+  private retryTerminalClear(): void {
+    if (!this.terminalOwner || this.terminalSettlement || this.terminalRetryTimer !== null) return;
+    const delay = P2PDraftHost.DURABILITY_RETRY_DELAYS_MS[this.terminalRetryStep];
+    if (delay !== undefined) {
+      this.terminalRetryStep++;
+      this.terminalRetryTimer = setTimeout(() => {
+        this.terminalRetryTimer = null;
+        void this.terminateDraft().catch(() => {});
+      }, delay);
+    } else {
+      this.releaseTerminalOwner(this.terminalOwner);
+      this.settleTerminalOutcome("kept");
+    }
+  }
+
+  private releaseTerminalOwner(owner: DraftHostSessionOwner): void {
+    if (this.installedStorageOwner === owner) this.storage = null;
+    releaseDraftHostSession(owner);
+    this.terminalOwner = null;
   }
 
   private async terminateOwnedDraft(): Promise<void> {
@@ -7261,14 +7502,7 @@ export class P2PDraftHost {
         throw error;
       }
     }
-    if (this.terminalOwner) {
-      const owner = this.terminalOwner;
-      if (this.storage?.type === "owned" && this.storage.owner === owner) {
-        this.storage = null;
-      }
-      releaseDraftHostSession(owner);
-      this.terminalOwner = null;
-    }
+    if (this.terminalOwner) this.releaseTerminalOwner(this.terminalOwner);
     void this.cleanupServerBackup();
     await this.dispose();
     try {
