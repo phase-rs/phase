@@ -487,8 +487,8 @@ test("desktop 1280x720: a card in the creatures drawer is clicked, not dragged",
 
 test("desktop 800x650: the attacker's row scrolled under a still pointer greys the arrow before the release", async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 650 });
-  // Twelve creatures on the attacker's side: one row of them does not fit, and it scrolls.
-  await loadPrompt(page, 2, false, 0, 11);
+  // Sixty-one creatures on the attacker's side: their rows do not fit, and they scroll.
+  await loadPrompt(page, 2, false, 0, 60);
   const lions = card(page, LIONS);
   await lions.scrollIntoViewIfNeeded();
   // How far the row can still scroll either way.
