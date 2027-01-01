@@ -2503,12 +2503,15 @@ fn suspended_cast(
             return None;
         };
         let object = view.objects.get(&id)?;
+        // CR 707.10 + CR 707.10b: A copy keeps the same source, but its
+        // controller can choose to cast a card another player owns.
+        // CR 800.4a: That card leaves the game with its owner.
         if *player != head.controller
             || *source_id != id
             || *subject != id
             || object.id != id
             || object.incarnation != captured.reference.incarnation
-            || object.owner != *player
+            || !super::players::is_alive(state, object.owner)
             || object.zone != Zone::Exile
             || !view.exile.contains(&id)
             || !object.is_represented_by_a_card()

@@ -25,9 +25,10 @@ fn named(r: &GameRunner, id: ObjectId, viewer: PlayerId) -> Value {
         panic!("{:?}", r.state().waiting_for)
     };
     let object = &r.state().objects[&id];
+    let offer = r.state().active_optional_effect_frame().unwrap();
     assert_eq!(
         (*player, *source_id, *decision_subject_id),
-        (object.owner, id, Some(id))
+        (offer.ability.controller, id, Some(id))
     );
     assert_eq!(authorized_submitters(r.state()), [viewer]);
     let v = choice(r, viewer);
@@ -136,6 +137,101 @@ fn restored_answers(name: &str, amount: usize) {
 fn printed_suspend_and_restore() {
     restored_answers(VISION, 1);
     restored_answers(BLOOM, 0);
+}
+
+/// P1's copy of P0's Lotus Bloom trigger is asking, above the original trigger.
+fn copied_offer(players: u8) -> (GameRunner, ObjectId, ObjectId) {
+    let mut s = setup(players, Phase::PreCombatMain);
+    let id = card(&mut s, P0, BLOOM, Zone::Hand);
+    let favor = card(&mut s, P1, "Return the Favor", Zone::Hand);
+    for _ in 0..3 {
+        card(&mut s, P1, "Mountain", Zone::Battlefield);
+    }
+    let mut r = suspended(s, id);
+    let original = r.state().stack.back().unwrap();
+    assert_eq!((original.source_id, original.controller), (id, P0));
+    let original_id = original.id;
+    r.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    ));
+    r.cast(favor)
+        .modes(&[0])
+        .target_object(original_id)
+        .commit();
+    resolve(&mut r, favor);
+    assert_eq!(r.state().stack.len(), 2);
+    let copy = r.state().stack.back().unwrap();
+    assert_ne!(copy.id, original_id);
+    assert_eq!((copy.source_id, copy.controller), (id, P1));
+    resolve(&mut r, id);
+    named(&r, id, P1);
+    assert_eq!(r.state().objects[&id].owner, P0);
+    (r, id, original_id)
+}
+
+#[test]
+fn copied_suspend_trigger_does_not_name_a_departed_owners_card() {
+    let (r, id, _) = copied_offer(3);
+    for (player_id, leaves) in [(PlayerId(2), false), (P0, true)] {
+        let mut r = fork(&r);
+        apply(r.state_mut(), player_id, GameAction::Concede { player_id }).unwrap();
+        if leaves {
+            generic(&r, P1);
+        } else {
+            named(&r, id, P1);
+        }
+    }
+}
+
+#[test]
+fn copied_suspend_trigger_offers_the_card_to_its_controller() {
+    let (mut r, id, original_id) = copied_offer(2);
+    let mut declined = fork(&r);
+    decide(&mut declined, false);
+    assert_eq!(declined.state().objects[&id].zone, Zone::Exile);
+    assert_eq!(declined.state().stack.back().unwrap().id, original_id);
+    resolve(&mut declined, id);
+    named(&declined, id, P0);
+    decide(&mut declined, true);
+    let bloom = &declined.state().objects[&id];
+    assert_eq!(
+        (bloom.zone, bloom.controller, bloom.owner),
+        (Zone::Stack, P0, P0)
+    );
+    priority(&declined);
+
+    let events = decide(&mut r, true);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::SpellCast { object_id, controller: P1, .. } if *object_id == id
+    )));
+    let bloom = &r.state().objects[&id];
+    assert_eq!(
+        (bloom.zone, bloom.controller, bloom.owner),
+        (Zone::Stack, P1, P0)
+    );
+    resolve(&mut r, id);
+    assert_eq!(r.state().stack.back().unwrap().id, original_id);
+    resolve(&mut r, id);
+    // As in departure_before_resolution, the stale trigger still asks a generic question.
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::OptionalEffectChoice {
+            player: P0,
+            source_id,
+            decision_subject_id: None,
+            ..
+        } if source_id == id
+    ));
+    let accepted = generic_cast(r, id);
+    let bloom = &accepted.state().objects[&id];
+    assert_eq!(
+        (bloom.zone, bloom.controller, bloom.owner),
+        (Zone::Battlefield, P1, P0)
+    );
+    finished(&accepted);
 }
 
 #[test]
@@ -475,6 +571,9 @@ fn invalid_suspend_frames_stay_generic() {
         .counters_mut(Reader::Outside)
         .insert(CounterType::Time, 1);
     named(&r, id, P0);
+    let mut other_owner = fork(&r);
+    obj(other_owner.state_mut(), id).owner = P1;
+    named(&other_owner, id, P0);
     let filtered = filter_state_for_viewer(r.state(), P0);
     let stale = ObjectIncarnationRef::of(id, pin.incarnation + 1);
     let hidden = engine::game::visibility::HIDDEN_CARD_NAME;
@@ -495,7 +594,6 @@ fn invalid_suspend_frames_stay_generic() {
             rename(v, id, "   ");
         }),
         ("hidden", &|_, v| rename(v, id, hidden)),
-        ("owner", &|s, _| obj(s, id).owner = P1),
         ("stamp", &|_, v| obj(v, id).incarnation += 1),
         ("token", &|s, _| obj(s, id).is_token = true),
         ("copy", &|_, v| obj(v, id).is_copy = true),
