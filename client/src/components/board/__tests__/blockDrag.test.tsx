@@ -346,6 +346,28 @@ describe("the same-as-shown rule", () => {
   });
 });
 
+describe("a button pressed while the pointer is still", () => {
+  it("does not show a card that slid under, and a real movement does", () => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => null);
+
+    press(blocker);
+    move(blocker, 40);
+    act(() => { move(window, 200); });
+    expect(mainLine()?.getAttribute("stroke")).toBe("#e2e8f0");
+    stubUnder(() => cardEl(ATTACKER_A));
+    const middleToo = { ...mouse, clientX: 200, clientY: 10, buttons: 5 };
+    act(() => { fireEvent.pointerMove(window, middleToo); });
+    expect(mainLine()?.getAttribute("stroke")).toBe("#e2e8f0");
+    act(() => { fireEvent.pointerMove(window, { ...middleToo, clientX: 201 }); });
+    expect(mainLine()?.getAttribute("stroke")).toBe("#38bdf8");
+    act(() => { release(window, 201); });
+    expect(held(BLOCKER)).toEqual([ATTACKER_A]);
+  });
+});
+
 describe("the long-press timer and the drag", () => {
   it("positive control: a still mouse press still opens inspection after 500 ms", () => {
     vi.useFakeTimers();
@@ -474,6 +496,42 @@ describe("the drag uses up only its own click", () => {
     // A click that brings no pointerdown and no pointer id: a chorded button held from elsewhere, or a script.
     fireEvent.click(blocker, { detail: 1 });
     expect(clickHandler).toHaveBeenCalledExactlyOnceWith(BLOCKER);
+  });
+
+  it.each(["touch", "pen"])("a %s tap and the keyboard that run between the mouse's lift and the timer pass", (pointerType) => {
+    vi.useFakeTimers();
+    setupBoard();
+    const clickHandler = vi.fn();
+    useUiStore.setState({ combatClickHandler: clickHandler });
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => null);
+    const other = { ...mouse, pointerId: 2, pointerType };
+    const tap = (click: () => void) => {
+      act(() => { press(blocker, other); });
+      act(() => { release(window, 200); });
+      act(() => { fireEvent.pointerUp(blocker, { ...other, clientX: 10, clientY: 10 }); });
+      act(click);
+    };
+    const drag = () => {
+      press(blocker);
+      move(blocker, 40);
+      expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
+    };
+
+    // A click that carries its pointer, and one that does not.
+    drag();
+    tap(() => { fireEvent(blocker, new PointerEvent("click", { pointerId: 2, pointerType, detail: 1, bubbles: true })); });
+    expect(clickHandler).toHaveBeenCalledTimes(1);
+    act(() => { vi.advanceTimersByTime(1); });
+    drag();
+    tap(() => { fireEvent.click(blocker, { detail: 1 }); });
+    expect(clickHandler).toHaveBeenCalledTimes(2);
+    act(() => { vi.advanceTimersByTime(1); });
+    drag();
+    act(() => { release(window, 200); });
+    act(() => { fireEvent.click(blocker, { detail: 0 }); });
+    expect(clickHandler).toHaveBeenCalledTimes(3);
   });
 
   it("leaves the context menu alone while a drag is held", () => {

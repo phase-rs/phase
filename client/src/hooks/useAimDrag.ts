@@ -115,6 +115,8 @@ export function useAimDrag(options: AimOptions) {
       if (e.pointerId !== pointerId) return;
       // A begun arrow is the primary button's: another button left down does not hold it.
       if (!fresh() || (alreadyPast && !(e.buttons & 1))) { cancel(); return; }
+      // Another button going down or up is a move without movement: it must not show a card that slid under.
+      if (sameAsShown && e.clientX === pointer.x && e.clientY === pointer.y) return;
       pointer = { x: e.clientX, y: e.clientY };
       if (owner === null) {
         if (!moved(pointer)) return;

@@ -52,8 +52,8 @@ const printed = (
 const cards = {
   "grizzly bears": printed("Grizzly Bears", 1, ["Green"], "Creature", ["Bear"], 2, 2, null),
   "savannah lions": printed("Savannah Lions", 0, ["White"], "Creature", ["Cat"], 2, 1, null),
-  "fiend hunter": printed("Fiend Hunter", 1, ["White", "White"], "Creature", ["Human", "Cleric"], 1, 3,
-    "When Fiend Hunter enters, you may exile another target creature.\nWhen Fiend Hunter leaves the battlefield, return the exiled card to the battlefield under its owner's control."),
+  "banisher priest": printed("Banisher Priest", 1, ["White", "White"], "Creature", ["Human", "Cleric"], 2, 2,
+    "When Banisher Priest enters, exile target creature an opponent controls until this creature leaves the battlefield."),
   "bonesplitter": printed("Bonesplitter", 1, [], "Artifact", ["Equipment"], null, null, "Equipped creature gets +2/+0.\nEquip {1}"),
 };
 type Key = keyof typeof cards;
@@ -63,7 +63,7 @@ const database = Object.fromEntries(Object.entries(cards).map(([key, card]) =>
 
 const BEARS = 101;
 const LIONS = 200;
-// `extras` makes the blocker a Fiend Hunter that exiled a Grizzly Bears, whose ghost peeks out from behind it, with
+// `extras` makes the blocker a Banisher Priest that exiled an opponent's Grizzly Bears, whose ghost peeks out from behind it, with
 // a Bonesplitter attached, whose edge peeks out beside it. A press can start on either.
 const EXILED = 500;
 const PEEK = 600;
@@ -83,7 +83,7 @@ function boardObject(key: Key, id: number, owner: PlayerId, zone: Zone, override
 }
 
 function blockState(seats: number, extras = false) {
-  const blocker: Key = extras ? "fiend hunter" : "grizzly bears";
+  const blocker: Key = extras ? "banisher priest" : "grizzly bears";
   const objects = [
     boardObject(blocker, BEARS, 0, "Battlefield", extras ? { attachments: [PEEK] } : {}),
     boardObject("savannah lions", LIONS, 1, "Battlefield", { tapped: true }),

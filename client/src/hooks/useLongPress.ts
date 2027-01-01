@@ -246,9 +246,10 @@ export function useLongPress(
       firedRef.current = false;
       return true;
     },
-    /** Takes the click of a drag's own lift, once. */
-    consumeDragClick() {
-      if (!dragClick.current) return false;
+    /** Takes the click of a drag's own lift, once. That is a mouse click: a finger's or a pen's tap that runs
+     *  before the disarming timer passes, as does the keyboard's. */
+    consumeDragClick(event: React.MouseEvent, pointerType: string | undefined) {
+      if (!dragClick.current || event.detail === 0 || pointerType === "touch" || pointerType === "pen") return false;
       dragClick.current = false;
       return true;
     },
