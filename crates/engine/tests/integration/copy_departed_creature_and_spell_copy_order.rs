@@ -696,6 +696,92 @@ fn reversal_copy_keeps_stale_target() {
     );
 }
 
+// CR 707.10c + CR 702.26b: The copy keeps a phased-out target without announcing it.
+#[test]
+fn guildmage_copy_keeps_phased_out_target() {
+    let (mut scenario, ids) = reversal_scenario(0, &["Shock", "Slip Out the Back"]);
+    let (shock, slip) = (ids[0], ids[1]);
+    let guildmage = scenario.add_real_card(
+        P0,
+        "Nivix Guildmage",
+        Zone::Battlefield,
+        shared_card_db().unwrap(),
+    );
+    let mut r = scenario.build();
+    r.cast(shock).target_object(guildmage).commit();
+    // Shock is the only instant or sorcery spell the Guildmage can copy.
+    r.act(GameAction::ActivateAbility {
+        source_id: guildmage,
+        ability_index: 1,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    r.cast(slip).target_object(guildmage).commit();
+    r.resolve_top();
+    assert!(r.state().objects[&guildmage].is_phased_out());
+
+    let mut events = r.pass_holding_team().unwrap();
+    events.extend(r.pass_holding_team().unwrap());
+    // CR 707.10c: The copy can keep Shock's now-illegal target.
+    let WaitingFor::CopyRetarget {
+        player: P0,
+        copy_id: copy,
+        can_keep_rest: true,
+        ..
+    } = r.state().waiting_for
+    else {
+        panic!("expected the choice to keep Shock's target")
+    };
+    events.extend(r.act(GameAction::KeepAllCopyTargets).unwrap().events);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        GameEvent::SpellCopied { original_id, object_id, .. }
+            if *original_id == shock && *object_id == copy
+    )));
+    let entry = r.state().stack.back().unwrap();
+    assert_eq!(entry.id, copy);
+    assert_eq!(
+        declared_targets_in_chain(entry.ability().unwrap()),
+        [TargetRef::Object(guildmage)]
+    );
+    // CR 702.26b: The phased-out Guildmage cannot become a target now.
+    assert!(r.state().objects[&guildmage].is_phased_out());
+    assert_eq!(
+        copy_targets(&events, copy),
+        [],
+        "the copy announced a phased-out target"
+    );
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        GameEvent::BecomesTarget { target: TargetRef::Object(id), .. } if *id == guildmage
+    )));
+
+    // CR 608.2b: Neither Shock resolves with its only target phased out.
+    for spell in [copy, shock] {
+        let mut resolved = r.pass_holding_team().unwrap();
+        resolved.extend(r.pass_holding_team().unwrap());
+        assert!(resolved.iter().any(|e| matches!(
+            e,
+            GameEvent::StackResolved {
+                object_id,
+                outcome: StackResolutionOutcome::AllTargetsIllegal,
+            } if *object_id == spell
+        )));
+        assert!(!resolved
+            .iter()
+            .any(|e| matches!(e, GameEvent::DamageDealt { .. })));
+    }
+    assert!(
+        r.state().stack.is_empty() && matches!(r.state().waiting_for, WaitingFor::Priority { .. })
+    );
+    // CR 702.26d: Phasing preserves the permanent and Slip's counter.
+    let object = &r.state().objects[&guildmage];
+    assert_eq!(object.zone, Zone::Battlefield);
+    assert!(object.is_phased_out());
+    assert_eq!(plus_counters(&r, guildmage), 1);
+    assert_eq!(object.damage_marked(Reader::Outside), 0);
+}
+
 // CR 603.2c + CR 603.3: Collect each sacrifice as it triggers and place both after Reversal.
 #[test]
 fn reversal_copy_waits_for_staff_choice() {

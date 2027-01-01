@@ -784,6 +784,13 @@ pub(in crate::game) fn emit_copy_targeting_events(
         .into_iter()
         .flatten()
     {
+        // CR 702.26b + CR 707.10c: A phased-out permanent is treated as though it
+        // does not exist, so it does not become the copy's target. The copy still
+        // keeps it as the target it was given.
+        if matches!(&target, TargetRef::Object(id) if state.objects.get(id).is_some_and(GameObject::is_phased_out))
+        {
+            continue;
+        }
         if !targets.contains(&target) {
             targets.push(target);
         }
