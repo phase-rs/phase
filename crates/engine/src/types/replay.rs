@@ -142,8 +142,10 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// skipped bidding and cast these spells without targets. `ReplayPlayer`
 /// rejects them at the first changed cast, offer, priority stop, or bid.
 /// Version 25 adds player votes and starts secret votes in APNAP order.
-/// It settles shared draw counts before the first draw (CR 608.2h). Older
-/// recordings read each count as that player draws.
+/// When players draw one after another for one instruction, it settles every
+/// count before the first draw (CR 608.2h); older recordings read each count as
+/// that player draws. Draws dealt at once from a shared library already settled
+/// them.
 /// It also lets teammates order their draws during resolution. Earlier
 /// recordings stop at that decision, at a player vote, or at a secret vote whose order of
 /// voters changed. Version 25 also goes on with a resolution when the player

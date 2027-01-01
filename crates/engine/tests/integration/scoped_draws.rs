@@ -250,7 +250,9 @@ fn dynamic_draw_counts_use_each_seats_contribution() {
                 order_team_draws(&mut r, expected);
             }
             assert_complete(r.state());
-            assert_eq!([0, 1, 2, 3].map(|i| r.state().players[i].hand.len()), expected, "{name}");
+            let seats = [0, 1, 2, 3].map(|i| &r.state().players[i]);
+            assert_eq!(seats.map(|p| p.hand.len()), expected, "{name}");
+            assert_eq!(seats.map(|p| p.cards_drawn_this_turn as usize), expected, "{name}");
         }
     }
 }
@@ -386,6 +388,7 @@ fn mog_keeps_the_creature_and_noncreature_discards() {
     }
 }
 
+// CR 701.9c: the Forest put on the library unseen isn't a noncreature card for Mog.
 #[test]
 fn mog_orders_draws_after_a_discard_replacement() {
     let mut s = board(FormatConfig::two_headed_giant());
@@ -395,10 +398,12 @@ fn mog_orders_draws_after_a_discard_replacement() {
         r.state().waiting_for,
         WaitingFor::ReplacementChoice { player: P0, .. }
     ));
-    r.act(GameAction::ChooseReplacement { index: 1 }).unwrap();
+    r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
     draw_order(&r, P0, &[P0, P1]);
     assert_eq!(draws(&r.act(pick_drawer(P1)).unwrap().events), [P1, P0]);
-    assert_moogles(&r, &[1]);
+    let hand = &r.state().players[0].hand;
+    assert!(hand.iter().any(|id| r.state().objects[id].name == "Forest"));
+    assert_moogles(&r, &[0]);
 }
 
 #[test]
@@ -421,6 +426,7 @@ fn order_team_draws(r: &mut GameRunner, counts: [usize; 4]) {
     }
 }
 
+// CR 608.2i: the creature that P1's dredge mills instead of drawing was still revealed.
 #[test]
 fn parley_counts_the_nonlands_revealed_before_both_teams_draw() {
     const TEXT: &str = "Vigilance\nParley — At the beginning of combat on your turn, each player reveals the top card of their library, then draws a card. For each nonland card revealed this way, put a +1/+1 counter on Ambassador K'Ehleyr.";
@@ -428,7 +434,7 @@ fn parley_counts_the_nonlands_revealed_before_both_teams_draw() {
     let source = s
         .add_creature_from_oracle(P0, "Ambassador K'Ehleyr", 2, 2, TEXT)
         .id();
-    for player in [P0, P3] {
+    for player in [P0, P1, P3] {
         s.add_creature_to_library_top(player, "Grizzly Bears", 2, 2);
     }
     s.add_creature_to_graveyard(P1, "Stinkweed Imp", 1, 2)
@@ -446,11 +452,11 @@ fn parley_counts_the_nonlands_revealed_before_both_teams_draw() {
     assert_eq!(r.state().chain_tracked_set_id, Some(revealed));
     assert_eq!(
         draws(
-            &r.act(GameAction::ChooseReplacement { index: 1 })
+            &r.act(GameAction::ChooseReplacement { index: 0 })
                 .unwrap()
                 .events
         ),
-        [P1, P0]
+        [P0]
     );
     draw_order(&r, P2, &[P2, P3]);
     assert_eq!(r.state().chain_tracked_set_id, Some(revealed));
@@ -460,7 +466,7 @@ fn parley_counts_the_nonlands_revealed_before_both_teams_draw() {
         r.state().objects[&source]
             .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
-        Some(&2)
+        Some(&3)
     );
 }
 

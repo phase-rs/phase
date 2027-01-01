@@ -20717,15 +20717,21 @@ fn quantity_reads_tracked_population(
 /// property threshold that counts the set — is found without an allowlist that
 /// a future variant could join silently.
 fn quantity_ref_references_tracked_set(qty: &QuantityRef) -> bool {
-    quantity_reads_tracked_population(qty, |_| true)
-        || match qty {
-            // PlayerCount nests a PlayerFilter that can reference the tracked set.
-            QuantityRef::PlayerCount { filter } => player_filter_references_tracked_set(filter),
-            other => crate::types::ability::quantity_ref_grammar_any(
-                other,
-                &filter_grammar_node_consumes_tracked_set,
-            ),
-        }
+    match qty {
+        QuantityRef::TrackedSetSize
+        | QuantityRef::FilteredTrackedSetSize { .. }
+        | QuantityRef::DistinctCardTypes { .. }
+        | QuantityRef::SharedCardTypes { .. }
+        | QuantityRef::DistinctSubtypes { .. }
+        | QuantityRef::DistinctColorsAmong { .. }
+        | QuantityRef::PropertyAggregate(_) => quantity_reads_tracked_population(qty, |_| true),
+        // PlayerCount nests a PlayerFilter that can reference the tracked set.
+        QuantityRef::PlayerCount { filter } => player_filter_references_tracked_set(filter),
+        other => crate::types::ability::quantity_ref_grammar_any(
+            other,
+            &filter_grammar_node_consumes_tracked_set,
+        ),
+    }
 }
 
 /// CR 608.2c: Does one node reached by a filter-grammar walk consume the chain's
