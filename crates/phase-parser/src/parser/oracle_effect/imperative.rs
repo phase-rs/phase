@@ -25334,8 +25334,8 @@ mod tests {
         ));
     }
 
-    /// CR 109.5 + CR 603.4 + CR 603.5: the trigger keeps its cast condition, with
-    /// "you" as the caster, and its option.
+    /// CR 109.5 + CR 603.4 + CR 603.5: the trigger requires that its controller
+    /// cast the creature and keeps its optional effect.
     #[test]
     fn north_wind_avatar_puts_a_card_from_outside_the_game_when_cast() {
         let parsed = crate::parser::oracle::parse_oracle_text(
