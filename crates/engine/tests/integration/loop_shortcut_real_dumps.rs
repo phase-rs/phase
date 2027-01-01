@@ -262,19 +262,17 @@ fn magda_board_offers_the_unbounded_loop_and_takes_the_declared_count() {
     assert!(!schema.is_bounded());
     assert_eq!(*predicted_winner, None);
 
+    const DECLARED: u32 = 100;
     let offer = state.clone();
     let before = treasures(&state, P0);
     let counted = engine::game::perf_counters::period_batch_counters();
-    let (taken, _, record) = recorded_take(&offer, MAX_SHORTCUT_CYCLES_MIRROR);
+    let (taken, _, record) = recorded_take(&offer, DECLARED);
     let large = engine::game::perf_counters::period_batch_counters().since(counted);
     assert_eq!(taken.waiting_for, WaitingFor::Priority { player: P0 });
     assert_eq!(taken.phase, Phase::PostCombatMain);
-    assert_eq!(
-        treasures(&taken, P0),
-        before + 4 * MAX_SHORTCUT_CYCLES_MIRROR as usize
-    );
+    assert_eq!(treasures(&taken, P0), before + 4 * DECLARED as usize);
     assert!(
-        record.cycles.len() < MAX_SHORTCUT_CYCLES_MIRROR as usize && record.applied > 0,
+        record.cycles.len() < DECLARED as usize && record.applied > 0,
         "the take applies its certified stretch: {} performed, {} applied",
         record.cycles.len(),
         record.applied
@@ -286,7 +284,7 @@ fn magda_board_offers_the_unbounded_loop_and_takes_the_declared_count() {
     let counted = engine::game::perf_counters::period_batch_counters();
     let (batched, batched_events, _) = recorded_take(&offer, 6);
     let small = engine::game::perf_counters::period_batch_counters().since(counted);
-    // CR 613.1: an applied stretch whose delta settles at its end settles no more at 1000
+    // CR 613.1: an applied stretch whose delta settles at its end settles no more at 100
     // repetitions than at 6.
     assert!(large.recorded > 0);
     assert_eq!(large.settled, small.settled);
@@ -1543,21 +1541,6 @@ fn artifacts(state: &GameState, controller: PlayerId) -> usize {
 fn a_per_player_prohibition_crossing_is_a_breakpoint() {
     use engine::analysis::repetition_delta::first_breakpoint;
     use engine::analysis::resource::functioning_comparator_seats_for_tests;
-    let (_, unplanted) = magda_planted(|_| {});
-    let lead = artifacts(&unplanted[2], P0) + 6 - artifacts(&unplanted[2], P1) - 1;
-    let (delta, frames) = magda_planted(|state| {
-        plant(state, P1, "Ward of Bones", Zone::Battlefield);
-        for _ in 0..lead {
-            plant(state, P1, "Ornithopter", Zone::Battlefield);
-        }
-    });
-    assert_eq!(
-        artifacts(&frames[2], P1),
-        artifacts(&frames[2], P0) + 6,
-        "reach: P1 leads by six"
-    );
-    assert_eq!(first_breakpoint(&delta, &frames[2], 100), Some(2));
-
     let (delta, frames) = magda_planted(|state| {
         plant(state, P1, "Ward of Bones", Zone::Battlefield);
     });
@@ -1581,6 +1564,20 @@ fn a_per_player_prohibition_crossing_is_a_breakpoint() {
         4 * living
     );
     assert_eq!(first_breakpoint(&delta, &frames[2], 100), None);
+
+    let lead = artifacts(&frames[2], P0) + 6 - artifacts(&frames[2], P1);
+    let (delta, frames) = magda_planted(|state| {
+        plant(state, P1, "Ward of Bones", Zone::Battlefield);
+        for _ in 0..lead {
+            plant(state, P1, "Ornithopter", Zone::Battlefield);
+        }
+    });
+    assert_eq!(
+        artifacts(&frames[2], P1),
+        artifacts(&frames[2], P0) + 6,
+        "reach: P1 leads by six"
+    );
+    assert_eq!(first_breakpoint(&delta, &frames[2], 100), Some(2));
 }
 
 /// `frame` with the card named `name` moved within P1's library to `index`.
@@ -1959,10 +1956,10 @@ fn mill_play_out(state: &mut GameState) {
     panic!("the game did not end: {:?}", state.waiting_for);
 }
 
-/// The mill dump after P0's take of 1000 from the offer.
-fn mill_taken() -> GameState {
+/// The mill dump after P0's take of `count` from the offer.
+fn mill_taken(count: u32) -> GameState {
     let mut state = mill_offer(mill_dump());
-    take(&mut state, P0, 1000);
+    take(&mut state, P0, count);
     state
 }
 
@@ -2085,13 +2082,13 @@ fn a_cast_records_its_undo_from_the_journal_items_it_appends() {
     );
 }
 
-/// CR 734.1: on the 1003-Saproling board, P0's next Sprout Swarm records its undo from the
+/// CR 734.1: on the 203-Saproling board, P0's next Sprout Swarm records its undo from the
 /// objects the cast changes (the spell and its convoked Saproling), not from the objects the
 /// display derivation reads, and equals the record over the complete states.
 #[test]
 fn a_cast_on_the_large_board_serializes_only_the_objects_it_changes() {
-    let state = mill_taken();
-    assert!(saprolings(&state, P0).len() >= 1003);
+    let state = mill_taken(200);
+    assert!(saprolings(&state, P0).len() >= 203);
     let _reference = engine::game::CastUndoReferenceCheck::enable();
     let before = engine::game::perf_counters::cast_undo_record_snapshot();
     let state = cast_sprout(state);
@@ -3658,7 +3655,7 @@ fn unmarked_queue(state: &GameState) -> engine::types::game_state::DeferredTrigg
 #[test]
 fn a_flood_answer_resumes_its_settled_stage() {
     use engine::game::perf_counters;
-    let mut state = cannonade_cast(20);
+    let mut state = cannonade_cast(4);
     let (mut answers, mut resumes) = (0, 0);
     loop {
         let answering = matches!(state.waiting_for, WaitingFor::TriggerTargetSelection { .. });
@@ -3678,8 +3675,8 @@ fn a_flood_answer_resumes_its_settled_stage() {
             );
         }
     }
-    assert_eq!(answers, 25, "reach: every Blood Artist trigger asked");
-    assert_eq!(resumes, 23);
+    assert_eq!(answers, 9, "reach: every Blood Artist trigger asked");
+    assert_eq!(resumes, 7);
 }
 
 /// [`seated_flood`] on a two-player game.

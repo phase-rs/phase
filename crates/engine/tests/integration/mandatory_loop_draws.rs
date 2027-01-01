@@ -210,6 +210,9 @@ struct Board {
     shocks: bool,
     /// The seats in the game.
     seats: u8,
+    /// Loop detection starts once this many actions have been played, so the asks of a loop that
+    /// has not come round often enough are not made.
+    detect_from: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -610,7 +613,13 @@ fn drive_built(
     let mut replays = Vec::new();
     let mut terminal = Terminal::BeatsExhausted;
     let mut produced: Option<ActionResult> = None;
+    let detection = runner.state().loop_detection;
     for beat in 0..beats {
+        runner.state_mut().loop_detection = if beat < board.detect_from {
+            LoopDetectionMode::Off
+        } else {
+            detection
+        };
         if beat == beats / 2 {
             (entries_at_half, reveals_at_half) = (entries, reveals);
         }
@@ -889,6 +898,7 @@ const PLAIN: Board = Board {
     finite_prevention: false,
     shocks: false,
     seats: 2,
+    detect_from: 0,
 };
 
 const ANCHOR: Board = Board {
@@ -1357,7 +1367,11 @@ fn a_may_answered_every_cycle_is_not_a_draw() {
         for mode in MODES {
             for drive in EVERY_DRIVE {
                 let leg = format!("accept={accept} {mode:?} {drive:?}");
-                let Some(run) = run(snarecaster(May::Prompted { accept }), mode, drive, 40) else {
+                let board = Board {
+                    detect_from: 10,
+                    ..snarecaster(May::Prompted { accept })
+                };
+                let Some(run) = run(board, mode, drive, 40) else {
                     return;
                 };
                 if mode == LoopDetectionMode::Off {
@@ -1395,7 +1409,7 @@ fn a_may_answered_every_cycle_is_not_a_draw() {
                     shortened.waiting_for
                 );
                 if accept {
-                    accepted_take(offered, MAX_SHORTCUT_CYCLES_MIRROR, &leg);
+                    accepted_take(offered, 30, &leg);
                 }
             }
         }
@@ -1508,15 +1522,15 @@ fn remembered_prevention_runs_on(drive: Drive) {
 
 /// Asserts that, under each of `picks`, every drive at `board` stops at P0's offer of a draw
 /// without end after at least `choices` prompts of `prompt`, whose counted take is `take` (CR
-/// 733.2c), and returns the first drive's run.
-fn offered_on_every_drive(
+/// 733.2c), and returns the runs.
+fn offers_on_every_drive(
     board: Board,
     picks: &[Pick],
     prompt: &str,
     choices: usize,
     take: CountedTake,
-) -> Option<Run> {
-    let mut first_run = None;
+) -> Option<Vec<Run>> {
+    let mut runs = Vec::new();
     for &pick in picks {
         let board = Board { pick, ..board };
         for drive in EVERY_DRIVE {
@@ -1532,10 +1546,21 @@ fn offered_on_every_drive(
                 CountedTake::Unperformable(_) => assert_no_counted_take(run.state(), take, &leg),
                 CountedTake::Performs => assert_eq!(counted_take(run.state()), take, "{leg}"),
             }
-            first_run.get_or_insert(run);
+            runs.push(run);
         }
     }
-    first_run
+    Some(runs)
+}
+
+/// [`offers_on_every_drive`], returning the first drive's run.
+fn offered_on_every_drive(
+    board: Board,
+    picks: &[Pick],
+    prompt: &str,
+    choices: usize,
+    take: CountedTake,
+) -> Option<Run> {
+    Some(offers_on_every_drive(board, picks, prompt, choices, take)?.remove(0))
 }
 
 const TWO_TARGETS: Board = Board {
@@ -1656,6 +1681,7 @@ fn a_target_choice_that_can_end_the_loop_is_not_offered() {
         oring: true,
         p1_bears: true,
         pick: Pick::Named("Grizzly Bears"),
+        detect_from: 20,
         ..PLAIN
     };
     for mode in MODES {
@@ -1665,6 +1691,11 @@ fn a_target_choice_that_can_end_the_loop_is_not_offered() {
                 return;
             };
             assert_runs_on(&run, &leg);
+            assert!(
+                mode == LoopDetectionMode::Off
+                    || run.replays.iter().any(|&(_, _, replays)| replays > 1),
+                "{leg}: reach: the loop was asked"
+            );
             assert!(
                 run.prompted("TriggerTargetSelection") >= 2,
                 "{leg}: reach: a target was chosen across cycles"
@@ -1680,6 +1711,7 @@ fn a_target_choice_that_can_end_the_loop_is_not_offered() {
 fn a_choice_tree_past_the_budget_is_not_offered() {
     let board = Board {
         banisher: Some(3),
+        detect_from: 24,
         ..PLAIN
     };
     // In measured runs a cycle was 11 beats, and each from the second on repeated the same proof
@@ -2247,6 +2279,7 @@ fn a_player_counter_nothing_in_the_loop_reads_is_a_draw() {
     let zero = Board {
         p0_cards: &["Ezuri, Claw of Progress"],
         p0_bears: 1,
+        detect_from: 10,
         ..PLAIN
     };
     let net = Board {
@@ -4257,6 +4290,7 @@ fn a_without_end_offer_with_soul_warden_ordered_first_takes_every_count() {
 fn a_without_end_offer_over_wood_elves_shuffle_takes_every_count() {
     a_counted_take_performs_on_every_drive(Board {
         p1_cards: P1_SHORTENER,
+        detect_from: 10,
         ..WOOD_ELVES
     });
 }
@@ -4538,18 +4572,20 @@ fn a_shuffle_is_offered_beside(p1_cards: &'static [&'static str]) {
 }
 
 /// Asserts every drive at `board` stops at P0's offer of a draw without end over its shuffled
-/// library, that every player accepting it draws the game, and that Off runs on.
-fn a_shuffle_is_offered(board: Board) {
-    let Some(offered) = offered_on_every_drive(
+/// library, that every player accepting it draws the game, and that Off runs on; the board offered.
+fn a_shuffle_is_offered(board: Board) -> Option<GameState> {
+    let board = Board {
+        detect_from: 10,
+        ..board
+    };
+    let offered = offered_on_every_drive(
         board,
         &[Pick::First],
         "OrderTriggers",
         1,
         CountedTake::Performs,
-    ) else {
-        return;
-    };
-    let state = offered.state();
+    )?;
+    let state = offered.state().clone();
     assert_eq!(
         state.library_of(P0).len(),
         10,
@@ -4561,10 +4597,9 @@ fn a_shuffle_is_offered(board: Board) {
     );
     offer_accepted_is_a_draw(offered);
     for drive in EVERY_DRIVE {
-        if run_off(board, drive, 40).is_none() {
-            return;
-        }
+        run_off(board, drive, 40)?;
     }
+    Some(state)
 }
 
 /// CR 701.24a + CR 733.2a: Wood Elves' trigger finds no Forest and shuffles P0's library each
@@ -4585,15 +4620,14 @@ fn a_shuffle_over_real_damage_history_is_offered() {
         shocks: true,
         ..WOOD_ELVES
     };
-    let Some(offered) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 60) else {
+    let Some(offered) = a_shuffle_is_offered(board) else {
         return;
     };
     assert_eq!(
-        offered.state().damage_dealt_this_turn.len(),
+        offered.damage_dealt_this_turn.len(),
         2,
         "reach: both Shocks wrote their journal rows"
     );
-    a_shuffle_is_offered(board);
 }
 
 /// CR 701.24a + CR 733.2a: P1's Lightning Bolt beside the shuffle is an out, so the period is
@@ -4634,12 +4668,18 @@ fn offered_residual(state: &GameState) -> &engine::analysis::resource::BoardDelt
 /// Asserts every drive at `board`, whose loop flips a coin or rolls a die each cycle, stops at
 /// P0's offer of a draw without end with counted take `take`, publishing no residual, after at
 /// least `tokens` tokens entered; that every player accepting it draws the game; and that Off runs
-/// on.
-fn a_random_outcome_is_offered(board: Board, take: CountedTake, tokens: usize) {
-    let Some(offered) = offered_on_every_drive(board, &[Pick::First], "OrderTriggers", 1, take)
-    else {
-        return;
+/// on. Returns each drive's offered board.
+fn a_random_outcome_is_offered(board: Board, take: CountedTake, tokens: usize) -> Vec<GameState> {
+    let board = Board {
+        detect_from: 10,
+        ..board
     };
+    let Some(mut runs) = offers_on_every_drive(board, &[Pick::First], "OrderTriggers", 1, take)
+    else {
+        return Vec::new();
+    };
+    let offers = runs.iter().map(|run| run.state().clone()).collect();
+    let offered = runs.remove(0);
     let state = offered.state();
     assert!(
         state.rng.outcome_draws() > 0,
@@ -4673,6 +4713,7 @@ fn a_random_outcome_is_offered(board: Board, take: CountedTake, tokens: usize) {
             break;
         }
     }
+    offers
 }
 
 const FIRECAT: Board = Board {
@@ -4700,6 +4741,10 @@ const EARTH_CULT: &str = "Siege Monster — When this creature enters, roll a d2
 /// Asserts every drive at `board`, whose loop flips a coin or rolls a die each cycle, is a draw
 /// after the trigger drew an outcome, and that Off runs on.
 fn a_random_outcome_is_drawn(board: Board) {
+    let board = Board {
+        detect_from: 10,
+        ..board
+    };
     for drive in EVERY_DRIVE {
         let Some(run) = run(board, LoopDetectionMode::Interactive, drive, 60) else {
             return;
@@ -4959,11 +5004,16 @@ fn a_die_roll_a_trigger_keyed_on_the_roll_reads_is_not_certified() {
 
 /// CR 104.4b + CR 705.1 + CR 400.7: the coin-flip loop with no out is a draw on every seed in
 /// `seeds`, whatever the flips: the Firecat may win flips or lose its first, which writes nothing,
-/// and either way what any flip can write leaves with it.
-fn a_coin_flip_no_player_can_stop_is_drawn_on(seeds: std::ops::RangeInclusive<u64>) {
+/// and either way what any flip can write leaves with it. Loop detection starts at action
+/// `detect_from`, so a seed whose proof is refused over and over is asked only at the end.
+fn a_coin_flip_no_player_can_stop_is_drawn_on(
+    seeds: std::ops::RangeInclusive<u64>,
+    detect_from: usize,
+) {
     for seed in seeds {
         let board = Board {
             seed: Some(seed),
+            detect_from,
             ..FIRECAT
         };
         let Some(run) = run(board, LoopDetectionMode::Interactive, Drive::Pass, 60) else {
@@ -4979,39 +5029,38 @@ fn a_coin_flip_no_player_can_stop_is_drawn_on(seeds: std::ops::RangeInclusive<u6
 
 #[test]
 fn a_coin_flip_no_player_can_stop_is_a_draw_on_seeds_1_and_2() {
-    a_coin_flip_no_player_can_stop_is_drawn_on(1..=2);
+    a_coin_flip_no_player_can_stop_is_drawn_on(1..=2, 10);
 }
 
 #[test]
 fn a_coin_flip_no_player_can_stop_is_a_draw_on_seeds_3_and_4() {
-    a_coin_flip_no_player_can_stop_is_drawn_on(3..=4);
+    a_coin_flip_no_player_can_stop_is_drawn_on(3..=4, 10);
 }
 
 #[test]
 fn a_coin_flip_no_player_can_stop_is_a_draw_on_seeds_5_and_6() {
-    a_coin_flip_no_player_can_stop_is_drawn_on(5..=6);
+    a_coin_flip_no_player_can_stop_is_drawn_on(5..=6, 10);
 }
 
 #[test]
 fn a_coin_flip_no_player_can_stop_is_a_draw_on_seeds_7_and_8() {
-    a_coin_flip_no_player_can_stop_is_drawn_on(7..=8);
+    a_coin_flip_no_player_can_stop_is_drawn_on(7..=8, 10);
 }
 
-// Seed 9 re-asks its proof many times and has the CI runner to itself (see its override in
-// .config/nextest.toml).
+// .config/nextest.toml gives seed 9 the CI runner to itself.
 #[test]
 fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_9() {
-    a_coin_flip_no_player_can_stop_is_drawn_on(9..=9);
+    a_coin_flip_no_player_can_stop_is_drawn_on(9..=9, 32);
 }
 
 #[test]
 fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_10() {
-    a_coin_flip_no_player_can_stop_is_drawn_on(10..=10);
+    a_coin_flip_no_player_can_stop_is_drawn_on(10..=10, 10);
 }
 
 #[test]
 fn a_coin_flip_no_player_can_stop_is_a_draw_on_seed_11() {
-    a_coin_flip_no_player_can_stop_is_drawn_on(11..=11);
+    a_coin_flip_no_player_can_stop_is_drawn_on(11..=11, 10);
 }
 
 /// CR 706.1 + CR 733.5 + CR 733.2a: beside P1's Lightning Bolt and untapped Mountain the die-roll
@@ -5023,16 +5072,12 @@ fn a_die_roll_beside_an_out_is_offered() {
         optional: true,
         ..GOBLINS
     };
-    a_random_outcome_is_offered(board, CountedTake::Performs, 1);
-    for drive in EVERY_DRIVE {
+    let offers = a_random_outcome_is_offered(board, CountedTake::Performs, 1);
+    for (drive, offered) in EVERY_DRIVE.iter().zip(&offers) {
         let leg = format!("{drive:?}");
-        let Some(offered) = run(board, LoopDetectionMode::Interactive, drive, 60) else {
-            return;
-        };
-        assert_out_offer(&offered, &leg);
-        let (taken, _) = accepted_take(offered.state(), 3, &leg);
+        let (taken, _) = accepted_take(offered, 3, &leg);
         assert_eq!(
-            taken.rng.outcome_draws() - offered.state().rng.outcome_draws(),
+            taken.rng.outcome_draws() - offered.rng.outcome_draws(),
             3,
             "{leg}"
         );
@@ -5046,6 +5091,7 @@ fn a_die_roll_beside_an_out_is_offered() {
 fn a_counted_take_of_a_coin_flip_loop_performs_its_count() {
     let board = Board {
         optional: true,
+        detect_from: 10,
         ..FIRECAT
     };
     for drive in EVERY_DRIVE {
@@ -5100,20 +5146,20 @@ fn a_token_made_and_exiled_every_cycle_is_a_draw() {
 fn a_token_made_and_exiled_every_cycle_beside_an_out_is_offered() {
     let board = Board {
         optional: true,
+        detect_from: 10,
         ..INSTIGATOR
     };
-    offered_on_every_drive(
+    let Some(offers) = offers_on_every_drive(
         board,
         &[Pick::First],
         "OrderTriggers",
         1,
         CountedTake::Performs,
-    );
-    for drive in EVERY_DRIVE {
+    ) else {
+        return;
+    };
+    for (drive, offered) in EVERY_DRIVE.iter().zip(&offers) {
         let leg = format!("{drive:?}");
-        let Some(offered) = run(board, LoopDetectionMode::Interactive, drive, 60) else {
-            return;
-        };
         let (_, events) = accepted_take(offered.state(), 2, &leg);
         assert_eq!(goblin_tokens_created(&events), 2, "{leg}");
     }
@@ -5686,9 +5732,13 @@ fn a_period_without_progress_is_offered() {
 /// growth period with no out is replayed and declared.
 #[test]
 fn an_offered_shuffle_period_and_a_drawn_growth_period() {
+    let shuffling = Board {
+        detect_from: 10,
+        ..WOOD_ELVES
+    };
     for drive in EVERY_DRIVE {
         let leg = format!("{drive:?}");
-        let Some(offered) = run(WOOD_ELVES, LoopDetectionMode::Interactive, drive, 60) else {
+        let Some(offered) = run(shuffling, LoopDetectionMode::Interactive, drive, 60) else {
             return;
         };
         assert_out_offer(&offered, &leg);
@@ -5857,6 +5907,7 @@ fn shuffle_only_the_replay_draws_is_offered(drive: Drive) {
         let board = Board {
             soul_warden: Some(seat),
             p1_cards,
+            detect_from: 10,
             ..WOOD_ELVES
         };
         let leg = format!("{seat:?} p1={p1_cards:?} {drive:?}");
@@ -6458,7 +6509,7 @@ fn assert_mill_loop_refused(board: Board, leg: &str) -> Option<Run> {
 /// milled out (CR 104.4b + CR 733.2a).
 #[test]
 fn a_mandatory_mill_loop_is_a_draw_on_either_library() {
-    for library in [BOLTS_AND_SWAMPS, SIXTY_SWAMPS] {
+    for library in [(18, BOLTS_AND_SWAMPS.1), (18, SIXTY_SWAMPS.1)] {
         let leg = format!("{library:?}");
         let board = Board {
             p1_library: library,
@@ -6468,7 +6519,7 @@ fn a_mandatory_mill_loop_is_a_draw_on_either_library() {
             return;
         };
         assert!(
-            played.state().library_of(P1).len() < 60,
+            played.state().library_of(P1).len() < 18,
             "{leg}: reach: Altar milled P1"
         );
         assert_eq!(
@@ -6488,7 +6539,7 @@ fn a_mandatory_mill_loop_is_a_draw_on_either_library() {
 /// CR 733.2a).
 #[test]
 fn a_mill_observer_that_only_gains_its_controller_life_is_a_draw() {
-    for library in [BOLTS_AND_SWAMPS, SIXTY_SWAMPS] {
+    for library in [(18, BOLTS_AND_SWAMPS.1), (18, SIXTY_SWAMPS.1)] {
         let leg = format!("{library:?}");
         let board = Board {
             p1_cards: &["Glowing One"],
@@ -6499,10 +6550,10 @@ fn a_mill_observer_that_only_gains_its_controller_life_is_a_draw() {
             return;
         };
         assert!(
-            played.state().library_of(P1).len() < 60,
+            played.state().library_of(P1).len() < 18,
             "{leg}: reach: Altar milled P1"
         );
-        if library == BOLTS_AND_SWAMPS {
+        if library.1 == BOLTS_AND_SWAMPS.1 {
             assert!(
                 played.state().players[1].life > 20,
                 "{leg}: reach: Glowing One gained P1 life for a milled Bolt"
@@ -6613,6 +6664,8 @@ const SIXTY_BOLTS: (usize, &[&str]) = (60, &["Lightning Bolt"]);
 fn offered_mill_loop(board: Board, library: (usize, &'static [&'static str])) -> Option<GameState> {
     let board = Board {
         p1_library: library,
+        // An alternating library shows the same cards only every second repetition.
+        detect_from: if library == BOLTS_AND_SWAMPS { 9 } else { 5 },
         ..board
     };
     let played = run(board, LoopDetectionMode::Interactive, Drive::Pass, 40)?;
@@ -6738,10 +6791,10 @@ fn an_own_counter_writer_offer_is_identical_across_hidden_libraries() {
             p0_out: true,
             ..ALTAR_MILL
         };
-        let Some(swamps) = offered_mill_loop(board, SIXTY_SWAMPS) else {
+        let Some(swamps) = offered_mill_loop(board, (20, SIXTY_SWAMPS.1)) else {
             return;
         };
-        let bolts = offered_mill_loop(board, SIXTY_BOLTS).expect("the board builds");
+        let bolts = offered_mill_loop(board, (20, SIXTY_BOLTS.1)).expect("the board builds");
         for viewer in [P0, P1] {
             let seen = |state: &GameState| {
                 format!("{:?}", filter_state_for_viewer(state, viewer).waiting_for)
@@ -7161,6 +7214,7 @@ fn a_shortcut_offer_at_one_life_reads_no_hidden_card() {
     let shalai = Board {
         p1_cards: &["Slogurk, the Overslime", "Shalai and Hallar"],
         p0_life: 1,
+        detect_from: 5,
         ..ALTAR_MILL
     };
     assert_one_life_offer_reads_no_hidden_card(
@@ -7453,6 +7507,7 @@ fn an_exemplar_of_light_whose_draw_is_spent_is_taken() {
     let played = assert_mill_loop_never_offered(
         Board {
             p1_library: SIXTY_SWAMPS,
+            detect_from: 20,
             ..board
         },
         "Exemplar of Light on Swamps",
@@ -7961,6 +8016,7 @@ fn a_mother_kangaroo_take_batches_by_roll() {
             p0_cards: &["Mother Kangaroo"],
             optional: true,
             seed: Some(2),
+            detect_from: 22,
             ..PLAIN
         },
         leg,

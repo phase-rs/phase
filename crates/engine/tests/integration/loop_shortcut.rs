@@ -4833,7 +4833,7 @@ fn types_carrying(corpus: &[(String, String)], marker: &str) -> std::collections
 }
 
 /// Every variant of `enum_name` in `enum_src` that reaches `marker`, DIRECTLY or through one
-/// field type found in `corpus`.
+/// field type in `via_types`.
 ///
 /// SOURCE-PARAMETERIZED on purpose: every probe below plants into an in-memory `String`, so the
 /// census's own discrimination costs no compile and mutates no worktree file. Mirrors
@@ -4841,11 +4841,10 @@ fn types_carrying(corpus: &[(String, String)], marker: &str) -> std::collections
 fn carriers_in_source(
     enum_src: &str,
     enum_name: &str,
-    corpus: &[(String, String)],
+    via_types: &std::collections::BTreeSet<String>,
     marker: &str,
     walk_via: bool,
 ) -> Vec<(String, CarrierKind)> {
-    let via_types = types_carrying(corpus, marker);
     let mut out = Vec::new();
     for (name, field_types) in enum_variants(enum_src, enum_name) {
         // Outermost-first across the variant's fields in declaration order, so `Via` names the
@@ -5117,7 +5116,13 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
     // Its body holds NO `DecisionTemplate`, directly or through a field type, and carries only
     // public seat ids, so neither the carrier assertion nor the redaction loop changes.
 
-    let carriers = carriers_in_source(&enum_src, "WaitingFor", &corpus, &marker, true);
+    let via_types = types_carrying(&corpus, &marker);
+    // A planted corpus is the walked one and the planted file, so it carries the union.
+    let with_planted = |file: &str, src: String| {
+        let planted = types_carrying(&[(file.to_string(), src)], &marker);
+        &via_types | &planted
+    };
+    let carriers = carriers_in_source(&enum_src, "WaitingFor", &via_types, &marker, true);
     assert_eq!(
         carriers,
         vec![
@@ -5152,12 +5157,11 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
              \x20   ProbeFourthCarrier {{\n        holder: ProbeViaHolder,\n    }},\n"
         ),
     );
-    let mut planted_corpus = corpus.clone();
-    planted_corpus.push((
-        "planted.rs".to_string(),
+    let planted_types = with_planted(
+        "planted.rs",
         format!("pub struct ProbeViaHolder {{\n    pub template: Option<{marker}>,\n}}\n"),
-    ));
-    let planted = carriers_in_source(&planted_src, "WaitingFor", &planted_corpus, &marker, true);
+    );
+    let planted = carriers_in_source(&planted_src, "WaitingFor", &planted_types, &marker, true);
     assert_eq!(
         planted
             .iter()
@@ -5181,7 +5185,7 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
     );
 
     // ── PLANT 2 — the depth-1 VIA step disabled ──
-    let no_via = carriers_in_source(&enum_src, "WaitingFor", &corpus, &marker, false);
+    let no_via = carriers_in_source(&enum_src, "WaitingFor", &via_types, &marker, false);
     assert_eq!(
         no_via,
         vec![("LoopShortcut".to_string(), CarrierKind::Direct)],
@@ -5192,7 +5196,7 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
     // ── PLANT 3 — a synthetic enum with no carrier ──
     let synthetic = "pub enum WaitingFor {\n    Alpha {\n        player: PlayerId,\n    },\n    \
                      Beta {\n        x: u32,\n    },\n}\n";
-    let none = carriers_in_source(synthetic, "WaitingFor", &corpus, &marker, true);
+    let none = carriers_in_source(synthetic, "WaitingFor", &via_types, &marker, true);
     assert!(
         none.is_empty(),
         "a carrier-free enum must classify as carrier-free; an instrument that can only ever \
@@ -5225,8 +5229,7 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
          mod inner {{\n    pub struct NestedHolder {{\n        pub template: \
          Option<super::{marker}>,\n    }}\n}}\n"
     );
-    let mut forms_corpus = corpus.clone();
-    forms_corpus.push(("forms.rs".to_string(), forms));
+    let forms_types = with_planted("forms.rs", forms);
     let forms_src = plant_into_enum(
         &enum_src,
         "WaitingFor",
@@ -5238,7 +5241,7 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
          \x20   ProbeNonCarrier {\n        h: NotAHolder,\n    },\n",
     );
     let by_forms: Vec<(String, CarrierKind)> =
-        carriers_in_source(&forms_src, "WaitingFor", &forms_corpus, &marker, true)
+        carriers_in_source(&forms_src, "WaitingFor", &forms_types, &marker, true)
             .into_iter()
             .filter(|(n, _)| n.starts_with("Probe"))
             .collect();

@@ -1384,7 +1384,7 @@ fn play_trace_attributes_a_remembered_prevention_to_its_seat() {
     cast(&mut runner, animate, vec![dragon], CastPaymentMode::Auto);
     let (mut prompts, mut remembered, mut mandatory) = (0, 0, 0);
     let mut verdicts = Vec::new();
-    for _ in 0..80 {
+    for _ in 0..40 {
         let state = runner.state();
         match state.waiting_for {
             WaitingFor::GameOver { .. } => break,

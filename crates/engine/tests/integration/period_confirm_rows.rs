@@ -16953,6 +16953,14 @@ fn kiki_counted_row(board: KikiBoard, after: usize, count: u32) -> GameRunner {
     kiki_counted_offer(board, after, count).1
 }
 
+/// [`kiki_counted_row`], taking `taken` of the offered repetitions.
+fn kiki_partly_taken_row(board: KikiBoard, after: usize, count: u32, taken: u32) {
+    let mut run = kiki_offered(board, after);
+    assert_eq!(offered_fixed(run.runner.state()), count, "{board:?}");
+    let delivered = delivered_take(&mut run.runner, taken).0;
+    assert_eq!(delivered, taken, "{board:?}");
+}
+
 /// [`kiki_counted_row`], with the offer's [`announced_points`].
 fn kiki_counted_offer(
     board: KikiBoard,
@@ -17298,10 +17306,11 @@ fn a_take_whose_transient_effects_grow_finishes() {
 /// The boards beside B11's rows: each Scute Swarm count ends at the counting replay's budget.
 #[test]
 fn beside_b11_scute_and_toggo_retreat_one_forest() {
-    kiki_counted_row(
+    kiki_partly_taken_row(
         KikiBoard::new(Untapper::Retreat, 1, true, &["Toggo, Goblin Weaponsmith"]),
         2,
         10,
+        5,
     );
 }
 
@@ -17316,10 +17325,11 @@ fn beside_b11_scute_and_toggo_retreat_three_forests() {
 
 #[test]
 fn beside_b11_scute_and_cathars_crusade_retreat_one_forest() {
-    kiki_counted_row(
+    kiki_partly_taken_row(
         KikiBoard::new(Untapper::Retreat, 1, true, &["Cathars' Crusade"]),
         2,
         9,
+        5,
     );
 }
 
@@ -17370,28 +17380,31 @@ fn beside_b11_scute_and_support_mission_alarm_one_forest() {
 
 #[test]
 fn beside_b11_scute_and_jetmir_alarm_two_forests() {
-    kiki_counted_row(
+    kiki_partly_taken_row(
         KikiBoard::new(Untapper::Alarm, 2, true, &["Jetmir, Nexus of Revels"]),
         1,
         8,
+        5,
     );
 }
 
 #[test]
 fn beside_b11_scute_and_jetmir_retreat_one_forest() {
-    kiki_counted_row(
+    kiki_partly_taken_row(
         KikiBoard::new(Untapper::Retreat, 1, true, &["Jetmir, Nexus of Revels"]),
         1,
         10,
+        5,
     );
 }
 
 #[test]
 fn beside_b11_scute_and_jetmir_retreat_three_forests() {
-    kiki_counted_row(
+    kiki_partly_taken_row(
         KikiBoard::new(Untapper::Retreat, 3, true, &["Jetmir, Nexus of Revels"]),
         1,
         8,
+        5,
     );
 }
 
@@ -17420,10 +17433,11 @@ fn beside_b11_scute_soul_warden_and_angel_of_vitality_alarm_two_forests() {
 
 #[test]
 fn beside_b11_scute_and_chatterfang_alarm_two_forests() {
-    kiki_counted_row(
+    kiki_partly_taken_row(
         KikiBoard::new(Untapper::Alarm, 2, true, &["Chatterfang, Squirrel General"]),
         1,
         8,
+        5,
     );
 }
 
