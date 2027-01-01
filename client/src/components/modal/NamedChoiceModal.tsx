@@ -5,6 +5,7 @@ import { motion } from "framer-motion";
 
 import { CardTextboxPreview } from "./CardTextboxPreview.tsx";
 import { ChoiceOverlay, ConfirmButton } from "./ChoiceOverlay.tsx";
+import { NumberEntry } from "./NumberEntry.tsx";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useSeatColor } from "../../hooks/useSeatColor.ts";
@@ -16,7 +17,7 @@ import {
   getPlayerDisplayName,
   useMultiplayerStore,
 } from "../../stores/multiplayerStore.ts";
-import type { FreeEntry, PlayerId, WaitingFor } from "../../adapter/types.ts";
+import type { PlayerId, WaitingFor } from "../../adapter/types.ts";
 
 type OptionChoice = Extract<
   WaitingFor,
@@ -88,6 +89,8 @@ export function SecretAgendaModal({ data }: { data: SecretAgendaChoice["data"] }
 }
 
 export function NamedChoiceModal({ data }: { data: OptionChoice["data"] }) {
+  const { t } = useTranslation("game");
+  const dispatch = useGameDispatch();
   const promptIdentity = useGameStore((s) => s.gameState?.derived?.waiting_for_identity);
   const typeKey = getChoiceTypeKey(data.choice_type);
   // CR 201.4: the open card-name prompt publishes no options (any card name may
@@ -102,7 +105,14 @@ export function NamedChoiceModal({ data }: { data: OptionChoice["data"] }) {
   // choice carries no contract and keeps its grid.
   const freeEntry = "free_entry" in data ? data.free_entry : undefined;
   if (freeEntry?.kind === "Number") {
-    return <NumberEntry contract={freeEntry} />;
+    return (
+      <NumberEntry
+        contract={freeEntry}
+        title={t("namedChoice.title.numberRange")}
+        subtitle={t("namedChoice.numberSubtitle", { min: freeEntry.min })}
+        onSubmit={(value) => dispatch({ type: "ChooseOption", data: { choice: String(value) } })}
+      />
+    );
   }
   const answerSeat = "persist_player" in data ? data.persist_player : undefined;
   const subjectId = "decision_subject_id" in data ? data.decision_subject_id : undefined;
@@ -112,64 +122,6 @@ export function NamedChoiceModal({ data }: { data: OptionChoice["data"] }) {
       data={data}
       typeKey={typeKey}
     />
-  );
-}
-
-/** CR 107.1a/b: free-entry numeric prompt, rendered and bounded entirely from
- *  the engine's published contract.
- *
- *  The engine validates the submitted answer authoritatively
- *  (`ChoiceType::accepts_free_entry_answer`) against the same bounds it
- *  published here, so this check can only ever agree with it. Deriving the
- *  bounds locally instead — from the choice type's shape, or from a hard-coded
- *  numeric ceiling — would make the client a second authority, free to reject a
- *  value the engine accepts and to drift when the engine's domain changes. */
-function NumberEntry({ contract }: { contract: FreeEntry }) {
-  const { min, max } = contract;
-  const { t } = useTranslation("game");
-  const dispatch = useGameDispatch();
-  const [value, setValue] = useState(String(min));
-  const inputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    inputRef.current?.focus();
-    inputRef.current?.select();
-  }, []);
-
-  const parsed = /^\d+$/.test(value.trim()) ? Number(value.trim()) : null;
-  const valid =
-    parsed !== null &&
-    Number.isSafeInteger(parsed) &&
-    parsed >= min &&
-    parsed <= max;
-
-  const confirm = useCallback(() => {
-    if (valid) {
-      dispatch({ type: "ChooseOption", data: { choice: String(parsed) } });
-    }
-  }, [dispatch, parsed, valid]);
-
-  return (
-    <ChoiceOverlay
-      title={t("namedChoice.title.numberRange")}
-      subtitle={t("namedChoice.numberSubtitle", { min })}
-      footer={<ConfirmButton onClick={confirm} disabled={!valid} />}
-    >
-      <input
-        ref={inputRef}
-        type="text"
-        inputMode="numeric"
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" && valid) {
-            e.preventDefault();
-            confirm();
-          }
-        }}
-        className="w-40 rounded-lg border-2 border-gray-600 bg-gray-900/90 px-4 py-3 text-center text-xl text-white outline-none transition focus:border-cyan-400"
-      />
-    </ChoiceOverlay>
   );
 }
 

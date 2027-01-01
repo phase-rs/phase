@@ -8118,6 +8118,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::FaceDown
         | FilterProp::Transformed
         | FilterProp::TargetsOnly { .. }
+        | FilterProp::CastWithManaFrom { .. }
         | FilterProp::Targets { .. }
         | FilterProp::CouldBeTargetedByTriggeringSpell
         | FilterProp::HasXInManaCost
@@ -8488,6 +8489,7 @@ fn filter_prop_contains_chosen_x_ref(prop: &FilterProp) -> bool {
         FilterProp::CanEnchant { target } => target_filter_contains_chosen_x_ref(target),
         FilterProp::DifferentNameFrom { filter }
         | FilterProp::TargetsOnly { filter }
+        | FilterProp::CastWithManaFrom { filter }
         | FilterProp::Targets { filter } => target_filter_contains_chosen_x_ref(filter),
         FilterProp::SharesQuality { reference, .. } => reference
             .as_deref()
