@@ -45,7 +45,7 @@ use crate::game::mana_payment::{shard_to_mana_type, ShardRequirement};
 use crate::game::triggers::trigger_definition_functions_in_zone;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification, DamageKindFilter, Effect,
-    FilterProp, ManaProduction, OriginConstraint, PlayerFilter, QuantityExpr,
+    FilterProp, ManaProduction, OriginConstraint, PlayOriginQualifier, PlayerFilter, QuantityExpr,
     ReplacementDefinition, StaticDefinition, TapStateChange, TargetFilter, TriggerDefinition,
     TypeFilter, VoteSubject,
 };
@@ -1628,14 +1628,20 @@ fn trigger_halves(trig: &TriggerDefinition) -> Vec<(AxisKey, Option<&TargetFilte
 fn trigger_axis(trig: &TriggerDefinition) -> Option<AxisKey> {
     match &trig.mode {
         // CR 601.2a: cast/copy triggers (storm, magecraft) consume the cast axis.
-        // CR 601.1a: "playing a card" includes casting it as a spell, so a play-card trigger
-        // consumes the cast axis too (its land-play half has no modeled producer axis).
         TriggerMode::SpellCast
         | TriggerMode::SpellCopy
         | TriggerMode::SpellCastOrCopy
         | TriggerMode::SpellAbilityCast
-        | TriggerMode::SpellAbilityCopy
-        | TriggerMode::PlayCard => Some(AxisKey::Casts),
+        | TriggerMode::SpellAbilityCopy => Some(AxisKey::Casts),
+        // CR 601.1a: "playing a card" includes casting it as a spell, so a play-card trigger
+        // consumes the cast axis (its land-play half has no modeled producer axis).
+        // CR 607.2a: one scoped to cards "exiled with [this object]" (Voltaic Visionary, Prowl,
+        // Stoic Strategist) fires only for a card from its linked exile, which no modeled
+        // producer axis supplies, so it consumes nothing.
+        TriggerMode::PlayCard => match trig.play_origin_qualifier {
+            None => Some(AxisKey::Casts),
+            Some(PlayOriginQualifier::ExiledWithSource) => None,
+        },
         // CR 122.1: counter-added triggers fire on any counter producer (R3-COUNTER-FUNGIBILITY).
         TriggerMode::CounterAdded
         | TriggerMode::CounterAddedOnce
@@ -5820,6 +5826,113 @@ mod tests {
             trigger_axis(&TriggerDefinition::new(TriggerMode::LandPlayed)),
             None
         );
+        // CR 607.2a: Voltaic Visionary's "When you play a card exiled with this creature,
+        // transform this creature." fires only for a card from its linked exile, which no
+        // modeled producer axis supplies, so it consumes nothing.
+        let visionary = parsed_face(VOLTAIC_VISIONARY, "Voltaic Visionary", "Creature");
+        let linked = visionary
+            .triggers
+            .iter()
+            .find(|t| t.mode == TriggerMode::PlayCard)
+            .expect("Voltaic Visionary parses a PlayCard trigger");
+        assert_eq!(
+            linked.play_origin_qualifier,
+            Some(PlayOriginQualifier::ExiledWithSource)
+        );
+        assert_eq!(trigger_axis(linked), None);
+        assert!(trigger_requirements(linked).is_empty());
+    }
+
+    const TWINCAST: &str =
+        "Copy target instant or sorcery spell. You may choose new targets for the copy.";
+    const THE_ENDSTONE: &str = "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.";
+    const VOLTAIC_VISIONARY: &str = "{T}: This creature deals 2 damage to you. Exile the top card of your library. You may play that card this turn. Activate only as a sorcery.\nWhen you play a card exiled with this creature, transform this creature.";
+    const SHADOW_OF_THE_GOBLIN: &str = "Unreliable Visions — At the beginning of your first main phase, discard a card. If you do, draw a card.\nUndying Vengeance — Whenever you play a land or cast a spell from anywhere other than your hand, this enchantment deals 1 damage to each opponent.";
+
+    /// A bare face parsed from `oracle` on this branch's parser.
+    fn parsed_face(oracle: &str, name: &str, core_type: &str) -> CardFace {
+        let parsed =
+            crate::parser::parse_oracle_text(oracle, name, &[], &[core_type.to_string()], &[]);
+        CardFace {
+            name: name.to_string(),
+            card_type: CardType {
+                supertypes: Vec::new(),
+                core_types: vec![core_type.parse().expect("a core type")],
+                subtypes: Vec::new(),
+            },
+            abilities: parsed.abilities,
+            triggers: parsed.triggers,
+            static_abilities: parsed.statics,
+            replacements: parsed.replacements,
+            ..Default::default()
+        }
+    }
+
+    /// CR 601.1a + CR 607.2a + CR 707.10: Twincast's copy feeds the cast axis The Endstone's
+    /// and Shadow of the Goblin's unqualified play-card triggers consume, but not Voltaic
+    /// Visionary's "When you play a card exiled with this creature, transform this creature.",
+    /// which fires only for a card from its linked exile.
+    #[test]
+    fn a_linked_exile_play_trigger_takes_no_generic_cast_edge() {
+        let faces = [
+            parsed_face(TWINCAST, "Twincast", "Instant"),
+            parsed_face(THE_ENDSTONE, "The Endstone", "Artifact"),
+            parsed_face(VOLTAIC_VISIONARY, "Voltaic Visionary", "Creature"),
+            parsed_face(SHADOW_OF_THE_GOBLIN, "Shadow of the Goblin", "Enchantment"),
+        ];
+        fn play_card_index(face: &CardFace) -> (usize, &TriggerDefinition) {
+            let found: Vec<_> = face
+                .triggers
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.mode == TriggerMode::PlayCard)
+                .collect();
+            assert_eq!(found.len(), 1, "{}: got {:?}", face.name, face.triggers);
+            found[0]
+        }
+
+        // Reach guards.
+        assert!(
+            matches!(&*faces[0].abilities[0].effect, Effect::CopySpell { .. }),
+            "got {:?}",
+            faces[0].abilities
+        );
+        let (endstone_i, endstone) = play_card_index(&faces[1]);
+        assert_eq!(endstone_i, 0);
+        assert_eq!(endstone.play_origin_qualifier, None);
+        let (visionary_i, visionary) = play_card_index(&faces[2]);
+        assert_eq!(visionary.valid_target, Some(TargetFilter::Controller));
+        assert_eq!(visionary.valid_card, None);
+        assert_eq!(
+            visionary.play_origin_qualifier,
+            Some(PlayOriginQualifier::ExiledWithSource)
+        );
+        let (shadow_i, shadow) = play_card_index(&faces[3]);
+        assert_eq!(shadow.play_origin_qualifier, None);
+
+        let sources: Vec<AbilitySource> = faces.iter().map(AbilitySource::from).collect();
+        let graph = ability_graph_from_sources(&sources);
+        let at = |source: usize, slot: AbilitySlot| NodeOrigin { source, slot };
+        let twincast = at(0, AbilitySlot::Ability(0));
+        let visionary_node = at(2, AbilitySlot::Trigger(visionary_i));
+        assert!(
+            graph.node_weights().any(|n| n.origin == visionary_node),
+            "Voltaic Visionary's trigger node must be in the graph"
+        );
+        let cast_edge = |from: NodeOrigin, to: NodeOrigin| {
+            graph.edge_indices().any(|e| {
+                let (a, b) = graph.edge_endpoints(e).expect("an edge has endpoints");
+                graph[a].origin == from
+                    && graph[b].origin == to
+                    && graph[e].via.contains(&AxisKey::Casts)
+            })
+        };
+
+        // Positives: the ordinary play-card edges stay.
+        assert!(cast_edge(twincast, at(1, AbilitySlot::Trigger(endstone_i))));
+        assert!(cast_edge(twincast, at(3, AbilitySlot::Trigger(shadow_i))));
+        // Negative: no generic cast edge into the linked-exile trigger.
+        assert!(!cast_edge(twincast, visionary_node));
     }
 
     /// CR 107.14: Engine B's seat-free graph key reads every seat's energy axis as the one

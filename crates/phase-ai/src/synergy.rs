@@ -10,6 +10,8 @@ use engine::types::player::PlayerId;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
+use crate::features::spellslinger_prowess::trigger_only_sacrifices_its_source;
+
 /// Pre-computed synergy scores for each card in a deck.
 ///
 /// Built once per game from `DeckEntry` data. Each card gets a score
@@ -261,10 +263,13 @@ fn has_spellcast_trigger(card: &CardFace) -> bool {
         // `PlayCard` trigger ("play a land or cast a spell") fires on casts too.
         // CR 607.2a: a `PlayCard` trigger scoped to cards "exiled with [this
         // object]" fires only for its linked exile, not for an arbitrary spell.
+        // CR 701.21a: a trigger that only sacrifices its own source (Juju
+        // Bubble) is a drawback, not a spellcast payoff.
         matches!(
             trigger.mode,
             TriggerMode::SpellCast | TriggerMode::SpellCastOrCopy | TriggerMode::PlayCard
         ) && trigger.play_origin_qualifier.is_none()
+            && !trigger_only_sacrifices_its_source(trigger)
     })
 }
 
@@ -592,5 +597,120 @@ mod tests {
             visionary.triggers
         );
         assert!(!has_spellcast_trigger(&visionary));
+    }
+
+    /// CR 701.21a: a trigger whose only instruction sacrifices its own source
+    /// (Juju Bubble, Illusory Demon, Skittering Skirge) is a drawback the cast
+    /// sets off, not spellcast synergy. The Endstone's draw and Dreamcatcher's
+    /// "you may sacrifice this creature. If you do, draw a card." pay off the
+    /// cast and keep their density bonus.
+    #[test]
+    fn self_sacrifice_cast_trigger_is_not_spellcast_synergy() {
+        use engine::parser::oracle::parse_oracle_text;
+        use engine::types::ability::TypeFilter;
+
+        let face = |oracle: &str, name: &str, card_type: &str| {
+            let parsed = parse_oracle_text(oracle, name, &[], &[card_type.to_string()], &[]);
+            DeckEntry {
+                card: CardFace {
+                    name: name.to_string(),
+                    triggers: parsed.triggers,
+                    ..Default::default()
+                },
+                count: 1,
+            }
+        };
+        let juju = face(
+            "Cumulative upkeep {1} (At the beginning of your upkeep, put an age counter on this permanent, then sacrifice it unless you pay its upkeep cost for each age counter on it.)\nWhen you play a card, sacrifice this artifact.\n{2}: You gain 1 life.",
+            "Juju Bubble",
+            "Artifact",
+        );
+        let demon = face(
+            "Flying\nWhen you cast a spell, sacrifice this creature.",
+            "Illusory Demon",
+            "Creature",
+        );
+        let skirge = face(
+            "Flying\nWhen you cast a creature spell, sacrifice this creature.",
+            "Skittering Skirge",
+            "Creature",
+        );
+        let endstone = face(
+            "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.",
+            "The Endstone",
+            "Artifact",
+        );
+        let dreamcatcher = face(
+            "Whenever you cast a Spirit or Arcane spell, you may sacrifice this creature. If you do, draw a card.",
+            "Dreamcatcher",
+            "Creature",
+        );
+
+        // Reach guards: each negative has the one trigger shape every earlier
+        // check accepts, whose instruction sacrifices its own source.
+        fn self_sacrifice(entry: &DeckEntry, mode: TriggerMode) -> &TriggerDefinition {
+            let matching: Vec<_> = entry
+                .card
+                .triggers
+                .iter()
+                .filter(|t| t.mode == mode)
+                .collect();
+            assert_eq!(
+                matching.len(),
+                1,
+                "{}: got {:?}",
+                entry.card.name,
+                entry.card.triggers
+            );
+            let t = matching[0];
+            assert_eq!(t.play_origin_qualifier, None, "{}", entry.card.name);
+            assert!(
+                matches!(
+                    t.execute.as_deref().map(|e| &*e.effect),
+                    Some(Effect::Sacrifice {
+                        target: TargetFilter::SelfRef,
+                        ..
+                    })
+                ),
+                "{}: got {:?}",
+                entry.card.name,
+                t.execute
+            );
+            t
+        }
+        for (entry, mode) in [
+            (&juju, TriggerMode::PlayCard),
+            (&demon, TriggerMode::SpellCast),
+        ] {
+            let t = self_sacrifice(entry, mode);
+            assert_eq!(t.valid_target, Some(TargetFilter::Controller));
+            assert_eq!(t.valid_card, None);
+        }
+        let skirge_trigger = self_sacrifice(&skirge, TriggerMode::SpellCast);
+        assert!(
+            matches!(
+                &skirge_trigger.valid_card,
+                Some(TargetFilter::Typed(typed)) if typed.type_filters == vec![TypeFilter::Creature]
+            ),
+            "got {:?}",
+            skirge_trigger.valid_card
+        );
+
+        let deck = vec![
+            spell_entry("Lightning Bolt"),
+            spell_entry("Opt"),
+            spell_entry("Counterspell"),
+            juju,
+            demon,
+            skirge,
+            endstone,
+            dreamcatcher,
+        ];
+        let graph = SynergyGraph::build(&deck);
+        assert!(graph.card_score("The Endstone") > 0.0);
+        assert!(graph.card_score("Dreamcatcher") > 0.0);
+        assert_eq!(graph.card_score("Juju Bubble"), 0.0);
+        assert_eq!(graph.card_score("Illusory Demon"), 0.0);
+        assert_eq!(graph.card_score("Skittering Skirge"), 0.0);
     }
 }

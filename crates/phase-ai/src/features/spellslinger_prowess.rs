@@ -39,7 +39,7 @@ use engine::types::card_type::CoreType;
 use engine::types::keywords::Keyword;
 use engine::types::triggers::TriggerMode;
 
-use crate::ability_chain::collect_chain_effects;
+use crate::ability_chain::{collect_chain_effects, collect_scoped_effects, AbilityScope};
 use crate::features::commitment;
 use crate::features::control::is_card_draw_parts;
 
@@ -259,6 +259,9 @@ pub(crate) fn has_prowess_parts(keywords: &[Keyword]) -> bool {
 /// 2. `valid_target` is `None` or `Some(Controller)` — caster-scoped only.
 ///    Opponent-scoped triggers (Esper Sentinel shape) are NOT your payoffs.
 /// 3. `valid_card` is `None` (any spell) OR matches Instant/Sorcery via filter walk.
+/// 4. the trigger does more than sacrifice its own source (CR 701.21a: Juju
+///    Bubble's and Illusory Demon's trigger is a drawback the cast sets off,
+///    not a payoff; see `trigger_only_sacrifices_its_source`).
 pub(crate) fn is_cast_payoff_parts<'a>(
     triggers: impl IntoIterator<Item = &'a TriggerDefinition>,
 ) -> bool {
@@ -285,6 +288,11 @@ fn trigger_is_cast_payoff(t: &TriggerDefinition) -> bool {
     if t.play_origin_qualifier.is_some() {
         return false;
     }
+    // CR 701.21a: a trigger whose only instruction sacrifices its own source
+    // (Juju Bubble, Illusory Demon) is a cost the cast imposes, not a payoff.
+    if trigger_only_sacrifices_its_source(t) {
+        return false;
+    }
 
     // 2. Scope: caster-scoped only (valid_target = None or Controller).
     if !matches!(&t.valid_target, None | Some(TargetFilter::Controller)) {
@@ -296,6 +304,30 @@ fn trigger_is_cast_payoff(t: &TriggerDefinition) -> bool {
         None => true,
         Some(filter) => filter_matches_instant_or_sorcery(filter),
     }
+}
+
+/// CR 701.21a + CR 603.2: the trigger's every instruction, in every branch
+/// (`AbilityScope::Potential`, the deck-time walk), sacrifices the object
+/// that has it — "When you play a card, sacrifice this artifact" (Juju
+/// Bubble), "When you cast a spell, sacrifice this creature" (Illusory
+/// Demon). The event it watches only costs its controller the permanent, so
+/// it is never a payoff for that event. A sacrifice that buys something
+/// ("you may sacrifice this creature. If you do, draw a card", Dreamcatcher)
+/// has another instruction and is not this shape.
+pub(crate) fn trigger_only_sacrifices_its_source(t: &TriggerDefinition) -> bool {
+    t.execute.as_deref().is_some_and(|execute| {
+        collect_scoped_effects(execute, AbilityScope::Potential)
+            .into_iter()
+            .all(|effect| {
+                matches!(
+                    effect,
+                    Effect::Sacrifice {
+                        target: TargetFilter::SelfRef,
+                        ..
+                    }
+                )
+            })
+    })
 }
 
 /// True if the face has an Nth-spell-this-turn cast trigger.
@@ -750,6 +782,119 @@ mod tests {
         );
         assert!(!trigger_is_cast_payoff(linked[0]));
         assert!(!is_cast_payoff_parts(&visionary.triggers));
+    }
+
+    /// Parses `oracle` into a face of `core_type`, the shape `detect` reads.
+    fn parsed_face(oracle: &str, name: &str, core_type: CoreType) -> CardFace {
+        let parsed = engine::parser::oracle::parse_oracle_text(
+            oracle,
+            name,
+            &[],
+            &[format!("{core_type:?}")],
+            &[],
+        );
+        CardFace {
+            triggers: parsed.triggers,
+            ..face(name, vec![core_type])
+        }
+    }
+
+    const JUJU_BUBBLE: &str = "Cumulative upkeep {1} (At the beginning of your upkeep, put an age counter on this permanent, then sacrifice it unless you pay its upkeep cost for each age counter on it.)\nWhen you play a card, sacrifice this artifact.\n{2}: You gain 1 life.";
+    const ILLUSORY_DEMON: &str = "Flying\nWhen you cast a spell, sacrifice this creature.";
+    const THE_ENDSTONE: &str = "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.";
+    const DREAMCATCHER: &str = "Whenever you cast a Spirit or Arcane spell, you may sacrifice this creature. If you do, draw a card.";
+
+    /// The one trigger of `mode` on `face`, caster-scoped, any card, no origin
+    /// qualifier, whose instruction sacrifices its own source: the shape every
+    /// check before the self-sacrifice exclusion accepts.
+    fn self_sacrifice_trigger(face: &CardFace, mode: TriggerMode) -> &TriggerDefinition {
+        let matching: Vec<_> = face.triggers.iter().filter(|t| t.mode == mode).collect();
+        assert_eq!(matching.len(), 1, "{}: got {:?}", face.name, face.triggers);
+        let t = matching[0];
+        assert_eq!(
+            t.valid_target,
+            Some(TargetFilter::Controller),
+            "{}",
+            face.name
+        );
+        assert_eq!(t.valid_card, None, "{}", face.name);
+        assert_eq!(t.play_origin_qualifier, None, "{}", face.name);
+        assert!(
+            matches!(
+                t.execute.as_deref().map(|e| &*e.effect),
+                Some(Effect::Sacrifice {
+                    target: TargetFilter::SelfRef,
+                    ..
+                })
+            ),
+            "{}: got {:?}",
+            face.name,
+            t.execute
+        );
+        t
+    }
+
+    /// CR 701.21a: Juju Bubble's "When you play a card, sacrifice this
+    /// artifact." and Illusory Demon's "When you cast a spell, sacrifice this
+    /// creature." only move their own source to the graveyard, so the cast they
+    /// watch costs their controller the permanent and pays nothing off. The
+    /// Endstone's "Whenever you play a land or cast a spell, draw a card." is a
+    /// cast payoff (CR 601.1a).
+    #[test]
+    fn self_sacrifice_cast_trigger_is_not_a_cast_payoff() {
+        let juju = parsed_face(JUJU_BUBBLE, "Juju Bubble", CoreType::Artifact);
+        let demon = parsed_face(ILLUSORY_DEMON, "Illusory Demon", CoreType::Creature);
+        let endstone = parsed_face(THE_ENDSTONE, "The Endstone", CoreType::Artifact);
+        self_sacrifice_trigger(&juju, TriggerMode::PlayCard);
+        self_sacrifice_trigger(&demon, TriggerMode::SpellCast);
+        assert!(endstone
+            .triggers
+            .iter()
+            .any(|t| t.mode == TriggerMode::PlayCard && t.play_origin_qualifier.is_none()));
+
+        let f = detect(&[entry(juju, 4), entry(demon, 4), entry(endstone, 1)]);
+        assert_eq!(f.payoff_names, vec!["The Endstone".to_string()]);
+        assert_eq!(f.cast_payoff_count, 1);
+        assert!(!f.payoff_names.iter().any(|n| n == "Juju Bubble"));
+        assert!(!f.payoff_names.iter().any(|n| n == "Illusory Demon"));
+    }
+
+    /// CR 701.21a: the predicate holds for a trigger whose only instruction
+    /// sacrifices its source (Juju Bubble, Illusory Demon), and not for The
+    /// Endstone's draw or Dreamcatcher's "you may sacrifice this creature. If
+    /// you do, draw a card.", whose sacrifice buys a card.
+    #[test]
+    fn trigger_only_sacrifices_its_source_keeps_a_sacrifice_that_buys_something() {
+        let juju = parsed_face(JUJU_BUBBLE, "Juju Bubble", CoreType::Artifact);
+        let demon = parsed_face(ILLUSORY_DEMON, "Illusory Demon", CoreType::Creature);
+        let endstone = parsed_face(THE_ENDSTONE, "The Endstone", CoreType::Artifact);
+        let dreamcatcher = parsed_face(DREAMCATCHER, "Dreamcatcher", CoreType::Creature);
+        assert!(trigger_only_sacrifices_its_source(self_sacrifice_trigger(
+            &juju,
+            TriggerMode::PlayCard
+        )));
+        assert!(trigger_only_sacrifices_its_source(self_sacrifice_trigger(
+            &demon,
+            TriggerMode::SpellCast
+        )));
+        let endstone_play = endstone
+            .triggers
+            .iter()
+            .find(|t| t.mode == TriggerMode::PlayCard)
+            .expect("The Endstone parses a PlayCard trigger");
+        assert!(!trigger_only_sacrifices_its_source(endstone_play));
+        let dreamcatcher_cast: Vec<_> = dreamcatcher
+            .triggers
+            .iter()
+            .filter(|t| t.mode == TriggerMode::SpellCast)
+            .collect();
+        assert_eq!(
+            dreamcatcher_cast.len(),
+            1,
+            "got {:?}",
+            dreamcatcher.triggers
+        );
+        assert!(!trigger_only_sacrifices_its_source(dreamcatcher_cast[0]));
     }
 
     #[test]
