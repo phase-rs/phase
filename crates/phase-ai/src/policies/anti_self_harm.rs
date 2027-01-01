@@ -38,6 +38,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, WardCost};
 use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
+use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
 use crate::card_value::intrinsic_value;
@@ -47,7 +48,7 @@ use crate::eval::{evaluate_creature, threat_level};
 use engine::game::players;
 
 use super::activation::turn_only;
-use super::context::PolicyContext;
+use super::context::{PolicyContext, TargetingWatchers};
 use super::copy_value::{
     copy_effect_strips_legendary, copy_target_penalties, score_legend_rule_keep,
 };
@@ -58,9 +59,10 @@ use super::effect_classify::{
     targets_creatures, EffectPolarity, PLAYER_IMPACT_PREFERENCE_BAND,
 };
 use super::effect_legs::{
-    is_player_graveyard_exile, opponent_wants_card_in_graveyard, slot_reading, slot_targets,
-    untaps_one, SlotReading, StealRider,
+    current_slot_optional, is_player_graveyard_exile, opponent_wants_card_in_graveyard,
+    slot_reading, slot_targets, untaps_one, SlotReading, StealRider,
 };
+use super::redundancy_avoidance::triggers_on_being_targeted;
 use super::registry::{
     DecisionKind, PolicyId, PolicyReason, PolicySweep, PolicyVerdict, TacticalPolicy, CRITICAL_MAX,
 };
@@ -161,6 +163,25 @@ impl TacticalPolicy for AntiSelfHarmPolicy {
             return PolicyVerdict::reject(PolicyReason::new("burn_kills_nothing"));
         }
 
+        if let GameAction::ChooseTarget {
+            target: Some(target @ TargetRef::Object(id)),
+        } = &ctx.candidate.action
+        {
+            if current_slot_optional(ctx)
+                && slot_reading(ctx, 0, target) == SlotReading::NoOp
+                && !targeting_watched(ctx, sweep, *id)
+            {
+                // Declining is free and a prompt can offer dozens of these, so
+                // the floor keeps their combined weight below the decline's. A
+                // score, not a reject: a response can still add counters (CR
+                // 608.2h) and the number of targets can matter (CR 115.9a).
+                return PolicyVerdict::score(
+                    -ANTI_SELF_HARM_RAW_CRITICAL_CEILING,
+                    PolicyReason::new("anti_self_harm_target_does_nothing"),
+                );
+            }
+        }
+
         PolicyVerdict::score(
             self.score_given(ctx, whiff).clamp(
                 -ANTI_SELF_HARM_RAW_CRITICAL_CEILING,
@@ -169,6 +190,43 @@ impl TacticalPolicy for AntiSelfHarmPolicy {
             PolicyReason::new("anti_self_harm_score"),
         )
     }
+}
+
+/// Whether choosing `candidate` as a target matters apart from the effect: some
+/// permanent triggers on a permanent becoming a target (CR 603.2), or the
+/// candidate is an opponent's and some permanent triggers on a crime (CR 700.13:
+/// targeting an opponent's permanent commits one). Deliberately broad: the
+/// watcher's own filter and controller are not matched.
+fn targeting_watched(
+    ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
+    candidate: ObjectId,
+) -> bool {
+    let watchers = *sweep.targeting_watchers.get_or_insert_with(|| {
+        let first_with = |watches: &dyn Fn(ObjectId) -> bool| {
+            ctx.state
+                .battlefield
+                .iter()
+                .copied()
+                .find(|&id| watches(id))
+        };
+        TargetingWatchers {
+            becomes_target: first_with(&|id| triggers_on_being_targeted(ctx.state, id)),
+            crime: first_with(&|id| {
+                ctx.state.objects.get(&id).is_some_and(|object| {
+                    object
+                        .trigger_definitions
+                        .iter_unchecked()
+                        .any(|entry| entry.definition.mode == TriggerMode::CommitCrime)
+                })
+            }),
+        }
+    });
+    watchers.becomes_target.is_some()
+        || (watchers.crime.is_some()
+            && ctx.state.objects.get(&candidate).is_some_and(|object| {
+                players::is_opponent(ctx.state, ctx.ai_player, object.controller)
+            }))
 }
 
 fn reject_reason(ctx: &PolicyContext<'_>) -> Option<PolicyReason> {

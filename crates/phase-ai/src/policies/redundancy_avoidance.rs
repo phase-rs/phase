@@ -1669,7 +1669,7 @@ fn effects_leave_unchanged(state: &GameState, effects: &[&Effect], id: ObjectId)
 }
 
 /// Being targeted can be the point (Cephalid Illusionist).
-fn triggers_on_being_targeted(state: &GameState, id: ObjectId) -> bool {
+pub(super) fn triggers_on_being_targeted(state: &GameState, id: ObjectId) -> bool {
     state.objects.get(&id).is_some_and(|object| {
         object.trigger_definitions.iter_unchecked().any(|trigger| {
             matches!(

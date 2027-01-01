@@ -7,13 +7,14 @@ use engine::game::restrictions::{
 };
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ChoiceAssignmentSide, ContinuousModification,
-    ControllerRef, Duration, Effect, EffectScope, PerpetualGrantModification,
-    PerpetualModification, PlayerFilter, PtValue, QuantityExpr, ResolvedAbility, StaticDefinition,
-    SubAbilityLink, TapStateChange, TargetChoiceTiming, TargetFilter, TargetRef, TriggerDefinition,
-    TypeFilter,
+    ControllerRef, Duration, Effect, EffectScope, ObjectScope, PerpetualGrantModification,
+    PerpetualModification, PlayerFilter, PtValue, QuantityExpr, QuantityRef, ResolvedAbility,
+    StaticDefinition, SubAbilityLink, TapStateChange, TargetChoiceTiming, TargetFilter, TargetRef,
+    TriggerDefinition, TypeFilter,
 };
 use engine::types::actions::GameAction;
-use engine::types::counter::CounterType;
+use engine::types::card_type::CoreType;
+use engine::types::counter::{CounterMatch, CounterType};
 use engine::types::game_state::{CastingVariant, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, KeywordKind};
@@ -24,6 +25,7 @@ use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
 use super::context::PolicyContext;
+use crate::ability_chain::collect_chain_effects;
 use crate::cast_facts::{cast_object_for_action, collect_definition_effects, CastFacts};
 
 /// Player-impact magnitude above which target selection has a directional
@@ -108,6 +110,130 @@ fn counter_sign_polarity(counter_type: &CounterType) -> EffectPolarity {
         CounterType::Generic(s) if s.starts_with('-') => EffectPolarity::Harmful,
         CounterType::Generic(_) => EffectPolarity::Contextual,
     }
+}
+
+/// CR 122.1: What one MORE counter of a kind does for a permanent that already
+/// bears that kind, for its controller. [`counter_sign_polarity`] answers for
+/// placing the first one, which is a different question: a second flying
+/// counter adds nothing.
+///
+/// Exhaustive over `CounterType`, like [`counter_sign_polarity`].
+pub(super) fn counter_growth_polarity(bearer: &GameObject, kind: &CounterType) -> EffectPolarity {
+    match kind {
+        // CR 122.1a: each counter modifies power and toughness again.
+        CounterType::Plus1Plus1
+        | CounterType::Minus1Minus1
+        | CounterType::PowerToughness { .. } => counter_sign_polarity(kind),
+        // CR 122.1c: each protection removes one shield counter.
+        CounterType::Shield => EffectPolarity::Beneficial,
+        // CR 122.1d: each untap that would happen removes one stun counter.
+        CounterType::Stun => EffectPolarity::Harmful,
+        // CR 702.9c: a second instance of flying is redundant, and nothing here
+        // tells which other keywords stack.
+        CounterType::Keyword(_) => EffectPolarity::Contextual,
+        // CR 606.4 + CR 606.6: loyalty pays for a planeswalker's abilities, and
+        // CR 704.5i: at 0 it is put into the graveyard. A heuristic: a card that
+        // wants low loyalty (Garruk Relentless) is not recognized.
+        CounterType::Loyalty
+            if bearer
+                .card_types
+                .core_types
+                .contains(&CoreType::Planeswalker) =>
+        {
+            EffectPolarity::Beneficial
+        }
+        CounterType::Generic(_) if spends_counter_as_resource(bearer, kind) => {
+            EffectPolarity::Beneficial
+        }
+        CounterType::Loyalty
+        | CounterType::Generic(_)
+        | CounterType::Defense
+        | CounterType::Lore
+        | CounterType::Time
+        | CounterType::Fade
+        | CounterType::Age
+        | CounterType::Finality => EffectPolarity::Contextual,
+    }
+}
+
+/// Whether an amount in `effect` counts the counters of `kind` on its source.
+fn counts_source_counter(effect: &Effect, kind: &CounterType) -> bool {
+    let mut found = false;
+    effect.for_each_quantity_expr(&mut |amount| {
+        found |= amount.any_ref(&mut |reference| {
+            matches!(
+                reference,
+                QuantityRef::CountersOn {
+                    scope: ObjectScope::Source,
+                    counter_type: Some(counted),
+                } if counted == kind
+            )
+        });
+    });
+    found
+}
+
+/// Whether the bearer's controller spends a named counter as a resource: one of
+/// the bearer's activated abilities (CR 602.2: its controller decides when)
+/// removes the counter as a cost or counts it in an amount.
+///
+/// Deliberately narrow, so that "more is better" is only said with evidence. An
+/// ability with a drawback anywhere in its chain is no evidence (The Darkhold
+/// loses life for the cards it draws; Wishclaw Talisman hands itself to an
+/// opponent), and neither is any ability when a trigger of the bearer also
+/// counts the kind (The One Ring's upkeep life loss). This is not the engine's
+/// loop analysis, which asks what a loop can produce.
+fn spends_counter_as_resource(bearer: &GameObject, kind: &CounterType) -> bool {
+    let activated_use = bearer.abilities.iter().any(|ability| {
+        if ability.kind != AbilityKind::Activated {
+            return false;
+        }
+        let effects = collect_chain_effects(ability);
+        let has_drawback = effects.iter().any(|effect| {
+            effect_polarity(effect) == EffectPolarity::Harmful
+                // "An opponent gains control of this artifact" parses as a
+                // chosen opponent gaining control of the source.
+                || matches!(
+                    effect,
+                    Effect::GiveControl { .. }
+                        | Effect::GainControl {
+                            target: TargetFilter::SelfRef
+                        }
+                )
+        });
+        if has_drawback {
+            return false;
+        }
+        let mut removed_as_cost = false;
+        if let Some(cost) = &ability.cost {
+            cost.for_each_cost_node(&mut |node| {
+                removed_as_cost |= matches!(
+                    node,
+                    AbilityCost::RemoveCounter {
+                        counter_type: CounterMatch::OfType(removed),
+                        target: None,
+                        ..
+                    } if removed == kind
+                );
+            });
+        }
+        removed_as_cost
+            || effects
+                .iter()
+                .any(|effect| counts_source_counter(effect, kind))
+    });
+    let trigger_counts_it = || {
+        bearer
+            .trigger_definitions
+            .iter_unchecked()
+            .filter_map(|entry| entry.definition.execute.as_deref())
+            .any(|ability| {
+                collect_chain_effects(ability)
+                    .iter()
+                    .any(|effect| counts_source_counter(effect, kind))
+            })
+    };
+    activated_use && !trigger_counts_it()
 }
 
 /// Whether a `Pump` power/toughness modifier is non-negative.

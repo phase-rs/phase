@@ -10,13 +10,15 @@
 //! heuristic.
 
 use engine::game::filter::{matches_target_filter, FilterContext};
+use engine::game::object_reads::Reader;
 use engine::game::players;
 use engine::types::ability::{
-    extract_target_filter_from_effect, Effect, EffectKind, EffectScope, PlayerFilter,
+    extract_target_filter_from_effect, DoubleTarget, Effect, EffectKind, EffectScope, PlayerFilter,
     PlayerRelation, QuantityRef, ResolvedAbility, TapStateChange, TargetChoiceTiming, TargetFilter,
     TargetRef,
 };
 use engine::types::actions::GameAction;
+use engine::types::counter::positive_counter_entries;
 use engine::types::game_state::{
     CastingVariant, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
 };
@@ -25,7 +27,9 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 use super::context::PolicyContext;
-use super::effect_classify::{effect_polarity, invert, player_impact, EffectPolarity};
+use super::effect_classify::{
+    counter_growth_polarity, effect_polarity, invert, player_impact, EffectPolarity,
+};
 use super::stack_awareness::can_be_destroyed;
 
 /// What the pending spell or ability does to one candidate for one target slot.
@@ -39,9 +43,9 @@ pub(crate) enum SlotReading {
     /// CR 613.1b: the AI gains control of this object. The rider says what an
     /// object the AI already controls gets out of it.
     Takes(StealRider),
-    /// Nothing to gain or lose for this candidate: the graveyard to be exiled is
-    /// an opponent's and empty, or is on the AI's team and pays the AI for a card
-    /// in it.
+    /// The slot shows no clear gain or loss: no counters to double, counters
+    /// of uncertain or conflicting value, or a graveyard exile with no net cost.
+    /// CR 608.2h: counters are counted at resolution, after any responses.
     NoOp,
     /// Not provable from the slot. The caller keeps its existing reading.
     Unread,
@@ -94,6 +98,61 @@ fn target_prompt<'a>(
     }
 }
 
+/// Whether the slot being filled can be declined.
+pub(super) fn current_slot_optional(ctx: &PolicyContext<'_>) -> bool {
+    target_prompt(ctx)
+        .and_then(|(slots, selection)| slots.get(selection.current_slot))
+        .is_some_and(|slot| slot.optional)
+}
+
+/// Whether the chain is one instruction that doubles the counters on each of
+/// its targets. CR 701.10e gives each permanent as many counters as that
+/// permanent already has, so every slot can be read alone. Other instructions
+/// that announce several targets are not admitted: they can divide a pool, give
+/// the targets different roles, or be followed by a rider or a delayed return.
+fn doubles_each_target_alone(nodes: &[&ResolvedAbility]) -> bool {
+    let [node] = nodes else {
+        return false;
+    };
+    node.multi_target.is_some()
+        && matches!(
+            node.effect,
+            Effect::Double {
+                target_kind: DoubleTarget::Counters { .. },
+                ..
+            }
+        )
+}
+
+/// What the declaring instruction does to the object that fills its slot. A
+/// doubling of counters has no sign of its own: it takes the sign of the
+/// counters the candidate bears.
+fn polarity_for_object(
+    ctx: &PolicyContext<'_>,
+    node: &ResolvedAbility,
+    candidate: ObjectId,
+) -> EffectPolarity {
+    let Effect::Double {
+        target_kind: DoubleTarget::Counters { counter_type },
+        ..
+    } = &node.effect
+    else {
+        return effect_polarity(&node.effect);
+    };
+    let Some(object) = ctx.state.objects.get(&candidate) else {
+        return EffectPolarity::Contextual;
+    };
+    // Every kind on the permanent is doubled, so the kinds must agree. No
+    // counters, a trade-off or an unsigned kind leaves nothing to aim at.
+    let mut signs = positive_counter_entries(object.counters(Reader::Outside))
+        .filter(|(kind, _)| counter_type.as_ref().is_none_or(|wanted| wanted == *kind))
+        .map(|(kind, _)| counter_growth_polarity(object, kind));
+    match signs.next() {
+        Some(sign) if signs.all(|other| other == sign) => sign,
+        _ => EffectPolarity::Contextual,
+    }
+}
+
 /// Who an instruction acts on, relative to the slot being filled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Recipient {
@@ -128,9 +187,8 @@ struct SlotChain<'a> {
 
 impl<'a> SlotChain<'a> {
     /// CR 601.2c: binds slots to instructions in order. The binding holds only if
-    /// the chain announces exactly as many targets as the engine asks for, each
-    /// from the kind of effect the engine stamped on the slot. An instruction
-    /// that announces more than one target therefore leaves the chain unread.
+    /// the declaring effects match the engine slots one to one, except for
+    /// independent repetitions of a lone counter doubling.
     fn bind(ctx: &'a PolicyContext<'_>, position: usize) -> Option<Self> {
         let root: &ResolvedAbility = match &ctx.decision.waiting_for {
             WaitingFor::TargetSelection { pending_cast, .. }
@@ -159,9 +217,12 @@ impl<'a> SlotChain<'a> {
         if nodes.iter().any(|node| node.else_ability.is_some()) {
             return None;
         }
-        let declared_by: Vec<_> = (0..nodes.len())
+        let mut declared_by: Vec<_> = (0..nodes.len())
             .filter(|&index| announces_target(nodes[index]))
             .collect();
+        if declared_by == [0] && doubles_each_target_alone(&nodes) {
+            declared_by.resize(slots.len(), 0);
+        }
         let bound = declared_by.len() == slots.len()
             && declared_by
                 .iter()
@@ -183,6 +244,32 @@ impl<'a> SlotChain<'a> {
 
     fn read(&self, ctx: &PolicyContext<'_>, target: &TargetRef) -> SlotReading {
         let legs = self.legs(ctx, target);
+        // Only a lone instruction can be set aside: with a rider the target
+        // still gets something.
+        if let (TargetRef::Object(id), [node]) = (target, self.nodes.as_slice()) {
+            match &node.effect {
+                Effect::Double {
+                    target_kind: DoubleTarget::Counters { .. },
+                    ..
+                } if legs[0].effect_on_target == EffectPolarity::Contextual => {
+                    return SlotReading::NoOp;
+                }
+                // CR 701.10e: multiplying a count of zero adds nothing.
+                Effect::MultiplyCounter {
+                    multiplier,
+                    counter_type,
+                    ..
+                } if *multiplier > 1
+                    && ctx.state.objects.get(id).is_some_and(|object| {
+                        !positive_counter_entries(object.counters(Reader::Outside))
+                            .any(|(present, _)| present == counter_type)
+                    }) =>
+                {
+                    return SlotReading::NoOp;
+                }
+                _ => {}
+            }
+        }
         match target {
             TargetRef::Object(_) => steal(ctx, &legs)
                 .or_else(|| {
@@ -219,6 +306,9 @@ impl<'a> SlotChain<'a> {
                     self.recipient(index, target)
                 };
                 let polarity = match target {
+                    TargetRef::Object(id) if index == self.declaring_node() => {
+                        polarity_for_object(ctx, node, *id)
+                    }
                     TargetRef::Object(_) => effect_polarity(&node.effect),
                     TargetRef::Player(_) => polarity_for_player(ctx, node),
                 };
@@ -1386,6 +1476,489 @@ mod tests {
             for seat in [P0, P1] {
                 assert_eq!(reading(&state, &player(seat)), SlotReading::Unread);
             }
+        }
+    }
+
+    mod counter_doubling {
+        use super::*;
+        use crate::policies::context::{PolicySweep, SearchDepth};
+        use engine::game::combat::AttackTarget;
+        use engine::types::keywords::KeywordKind;
+        use SlotReading::{Helps, Hurts, NoOp, Unread};
+
+        const FLOOR: &str = "anti_self_harm_target_does_nothing";
+
+        #[track_caller]
+        fn prompt(state: &GameState, kind: &str, count: usize, index: usize, optional: bool) {
+            assert_eq!(state.waiting_for.variant_name(), kind);
+            let (slots, selection) = match &state.waiting_for {
+                WaitingFor::TargetSelection {
+                    player: P0,
+                    target_slots,
+                    selection,
+                    ..
+                }
+                | WaitingFor::TriggerTargetSelection {
+                    player: P0,
+                    target_slots,
+                    selection,
+                    ..
+                } => (target_slots, selection),
+                _ => panic!("expected P0 to choose targets"),
+            };
+            assert_eq!(slots.len(), count);
+            assert_eq!(selection.current_slot, index);
+            assert_eq!(slots[index].optional, optional);
+            let decision = build_decision_context_for_semantic_owner(state, P0);
+            assert_eq!(
+                decision
+                    .candidates
+                    .iter()
+                    .any(|c| matches!(c.action, GameAction::ChooseTarget { target: None })),
+                optional
+            );
+        }
+
+        fn choose(state: GameState, id: ObjectId) -> GameState {
+            let mut runner = GameRunner::from_state(state);
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(object(id)),
+                })
+                .unwrap();
+            to_target_prompt(runner)
+        }
+
+        fn verdict(state: &GameState, id: ObjectId) -> (f64, &'static str) {
+            with_ctx(state, &AiConfig::default(), &object(id), |ctx| {
+                let (_, verdict) = PolicyRegistry::default()
+                    .verdicts(ctx)
+                    .into_iter()
+                    .find(|(id, _)| *id == PolicyId::AntiSelfHarm)
+                    .unwrap();
+                let PolicyVerdict::Score { delta, reason } = verdict else {
+                    panic!("target {id:?} rejected: {verdict:?}");
+                };
+                (delta, reason.kind)
+            })
+        }
+
+        /// Score every offered choice in one sweep, including declining.
+        fn scores(state: &GameState) -> Vec<(GameAction, f64)> {
+            let decision = build_decision_context_for_semantic_owner(state, P0);
+            let mut sweep = PolicySweep::new(state, &decision);
+            let registry = PolicyRegistry::default();
+            let config = AiConfig::default();
+            let context = crate::context::AiContext::empty(&config.weights);
+            decision
+                .candidates
+                .iter()
+                .map(|candidate| {
+                    let ctx = PolicyContext {
+                        state,
+                        decision: &decision,
+                        candidate,
+                        ai_player: P0,
+                        config: &config,
+                        context: &context,
+                        cast_facts: None,
+                        search_depth: SearchDepth::Root,
+                    };
+                    (
+                        candidate.action.clone(),
+                        registry.fold_scores(&ctx, None, &mut sweep).rest,
+                    )
+                })
+                .collect()
+        }
+
+        fn first(state: &GameState, expected: Option<ObjectId>) -> bool {
+            let values = scores(state);
+            let choice = GameAction::ChooseTarget {
+                target: expected.map(object),
+            };
+            let best = values
+                .iter()
+                .find(|(action, _)| *action == choice)
+                .unwrap()
+                .1;
+            values
+                .iter()
+                .all(|(action, value)| *action == choice || *value < best)
+        }
+
+        fn forest(sc: &mut GameScenario, player: PlayerId) -> ObjectId {
+            sc.add_land_from_oracle(player, "Forest", "({T}: Add {G}.)")
+                .id()
+        }
+
+        fn artifact(
+            sc: &mut GameScenario,
+            name: &str,
+            text: &str,
+            kind: &str,
+            count: u32,
+        ) -> ObjectId {
+            let id = sc.add_artifact_from_oracle(P0, name, text).id();
+            sc.with_counter(id, CounterType::Generic(kind.into()), count);
+            id
+        }
+
+        fn skate(mut sc: GameScenario, count: usize) -> GameState {
+            let card = sc.add_creature_to_hand_from_oracle(P0, "Deepglow Skate", 3, 3, "When this creature enters, double the number of each kind of counter on any number of target permanents.")
+                .with_mana_cost(cost(4, &[ManaCostShard::Blue])).id();
+            let state = cast(sc, card);
+            prompt(&state, "TriggerTargetSelection", count, 0, true);
+            state
+        }
+
+        struct Board {
+            chalice: ObjectId,
+            jace: ObjectId,
+            forest: ObjectId,
+            island: ObjectId,
+            bigger: ObjectId,
+            smaller: ObjectId,
+        }
+
+        fn skate_board(sc: &mut GameScenario) -> Board {
+            Board {
+                chalice: artifact(sc, "Everflowing Chalice", "Multikicker {2} (You may pay an additional {2} any number of times as you cast this spell.)\nThis artifact enters with a charge counter on it for each time it was kicked.\n{T}: Add {C} for each charge counter on this artifact.", "charge", 1),
+                jace: sc.add_planeswalker_from_oracle(P0, "Jace Beleren", "Jace", 3, "[+2]: Each player draws a card.\n[−1]: Target player draws a card.\n[−10]: Target player mills twenty cards.").id(),
+                forest: forest(sc, P0),
+                island: sc.add_land_from_oracle(P0, "Island", "({T}: Add {U}.)").id(),
+                bigger: sc.add_creature(P1, "Grizzly Bears", 2, 2).with_plus_counters(2).id(),
+                smaller: sc.add_creature(P1, "Hill Giant", 3, 3).with_minus_counters(2).id(),
+            }
+        }
+
+        #[test]
+        fn skate_reads_each_permanent_in_each_slot() {
+            let mut sc = board(2);
+            let b = skate_board(&mut sc);
+            let state = skate(sc, 7);
+            let read = |s: &GameState| {
+                [b.chalice, b.jace, b.forest, b.bigger, b.smaller].map(|id| reading(s, &object(id)))
+            };
+            let initial = read(&state);
+            let next = choose(state, b.island);
+            prompt(&next, "TriggerTargetSelection", 7, 1, true);
+            assert_eq!(
+                [initial, read(&next)],
+                [[Helps, Helps, NoOp, Helps, Hurts]; 2]
+            );
+        }
+
+        #[test]
+        fn skate_prefers_useful_targets_then_declines() {
+            let mut sc = board(2);
+            let b = skate_board(&mut sc);
+            let own = sc
+                .add_creature(P0, "Hill Giant", 3, 3)
+                .with_minus_counters(1)
+                .id();
+            // The 4/4 already hits the policy cap. Include a smaller helped
+            // opponent to check strict ordering below the cap too.
+            let cadet = sc
+                .add_creature(P1, "Eager Cadet", 1, 1)
+                .with_plus_counters(1)
+                .id();
+            let mut state = skate(sc, 9);
+            let values = scores(&state);
+            let score = |id: Option<ObjectId>| {
+                let choice = GameAction::ChooseTarget {
+                    target: id.map(object),
+                };
+                values
+                    .iter()
+                    .find(|(action, _)| *action == choice)
+                    .unwrap()
+                    .1
+            };
+            let (delta, reason) = verdict(&state, b.forest);
+            let good = [b.chalice, b.jace, b.smaller];
+            let bad = [b.bigger, cadet, own];
+
+            for (i, id) in good.into_iter().enumerate() {
+                state = choose(state, id);
+                prompt(&state, "TriggerTargetSelection", 9, i + 1, true);
+            }
+            assert_eq!(
+                (
+                    reason,
+                    delta.is_finite(),
+                    score(Some(b.forest)) == score(Some(b.bigger)),
+                    good.map(|id| score(Some(id)) > score(None)),
+                    bad.map(|id| score(Some(id)) < score(None)),
+                    good.into_iter()
+                        .chain([cadet, own])
+                        .all(|id| score(Some(b.forest)) < score(Some(id))),
+                    first(&state, None)
+                ),
+                (FLOOR, true, true, [true; 3], [true; 3], true, true),
+                "{values:?}"
+            );
+        }
+
+        #[test]
+        fn targeting_triggers_spare_all_targets_but_crime_spares_only_opposing_targets() {
+            let mut sc = board(2);
+            let a = skate_board(&mut sc);
+            let bear = sc
+                .add_creature_from_oracle(
+                    P1,
+                    "Phantasmal Bear",
+                    2,
+                    2,
+                    "When this creature becomes the target of a spell or ability, sacrifice it.",
+                )
+                .id();
+            let bears = skate(sc, 8);
+
+            let mut sc = board(2);
+            let b = skate_board(&mut sc);
+            sc.add_creature_from_oracle(P0, "Raven of Fell Omens", 1, 2, "Flying\nWhenever you commit a crime, each opponent loses 1 life and you gain 1 life. This ability triggers only once each turn. (Targeting opponents, anything they control, and/or cards in their graveyards is a crime.)");
+            let land = forest(&mut sc, P1);
+            let crime = skate(sc, 9);
+            let watched = [
+                verdict(&bears, bear),
+                verdict(&bears, a.forest),
+                verdict(&crime, land),
+            ];
+            assert!(
+                watched.iter().all(|&(_, reason)| reason != FLOOR),
+                "{watched:?}"
+            );
+            assert_eq!(
+                (
+                    watched.map(|v| v.0),
+                    reading(&bears, &object(a.forest)),
+                    reading(&crime, &object(b.forest)),
+                    verdict(&crime, b.forest).1
+                ),
+                ([0.0; 3], NoOp, NoOp, FLOOR)
+            );
+        }
+
+        #[test]
+        fn doubling_needs_agreeing_signs_and_a_safe_use_for_named_counters() {
+            let mut sc = board(2);
+            let mixed = sc
+                .add_creature(P0, "Hill Giant", 3, 3)
+                .with_plus_counters(1)
+                .id();
+            sc.with_counter(mixed, CounterType::Stun, 1);
+            let mut creature = |player, kind| {
+                let id = sc.add_creature(player, "Grizzly Bears", 2, 2).id();
+                sc.with_counter(id, kind, 1);
+                id
+            };
+            let flying = creature(P0, CounterType::Keyword(KeywordKind::Flying));
+            let shield = creature(P0, CounterType::Shield);
+            let stun = creature(P1, CounterType::Stun);
+            let sensor = artifact(&mut sc, "Long-Range Sensor", "Whenever you attack a player, put a charge counter on this artifact.\n{1}, Remove two charge counters from this artifact: Discover 4. Activate only as a sorcery. (Exile cards from the top of your library until you exile a nonland card with mana value 4 or less. Cast it without paying its mana cost or put it into your hand. Put the rest on the bottom in a random order.)", "charge", 2);
+            let void = artifact(&mut sc, "Chalice of the Void", "This artifact enters with X charge counters on it.\nWhenever a player casts a spell with mana value equal to the number of charge counters on this artifact, counter that spell.", "charge", 1);
+            let ring = artifact(&mut sc, "The One Ring", "Indestructible\nWhen The One Ring enters, if you cast it, you gain protection from everything until your next turn.\nAt the beginning of your upkeep, you lose 1 life for each burden counter on The One Ring.\n{T}: Put a burden counter on The One Ring, then draw a card for each burden counter on The One Ring.", "burden", 1);
+            let darkhold = artifact(&mut sc, "The Darkhold", "{T}: Put a sin counter on The Darkhold. Draw a card for each sin counter on it, then you lose 1 life for each card in your hand.\n{6}{B}{B}, {T}: Each player's life total becomes the lowest life total among all players. Activate only as a sorcery.", "sin", 1);
+            let wish = artifact(&mut sc, "Wishclaw Talisman", "This artifact enters with three wish counters on it.\n{1}, {T}, Remove a wish counter from this artifact: Search your library for a card, put it into your hand, then shuffle. An opponent gains control of this artifact. Activate only during your turn.", "wish", 3);
+            let generator = artifact(&mut sc, "Empowered Autogenerator", "This artifact enters tapped.\n{T}: Put a charge counter on this artifact. Add X mana of any one color, where X is the number of charge counters on this artifact.", "charge", 1);
+            let land = forest(&mut sc, P0);
+            let state = skate(sc, 12);
+            assert_eq!(
+                [mixed, flying, void, ring, darkhold, wish].map(|id| reading(&state, &object(id))),
+                [NoOp; 6]
+            );
+            assert_eq!(
+                [shield, stun, sensor, generator, land].map(|id| reading(&state, &object(id))),
+                [Helps, Hurts, Helps, Helps, NoOp]
+            );
+        }
+
+        fn evendo(sc: &mut GameScenario, player: PlayerId) -> ObjectId {
+            let id = sc.add_land(player, "Evendo, Waking Haven")
+                .with_subtypes(vec!["Planet"])
+                .from_oracle_text_with_keywords(&["Station"], "This land enters tapped.\n{T}: Add {G}.\nStation (Tap another creature you control: Put charge counters equal to its power on this Planet. Station only as a sorcery.)\n12+ | {G}, {T}: Add {G} for each creature you control.")
+                .id();
+            sc.with_counter(id, CounterType::Generic("charge".into()), 11);
+            id
+        }
+
+        #[test]
+        fn skate_declines_over_doubling_opposing_counters_of_uncertain_value() {
+            let mut sc = board(2);
+            let planet = evendo(&mut sc, P1);
+            let state = skate(sc, 2);
+            let (delta, reason) = verdict(&state, planet);
+            assert_eq!(
+                (
+                    reading(&state, &object(planet)),
+                    reason,
+                    first(&state, None)
+                ),
+                (NoOp, FLOOR, true),
+                "Evendo scored {delta}, aggregate scores {:?}",
+                scores(&state)
+            );
+        }
+
+        fn attack(mut runner: GameRunner, attacker: ObjectId) -> GameState {
+            for _ in 0..20 {
+                if matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::DeclareAttackers { .. }
+                ) {
+                    runner
+                        .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+                        .unwrap();
+                    let state = to_target_prompt(runner);
+                    prompt(&state, "TriggerTargetSelection", 1, 0, false);
+                    return state;
+                }
+                runner.act(GameAction::PassPriority).unwrap();
+            }
+            panic!("never reached attack declaration");
+        }
+
+        #[test]
+        fn saddled_attack_only_rewards_existing_plus_counters() {
+            let mut sc = board(2);
+            let mount = sc.add_creature(P0, "Ornery Tumblewagg", 2, 2)
+                .from_oracle_text_with_keywords(&["Saddle"], "At the beginning of combat on your turn, put a +1/+1 counter on target creature.\nWhenever this creature attacks while saddled, double the number of +1/+1 counters on target creature.\nSaddle 2 (Tap any number of other creatures you control with total power 2 or more: This Mount becomes saddled until end of turn. Saddle only as a sorcery.)").id();
+            let rider = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+            let stunned = sc.add_creature(P0, "Hill Giant", 3, 3).id();
+            sc.with_counter(stunned, CounterType::Stun, 1);
+            let target = sc.add_creature(P0, "Hill Giant", 3, 3).id();
+            let mut runner = sc.build();
+            for creature_ids in [vec![], vec![rider]] {
+                runner
+                    .act(GameAction::SaddleMount {
+                        mount_id: mount,
+                        creature_ids,
+                    })
+                    .unwrap();
+            }
+            runner.advance_until_stack_empty();
+            assert!(runner.state().objects[&mount].is_saddled);
+            let combat = to_target_prompt(runner);
+            prompt(&combat, "TriggerTargetSelection", 1, 0, false);
+            let mut runner = GameRunner::from_state(combat);
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(object(target)),
+                })
+                .unwrap();
+            let state = attack(runner, mount);
+            assert_eq!(
+                (
+                    [target, rider, stunned].map(|id| reading(&state, &object(id))),
+                    first(&state, Some(target)),
+                    verdict(&state, rider)
+                ),
+                ([Helps, NoOp, NoOp], true, (0.0, "anti_self_harm_score"))
+            );
+        }
+
+        fn relic(sc: &mut GameScenario) -> ObjectId {
+            sc.add_artifact_from_oracle(
+                P0,
+                "Darksteel Relic",
+                "Indestructible (Effects that say \"destroy\" don't destroy this artifact.)",
+            )
+            .id()
+        }
+
+        #[test]
+        fn zimone_reads_both_optional_slots() {
+            let mut sc = board(2);
+            let source = sc.add_creature_from_oracle(P0, "Zimone, Paradox Sculptor", 1, 4, "At the beginning of combat on your turn, put a +1/+1 counter on each of up to two target creatures you control.\n{G}{U}, {T}: Double the number of each kind of counter on up to two target creatures and/or artifacts you control.").id();
+            let own = sc
+                .add_creature(P0, "Grizzly Bears", 2, 2)
+                .with_plus_counters(1)
+                .id();
+            let empty = relic(&mut sc);
+            let state = activate(sc, source, 0);
+            prompt(&state, "TargetSelection", 2, 0, true);
+            let read = |s: &GameState| {
+                (
+                    reading(s, &object(own)),
+                    reading(s, &object(empty)),
+                    verdict(s, empty).1,
+                )
+            };
+            let initial = read(&state);
+            let next = choose(state, source);
+            prompt(&next, "TargetSelection", 2, 1, true);
+            assert_eq!([initial, read(&next)], [(Helps, NoOp, FLOOR); 2]);
+        }
+
+        #[test]
+        fn optional_pumps_keep_the_general_reading() {
+            let mut sc = board(2);
+            let own = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+            sc.add_creature(P1, "Hill Giant", 3, 3);
+            let card = instant(
+                &mut sc,
+                "Dauntless Onslaught",
+                "Up to two target creatures each get +2/+2 until end of turn.",
+                cost(2, &[ManaCostShard::White]),
+            );
+            let state = cast(sc, card);
+            prompt(&state, "TargetSelection", 2, 0, true);
+            assert_eq!(reading(&state, &object(own)), Unread);
+        }
+
+        #[test]
+        fn an_attack_rider_helps_even_without_counters() {
+            let mut sc = board(2);
+            let palm = sc.add_creature_from_oracle(P0, "Bright-Palm, Soul Awakener", 4, 3, "Backup 1 (When this creature enters, put a +1/+1 counter on target creature. If that's another creature, it gains the following ability until end of turn.)\nWhenever this creature attacks, double the number of +1/+1 counters on target creature. That creature can't be blocked by creatures with power 2 or less this turn.").id();
+            let own = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+            let state = attack(sc.build(), palm);
+            assert_eq!(reading(&state, &object(own)), Helps);
+        }
+
+        #[test]
+        fn multiplication_at_the_end_of_a_chain_is_not_a_no_op() {
+            let mut sc = board(2);
+            let empty = relic(&mut sc);
+            let own = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+            let ooze = sc.add_creature_to_hand_from_oracle(P0, "Kinetic Ooze", 0, 0, "This creature enters with X +1/+1 counters on it.\nWhen this creature enters, destroy up to one target artifact or enchantment with mana value X or less. If X is 5 or more, you draw a card. If X is 10 or more, double the number of +1/+1 counters on any number of other target creatures.")
+                .with_mana_cost(cost(0, &[ManaCostShard::X, ManaCostShard::Green])).id();
+            let mut runner = sc.build();
+            announce(&mut runner, ooze);
+            runner.act(GameAction::ChooseX { value: 10 }).unwrap();
+            let state = to_target_prompt(runner);
+            prompt(&state, "TriggerTargetSelection", 2, 0, true);
+            let next = choose(state, empty);
+            prompt(&next, "TriggerTargetSelection", 2, 1, true);
+            assert_ne!(reading(&next, &object(own)), NoOp);
+        }
+
+        #[test]
+        fn vorel_prefers_own_counters_in_a_mandatory_slot() {
+            let mut sc = board(2);
+            let source = sc.add_creature_from_oracle(P0, "Vorel of the Hull Clade", 1, 4, "{G}{U}, {T}: Double the number of each kind of counter on target artifact, creature, or land.").id();
+            let own = sc
+                .add_creature(P0, "Grizzly Bears", 2, 2)
+                .with_plus_counters(1)
+                .id();
+            let opp = sc
+                .add_creature(P1, "Grizzly Bears", 2, 2)
+                .with_plus_counters(1)
+                .id();
+            let land = forest(&mut sc, P0);
+            let planet = evendo(&mut sc, P0);
+            let state = activate(sc, source, 0);
+            prompt(&state, "TargetSelection", 1, 0, false);
+            assert_eq!(reading(&state, &object(planet)), NoOp);
+            assert_eq!(verdict(&state, planet), (0.0, "anti_self_harm_score"));
+            assert_eq!(
+                (
+                    [own, opp, land].map(|id| reading(&state, &object(id))),
+                    first(&state, Some(own)),
+                    verdict(&state, land)
+                ),
+                ([Helps, Helps, NoOp], true, (0.0, "anti_self_harm_score"))
+            );
         }
     }
 

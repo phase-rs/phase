@@ -89,6 +89,16 @@ pub(crate) struct SacrificePayment<'a> {
     pub(crate) appraisal: BenefitAppraisal,
 }
 
+/// Permanents on the battlefield for which choosing a target is an event of its
+/// own, whatever the effect then does to that target.
+#[derive(Clone, Copy)]
+pub(super) struct TargetingWatchers {
+    /// CR 603.2: the first permanent with a "becomes the target" trigger.
+    pub(super) becomes_target: Option<ObjectId>,
+    /// CR 700.13: the first permanent with a "commit a crime" trigger.
+    pub(super) crime: Option<ObjectId>,
+}
+
 /// Scratch space for one candidate sweep on an immutable board. Each dealer
 /// shares a single bounded forecast memo and prepared replacement index.
 pub struct PolicySweep<'a> {
@@ -96,6 +106,9 @@ pub struct PolicySweep<'a> {
     pub(crate) decision: &'a AiDecisionContext,
     pub(crate) stack: super::stack_awareness::StackForecast<'a>,
     pub(crate) land_preference: Option<LandPreference>,
+    /// Filled by the first target that needs it; the battlefield does not change
+    /// within one decision.
+    pub(super) targeting_watchers: Option<TargetingWatchers>,
     /// Filled by the first option of a sacrifice payment; one sweep is one
     /// decision, so the rest reuse it.
     pub(crate) sacrifice_payment: Option<SacrificePayment<'a>>,
@@ -112,6 +125,7 @@ impl<'a> PolicySweep<'a> {
             decision,
             stack: super::stack_awareness::StackForecast::new(state),
             land_preference: None,
+            targeting_watchers: None,
             sacrifice_payment: None,
             dealers: Default::default(),
             announced_costs: Default::default(),
