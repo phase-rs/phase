@@ -934,8 +934,14 @@ fn mutate_alone_needs_an_unprotected_creature() {
 }
 
 /// Caretaker protects P0's first Swamp, then Ruinous Path is cast.
-fn awaken_after_caretaker(second_swamp: bool) -> (GameRunner, ObjectId, ObjectId) {
+fn awaken_after_caretaker(
+    second_swamp: bool,
+    omniscience: bool,
+) -> (GameRunner, ObjectId, ObjectId) {
     let mut scenario = main_phase();
+    if omniscience {
+        card(&mut scenario, P0, "Omniscience", Zone::Battlefield);
+    }
     let caretaker = caretaker(&mut scenario);
     let swamp = card(&mut scenario, P0, "Swamp", Zone::Battlefield);
     if second_swamp {
@@ -956,7 +962,7 @@ fn awaken_after_caretaker(second_swamp: bool) -> (GameRunner, ObjectId, ObjectId
 // 15a
 #[test]
 fn awaken_is_not_offered_onto_a_protected_land() {
-    let (runner, caretaker, bears) = awaken_after_caretaker(false);
+    let (runner, caretaker, bears) = awaken_after_caretaker(false, false);
     let legal = prompt_targets(&runner);
     assert_eq!(legal.len(), 2, "{legal:?}");
     for id in [caretaker, bears] {
@@ -967,8 +973,36 @@ fn awaken_is_not_offered_onto_a_protected_land() {
 // 15b
 #[test]
 fn awaken_is_offered_with_an_unprotected_land() {
-    let (runner, _, _) = awaken_after_caretaker(true);
+    let (runner, _, _) = awaken_after_caretaker(true, false);
     assert_alternative_offer(&runner, AlternativeCastKeyword::Awaken);
+}
+
+/// The casting methods Omniscience's menu offers for Ruinous Path.
+#[track_caller]
+fn omniscience_awaken_menu(second_swamp: bool) -> Vec<CastingVariant> {
+    let (runner, _, _) = awaken_after_caretaker(second_swamp, true);
+    let WaitingFor::CastingVariantChoice { options, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected the casting-method menu, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    options.iter().map(|option| option.variant).collect()
+}
+
+// 15c: CR 702.16b + CR 601.2c, on the menu's own Awaken gate.
+#[test]
+fn the_omniscience_menu_has_no_awaken_for_a_protected_land() {
+    let menu = omniscience_awaken_menu(false);
+    assert!(menu.contains(&CastingVariant::Normal), "{menu:?}");
+    assert!(!menu.contains(&CastingVariant::Awaken), "{menu:?}");
+}
+
+// 15d
+#[test]
+fn the_omniscience_menu_has_awaken_with_an_unprotected_land() {
+    let menu = omniscience_awaken_menu(true);
+    assert!(menu.contains(&CastingVariant::Awaken), "{menu:?}");
 }
 
 /// Emrakul (and optionally Bears) attack P1; Bury in Books is in P0's hand with {U}{C}{C}.
