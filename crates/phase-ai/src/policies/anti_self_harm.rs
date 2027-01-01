@@ -542,64 +542,481 @@ fn effect_loses_game_for_controller(effect: &Effect) -> bool {
     }
 }
 
-/// CR 704.5j: the legendary object whose name the permanent this candidate puts
-/// onto the battlefield carries, or `None` when the candidate adds no permanent
-/// built from its source.
+/// CR 712.11a: the face of its source that a self-entry puts onto the battlefield.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntryFace {
+    /// The face the source shows now: its front face off the battlefield
+    /// (CR 712.11), its current face on it (CR 707.8a + CR 712.11 for a token copy).
+    Current,
+    /// Put onto the battlefield "transformed": back face up.
+    Back,
+}
+
+/// CR 704.5j: the name of the legendary permanent `source` enters as with `face` up,
+/// or `None` when that face is not legendary or does not exist (CR 712.11a: a card
+/// without a back face put onto the battlefield transformed stays where it is).
+fn legendary_entrant_name(source: &GameObject, face: EntryFace) -> Option<&str> {
+    let (name, card_types) = match face {
+        EntryFace::Current => (source.name.as_str(), &source.card_types),
+        EntryFace::Back => source
+            .back_face
+            .as_ref()
+            .map(|back| (back.name.as_str(), &back.card_types))?,
+    };
+    card_types
+        .supertypes
+        .contains(&Supertype::Legendary)
+        .then_some(name)
+}
+
+/// CR 704.5j: the name of the legendary permanent this candidate puts onto the
+/// battlefield, or `None` when the candidate adds no legendary permanent built
+/// from its source. The name and supertype are read from the face that enters
+/// (CR 712.11a).
 ///
 /// - A cast of a legendary card is an entrant: a permanent spell resolves into a
 ///   permanent on the battlefield (CR 608.3a).
 /// - An activation is an entrant only when the exact activated ability (printed,
 ///   or runtime-granted from the graveyard, in the engine's activation index
 ///   space) moves its source onto the battlefield or makes a legendary token copy
-///   of it — see [`enters_as_own_permanent`]. The root-only walk matches how an
+///   of it — see [`own_permanent_entry`]. The root-only walk matches how an
 ///   activation is announced (CR 700.2a).
-fn legend_rule_entrant<'a>(ctx: &PolicyContext<'a>) -> Option<&'a GameObject> {
+fn legend_rule_entrant<'a>(ctx: &PolicyContext<'a>) -> Option<&'a str> {
     let source = ctx.source_object()?;
-    if !source.card_types.supertypes.contains(&Supertype::Legendary) {
-        return None;
-    }
     match &ctx.candidate.action {
-        GameAction::CastSpell { .. } => Some(source),
-        GameAction::ActivateAbility { .. } => ctx
-            .effective_activated_ability()
-            .is_some_and(|ability| {
-                collect_definition_effects_with(&ability, ModeWalk::RootOnly)
-                    .into_iter()
-                    .any(|effect| enters_as_own_permanent(effect, source))
-            })
-            .then_some(source),
-        _ => None,
+        GameAction::CastSpell { .. } => legendary_entrant_name(source, EntryFace::Current),
+        GameAction::ActivateAbility { .. } => {
+            let ability = ctx.effective_activated_ability()?;
+            collect_definition_effects_with(&ability, ModeWalk::RootOnly)
+                .into_iter()
+                .find_map(|effect| own_permanent_entry(effect, source))
+                .and_then(|face| legendary_entrant_name(source, face))
+        }
+        GameAction::PassPriority
+        | GameAction::ChooseMeldPair { .. }
+        | GameAction::ChooseEntryAttackTarget { .. }
+        | GameAction::PlayLand { .. }
+        | GameAction::Foretell { .. }
+        | GameAction::DeclareAttackers { .. }
+        | GameAction::DeclareBlockers { .. }
+        | GameAction::ChooseUntap { .. }
+        | GameAction::ChooseExert { .. }
+        | GameAction::ChooseEnlist { .. }
+        | GameAction::ChooseClashOpponent { .. }
+        | GameAction::ChooseZoneOpponentChooser { .. }
+        | GameAction::ChoosePileOpponent { .. }
+        | GameAction::ChooseAnnouncingOpponent { .. }
+        | GameAction::ChooseGiftRecipient { .. }
+        | GameAction::ChooseAssistPlayer { .. }
+        | GameAction::CommitAssistPayment { .. }
+        | GameAction::MulliganDecision { .. }
+        | GameAction::ReorderHand { .. }
+        | GameAction::TapLandForMana { .. }
+        | GameAction::ActivateManaSource { .. }
+        | GameAction::BackToManaPayment
+        | GameAction::UntapLandForMana { .. }
+        | GameAction::SpendPoolMana { .. }
+        | GameAction::UnspendPoolMana { .. }
+        | GameAction::ArrangeLibraryTop { .. }
+        | GameAction::SelectCards { .. }
+        | GameAction::ChooseRemoveCounterCostDistribution { .. }
+        | GameAction::SelectCoinFlips { .. }
+        | GameAction::SelectDieRolls { .. }
+        | GameAction::ChooseOutsideGameCards { .. }
+        | GameAction::SelectTargets { .. }
+        | GameAction::ChooseTarget { .. }
+        | GameAction::ChooseReplacement { .. }
+        | GameAction::ChooseReplacementAndRemember { .. }
+        | GameAction::SetReplacementAutoChoice { .. }
+        | GameAction::ChooseEntryController { .. }
+        | GameAction::OrderTriggers { .. }
+        | GameAction::OrderCostReductions { .. }
+        | GameAction::CancelCast
+        | GameAction::Equip { .. }
+        | GameAction::CrewVehicle { .. }
+        | GameAction::ActivateStation { .. }
+        | GameAction::SaddleMount { .. }
+        | GameAction::Transform { .. }
+        | GameAction::PlayFaceDown { .. }
+        | GameAction::TurnFaceUp { .. }
+        | GameAction::SubmitSideboard { .. }
+        | GameAction::ChoosePlayDraw { .. }
+        | GameAction::ChooseStartingPlayer { .. }
+        | GameAction::ChooseDrawStepPlayer { .. }
+        | GameAction::ChooseOption { .. }
+        | GameAction::SubmitVoteCandidate { .. }
+        | GameAction::SubmitSpellbookDraft { .. }
+        | GameAction::SubmitPilePartition { .. }
+        | GameAction::ChoosePile { .. }
+        | GameAction::ChooseBranch { .. }
+        | GameAction::SubmitLifeRedistribution { .. }
+        | GameAction::ChooseDamageSource { .. }
+        | GameAction::SelectModes { .. }
+        | GameAction::DecideOptionalCost { .. }
+        | GameAction::ChooseAdventureFace { .. }
+        | GameAction::ChooseModalFace { .. }
+        | GameAction::ChooseAlternativeCast { .. }
+        | GameAction::ChooseCastingVariant { .. }
+        | GameAction::KeepAllCopyTargets
+        | GameAction::ChoosePermanentTypeSlot { .. }
+        | GameAction::ActivateNinjutsu { .. }
+        | GameAction::CastSpellAsSneak { .. }
+        | GameAction::CastSpellAsWebSlinging { .. }
+        | GameAction::CastSpellForFree { .. }
+        | GameAction::CastSpellAsMiracle { .. }
+        | GameAction::CastSpellAsMadness { .. }
+        | GameAction::DecideOptionalEffect { .. }
+        | GameAction::ChooseResolutionOptionalPaymentBranch { .. }
+        | GameAction::RespondToSpliceOffer { .. }
+        | GameAction::DecideOptionalEffectAndRemember { .. }
+        | GameAction::PayUnlessCost { .. }
+        | GameAction::SayPhrase { .. }
+        | GameAction::ChooseUnlessCostBranch { .. }
+        | GameAction::ChooseActivationCostBranch { .. }
+        | GameAction::PayCombatTax { .. }
+        | GameAction::ChooseRingBearer { .. }
+        | GameAction::ChoosePair { .. }
+        | GameAction::ChooseDungeon { .. }
+        | GameAction::ChooseDungeonRoom { .. }
+        | GameAction::UnlockRoomDoor { .. }
+        | GameAction::RollPlanarDie
+        | GameAction::ChooseRoomDoor { .. }
+        | GameAction::TapForConvoke { .. }
+        | GameAction::HarmonizeTap { .. }
+        | GameAction::ChooseSecretAgendaNames { .. }
+        | GameAction::DeclareCompanion { .. }
+        | GameAction::CompanionToHand
+        | GameAction::DiscoverChoice { .. }
+        | GameAction::GraveyardPaidCastChoice { .. }
+        | GameAction::CascadeChoice { .. }
+        | GameAction::RippleChoice { .. }
+        | GameAction::FreeCastWindowChoice { .. }
+        | GameAction::ChooseTopOrBottom { .. }
+        | GameAction::ChooseMutateMergeSide { .. }
+        | GameAction::CipherEncode { .. }
+        | GameAction::ChooseLegend { .. }
+        | GameAction::ChooseBattleProtector { .. }
+        | GameAction::SetAutoPass { .. }
+        | GameAction::CancelAutoPass
+        | GameAction::SetPhaseStops { .. }
+        | GameAction::SetPriorityPassingMode { .. }
+        | GameAction::SetPriorityYield { .. }
+        | GameAction::SetMayTriggerAutoChoice { .. }
+        | GameAction::UnAction { .. }
+        | GameAction::SetTriggerOrderTemplate { .. }
+        | GameAction::AssignCombatDamage { .. }
+        | GameAction::AssignBlockerDamage { .. }
+        | GameAction::DistributeAmong { .. }
+        | GameAction::ChooseCounterMoveDistribution { .. }
+        | GameAction::ChooseCountersToRemove { .. }
+        | GameAction::SubmitPayAmount { .. }
+        | GameAction::RetargetSpell { .. }
+        | GameAction::LearnDecision { .. }
+        | GameAction::SelectCategoryPermanents { .. }
+        | GameAction::ChooseKeptCreatures { .. }
+        | GameAction::ChooseKeptPermanents { .. }
+        | GameAction::ChooseX { .. }
+        | GameAction::SubmitPhyrexianChoices { .. }
+        | GameAction::ChooseManaColor { .. }
+        | GameAction::PayManaAbilityMana { .. }
+        | GameAction::CastPreparedCopy { .. }
+        | GameAction::ChooseSpecializeColor { .. }
+        | GameAction::CastParadigmCopy { .. }
+        | GameAction::PassParadigmOffer
+        | GameAction::Debug(..)
+        | GameAction::GrantDebugPermission { .. }
+        | GameAction::RevokeDebugPermission { .. }
+        | GameAction::Concede { .. }
+        | GameAction::DeclareShortcut { .. }
+        | GameAction::RespondToShortcut { .. }
+        | GameAction::DeclineShortcut
+        | GameAction::PrecastCopyShortcut { .. }
+        | GameAction::EndContinuousEffect { .. }
+        | GameAction::BeginResolveAll { .. }
+        | GameAction::RespondResolveAllConsent { .. }
+        | GameAction::RevokeResolveAllConsent { .. }
+        | GameAction::SetLoopRecordingKey { .. } => None,
     }
 }
 
-/// Whether `effect`, in an ability of `source`, puts onto the battlefield under
-/// the ability's controller a permanent with `source`'s name and its Legendary
-/// supertype.
-fn enters_as_own_permanent(effect: &Effect, source: &GameObject) -> bool {
+/// The face of `source` that `effect`, in an ability of `source`, puts onto the
+/// battlefield under the ability's controller as a permanent built from `source`
+/// (the card itself, or a token copy of it), or `None` when it puts none.
+fn own_permanent_entry(effect: &Effect, source: &GameObject) -> Option<EntryFace> {
     match effect {
         // CR 702.84a: Unearth / graveyard self-return puts the card onto the
         // battlefield, under the ability's controller (CR 110.2a). A battlefield
-        // source's self-return is a new object (CR 110.1 + CR 400.7) that never
-        // coexists with itself, so it is no duplicate. CR 712.11a: a transformed
-        // entry comes in back face up, under a different name.
+        // source's return is a new object (CR 400.7); untransformed, its only
+        // same-name partner is the source, which has left; a transformed
+        // battlefield return is not judged here (the AI already controlling the
+        // back face's legend is the unjudged case). CR 712.11a: a transformed
+        // return enters back face up, so the back face's name and supertype are
+        // compared.
         Effect::ChangeZone {
             destination: Zone::Battlefield,
             target: TargetFilter::SelfRef,
             enters_under: None,
-            enter_transformed: false,
+            enter_transformed,
             ..
-        } => source.zone != Zone::Battlefield,
+        } => (source.zone != Zone::Battlefield).then_some(if *enter_transformed {
+            EntryFace::Back
+        } else {
+            EntryFace::Current
+        }),
         // CR 702.141a + CR 707.2: Encore creates token copies of the card from the
-        // graveyard; each copies its name and supertypes.
-        Effect::Encore => source.zone != Zone::Battlefield,
+        // graveyard; each copies its name and supertypes. CR 707.8a + CR 712.11: a
+        // token copy of a double-faced card enters front face up.
+        Effect::Encore => (source.zone != Zone::Battlefield).then_some(EntryFace::Current),
         // CR 702.128a / CR 702.129a + CR 707.2: an Embalm / Eternalize token copy
         // keeps the name and Legendary supertype, unless the copy is made "except
         // it isn't legendary" (CR 707.9b).
         Effect::CopyTokenOf {
             target: TargetFilter::SelfRef,
             ..
-        } => !copy_effect_strips_legendary(effect),
-        _ => false,
+        } => (!copy_effect_strips_legendary(effect)).then_some(EntryFace::Current),
+        Effect::ChangeZone { .. }
+        | Effect::CopyTokenOf { .. }
+        | Effect::StartYourEngines { .. }
+        | Effect::ChangeSpeed { .. }
+        | Effect::DealDamage { .. }
+        | Effect::ApplyPostReplacementDamage { .. }
+        | Effect::ResumeDamageBatch { .. }
+        | Effect::EachDealsDamageEqualToPower { .. }
+        | Effect::EachSourceDealsDamage { .. }
+        | Effect::Draw { .. }
+        | Effect::Pump { .. }
+        | Effect::PairWith { .. }
+        | Effect::Destroy { .. }
+        | Effect::Regenerate { .. }
+        | Effect::RemoveAllDamage { .. }
+        | Effect::Counter { .. }
+        | Effect::CounterAll { .. }
+        | Effect::Token { .. }
+        | Effect::GainLife { .. }
+        | Effect::LoseLife { .. }
+        | Effect::SetTapState { .. }
+        | Effect::RemoveCounter { .. }
+        | Effect::Sacrifice { .. }
+        | Effect::DiscardCard { .. }
+        | Effect::Mill { .. }
+        | Effect::Scry { .. }
+        | Effect::PumpAll { .. }
+        | Effect::DamageAll { .. }
+        | Effect::DamageEachPlayer { .. }
+        | Effect::DestroyAll { .. }
+        | Effect::ChangeZoneAll { .. }
+        | Effect::Dig { .. }
+        | Effect::GainControl { .. }
+        | Effect::GainControlAll { .. }
+        | Effect::ControlNextTurn { .. }
+        | Effect::Attach { .. }
+        | Effect::UnattachAll { .. }
+        | Effect::Surveil { .. }
+        | Effect::Fight { .. }
+        | Effect::Bounce { .. }
+        | Effect::BounceAll { .. }
+        | Effect::Explore
+        | Effect::ExploreAll { .. }
+        | Effect::Investigate
+        | Effect::Tribute { .. }
+        | Effect::TimeTravel
+        | Effect::BecomeMonarch { .. }
+        | Effect::NoOp
+        | Effect::Proliferate
+        | Effect::ProliferateTarget { .. }
+        | Effect::Populate
+        | Effect::Clash
+        | Effect::ExileTopCardContest { .. }
+        | Effect::Behold { .. }
+        | Effect::EndTheTurn
+        | Effect::EndCombatPhase
+        | Effect::Vote { .. }
+        | Effect::SeparateIntoPiles { .. }
+        | Effect::SwitchPT { .. }
+        | Effect::CopySpell { .. }
+        | Effect::EpicCopy { .. }
+        | Effect::CastCopyOfCard { .. }
+        | Effect::CreateTokenCopyFromPool { .. }
+        | Effect::Myriad
+        | Effect::CombineHost { .. }
+        | Effect::ChooseAugmentAndCombineWithHost { .. }
+        | Effect::Meld { .. }
+        | Effect::ExileHaunting { .. }
+        | Effect::HideawayConceal { .. }
+        | Effect::CopyTokenBlockingAttacker { .. }
+        | Effect::BecomeCopy { .. }
+        | Effect::ChoosePermanent { .. }
+        | Effect::GainActivatedAbilitiesOfTarget { .. }
+        | Effect::ChooseCard { .. }
+        | Effect::PutCounter { .. }
+        | Effect::ChooseCounterKind { .. }
+        | Effect::PutChosenCounter { .. }
+        | Effect::PutCounterAll { .. }
+        | Effect::MultiplyCounter { .. }
+        | Effect::ChooseCounterAdjustment { .. }
+        | Effect::DoublePT { .. }
+        | Effect::DoublePTAll { .. }
+        | Effect::MoveCounters { .. }
+        | Effect::ReproduceEventCounters { .. }
+        | Effect::Animate { .. }
+        | Effect::ReturnAsAura { .. }
+        | Effect::RegisterBending { .. }
+        | Effect::GenericEffect { .. }
+        | Effect::Cleanup { .. }
+        | Effect::Mana { .. }
+        | Effect::Discard { .. }
+        | Effect::Shuffle { .. }
+        | Effect::Transform { .. }
+        | Effect::FlipPermanent { .. }
+        | Effect::SearchLibrary { .. }
+        | Effect::SearchOutsideGame { .. }
+        | Effect::OpenBoosterPack { .. }
+        | Effect::RevealHand { .. }
+        | Effect::RevealFromHand { .. }
+        | Effect::Reveal { .. }
+        | Effect::RevealChosenNumbers { .. }
+        | Effect::RevealTop { .. }
+        | Effect::ExileTop { .. }
+        | Effect::ExileFaceDownPile { .. }
+        | Effect::TargetOnly { .. }
+        | Effect::Choose { .. }
+        | Effect::OpponentGuess { .. }
+        | Effect::SwapChosenLabels { .. }
+        | Effect::ChooseDamageSource { .. }
+        | Effect::Suspect { .. }
+        | Effect::Unsuspect { .. }
+        | Effect::Connive { .. }
+        | Effect::PhaseOut { .. }
+        | Effect::PhaseIn { .. }
+        | Effect::ForceBlock { .. }
+        | Effect::ForceAttack { .. }
+        | Effect::SolveCase
+        | Effect::BecomePrepared { .. }
+        | Effect::BecomeUnprepared { .. }
+        | Effect::BecomeSaddled { .. }
+        | Effect::SetClassLevel { .. }
+        | Effect::CreateDelayedTrigger { .. }
+        | Effect::AddTargetReplacement { .. }
+        | Effect::AddRestriction { .. }
+        | Effect::ReduceNextSpellCost { .. }
+        | Effect::GrantNextSpellAbility { .. }
+        | Effect::AddPendingETBCounters { .. }
+        | Effect::AddPendingEntersModifications { .. }
+        | Effect::CreateEmblem { .. }
+        | Effect::CreateBoon { .. }
+        | Effect::NoteNumber { .. }
+        | Effect::PayCost { .. }
+        | Effect::CastFromZone { .. }
+        | Effect::FreeCastFromZones { .. }
+        | Effect::ExileResolvingSpellInsteadOfGraveyard { .. }
+        | Effect::PreventDamage { .. }
+        | Effect::CreateDamageReplacement { .. }
+        | Effect::CreateDrawReplacement { .. }
+        | Effect::CreatePlaneswalkReplacement { .. }
+        | Effect::LoseTheGame { .. }
+        | Effect::WinTheGame { .. }
+        | Effect::RollDie { .. }
+        | Effect::FlipCoins { .. }
+        | Effect::RingTemptsYou
+        | Effect::VentureIntoDungeon
+        | Effect::VentureInto { .. }
+        | Effect::TakeTheInitiative
+        | Effect::ArrangeLibraryTop { .. }
+        | Effect::ArrangePlanarDeckTop { .. }
+        | Effect::Planeswalk
+        | Effect::AbandonScheme
+        | Effect::SetSchemeInMotion { .. }
+        | Effect::ChaosEnsues
+        | Effect::ReverseTurnOrder
+        | Effect::RedistributeLifeTotals
+        | Effect::OpenAttractions { .. }
+        | Effect::RollToVisitAttractions
+        | Effect::AssembleContraptions { .. }
+        | Effect::AssembleContraptionsFromRollDifference
+        | Effect::CrankContraptions { .. }
+        | Effect::ReassembleContraption { .. }
+        | Effect::AssembleContraptionOnSprocket { .. }
+        | Effect::ReassembleContraptionOnSprocket { .. }
+        | Effect::PutSticker { .. }
+        | Effect::ApplySticker { .. }
+        | Effect::ProcessRadCounters
+        | Effect::GrantCastingPermission { .. }
+        | Effect::ChooseFromZone { .. }
+        | Effect::RememberCard { .. }
+        | Effect::NoteManaSpent
+        | Effect::ForEachCategory { .. }
+        | Effect::ChooseObjectsIntoTrackedSet { .. }
+        | Effect::ChooseAndSacrificeRest { .. }
+        | Effect::EachPlayerCopyChosen { .. }
+        | Effect::Exploit { .. }
+        | Effect::GainEnergy { .. }
+        | Effect::GivePlayerCounter { .. }
+        | Effect::LoseAllPlayerCounters { .. }
+        | Effect::ExileFromTopUntil { .. }
+        | Effect::RevealUntil { .. }
+        | Effect::Discover { .. }
+        | Effect::PhysicalContest { .. }
+        | Effect::Heist { .. }
+        | Effect::HeistExile
+        | Effect::Cascade
+        | Effect::Ripple { .. }
+        | Effect::MiracleCast { .. }
+        | Effect::MadnessCast { .. }
+        | Effect::PutAtLibraryPosition { .. }
+        | Effect::ChooseDrawnThisTurnPayOrTopdeck { .. }
+        | Effect::PutOnTopOrBottom { .. }
+        | Effect::GiftDelivery { .. }
+        | Effect::Goad { .. }
+        | Effect::GoadAll { .. }
+        | Effect::Detain { .. }
+        | Effect::SetRoomDoorLock { .. }
+        | Effect::ExchangeControl { .. }
+        | Effect::ChangeTargets { .. }
+        | Effect::Manifest { .. }
+        | Effect::ManifestDread
+        | Effect::Cloak { .. }
+        | Effect::TurnFaceUp { .. }
+        | Effect::TurnFaceDown { .. }
+        | Effect::ExtraTurn { .. }
+        | Effect::GrantExtraLoyaltyActivations { .. }
+        | Effect::SkipNextTurn { .. }
+        | Effect::SkipNextStep { .. }
+        | Effect::AdditionalPhase { .. }
+        | Effect::ModifyAnnouncedX { .. }
+        | Effect::Double { .. }
+        | Effect::RuntimeHandled { .. }
+        | Effect::Incubate { .. }
+        | Effect::Amass { .. }
+        | Effect::EmpowerJace { .. }
+        | Effect::Monstrosity { .. }
+        | Effect::HordePlayCard { .. }
+        | Effect::Specialize
+        | Effect::Renown { .. }
+        | Effect::Bolster { .. }
+        | Effect::Adapt { .. }
+        | Effect::Learn
+        | Effect::Forage
+        | Effect::CompletePlayerAction { .. }
+        | Effect::Harness
+        | Effect::CollectEvidence { .. }
+        | Effect::Endure { .. }
+        | Effect::BlightEffect { .. }
+        | Effect::Seek { .. }
+        | Effect::SetLifeTotal { .. }
+        | Effect::ExchangeLifeWithStat { .. }
+        | Effect::ExchangeLifeTotals { .. }
+        | Effect::SetDayNight { .. }
+        | Effect::GiveControl { .. }
+        | Effect::RemoveFromCombat { .. }
+        | Effect::BecomeBlocked { .. }
+        | Effect::ReselectAttackTarget { .. }
+        | Effect::Conjure { .. }
+        | Effect::CreateCardCopyByName { .. }
+        | Effect::ApplyPerpetual { .. }
+        | Effect::Intensify { .. }
+        | Effect::DraftFromSpellbook { .. }
+        | Effect::ChooseOneOf { .. }
+        | Effect::Unimplemented { .. } => None,
     }
 }
 
@@ -621,6 +1038,8 @@ fn score_pre_cast(ctx: &PolicyContext<'_>, whiff: Option<BurnWhiff>) -> f64 {
     // Gravemother class). Reuse the engine's own legend-rule predicate
     // (`engine::game::sba::legend_rule_exempt`) rather than re-deriving the
     // exemption logic in the AI — the engine owns the rule.
+    // A battlefield legend's activation is no legend duplicate, but a copy
+    // activation is still judged, by `copy_commit_penalty`.
     let legend_penalty = legend_rule_entrant(ctx)
         .and_then(|entrant| {
             ctx.state
@@ -630,12 +1049,13 @@ fn score_pre_cast(ctx: &PolicyContext<'_>, whiff: Option<BurnWhiff>) -> f64 {
                     ctx.state.objects.get(&id).is_some_and(|o| {
                         o.controller == ctx.ai_player
                             && o.card_types.supertypes.contains(&Supertype::Legendary)
-                            && o.name == entrant.name
+                            && o.name == entrant
                     }) && !engine::game::sba::legend_rule_exempt(ctx.state, id)
                 })
                 .then_some(ctx.penalties().wasted_cast_penalty)
         })
         .unwrap_or(0.0);
+    let copy_commit_penalty = copy_commit_penalty(ctx);
 
     let effects = ctx.effects();
 
@@ -681,7 +1101,7 @@ fn score_pre_cast(ctx: &PolicyContext<'_>, whiff: Option<BurnWhiff>) -> f64 {
     };
 
     if !has_beneficial_creature_target && !has_harmful_creature_only_target && !has_harmful_bounce {
-        return legend_penalty + etb_whiff_penalty + copy_whiff_penalty;
+        return legend_penalty + etb_whiff_penalty + copy_whiff_penalty + copy_commit_penalty;
     }
 
     let has_own_creature = ai_controls_a_creature(ctx);
@@ -749,6 +1169,8 @@ fn score_pre_cast(ctx: &PolicyContext<'_>, whiff: Option<BurnWhiff>) -> f64 {
     penalty += copy_whiff_penalty;
 
     penalty += legend_penalty;
+
+    penalty += copy_commit_penalty;
 
     // Penalize pump spells during opponent's combat that would require tapping creature
     // mana sources. auto_tap prefers pure lands (tier 0) over non-land dorks (tier 1),
@@ -1739,21 +2161,78 @@ fn own_copy_recipient<'a>(ctx: &'a PolicyContext<'_>, position: usize) -> Option
         .filter(|recipient| recipient.controller == ctx.ai_player)
 }
 
+/// CR 601.2c + CR 707.2: a copy whose recipient is announced and can only be the
+/// AI's own (Saheeli, Sublime Artificer; Shuri, Wakandan Inventor) is worth
+/// committing to only if some legal pair of a recipient and a copy source gains —
+/// judged by [`copy_gain`], the valuation the source slot uses once the recipient
+/// is chosen. With another player's permanent among the legal recipients, the
+/// copy valuation does not judge the line, so nothing is charged.
+fn copy_commit_penalty(ctx: &PolicyContext<'_>) -> f64 {
+    let Some((recipient_filter, copy_filter)) = ctx.effects().into_iter().find_map(|effect| {
+        let Effect::BecomeCopy { target, .. } = effect else {
+            return None;
+        };
+        Some((become_copy_recipient_slot_filter(effect)?, target))
+    }) else {
+        return 0.0;
+    };
+    let Some(source) = ctx.source_object() else {
+        return 0.0;
+    };
+    let legal_objects = |filter: &TargetFilter| {
+        find_legal_targets(ctx.state, filter, ctx.ai_player, source.id)
+            .into_iter()
+            .filter_map(|target| match target {
+                TargetRef::Object(id) => ctx.state.objects.get(&id),
+                TargetRef::Player(_) => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let recipients = legal_objects(recipient_filter);
+    // The copy valuation judges only an own recipient (`own_copy_recipient`);
+    // another player's recipient (True Polymorph, Shapesharer) is scored by
+    // `score_target_object`, so a hostile copy line is not judged here.
+    if recipients.is_empty()
+        || recipients
+            .iter()
+            .any(|recipient| recipient.controller != ctx.ai_player)
+    {
+        return 0.0;
+    }
+    let sources = legal_objects(copy_filter);
+    let gains = recipients.iter().any(|recipient| {
+        sources
+            .iter()
+            .any(|copied| copy_gain(ctx, copied, recipient) > 0.0)
+    });
+    if gains {
+        0.0
+    } else {
+        ctx.penalties().wasted_cast_penalty
+    }
+}
+
 /// What making the copy costs, so that turning a permanent into an equal one
 /// scores below not doing it.
 const COPY_ACTIVATION_PRICE: f64 = 2.0;
 
-/// CR 707.2: the copy is worth what the copied permanent is, whoever controls it,
-/// in place of what the recipient was, less what the legend rule then costs.
+/// CR 707.2: what turning `recipient` into a copy of `copied` gains: the copy is
+/// worth what the copied permanent is, whoever controls it, in place of what the
+/// recipient was, less the price of making it and what the legend rule then costs.
+fn copy_gain(ctx: &PolicyContext<'_>, copied: &GameObject, recipient: &GameObject) -> f64 {
+    let strips = ctx.effects().into_iter().any(copy_effect_strips_legendary);
+    permanent_value(ctx.state, copied)
+        - permanent_value(ctx.state, recipient)
+        - COPY_ACTIVATION_PRICE
+        - copy_target_penalties(ctx.state, ctx.ai_player, None, copied, strips)
+}
+
+/// The copy source slot's score: [`copy_gain`] of the object that fills it.
 fn score_copy_source(ctx: &PolicyContext<'_>, object_id: ObjectId, recipient: &GameObject) -> f64 {
     let Some(object) = ctx.state.objects.get(&object_id) else {
         return -10.0;
     };
-    let strips = ctx.effects().into_iter().any(copy_effect_strips_legendary);
-    permanent_value(ctx.state, object)
-        - permanent_value(ctx.state, recipient)
-        - COPY_ACTIVATION_PRICE
-        - copy_target_penalties(ctx.state, ctx.ai_player, None, object, strips)
+    copy_gain(ctx, object, recipient)
 }
 
 /// The part of an object target's score that depends only on whose it is.
@@ -10120,11 +10599,8 @@ mod tests {
         Unearth {7} ({7}: Return this card from your graveyard to the battlefield. It gains haste. Exile it at the beginning of the next end step or if it would leave the battlefield. Unearth only as a sorcery.)";
     const TEMMET: &str = "At the beginning of combat on your turn, target creature token you control gets +1/+1 until end of turn and can't be blocked this turn.\n\
         Embalm {3}{W}{U} ({3}{W}{U}, Exile this card from your graveyard: Create a token that's a copy of it, except it's a white Zombie Human Cleric with no mana cost. Embalm only as a sorcery.)";
-    const STENN: &str = "As Stenn enters, choose a card type other than creature or land.\n\
-        Spells you cast of the chosen type cost {1} less to cast.\n\
-        {1}{W}{U}: Exile Stenn. Return it to the battlefield under its owner's control at the beginning of the next end step.";
-    const GARLAND: &str = "Whenever you cast a noncreature spell, surveil 1. (Look at the top card of your library. You may put it into your graveyard.)\n\
-        {3}{B}{B}{R}{R}: Return this card from your graveyard to the battlefield transformed. Activate only as a sorcery.";
+    const SAHEELI: &str = "Whenever you cast a noncreature spell, create a 1/1 colorless Servo artifact creature token.\n\
+        [−2]: Target artifact you control becomes a copy of another target artifact or creature you control until end of turn, except it's an artifact in addition to its other types.";
     const CAPTAIN_STORM: &str =
         "Whenever an artifact you control enters, put a +1/+1 counter on target Pirate you control.";
     const SEDRIS: &str = "Each creature card in your graveyard has unearth {2}{B}. ({2}{B}: Return the card to the battlefield. The creature gains haste. Exile it at the beginning of the next end step or if it would leave the battlefield. Unearth only as a sorcery.)";
@@ -10164,14 +10640,6 @@ mod tests {
             .into_iter()
             .find_map(|(index, ability)| pick(&ability).then_some(index))
             .expect("the source has the activated ability")
-    }
-
-    fn legend_activation(source_id: ObjectId, ability_index: usize) -> GameAction {
-        GameAction::ActivateAbility {
-            source_id,
-            ability_index,
-            payment_mode: CastPaymentMode::Auto,
-        }
     }
 
     /// The engine's offered candidate for `pick` among its legal actions (the legality reach-guard).
@@ -10333,36 +10801,49 @@ mod tests {
     #[test]
     fn channeling_a_legend_from_hand_is_not_a_legend_rule_duplicate() {
         let db = crate::test_support::shared_integration_card_db();
-        let (state, hand_boseiju) = legend_priority_state(&[], |scenario| {
-            scenario.add_real_card(PlayerId(0), "Boseiju, Who Endures", Zone::Battlefield, db);
-            scenario.add_real_card(PlayerId(1), "Sol Ring", Zone::Battlefield, db);
-            scenario.add_real_card(PlayerId(0), "Boseiju, Who Endures", Zone::Hand, db)
-        });
+        // {1}{G} pays the Channel cost.
+        let (state, hand_boseiju) =
+            legend_priority_state(&[ManaType::Green, ManaType::Colorless], |scenario| {
+                scenario.add_real_card(PlayerId(0), "Boseiju, Who Endures", Zone::Battlefield, db);
+                scenario.add_real_card(PlayerId(1), "Sol Ring", Zone::Battlefield, db);
+                scenario.add_real_card(PlayerId(0), "Boseiju, Who Endures", Zone::Hand, db)
+            });
         let index = legend_activation_index(&state, hand_boseiju, |a| {
             a.activation_zone == Some(Zone::Hand)
         });
-        let score =
-            priority_action_score(&state, PlayerId(0), legend_activation(hand_boseiju, index));
-        assert_eq!(score, 0.0, "channeling Boseiju is not a legend duplicate");
+        let candidate = offered_activation(&state, hand_boseiju, index);
+        assert_eq!(
+            anti_self_harm_registry_delta(&state, &candidate),
+            0.0,
+            "channeling Boseiju is not a legend duplicate"
+        );
     }
 
-    /// Direct score of `source`'s `pick` activation, with and without its Legendary supertype.
-    fn legendary_and_nonlegendary_scores<T>(
+    /// The AntiSelfHarm verdict on the engine's offer of `source`'s `pick` activation, with and
+    /// without its Legendary supertype: `Ok(delta)` for a score, `Err(kind)` for a rejection.
+    fn legendary_and_nonlegendary_verdicts<T>(
         mana: &[ManaType],
         setup: impl Fn(&mut GameScenario) -> T,
         source: impl Fn(&T) -> ObjectId,
         pick: impl Fn(&AbilityDefinition) -> bool,
-    ) -> (f64, f64) {
+    ) -> (Result<f64, &'static str>, Result<f64, &'static str>) {
         let (legendary, built) = legend_priority_state(mana, &setup);
         let id = source(&built);
         let index = legend_activation_index(&legendary, id, &pick);
         let mut nonlegendary = legendary.clone();
         strip_legendary(&mut nonlegendary, id);
-        let action = legend_activation(id, index);
-        (
-            priority_action_score(&legendary, PlayerId(0), action.clone()),
-            priority_action_score(&nonlegendary, PlayerId(0), action),
-        )
+        let verdict = |state: &GameState| {
+            let candidate = offered_activation(state, id, index);
+            let verdict = shared_registry_verdicts_for(state, &candidate)
+                .into_iter()
+                .find_map(|(id, verdict)| (id == PolicyId::AntiSelfHarm).then_some(verdict))
+                .expect("AntiSelfHarm judges the candidate");
+            match reject_kind(&verdict) {
+                Some(kind) => Err(kind),
+                None => Ok(score_delta(&verdict)),
+            }
+        };
+        (verdict(&legendary), verdict(&nonlegendary))
     }
 
     /// R5: Sheoldred's `{4}{B}` exile-and-return-transformed is a battlefield self-blink; the
@@ -10378,9 +10859,21 @@ mod tests {
                     .as_ref()
                     .is_some_and(|sub| is_root_change_zone_self(sub, Zone::Battlefield, true))
         };
-        let (legendary, nonlegendary) = legendary_and_nonlegendary_scores(
-            &[],
-            |scenario| scenario.add_real_card(PlayerId(0), "Sheoldred", Zone::Battlefield, db),
+        // {4}{B} pays the cost; an opponent with eight graveyard cards meets the restriction.
+        let (legendary, nonlegendary) = legendary_and_nonlegendary_verdicts(
+            &[
+                ManaType::Black,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+            ],
+            |scenario| {
+                for _ in 0..8 {
+                    scenario.add_real_card(PlayerId(1), "Grizzly Bears", Zone::Graveyard, db);
+                }
+                scenario.add_real_card(PlayerId(0), "Sheoldred", Zone::Battlefield, db)
+            },
             |id| *id,
             blink,
         );
@@ -10388,42 +10881,52 @@ mod tests {
             legendary, nonlegendary,
             "Sheoldred's self-blink scores as if she were not legendary"
         );
+        assert_eq!(
+            legendary,
+            Ok(0.0),
+            "Sheoldred's self-blink is not penalised"
+        );
     }
 
     /// R5c: Stenn's delayed self-blink returns at the next end step; it is not a legend duplicate.
     #[test]
     fn a_legends_delayed_self_blink_is_not_a_legend_rule_duplicate() {
+        let db = crate::test_support::shared_integration_card_db();
         let blink = |a: &AbilityDefinition| {
             a.kind == AbilityKind::Activated && is_root_change_zone_self(a, Zone::Exile, false)
         };
-        let (legendary, nonlegendary) = legendary_and_nonlegendary_scores(
+        let (legendary, nonlegendary) = legendary_and_nonlegendary_verdicts(
             &[ManaType::White, ManaType::Blue, ManaType::Colorless],
             |scenario| {
-                scenario
-                    .add_creature_from_oracle(PlayerId(0), "Stenn, Paranoid Partisan", 2, 2, STENN)
-                    .as_legendary()
-                    .id()
+                scenario.add_real_card(
+                    PlayerId(0),
+                    "Stenn, Paranoid Partisan",
+                    Zone::Battlefield,
+                    db,
+                )
             },
             |id| *id,
             blink,
         );
         assert_eq!(
             legendary, nonlegendary,
-            "Stenn's delayed self-blink scores as if he were not legendary"
+            "Stenn's delayed self-blink is judged as if he were not legendary"
         );
     }
 
     /// A legend `oracle` card on P0's battlefield (when `controls_one`) and in P0's graveyard,
-    /// and the direct score of the graveyard card's graveyard-zone activation.
-    fn graveyard_legend_activation_score(
+    /// with `mana` floating: the AntiSelfHarm delta of the engine's offer of the graveyard
+    /// card's graveyard-zone activation, and the scaled legend penalty.
+    fn graveyard_legend_activation_delta(
         name: &str,
         (power, toughness): (i32, i32),
         keywords: &[&str],
         oracle: &str,
+        mana: &[ManaType],
         controls_one: bool,
         pick: impl Fn(&AbilityDefinition) -> bool,
-    ) -> f64 {
-        let (state, graveyard_card) = legend_priority_state(&[], |scenario| {
+    ) -> (f64, f64) {
+        let (state, graveyard_card) = legend_priority_state(mana, |scenario| {
             if controls_one {
                 scenario
                     .add_creature(PlayerId(0), name, power, toughness)
@@ -10439,10 +10942,10 @@ mod tests {
         let index = legend_activation_index(&state, graveyard_card, |a| {
             a.activation_zone == Some(Zone::Graveyard) && pick(a)
         });
-        priority_action_score(
-            &state,
-            PlayerId(0),
-            legend_activation(graveyard_card, index),
+        let candidate = offered_activation(&state, graveyard_card, index);
+        (
+            anti_self_harm_registry_delta(&state, &candidate),
+            scaled_legend_penalty(&state),
         )
     }
 
@@ -10451,29 +10954,37 @@ mod tests {
     #[test]
     fn unearthing_a_controlled_legend_is_a_legend_rule_duplicate() {
         let unearth = |controls_one| {
-            graveyard_legend_activation_score(
+            graveyard_legend_activation_delta(
                 "Tri-Sentinel, Act of Vengeance",
                 (7, 7),
                 &["Flying", "Menace", "Trample", "Unearth"],
                 TRI_SENTINEL,
+                &[ManaType::Colorless; 7],
                 controls_one,
                 |a| is_root_change_zone_self(a, Zone::Battlefield, false),
             )
         };
-        let penalty = AiConfig::default().policy_penalties.wasted_cast_penalty;
-        assert_eq!(unearth(true), penalty, "unearthing a duplicate legend");
-        assert_eq!(unearth(false), 0.0, "unearthing the only Tri-Sentinel");
+        let (duplicate, penalty) = unearth(true);
+        assert_close(duplicate, penalty, "unearthing a duplicate legend");
+        assert_eq!(unearth(false).0, 0.0, "unearthing the only Tri-Sentinel");
     }
 
     /// R6: embalming Temmet makes a legendary token copy of it (CR 702.128a + CR 707.2).
     #[test]
     fn embalming_a_controlled_legend_is_a_legend_rule_duplicate() {
         let embalm = |controls_one| {
-            graveyard_legend_activation_score(
+            graveyard_legend_activation_delta(
                 "Temmet, Vizier of Naktamun",
                 (2, 2),
                 &["Embalm"],
                 TEMMET,
+                &[
+                    ManaType::White,
+                    ManaType::Blue,
+                    ManaType::Colorless,
+                    ManaType::Colorless,
+                    ManaType::Colorless,
+                ],
                 controls_one,
                 |a| {
                     matches!(
@@ -10486,27 +10997,94 @@ mod tests {
                 },
             )
         };
-        let penalty = AiConfig::default().policy_penalties.wasted_cast_penalty;
-        assert_eq!(embalm(true), penalty, "embalming a duplicate legend");
-        assert_eq!(embalm(false), 0.0, "embalming the only Temmet");
+        let (duplicate, penalty) = embalm(true);
+        assert_close(duplicate, penalty, "embalming a duplicate legend");
+        assert_eq!(embalm(false).0, 0.0, "embalming the only Temmet");
     }
 
-    /// R10: Garland returns transformed, as Chaos, the Endless (CR 712.11a), so it is not a
-    /// same-name entrant of the Garland already on the battlefield.
-    #[test]
-    fn a_legends_transformed_graveyard_return_is_not_a_same_name_entrant() {
-        let score = graveyard_legend_activation_score(
-            "Garland, Knight of Cornelia",
-            (3, 2),
-            &[],
-            GARLAND,
-            true,
-            |a| is_root_change_zone_self(a, Zone::Battlefield, true),
+    /// R10: real Garland, Knight of Cornelia in P0's graveyard with {3}{B}{B}{R}{R} floating, a
+    /// second real Garland on P0's battlefield (transformed to Chaos, the Endless when
+    /// `chaos`), and the AntiSelfHarm delta of the engine's offer of the graveyard Garland's
+    /// return, with the scaled legend penalty.
+    fn garland_return_delta(chaos: bool) -> (f64, f64) {
+        let db = crate::test_support::shared_integration_card_db();
+        let (mut state, (garland, battlefield)) = legend_priority_state(
+            &[
+                ManaType::Black,
+                ManaType::Black,
+                ManaType::Red,
+                ManaType::Red,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+            ],
+            |scenario| {
+                let battlefield = scenario.add_real_card(
+                    PlayerId(0),
+                    "Garland, Knight of Cornelia",
+                    Zone::Battlefield,
+                    db,
+                );
+                let garland = scenario.add_real_card(
+                    PlayerId(0),
+                    "Garland, Knight of Cornelia",
+                    Zone::Graveyard,
+                    db,
+                );
+                (garland, battlefield)
+            },
         );
+        if chaos {
+            // CR 701.27a: the engine's transform turns the battlefield Garland into Chaos.
+            engine::game::transform::transform_permanent(&mut state, battlefield, &mut Vec::new())
+                .unwrap();
+        }
+        let expected = if chaos {
+            "Chaos, the Endless"
+        } else {
+            "Garland, Knight of Cornelia"
+        };
+        let permanent = &state.objects[&battlefield];
+        assert_eq!(permanent.name, expected);
+        assert!(permanent
+            .card_types
+            .supertypes
+            .contains(&Supertype::Legendary));
         assert_eq!(
-            score, 0.0,
-            "a transformed return is not a same-name entrant"
+            state.objects[&garland]
+                .back_face
+                .as_ref()
+                .map(|back| back.name.as_str()),
+            Some("Chaos, the Endless"),
+            "the graveyard Garland carries its back face"
         );
+        // Reach-guard on the parse shape: a graveyard return of SelfRef, transformed.
+        let index = legend_activation_index(&state, garland, |a| {
+            a.activation_zone == Some(Zone::Graveyard)
+                && is_root_change_zone_self(a, Zone::Battlefield, true)
+        });
+        let candidate = offered_activation(&state, garland, index);
+        (
+            anti_self_harm_registry_delta(&state, &candidate),
+            scaled_legend_penalty(&state),
+        )
+    }
+
+    /// R10a: Garland returns transformed, back face up as the legendary Chaos, the Endless
+    /// (CR 712.11a), beside a Chaos the AI controls: a legend-rule duplicate (CR 704.5j).
+    #[test]
+    fn returning_garland_transformed_beside_a_controlled_chaos_is_a_legend_rule_duplicate() {
+        let (delta, penalty) = garland_return_delta(true);
+        assert!(delta < 0.0, "the transformed return is penalised");
+        assert_close(delta, penalty, "Garland returning beside Chaos");
+    }
+
+    /// R10b: the same return beside a front-face Garland: Chaos, the Endless enters under a
+    /// different name, so the legend rule does not apply (CR 712.11a + CR 704.5j).
+    #[test]
+    fn returning_garland_transformed_beside_only_a_front_face_garland_is_not_a_duplicate() {
+        let (delta, _) = garland_return_delta(false);
+        assert_eq!(delta, 0.0, "Chaos does not share the front face's name");
     }
 
     /// R11: Jace, Cunning Castaway's −5 copies are "not legendary" (CR 707.9b), so they are
@@ -10582,7 +11160,12 @@ mod tests {
                 controls_one,
                 |scenario, zone| match zone {
                     Zone::Battlefield => glarb_on_battlefield(scenario),
-                    _ => scenario
+                    Zone::Library
+                    | Zone::Hand
+                    | Zone::Graveyard
+                    | Zone::Stack
+                    | Zone::Exile
+                    | Zone::Command => scenario
                         .add_creature_to_graveyard(PlayerId(0), "Glarb, Calamity's Augur", 2, 4)
                         .from_oracle_text(GLARB)
                         .as_legendary()
@@ -10627,7 +11210,12 @@ mod tests {
                             2,
                             CAPTAIN_STORM,
                         ),
-                        _ => {
+                        Zone::Library
+                        | Zone::Hand
+                        | Zone::Graveyard
+                        | Zone::Stack
+                        | Zone::Exile
+                        | Zone::Command => {
                             let mut card =
                                 scenario.add_creature_to_graveyard(PlayerId(0), name, 2, 2);
                             card.from_oracle_text(CAPTAIN_STORM);
@@ -10656,6 +11244,128 @@ mod tests {
         );
         let (first, _) = delta(false);
         assert_eq!(first, 0.0, "granted encore of the only Captain Storm");
+    }
+
+    /// Saheeli, Sublime Artificer on P0's battlefield with two Servo tokens (and a Grizzly
+    /// Bears when `bears`): the AntiSelfHarm delta of the engine's offer of her −2, with
+    /// the scaled legend penalty.
+    fn saheeli_copy_delta(bears: bool) -> (f64, f64) {
+        let db = crate::test_support::shared_integration_card_db();
+        let (mut state, (saheeli, servos)) = legend_priority_state(&[], |scenario| {
+            let saheeli = scenario
+                .add_planeswalker_from_oracle(
+                    PlayerId(0),
+                    "Saheeli, Sublime Artificer",
+                    "Saheeli",
+                    5,
+                    SAHEELI,
+                )
+                .as_legendary()
+                .id();
+            let servos = [(); 2].map(|()| {
+                scenario
+                    .add_creature(PlayerId(0), "Servo", 1, 1)
+                    .as_artifact_creature()
+                    .id()
+            });
+            if bears {
+                scenario.add_real_card(PlayerId(0), "Grizzly Bears", Zone::Battlefield, db);
+            }
+            (saheeli, servos)
+        });
+        for servo in servos {
+            state.objects.get_mut(&servo).unwrap().is_token = true;
+        }
+        let index = legend_activation_index(&state, saheeli, |a| a.kind == AbilityKind::Activated);
+        let candidate = offered_activation(&state, saheeli, index);
+        (
+            anti_self_harm_registry_delta(&state, &candidate),
+            scaled_legend_penalty(&state),
+        )
+    }
+
+    /// CR 707.2: a Servo that becomes a copy of the other Servo is the same Servo, so
+    /// Saheeli's −2 buys nothing but spends loyalty; committing to it is a wasted action.
+    #[test]
+    fn saheeli_does_not_spend_loyalty_copying_an_equal_servo() {
+        let (delta, penalty) = saheeli_copy_delta(false);
+        assert!(delta < 0.0, "copying an equal Servo is penalised");
+        assert_close(delta, penalty, "Saheeli copying an equal Servo");
+    }
+
+    /// A Servo that becomes a copy of Grizzly Bears is an upgrade (CR 707.2), so committing to
+    /// Saheeli's −2 is not charged.
+    #[test]
+    fn saheeli_copies_a_servo_into_a_bigger_creature_unpenalised() {
+        let (delta, _) = saheeli_copy_delta(true);
+        assert_eq!(
+            delta, 0.0,
+            "copying a Servo into the Bears is not penalised"
+        );
+    }
+
+    /// Shuri, Wakandan Inventor's `{1}, {T}` turns a Sol Ring into a copy of the other Sol Ring,
+    /// "except it isn't legendary" (CR 707.9b): the same Sol Ring (CR 707.2), so the activation
+    /// buys nothing.
+    #[test]
+    fn shuri_does_not_copy_an_artifact_into_an_equal_one() {
+        let db = crate::test_support::shared_integration_card_db();
+        let (state, shuri) = legend_priority_state(&[ManaType::Colorless], |scenario| {
+            for _ in 0..2 {
+                scenario.add_real_card(PlayerId(0), "Sol Ring", Zone::Battlefield, db);
+            }
+            scenario.add_real_card(
+                PlayerId(0),
+                "Shuri, Wakandan Inventor",
+                Zone::Battlefield,
+                db,
+            )
+        });
+        let index = legend_activation_index(&state, shuri, |a| {
+            a.kind == AbilityKind::Activated
+                && become_copy_recipient_slot_filter(&a.effect).is_some()
+        });
+        let candidate = offered_activation(&state, shuri, index);
+        let delta = anti_self_harm_registry_delta(&state, &candidate);
+        assert!(delta < 0.0, "copying an equal Sol Ring is penalised");
+        assert_close(
+            delta,
+            scaled_legend_penalty(&state),
+            "Shuri copying an equal Sol Ring",
+        );
+    }
+
+    /// True Polymorph ("Target artifact or creature becomes a copy of another target artifact
+    /// or creature.") may turn the opponent's Grizzly Bears into a copy: the copy valuation
+    /// judges only an own recipient, so the cast is not charged by it. The AI's only own
+    /// recipient, Colossal Dreadmaw, has no gaining pair: judged alone it would be charged.
+    #[test]
+    fn true_polymorph_with_an_opposing_recipient_is_not_judged_by_the_copy_gate() {
+        let db = crate::test_support::shared_integration_card_db();
+        let (state, polymorph) = legend_priority_state(
+            &[
+                ManaType::Blue,
+                ManaType::Blue,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+            ],
+            |scenario| {
+                scenario.add_real_card(PlayerId(0), "Colossal Dreadmaw", Zone::Battlefield, db);
+                scenario.add_real_card(PlayerId(1), "Grizzly Bears", Zone::Battlefield, db);
+                scenario.add_real_card(PlayerId(0), "True Polymorph", Zone::Hand, db)
+            },
+        );
+        let candidate = offered_candidate(
+            &state,
+            |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == polymorph),
+        );
+        assert_eq!(
+            anti_self_harm_registry_delta(&state, &candidate),
+            0.0,
+            "a copy with an opposing recipient is not judged by the copy gate"
+        );
     }
 
     /// R8: end to end, the Medium AI uses Glarb's `{T}: Surveil 2.` rather than passing.
