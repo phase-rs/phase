@@ -16,3 +16,19 @@ export function isIncompatibleSaveRefusal(error: unknown): error is Error {
   return error instanceof Error
     && (error as Error & { code?: unknown }).code === INCOMPATIBLE_SAVE_ERROR_CODE;
 }
+
+/** A refusal from a local WASM restore export, not a client or worker failure. */
+export class EngineRestoreRefusal extends Error {}
+
+export class CardDatabaseUnavailable extends Error {}
+
+export function callLocalRestore<T>(restore: () => T): T {
+  try {
+    return restore();
+  } catch (error) {
+    // These WASM exports throw bare strings for ordinary refusals and coded
+    // Errors for incompatible saves. A runtime trap is not a refusal.
+    if (typeof error === "string") throw new EngineRestoreRefusal(error);
+    throw error;
+  }
+}

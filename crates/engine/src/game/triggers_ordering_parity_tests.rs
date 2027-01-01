@@ -17,7 +17,7 @@
 use super::*;
 use crate::game::ability_rw::{
     ability_rw_profile, filter_excludes_source, profiles_conflict, source_census_overlaps_filter,
-    trigger_condition_rw_profile, ControllerUniformity, GroupStructure, SourceCensus,
+    trigger_condition_rw_profile, ControllerUniformity, GroupStructure, RwProfile, SourceCensus,
 };
 use crate::game::ability_utils::{build_resolved_from_def, build_target_slots};
 use crate::game::game_object::GameObject;
@@ -29,7 +29,7 @@ use crate::types::ability::{
     TriggerConstraint, TriggerDefinition, TypedFilter,
 };
 use crate::types::card::CardFace;
-use crate::types::card_type::Supertype;
+use crate::types::card_type::{CardType, CoreType, Supertype};
 use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, ZoneChangeRecord};
@@ -490,19 +490,32 @@ const SAME_EVENT_MEMBER_BOUND_GENUINE: &[&str] = &[
 /// R4 (PR #5072 review): SAME-EVENT GENUINE event-object read/write order-dependence —
 /// the honesty list for the same-event event-object discriminator (`profiles_conflict`:
 /// `if s.same_event && s.event_object_present && p.reads_and_writes_event_object()`),
-/// analogous to `SAME_EVENT_MEMBER_BOUND_GENUINE`. **EMPTY — 0 genuine among the 13
-/// flips (all conservative).** GOVERNING THEOREM (why R4 differs from R3): the
-/// discriminator groups IDENTICAL siblings, and every R4 write targets either the
+/// analogous to `SAME_EVENT_MEMBER_BOUND_GENUINE`. The 13 flips measured at introduction
+/// are all conservative; the Ordeals are genuine. GOVERNING THEOREM (why R4 differs from
+/// R3): the discriminator groups IDENTICAL siblings, and every R4 write targets either the
 /// SHARED event object (`TriggeringSource` / parentless `ParentTarget`) or each copy's
 /// OWN disjoint self. Identical `f∘f` on ONE shared object is relabel-invariant; disjoint
-/// self-writes never interact — so the final STATE is order-invariant either way. R3's
+/// self-writes that read nothing shared never interact, so the final STATE of the
+/// conservative members is order-invariant. The Ordeals are the exception: each one's
+/// sacrifice of its OWN Aura is gated on the shared attacker's counters. R3's
 /// genuine members instead wrote to PER-SOURCE storage (imprint pile A ≠ pile B), an
-/// asymmetric destination that IS order-divergent. R4 has no per-source-divergent write,
-/// hence 0 genuine. The class below is a pure fail-closed safety over-prompt: sound but
+/// asymmetric destination that IS order-divergent. A member is genuine only when its write
+/// to its OWN source depends on the shared object's state, as the Ordeals' sacrifice does.
+/// The class below is a pure fail-closed safety over-prompt: sound but
 /// never necessary. Full per-card both-orders evidence: `.pr675-r4-classification.md`.
 /// A populated-but-unhit entry trips the completeness assert (a future genuine card is
 /// added HERE, not manufactured). CR 603.3b + CR 608.2h.
-const SAME_EVENT_EVENT_OBJECT_GENUINE: &[&str] = &[];
+const SAME_EVENT_EVENT_OBJECT_GENUINE: &[&str] = &[
+    // Each resolution puts a +1/+1 counter on the shared attacker and sacrifices its
+    // OWN Aura once that creature has three, so the order decides which copy is
+    // sacrificed. Runtime pin (two different Ordeals):
+    // two_ordeals_on_one_attacker_let_their_controller_choose_which_is_sacrificed
+    "ordeal of erebos",
+    "ordeal of heliod",
+    "ordeal of nylea",
+    "ordeal of purphoros",
+    "ordeal of thassa",
+];
 
 /// The census of a printed card's source (core types + subtypes + non-token).
 fn face_census(face: &CardFace) -> SourceCensus {
@@ -710,6 +723,112 @@ fn trigger_is_controller_private(trig: &TriggerDefinition) -> bool {
         && matches!(trig.constraint, Some(TriggerConstraint::OnlyDuringYourTurn))
 }
 
+/// The group the sweep models for two copies of `trig`, each with its own source.
+fn modeled_group(
+    trig: &TriggerDefinition,
+    census: &SourceCensus,
+    same_event: bool,
+    all_sources_self_departed: bool,
+    controller_uniformity: ControllerUniformity,
+) -> GroupStructure {
+    GroupStructure {
+        same_event,
+        all_same_source: false,
+        all_sources_self_departed,
+        event_object_excludes_sources: trig.valid_card.as_ref().is_some_and(|filter| {
+            !matches!(filter, TargetFilter::SelfRef) && filter_excludes_source(filter)
+        }),
+        event_object_present: mode_carries_event_object(&trig.mode),
+        source_census: census.clone(),
+        controller_uniformity,
+    }
+}
+
+/// §5.2: the same-event group of `trig`, or `None` where a 2-copy same-event group is
+/// not REACHABLE (a trigger on the source itself, or the CLASS-A guard — legendary /
+/// per-source-event / condition-self-excluding shapes where the structure can never
+/// form). PR-6.75: the modeled canonical S2 group is controller-private exactly for the
+/// fire-time-pinned Phase+OnlyDuringYourTurn class (`trigger_is_controller_private`) ⇒
+/// `UniformAligned` (owner-alignment computed live and fail-closed in production); every
+/// other shape ⇒ `Mixed` (fail-closed). Only `UniformAligned` unlocks the span/fused gate.
+fn same_event_structure(
+    face: &CardFace,
+    trig: &TriggerDefinition,
+    census: &SourceCensus,
+) -> Option<GroupStructure> {
+    if matches!(trig.valid_card, Some(TargetFilter::SelfRef))
+        || !same_event_group_reachable(face, trig, census)
+    {
+        return None;
+    }
+    let uniformity = if trigger_is_controller_private(trig) {
+        ControllerUniformity::UniformAligned
+    } else {
+        ControllerUniformity::Mixed
+    };
+    Some(modeled_group(trig, census, true, false, uniformity))
+}
+
+/// Which ledger row or class accounts for a same-event auto -> prompt flip.
+#[derive(Debug, PartialEq, Eq)]
+enum SameEventFlip {
+    CategoryOne,
+    MemberBoundGenuine,
+    EventObjectGenuine,
+    DocumentedOverPrompt,
+    MemberBoundClass,
+    EventObjectClass,
+    Unexplained,
+}
+
+/// Classify the same-event decision for `name` (lowercase): `None` when the group still
+/// auto-orders. The order of the arms is the attribution order.
+fn same_event_flip(name: &str, profile: &RwProfile, se: &GroupStructure) -> Option<SameEventFlip> {
+    if !profiles_conflict(profile, se) {
+        return None;
+    }
+    Some(if CATEGORY_1_ROWS.contains(&name) {
+        SameEventFlip::CategoryOne
+    } else if SAME_EVENT_MEMBER_BOUND_GENUINE.contains(&name) {
+        // Checked BEFORE the class-count so a genuine flip is never mislabeled
+        // conservative (rider-3 honesty).
+        SameEventFlip::MemberBoundGenuine
+    } else if SAME_EVENT_EVENT_OBJECT_GENUINE.contains(&name) {
+        // R4 honesty list. Checked before the event-object class-count for symmetry with
+        // the member-bound genuine list; a future genuine card is added to the const.
+        SameEventFlip::EventObjectGenuine
+    } else if DOCUMENTED_OVER_PROMPT.contains(&name) {
+        SameEventFlip::DocumentedOverPrompt
+    } else if profile.reads_member_bound() {
+        // R3 HIGH-1: the same-event member-bound over-prompt CLASS. Predicate-keyed (mirrors
+        // the discriminator's own gate `s.same_event && p.reads_member_bound()` exactly — one
+        // predicate, two consumers), membership DERIVED not enumerated (rider-1:
+        // corpus-churn-robust — a 48-name allowlist would break on every regen). CONSERVATIVE
+        // by construction: an identical-member group whose resolution reads per-source bound
+        // storage cannot be PROVEN to commute, so it prompts fail-closed. Most members are
+        // order-immaterial (disjoint per-source referents, same controller optimizes both);
+        // the genuinely order-dependent members are carved out above. The sorted membership is
+        // emitted by the sweep as the §7 evidence artifact.
+        SameEventFlip::MemberBoundClass
+    } else if se.event_object_present && profile.reads_and_writes_event_object() {
+        // R4: the same-event event-object read/write over-prompt CLASS. Predicate-keyed
+        // EXACTLY like the discriminator's own gate (`s.same_event && s.event_object_present
+        // && p.reads_and_writes_event_object()` — one predicate, two consumers), membership
+        // DERIVED (rider-1). Placed AFTER the `reads_member_bound()` branch, so a both-carrier
+        // card is attributed to `se_member_bound_class` (row order = attribution order) ⇒ the
+        // two classes are DISJOINT BY CONSTRUCTION (asserted in the sweep). CONSERVATIVE by
+        // the governing theorem: every write targets the SHARED event object (identical f∘f,
+        // relabel-invariant) or disjoint self ⇒ order-invariant final state; genuine members
+        // are carved out above. NOTE: a Phase-mode trigger such as `sidequest: catch a fish`
+        // sits OUTSIDE this class by the `event_object_present` conjunct — no live event
+        // object ⇒ its `TriggeringSource` write no-ops (targeting.rs:951) ⇒ it stays AUTO, NOT
+        // a missed member. The sweep emits the sorted membership as the §8 evidence.
+        SameEventFlip::EventObjectClass
+    } else {
+        SameEventFlip::Unexplained
+    })
+}
+
 #[test]
 fn ordering_parity_sweep() {
     let db = shared_card_db();
@@ -731,7 +850,7 @@ fn ordering_parity_sweep() {
     // rebased head can regenerate — rider-1).
     let mut se_mb_genuine_hit: BTreeSet<String> = BTreeSet::new();
     let mut se_member_bound_class: BTreeSet<String> = BTreeSet::new();
-    // R4: same-event event-object genuine hits (empty exact-set) + the conservative
+    // R4: same-event event-object genuine hits (exact-set) + the conservative
     // event-object over-prompt class-count's derived membership (evidence artifact).
     let mut se_event_object_genuine_hit: BTreeSet<String> = BTreeSet::new();
     let mut se_event_object_class: BTreeSet<String> = BTreeSet::new();
@@ -763,55 +882,13 @@ fn ordering_parity_sweep() {
             let legacy_serde = legacy_allowlist(&resolved);
             let legacy_prompt = profile.legacy_batch_prompt();
             let self_ref = matches!(trig.valid_card, Some(TargetFilter::SelfRef));
-            let excludes = trig
-                .valid_card
-                .as_ref()
-                .map(filter_excludes_source)
-                .unwrap_or(false);
-            let event_present = mode_carries_event_object(&trig.mode);
             let is_departure = mode_is_battlefield_departure(&trig.mode, trig);
             let hadcounters = matches!(trig.condition, Some(TriggerCondition::HadCounters { .. }));
 
-            let mk =
-                |same_event: bool,
-                 all_same_source: bool,
-                 self_departed: bool,
-                 controller_uniformity: ControllerUniformity| GroupStructure {
-                    same_event,
-                    all_same_source,
-                    all_sources_self_departed: self_departed,
-                    event_object_excludes_sources: if self_ref { false } else { excludes },
-                    event_object_present: event_present,
-                    source_census: census.clone(),
-                    controller_uniformity,
-                };
-
             // --- Same-event, distinct-source observer (S2) ---
-            // §5.2: only where a 2-copy same-event group is REACHABLE (CLASS-A
-            // guard — skip legendary / per-source-event / condition-self-excluding
-            // shapes where the structure can never form). PR-6.75: the modeled
-            // canonical S2 group is controller-private exactly for the fire-time-
-            // pinned Phase+OnlyDuringYourTurn class (`trigger_is_controller_private`);
-            // production additionally computes owner-alignment live and fail-closed.
-            if !self_ref && same_event_group_reachable(face, trig, &census) {
-                // §5.2: the modeled canonical S2 group is controller-private (fire-
-                // time-pinned Phase+OnlyDuringYourTurn) ⇒ `UniformAligned` (owner-
-                // alignment computed live in production); every other shape ⇒ `Mixed`
-                // (fail-closed). Only `UniformAligned` unlocks the span/fused gate.
-                let se = mk(
-                    true,
-                    false,
-                    false,
-                    if trigger_is_controller_private(trig) {
-                        ControllerUniformity::UniformAligned
-                    } else {
-                        ControllerUniformity::Mixed
-                    },
-                );
-                let conflict = profiles_conflict(&profile, &se);
-                let decision_new = !conflict; // decision_old (same-event) == auto == true
-                compared += 1;
-                if !decision_new {
+            if let Some(se) = same_event_structure(face, trig, &census) {
+                compared += 1; // decision_old (same-event) == auto == true
+                if let Some(flip) = same_event_flip(&name, &profile, &se) {
                     // A same-event diff (auto -> prompt): a proven category-(1)
                     // genuine flip, a same-event member-bound flip (genuine sub-set,
                     // or the conservative member-bound over-prompt CLASS), or a
@@ -819,57 +896,28 @@ fn ordering_parity_sweep() {
                     // over-prompt-direction — decision_old == auto (base engine
                     // auto-ordered ALL same-event unconditionally), so it can NEVER
                     // flag an under-prompt (rider-2 safety).
-                    if CATEGORY_1_ROWS.contains(&name.as_str()) {
-                        cat1_hit.insert(name.clone());
-                    } else if SAME_EVENT_MEMBER_BOUND_GENUINE.contains(&name.as_str()) {
-                        // Checked BEFORE the class-count so a genuine flip is never
-                        // mislabeled conservative (rider-3 honesty).
-                        se_mb_genuine_hit.insert(name.clone());
-                    } else if SAME_EVENT_EVENT_OBJECT_GENUINE.contains(&name.as_str()) {
-                        // R4 honesty list (EMPTY — 0 genuine). Checked before the
-                        // event-object class-count for symmetry with the member-bound
-                        // genuine list; a future genuine card is added to the const.
-                        se_event_object_genuine_hit.insert(name.clone());
-                    } else if DOCUMENTED_OVER_PROMPT.contains(&name.as_str()) {
-                        over_prompt_hit.insert(name.clone());
-                    } else if profile.reads_member_bound() {
-                        // R3 HIGH-1: the same-event member-bound over-prompt CLASS.
-                        // Predicate-keyed (mirrors the discriminator's own gate
-                        // `s.same_event && p.reads_member_bound()` exactly — one
-                        // predicate, two consumers), membership DERIVED not enumerated
-                        // (rider-1: corpus-churn-robust — a 48-name allowlist would
-                        // break on every regen). CONSERVATIVE by construction: an
-                        // identical-member group whose resolution reads per-source
-                        // bound storage cannot be PROVEN to commute, so it prompts
-                        // fail-closed. Most members are order-immaterial (disjoint
-                        // per-source referents, same controller optimizes both); the
-                        // genuinely order-dependent members are carved out above. The
-                        // sorted membership is emitted below as the §7 evidence
-                        // artifact.
-                        se_member_bound_class.insert(name.clone());
-                    } else if se.event_object_present && profile.reads_and_writes_event_object() {
-                        // R4: the same-event event-object read/write over-prompt CLASS.
-                        // Predicate-keyed EXACTLY like the discriminator's own gate
-                        // (`s.same_event && s.event_object_present &&
-                        // p.reads_and_writes_event_object()` — one predicate, two
-                        // consumers), membership DERIVED (rider-1). Placed AFTER the
-                        // `reads_member_bound()` branch, so a both-carrier card is
-                        // attributed to `se_member_bound_class` (row order = attribution
-                        // order) ⇒ the two classes are DISJOINT BY CONSTRUCTION (asserted
-                        // below, rider-1). CONSERVATIVE by the governing theorem: every
-                        // write targets the SHARED event object (identical f∘f, relabel-
-                        // invariant) or disjoint self ⇒ order-invariant final state; 0
-                        // genuine (carved out above). NOTE: a Phase-mode trigger such as
-                        // `sidequest: catch a fish` sits OUTSIDE this class by the
-                        // `event_object_present` conjunct — no live event object ⇒ its
-                        // `TriggeringSource` write no-ops (targeting.rs:951) ⇒ it stays
-                        // AUTO, NOT a missed member. Sorted membership emitted below as
-                        // the §8 evidence artifact.
-                        se_event_object_class.insert(name.clone());
-                    } else {
-                        unexplained.push(format!(
+                    match flip {
+                        SameEventFlip::CategoryOne => {
+                            cat1_hit.insert(name.clone());
+                        }
+                        SameEventFlip::MemberBoundGenuine => {
+                            se_mb_genuine_hit.insert(name.clone());
+                        }
+                        SameEventFlip::EventObjectGenuine => {
+                            se_event_object_genuine_hit.insert(name.clone());
+                        }
+                        SameEventFlip::DocumentedOverPrompt => {
+                            over_prompt_hit.insert(name.clone());
+                        }
+                        SameEventFlip::MemberBoundClass => {
+                            se_member_bound_class.insert(name.clone());
+                        }
+                        SameEventFlip::EventObjectClass => {
+                            se_event_object_class.insert(name.clone());
+                        }
+                        SameEventFlip::Unexplained => unexplained.push(format!(
                             "SAME-EVENT auto->prompt on '{name}' (not a category-(1) row)"
-                        ));
+                        )),
                     }
                 } else if profile.source_independent() {
                     floor_t1_source_indep += 1;
@@ -886,11 +934,14 @@ fn ordering_parity_sweep() {
                 // prompt). `Uniform` (not `UniformAligned`) keeps the span/fused gate
                 // OFF — the span model is byte-identical; the only clause it newly
                 // unlocks is batch-T1.
-                let batch = if self_ref {
-                    mk(false, false, true, ControllerUniformity::Uniform) // self-dies
-                } else {
-                    mk(false, false, false, ControllerUniformity::Uniform) // observer batch
-                };
+                // `self_ref`: the sources died together; otherwise they observe the batch.
+                let batch = modeled_group(
+                    trig,
+                    &census,
+                    false,
+                    self_ref,
+                    ControllerUniformity::Uniform,
+                );
                 let batch_conflict = legacy_prompt || profiles_conflict(&profile, &batch);
                 let decision_new = !batch_conflict;
                 let decision_old = !legacy_serde;
@@ -1130,11 +1181,9 @@ fn ordering_parity_sweep() {
             "same-event member-bound over-prompt class floor: {} < 35",
             se_member_bound_class.len()
         );
-        // R4: the same-event event-object GENUINE exact-set — EMPTY (0 genuine among
-        // the 13 flips; governing theorem: all writes are to the SHARED event object or
-        // disjoint self ⇒ relabel-invariant final state). A future genuine flip (parse/
-        // corpus drift) lands in `se_event_object_class` and trips the STRICT PROOF-GATE
-        // only if not added HERE — so this exact-set forces the §8 honesty bookkeeping.
+        // R4: the same-event event-object GENUINE exact-set — the Ordeals. It fails when a
+        // listed card stops flipping. A new genuine flip is not caught here: unlisted, it
+        // lands in `se_event_object_class`, so read that class's emitted membership.
         let expected_se_event_object_genuine: BTreeSet<String> = SAME_EVENT_EVENT_OBJECT_GENUINE
             .iter()
             .map(|s| s.to_string())
@@ -1186,6 +1235,69 @@ fn ordering_parity_sweep() {
         assert_eq!(
             cat1_hit, expected_cat1,
             "CATEGORY_1_ROWS measured-hit set drift"
+        );
+    }
+}
+
+/// CR 603.3b: two copies of an Ordeal that trigger on one attack both put a counter on the
+/// attacker and read its counters to decide their own sacrifice, so their order matters.
+/// The five ledger rows are checked here from the printed text, because the sweep checks
+/// them only against the full card database.
+#[test]
+fn each_ordeal_flips_as_a_genuine_event_object_row() {
+    let state = empty_state();
+    for (name, reward) in [
+        ("Ordeal of Erebos", "target player discards two cards."),
+        ("Ordeal of Heliod", "you gain 10 life."),
+        ("Ordeal of Nylea", "search your library for up to two basic land cards, put them onto the battlefield tapped, then shuffle."),
+        ("Ordeal of Purphoros", "it deals 3 damage to any target."),
+        ("Ordeal of Thassa", "draw two cards."),
+    ] {
+        let parsed = crate::parser::parse_oracle_text(
+            &format!("Enchant creature\nWhenever enchanted creature attacks, put a +1/+1 counter on it. Then if it has three or more +1/+1 counters on it, sacrifice this Aura.\nWhen you sacrifice this Aura, {reward}"),
+            name,
+            &["Enchant".to_string()],
+            &["Enchantment".to_string()],
+            &["Aura".to_string()],
+        );
+        let face = CardFace {
+            name: name.to_string(),
+            card_type: CardType {
+                supertypes: vec![],
+                core_types: vec![CoreType::Enchantment],
+                subtypes: vec!["Aura".to_string()],
+            },
+            triggers: parsed.triggers,
+            ..CardFace::default()
+        };
+        let [attack, sacrificed] = face.triggers.as_slice() else {
+            panic!("{name}: {:#?}", face.triggers);
+        };
+        let census = face_census(&face);
+        assert!(
+            same_event_structure(&face, sacrificed, &census).is_none(),
+            "{name}: one Ordeal's sacrifice triggers only itself"
+        );
+
+        let def = attack.execute.as_deref().expect("the attack trigger's body");
+        let resolved = build_resolved_from_def(def, ObjectId(1), PlayerId(0));
+        assert!(sweep_no_ordering_input(&state, &resolved, def), "{name}");
+        let profile = ability_rw_profile_merged(&resolved, attack.condition.as_ref());
+        let mut group =
+            same_event_structure(&face, attack, &census).expect("two Ordeals see one attack");
+        assert!(profile.reads_and_writes_event_object(), "{name}");
+        assert_eq!(
+            same_event_flip(&name.to_lowercase(), &profile, &group),
+            Some(SameEventFlip::EventObjectGenuine),
+            "{name}"
+        );
+
+        // The shared attacker alone makes the order matter.
+        group.event_object_present = false;
+        assert_eq!(
+            same_event_flip(&name.to_lowercase(), &profile, &group),
+            None,
+            "{name}"
         );
     }
 }

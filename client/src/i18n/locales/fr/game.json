@@ -1338,8 +1338,7 @@
     "actions": {
       "returnToMenu": "Retour au menu",
       "returnToMenuLower": "Retour au menu",
-      "concedeGame": "Concéder la partie",
-      "ok": "OK"
+      "concedeGame": "Concéder la partie"
     },
     "toasts": {
       "playerDisconnected": "{{name}} déconnecté",
@@ -1360,9 +1359,6 @@
     "opponentDisconnected": {
       "title": "Adversaire déconnecté",
       "body": "En attente de la reconnexion de l'adversaire..."
-    },
-    "resumeReset": {
-      "message": "{{reason}} Une nouvelle partie a été démarrée."
     },
     "playDraw": {
       "title": "Partie {{gameNumber}} : choisissez Jouer ou Piocher",
@@ -1593,8 +1589,10 @@
       "localSaveFailed": "Impossible d’enregistrer la partie en cours."
     },
     "resumeReset": {
-      "appUpdated": "L'application a été mise à jour et votre partie enregistrée est incompatible avec la nouvelle version.",
-      "restoreFailed": "Impossible de restaurer la partie enregistrée : {{error}}"
+      "restoreFailed": "Impossible de restaurer la partie enregistrée : {{error}}",
+      "saveUnreadable": "Impossible de lire la partie enregistrée.",
+      "restoreUnavailable": "Impossible de restaurer la partie enregistrée.",
+      "cardDataUnavailable": "Impossible de charger les données de cartes nécessaires pour restaurer cette partie."
     },
     "notification": {
       "title": "Adversaire arrivé",
