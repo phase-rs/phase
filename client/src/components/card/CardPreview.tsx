@@ -33,7 +33,7 @@ import { faceDownMarkerRef } from "./faceDownMarker.ts";
 import { isOpenlyNamed, shouldRenderCardBack } from "../../viewmodel/cardProps.ts";
 import type { CardRuling } from "../../services/engineRuntime.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
-import { getOpponentDisplayName } from "../../stores/multiplayerStore.ts";
+import { getOpponentDisplayName, getPlayerDisplayName, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePlayerId } from "../../hooks/usePlayerId.ts";
 import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { useBackFaceSpellCost } from "../../hooks/useBackFaceSpellCost.ts";
@@ -62,6 +62,7 @@ import {
   getKeywordReminderText,
 } from "../../viewmodel/keywordProps.ts";
 import { getKeywordRows } from "../../viewmodel/keywordRows.ts";
+import { distinctSeatNames } from "../../viewmodel/seatList.ts";
 import {
   buildPTSources,
   formatPTDelta,
@@ -2540,6 +2541,7 @@ function CardInfoPanel({
   // `usePlayerId()` answers seat 0 in spectate mode, so the second-person arms are gated on
   // `useSpectatorMode()`: a spectator reads the third-person copy, never "you".
   const spectating = useSpectatorMode();
+  const playerNames = useMultiplayerStore((s) => s.playerNames);
 
   const formatAttackTarget = (target: AttackTarget | undefined, defendingPlayer: PlayerId): string => {
     if (!target) return t("preview.attacking.nothing");
@@ -2567,6 +2569,13 @@ function CardInfoPanel({
     }
   };
 
+  const formatChosenPlayer = (player: PlayerId): string => {
+    const table = new Map([...playerNames.keys(), player].map((seat) => [seat,
+      getPlayerDisplayName(seat, spectating ? undefined : myId, spectating ? "seat" : "opponent")]));
+    return distinctSeatNames([player], table,
+      (name, seat) => t("markers.playerAtSeat", { name, seat: seat + 1 }))[0];
+  };
+
   const formatChosenAttribute = (attribute: ChosenAttribute): { label: string; value: string } => {
     switch (attribute.type) {
       case "Color":
@@ -2586,7 +2595,7 @@ function CardInfoPanel({
       case "Player":
         return {
           label: t("preview.chosen.kind.player"),
-          value: t("preview.chosen.playerValue", { id: attribute.value }),
+          value: formatChosenPlayer(attribute.value),
         };
       case "TwoColors":
         return {
@@ -2802,17 +2811,15 @@ function CardInfoPanel({
           <div className="mt-0.5 space-y-0.5">
             {chosenAttributes.map((attribute, index) => {
               const formatted = formatChosenAttribute(attribute);
-              return (
-                <RichLabel
-                  key={`${attribute.type}-${index}`}
-                  text={t("preview.chosen.entry", {
-                    kind: formatted.label,
-                    value: formatted.value,
-                  })}
-                  size="xs"
-                  className="block"
-                />
-              );
+              const key = `${attribute.type}-${index}`;
+              const text = t("preview.chosen.entry", {
+                kind: formatted.label,
+                value: formatted.value,
+              });
+              // A player's name can hold braces, which `RichLabel` would draw as mana symbols.
+              return attribute.type === "Player"
+                ? <span key={key} className="block">{text}</span>
+                : <RichLabel key={key} text={text} size="xs" className="block" />;
             })}
           </div>
         </div>

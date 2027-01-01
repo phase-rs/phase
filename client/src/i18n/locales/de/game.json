@@ -314,7 +314,6 @@
     "chosen": {
       "title": "Gewählt",
       "entry": "{{kind}}: {{value}}",
-      "playerValue": "Spieler {{id}}",
       "twoColorsValue": "{{first}}, {{second}}",
       "unknown": "Unbekannt",
       "kind": {
