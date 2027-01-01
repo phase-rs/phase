@@ -3697,10 +3697,10 @@ fn a_waiting_dungeon_room_reads_its_card_again_when_the_painter_leaves() {
     assert_eq!(room.counters_after_resolving(room.revenge), 0);
 }
 
-/// CR 309.3: each player owns a dungeon card. P0's Storeroom reads its own again while a room
-/// ability of P1's waits too.
+/// CR 309.3: each player owns a dungeon card. Storeroom reads its card again while a room
+/// ability of P1's own dungeon waits too.
 #[test]
-fn dungeon_rooms_of_two_players_wait_with_their_own_cards() {
+fn the_dungeon_cards_of_two_players_are_read_in_one_pass() {
     let mut scenario = GameScenario::new();
     let acererak = scenario
         .add_creature_to_hand_from_oracle(P1, "Acererak the Archlich", 5, 5, ACERERAK)
