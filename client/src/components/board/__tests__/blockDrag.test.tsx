@@ -508,7 +508,6 @@ describe("the long-press timer and the drag", () => {
   });
 });
 
-// The drag's own click is the one at the very point of its lift, whatever else it says about itself.
 describe("the drag uses up only its own click", () => {
   function cards() {
     setupBoard();
@@ -1007,6 +1006,14 @@ describe("declaring blockers while a drag is held", () => {
       press(blocker);
       act(() => { move(blocker, 40); });
       expect(mainLine()).toBeNull();
+      act(() => { release(window, 40); });
+
+      // The new offer's own send is answered in turn, and the drag is back.
+      await act(async () => { refusals[1](new Error("Worker refused the declaration")); });
+      expect(useUiStore.getState().blockSubmissionOffer).toBeNull();
+      press(blocker);
+      act(() => { move(blocker, 40); });
+      expect(mainLine()).not.toBeNull();
     } finally {
       sent.mockRestore();
     }
