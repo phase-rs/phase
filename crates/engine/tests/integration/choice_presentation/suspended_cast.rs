@@ -413,11 +413,15 @@ fn a_spree_cast_is_named_only_while_a_mode_can_be_paid() {
         (r, id, upkeep, orchard)
     };
 
-    // CR 608.2d: a cast that can't be paid for is never offered.
+    let unpayable_offer = |mut r: GameRunner, id, upkeep| {
+        generic(&r, P0);
+        decide(&mut r, false);
+        assert_eq!(r.state().objects[&id].zone, Zone::Exile);
+        assert_eq!(r.state().stack.back().unwrap().id, upkeep);
+        priority(&r);
+    };
     let (r, id, upkeep, _) = favor(false);
-    priority(&r);
-    assert_eq!(r.state().stack.back().unwrap().id, upkeep);
-    assert_eq!(r.state().objects[&id].zone, Zone::Exile);
+    unpayable_offer(r, id, upkeep);
 
     let (r, id, upkeep, orchard) = favor(true);
     let orchard = orchard.unwrap();
@@ -443,11 +447,7 @@ fn a_spree_cast_is_named_only_while_a_mode_can_be_paid() {
     unpayable
         .act(GameAction::Concede { player_id: P1 })
         .unwrap();
-    generic(&unpayable, P0);
-    decide(&mut unpayable, true);
-    assert_eq!(unpayable.state().objects[&id].zone, Zone::Exile);
-    assert_eq!(unpayable.state().stack.back().unwrap().id, upkeep);
-    priority(&unpayable);
+    unpayable_offer(unpayable, id, upkeep);
 }
 
 // CR 702.183a: Fire Magic's first mode costs {0}.
@@ -626,21 +626,23 @@ fn targeted_graveyard_cast_stays_generic() {
     targeting(&generic_cast(r, shock), shock);
 }
 
-// CR 702.172a + CR 608.2d: Final Showdown's cheapest mode costs {1}. The spell's
-// payment doesn't look for Simian Spirit Guide in hand, so that isn't an offer.
+// Opponents and spectators are sent the same thing in both games.
+fn same_for_others(a: &GameRunner, b: &GameRunner) {
+    for viewer in [Some(P1), None] {
+        assert_eq!(wire(a.state(), viewer), wire(b.state(), viewer));
+    }
+}
+
+// CR 400.2: Metalworker makes mana only for artifact cards in the hidden hand, and
+// Final Showdown's cheapest mode costs {1}.
 #[test]
-fn a_spree_card_in_a_graveyard_is_offered_only_while_a_mode_can_be_paid() {
-    for source in [
-        None,
-        Some(("Simian Spirit Guide", Zone::Hand)),
-        Some(("Plains", Zone::Battlefield)),
-    ] {
+fn a_spree_offer_does_not_reveal_the_hand() {
+    let [(mut r, id), (poor, _)] = ["Ornithopter", BEARS].map(|hand| {
         let mut s = setup(2, Phase::PreCombatMain);
         let gearhulk = card(&mut s, P0, "Torrential Gearhulk", Zone::Hand);
         let showdown = card(&mut s, P0, "Final Showdown", Zone::Graveyard);
-        if let Some((name, zone)) = source {
-            card(&mut s, P0, name, zone);
-        }
+        card(&mut s, P0, "Metalworker", Zone::Battlefield);
+        card(&mut s, P0, hand, Zone::Hand);
         mana(&mut s, ManaType::Blue, 6);
         let mut r = build(s);
         r.cast(gearhulk).commit();
@@ -652,16 +654,62 @@ fn a_spree_card_in_a_graveyard_is_offered_only_while_a_mode_can_be_paid() {
             choose(&mut r, gearhulk, showdown);
         }
         resolve(&mut r, gearhulk);
-        if source.is_none_or(|(name, _)| name != "Plains") {
-            assert_eq!(r.state().objects[&showdown].zone, Zone::Graveyard);
-            finished(&r);
-            continue;
-        }
-        let mut r = generic_cast(r, showdown);
-        r.act(GameAction::SelectModes { indices: vec![0] }).unwrap();
-        assert_eq!(r.state().objects[&showdown].zone, Zone::Stack);
-        priority(&r);
-    }
+        (r, showdown)
+    });
+    generic(&poor, P0);
+    same_for_others(&r, &poor);
+    decline(poor, id, Zone::Graveyard);
+
+    r = generic_cast(r, id);
+    r.act(GameAction::SelectModes { indices: vec![0] }).unwrap();
+    pay_with_metalworker(&mut r);
+    assert_eq!(r.state().objects[&id].zone, Zone::Stack);
+    priority(&r);
+}
+
+fn pay_with_metalworker(r: &mut GameRunner) {
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    let worker = by_name(r, "Metalworker");
+    begin_activation(r, worker, 0);
+    let bird = by_name(r, "Ornithopter");
+    r.act(GameAction::SelectCards { cards: vec![bird] })
+        .unwrap();
+    r.act(GameAction::PassPriority).unwrap();
+}
+
+fn by_name(r: &GameRunner, name: &str) -> ObjectId {
+    let found = r.state().objects.values().find(|o| o.name == name);
+    found.unwrap().id
+}
+
+// CR 400.2: only the chooser learns from the question whether a mode can be paid.
+#[test]
+fn a_named_spree_cast_does_not_reveal_the_hand() {
+    let [(mut r, id), (poor, _)] = ["Ornithopter", BEARS].map(|hand| {
+        let mut s = setup(2, Phase::PreCombatMain);
+        card(&mut s, P0, "Island", Zone::Battlefield);
+        card(&mut s, P0, "Metalworker", Zone::Battlefield);
+        card(&mut s, P0, hand, Zone::Hand);
+        let clock = card(&mut s, P0, "Clockspinning", Zone::Hand);
+        let (mut r, id) = jhoira_suspend(s, "Return the Favor");
+        start_upkeep(&mut r, id);
+        r.cast(clock).target_object(id).commit().resolve();
+        r.act(GameAction::ChooseBranch { index: 0 }).unwrap();
+        resolve(&mut r, id);
+        (r, id)
+    });
+    named(&r, id, P0);
+    generic(&poor, P0);
+    same_for_others(&r, &poor);
+
+    decide(&mut r, true);
+    r.act(GameAction::SelectModes { indices: vec![0] }).unwrap();
+    pay_with_metalworker(&mut r);
+    assert_eq!(r.state().objects[&id].zone, Zone::Stack);
+    priority(&r);
 }
 
 #[test]

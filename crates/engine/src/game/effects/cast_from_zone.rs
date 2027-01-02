@@ -790,13 +790,19 @@ pub(crate) fn immediate_resolution_cast_is_possible(
 
 /// CR 702.62a + CR 701.18b: whether the only way to play `card` now, as `ability` offers
 /// it for free, is to cast the face that is showing. Another castable face (CR 709.3a) or
-/// a playable land back (CR 712.9) is a second way.
+/// a playable land back (CR 712.9) is a second way. This is for the chooser only
+/// ([`face_legality_for_chooser`](crate::game::casting::ResolutionCastProjection::face_legality_for_chooser)).
 pub(crate) fn free_play_only_casts_showing_face(
     state: &GameState,
     ability: &ResolvedAbility,
     card: ObjectId,
 ) -> bool {
-    let faces = resolution_play_face_legality(state, ability, card);
+    let faces = crate::game::casting::ResolutionCastProjection::new(state)
+        .face_legality_for_chooser(
+            ability.controller,
+            card,
+            &resolution_play_request_for_single_target(state, ability, card),
+        );
     faces.front == Some(ResolutionFaceAction::Cast) && faces.back.is_none()
 }
 
