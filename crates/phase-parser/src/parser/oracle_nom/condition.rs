@@ -636,6 +636,10 @@ fn parse_remaining_state_presence_conditions(input: &str) -> OracleResult<'_, St
         parse_that_player_controls_more_comparison,
         parse_no_opponent_comparison_conditions,
         parse_triggering_player_has_unattacked_opponent,
+        // CR 603.4: "one or more players being attacked are poisoned" — an
+        // existential count over a live player population, rechecked on
+        // resolution when used as an intervening-if (Norn's Decree).
+        parse_existential_player_predicate_condition,
         parse_opponent_comparison_conditions,
         parse_a_graveyard_size_condition,
         parse_a_library_size_condition,
@@ -2314,8 +2318,28 @@ fn parse_player_poisoned_condition(input: &str) -> OracleResult<'_, StaticCondit
         ),
     ))
     .parse(input)?;
-    let (rest, _) = alt((tag("are poisoned"), tag("is poisoned"))).parse(rest)?;
+    let (rest, _) = parse_poisoned_predicate(rest)?;
     Ok((rest, StaticCondition::PlayerIsPoisoned { player }))
+}
+
+/// CR 122.1f + CR 810.10d: "is/are poisoned" — the player has one or more
+/// poison counters (the team's total under shared poison; the runtime scalar
+/// reader owns that axis). Shared predicate slot for every "<player(s)> is/are
+/// poisoned" condition.
+fn parse_poisoned_predicate(input: &str) -> OracleResult<'_, PlayerFilter> {
+    value(
+        PlayerFilter::PlayerAttribute {
+            relation: PlayerRelation::All,
+            attr: Box::new(QuantityRef::PlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                scope: CountScope::ScopedPlayer,
+            }),
+            comparator: Comparator::GE,
+            value: Box::new(QuantityExpr::Fixed { value: 1 }),
+        },
+        alt((tag("are poisoned"), tag("is poisoned"))),
+    )
+    .parse(input)
 }
 
 fn parse_opponent_poison_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
@@ -3454,6 +3478,21 @@ fn parse_has_counters_axes(
     Ok((rest, (subject, counters, minimum, maximum)))
 }
 
+/// CR 122.1: "it has N [kind] counters on it", as (kind, minimum, maximum). Only the bare
+/// pronoun matches: `~` and "that creature" name other objects.
+pub(crate) fn parse_it_has_counters(
+    input: &str,
+) -> OracleResult<'_, (CounterMatch, u32, Option<u32>)> {
+    map_opt(
+        parse_has_counters_axes,
+        |(subject, counters, minimum, maximum)| {
+            matches!(subject, CounterConditionSubject::RecipientPronoun)
+                .then_some((counters, minimum, maximum))
+        },
+    )
+    .parse(input)
+}
+
 /// CR 122.1 + CR 608.2c: identifies only a leading `if it has … counter on it,`
 /// condition. The generic counter-condition parser resolves bare `it` to the
 /// source by default; effect-chain parsing uses this narrow lexical fact to
@@ -3463,9 +3502,9 @@ fn parse_has_counters_axes(
 pub(crate) fn is_leading_if_bare_recipient_counter_condition(input: &str) -> bool {
     let lower = input.to_lowercase();
     nom_on_lower(input, &lower, |i| {
-        terminated(preceded(tag("if "), parse_has_counters_axes), tag(",")).parse(i)
+        terminated(preceded(tag("if "), parse_it_has_counters), tag(",")).parse(i)
     })
-    .is_some_and(|((subject, ..), _)| matches!(subject, CounterConditionSubject::RecipientPronoun))
+    .is_some()
 }
 
 /// Subject axis for counter-has conditions. Accepts the canonical
@@ -5159,24 +5198,37 @@ fn parse_they_possess_count_ge(input: &str) -> OracleResult<'_, StaticCondition>
 /// plus the life-total suffix family ("N or less life" / "N or more life")
 /// used by Ezio Auditore da Firenze's combat-damage trigger. Graveyard
 /// variants will compose in here as more cards exercise them.
+///
+/// The subject may also be "[the] defending player" (CR 508.5), rechecked on
+/// resolution under CR 603.4.
 fn parse_that_player_has_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
     // CR 115.1 + CR 603.4: "that/target player/opponent has" decomposes the
     // reference axis ("that" vs. "target") from the subject noun
     // ("player" vs. "opponent"). "That" binds to the scoped event/iteration
     // player; "target" binds to the first player target of the ability.
+    // CR 508.5: "[the] defending player has" binds to the source attacker's
+    // live attack relation.
     let (rest, player) = alt((
-        value(
-            PlayerScope::ScopedPlayer,
+        preceded(
             tag::<_, _, OracleError<'_>>("that "),
+            value(
+                PlayerScope::ScopedPlayer,
+                alt((tag("player "), tag("opponent "))),
+            ),
         ),
-        value(PlayerScope::Target, tag::<_, _, OracleError<'_>>("target ")),
+        preceded(
+            tag("target "),
+            value(PlayerScope::Target, alt((tag("player "), tag("opponent ")))),
+        ),
+        value(
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            (opt(tag("the ")), tag("defending player ")),
+        ),
     ))
     .parse(input)?;
-    let (rest, _) = alt((
-        tag::<_, _, OracleError<'_>>("player has "),
-        tag::<_, _, OracleError<'_>>("opponent has "),
-    ))
-    .parse(rest)?;
+    let (rest, _) = tag::<_, _, OracleError<'_>>("has ").parse(rest)?;
 
     if let Some((rest, cond)) = parse_hand_size_predicate(rest, player.clone()) {
         return Ok((rest, cond));
@@ -7743,6 +7795,26 @@ fn parse_offered_card_mana_value_comparison(input: &str) -> OracleResult<'_, Sta
             rhs,
         },
     ))
+}
+
+/// CR 107.3a + CR 107.3i: "X is/was N or more/greater/less/fewer", asked about the
+/// value announced for the object's own X. "Was" (Delve too Deep) asks the same
+/// question as "is": X keeps its announced value while the spell is on the stack.
+///
+/// Deliberately not an arm of `parse_inner_condition`: whether X is the X of the
+/// object's own cost depends on the ability it is printed in (CR 107.3f), so each
+/// caller that knows it is opts in.
+pub(crate) fn parse_announced_x_threshold(input: &str) -> OracleResult<'_, (Comparator, u32)> {
+    let (rest, _) = alt((tag("x is "), tag("x was "))).parse(input)?;
+    let (rest, amount) = parse_number(rest)?;
+    let (rest, comparator) = alt((
+        value(Comparator::GE, tag(" or more")),
+        value(Comparator::LE, tag(" or less")),
+        value(Comparator::GE, tag(" or greater")),
+        value(Comparator::LE, tag(" or fewer")),
+    ))
+    .parse(rest)?;
+    Ok((rest, (comparator, amount)))
 }
 
 fn parse_quantity_quantity_comparison(input: &str) -> OracleResult<'_, StaticCondition> {
@@ -10665,37 +10737,58 @@ fn parse_spell_count_this_turn(input: &str) -> OracleResult<'_, StaticCondition>
     ))
 }
 
-/// CR 603.4: "an opponent has/cast … this turn" plus the "they cast N or more
-/// spells this turn" timing-phrase anaphor (Because I Have Willed It: "At the
-/// beginning of your opponents' end step, if they cast four or more spells
-/// this turn" — "they" is the "your opponents" group, counted collectively
-/// across opponents like the sibling subject). The only printed card with the
-/// "they cast" shape (pool-verified); deliberately NOT the `PlayerScope::Target`
-/// anaphor convention ("choose target opponent. If they lost life…" reads a
-/// chosen target) — this card names no target, and the timing phrase is the
-/// only available antecedent.
+/// CR 601.2i + CR 603.4: opponents' casts this turn, by subject.
+///
+/// - "an opponent [has] cast N or more spells" (Mindbreak Trap, Ertai's Scorn):
+///   true only when ONE opponent cast that many, so it is the existential over
+///   opponents, the this-turn twin of [`parse_player_cast_spells_last_turn`].
+///   CR 800.4i: an opponent who has left the game still qualifies.
+/// - "they cast N or more spells" (Because I Have Willed It: "At the beginning
+///   of your opponents' end step, if they cast four or more spells this turn"):
+///   "they" is the "your opponents" group, so their casts are summed. The card
+///   names no target, so this is not the `PlayerScope::Target` anaphor.
+/// - "[subject] cast a `<type>` spell": the sum over opponents is at least 1
+///   exactly when one opponent cast such a spell, so every subject shares it.
 fn parse_opponent_cast_spell_this_turn(input: &str) -> OracleResult<'_, StaticCondition> {
-    let (rest, _) = alt((
-        tag("an opponent has cast "),
-        tag("an opponent cast "),
-        tag("they cast "),
+    alt((
+        preceded(
+            alt((tag("an opponent has cast "), tag("an opponent cast "))),
+            alt((
+                map(parse_n_or_more_spells_this_turn, |n| {
+                    existential_player_predicate(
+                        PlayerRelation::Opponent,
+                        spells_cast_in_window(CountScope::ScopedPlayer, None, TurnWindow::ThisTurn),
+                        Comparator::GE,
+                        QuantityExpr::Fixed { value: n as i32 },
+                    )
+                }),
+                parse_opponents_cast_typed_spell_this_turn,
+            )),
+        ),
+        preceded(
+            tag("they cast "),
+            alt((
+                map(parse_n_or_more_spells_this_turn, |n| {
+                    make_quantity_ge(
+                        spells_cast_in_window(CountScope::Opponents, None, TurnWindow::ThisTurn),
+                        n,
+                    )
+                }),
+                parse_opponents_cast_typed_spell_this_turn,
+            )),
+        ),
     ))
-    .parse(input)?;
-    if let Ok((rest, n)) = parse_ge_threshold(rest) {
-        let (rest, _) = tag("spells this turn").parse(rest)?;
-        return Ok((
-            rest,
-            make_quantity_ge(
-                QuantityRef::SpellsCast {
-                    scope: CountScope::Opponents,
-                    filter: None,
-                    window: TurnWindow::ThisTurn,
-                },
-                n,
-            ),
-        ));
-    }
-    let (rest, _) = parse_article(rest)?;
+    .parse(input)
+}
+
+/// "`<N or more>` spells this turn", after "cast ".
+fn parse_n_or_more_spells_this_turn(input: &str) -> OracleResult<'_, u32> {
+    terminated(parse_ge_threshold, tag("spells this turn")).parse(input)
+}
+
+/// "a `<type>` spell this turn", after an opponents subject and "cast ".
+fn parse_opponents_cast_typed_spell_this_turn(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, _) = parse_article(input)?;
     let (rest, type_text) = take_until(" this turn").parse(rest)?;
     let (rest, _) = tag(" this turn").parse(rest)?;
     let Some(filter) = parse_spell_history_filter(type_text) else {
@@ -11009,9 +11102,8 @@ fn history_window_turn_window(window: HistoryWindow) -> Option<TurnWindow> {
 ///   #10004 fixed). It is the existential over players `PlayerCount{
 ///   PlayerAttribute{All, SpellsCast{ScopedPlayer, None, LastTurn}, GE n}} >= 1`;
 ///   the runtime reads each candidate's own snapshot
-///   (`effects::candidate_player_scalar`). Only the last-turn window has
-///   per-player data, so this-turn and "since your last turn ended" wordings
-///   decline and the trigger fails closed.
+///   (`effects::candidate_player_scalar`). This-turn and "since your last turn
+///   ended" wordings decline and the trigger fails closed.
 fn parse_spells_cast_last_turn(input: &str) -> OracleResult<'_, StaticCondition> {
     alt((
         value(
@@ -12377,6 +12469,48 @@ fn parse_triggering_player_has_unattacked_opponent(
             },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 1 },
+        },
+    ))
+}
+
+/// CR 508.6 + CR 506.4: the players being attacked — each player a creature is
+/// attacking right now ("attacking [a player]"); an attacker removed from
+/// combat no longer counts. Population slot for
+/// `parse_existential_player_predicate_condition`.
+fn parse_players_being_attacked(input: &str) -> OracleResult<'_, PlayerFilter> {
+    value(
+        PlayerFilter::BeingAttacked,
+        (alt((tag("players"), tag("player"))), tag(" being attacked")),
+    )
+    .parse(input)
+}
+
+/// "<count threshold> <player population> <player predicate>" →
+/// `PlayerCount(AllOf[population, predicate]) <cmp> N`. The population and the
+/// predicate are independent single-`alt` slots, so further populations or
+/// predicates extend a slot without permuting the full phrase.
+fn parse_existential_player_predicate_condition(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, ((n, comparator), population, _, predicate)) = (
+        parse_count_threshold,
+        parse_players_being_attacked,
+        tag(" "),
+        parse_poisoned_predicate,
+    )
+        .parse(input)?;
+    Ok((
+        rest,
+        StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::AllOf {
+                        filters: vec![population, predicate],
+                    },
+                },
+            },
+            comparator,
+            rhs: QuantityExpr::Fixed {
+                value: i32::try_from(n).unwrap_or(i32::MAX),
+            },
         },
     ))
 }
@@ -15054,6 +15188,64 @@ mod tests {
         }
     }
 
+    /// CR 122.1f + CR 508.6 + CR 603.4: Norn's Decree's intervening-if "one or
+    /// more players being attacked are poisoned" composes the count threshold,
+    /// the live `BeingAttacked` population and the shared poisoned predicate
+    /// into `PlayerCount(AllOf[BeingAttacked, poison >= 1]) >= 1`, consuming
+    /// the whole phrase through the `parse_inner_condition` authority.
+    #[test]
+    fn parse_inner_condition_players_being_attacked_are_poisoned() {
+        let expected = StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::AllOf {
+                        filters: vec![
+                            PlayerFilter::BeingAttacked,
+                            PlayerFilter::PlayerAttribute {
+                                relation: PlayerRelation::All,
+                                attr: Box::new(QuantityRef::PlayerCounter {
+                                    kind: PlayerCounterKind::Poison,
+                                    scope: CountScope::ScopedPlayer,
+                                }),
+                                comparator: Comparator::GE,
+                                value: Box::new(QuantityExpr::Fixed { value: 1 }),
+                            },
+                        ],
+                    },
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        };
+        let (rest, cond) =
+            parse_inner_condition("one or more players being attacked are poisoned").unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(cond, expected);
+
+        // Hostile: a different predicate on the same population is not the
+        // poisoned composition.
+        let hostile = parse_inner_condition("one or more players being attacked are tapped");
+        assert!(
+            !matches!(hostile, Ok(("", ref c)) if *c == expected),
+            "non-poison predicate must not produce the poisoned count: {hostile:?}"
+        );
+
+        // Preservation: the factored predicate keeps the singular player form.
+        for (text, player) in [
+            ("that player is poisoned", PlayerScope::ScopedPlayer),
+            (
+                "an opponent is poisoned",
+                PlayerScope::Opponent {
+                    aggregate: AggregateFunction::Max,
+                },
+            ),
+        ] {
+            let (rest, cond) = parse_inner_condition(text).unwrap();
+            assert_eq!(rest, "", "unconsumed remainder for {text:?}");
+            assert_eq!(cond, StaticCondition::PlayerIsPoisoned { player });
+        }
+    }
+
     /// CR 108.3 + CR 109.4 + CR 603.4: "you control N or more permanents you
     /// don't own" — the bare negated-ownership suffix must be consumed by the
     /// type-phrase parser so the whole count condition is recognized (Agent of
@@ -15853,6 +16045,40 @@ mod tests {
             }
             _ => panic!("expected QuantityComparison"),
         }
+    }
+
+    /// CR 508.5 + CR 603.4: "defending player has", with and without "the".
+    #[test]
+    fn test_parse_condition_defending_player_has_more_cards() {
+        for text in [
+            "if defending player has more cards in hand than you",
+            "if the defending player has more cards in hand than you",
+        ] {
+            let (rest, c) = parse_condition(text).unwrap();
+            assert_eq!(rest, "", "{text}");
+            let StaticCondition::QuantityComparison {
+                lhs, comparator, ..
+            } = c
+            else {
+                panic!("expected QuantityComparison, got {c:?}");
+            };
+            assert_eq!(
+                lhs,
+                QuantityExpr::Ref {
+                    qty: QuantityRef::HandSize {
+                        player: PlayerScope::DefendingPlayer {
+                            reading: AttackRelationReading::Current,
+                        },
+                    },
+                },
+            );
+            assert_eq!(comparator, Comparator::GT);
+        }
+        // "no cards with ..." is a different predicate and stays unparsed.
+        assert!(!matches!(
+            parse_condition("if defending player has no cards with the chosen name in their hand"),
+            Ok(("", _))
+        ));
     }
 
     /// CR 603.2b + CR 603.4 + CR 102.1: "if that player has no cards in hand" — the
@@ -23944,8 +24170,7 @@ mod tests {
 
     /// CR 601.2i + CR 603.4: the composed cast window — "no opponent cast a
     /// spell this turn" reads `SpellsCast` over the `Opponents` scope
-    /// (EQ-0, so the sum and the existential coincide), mirroring the
-    /// pre-existing "an opponent cast N or more spells this turn" mapping.
+    /// (EQ-0, so the sum and the existential coincide).
     #[test]
     fn no_opponent_cast_a_spell_this_turn_counts_no_opponent_casts() {
         let (rest, c) = parse_inner_condition("no opponent cast a spell this turn").unwrap();
@@ -23966,25 +24191,40 @@ mod tests {
         );
     }
 
+    /// CR 601.2i: Ertai's Scorn — "an opponent cast two or more spells this
+    /// turn" needs ONE opponent with that many, so it asks each opponent's own
+    /// count and never sums them. "Has cast" reads the same.
     #[test]
-    fn opponent_cast_two_or_more_spells_this_turn_counts_opponents() {
-        let (rest, c) =
-            parse_inner_condition("an opponent cast two or more spells this turn").unwrap();
-        assert_eq!(rest, "");
-        assert_eq!(
-            c,
-            StaticCondition::QuantityComparison {
-                lhs: QuantityExpr::Ref {
-                    qty: QuantityRef::SpellsCast {
-                        scope: CountScope::Opponents,
-                        filter: None,
-                        window: TurnWindow::ThisTurn,
+    fn an_opponent_cast_n_or_more_spells_this_turn_asks_each_opponent() {
+        for text in [
+            "an opponent cast two or more spells this turn",
+            "an opponent has cast two or more spells this turn",
+        ] {
+            let (rest, c) = parse_inner_condition(text).unwrap();
+            assert_eq!(rest, "");
+            assert_eq!(
+                c,
+                StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::PlayerCount {
+                            filter: PlayerFilter::PlayerAttribute {
+                                relation: PlayerRelation::Opponent,
+                                attr: Box::new(QuantityRef::SpellsCast {
+                                    scope: CountScope::ScopedPlayer,
+                                    filter: None,
+                                    window: TurnWindow::ThisTurn,
+                                }),
+                                comparator: Comparator::GE,
+                                value: Box::new(QuantityExpr::Fixed { value: 2 }),
+                            },
+                        },
                     },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: 1 },
                 },
-                comparator: Comparator::GE,
-                rhs: QuantityExpr::Fixed { value: 2 },
-            }
-        );
+                "{text}"
+            );
+        }
     }
 
     /// CR 607.2d + CR 608.2c: the self-or-others class (The Fate of the
@@ -24013,8 +24253,8 @@ mod tests {
 
     /// CR 603.4: Because I Have Willed It — "they cast four or more spells this
     /// turn". "They" is the timing-phrase group antecedent ("your opponents'
-    /// end step"), so the count sums across opponents, like the "an opponent
-    /// cast" sibling. The only printed card with this shape (pool-verified).
+    /// end step"), so the count sums across opponents, unlike "an opponent
+    /// cast". The only printed card with this shape (pool-verified).
     #[test]
     fn they_cast_n_or_more_spells_this_turn_counts_opponents() {
         let (rest, c) = parse_inner_condition("they cast four or more spells this turn").unwrap();

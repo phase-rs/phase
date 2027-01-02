@@ -13,7 +13,7 @@
 //! inline resolution — which is why any irreversible sub-effect (damage,
 //! life loss, sacrifice) disqualifies a source from UI-level undo.
 
-use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
     cost_has_component, is_variable_remove_counter_cost_count, ManaSpendRestriction,
@@ -457,6 +457,15 @@ pub fn mana_actions_for_player(
     player: PlayerId,
     purpose: ManaActivationPurpose,
 ) -> Vec<GameAction> {
+    mana_actions_where(state, player, purpose, |_| true)
+}
+
+pub(crate) fn mana_actions_where(
+    state: &GameState,
+    player: PlayerId,
+    purpose: ManaActivationPurpose,
+    admits: impl Fn(&GameObject) -> bool,
+) -> Vec<GameAction> {
     let aura_sources = taps_for_mana_trigger_sources(state);
     let mana_activation_gates = mana_abilities::ManaActivationGates::compute_for(state, purpose);
     let mut sources: Vec<ObjectId> = state.battlefield.iter().copied().collect();
@@ -477,9 +486,11 @@ pub fn mana_actions_for_player(
         let Some(object) = state.objects.get(&object_id) else {
             continue;
         };
-        if object.controller_or_owner() != player {
+        if object.controller_or_owner() != player || !admits(object) {
             continue;
         }
+        #[cfg(feature = "test-support")]
+        super::perf_counters::record_mana_action_source_scan();
 
         let mut handled_indices = std::collections::HashSet::new();
         if object.zone == Zone::Battlefield
@@ -1012,6 +1023,15 @@ pub fn produced_mana_for_action(
     state: &GameState,
     action: &GameAction,
 ) -> Option<Vec<LiveManaOutputUnit>> {
+    resolved_mana_for_action(state, action).map(|(_, units)| units)
+}
+
+/// Keep the live option alongside its output so callers can inspect its
+/// activation cost without resolving the same selection twice.
+pub(crate) fn resolved_mana_for_action(
+    state: &GameState,
+    action: &GameAction,
+) -> Option<(ManaSourceOption, Vec<LiveManaOutputUnit>)> {
     let (selection, resolve) = match action {
         GameAction::TapLandForMana { selection, .. } => (
             selection,
@@ -1031,7 +1051,8 @@ pub fn produced_mana_for_action(
     ) {
         return None;
     }
-    Some(live_mana_output_for_option(state, player, &option))
+    let units = live_mana_output_for_option(state, player, &option);
+    Some((option, units))
 }
 
 fn live_base_mana_output(
@@ -2496,22 +2517,22 @@ pub(crate) fn mana_source_option_has_drawback(
     state: &GameState,
     option: &ManaSourceOption,
 ) -> bool {
-    if option.penalty != ManaSourcePenalty::None {
-        return true;
-    }
+    option.penalty != ManaSourcePenalty::None || !mana_source_option_costs_only_tap(state, option)
+}
+
+/// CR 305.6: the intrinsic basic-land ability costs only a tap.
+pub(crate) fn mana_source_option_costs_only_tap(
+    state: &GameState,
+    option: &ManaSourceOption,
+) -> bool {
     let Some(ability_index) = option.ability_index else {
-        return false;
+        return true;
     };
     state
         .objects
         .get(&option.object_id)
         .and_then(|object| object.abilities.get(ability_index))
-        .is_none_or(|ability| {
-            ability
-                .cost
-                .as_ref()
-                .is_some_and(|cost| !cost_is_tap_only(cost))
-        })
+        .is_some_and(|ability| ability.cost.as_ref().is_none_or(cost_is_tap_only))
 }
 
 /// CR 605.1b + CR 605.3b: True when some `TapsForMana` triggered mana ability on
@@ -6708,6 +6729,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::game::scenario::{GameScenario, P0};
     use crate::game::zones::create_object;
     use crate::types::ability::{
         AbilityCost, AbilityDefinition, AbilityKind, ChosenAttribute, ManaContribution,
@@ -9092,6 +9114,37 @@ mod tests {
             Some(PriorityManaRoute::NonlandActivation),
             "the route follows current characteristics; the clone reducer later rejects a stale selection"
         );
+    }
+
+    #[test]
+    fn scoped_mana_actions_preserve_order_and_selections() {
+        let mut scenario = GameScenario::new();
+        scenario.add_basic_land(P0, ManaColor::Green);
+        let reef = scenario
+            .add_land_from_oracle(
+                P0,
+                "Shivan Reef",
+                "{T}: Add {C}.\n{T}: Add {U} or {R}. This land deals 1 damage to you.",
+            )
+            .id();
+        scenario.add_basic_land(P0, ManaColor::Blue);
+        let runner = scenario.build();
+        for purpose in [
+            ManaActivationPurpose::Planning,
+            ManaActivationPurpose::Explicit,
+        ] {
+            let full = mana_actions_for_player(runner.state(), P0, purpose);
+            assert_eq!(full.len(), 5);
+            let expected: Vec<_> = full
+                .into_iter()
+                .filter(|a| a.source_object() == Some(reef))
+                .collect();
+            assert_eq!(expected.len(), 3);
+            assert_eq!(
+                mana_actions_where(runner.state(), P0, purpose, |object| object.id == reef),
+                expected
+            );
+        }
     }
 
     #[test]

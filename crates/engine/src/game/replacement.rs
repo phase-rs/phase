@@ -31,7 +31,7 @@ use super::effects::deal_damage::{
 use super::filter::{
     matches_target_filter, matches_target_filter_on_battlefield_entry,
     matches_target_filter_on_damage_record_source, matches_target_filter_on_event_snapshot,
-    FilterContext,
+    EntryScan, FilterContext,
 };
 use crate::types::ability::{
     DamageConsult, DamageDecision, DamageOccurrence, DamageOperation, DeferredDamageChoice,
@@ -2822,7 +2822,7 @@ fn replacement_order_choice_player(
 
 /// CR 614.17d: only a proven move carries a destination. A prohibition
 /// observed before payment warns the payer without predicting the final move.
-pub(super) enum EntryBranch<T> {
+pub(crate) enum EntryBranch<T> {
     Proven(T),
     /// The dry run reached a battlefield move and admission failed.
     Refused,
@@ -2832,7 +2832,7 @@ pub(super) enum EntryBranch<T> {
 }
 
 /// CR 614.12: facts established for this specific entry proposal, before delivery.
-pub(super) enum EntryPayment {
+pub(crate) enum EntryPayment {
     /// CR 119.4 + CR 118.11: paying life loses that much, but an effect can change
     /// the loss, so the cost and the totals are separate.
     Life {
@@ -2969,7 +2969,7 @@ pub(crate) fn fixed_untapped_entry_life(definitions: &[ReplacementDefinition]) -
 /// CR 614.12a: classify only the unpaid self-entry decision. Compare against
 /// the plain definitions so additional costs, conditions, riders and future
 /// executable fields cannot silently inherit these labels.
-pub(super) fn entry_payment(
+pub(crate) fn entry_payment(
     state: &GameState,
     source: ObjectId,
     player: PlayerId,
@@ -12075,34 +12075,84 @@ fn damage_prevention_disabled_with_statics(
             state,
             prepared,
             StaticModeKind::DamagePreventionDisabled,
-            |(host, definition)| {
-                let StaticMode::DamagePreventionDisabled { combat_scope } = &definition.mode else {
-                    return false;
-                };
-                combat_scope
-                    .as_ref()
-                    .is_none_or(|scope| scope.matches(is_combat))
-                    && definition.affected.as_ref().is_none_or(|filter| {
-                        // CR 400.7: The static refers to its current carrier's incarnation.
-                        let carrier =
-                            super::triggers::trigger_source_context_for_latch(state, host);
-                        let context = FilterContext::from_trigger_source_with_controller(
-                            &carrier,
-                            definition.source_controller.unwrap_or(host.controller),
-                        );
-                        match source_incarnation {
-                            Some(incarnation) => super::filter::source_incarnation_matches_filter(
-                                state,
-                                source,
-                                incarnation,
-                                filter,
-                                &context,
-                            ),
-                            None => matches_target_filter(state, source, filter, &context),
-                        }
-                    })
+            |damage_static| {
+                damage_prevention_static_applies(
+                    state,
+                    damage_static,
+                    source,
+                    source_incarnation,
+                    is_combat,
+                )
             },
         )
+        || source_spell_disables_prevention(state, source, source_incarnation, is_combat)
+}
+
+/// CR 615.12: whether this functioning static makes `source`'s damage of this kind
+/// unpreventable.
+fn damage_prevention_static_applies(
+    state: &GameState,
+    (host, definition): DamageStatic<'_>,
+    source: ObjectId,
+    source_incarnation: Option<u64>,
+    is_combat: bool,
+) -> bool {
+    let StaticMode::DamagePreventionDisabled { combat_scope } = &definition.mode else {
+        return false;
+    };
+    combat_scope
+        .as_ref()
+        .is_none_or(|scope| scope.matches(is_combat))
+        && definition.affected.as_ref().is_none_or(|filter| {
+            // CR 400.7: The static refers to its current carrier's incarnation.
+            let carrier = super::triggers::trigger_source_context_for_latch(state, host);
+            let context = FilterContext::from_trigger_source_with_controller(
+                &carrier,
+                definition.source_controller.unwrap_or(host.controller),
+            );
+            match source_incarnation {
+                Some(incarnation) => super::filter::source_incarnation_matches_filter(
+                    state,
+                    source,
+                    incarnation,
+                    filter,
+                    &context,
+                ),
+                None => matches_target_filter(state, source, filter, &context),
+            }
+        })
+}
+
+/// CR 113.6 + CR 604.2 + CR 615.12: a spell's own "the damage can't be prevented"
+/// (Banefire, Demonfire) functions while that spell is on the stack, so it is read from
+/// the damage source itself and ends when the spell leaves the stack (CR 608.2n).
+/// CR 400.7: a later object on the same card is a different source.
+fn source_spell_disables_prevention(
+    state: &GameState,
+    source: ObjectId,
+    source_incarnation: Option<u64>,
+    is_combat: bool,
+) -> bool {
+    state
+        .objects
+        .get(&source)
+        .filter(|spell| {
+            spell.zone == Zone::Stack
+                && source_incarnation.is_none_or(|incarnation| incarnation == spell.incarnation)
+        })
+        .is_some_and(|spell| {
+            super::functioning_abilities::active_static_definitions(state, spell).any(
+                |definition| {
+                    damage_prevention_static_applies(
+                        state,
+                        (spell, definition),
+                        source,
+                        source_incarnation,
+                        is_combat,
+                    )
+                },
+            )
+        })
 }
 
 /// CR 702.16e + CR 615.12: check whether protection prevents pending damage
@@ -12237,6 +12287,7 @@ pub(crate) fn damage_may_have_unpreventable_rider(
                 GameRestriction::DamagePreventionDisabled { .. }
             )
         })
+        && !source_spell_disables_prevention(state, source, source_incarnation, false)
     {
         return false;
     }
@@ -12958,12 +13009,12 @@ pub(crate) fn copy_entrant_has_own_entry_roll(
 /// entry-snapshot paths.
 fn replacement_valid_card_matches(
     repl_def: &ReplacementDefinition,
-    event: &ProposedEvent,
-    state: &GameState,
+    scan: &EntryScan<'_>,
     filter: &TargetFilter,
     source_id: ObjectId,
     controller: Option<PlayerId>,
 ) -> bool {
+    let (state, event) = (scan.state(), scan.event());
     // CR 400.7 + CR 614.1c: a cast-triggered rider modifies only its pinned
     // spell's entry. Check the pre-move object, not a future incarnation or a
     // stack entry that resolution may already have removed. Never refresh a
@@ -13024,9 +13075,7 @@ fn replacement_valid_card_matches(
         return if own_entry {
             matches_target_filter_on_battlefield_entry(state, event, filter, ctx)
         } else {
-            super::filter::matches_target_filter_on_projected_battlefield_entry(
-                state, event, filter, ctx,
-            )
+            super::filter::matches_target_filter_on_projected_battlefield_entry(scan, filter, ctx)
         };
     }
     // CR 614.1a: a counter replacement can name a player among its recipients
@@ -13878,21 +13927,15 @@ fn evaluate_replacement_condition_on(
 /// controller-relative filters/conditions. Returns `true` when all gates pass.
 fn apply_state_level_gates(
     repl_def: &ReplacementDefinition,
-    event: &ProposedEvent,
+    scan: &EntryScan<'_>,
     source: ObjectId,
     source_controller: PlayerId,
-    state: &GameState,
 ) -> bool {
+    let (state, event) = (scan.state(), scan.event());
     // CR 614.1: valid_card filter — the event's affected object must match.
     if let Some(ref filter) = repl_def.valid_card {
-        let matches = replacement_valid_card_matches(
-            repl_def,
-            event,
-            state,
-            filter,
-            source,
-            Some(source_controller),
-        );
+        let matches =
+            replacement_valid_card_matches(repl_def, scan, filter, source, Some(source_controller));
         if !matches {
             return false;
         }
@@ -14228,7 +14271,7 @@ fn object_replacement_candidate_applies_on_entry_board(
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     rid: ReplacementId,
-    entry_board: Option<&GameState>,
+    scan: &EntryScan<'_>,
     spent_by_event: &[ReplacementId],
     damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> bool {
@@ -14504,8 +14547,7 @@ fn object_replacement_candidate_applies_on_entry_board(
     if let Some(ref filter) = repl_def.valid_card {
         let matches = replacement_valid_card_matches(
             repl_def,
-            event,
-            state,
+            scan,
             filter,
             obj.id,
             Some(replacement_player),
@@ -14842,7 +14884,7 @@ fn object_replacement_candidate_applies_on_entry_board(
                         replacement_player,
                         None,
                         event_co_entrants,
-                        entry_board,
+                        scan.entry_board(),
                     )
                     .is_empty()
                 {
@@ -14924,7 +14966,7 @@ fn object_replacement_candidate_applies_on_entry_board(
             state,
             event,
             repl_def,
-            entry_board,
+            scan.entry_board(),
         )
     {
         return false;
@@ -15239,7 +15281,14 @@ fn legacy_object_replacement_candidates(
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
 ) -> Vec<ReplacementId> {
-    legacy_object_replacement_candidates_on_entry_board(state, event, registry, None, &[], None)
+    legacy_object_replacement_candidates_on_entry_board(
+        state,
+        event,
+        registry,
+        &EntryScan::new(state, event, None),
+        &[],
+        None,
+    )
 }
 
 /// CR 614.5 + CR 707.5: a staged copy that exposes its acquired replacements keeps the
@@ -15298,7 +15347,7 @@ fn liminal_entry_replacement_candidates<'a>(
     state: &'a GameState,
     event: &'a ProposedEvent,
     registry: &'a IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
-    entry_board: Option<&'a GameState>,
+    scan: &'a EntryScan<'a>,
     spent_by_event: &'a [ReplacementId],
     damage_statics: Option<&'a [DamageStatic<'a>]>,
 ) -> impl Iterator<Item = ReplacementId> + 'a {
@@ -15322,7 +15371,7 @@ fn liminal_entry_replacement_candidates<'a>(
                 event,
                 registry,
                 rid,
-                entry_board,
+                scan,
                 spent_by_event,
                 damage_statics,
             )
@@ -15333,7 +15382,7 @@ fn legacy_object_replacement_candidates_on_entry_board(
     state: &GameState,
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
-    entry_board: Option<&GameState>,
+    scan: &EntryScan<'_>,
     spent_by_event: &[ReplacementId],
     damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
@@ -15354,7 +15403,7 @@ fn legacy_object_replacement_candidates_on_entry_board(
                 event,
                 registry,
                 rid,
-                entry_board,
+                scan,
                 spent_by_event,
                 damage_statics,
             )
@@ -15365,7 +15414,7 @@ fn legacy_object_replacement_candidates_on_entry_board(
         state,
         event,
         registry,
-        entry_board,
+        scan,
         spent_by_event,
         damage_statics,
     ));
@@ -15388,7 +15437,7 @@ fn indexed_object_replacement_candidates_from_index(
         state,
         event,
         registry,
-        None,
+        &EntryScan::new(state, event, None),
         &[],
         None,
     )
@@ -15398,7 +15447,7 @@ fn indexed_object_replacement_candidates_from_index_on_entry_board(
     state: &GameState,
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
-    entry_board: Option<&GameState>,
+    scan: &EntryScan<'_>,
     spent_by_event: &[ReplacementId],
     damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
@@ -15424,7 +15473,7 @@ fn indexed_object_replacement_candidates_from_index_on_entry_board(
                 event,
                 registry,
                 entry.id,
-                entry_board,
+                scan,
                 spent_by_event,
                 damage_statics,
             )
@@ -15436,7 +15485,7 @@ fn indexed_object_replacement_candidates_from_index_on_entry_board(
         state,
         event,
         registry,
-        entry_board,
+        scan,
         spent_by_event,
         damage_statics,
     ));
@@ -15450,14 +15499,21 @@ fn indexed_object_replacement_candidates(
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
 ) -> Vec<ReplacementId> {
-    indexed_object_replacement_candidates_on_entry_board(state, event, registry, None, &[], None)
+    indexed_object_replacement_candidates_on_entry_board(
+        state,
+        event,
+        registry,
+        &EntryScan::new(state, event, None),
+        &[],
+        None,
+    )
 }
 
 fn indexed_object_replacement_candidates_on_entry_board(
     state: &GameState,
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
-    entry_board: Option<&GameState>,
+    scan: &EntryScan<'_>,
     spent_by_event: &[ReplacementId],
     damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
@@ -15470,7 +15526,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
         state,
         event,
         registry,
-        entry_board,
+        scan,
         spent_by_event,
         damage_statics,
     );
@@ -15481,7 +15537,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
             state,
             event,
             registry,
-            entry_board,
+            scan,
             spent_by_event,
             damage_statics,
         );
@@ -15495,7 +15551,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
             state,
             event,
             registry,
-            entry_board,
+            scan,
             spent_by_event,
             damage_statics,
         );
@@ -15512,7 +15568,7 @@ fn object_replacement_candidates_on_entry_board(
     state: &GameState,
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
-    entry_board: Option<&GameState>,
+    scan: &EntryScan<'_>,
     spent_by_event: &[ReplacementId],
     damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
@@ -15524,7 +15580,7 @@ fn object_replacement_candidates_on_entry_board(
             state,
             event,
             registry,
-            entry_board,
+            scan,
             spent_by_event,
             damage_statics,
         )
@@ -15536,7 +15592,7 @@ fn object_replacement_candidates_on_entry_board(
             state,
             event,
             registry,
-            entry_board,
+            scan,
             spent_by_event,
             damage_statics,
         )
@@ -16305,11 +16361,12 @@ fn find_applicable_replacements_for_batch(
         }
     }
 
+    let scan = EntryScan::new(state, event, entry_board);
     candidates.extend(object_replacement_candidates_on_entry_board(
         state,
         event,
         registry,
-        entry_board,
+        &scan,
         spent_by_event,
         damage_statics,
     ));
@@ -16440,8 +16497,7 @@ fn find_applicable_replacements_for_batch(
                     if let Some(ref vc) = repl_def.valid_card {
                         if !replacement_valid_card_matches(
                             repl_def,
-                            event,
-                            state,
+                            &scan,
                             vc,
                             source_host,
                             repl_def.source_controller,
@@ -16516,13 +16572,7 @@ fn find_applicable_replacements_for_batch(
                             continue;
                         }
                     }
-                    if !apply_state_level_gates(
-                        repl_def,
-                        event,
-                        source_host,
-                        source_controller,
-                        state,
-                    ) {
+                    if !apply_state_level_gates(repl_def, &scan, source_host, source_controller) {
                         continue;
                     }
                 }
@@ -17029,7 +17079,7 @@ pub(crate) fn event_is_accounted(event: &ProposedEvent) -> bool {
 /// Replacement-pipeline work counted by [`measure_replacement_work`]: one
 /// `pipeline_entries` per entry into the replacement loop (a fresh event or an
 /// answered decision continuing it), one `index_rebuilds` per full rebuild
-/// of the active replacement index, which scans every object, and one
+/// of the active replacement index, and one
 /// `blocking_refreshes` per pass of a staged population over its members to
 /// recompute blocking, and one `destroy_stagings` per admitted destruction owner.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -22131,7 +22181,7 @@ impl CounterPlacementProhibitions {
                         &event,
                         replacement_registry(),
                         *rid,
-                        None,
+                        &EntryScan::new(state, &event, None),
                         &[],
                         None,
                     )
@@ -36256,7 +36306,12 @@ mod tests {
 
         let first_pass = ReplacementDefinition::new(ReplacementEvent::Connive);
         assert!(
-            apply_state_level_gates(&first_pass, &event, ObjectId(0), PlayerId(0), &state),
+            apply_state_level_gates(
+                &first_pass,
+                &EntryScan::new(&state, &event, None),
+                ObjectId(0),
+                PlayerId(0)
+            ),
             "reach guard: the first Connive replacement pass applies"
         );
 
@@ -36274,7 +36329,12 @@ mod tests {
             TypedFilter::creature().controller(ControllerRef::You),
         ));
         assert!(
-            apply_state_level_gates(&second_pass, &event, ObjectId(0), PlayerId(0), &state),
+            apply_state_level_gates(
+                &second_pass,
+                &EntryScan::new(&state, &event, None),
+                ObjectId(0),
+                PlayerId(0)
+            ),
             "the second pass reads the original P0 creature snapshot, not the P1 same-id return"
         );
     }

@@ -254,29 +254,6 @@ pub(crate) fn candidate_label(state: &GameState, id: ObjectId) -> String {
         .unwrap_or_default()
 }
 
-/// CR 109.5 + CR 800.4a: the player a resolving vote means by "you" now.
-/// `recorded` was read when the vote opened. When that player leaves, a control
-/// effect they had over the spell (Commandeer) ends with them, and the spell's
-/// instructions are its controller's again. The result is a player who has left
-/// only when nobody still in the game controls the object; CR 800.4g then names
-/// who makes the choices it asks of its controller.
-pub(crate) fn live_vote_controller(
-    state: &GameState,
-    source_id: ObjectId,
-    recorded: PlayerId,
-) -> PlayerId {
-    if players::is_alive(state, recorded) {
-        return recorded;
-    }
-    state
-        .resolving_stack_entry
-        .as_ref()
-        .filter(|entry| entry.source_id == source_id)
-        .map_or(recorded, |entry| {
-            crate::game::stack::resolving_object_controller(state, entry)
-        })
-}
-
 /// CR 701.38: After every voter has cast all their votes, fan out the per-choice
 /// sub-effects. For each `i`, `per_choice_effect[i]` is resolved once per vote
 /// tallied for `choices[i]`. Sub-effect resolutions inherit the source object
@@ -822,6 +799,7 @@ fn build_per_ballot_ability(
 ) -> ResolvedAbility {
     let mut ability = build_vote_result(state, template, source_id, controller, chain_root_targets);
     ability.scoped_player = Some(voter);
+    ability.scoped_player_target_slot = None;
     ability.original_controller = Some(controller);
     ability
 }
@@ -892,7 +870,7 @@ pub(crate) fn drain_active_vote_ballot(state: &mut GameState, events: &mut Vec<G
 /// with players still in the game.
 ///
 /// * Every parked iteration, and the open ballot's own remaining instructions,
-///   go to the resolving object's controller now ([`live_vote_controller`]).
+///   go to the resolving object's controller now ([`crate::game::stack::live_resolving_controller`]).
 /// * An open choice of "you" is put to that controller. When nobody in the game
 ///   is "you", or the choice belonged to someone else who left, or a pending
 ///   election lost its elector or a candidate, a substitute is seated
@@ -910,7 +888,7 @@ pub(crate) fn reseat_ballot_choice_after_departure(state: &mut GameState) -> Opt
         .map(|frame| (frame.source_id, frame.controller))
         .collect();
     for (source_id, controller) in recorded {
-        let live = live_vote_controller(state, source_id, controller);
+        let live = crate::game::stack::live_resolving_controller(state, source_id, controller);
         if live == controller {
             continue;
         }
@@ -974,6 +952,7 @@ pub(crate) fn reseat_ballot_choice_after_departure(state: &mut GameState) -> Opt
         WaitingFor::ChooseFromZoneOpponentChooser {
             purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
             suspended_vote: None,
+            suspended_auction: None,
             ..
         } => {
             // The only election a ballot raises is for its departed "you".
@@ -1132,6 +1111,7 @@ mod tests {
             controller,
             original_controller: None,
             scoped_player: None,
+            scoped_player_target_slot: None,
             target_chooser: None,
             kind: AbilityKind::Spell,
             sub_ability: None,
@@ -1161,6 +1141,7 @@ mod tests {
             forward_result: false,
             unless_pay: None,
             distribution: None,
+            distribution_order: Default::default(),
             distribute: None,
             player_scope: None,
             starting_with: None,
@@ -1277,6 +1258,7 @@ mod tests {
             controller,
             original_controller: None,
             scoped_player: None,
+            scoped_player_target_slot: None,
             target_chooser: None,
             kind: AbilityKind::Spell,
             sub_ability: None,
@@ -1306,6 +1288,7 @@ mod tests {
             forward_result: false,
             unless_pay: None,
             distribution: None,
+            distribution_order: Default::default(),
             distribute: None,
             player_scope: None,
             starting_with: None,
@@ -1779,6 +1762,7 @@ mod tests {
             controller,
             original_controller: None,
             scoped_player: None,
+            scoped_player_target_slot: None,
             target_chooser: None,
             kind: AbilityKind::Spell,
             sub_ability: None,
@@ -1808,6 +1792,7 @@ mod tests {
             forward_result: false,
             unless_pay: None,
             distribution: None,
+            distribution_order: Default::default(),
             distribute: None,
             player_scope: None,
             starting_with: None,
@@ -1981,6 +1966,7 @@ mod tests {
             controller,
             original_controller: None,
             scoped_player: None,
+            scoped_player_target_slot: None,
             target_chooser: None,
             kind: AbilityKind::Spell,
             sub_ability: None,
@@ -2010,6 +1996,7 @@ mod tests {
             forward_result: false,
             unless_pay: None,
             distribution: None,
+            distribution_order: Default::default(),
             distribute: None,
             player_scope: None,
             starting_with: None,
