@@ -100,21 +100,17 @@
 //! non-nested comment, or an unprefixed raw string as its control, so each pair measures its
 //! specific evasion rather than comments or raw strings in general.
 //!
-//! SEPARATELY, TWO MEASURED CEILINGS in the reused `cfg_test_scoped_lines` scope classifier (these
-//! are about test/production SCOPING, not about finding the literal), both FAIL-CLOSED here:
+//! SEPARATELY, ONE CEILING in the reused `cfg_test_scoped_lines` scope classifier (this is about
+//! test/production SCOPING, not about finding the literal), FAIL-CLOSED here: it scopes only a
+//! `cfg` predicate it can POSITIVELY identify as test-only (`test`, the `test-support` feature, and
+//! `any`/`all` compositions of them), so a test-only item gated any other way — a `cfg_attr`, a
+//! custom feature that only tests enable — scores production.
 //!
-//! 1. Its rule is `opens_module || next.trim_end().ends_with('{')`, so a `#[cfg(test)]` item whose
-//!    `fn` signature spans multiple lines (header ending in `(`) is never scoped. Live instance:
-//!    `trigger_matchers.rs`'s `#[cfg(test)] pub(crate) fn test_trigger_source_context(`.
-//! 2. It matches only the literal string `#[cfg(test)]`, so
-//!    `#[cfg(any(test, feature = "test-support"))]` is never scoped either. Live instance:
-//!    `ability.rs`'s `set_test_trigger_source_recursive`.
-//!
-//! Both are fail-CLOSED for THIS census because CONJUNCT 1 pins the production hit set as an EXACT
+//! It is fail-CLOSED for THIS census because CONJUNCT 1 pins the production hit set as an EXACT
 //! per-file multiset in which absent files must not appear: a mis-scoped test hit can only ADD an
-//! unexpected file/count and FAIL, never let a real clone through. Fixing the classifier would move
-//! `loop_shortcut_offer_writer_census`'s own pinned numbers, which is out of this change's scope.
-//! Arm 1 of the anti-vacuity test MEASURES ceiling 1 rather than asserting it.
+//! unexpected file/count and FAIL, never let a real clone through. The classifier bounds a scope on
+//! the attributed node's own tokens, so a multi-line `fn` signature is scoped like any other; arm 1
+//! of the anti-vacuity test measures that.
 //!
 //! ── SECOND ANCHOR: `GameEvent::TokenCreated` ─────────────────────────────────────────────────
 //!
@@ -152,8 +148,8 @@
 //! * A construction assembled through a helper taking the fields as parameters, or built by a
 //!   macro, is invisible. Neither exists today: the only non-`GameEvent::`-prefixed
 //!   `TokenCreated {` occurrence in `engine/src` is the enum declaration in `types/events.rs`.
-//! * `cfg_test_scoped_lines`'s two scope ceilings are fail-CLOSED here for exactly the reason
-//!   they are above — a mis-scoped test hit can only ADD an unexpected file to the per-file
+//! * `cfg_test_scoped_lines`'s scope ceiling is fail-CLOSED here for exactly the reason
+//!   it is above — a mis-scoped test hit can only ADD an unexpected file to the per-file
 //!   production multiset and FAIL, never let a real clone through.
 //! * COMPLETENESS ACROSS CRATES, MEASURED: `GameEvent::TokenCreated` occurs in no crate outside
 //!   `crates/engine/`. The four occurrences under `crates/engine/tests/**` are acceptance-row
@@ -589,6 +585,9 @@ struct Hit {
 /// Strictly more specific — `code_span` only ever removes comment text, and leaves a `//` that
 /// follows a `"` in the code half.
 fn classify_anchor(src: &str, file: &str, needle: &str, keep: impl Fn(&str) -> bool) -> Vec<Hit> {
+    if !src.contains(needle) {
+        return Vec::new();
+    }
     let scoped = cfg_test_scoped_lines(src);
     let lines: Vec<&str> = src.lines().collect();
     lines
@@ -781,6 +780,12 @@ fn is_ambiguous_mutator(tail: &str) -> bool {
 /// that scanner's brace/string/raw-string residuals. [`code_span`] is the one comment rule it does
 /// carry, and it is subtractive-only by construction.
 fn classify_container_tails(src: &str, file: &str, keep: fn(&str) -> bool) -> Vec<Hit> {
+    if !ANAPHORA_CONTAINERS
+        .iter()
+        .any(|needle| src.contains(needle))
+    {
+        return Vec::new();
+    }
     let scoped = cfg_test_scoped_lines(src);
     let lines: Vec<&str> = src.lines().collect();
     let mut hits = Vec::new();
@@ -1027,7 +1032,7 @@ fn every_from_none_battlefield_entry_construction_lives_in_the_authority() {
             ("engine/src/game/zones.rs".to_string(), 1),
         ],
         "per-file production multiset moved. Absent files must NOT appear — that exactness is what \
-         makes the classifier's two known ceilings fail-CLOSED (a mis-scoped test hit can only add \
+         makes the classifier's one known ceiling fail-CLOSED (a mis-scoped test hit can only add \
          an unexpected file and fail).{ADJUDICATED_SURVIVORS}"
     );
 
@@ -1107,7 +1112,7 @@ fn every_token_created_construction_lives_in_the_single_emitter() {
         multiset,
         vec![("engine/src/game/effects/token.rs".to_string(), 1)],
         "per-file production `TokenCreated` multiset moved. Absent files must NOT appear — that \
-         exactness is what makes `cfg_test_scoped_lines`'s two known scope ceilings, and \
+         exactness is what makes `cfg_test_scoped_lines`'s one known scope ceiling, and \
          `is_token_construction`'s exhaustive-pattern ceiling, fail-CLOSED: each can only add an \
          unexpected file and fail."
     );
@@ -1328,7 +1333,7 @@ fn forms_1_to_4(from: &str) -> String {
 }
 
 /// Form 5: the needle inside a `#[cfg(test)]` item whose `fn` signature spans MULTIPLE lines.
-/// This is ceiling 1 made executable — the shipped classifier cannot scope it.
+/// The classifier scopes the item on its own tokens, however its header line breaks.
 fn form_5(from: &str) -> String {
     let needle = anchor();
     format!(
@@ -1731,22 +1736,19 @@ fn the_census_resolver_keys_on_cfg_scope_and_on_the_literal_from_field() {
          four shapes; the qualifier-anchored detector this replaced saw only two."
     );
 
-    // SOURCE B: form 5 alone. BOTH copies score PRODUCTION — that is ceiling 1, MEASURED here
-    // rather than asserted in prose. The cfg-attributed copy is not scoped because its `fn` header
-    // line ends in `(`, which satisfies neither `opens_module` nor `ends_with('{')`.
+    // SOURCE B: form 5 alone, whose cfg-attributed copy sits under a `fn` header line that ends in
+    // `(`. The classifier bounds that item on its tokens, so the copy scores test.
     let source_b = form_5("from: None,");
     assert_eq!(
         score(&source_b),
-        (2, 0),
-        "arm 1 / source B: a `#[cfg(test)]` item with a MULTI-LINE `fn` signature is a known, \
-         measured ceiling of `cfg_test_scoped_lines` — BOTH copies (the correctly-scoped \
-         production one and the cfg-attributed one the classifier cannot see) score production. \
-         This is asserted because it is measured, not because it is desirable; it is fail-CLOSED \
-         for this census because the per-file multiset above rejects unexpected files."
+        (1, 1),
+        "arm 1 / source B: a `#[cfg(test)]` item with a MULTI-LINE `fn` signature is scoped by its \
+         own tokens, not by where its header line breaks, so its copy scores test and the \
+         unattributed one production."
     );
 
     // NEGATIVE CONTROL on both sources: the window keys on `from: None`, not on the anchor alone.
-    // One instrument resolving (4,4), (2,0) and (0,0) on different inputs is a measurement rather
+    // One instrument resolving (4,4), (1,1) and (0,0) on different inputs is a measurement rather
     // than a constant.
     assert_eq!(
         score(&at_both_scopes(&forms_1_to_4("from: Some(Zone::Hand),"))),
