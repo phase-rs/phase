@@ -16,7 +16,8 @@
 use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
-    cost_has_component, is_variable_remove_counter_cost_count, ManaSpendRestriction,
+    cost_has_component, is_variable_remove_counter_cost_count, CounterCostSelection,
+    ManaSpendRestriction,
 };
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, ControllerRef,
@@ -1162,7 +1163,7 @@ fn resolved_mana_ability_for_live_output(
     player: PlayerId,
     ability_def: &AbilityDefinition,
 ) -> ResolvedAbility {
-    largest_sizing_resolution(state, ability_def, source_id, player)
+    largest_sizing_resolution(state, ability_def, source_id, player, None)
         .map(|(resolved, _)| resolved)
         .unwrap_or_else(|| {
             let ability =
@@ -1214,17 +1215,26 @@ fn sizing_resolutions(
 /// mana ability's self-replacement.
 /// The sizing resolution that adds the most mana, with that amount. An
 /// any-one-color amount that reads the color chosen for it is sized by its
-/// best color (`planned_gross_mana`).
+/// best color (`planned_gross_mana`). `announced_x`, when given, is bound as
+/// the activation's X (CR 107.3a), so an amount that reads it ("Add X mana")
+/// is sized at that X rather than at an unannounced X of 0.
 #[expect(clippy::disallowed_methods, reason = "mana capacity search")]
 fn largest_sizing_resolution(
     state: &GameState,
     ability: &AbilityDefinition,
     object_id: ObjectId,
     controller: PlayerId,
+    announced_x: Option<u32>,
 ) -> Option<(ResolvedAbility, u32)> {
     sizing_resolutions(state, ability, object_id, controller)
         .into_iter()
-        .filter_map(|resolved| {
+        .filter_map(|mut resolved| {
+            if let Some(x) = announced_x {
+                resolved.set_chosen_x_recursive(x);
+            }
+            // CR 614.15: a mana ability's own "instead" self-replacement (Urza's
+            // Tower with Tron) is applied before the resolution is sized, so the
+            // production sized is the one that resolution adds.
             let resolved = mana_abilities::apply_condition_instead_mana_swap(state, &resolved);
             let Effect::Mana { produced, .. } = &resolved.effect else {
                 return None;
@@ -2141,6 +2151,113 @@ pub(crate) enum ProductionAmount {
 pub(crate) struct ManaAbilityReach {
     pub(crate) other_objects: OtherObjectUse,
     pub(crate) production: ProductionAmount,
+}
+
+/// CR 601.2g + CR 118.3: zero-clone, zero-static-scan summary of whether
+/// `player` controls any manual-window mana producer or life-gaining mana
+/// source. Used by standalone cold `activation_block_reasons` read-outs to
+/// distinguish a conclusively unaffordable cost from an inconclusive one when
+/// no cached verdict settles it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ColdManualWindowPresence {
+    /// CR 601.2g: a permanent carrying an activatable (non-tap, non-untap
+    /// cost) mana ability could be activated during the payment window.
+    pub(crate) has_choice_mana_producer: bool,
+    /// CR 601.2g + CR 119.3: the permanents with a ready mana ability that also
+    /// gains their controller life.
+    pub(crate) life_gain_mana_source: ColdLifeGainManaSources,
+}
+
+/// CR 601.2g + CR 119.3: the life-gaining mana sources `player` controls, as far
+/// as a cold read-out tells them apart: it excludes the source it is asking
+/// about, so one source keeps its id, and two are always one besides it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ColdLifeGainManaSources {
+    None,
+    Only(ObjectId),
+    Several,
+}
+
+impl ColdLifeGainManaSources {
+    /// CR 601.2g: whether a life-gaining source other than `source_id` exists,
+    /// i.e. the window could still pay a life component via a different
+    /// permanent even though the source under evaluation cannot.
+    pub(crate) fn has_other_than(&self, source_id: ObjectId) -> bool {
+        match self {
+            ColdLifeGainManaSources::None => false,
+            ColdLifeGainManaSources::Only(source) => *source != source_id,
+            ColdLifeGainManaSources::Several => true,
+        }
+    }
+
+    /// These sources with `source_id` among them.
+    fn with(self, source_id: ObjectId) -> Self {
+        match self {
+            ColdLifeGainManaSources::None => ColdLifeGainManaSources::Only(source_id),
+            ColdLifeGainManaSources::Only(source) if source == source_id => self,
+            ColdLifeGainManaSources::Only(_) | ColdLifeGainManaSources::Several => {
+                ColdLifeGainManaSources::Several
+            }
+        }
+    }
+}
+
+impl ColdManualWindowPresence {
+    /// CR 601.2g + CR 118.3: scan the battlefield once, without cloning state,
+    /// for the two presence facts a cold display read-out needs. A mana ability
+    /// whose cost has no tap/untap component is activatable during the window
+    /// (CR 605.3a); a mana ability that also gains its controller life is a
+    /// life source.
+    pub(crate) fn compute(state: &GameState, player: PlayerId) -> Self {
+        let gates = mana_abilities::ManaActivationGates::compute(state);
+        let mut has_choice_mana_producer = false;
+        let mut life_gain_mana_source = ColdLifeGainManaSources::None;
+        // Choice producers (non-tap / choice-required abilities) are the ones
+        // that can be activated during the payment window.
+        for (object_id, index) in player_choice_mana_abilities_for_payment(state, player) {
+            let Some(ability) = state
+                .objects
+                .get(&object_id)
+                .and_then(|obj| obj.abilities.get(index))
+            else {
+                continue;
+            };
+            if !player_choice_mana_ability_passes_screen(
+                state, player, object_id, index, ability, &gates,
+            ) {
+                continue;
+            }
+            has_choice_mana_producer = true;
+        }
+        // Life-gaining mana sources include plain tap abilities (Pristine
+        // Talisman), so scan every ready mana ability, not only the choice ones.
+        for &object_id in &state.battlefield {
+            let Some(obj) = state.objects.get(&object_id) else {
+                continue;
+            };
+            if obj.zone != Zone::Battlefield || obj.controller != player {
+                continue;
+            }
+            for ability in obj.abilities.iter() {
+                if ability.kind != AbilityKind::Activated
+                    || !mana_abilities::is_mana_ability(ability)
+                {
+                    continue;
+                }
+                if has_tap_component(&ability.cost) && obj.tapped {
+                    continue;
+                }
+                if !mana_ability_gains_controller_life(ability) {
+                    continue;
+                }
+                life_gain_mana_source = life_gain_mana_source.with(object_id);
+            }
+        }
+        ColdManualWindowPresence {
+            has_choice_mana_producer,
+            life_gain_mana_source,
+        }
+    }
 }
 
 pub(crate) fn player_mana_ability_reach(state: &GameState, player: PlayerId) -> ManaAbilityReach {
@@ -3133,7 +3250,7 @@ pub fn max_mana_yield(state: &GameState, object_id: ObjectId, controller: Player
         })
         .filter_map(|(_, ability)| match &*ability.effect {
             Effect::Mana { .. } => {
-                let gross = largest_sizing_resolution(state, ability, object_id, controller)
+                let gross = largest_sizing_resolution(state, ability, object_id, controller, None)
                     .map_or(0, |(_, gross)| gross);
                 // Engine net-yield accounting: subtract the mana activation cost
                 // paid (CR 602.2b + CR 118.3a) so cost-bearing sources such as
@@ -3261,8 +3378,15 @@ fn mana_ability_allowed_for_payment(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CapacityUse {
     /// Castability: colored shards are assigned first, and a color chosen on
-    /// activation is charged for what that color adds.
+    /// activation is charged for what that color adds. Each permanent is
+    /// credited one activation (#1234).
     Castability,
+    /// An activation's manual window, which the exact witness
+    /// (`casting::mana_ability_window_mana_witness`) then confirms: as
+    /// an upper bound, not a plan: a mana ability with no tap is credited
+    /// every activation its cost's supply allows (CR 605.3c), and each of a
+    /// permanent's mana abilities is credited.
+    ActivationWindow,
     /// CR 601.2g-h: an alternative cost's reservation probe. As `Castability`,
     /// except that a repeatable consuming mana ability (Ashnod's Altar) is sized
     /// by its eligible fuel; the probe's held objects can't be sacrificed, so
@@ -3300,6 +3424,7 @@ pub(crate) fn x_ceiling_mana_abilities(
         payment_context,
         CapacityUse::XCeiling,
         casting_spell,
+        |_| true,
     )
 }
 
@@ -3353,7 +3478,6 @@ pub(crate) fn cast_mana_capacity(
 
 /// The most one permanent adds through one of its mana abilities.
 /// [`reserved_offer_coverage`] says when that is all it can add.
-#[expect(clippy::disallowed_methods, reason = "mana capacity search")]
 fn mana_capacity(
     state: &GameState,
     object_id: ObjectId,
@@ -3362,22 +3486,55 @@ fn mana_capacity(
     capacity_use: CapacityUse,
     casting_spell: Option<ObjectId>,
 ) -> u32 {
-    mana_ability_capacities(
+    mana_capacity_matching(
         state,
         object_id,
         controller,
         payment_context,
         capacity_use,
         casting_spell,
+        |_| true,
     )
-    .into_iter()
-    .map(|(_, mana)| mana)
-    .max()
-    .unwrap_or(0)
 }
 
-/// The mana abilities of one source that can be activated now and pay for this, by index,
-/// each with the mana it is good for under `capacity_use`.
+/// CR 601.2g + CR 605.3c: [`mana_capacity`] for the mana abilities `gate`
+/// admits. An activation whose own cost needs its source untapped still leaves
+/// that source's tapless mana abilities able to fund it, so a caller that
+/// excludes the source must exclude it per ability, not per object (Cryptic
+/// Trilobite's "Remove a +1/+1 counter from this creature: Add {C}{C}").
+#[expect(clippy::disallowed_methods, reason = "mana capacity search")]
+pub(crate) fn mana_capacity_matching(
+    state: &GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+    payment_context: Option<&PaymentContext<'_>>,
+    capacity_use: CapacityUse,
+    casting_spell: Option<ObjectId>,
+    gate: impl Fn(&AbilityDefinition) -> bool,
+) -> u32 {
+    let mana = mana_ability_capacities(
+        state,
+        object_id,
+        controller,
+        payment_context,
+        capacity_use,
+        casting_spell,
+        gate,
+    )
+    .into_iter()
+    .map(|(_, mana)| mana);
+    match capacity_use {
+        // An upper bound: a permanent may have each of its mana abilities
+        // activated in one window (a tap ability, then a sacrifice of itself).
+        CapacityUse::ActivationWindow => mana.fold(0, u32::saturating_add),
+        CapacityUse::ReservedOffer | CapacityUse::Castability | CapacityUse::XCeiling => {
+            mana.max().unwrap_or(0)
+        }
+    }
+}
+
+/// The mana abilities of one source, among those `gate` admits, that can be activated now
+/// and pay for this, by index, each with the mana it is good for under `capacity_use`.
 fn mana_ability_capacities(
     state: &GameState,
     object_id: ObjectId,
@@ -3385,6 +3542,7 @@ fn mana_ability_capacities(
     payment_context: Option<&PaymentContext<'_>>,
     capacity_use: CapacityUse,
     casting_spell: Option<ObjectId>,
+    gate: impl Fn(&AbilityDefinition) -> bool,
 ) -> Vec<(usize, u32)> {
     let Some(obj) = state.objects.get(&object_id) else {
         return Vec::new();
@@ -3399,19 +3557,40 @@ fn mana_ability_capacities(
         return Vec::new();
     }
 
+    let gates = (capacity_use == CapacityUse::ActivationWindow)
+        .then(|| mana_abilities::ManaActivationGates::compute(state));
     obj.abilities
         .iter()
         .enumerate()
         .filter(|(idx, ability)| {
-            is_payment_mana_ability(ability)
-                && mana_ability_usable_for_payment(
-                    state,
-                    controller,
-                    object_id,
-                    *idx,
-                    ability,
-                    payment_context,
-                )
+            gate(ability)
+                && is_payment_mana_ability(ability)
+                && match &gates {
+                    // CR 601.2g + CR 605.3a: an upper bound on the window can't
+                    // judge a producer's own mana cost on the board it opens
+                    // on — an earlier activation of the window can pay it
+                    // (Calciform Pools' "{1}, Remove X storage counters" after
+                    // Ashnod's Altar's {C}{C}). Every other cost is still judged
+                    // now, and the producer's net output already charges its
+                    // mana cost.
+                    Some(gates) => mana_ability_plannable_for_payment(
+                        state,
+                        controller,
+                        object_id,
+                        *idx,
+                        ability,
+                        payment_context,
+                        gates,
+                    ),
+                    None => mana_ability_usable_for_payment(
+                        state,
+                        controller,
+                        object_id,
+                        *idx,
+                        ability,
+                        payment_context,
+                    ),
+                }
         })
         .filter_map(|(idx, ability)| {
             let net = usable_mana_ability_net(
@@ -3422,14 +3601,126 @@ fn mana_ability_capacities(
                 capacity_use,
                 casting_spell,
             )?;
-            let mana = if capacity_use == CapacityUse::ReservedOffer {
-                net.saturating_mul(payment_activations(state, object_id, controller, ability).times)
-            } else {
-                net
+            let mana = match capacity_use {
+                // An unbounded ability makes the bound no bound at all.
+                CapacityUse::ActivationWindow => net.saturating_mul(
+                    repeatable_mana_ability_multiplier(state, object_id, controller, ability)
+                        .unwrap_or(u32::MAX),
+                ),
+                // CR 601.2g-h: an alternative cost's reservation probe sizes a
+                // repeatable consuming mana ability (Ashnod's Altar) by its fuel.
+                CapacityUse::ReservedOffer => net.saturating_mul(
+                    payment_activations(state, object_id, controller, ability).times,
+                ),
+                CapacityUse::Castability | CapacityUse::XCeiling => net,
             };
             Some((idx, mana))
         })
         .collect()
+}
+
+/// CR 605.3c: How many times one mana ability could be activated in the
+/// payment window, or `None` when nothing on the board bounds it. A tap cost or
+/// an explicit activation restriction limits the permanent to one activation.
+/// A non-tap repeatable ability (Ashnod's Altar's creature sacrifice,
+/// Krark-Clan Ironworks's artifact sacrifice, discard, or pay-life) can be
+/// activated as many times as its resource supply allows. An untap-symbol
+/// cost (CR 107.6: Pili-Pala's "{2}, {Q}") is paid again each time another
+/// ability taps its source, and a cost whose supply is not counted here (Grand
+/// Architect's "Tap an untapped blue creature you control") has no bound.
+#[expect(clippy::disallowed_methods, reason = "mana capacity search")]
+fn repeatable_mana_ability_multiplier(
+    state: &GameState,
+    object_id: ObjectId,
+    controller: PlayerId,
+    ability: &AbilityDefinition,
+) -> Option<u32> {
+    if cost_has_component(&ability.cost, |c| matches!(c, AbilityCost::Untap)) {
+        return None;
+    }
+    if has_tap_component(&ability.cost)
+        || ability
+            .activation_restrictions
+            .iter()
+            .any(|r| matches!(r, ActivationRestriction::OnlyOnceEachTurn))
+    {
+        return Some(1);
+    }
+
+    // Each activation chooses its own objects (CR 118.10), so every supply-
+    // limited component bounds how many times the ability can resolve; a
+    // composite cost is limited by its scarcest resource.
+    let object_limits = [
+        mana_abilities::sacrifice_cost_choice(state, controller, object_id, ability),
+        mana_abilities::discard_cost_choice(state, controller, object_id, ability),
+        mana_abilities::exile_cost_choice(state, controller, object_id, ability)
+            .map(|(count, _, cards)| (count, cards)),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|(count, objects)| objects.len().checked_div(count));
+
+    // CR 119.4: each activation pays its life from the total that is left.
+    let life_limit = ability
+        .cost
+        .as_ref()
+        .and_then(|cost| {
+            super::casting::find_pay_life_cost(cost, state, controller, object_id)
+                .filter(|&needed| needed > 0)
+        })
+        .map(|life_needed| {
+            let life = state
+                .players
+                .iter()
+                .find(|p| p.id == controller)
+                .map_or(0, |p| p.life);
+            usize::try_from(life).unwrap_or(0) / usize::try_from(life_needed).unwrap_or(usize::MAX)
+        });
+
+    // CR 118.3 + CR 122.1: each activation removes its printed counters from
+    // the source itself, so the counters on it bound how many activations are
+    // possible (Workhorse's four +1/+1 counters fund four activations, and
+    // {C}{C}{C}{C} pays Jayemdae Tome's {4}).
+    let counter_limit = ability
+        .cost
+        .as_ref()
+        .and_then(|cost| self_counter_cost_supply(state, object_id, cost));
+
+    object_limits
+        .chain(life_limit)
+        .chain(counter_limit)
+        .min()
+        .map(|activations| u32::try_from(activations).unwrap_or(u32::MAX))
+}
+
+/// CR 118.3 + CR 122.1: how many activations a self counter-removal cost of
+/// `cost` allows from `object_id`'s counters, or `None` when the cost removes
+/// none. A chosen-count (`X`) cost is left to the payment authority.
+fn self_counter_cost_supply(
+    state: &GameState,
+    object_id: ObjectId,
+    cost: &AbilityCost,
+) -> Option<usize> {
+    let mut supply: Option<usize> = None;
+    cost.for_each_cost_node(&mut |node| {
+        let AbilityCost::RemoveCounter {
+            count,
+            counter_type,
+            target: None,
+            selection: CounterCostSelection::SingleObject,
+        } = node
+        else {
+            return;
+        };
+        if *count == 0 || is_variable_remove_counter_cost_count(*count) {
+            return;
+        }
+        let available =
+            mana_abilities::removable_counter_count_for_mana_cost(state, object_id, counter_type);
+        let activations = (available / *count) as usize;
+        supply = Some(supply.map_or(activations, |known| known.min(activations)));
+    });
+    supply
 }
 
 /// CR 601.2g + CR 605.3a: whether [`CapacityUse::ReservedOffer`] counts all the
@@ -3930,6 +4221,47 @@ fn payment_production_restrictions(ability: &AbilityDefinition) -> Option<&[Mana
     }
 }
 
+/// CR 601.2g + CR 605.3a: [`mana_ability_usable_for_payment`] with the
+/// ability's own mana cost deferred to the payment it is activated in
+/// ([`ManaPayabilityMode::Planning`]), so a producer another producer funds is
+/// counted. Decided without a legality simulation.
+///
+/// For the activation window (CapacityUse::ActivationWindow), we do NOT check
+/// the mana ability's output restrictions (CR 106.6 spend restrictions) here.
+/// Those restrictions are evaluated later in the witness search when mana is
+/// actually spent (via pool_composition and mana_unit_permits_payment_context),
+/// using the correct intermediate payment context for each spend. This allows
+/// mana abilities like Grand Architect (restricted to artifact spells/abilities)
+/// to fund other mana abilities like Prismite ({2}: Add one mana of any color)
+/// even when the final activation is not an artifact ability.
+fn mana_ability_plannable_for_payment(
+    state: &GameState,
+    controller: PlayerId,
+    object_id: ObjectId,
+    idx: usize,
+    ability: &AbilityDefinition,
+    _payment_context: Option<&PaymentContext<'_>>,
+    gates: &mana_abilities::ManaActivationGates,
+) -> bool {
+    // CR 304.5 + CR 605.1: Mana classification does not override printed timing limits.
+    if ability
+        .activation_restrictions
+        .contains(&ActivationRestriction::AsInstant)
+    {
+        return false;
+    }
+    mana_abilities::mana_ability_ready_without_simulation_gated(
+        state,
+        controller,
+        object_id,
+        idx,
+        ability,
+        ManaPayabilityMode::Planning,
+        gates,
+    ) && activation_condition_satisfied(state, controller, object_id, idx, ability)
+        && payment_production_restrictions(ability).is_some()
+}
+
 /// CR 107.1c + CR 701.20a + CR 605.1a: the parts of a mana ability shaped
 /// "reveal any number of [filter] cards in your hand. Add [mana] for each card
 /// revealed this way" (Metalworker, Sacellum Godspeaker) — a root any-number
@@ -4194,7 +4526,13 @@ fn usable_mana_ability_net(
             super::quantity::resolve_quantity_with_targets(state, count, &resolved).max(0) as u32
         }
     } else {
-        let sizing = largest_sizing_resolution(state, ability, object_id, controller);
+        // CR 107.3a + CR 601.2g: the window's upper bound sizes an "Add X mana"
+        // ability at the largest X its cost lets the player announce (Calciform
+        // Pools' storage counters, Chicago Loop's speed).
+        let announced_x = (capacity_use == CapacityUse::ActivationWindow)
+            .then(|| mana_abilities::largest_announceable_x(state, controller, object_id, ability))
+            .flatten();
+        let sizing = largest_sizing_resolution(state, ability, object_id, controller, announced_x);
         if capacity_use == CapacityUse::XCeiling
             && sizing.as_ref().is_some_and(|(resolved, _)| {
                 activation_amount_depends_on_color(state, produced, resolved)
@@ -4223,8 +4561,19 @@ fn usable_mana_ability_net(
     // vanishingly rare in real Magic; if one is added the
     // sub-cost color domain should be threaded through here
     // rather than collapsed to `mana_value`.
-    let activation_cost =
-        mana_abilities::mana_sub_cost_of(&ability.cost).map_or(0, |cost| cost.mana_value());
+    //
+    // For the activation window capacity check (CR 601.2g), we use a
+    // conservative upper bound that does NOT subtract mana sub-costs.
+    // Conversion abilities like Manaforge Cinder ("{1}: Add {B} or {R}")
+    // have a mana sub-cost but can pay it from the pool the window builds
+    // (e.g., Ashnod's Altar's {C}{C}). Subtracting the sub-cost here
+    // would give zero net capacity and incorrectly refuse the window.
+    // The witness search will correctly model the sub-cost payment.
+    let activation_cost = if capacity_use == CapacityUse::ActivationWindow {
+        0
+    } else {
+        mana_abilities::mana_sub_cost_of(&ability.cost).map_or(0, |cost| cost.mana_value())
+    };
     Some(gross.saturating_sub(activation_cost))
 }
 
@@ -4331,10 +4680,7 @@ fn auto_tap_excludes_shape(
     object_id: ObjectId,
     ability: &AbilityDefinition,
 ) -> bool {
-    let payer_chooses_at_resolution = reveal_then_mana_shape(ability).is_some()
-        || crate::types::ability::inline_mana_preamble(ability).is_some()
-        || crate::types::ability::chosen_player_mana_production(ability).is_some();
-    payer_chooses_at_resolution
+    payer_chooses_at_resolution(ability)
         || !((has_tap_component(&ability.cost)
             && !mana_abilities::cost_requires_object_choice(state, controller, object_id, ability))
             || has_unambiguous_self_sacrifice_component(&ability.cost))
@@ -4753,6 +5099,7 @@ pub(super) fn auto_tap_may_underuse_mana_ability(
         payment_context,
         CapacityUse::Castability,
         None,
+        |_| true,
     );
     let Some(&(_, this_adds)) = usable.iter().find(|(index, _)| *index == idx) else {
         return false;
@@ -4760,6 +5107,354 @@ pub(super) fn auto_tap_may_underuse_mana_ability(
     usable.iter().any(|&(other, adds)| {
         other != idx && (adds != this_adds || !has_tap_component(&abilities[other].cost))
     })
+}
+
+/// CR 117.1d + CR 601.2g: every mana ability the player could activate during a
+/// payment window's opportunity, whether or not its own cost is payable on
+/// `state` itself: an earlier activation of the window can pay for it (Manaforge
+/// Cinder's "{1}: Add {B} or {R}" after Ashnod's Altar's {C}{C}). Readiness is
+/// decided per board by [`player_choice_mana_ability_passes_screen`].
+pub(crate) fn player_choice_mana_abilities_for_payment<'a>(
+    state: &'a GameState,
+    controller: PlayerId,
+) -> impl Iterator<Item = (ObjectId, usize)> + 'a {
+    state.battlefield.iter().flat_map(move |&object_id| {
+        let obj = state
+            .objects
+            .get(&object_id)
+            .filter(|obj| obj.zone == Zone::Battlefield && obj.controller == controller);
+        obj.into_iter().flat_map(move |obj| {
+            obj.abilities
+                .iter()
+                .enumerate()
+                .filter(|(_, ability)| player_choice_mana_ability_shape(ability))
+                .map(move |(idx, _)| (object_id, idx))
+        })
+    })
+}
+
+/// CR 117.1d + CR 605.3a: the mana abilities a payment window can offer at all.
+/// Choice-free tap-cost and unambiguous self-sacrifice abilities (Sol Ring,
+/// Wastes, Gold, Treasure) are already covered by the tap path, so they are
+/// not window candidates. A tap ability whose cost has no object-choosing
+/// component is judged by its shape, so no board the window reaches makes it
+/// one, and a battlefield of such producers costs the window's search nothing.
+fn player_choice_mana_ability_shape(ability: &AbilityDefinition) -> bool {
+    ability.kind == AbilityKind::Activated
+        && mana_abilities::is_mana_ability(ability)
+        && (payer_chooses_at_resolution(ability)
+            || (!has_unambiguous_self_sacrifice_component(&ability.cost)
+                && !(has_tap_component(&ability.cost)
+                    && !ability
+                        .cost
+                        .as_ref()
+                        .is_some_and(mana_abilities::cost_may_require_object_choice))))
+}
+
+/// CR 107.1c + CR 605.3a: a mana ability whose payer makes a choice when it
+/// resolves, so the automatic payer never activates it even when its cost is a
+/// plain {T}: a reveal-then-mana ability (Metalworker's "Reveal any number of
+/// artifact cards in your hand") or mana that follows an inline preamble
+/// (Empowered Autogenerator's counter and colour) or that a chosen player adds
+/// (Victory Chimes). It is always a player-choice payment candidate.
+fn payer_chooses_at_resolution(ability: &AbilityDefinition) -> bool {
+    reveal_then_mana_shape(ability).is_some()
+        || crate::types::ability::inline_mana_preamble(ability).is_some()
+        || crate::types::ability::chosen_player_mana_production(ability).is_some()
+}
+
+/// CR 605.3a + CR 117.1d: whether one candidate of
+/// [`player_choice_mana_abilities_for_payment`] is ready as far as that shows
+/// without a legality simulation — the candidate's shape, its source's readiness (a tapped source
+/// can't pay a {T} cost, CR 107.5 + CR 118.3), its activation restrictions and
+/// condition, and its cost's non-mana legs. Its own mana cost is left to the
+/// activation (CR 601.2g), as no verdict here clones the board or auto-taps. A
+/// candidate that fails it is not ready, so a caller that bounds its
+/// simulations need not spend one on it; one that passes it may still fail
+/// when activated, which a bounded caller pays for as a simulation.
+///
+/// We do NOT check the mana ability's output restrictions (CR 106.6 spend
+/// restrictions) here. Those restrictions are evaluated later in the witness
+/// search when mana is actually spent (via pool_composition and
+/// mana_unit_permits_payment_context), using the correct intermediate payment
+/// context for each spend. This allows mana abilities like Grand Architect
+/// (restricted to artifact spells/abilities) to be activated in the window even
+/// when the final activation is not an artifact ability.
+pub(crate) fn player_choice_mana_ability_passes_screen(
+    state: &GameState,
+    controller: PlayerId,
+    object_id: ObjectId,
+    idx: usize,
+    ability: &AbilityDefinition,
+    gates: &mana_abilities::ManaActivationGates,
+) -> bool {
+    if !player_choice_mana_ability_shape(ability) {
+        return false;
+    }
+    // A tap cost that chooses an object (CR 605.3a) belongs here with the
+    // ambiguous non-tap costs (KCI's "Sacrifice an artifact", discard,
+    // pay-life); a choice-free tap ability pays through the tap path, unless
+    // its payer chooses at resolution (Metalworker's reveal, CR 107.1c).
+    if !payer_chooses_at_resolution(ability)
+        && has_tap_component(&ability.cost)
+        && !mana_abilities::cost_requires_object_choice(state, controller, object_id, ability)
+    {
+        return false;
+    }
+    window_mana_ability_passes_screen(state, controller, object_id, idx, ability, gates)
+}
+
+/// CR 605.3a + CR 107.5 + CR 118.3: the readiness checks of
+/// [`player_choice_mana_ability_passes_screen`] that hold for any mana ability
+/// a payment window activates, whatever its cost's shape: its source's
+/// readiness (a tapped source can't pay a {T} cost), its activation
+/// restrictions and condition, and its cost's non-mana legs, decided without a
+/// legality simulation.
+pub(crate) fn window_mana_ability_passes_screen(
+    state: &GameState,
+    controller: PlayerId,
+    object_id: ObjectId,
+    idx: usize,
+    ability: &AbilityDefinition,
+    gates: &mana_abilities::ManaActivationGates,
+) -> bool {
+    if !is_payment_mana_ability(ability) {
+        return false;
+    }
+    // CR 107.5 + CR 118.3: a tapped source can't pay a {T} cost, so it is
+    // refused before any of its cost's choices are gathered.
+    if has_tap_component(&ability.cost)
+        && state.objects.get(&object_id).is_none_or(|obj| obj.tapped)
+    {
+        return false;
+    }
+    if !mana_abilities::mana_ability_ready_without_simulation_gated(
+        state,
+        controller,
+        object_id,
+        idx,
+        ability,
+        ManaPayabilityMode::Planning,
+        gates,
+    ) {
+        return false;
+    }
+    if !activation_condition_satisfied(state, controller, object_id, idx, ability) {
+        return false;
+    }
+    payment_production_restrictions(ability).is_some()
+}
+
+/// CR 601.2g + CR 605.3a + CR 118.10: the choice-free mana abilities — those
+/// the automatic payer activates itself, which
+/// [`player_choice_mana_abilities_for_payment`] leaves out — whose source the
+/// cost of one of `candidates` can take off the battlefield (Ashnod's Altar's
+/// "Sacrifice a creature" can take Deathbloom Ritualist). The automatic payer
+/// runs after the window, when such a source may be gone, so its mana counts
+/// only when the window activates it before its source pays that cost.
+pub(crate) fn window_consumable_mana_abilities(
+    state: &GameState,
+    controller: PlayerId,
+    candidates: &[(ObjectId, usize)],
+) -> Vec<(ObjectId, usize)> {
+    let mut consumable: std::collections::HashSet<ObjectId> = std::collections::HashSet::new();
+    for &(object_id, index) in candidates {
+        let Some(ability) = state
+            .objects
+            .get(&object_id)
+            .and_then(|obj| obj.abilities.get(index))
+        else {
+            continue;
+        };
+        let sacrificed =
+            mana_abilities::sacrifice_cost_choice(state, controller, object_id, ability)
+                .map(|(_, objects)| objects);
+        let exiled = mana_abilities::exile_cost_choice(state, controller, object_id, ability)
+            .filter(|(_, zone, _)| *zone == Zone::Battlefield)
+            .map(|(_, _, objects)| objects);
+        consumable.extend(sacrificed.into_iter().chain(exiled).flatten());
+    }
+    state
+        .battlefield
+        .iter()
+        .filter(|id| consumable.contains(id))
+        .filter_map(|id| Some((*id, state.objects.get(id)?)))
+        .filter(|(_, obj)| obj.controller == controller)
+        .flat_map(|(object_id, obj)| {
+            obj.abilities
+                .iter()
+                .enumerate()
+                .filter(|(_, ability)| {
+                    is_payment_mana_ability(ability) && !player_choice_mana_ability_shape(ability)
+                })
+                .map(move |(idx, _)| (object_id, idx))
+        })
+        .collect()
+}
+
+/// CR 601.2g: how far the board a payment window opens on bounds the mana it
+/// could make ([`window_mana_bound`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum WindowManaBound {
+    /// The player controls no mana ability only a window could activate.
+    NoWindowProducer,
+    /// Some mana ability can make more than the opening board shows, so only
+    /// activating it tells.
+    Unbounded,
+    /// The opening board bounds it: the permanents with a mana ability, each to
+    /// be sized ([`mana_capacity_matching`]).
+    OpeningBoard(Vec<ObjectId>),
+}
+
+/// CR 605.3a + CR 106.6 + CR 107.6: whether the board a payment window opens on
+/// bounds the mana `controller` could make in it, read in one pass that copies
+/// no board. It does unless one of the mana abilities
+///
+/// * converts mana (Manaforge Cinder's "{1}: Add {B} or {R}." turns floating
+///   mana the activation may not spend into mana it may, once per activation);
+/// * has an untap-symbol cost (Pili-Pala's "{2}, {Q}"), paid again each time
+///   another ability taps its source (Grand Architect);
+/// * has a cost that sacrifices, exiles or discards, which can remove a static
+///   that blocks another producer (Phyrexian Tower sacrificing Collector Ouphe
+///   unlocks Sol Ring in the same window); or
+/// * adds an amount that is read as it resolves ([`mana_amount_reads_board`]).
+///
+/// One whose own cost is not payable yet counts too: the window's earlier
+/// activations can pay for it.
+pub(crate) fn window_mana_bound(state: &GameState, controller: PlayerId) -> WindowManaBound {
+    let mut window_producer = false;
+    let mut unbounded = false;
+    let mut producers = Vec::new();
+    for &object_id in &state.battlefield {
+        let Some(obj) = state
+            .objects
+            .get(&object_id)
+            .filter(|obj| obj.zone == Zone::Battlefield && obj.controller == controller)
+        else {
+            continue;
+        };
+        let mut produces = false;
+        for ability in obj.abilities.iter() {
+            if player_choice_mana_ability_shape(ability) {
+                window_producer = true;
+                unbounded |= mana_abilities::mana_sub_cost_of(&ability.cost).is_some()
+                    || cost_has_component(&ability.cost, |component| {
+                        matches!(
+                            component,
+                            AbilityCost::Untap
+                                | AbilityCost::Sacrifice(_)
+                                | AbilityCost::Exile { .. }
+                                | AbilityCost::Discard { .. }
+                        )
+                    });
+            }
+            if is_payment_mana_ability(ability) {
+                produces = true;
+                unbounded |= mana_amount_reads_board(state, controller, object_id, ability);
+            }
+        }
+        if produces {
+            producers.push(object_id);
+        }
+    }
+    match (window_producer, unbounded) {
+        (false, _) => WindowManaBound::NoWindowProducer,
+        (true, true) => WindowManaBound::Unbounded,
+        (true, false) => WindowManaBound::OpeningBoard(producers),
+    }
+}
+
+/// CR 601.2g + CR 605.3a: whether some mana ability only a payment window could
+/// activate ([`player_choice_mana_abilities_for_payment`]) is ready on `state`,
+/// so a window has a first activation. Judged by the window's own screen, which
+/// copies no board; one that is ready here may still fail when activated.
+pub(crate) fn has_ready_window_mana_ability(state: &GameState, controller: PlayerId) -> bool {
+    let gates = mana_abilities::ManaActivationGates::compute(state);
+    player_choice_mana_abilities_for_payment(state, controller).any(|(object_id, idx)| {
+        state
+            .objects
+            .get(&object_id)
+            .and_then(|obj| obj.abilities.get(idx))
+            .is_some_and(|ability| {
+                player_choice_mana_ability_passes_screen(
+                    state, controller, object_id, idx, ability, &gates,
+                )
+            })
+    })
+}
+
+/// CR 601.2g + CR 605.3b: whether one mana ability adds an amount that is read
+/// as it resolves, which the window's own activations can change: Deathbloom
+/// Ritualist's "{T}: Add X mana of any one color, where X is the number of
+/// creature cards in your graveyard" adds more once Ashnod's Altar has
+/// sacrificed a creature. A capacity read now is then no bound on the window. An
+/// amount the ability's cost announces (Calciform Pools' "Remove X storage
+/// counters") is sized by the largest announceable X.
+fn mana_amount_reads_board(
+    state: &GameState,
+    controller: PlayerId,
+    object_id: ObjectId,
+    ability: &AbilityDefinition,
+) -> bool {
+    // CR 608.2c: an instruction before the mana sets its amount (Empowered
+    // Autogenerator's charge counter, Metalworker's reveal), so the amount is
+    // known only on a board where that instruction has been performed.
+    if crate::types::ability::inline_mana_preamble(ability).is_some()
+        || reveal_then_mana_shape(ability).is_some()
+    {
+        return true;
+    }
+    let Effect::Mana { produced, .. } = &*ability.effect else {
+        return false;
+    };
+    // CR 106.1: one mana of each distinct color among some permanents.
+    if matches!(
+        produced,
+        ManaProduction::DistinctColorsAmongPermanents { .. }
+    ) {
+        return true;
+    }
+    let mut counted = false;
+    produced.for_each_quantity_expr(&mut |quantity| {
+        counted |= !matches!(quantity, QuantityExpr::Fixed { .. });
+    });
+    counted
+        && mana_abilities::largest_announceable_x(state, controller, object_id, ability).is_none()
+}
+
+/// CR 601.2g + CR 605.3b: the choice-free mana abilities of `controller`'s
+/// permanents whose amount is read from the board. The automatic payer can
+/// activate them, but their amount is only provisional until they resolve
+/// (CR 605.3b), so the window must schedule them before the board they count
+/// changes: Gaea's Cradle's "Add {G} for each creature you control" adds one
+/// mana for a creature Ashnod's Altar later sacrifices only if it is tapped
+/// first, although the Cradle itself stays on the battlefield.
+pub(crate) fn window_board_sized_mana_abilities(
+    state: &GameState,
+    controller: PlayerId,
+) -> Vec<(ObjectId, usize)> {
+    state
+        .battlefield
+        .iter()
+        .filter_map(|&object_id| {
+            let obj = state
+                .objects
+                .get(&object_id)
+                .filter(|obj| obj.zone == Zone::Battlefield && obj.controller == controller)?;
+            Some(
+                obj.abilities
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, ability)| {
+                        is_payment_mana_ability(ability)
+                            && !player_choice_mana_ability_shape(ability)
+                            && mana_amount_reads_board(state, controller, object_id, ability)
+                    })
+                    .map(move |(idx, _)| (object_id, idx)),
+            )
+        })
+        .flatten()
+        .collect()
 }
 
 /// CR 117.1d + CR 601.2g: One activation's producible mana shape for the
@@ -5910,6 +6605,13 @@ fn record_echo_option_work(work: &mut (usize, usize), event: EchoOptionWork) {
 /// Single authority shared by `scan_mana_abilities` (which builds per-color
 /// `ManaSourceOption` rows) and `max_mana_yield` so the two never diverge on
 /// which abilities count as mana sources.
+///
+/// A cost that collects evidence is not choice-free: CR 701.59a lets the
+/// player exile any cards whose mana values reach the total, and which cards
+/// go can decide the rest of the payment (CR 118.10: the creature card
+/// Molten-Tail Masticore's own cost exiles can't also be the evidence). The
+/// automatic payer has no such answer, so Cryptex is activated only through
+/// its own prompt, as every other object-choosing mana cost is.
 fn is_active_tap_mana_ability(
     state: &GameState,
     object_id: ObjectId,
@@ -5926,6 +6628,14 @@ fn is_active_tap_mana_ability(
         return false;
     }
     if !has_tap_component(&ability.cost) && !has_unambiguous_self_sacrifice_component(&ability.cost)
+    {
+        return false;
+    }
+    if ability
+        .cost
+        .as_ref()
+        .and_then(mana_abilities::collect_evidence_cost_amount)
+        .is_some()
     {
         return false;
     }
@@ -10185,7 +10895,7 @@ mod paid_object_label_tests {
             "CR 106.7: sizing snapshot carries the selected land's types"
         );
         assert_eq!(
-            largest_sizing_resolution(runner.state(), &ability, benthic, P0)
+            largest_sizing_resolution(runner.state(), &ability, benthic, P0, None)
                 .map(|(_, gross)| gross),
             Some(1)
         );
@@ -10197,7 +10907,7 @@ mod paid_object_label_tests {
             sizing_resolutions(runner.state(), &ability, benthic, P0).is_empty(),
             "no eligible opponent tapped land => no bound candidate resolution"
         );
-        assert!(largest_sizing_resolution(runner.state(), &ability, benthic, P0).is_none());
+        assert!(largest_sizing_resolution(runner.state(), &ability, benthic, P0, None).is_none());
         assert_eq!(feasible_mana_capacity(runner.state(), benthic, P0, None), 0);
     }
 

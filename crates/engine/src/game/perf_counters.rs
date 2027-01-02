@@ -485,6 +485,76 @@ pub struct PriorTargetBindingCounters {
     pub selection_bindings: u64,
 }
 
+/// Test-only counters for the CR 601.2g mana-ability-window work a manual
+/// activation offer does (`casting::WindowWork`). Each charged unit is counted
+/// under its kind once the snapshot budget accepted it; `refusals` counts the
+/// charges a spent snapshot turned away, before their work ran. Together the
+/// charged kinds are the work the per-snapshot budget bounds. Kept out of
+/// [`PerfCounterSnapshot`] for the same reason as the counter sets above: that
+/// struct's serialized field set powers the AI performance baseline.
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WindowWitnessSearchCounters {
+    /// Whole-state clones the witness built.
+    pub boards: u64,
+    /// Payability dry runs on reached boards.
+    pub probes: u64,
+    /// Pre-search capacity screens (`casting::activation_window_mana_may_suffice`),
+    /// one per manual route judged, whether it then searches or is refused.
+    pub prechecks: u64,
+    /// Offer screens for a producer the window could activate.
+    pub offer_screens: u64,
+    /// Setup passes over the board before a search starts.
+    pub setup_passes: u64,
+    /// Readiness passes over a reached board's candidates.
+    pub readiness_passes: u64,
+    /// Revisit checks of reached boards.
+    pub revisit_checks: u64,
+    /// Prompts whose answers were prepared before the first was tried.
+    pub answer_setups: u64,
+    /// Times a prompt's choices were really grouped
+    /// (`casting::interchangeable_choice_groups`). Not separately charged: each
+    /// is covered by its prompt's answer setup.
+    pub choice_groupings: u64,
+    /// Reached boards normalized because a revisit check could not tell them
+    /// apart by their key.
+    pub normalizations: u64,
+    /// Passes and producers sized for the capacity screens' shared supply.
+    pub producer_sizings: u64,
+    /// Candidates a readiness pass screened and refused (not separately
+    /// charged: each is covered by its board's readiness pass).
+    pub screens_refused: u64,
+    /// Charges a spent snapshot refused.
+    pub refusals: u64,
+    /// Nested snapshot scopes (a candidate batch's validation) opened when
+    /// the enclosing snapshot's budget was already spent.
+    pub scopes_opened_spent: u64,
+    /// Whole-position identity passes, counted where they are made
+    /// (`casting::window_board_key`). Not charged, since the identity finds the
+    /// budget: one per outermost snapshot scope, never one per offer or lookup.
+    pub identity_passes: u64,
+    /// The whole-state copies that window work really made and the snapshot's
+    /// copy budget paid for, wherever in the engine they were made.
+    pub copies: u64,
+}
+
+#[cfg(feature = "test-support")]
+impl WindowWitnessSearchCounters {
+    /// Every charged unit, of every kind.
+    pub fn charged(&self) -> u64 {
+        self.boards
+            + self.probes
+            + self.prechecks
+            + self.offer_screens
+            + self.setup_passes
+            + self.readiness_passes
+            + self.revisit_checks
+            + self.answer_setups
+            + self.normalizations
+            + self.producer_sizings
+    }
+}
+
 /// Test-only counter for the CR 704.5a life-crossing read in `analysis::resource::PeriodicDelta`:
 /// how many repetitions' life charges were computed, by the one closure every reader of those
 /// charges goes through. It pins that an offer's work does not grow with a life total. Kept out of
@@ -1066,6 +1136,27 @@ thread_local! {
         Cell::new(PriorTargetBindingCounters {
             static_union_enumerations: 0,
             selection_bindings: 0,
+        })
+    };
+    #[cfg(feature = "test-support")]
+    static WINDOW_WITNESS_SEARCH_COUNTERS: Cell<WindowWitnessSearchCounters> = const {
+        Cell::new(WindowWitnessSearchCounters {
+            boards: 0,
+            probes: 0,
+            prechecks: 0,
+            offer_screens: 0,
+            setup_passes: 0,
+            readiness_passes: 0,
+            revisit_checks: 0,
+            answer_setups: 0,
+            choice_groupings: 0,
+            normalizations: 0,
+            producer_sizings: 0,
+            screens_refused: 0,
+            refusals: 0,
+            scopes_opened_spent: 0,
+            identity_passes: 0,
+            copies: 0,
         })
     };
     #[cfg(feature = "test-support")]
@@ -1783,6 +1874,76 @@ pub fn reset_targeted_offer_witness_counters() {
         .with(|counters| counters.set(TargetedOfferWitnessCounters::default()));
 }
 
+#[cfg(feature = "test-support")]
+fn with_window_witness(f: impl FnOnce(&mut WindowWitnessSearchCounters)) {
+    WINDOW_WITNESS_SEARCH_COUNTERS.with(|cell| {
+        let mut counters = cell.get();
+        f(&mut counters);
+        cell.set(counters);
+    });
+}
+
+/// CR 601.2g: one charge of mana-window work: counted under its kind when the
+/// snapshot accepted it, as a refusal when a spent snapshot turned it away.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_window_witness_work(work: crate::game::casting::WindowWork, charged: bool) {
+    use crate::game::casting::WindowWork;
+    with_window_witness(|c| {
+        if !charged {
+            c.refusals += 1;
+            return;
+        }
+        let kind = match work {
+            WindowWork::OfferScreen => &mut c.offer_screens,
+            WindowWork::CapacityScreen => &mut c.prechecks,
+            WindowWork::SetupPass => &mut c.setup_passes,
+            WindowWork::ReadinessPass => &mut c.readiness_passes,
+            WindowWork::RevisitCheck => &mut c.revisit_checks,
+            WindowWork::AnswerSetup => &mut c.answer_setups,
+            WindowWork::Normalization => &mut c.normalizations,
+            WindowWork::ProducerSizing => &mut c.producer_sizings,
+            WindowWork::Board => &mut c.boards,
+            WindowWork::Probe => &mut c.probes,
+        };
+        *kind += 1;
+    });
+}
+
+/// CR 601.2g: one candidate a readiness pass refused.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_window_witness_screen_refused() {
+    with_window_witness(|c| c.screens_refused += 1);
+}
+
+/// CR 601.2g: one prompt's choices grouped.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_window_witness_choice_grouping() {
+    with_window_witness(|c| c.choice_groupings += 1);
+}
+
+/// CR 601.2g: one nested snapshot scope opened on a spent budget.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_window_witness_scope_opened_spent() {
+    with_window_witness(|c| c.scopes_opened_spent += 1);
+}
+
+/// CR 601.2g: `copies` whole-state copies settled against the copy budget.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_window_witness_copies(copies: u64) {
+    with_window_witness(|c| c.copies += copies);
+}
+
+/// CR 601.2g: one pass over the whole position to identify it.
+#[cfg(feature = "test-support")]
+pub(crate) fn record_window_witness_identity_pass() {
+    with_window_witness(|c| c.identity_passes += 1);
+}
+
+#[cfg(feature = "test-support")]
+pub fn window_witness_search_snapshot() -> WindowWitnessSearchCounters {
+    WINDOW_WITNESS_SEARCH_COUNTERS.with(Cell::get)
+}
+
 /// CR 508.1d: one solver target-table build.
 #[cfg(feature = "test-support")]
 pub fn record_attack_solver_target_table_build() {
@@ -2347,6 +2508,9 @@ pub fn reset() {
         .with(|counters| counters.set(HomogeneousTargetWalkCacheCounters::default()));
     #[cfg(feature = "test-support")]
     reset_prior_target_binding_counters();
+    #[cfg(feature = "test-support")]
+    WINDOW_WITNESS_SEARCH_COUNTERS
+        .with(|counters| counters.set(WindowWitnessSearchCounters::default()));
     #[cfg(feature = "test-support")]
     reset_declared_life_charge_counters();
     #[cfg(feature = "test-support")]

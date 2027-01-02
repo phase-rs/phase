@@ -16155,6 +16155,22 @@ pub(crate) enum UnaskedManaTail {
     /// CR 706.6 + CR 616.1: a search on a copy of the game. Equal tied rolls are settled,
     /// and replacement orders are answered on the copy.
     Search,
+    /// CR 601.2g + CR 605.3a: as [`Self::Search`], by the search of one payment window
+    /// (`casting::mana_ability_window_mana_witness`). It activates every mana ability of the
+    /// window itself, one at a time, and drops the copy of one that can't be completed. So on
+    /// its copies a mana ability whose own mana can't be paid opens no window of its own, and
+    /// one that can't be completed isn't reversed.
+    PaymentWindowSearch,
+}
+
+impl UnaskedManaTail {
+    /// Whether the instructions are followed on a search's copy of the game.
+    pub(crate) fn on_search_copy(self) -> bool {
+        match self {
+            Self::AutomaticPayment => false,
+            Self::Search | Self::PaymentWindowSearch => true,
+        }
+    }
 }
 
 /// CR 605.3b + CR 616.1: Re-entry ownership for a costed parent mana ability.
@@ -40095,6 +40111,19 @@ macro_rules! refresh_pre_entry_context_field {
     };
 }
 
+thread_local! {
+    /// How many [`GameState`] copies this thread has made ([`state_copies_made`]).
+    static STATE_COPIES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of [`GameState`] copies this thread has made, for a budget that
+/// bounds the copies its work really makes, however deep in the rules code they
+/// are made (`game::casting`'s mana-ability-window budget). Only differences
+/// between two reads mean anything.
+pub(crate) fn state_copies_made() -> u64 {
+    STATE_COPIES.with(std::cell::Cell::get)
+}
+
 /// Declares the runtime state and its private serde-only raw mirror from one
 /// field list. Keeping the field declaration single-sourced makes persistence
 /// ingress exhaustive whenever `GameState` evolves.
@@ -40107,7 +40136,6 @@ macro_rules! declare_game_state {
     ) => {
         #[derive(Debug, Serialize)]
         #[serde(remote = "Self")]
-        #[cfg_attr(not(feature = "test-support"), derive(Clone))]
         pub struct GameState {
             $(
                 $(#[$attribute])*
@@ -40115,7 +40143,6 @@ macro_rules! declare_game_state {
             )*
         }
 
-        #[cfg(feature = "test-support")]
         impl Clone for GameState {
             fn clone(&self) -> Self {
                 let copy = Self {
@@ -40123,10 +40150,14 @@ macro_rules! declare_game_state {
                         $field: self.$field.clone(),
                     )*
                 };
-                crate::game::perf_counters::record_state_copy();
-                crate::game::perf_counters::record_history_map_entries_unshared(
-                    history_map_entries_unshared(self, &copy),
-                );
+                STATE_COPIES.with(|copies| copies.set(copies.get().wrapping_add(1)));
+                #[cfg(feature = "test-support")]
+                {
+                    crate::game::perf_counters::record_state_copy();
+                    crate::game::perf_counters::record_history_map_entries_unshared(
+                        history_map_entries_unshared(self, &copy),
+                    );
+                }
                 copy
             }
         }
@@ -40450,6 +40481,12 @@ declare_game_state! {
     /// Never serialized or compared.
     #[serde(skip)]
     pub(crate) exile_window_memo: crate::game::exile_window_memo::ExileWindowMemo,
+    /// CR 601.2g + CR 118.3: the shared board-revision memo the manual
+    /// mana-window witness reuses across a refresh, so repeated legal-actions
+    /// and block-reason read-outs on the same board charge one work budget
+    /// instead of one each. Never serialized or compared.
+    #[serde(skip)]
+    pub(crate) manual_window_cache: crate::game::casting::ManualWindowBoardCache,
     /// CR 111.1 + CR 603.6a: the tokens the copy-token resolution being drained
     /// inline has already created, which enter in one event with the token it is
     /// creating now (`token_copy::publish_committed_copy_tokens`). `None` outside
@@ -54800,6 +54837,7 @@ impl GameState {
             active_departure_combat: None,
             pre_entry_board_cache: Default::default(),
             exile_window_memo: Default::default(),
+            manual_window_cache: Default::default(),
             cached_attack_target_support: None,
             active_copy_token_resolution_tokens: None,
             active_casting_permission_index: None,
@@ -59775,6 +59813,8 @@ impl GameState {
             // Synchronous-window `ObjectId` lists, never serialized and never compared.
             active_simultaneous_entrants: _,
             active_departure_combat: _,
+            // CR 601.2g: the shared mana-window memo, never serialized and never compared.
+            manual_window_cache: _,
             pre_entry_board_cache: _,
             exile_window_memo: _,
             cached_attack_target_support: _,
@@ -61260,6 +61300,8 @@ fn _gamestate_partition_is_total(s: &GameState) {
         action_prompt_node: _,
         active_simultaneous_entrants: _,
         active_departure_combat: _,
+        // CR 601.2g: the shared mana-window memo, never serialized and never compared.
+        manual_window_cache: _,
         pre_entry_board_cache: _,
         exile_window_memo: _,
         cached_attack_target_support: _,

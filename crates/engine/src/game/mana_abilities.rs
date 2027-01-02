@@ -2579,6 +2579,67 @@ pub fn handle_discard_for_mana_ability(
     continue_mana_ability_activation(state, updated, events)
 }
 
+/// CR 117.1 + CR 118.3 + CR 605.3b: Answer a mana ability's cost-choice prompt
+/// (`WaitingFor::PayCost` resumed by `CostResume::ManaAbility`) with `chosen`.
+/// The single dispatch for the player's answer and for a witness board that
+/// activates a mana ability on the player's behalf.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_mana_ability_cost_selection(
+    state: &mut GameState,
+    kind: &PayCostKind,
+    min_count: usize,
+    count: usize,
+    choices: &[ObjectId],
+    pending: &PendingManaAbility,
+    chosen: &[ObjectId],
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    match kind {
+        // CR 605.1a: the aggregate form never resumes a mana ability;
+        // fixed-count and X-sentinel forms both do.
+        PayCostKind::TapCreatures { mode, direction } => handle_tap_creatures_for_mana_ability(
+            state, min_count, count, *mode, *direction, choices, pending, chosen, events,
+        ),
+        PayCostKind::Discard => {
+            handle_discard_for_mana_ability(state, count, choices, pending, chosen, events)
+        }
+        PayCostKind::ExileFromManaZone { .. } => {
+            handle_exile_for_mana_ability(state, count, choices, pending, chosen, events)
+        }
+        PayCostKind::Sacrifice => {
+            handle_sacrifice_for_mana_ability(state, count, choices, pending, chosen, events)
+        }
+        // ReturnToHand, Reveal, ExileFromZone, PutIntoLibrary (CR 605.1a: a
+        // mana ability's cost can't move a card to a library), RemoveCounter,
+        // PutCounters, and Behold do not have mana-ability cost handlers wired
+        // today. If a future mana ability uses one of these CR-valid cost
+        // shapes, add the corresponding mana-ability handler instead of
+        // routing it through the spell pipeline.
+        PayCostKind::ReturnToHand
+        | PayCostKind::Reveal { shared_quality: _ }
+        | PayCostKind::ExileFromZone { .. }
+        | PayCostKind::PutIntoLibrary { .. }
+        | PayCostKind::PutCounters { .. }
+        | PayCostKind::ExileMaterials { .. }
+        | PayCostKind::ExilePermanent { .. }
+        | PayCostKind::ExileAggregate { .. }
+        | PayCostKind::RemoveCounter { .. }
+        // CR 701.3d: an unattach-from cost is only ever surfaced via
+        // `CostResume::Spell` (targeted activation), never as a mana
+        // ability — unreachable here.
+        | PayCostKind::UnattachFrom { .. }
+        | PayCostKind::Behold { .. } => {
+            debug_assert!(
+                !matches!(kind, PayCostKind::UnattachFrom { .. }),
+                "UnattachFrom cost cannot resume a mana ability",
+            );
+            Err(EngineError::InvalidAction(
+                "Cost kind cannot resume a mana ability".into(),
+            ))
+        }
+    }
+}
+
 #[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -3139,6 +3200,42 @@ fn mana_ability_announces_x(cost: &Option<AbilityCost>) -> bool {
     cost.as_ref().is_some_and(any_announced_x_leg)
 }
 
+/// CR 107.3a + CR 118.3: an upper bound on the X `player` could announce for
+/// `ability` of `source_id` now: its current speed for "Pay X speed" (CR
+/// 702.179f: Chicago Loop), and the source's counters of each type a literal
+/// "Remove X ... counters" leg removes (Calciform Pools' storage counters).
+/// `None` when no leg bounds X — no X at all, or only an `{X}` mana leg, which
+/// spends as much mana as the X it announces.
+#[expect(clippy::disallowed_methods, reason = "mana capacity search")]
+pub(crate) fn largest_announceable_x(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability: &AbilityDefinition,
+) -> Option<u32> {
+    let cost = ability.cost.as_ref()?;
+    let mut legs = Vec::new();
+    append_mana_ability_cost_component_refs(cost, &mut legs);
+    legs.into_iter()
+        .filter_map(|leg| match leg {
+            AbilityCost::PaySpeed { .. } if announced_x_leg(leg).is_some() => {
+                Some(super::speed::effective_speed(state, player) as u32)
+            }
+            AbilityCost::RemoveCounter {
+                count: REMOVE_COUNTER_COST_X,
+                counter_type,
+                target: None,
+                ..
+            } => Some(removable_counter_count_for_mana_cost(
+                state,
+                source_id,
+                counter_type,
+            )),
+            _ => None,
+        })
+        .min()
+}
+
 /// CR 107.1c + CR 107.3a: whether the player chooses an amount for this mana
 /// ability's cost: an announced X, or how many counters to remove from its source.
 pub(super) fn mana_ability_cost_amount_is_chosen(cost: &Option<AbilityCost>) -> bool {
@@ -3589,13 +3686,18 @@ pub(super) fn advance_mana_ability_activation(
                 {
                     // CR 605.3a + CR 117.1d + CR 601.2g via CR 602.2b: the player
                     // may activate other mana abilities to pay this one's mana
-                    // cost; the window opens only when such an ability exists.
-                    if !super::mana_sources::has_activatable_player_choice_mana_ability_for_payment(
-                        state,
-                        pending.player,
-                        Some(pending.source_id),
-                        Some(&activation_ctx),
-                    ) {
+                    // cost; the window opens only when such an ability exists. A
+                    // payment window's search activates those itself first, so on
+                    // its copy the ability is just not payable yet, and asking
+                    // whether one exists would copy the board for each producer.
+                    if state.unasked_mana_tail == Some(UnaskedManaTail::PaymentWindowSearch)
+                        || !super::mana_sources::has_activatable_player_choice_mana_ability_for_payment(
+                            state,
+                            pending.player,
+                            Some(pending.source_id),
+                            Some(&activation_ctx),
+                        )
+                    {
                         return Err(EngineError::ActionNotAllowed(
                             "Cannot pay mana cost for mana ability".to_string(),
                         ));
@@ -3825,6 +3927,92 @@ pub(crate) fn mana_ability_cost_components(cost: &AbilityCost) -> Vec<AbilityCos
     let mut remaining = Vec::new();
     append_mana_ability_cost_components(cost, &mut remaining);
     remaining
+}
+
+/// CR 106.1 + CR 605.1a: the colors of mana a mana ability can produce.
+/// Used to prioritize candidates that produce needed colors during the
+/// CR 601.2g window search. Returns an empty slice for abilities with
+/// variable output (X, choices) or unknown output.
+pub(crate) fn mana_ability_output_colors(def: &AbilityDefinition) -> Vec<ManaType> {
+    // The ability definition has a single effect (for mana abilities).
+    // Look for Effect::Mana with its ManaProduction.
+    let effect = &*def.effect;
+    let Effect::Mana { produced, .. } = effect else {
+        return Vec::new();
+    };
+    mana_production_colors(produced)
+}
+
+/// Extract the possible ManaType colors from a ManaProduction.
+/// Returns all colors the production could produce (for choice-based
+/// productions, returns all options). Variable-count productions
+/// (QuantityExpr::Variable) still return their color options.
+fn mana_production_colors(produced: &ManaProduction) -> Vec<ManaType> {
+    use crate::types::mana::ManaType;
+    let mut colors = Vec::new();
+    match produced {
+        ManaProduction::Fixed {
+            colors: mana_colors,
+            ..
+        } => {
+            colors.extend(mana_colors.iter().map(|&c| ManaType::from(c)));
+        }
+        ManaProduction::Colorless { .. } => {
+            colors.push(ManaType::Colorless);
+        }
+        ManaProduction::Mixed {
+            colors: mana_colors,
+            ..
+        } => {
+            colors.push(ManaType::Colorless);
+            colors.extend(mana_colors.iter().map(|&c| ManaType::from(c)));
+        }
+        ManaProduction::AnyOneColor { color_options, .. } => {
+            colors.extend(color_options.iter().map(|&c| ManaType::from(c)));
+        }
+        ManaProduction::AnyCombination { color_options, .. } => {
+            colors.extend(color_options.iter().map(|&c| ManaType::from(c)));
+        }
+        ManaProduction::ChosenColor {
+            fixed_alternative, ..
+        } => {
+            if let Some(c) = fixed_alternative {
+                colors.push(ManaType::from(*c));
+            }
+            // The chosen color is not known at parse time, so we can't include it.
+            // This production will have lower priority, which is fine.
+        }
+        ManaProduction::NotedType { .. } => {
+            // Noted type is dynamic, can't determine at parse time.
+        }
+        ManaProduction::AnyCombinationOfObjectColors { .. } => {
+            // Dynamic based on object's colors.
+        }
+        ManaProduction::AnyProduceableBy { .. } => {
+            // Dynamic based on land's producible types.
+        }
+        ManaProduction::ChoiceAmongExiledColors { .. } => {
+            // Dynamic based on exiled cards.
+        }
+        ManaProduction::ChoiceAmongCombinations { options, .. } => {
+            for combo in options {
+                colors.extend(combo.iter().map(|&c| ManaType::from(c)));
+            }
+        }
+        ManaProduction::AnyInCommandersColorIdentity { .. } => {
+            // Dynamic based on commander's color identity.
+        }
+        ManaProduction::AnyOneColorAmongPermanents { .. } => {
+            // Dynamic based on permanents.
+        }
+        ManaProduction::DistinctColorsAmongPermanents { .. } => {
+            // Dynamic based on permanents.
+        }
+        ManaProduction::TriggerEventManaType => {
+            // Dynamic based on trigger event.
+        }
+    }
+    colors
 }
 
 fn append_mana_ability_cost_components(cost: &AbilityCost, remaining: &mut Vec<AbilityCost>) {
@@ -5316,15 +5504,78 @@ pub(crate) fn resume_settled_mana_frame(
     }
 }
 
+/// CR 107.1c + CR 107.3a: answers a begun mana ability's `PayAmountChoice`
+/// with `amount`, binding it to the cost axis `resource` names, and continues
+/// the activation. The single continuation authority for the live action
+/// handler and the manual window's witness search
+/// (`casting::mana_ability_window_mana_witness`), so both bind the announced
+/// amount the same way. `amount` must already lie in the prompt's range.
+pub(crate) fn handle_mana_ability_pay_amount(
+    state: &mut GameState,
+    pending: &PendingManaAbility,
+    resource: &PayableResource,
+    amount: u32,
+    events: &mut Vec<GameEvent>,
+) -> Result<WaitingFor, EngineError> {
+    let mut pending = pending.clone();
+    match resource {
+        // CR 107.3a + CR 107.3i: for a literal "Remove X counters" mana-ability
+        // cost (Saltcrusted Steppe class), CR 107.3i requires every instance of
+        // X on the object to share the one announced value, so the announced
+        // amount must ALSO bind the "Add X mana" quantity ref, or the mana
+        // production resolves X to 0 despite the counters being removed
+        // successfully. Only the answered leaf that is ITSELF the literal-X
+        // sentinel binds `chosen_x` — `next_chosen_counter_leaf_is_literal_x`
+        // checks the specific leaf this answer completes (by its position in
+        // `chosen_counter_counts`), not just "some Counters prompt was
+        // answered", so a composite cost combining a literal-X leaf with an
+        // unrelated literal "any number of" leaf (CR 107.1c, e.g. Pentad Prism,
+        // which has no `X` in its Oracle text) can't leak the wrong leaf's
+        // amount into X. Each leaf's amount is appended independently rather
+        // than overwriting a single scalar, so a composite cost with more than
+        // one chosen-count leaf keeps them distinct.
+        PayableResource::Counters => {
+            if next_chosen_counter_leaf_is_literal_x(state, &pending) {
+                pending.chosen_x = Some(amount);
+            }
+            pending.chosen_counter_counts.push(amount);
+        }
+        // CR 107.3a + CR 601.2b via CR 602.2b: the announced X of a mana
+        // ability's `Pay X speed` (CR 702.179f) or `{X}` mana leg. The
+        // activation's own cost cursor pays the leg with X concretized; nothing
+        // is deducted here. A mana ability's `{X}` leg announcement is always
+        // `ConcretizeX` (its only minter, `mana_abilities`, writes that
+        // composition).
+        PayableResource::Speed | PayableResource::TapCountX | PayableResource::Mana { .. } => {
+            pending.chosen_x = Some(amount)
+        }
+        other @ (PayableResource::Energy | PayableResource::Life) => {
+            return Err(EngineError::InvalidAction(format!(
+                "Unexpected pay-amount resource {other:?} for mana ability"
+            )));
+        }
+    }
+    continue_mana_ability_activation(state, pending, events)
+}
+
 /// CR 602.2 + CR 734.1: continues a begun mana-ability activation none of whose costs is paid;
 /// one that can no longer be completed is reversed alone, and what it was paying for goes on
 /// (CR 734.2). `EngineError::ActivationReversed` is not reused: it restores the state from before
 /// the submitted action, which would undo a mana ability completed in that action (CR 605.3b).
+///
+/// On a payment window search's copy ([`search_payment_window_on_copy`]) an activation that goes
+/// back to nothing but priority is not reversed: the search drops the copy, so the error is
+/// returned as it is and the position to go back to is never copied.
 pub(super) fn continue_mana_ability_activation(
     state: &mut GameState,
     pending: PendingManaAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    if state.unasked_mana_tail == Some(UnaskedManaTail::PaymentWindowSearch)
+        && matches!(pending.resume, ManaAbilityResume::Priority)
+    {
+        return advance_mana_ability_activation(state, pending, events);
+    }
     let before = state.clone();
     let events_before = events.len();
     let (player, source_id, place) = (pending.player, pending.source_id, pending.chain_place());
@@ -6067,7 +6318,7 @@ fn resolve_mana_ability_sub_chain(
             prompt
         });
     let enclosing_unasked = state.unasked_mana_tail;
-    let on_search_copy = enclosing_unasked == Some(UnaskedManaTail::Search);
+    let on_search_copy = enclosing_unasked.is_some_and(UnaskedManaTail::on_search_copy);
     if !on_search_copy && resolution_mode == ManaAbilityCostResolutionMode::AutoResolved {
         state.unasked_mana_tail = Some(UnaskedManaTail::AutomaticPayment);
     }
@@ -6286,6 +6537,12 @@ impl OtherOuterWork {
 /// further copy from it.
 pub(crate) fn follow_mana_tails_on_copy(copy: &mut GameState) {
     copy.unasked_mana_tail = Some(UnaskedManaTail::Search);
+}
+
+/// CR 601.2g + CR 605.3b: [`follow_mana_tails_on_copy`] for a copy that only the search of a
+/// payment window reads ([`UnaskedManaTail::PaymentWindowSearch`]).
+pub(super) fn search_payment_window_on_copy(copy: &mut GameState) {
+    copy.unasked_mana_tail = Some(UnaskedManaTail::PaymentWindowSearch);
 }
 
 /// CR 605.3b: [`activate_mana_ability`] on a search's copy of the game
@@ -7816,7 +8073,7 @@ pub(crate) fn next_chosen_counter_leaf_is_literal_x(
         == Some(REMOVE_COUNTER_COST_X)
 }
 
-fn removable_counter_count_for_mana_cost(
+pub(super) fn removable_counter_count_for_mana_cost(
     state: &GameState,
     source_id: ObjectId,
     counter_type: &CounterMatch,
@@ -7953,7 +8210,7 @@ fn tap_creature_cost_choice(
     ))
 }
 
-fn discard_cost_choice(
+pub(crate) fn discard_cost_choice(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
@@ -8022,7 +8279,7 @@ fn find_exile_cost(cost: &AbilityCost) -> Option<(u32, Zone, Option<&TargetFilte
 /// CR 117.1 + CR 118.3 + CR 605.3b: Surface eligible objects for a non-self
 /// exile mana ability cost. Library costs are deterministic top-card payment,
 /// not a player choice, so they are prepared separately.
-fn exile_cost_choice(
+pub(crate) fn exile_cost_choice(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
@@ -8145,6 +8402,18 @@ pub(crate) fn cost_requires_object_choice(
             .as_ref()
             .and_then(collect_evidence_cost_amount)
             .is_some()
+}
+
+/// CR 601.2g + CR 605.3a: Whether `cost` has any component that
+/// [`cost_requires_object_choice`] could ask the player to choose objects for,
+/// on any board. Judged on the cost's shape alone, so a mana ability for which
+/// it is `false` asks for no object on any board the payment window reaches.
+pub(crate) fn cost_may_require_object_choice(cost: &AbilityCost) -> bool {
+    super::casting::find_non_self_discard(cost).is_some()
+        || super::casting::find_tap_creatures_cost(cost).is_some()
+        || find_exile_cost(cost).is_some()
+        || super::casting::find_non_self_sacrifice_cost(cost).is_some()
+        || collect_evidence_cost_amount(cost).is_some()
 }
 
 /// CR 118.3 + CR 608.2k + CR 608.2h + CR 106.7: The objects a mana ability's

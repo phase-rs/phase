@@ -24,6 +24,9 @@ pub struct LifePaymentColors(u8);
 impl LifePaymentColors {
     pub const EMPTY: Self = Self(0);
 
+    /// CR 118.3: every mana color, for a cost that may pay life as any color.
+    pub const ALL: Self = Self(u8::MAX);
+
     pub const fn contains(self, c: ManaColor) -> bool {
         self.0 & (1 << c as u8) != 0
     }
