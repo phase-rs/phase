@@ -4744,7 +4744,7 @@ pub(super) fn strip_property_conditional(
 /// gates a chained sub-ability — e.g. Spikeshell Harrier's
 /// "if that opponent's speed is greater than each other player's speed, ...".
 ///
-/// Mirrors the #333 `parse_subject_property_superlative_comparison` grammar but
+/// Mirrors the #333 `parse_subject_property_inequality_form` grammar but
 /// emits an `AbilityCondition::QuantityCheck` for a chained sub-ability rather
 /// than a `StaticCondition`. The LHS reads the parent object target's
 /// controller's property; the RHS aggregates that property over every OTHER
@@ -10756,6 +10756,22 @@ fn try_unrouted_nom_condition_tail(text: &str, ctx: &mut ParseContext) -> Option
         }
     }
 
+    // CR 603.2 + CR 608.2c: "it has the greatest power or is tied for greatest power among
+    // creatures on the battlefield" (Strength-Testing Hammer) tests the object the trigger
+    // event names, unless an earlier instruction declared a nearer one.
+    if ctx.in_trigger && ctx.chain_declared_object_target.is_none() {
+        if let Ok((_, filter)) =
+            all_consuming(nom_condition::parse_it_has_tied_superlative_filter).parse(lower.as_str())
+        {
+            return Some(referent_condition(
+                filter,
+                ReferentTense::Present,
+                ObjectScope::EventSource,
+                None,
+            ));
+        }
+    }
+
     let (rest, condition) = parse_inner_condition(&lower).ok()?;
     if !rest.trim().is_empty() {
         return None;
@@ -12837,6 +12853,49 @@ mod tests {
             strip_suffix_conditional(&targeted, &mut trigger),
             (None, targeted)
         );
+    }
+
+    /// Strength-Testing Hammer's gate. The declined contexts are synthetic (nearest printed
+    /// card: Wretched Banquet, a spell that reads its target through another path).
+    #[test]
+    fn tied_superlative_reads_the_event_object_of_a_trigger() {
+        let text = "it has the greatest power or is tied for greatest power among creatures on the battlefield";
+        let creatures = TypedFilter::creature().properties(vec![FilterProp::InZone {
+            zone: Zone::Battlefield,
+        }]);
+        let mut greatest = creatures.clone();
+        greatest.properties.push(
+            crate::parser::oracle_target::superlative_property_filter_prop(
+                AggregateFunction::Max,
+                ObjectProperty::Power,
+                TargetFilter::Typed(creatures),
+            ),
+        );
+        let trigger = ParseContext {
+            in_trigger: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            try_nom_condition_as_ability_condition(text, &mut trigger.clone()),
+            Some(AbilityCondition::TargetMatchesFilter {
+                filter: TargetFilter::Typed(greatest),
+                use_lki: false,
+                subject_slot: None,
+                subject: ObjectScope::EventSource,
+            })
+        );
+        for mut declined in [
+            ParseContext::default(),
+            ParseContext {
+                chain_declared_object_target: Some(TargetFilter::Typed(TypedFilter::creature())),
+                ..trigger
+            },
+        ] {
+            assert_eq!(
+                try_nom_condition_as_ability_condition(text, &mut declined),
+                None
+            );
+        }
     }
 
     #[test]

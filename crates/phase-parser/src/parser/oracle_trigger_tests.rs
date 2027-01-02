@@ -40032,6 +40032,58 @@ fn trigger_post_effect_its_power_threshold_gates_the_instruction() {
     }
 }
 
+/// SHAPE, CR 608.2c: "it" in the last sentence names the attacking creature. The runtime
+/// tests are in `nested_entry_trigger_event`.
+#[test]
+fn trigger_strength_testing_hammer_ranks_the_attacker_among_creatures() {
+    let def = parse_trigger_line(
+        "Whenever equipped creature attacks, roll a six-sided die. That creature gets +X/+0 until end of turn, where X is the result. Then if it has the greatest power or is tied for greatest power among creatures on the battlefield, draw a card.",
+        "Strength-Testing Hammer",
+    );
+    let roll = def.execute.unwrap();
+    assert!(matches!(*roll.effect, Effect::RollDie { sides: 6, .. }));
+    let pump = roll.sub_ability.unwrap();
+    assert!(matches!(
+        *pump.effect,
+        Effect::Pump {
+            target: TargetFilter::TriggeringSource,
+            ..
+        }
+    ));
+    let draw = pump.sub_ability.unwrap();
+    assert!(matches!(*draw.effect, Effect::Draw { .. }));
+    let creatures = TypedFilter::creature().properties(vec![FilterProp::InZone {
+        zone: Zone::Battlefield,
+    }]);
+    let mut greatest = creatures.clone();
+    greatest.properties.push(FilterProp::PtComparison {
+        stat: PtStat::Power,
+        scope: PtValueScope::Current,
+        comparator: Comparator::EQ,
+        value: QuantityExpr::Ref {
+            qty: QuantityRef::PropertyAggregate(
+                PropertyAggregate::new(
+                    AggregateFunction::Max,
+                    ObjectProperty::Power,
+                    CardTypeSetSource::Objects {
+                        filter: TargetFilter::Typed(creatures),
+                    },
+                )
+                .unwrap(),
+            ),
+        },
+    });
+    assert_eq!(
+        draw.condition,
+        Some(AbilityCondition::TargetMatchesFilter {
+            filter: TargetFilter::Typed(greatest),
+            use_lki: false,
+            subject_slot: None,
+            subject: ObjectScope::EventSource,
+        })
+    );
+}
+
 /// SHAPE, CR 608.2c + CR 608.2k: with no nearer object, "its" in a later sentence
 /// names the entrant. The runtime tests are in `nested_entry_trigger_event`.
 #[test]

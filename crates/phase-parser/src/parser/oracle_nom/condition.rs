@@ -513,12 +513,11 @@ fn parse_state_presence_conditions(input: &str) -> OracleResult<'_, StaticCondit
         parse_they_scoped_player_conditions,
         parse_turn_conditions,
         // CR 208.1 + CR 603.4 + CR 109.3: Superlative-comparison gate
-        // ("if its power is greater than each other creature's power" /
-        // "if it has the greatest power among creatures on the battlefield").
+        // ("if its power is greater than each other creature's power").
         // Must precede `parse_source_state_conditions` so the longer phrase
         // wins over the fixed-N "its power is N or greater" combinator inside
         // that group (which only matches numeric thresholds).
-        parse_subject_property_superlative_comparison,
+        parse_subject_property_inequality_form,
         // CR 603.4 + CR 608.2a: Intervening-if gates like Abzan Beastmaster's "if you
         // control the creature with the greatest toughness or tied for the
         // greatest toughness" are player-control predicates over an implicit
@@ -4390,19 +4389,14 @@ fn parse_unique_property_lead_tail(input: &str) -> OracleResult<'_, StaticCondit
     ))
 }
 
-/// CR 608.2c + CR 608.2h: Parse superlative comparisons evaluated as the
-/// effect applies. The forms are
-/// "its <property> is <comparator> each other <type>'s <property>" and
-/// "it has the [greatest|lowest] <property> among <filter>", with or without
-/// a tie. "Its" and "it" refer to the triggering object. The comparison
+/// CR 608.2c + CR 608.2h: Parse a superlative comparison evaluated as the
+/// effect applies: "its <property> is <comparator> each other <type>'s
+/// <property>". "Its" refers to the triggering object. The comparison
 /// aggregates the other objects in the class using
 /// `FilterProp::OtherThanTriggerObject`. The comparator-aggregate
-/// pairing (Max for "greater than"/"greatest"; Min for "less than"/"lowest")
-/// is grammatical coupling, not a CR-defined rule. Used by Selvala, Heart of
-/// the Wilds' ETB draw gate.
-///
-/// The "among" form also requires the subject to be one of that class, so there the
-/// output below is the second half of a `StaticCondition::And`.
+/// pairing (Max for "greater than"; Min for "less than") is grammatical
+/// coupling, not a CR-defined rule. Used by Selvala, Heart of the Wilds'
+/// ETB draw gate.
 ///
 /// Outputs a `StaticCondition::Or`: no other object exists, or a
 /// `QuantityComparison` holds with:
@@ -4417,22 +4411,6 @@ fn parse_unique_property_lead_tail(input: &str) -> OracleResult<'_, StaticCondit
 /// "each other" phrase only makes sense relative to a single anchored
 /// subject (the triggering object). This sidesteps the static→ability
 /// condition bridge, which passes filters through unchanged.
-fn parse_subject_property_superlative_comparison(input: &str) -> OracleResult<'_, StaticCondition> {
-    // Two surface forms are accepted:
-    //   A. "its <prop> is <comparator phrase> each/every other <type>'s <prop>"
-    //   B. "it has the [greatest|lowest] <prop> among <filter>"
-    //      (with optional "or is tied for [greatest|lowest] <prop> among
-    //      <filter>" extension that relaxes strict > to >=)
-    //
-    // Form A: Selvala, Heart of the Wilds. Form B: Strength-Testing Hammer.
-    alt((
-        parse_subject_property_inequality_form,
-        parse_subject_has_superlative_form,
-    ))
-    .parse(input)
-}
-
-/// Surface form A: "its <prop> is <comparator phrase> each other <type>'s <prop>".
 pub(crate) fn parse_subject_property_inequality_form(
     input: &str,
 ) -> OracleResult<'_, StaticCondition> {
@@ -4475,59 +4453,31 @@ pub(crate) fn parse_subject_property_inequality_form(
     ))
 }
 
-/// Surface form B: "it has the greatest <prop> among <filter>" and the
-/// "...or is tied for greatest <prop> among <filter>" relaxation. The
-/// "among <filter>" clause is shared by both halves of the disjunction
-/// (when present), so it appears at the end of the full phrase.
-/// "lowest" / "least" map to Min; "greatest" / "highest" map to Max.
-/// The subject must itself be "among" the population ([`trigger_object_is_among`]).
-fn parse_subject_has_superlative_form(input: &str) -> OracleResult<'_, StaticCondition> {
-    // Subject: "it has the " or "~ has the ".
-    let (rest, _) = alt((tag("it has the "), tag("~ has the "))).parse(input)?;
-    // Superlative adjective → AggregateFunction.
-    let (rest, aggregate) = parse_superlative_adjective(rest)?;
-    let (rest, _) = tag(" ").parse(rest)?;
-    // Property.
-    let (rest, property) = parse_property_keyword(rest)?;
-    // Optional "or is tied for <same superlative> <same property>" tail
-    // relaxes strict GT/LT to GE/LE. The tail does NOT carry its own
-    // "among <filter>" — the filter clause is shared and comes after.
-    let (rest, comparator) = parse_optional_tied_for_tail(rest, aggregate, property)?;
-    // " among <filter>".
+/// CR 608.2c + CR 208.1: "it has the <superlative> <property> or is tied for <superlative>
+/// <property> among <population>", as a filter on the object "it" names: a member of the
+/// population whose value equals the population's extreme. The population includes that
+/// object, so equality holds exactly when no other member's value is more extreme. Without
+/// the tie clause equality would be wrong, so that wording is declined.
+///
+/// CR 109.2: a population that names no zone is on the battlefield. Membership is explicit
+/// so that an object that left does not match through its last known information (CR 400.7).
+pub(crate) fn parse_it_has_tied_superlative_filter(input: &str) -> OracleResult<'_, TargetFilter> {
+    let (rest, aggregate) =
+        preceded(tag("it has the "), parse_superlative_adjective).parse(input)?;
+    let (rest, property) = preceded(tag(" "), parse_property_keyword).parse(rest)?;
+    let (rest, _) = verify(
+        |i| parse_optional_tied_for_tail(i, aggregate, property),
+        |comparator: &Comparator| matches!(comparator, Comparator::GE | Comparator::LE),
+    )
+    .parse(rest)?;
     let (rest, _) = tag(" among ").parse(rest)?;
-    let (filter, remainder) = parse_type_phrase_folding(rest);
-    if matches!(filter, TargetFilter::Any) {
-        return Err(nom::Err::Error(nom::error::Error::new(
-            input,
-            nom::error::ErrorKind::Fail,
-        )));
+    let (population, remainder) = parse_type_phrase_folding(rest);
+    if matches!(population, TargetFilter::Any) {
+        return Err(oracle_err(input));
     }
-    let consumed = rest.len() - remainder.len();
-    let rest = &rest[consumed..];
-    Ok((
-        rest,
-        StaticCondition::And {
-            conditions: vec![
-                trigger_object_is_among(filter.clone()),
-                build_superlative_comparison(filter, property, comparator, aggregate),
-            ],
-        },
-    ))
-}
-
-/// CR 400.7 + CR 608.2h: the triggering object is itself one of the objects matching
-/// `filter`: counting them all gives more than counting the others. An object that left,
-/// or left and returned as a new object, is not a member, whatever its last known
-/// information says.
-fn trigger_object_is_among(filter: TargetFilter) -> StaticCondition {
-    let count = |filter| QuantityExpr::Ref {
-        qty: QuantityRef::ObjectCount { filter },
-    };
-    StaticCondition::QuantityComparison {
-        lhs: count(filter.clone()),
-        comparator: Comparator::GT,
-        rhs: count(attach_other_than_trigger_object(filter)),
-    }
+    let population = inject_battlefield_presence(population);
+    let extreme = superlative_property_filter_prop(aggregate, property, population.clone());
+    Ok((remainder, add_filter_property(population, extreme)))
 }
 
 /// Parse the comparator phrase between "is " and "each other ...".
@@ -4809,10 +4759,9 @@ pub(crate) fn parse_spell_target_has_superlative(
     // power among creatures on the battlefield"). In this spell-target form the
     // aggregate population INCLUDES the target itself, so the Min/Max comparison
     // below already uses LE/GE (ties allowed) -- the tail is redundant text,
-    // discarded here so the shared "among <filter>" clause still parses. The
-    // trigger-anchored `parse_subject_has_superlative_form` instead READS this
-    // tail's comparator to relax its strict GT/LT, because it excludes the
-    // trigger object from the population. Agreement of the tail's superlative and
+    // discarded here so the shared "among <filter>" clause still parses.
+    // `parse_it_has_tied_superlative_filter` also includes its subject in the
+    // population, but requires the tail. Agreement of the tail's superlative and
     // property with the leading clause is enforced by the shared combinator.
     let (rest, _) = parse_optional_tied_for_tail(rest, aggregate, property)?;
     let (rest, _) = tag::<_, _, OracleError<'_>>(" among ").parse(rest)?;
@@ -28978,30 +28927,6 @@ mod tests {
         assert_eq!(unchanged, TargetFilter::Player);
     }
 
-    /// The comparison of "a member of the population, and <superlative>".
-    fn among_superlative_comparison(c: StaticCondition) -> StaticCondition {
-        let StaticCondition::And { conditions } = c else {
-            panic!("expected And, got {c:?}");
-        };
-        let [StaticCondition::QuantityComparison {
-            lhs:
-                QuantityExpr::Ref {
-                    qty: QuantityRef::ObjectCount { filter: all },
-                },
-            comparator: Comparator::GT,
-            rhs:
-                QuantityExpr::Ref {
-                    qty: QuantityRef::ObjectCount { filter: others },
-                },
-        }, superlative] = conditions.as_slice()
-        else {
-            panic!("expected a membership arm and a superlative, got {conditions:?}");
-        };
-        assert_ne!(all, others);
-        assert_eq!(&attach_other_than_trigger_object(all.clone()), others);
-        superlative_comparison(superlative.clone())
-    }
-
     /// The comparison arm of "no other object, or <comparison>"; both arms must
     /// read the same population.
     fn superlative_comparison(c: StaticCondition) -> StaticCondition {
@@ -29188,26 +29113,62 @@ mod tests {
         }
     }
 
-    /// "it has the greatest power among" surface form — equivalent to the
-    /// inequality form but as a "has the X" predicate. Strict GT.
+    /// SYNTHETIC except the first row (Strength-Testing Hammer). The next row's nearest
+    /// printed wording is Wretched Banquet's "if it has the least power or is tied for
+    /// least power among creatures on the battlefield".
     #[test]
-    fn parse_inner_condition_superlative_has_greatest_power() {
-        let (_rest, c) =
-            parse_inner_condition("it has the greatest power among creatures on the battlefield.")
-                .unwrap();
-        match among_superlative_comparison(c) {
-            StaticCondition::QuantityComparison {
-                comparator,
-                rhs:
-                    QuantityExpr::Ref {
-                        qty: QuantityRef::PropertyAggregate(aggregate),
-                    },
-                ..
-            } => {
-                assert_eq!(comparator, Comparator::GT);
-                assert_eq!(aggregate.function(), AggregateFunction::Max);
-            }
-            other => panic!("expected QuantityComparison, got {other:?}"),
+    fn it_has_tied_superlative_is_membership_plus_the_population_extreme() {
+        let battlefield = FilterProp::InZone {
+            zone: Zone::Battlefield,
+        };
+        let creatures = TypedFilter::creature().properties(vec![battlefield]);
+        let yours = TypedFilter {
+            controller: Some(ControllerRef::You),
+            ..creatures.clone()
+        };
+        for (text, aggregate, property, stat, population) in [
+            (
+                "it has the greatest power or is tied for greatest power among creatures on the battlefield",
+                AggregateFunction::Max,
+                ObjectProperty::Power,
+                PtStat::Power,
+                creatures.clone(),
+            ),
+            (
+                "it has the least toughness or is tied for least toughness among creatures on the battlefield",
+                AggregateFunction::Min,
+                ObjectProperty::Toughness,
+                PtStat::Toughness,
+                creatures,
+            ),
+            (
+                "it has the greatest power or is tied for greatest power among creatures you control",
+                AggregateFunction::Max,
+                ObjectProperty::Power,
+                PtStat::Power,
+                yours,
+            ),
+        ] {
+            let mut expected = population.clone();
+            expected.properties.push(FilterProp::PtComparison {
+                stat,
+                scope: PtValueScope::Current,
+                comparator: Comparator::EQ,
+                value: population_extreme(aggregate, property, TargetFilter::Typed(population)),
+            });
+            assert_eq!(
+                parse_it_has_tied_superlative_filter(text),
+                Ok(("", TargetFilter::Typed(expected))),
+                "{text}"
+            );
+            assert!(parse_inner_condition(text).is_err(), "{text}");
+        }
+        for text in [
+            "it has the greatest power among creatures on the battlefield",
+            "it has the greatest power or is tied for least power among creatures on the battlefield",
+            "it has the greatest power or is tied for greatest toughness among creatures on the battlefield",
+        ] {
+            assert!(parse_it_has_tied_superlative_filter(text).is_err(), "{text}");
         }
     }
 
@@ -29616,22 +29577,6 @@ mod tests {
             ),
             "got {c:?}"
         );
-    }
-
-    /// "it has the greatest power or is tied for greatest power among" — the
-    /// "or is tied for" tail relaxes strict GT to GE.
-    #[test]
-    fn parse_inner_condition_superlative_has_greatest_or_tied_for_greatest() {
-        let (_rest, c) = parse_inner_condition(
-            "it has the greatest power or is tied for greatest power among creatures on the battlefield.",
-        )
-        .unwrap();
-        match among_superlative_comparison(c) {
-            StaticCondition::QuantityComparison { comparator, .. } => {
-                assert_eq!(comparator, Comparator::GE);
-            }
-            other => panic!("expected QuantityComparison, got {other:?}"),
-        }
     }
 
     /// CR 109.2 + CR 109.4 + CR 608.2c: Padeem's intervening-if is an

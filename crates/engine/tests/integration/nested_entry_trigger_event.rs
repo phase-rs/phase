@@ -396,6 +396,8 @@ fn strength_testing_hammer_skips_the_draw_when_the_attacker_left() {
         ("Char-Rumbler", None),
         ("Nessian Courser", None),
         ("Nessian Courser", Some("Grizzly Bears")),
+        // The remaining maximum equals the departed attacker's last known power.
+        ("Nessian Courser", Some("Nessian Courser")),
     ] {
         for (response, zone) in [
             (None, Zone::Battlefield),
@@ -433,6 +435,29 @@ fn strength_testing_hammer_skips_the_draw_when_the_attacker_left() {
             );
         }
     }
+}
+
+/// CR 608.2h: a present attacker with less power than another creature draws nothing.
+#[test]
+fn strength_testing_hammer_skips_the_draw_below_a_greater_creature() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Forest", "Island", "Swamp", "Plains"]);
+    let hammer = card(&mut s, P0, "Strength-Testing Hammer", Zone::Battlefield);
+    let rumbler = card(&mut s, P0, "Char-Rumbler", Zone::Battlefield);
+    card(&mut s, P1, "Craw Wurm", Zone::Battlefield);
+    let mut r = s.build();
+    attach_to(r.state_mut(), hammer, rumbler);
+    r.advance_to_combat();
+    r.declare_attackers(&[(rumbler, AttackTarget::Player(P1))])
+        .unwrap();
+    assert_stack(&r, &[hammer]);
+    let hand = r.state().players[0].hand.len();
+    pass_both(&mut r);
+    assert_stack(&r, &[]);
+    // -1 plus the die: 0 to 5, below Craw Wurm's 6.
+    assert!(r.state().objects[&rumbler].power(Reader::Outside) > Some(-1));
+    assert_eq!(r.state().players[0].hand.len(), hand);
 }
 
 /// CR 603.3b: each Hammer's bonus can change the other's comparison, so their
