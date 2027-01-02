@@ -393,6 +393,7 @@ mod granted_loyalty_ability_timing;
 mod granted_prevention_declared_recipient;
 mod granted_storm_snapshot;
 mod granted_sunburst_5337;
+mod graveyard_card_presence_gate;
 mod graveyard_permission_owner_zone;
 mod graveyard_permission_turn_timing;
 mod graveyard_possessive_owner_scope;

@@ -4085,10 +4085,7 @@ fn parse_zone_card_population<'a>(
             ZoneCardPopulationContext::Clause(_) => parse_zone_card_anaphor(input)?,
             ZoneCardPopulationContext::ContextFree => return Err(oracle_err(input)),
         };
-        let (rest, zone) = verify(parse_zone_ref_singular, |zone: &ZoneRef| {
-            zone.zone().is_per_player()
-        })
-        .parse(rest)?;
+        let (rest, zone) = parse_per_player_zone_ref(rest)?;
         Ok((rest, (anaphor, zone)))
     };
     let relative = match context {
@@ -5237,6 +5234,14 @@ pub(crate) fn parse_zone_ref_singular(input: &str) -> OracleResult<'_, ZoneRef> 
         value(ZoneRef::Library, tag("library")),
         value(ZoneRef::Hand, tag("hand")),
     ))
+    .parse(input)
+}
+
+/// CR 400.1: a zone each player has their own of (library, hand, graveyard).
+pub(crate) fn parse_per_player_zone_ref(input: &str) -> OracleResult<'_, ZoneRef> {
+    verify(parse_zone_ref_singular, |zone: &ZoneRef| {
+        zone.zone().is_per_player()
+    })
     .parse(input)
 }
 
@@ -7249,19 +7254,24 @@ fn parse_owned_zone_phrase(input: &str) -> OracleResult<'_, Zone> {
     .parse(input)
 }
 
+/// CR 205.2a + CR 205.3a: "a/an <card type or subtype> card". One type is read, so a
+/// noun with any other qualifier is declined rather than read without it.
+pub(crate) fn parse_article_type_card(input: &str) -> OracleResult<'_, TypeFilter> {
+    delimited(parse_article, parse_type_filter_word, tag(" card")).parse(input)
+}
+
 /// CR 205.2a + CR 716.2a: One item of a card description list — "an instant
 /// card" or "a card <relative clause>" ("a card that has an Adventure"). The
 /// relative clause reads through the shared `parse_that_clause_suffix`
 /// property authority.
 fn parse_card_description(input: &str) -> OracleResult<'_, TargetFilter> {
-    let (rest, _) = parse_article(input)?;
     alt((
-        map(terminated(parse_type_filter_word, tag(" card")), |tf| {
+        map(parse_article_type_card, |tf| {
             TargetFilter::Typed(TypedFilter::new(tf))
         }),
-        parse_card_with_relative_clause,
+        preceded(parse_article, parse_card_with_relative_clause),
     ))
-    .parse(rest)
+    .parse(input)
 }
 
 /// CR 716.2a: "card <relative clause>" ("card that has an Adventure").

@@ -11,7 +11,7 @@ use nom::combinator::{
     all_consuming, cut, eof, map, map_opt, not, opt, peek, recognize, value, verify,
 };
 use nom::multi::{many0, many1};
-use nom::sequence::{delimited, preceded, terminated};
+use nom::sequence::{delimited, preceded, separated_pair, terminated};
 use nom::Parser;
 
 use super::bridge::nom_on_lower;
@@ -768,6 +768,7 @@ fn parse_remaining_state_presence_conditions_tail(
         parse_there_exists_compound_zone_condition,
         parse_there_exists_condition,
         parse_subject_first_zone_count,
+        parse_subject_first_card_presence,
         // CR 603.4 + CR 113.6b: "~ is the only <type> [card] in <zone>" —
         // self-referential count-equals-one gate (Nether Spirit). Anchored on
         // the self-token + literal " is the only ", so it never mis-claims the
@@ -11819,13 +11820,7 @@ fn parse_no_cards_in_your_zone(input: &str) -> OracleResult<'_, StaticCondition>
         }
         Some(filter)
     };
-    let (rest, _) = tag("your ").parse(rest)?;
-    let (rest, zone) = alt((
-        value(ZoneRef::Graveyard, tag("graveyard")),
-        value(ZoneRef::Hand, tag("hand")),
-        value(ZoneRef::Library, tag("library")),
-    ))
-    .parse(rest)?;
+    let (rest, zone) = parse_your_zone(rest)?;
     Ok((
         rest,
         make_quantity_comparison(
@@ -12027,54 +12022,54 @@ fn parse_cards_distinct_quality_in_pool_condition(
     ))
 }
 
-/// Parse "there is a/an X card and a/an Y card in your <zone>" as two
-/// independent zone-count predicates sharing the same zone/scope suffix.
-fn parse_there_exists_compound_zone_condition(input: &str) -> OracleResult<'_, StaticCondition> {
-    let (rest, _) = (parse_theres, tag(" ")).parse(input)?;
-    let (rest, _) = parse_article(rest)?;
-    let (rest, first_card_types) = parse_single_card_type_before_and(rest)?;
-    let (rest, _) = tag(" and ").parse(rest)?;
-    let (rest, _) = parse_article(rest)?;
-    let (rest, second_card_types) = parse_single_card_type_before_zone(rest)?;
-    let (rest, _) = tag(" in ").parse(rest)?;
-    let (rest, (zone, scope)) = parse_scoped_zone_count_ref(rest)?;
+/// CR 109.5 + CR 400.1: "your <zone>", for the zones each player has their own of.
+/// Wider scopes are declined: two halves of a pair could then be satisfied by
+/// different players' zones.
+fn parse_your_zone(input: &str) -> OracleResult<'_, ZoneRef> {
+    preceded(tag("your "), nom_quantity::parse_per_player_zone_ref).parse(input)
+}
+
+/// CR 109.2a: at least one card of `card_type` is in the controller's `zone`.
+fn card_type_present_in_your_zone(zone: ZoneRef, card_type: TypeFilter) -> StaticCondition {
+    make_quantity_ge(
+        QuantityRef::ZoneCardCount {
+            zone,
+            card_types: vec![card_type],
+            filter: None,
+            scope: CountScope::Controller,
+        },
+        1,
+    )
+}
+
+/// CR 109.2a: "a/an X card and a/an Y card<locative>your <zone>" as two
+/// independent presence conditions over the same zone.
+fn parse_card_pair_in_your_zone<'a>(
+    input: &'a str,
+    locative: &'static str,
+) -> OracleResult<'a, StaticCondition> {
+    let (rest, (first, second)) = separated_pair(
+        nom_quantity::parse_article_type_card,
+        tag(" and "),
+        nom_quantity::parse_article_type_card,
+    )
+    .parse(input)?;
+    let (rest, zone) = preceded(tag(locative), parse_your_zone).parse(rest)?;
     Ok((
         rest,
         StaticCondition::And {
             conditions: vec![
-                make_quantity_ge(
-                    QuantityRef::ZoneCardCount {
-                        zone: zone.clone(),
-                        card_types: first_card_types,
-                        scope: scope.clone(),
-                        filter: None,
-                    },
-                    1,
-                ),
-                make_quantity_ge(
-                    QuantityRef::ZoneCardCount {
-                        zone,
-                        card_types: second_card_types,
-                        scope,
-                        filter: None,
-                    },
-                    1,
-                ),
+                card_type_present_in_your_zone(zone.clone(), first),
+                card_type_present_in_your_zone(zone, second),
             ],
         },
     ))
 }
 
-fn parse_single_card_type_before_and(input: &str) -> OracleResult<'_, Vec<TypeFilter>> {
-    let (rest, type_text) = take_until(" card and ").parse(input)?;
-    let (rest, _) = tag(" card").parse(rest)?;
-    Ok((rest, parse_zone_card_type_text(type_text)))
-}
-
-fn parse_single_card_type_before_zone(input: &str) -> OracleResult<'_, Vec<TypeFilter>> {
-    let (rest, type_text) = take_until(" card in ").parse(input)?;
-    let (rest, _) = tag(" card").parse(rest)?;
-    Ok((rest, parse_zone_card_type_text(type_text)))
+/// CR 109.2a: "there is a/an X card and a/an Y card in your <zone>".
+fn parse_there_exists_compound_zone_condition(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, _) = (parse_theres, tag(" ")).parse(input)?;
+    parse_card_pair_in_your_zone(rest, " in ")
 }
 
 pub(crate) fn parse_zone_card_type_text(type_text: &str) -> Vec<TypeFilter> {
@@ -12101,7 +12096,7 @@ pub(crate) fn parse_zone_card_type_text(type_text: &str) -> Vec<TypeFilter> {
     card_types
 }
 
-/// CR 700.2: Parse "N or more [type] cards are in your [zone]" — subject-first
+/// CR 109.2a: Parse "N or more [type] cards are in your [zone]" — subject-first
 /// grammatical form of the threshold condition. Grammatically inverted form of
 /// `parse_there_are_conditions` ("there are N or more cards in your graveyard").
 ///
@@ -12129,6 +12124,24 @@ fn parse_subject_first_zone_count(input: &str) -> OracleResult<'_, StaticConditi
         }
     };
     Ok((rest, make_quantity_ge(qty, n)))
+}
+
+/// CR 109.2a + CR 611.3a: subject-first card presence, the inversion of "there is a
+/// <type> card in your <zone>" (Windwright Mage, Vengeful Firebrand) and of its
+/// two-card form (Bloodfire Enforcers).
+fn parse_subject_first_card_presence(input: &str) -> OracleResult<'_, StaticCondition> {
+    alt((
+        map(
+            separated_pair(
+                nom_quantity::parse_article_type_card,
+                tag(" is in "),
+                parse_your_zone,
+            ),
+            |(card_type, zone)| card_type_present_in_your_zone(zone, card_type),
+        ),
+        |i| parse_card_pair_in_your_zone(i, " are in "),
+    ))
+    .parse(input)
 }
 
 fn parse_subject_first_card_subject(input: &str) -> OracleResult<'_, Vec<TypeFilter>> {
@@ -21376,6 +21389,139 @@ mod tests {
         assert_eq!(conditions.len(), 2);
         assert_zone_card_count_condition(&conditions[0], TypeFilter::Instant);
         assert_zone_card_count_condition(&conditions[1], TypeFilter::Sorcery);
+    }
+
+    fn card_presence(zone: ZoneRef, card_type: TypeFilter) -> StaticCondition {
+        StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::ZoneCardCount {
+                    zone,
+                    card_types: vec![card_type],
+                    filter: None,
+                    scope: CountScope::Controller,
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        }
+    }
+
+    fn instant_and_sorcery_in_graveyard() -> StaticCondition {
+        StaticCondition::And {
+            conditions: vec![
+                card_presence(ZoneRef::Graveyard, TypeFilter::Instant),
+                card_presence(ZoneRef::Graveyard, TypeFilter::Sorcery),
+            ],
+        }
+    }
+
+    /// The graveyard rows are Windwright Mage, Vengeful Firebrand and Bloodfire Enforcers.
+    /// No printed card uses the subject-first form for a hand or library; those zones come
+    /// with the shared `parse_your_zone`, and the nearest printed card is Forceful
+    /// Cultivator ("if there are no land cards in your hand").
+    #[test]
+    fn subject_first_card_presence_reads_type_and_zone() {
+        let warrior = TypeFilter::Subtype("Warrior".to_string());
+        for (text, expected) in [
+            (
+                "an artifact card is in your graveyard",
+                card_presence(ZoneRef::Graveyard, TypeFilter::Artifact),
+            ),
+            (
+                "a warrior card is in your graveyard",
+                card_presence(ZoneRef::Graveyard, warrior),
+            ),
+            (
+                "an instant card and a sorcery card are in your graveyard",
+                instant_and_sorcery_in_graveyard(),
+            ),
+            (
+                "a creature card is in your hand",
+                card_presence(ZoneRef::Hand, TypeFilter::Creature),
+            ),
+            (
+                "a land card is in your library",
+                card_presence(ZoneRef::Library, TypeFilter::Land),
+            ),
+        ] {
+            assert_eq!(parse_inner_condition(text), Ok(("", expected)), "{text}");
+        }
+    }
+
+    /// The accepted rows are Windwright Mage and Bloodfire Enforcers. No printed card has a
+    /// declined wording; the nearest is Cairn Wanderer ("As long as a creature card with
+    /// flying is in a graveyard, this creature has flying.").
+    #[test]
+    fn subject_first_card_presence_declines_unmodeled_wording() {
+        let static_condition = |text: &str| {
+            crate::parser::oracle_static::parse_static_line(&format!(
+                "This creature has flying as long as {text}."
+            ))
+            .unwrap_or_else(|| panic!("static line must parse: {text}"))
+            .condition
+        };
+        for (text, expected) in [
+            (
+                "an artifact card is in your graveyard",
+                card_presence(ZoneRef::Graveyard, TypeFilter::Artifact),
+            ),
+            (
+                "an instant card and a sorcery card are in your graveyard",
+                instant_and_sorcery_in_graveyard(),
+            ),
+        ] {
+            assert_eq!(
+                parse_subject_first_card_presence(text),
+                Ok(("", expected.clone())),
+                "{text}"
+            );
+            assert_eq!(static_condition(text), Some(expected), "{text}");
+        }
+        for text in [
+            "a legendary artifact card is in your graveyard",
+            "a red creature card is in your graveyard",
+            "a creature card with flying is in your graveyard",
+            "a card with the same name is in your graveyard",
+            "an artifact creature card is in your graveyard",
+            "an instant and sorcery card is in your graveyard",
+            "an artifact card is in an opponent's graveyard",
+            "an artifact card is in all graveyards",
+            "an artifact card is in each player's graveyard",
+            "an instant card, a sorcery card, and a land card are in your graveyard",
+            "an artifact card is in your exile",
+        ] {
+            assert!(parse_subject_first_card_presence(text).is_err(), "{text}");
+            let condition = static_condition(text);
+            assert!(
+                matches!(condition, Some(StaticCondition::Unrecognized { .. })),
+                "{text}: {condition:?}"
+            );
+        }
+    }
+
+    /// The accepted row is Flow State, the only printed card with a "there is" card pair.
+    /// No printed card has a declined wording.
+    #[test]
+    fn there_exists_card_pair_declines_qualifiers_and_other_scopes() {
+        let supported = "there is an instant card and a sorcery card in your graveyard";
+        assert_eq!(
+            parse_there_exists_compound_zone_condition(supported),
+            Ok(("", instant_and_sorcery_in_graveyard()))
+        );
+        for text in [
+            "there is a legendary creature card and a land card in your graveyard",
+            "there is an instant card and a sorcery card in an opponent's graveyard",
+        ] {
+            assert!(
+                parse_there_exists_compound_zone_condition(text).is_err(),
+                "{text}"
+            );
+            let parsed = parse_inner_condition(text);
+            assert!(
+                !matches!(parsed, Ok(("", _))),
+                "must not be fully consumed: {text}: {parsed:?}"
+            );
+        }
     }
 
     fn assert_zone_card_count_condition(condition: &StaticCondition, expected: TypeFilter) {
