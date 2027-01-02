@@ -71,6 +71,7 @@ export function MobilePhaseChip({
     <>
       <button
         type="button"
+        data-mobile-phase-chip
         onClick={() => setSheetOpen(true)}
         // Enter and Space belong to this control while it has focus; the
         // global pass shortcut must not also fire.

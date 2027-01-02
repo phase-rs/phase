@@ -8,6 +8,7 @@ use super::*;
 use crate::parser::oracle_keyword::{
     classify_cant_be_targeted, is_source_qualified_cant_be_targeted, CantBeTargetedScope,
 };
+use crate::parser::oracle_quantity::{parse_for_each_clause, parse_for_each_clause_expr};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
@@ -7427,6 +7428,84 @@ fn static_this_spell_cost_less_for_each_energy_paid_or_lost_this_turn() {
         def.active_zones,
         crate::types::zones::self_spell_cost_mod_active_zones()
     );
+}
+
+/// SHAPE: a self-spell reduction by `generic` for each spell `scope` cast this turn.
+fn assert_reduced_per_spell_cast_this_turn(line: &str, generic: u32, scope: CountScope) {
+    let def = parse_static_line(line).unwrap_or_else(|| panic!("{line}: unparsed"));
+    let StaticMode::ModifyCost {
+        mode: CostModifyMode::Reduce,
+        amount,
+        spell_filter: None,
+        dynamic_count: Some(count),
+        ..
+    } = &def.mode
+    else {
+        panic!("{line}: got {:?}", def.mode);
+    };
+    assert_eq!(*amount, ManaCost::generic(generic));
+    assert_eq!(
+        *count,
+        QuantityRef::SpellsCast {
+            scope,
+            filter: None,
+            window: TurnWindow::ThisTurn,
+        }
+    );
+    assert_eq!(def.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        def.active_zones,
+        crate::types::zones::self_spell_cost_mod_active_zones()
+    );
+}
+
+/// CR 601.2f + CR 601.2i: Thrasta, Tempest's Roar counts every player's casts,
+/// with nothing taken off for its own cast, which is not recorded yet.
+#[test]
+fn static_this_spell_cost_less_for_each_other_spell_cast_this_turn() {
+    assert_reduced_per_spell_cast_this_turn(
+        "This spell costs {3} less to cast for each other spell cast this turn.",
+        3,
+        CountScope::All,
+    );
+}
+
+/// CR 601.2f + CR 109.5: Delightful Discovery counts only the opponents' casts.
+#[test]
+fn static_this_spell_cost_less_for_each_spell_your_opponents_have_cast_this_turn() {
+    assert_reduced_per_spell_cast_this_turn(
+        "This spell costs {1} less to cast for each spell your opponents have cast this turn.",
+        1,
+        CountScope::Opponents,
+    );
+}
+
+/// CR 601.2i: outside cost modifiers the spell's own cast is already recorded, so
+/// the shared "for each" reader must not adopt the cost-time reading of "other
+/// spell". Reach guard: the expression reader lowers both spellings to Storm
+/// Entity's all-casts-minus-one count.
+#[test]
+fn other_spell_cast_this_turn_is_a_bare_count_only_in_cost_modifiers() {
+    for clause in ["other spell cast this turn", "other spells cast this turn"] {
+        assert_eq!(parse_for_each_clause(clause), None, "{clause}");
+        assert_eq!(
+            parse_for_each_clause_expr(clause),
+            Some(QuantityExpr::ClampMin {
+                inner: Box::new(QuantityExpr::Offset {
+                    inner: Box::new(QuantityExpr::Ref {
+                        qty: QuantityRef::SpellsCast {
+                            scope: CountScope::All,
+                            filter: None,
+                            window: TurnWindow::ThisTurn,
+                        },
+                    }),
+                    offset: -1,
+                }),
+                minimum: 0,
+            }),
+            "{clause}"
+        );
+    }
 }
 
 /// CR 601.2f: a "for each" count the parser cannot read must leave the cost
@@ -31395,8 +31474,49 @@ fn static_tardis_bay_reads_the_mana_value_after_the_timing_phrase() {
     assert_eq!(counted.properties, [mana_value]);
 }
 
-/// The cast history holds neither the source of a spell's mana nor its targets, so
-/// these printed lines are unparsed. Yume's second sentence has no reader.
+/// Rain of Riches: the source of the mana limits both the grant and the count.
+#[test]
+fn first_spell_paid_with_mana_from_a_treasure_gains_cascade() {
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "When this enchantment enters, create two Treasure tokens.\nThe first spell you cast each turn that mana from a Treasure was spent to cast has cascade. (When you cast the spell, exile cards from the top of your library until you exile a nonland card that costs less. You may cast it without paying its mana cost. Put the exiled cards on the bottom in a random order.)",
+        "Rain of Riches",
+        &[],
+        &["Enchantment".to_string()],
+        &[],
+    );
+    assert!(parsed.abilities.is_empty(), "{:?}", parsed.abilities);
+    assert_eq!(parsed.triggers.len(), 1, "{:?}", parsed.triggers);
+    let [grant] = parsed.statics.as_slice() else {
+        panic!("one grant, got {:?}", parsed.statics);
+    };
+    let paid_with_treasure = FilterProp::CastWithManaFrom {
+        filter: Box::new(TargetFilter::Typed(
+            TypedFilter::default().subtype("Treasure".to_string()),
+        )),
+    };
+    assert_eq!(
+        grant.mode,
+        StaticMode::CastWithKeyword {
+            keyword: Keyword::Cascade
+        }
+    );
+    assert_eq!(
+        grant.affected,
+        Some(TargetFilter::Typed(
+            TypedFilter::default()
+                .controller(ControllerRef::You)
+                .properties(vec![paid_with_treasure.clone()])
+        ))
+    );
+    let counted = assert_first_spell_gate(grant.condition.as_ref().unwrap(), false);
+    assert_eq!(
+        counted,
+        TargetFilter::Typed(TypedFilter::default().properties(vec![paid_with_treasure]))
+    );
+}
+
+/// The cast history doesn't hold a spell's targets, and Yume's second sentence has no
+/// reader, so these printed lines are unparsed.
 #[test]
 fn unreadable_first_spell_lines_are_visible_gaps() {
     let parse = |name: &str, types: &[&str], text: &str| {
@@ -31421,17 +31541,6 @@ fn unreadable_first_spell_lines_are_visible_gaps() {
         );
     };
 
-    let rain = parse(
-        "Rain of Riches",
-        &["Enchantment"],
-        "When this enchantment enters, create two Treasure tokens.\nThe first spell you cast each turn that mana from a Treasure was spent to cast has cascade.",
-    );
-    assert_gap(
-        &rain,
-        "The first spell you cast each turn that mana from a Treasure was spent to cast has cascade",
-    );
-    assert_eq!(rain.triggers.len(), 1, "{:?}", rain.triggers);
-
     let class = parse(
         "Head of the Class",
         &["Creature"],
@@ -31455,13 +31564,15 @@ fn unreadable_first_spell_lines_are_visible_gaps() {
 }
 
 /// Qualifiers that no reader knows, or that the cast history cannot answer.
-const REFUSED_NTH_SPELL_QUALIFIERS: [&str; 6] = [
+const REFUSED_NTH_SPELL_QUALIFIERS: [&str; 8] = [
     "with frob",
     "that targets a creature",
     "with a single target",
     "of the chosen type",
     "of the chosen color",
     "with mana value x or less",
+    "that mana from a creature you control was spent to cast",
+    "that mana from a creature with power 4 or greater was spent to cast",
 ];
 
 /// The qualifier on each side of the timing phrase.
@@ -31502,7 +31613,6 @@ fn nth_qualified_spell_reader_reads_the_whole_subject() {
         [
             "the first creature spell of the chosen type you cast each turn",
             "the first spell of the chosen color you cast each turn",
-            "the first spell you cast each turn that mana from a treasure was spent to cast",
             "the first spell you cast during each of your turns that targets a creature",
             "the first spell you cast this game",
             "the first spell you cast",
@@ -31682,6 +31792,14 @@ fn nth_spell_statics_refuse_unread_qualifiers_in_every_form() {
             },
         ),
         ("from exile", FilterProp::InZone { zone: Zone::Exile }),
+        (
+            "that mana from a treasure was spent to cast",
+            FilterProp::CastWithManaFrom {
+                filter: Box::new(TargetFilter::Typed(
+                    TypedFilter::default().subtype("Treasure".to_string()),
+                )),
+            },
+        ),
     ];
     for (form, parse, modes, leading) in &forms {
         let statics = |subject: &str| spell_statics(parse(&form.replace("{S}", subject)));
@@ -46752,10 +46870,10 @@ fn attached_subject_attacking_alone_rebind_covers_grants_and_unless_gates() {
 
 /// CR 101.2 + CR 604.1: a leading "if <cond>," on "this spell can't be countered"
 /// attaches the typed condition instead of dropping it (Exquisite Firecraft class);
-/// a condition the static grammar cannot type, or an unmodeled tail after the
-/// phrase (Banefire's "and the damage can't be prevented"), keeps the static behind
-/// the coverage-visible gap marker rather than publishing an unconditional
-/// CantBeCountered.
+/// a condition the static grammar cannot type, or a tail after the phrase that one
+/// definition can't carry (Banefire's "and the damage can't be prevented", owned by
+/// the multi path), keeps the static behind the coverage-visible gap marker rather
+/// than publishing an unconditional CantBeCountered.
 #[test]
 fn leading_if_gates_this_spell_cant_be_countered_or_fails_closed() {
     let gated = parse_static_line(
@@ -46784,6 +46902,100 @@ fn leading_if_gates_this_spell_cant_be_countered_or_fails_closed() {
     let bare = parse_static_line("This spell can't be countered.").expect("bare form");
     assert_eq!(bare.mode, StaticMode::CantBeCountered);
     assert_eq!(bare.condition, None);
+}
+
+/// SHAPE. CR 101.2 + CR 604.2 + CR 615.12: the two-clause line yields both
+/// prohibitions under one gate (Banefire, Demonfire). The ungated form and "was …
+/// or greater" are grammar probes with no printed card; the nearest is Banefire.
+#[test]
+fn uncounterable_unpreventable_line_yields_both_prohibitions_under_one_gate() {
+    let x_is_five_or_more = StaticCondition::QuantityComparison {
+        lhs: QuantityExpr::Ref {
+            qty: QuantityRef::CostXPaid,
+        },
+        comparator: Comparator::GE,
+        rhs: QuantityExpr::Fixed { value: 5 },
+    };
+    let empty_hand = parse_static_condition("you have no cards in hand");
+    assert!(empty_hand.is_some());
+    for (text, condition) in [
+        (
+            "If X is 5 or more, this spell can't be countered and the damage can't be prevented.",
+            Some(x_is_five_or_more.clone()),
+        ),
+        (
+            "If X was 5 or greater, this spell can't be countered and the damage can't be prevented.",
+            Some(x_is_five_or_more),
+        ),
+        (
+            "If you have no cards in hand, this spell can't be countered and the damage can't be prevented.",
+            empty_hand.clone(),
+        ),
+        (
+            "This spell can't be countered and the damage can't be prevented.",
+            None,
+        ),
+    ] {
+        let defs = parse_static_line_multi(text);
+        let [uncounterable, unpreventable] = defs.as_slice() else {
+            panic!("{text}: expected two definitions, got {defs:?}");
+        };
+        assert_eq!(uncounterable.mode, StaticMode::CantBeCountered, "{text}");
+        assert!(uncounterable.active_zones.is_empty(), "{text}");
+        assert_eq!(
+            unpreventable.mode,
+            StaticMode::DamagePreventionDisabled { combat_scope: None },
+            "{text}"
+        );
+        assert_eq!(unpreventable.active_zones, vec![Zone::Stack], "{text}");
+        for def in &defs {
+            assert_eq!(def.affected, Some(TargetFilter::SelfRef), "{text}");
+            assert_eq!(def.condition, condition, "{text}");
+            assert!(
+                !def.condition
+                    .as_ref()
+                    .is_some_and(StaticCondition::contains_unrecognized),
+                "{text}"
+            );
+        }
+    }
+
+    // Card path: Demonfire's line as printed, behind its ability word.
+    let parsed = crate::parser::oracle::parse_oracle_text(
+        "Demonfire deals X damage to any target. If a creature dealt damage this way would die this turn, exile it instead.\nHellbent — If you have no cards in hand, this spell can't be countered and the damage can't be prevented.",
+        "Demonfire",
+        &[],
+        &["Sorcery".to_string()],
+        &[],
+    );
+    let [uncounterable, unpreventable] = parsed.statics.as_slice() else {
+        panic!(
+            "Demonfire: expected two definitions, got {:?}",
+            parsed.statics
+        );
+    };
+    assert_eq!(uncounterable.condition, empty_hand);
+    assert_eq!(unpreventable.condition, empty_hand);
+}
+
+/// SHAPE. CR 604.1: a gate that doesn't type keeps the two-clause line an honest gap:
+/// one marked `CantBeCountered`, no damage half. Synthetic pairing of Dragonlord's
+/// Prerogative's printed gate with Banefire's body.
+#[test]
+fn uncounterable_unpreventable_line_with_an_untyped_gate_fails_closed() {
+    let defs = parse_static_line_multi(
+        "If you revealed a Dragon card or controlled a Dragon as you cast this spell, this spell can't be countered and the damage can't be prevented.",
+    );
+    let [def] = defs.as_slice() else {
+        panic!("expected one marked definition, got {defs:?}");
+    };
+    assert_eq!(def.mode, StaticMode::CantBeCountered);
+    assert!(
+        def.condition
+            .as_ref()
+            .is_some_and(StaticCondition::contains_unrecognized),
+        "{def:?}"
+    );
 }
 
 /// CR 510.1c + CR 609.4 + CR 611.3a: "[As long as <cond>, ]for each <creature class>

@@ -920,6 +920,7 @@ pub(crate) fn battlefield_departure_slot(effect: &Effect) -> Option<&TargetFilte
         | Effect::ExileFromTopUntil { .. }
         | Effect::RevealUntil { .. }
         | Effect::Discover { .. }
+        | Effect::BidLife { .. }
         | Effect::PhysicalContest { .. }
         | Effect::Heist { .. }
         | Effect::HeistExile
@@ -2520,7 +2521,8 @@ pub struct SpellContext {
     /// stack).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parked_damage_batch: Option<Box<ParkedDamageBatch>>,
-    /// Typed SearchLibrary intent for a face-down Exile destination.
+    /// CR 406.3: typed intent for a face-down Exile destination. Concealment
+    /// only: permission to look at the cards is a separate grant.
     /// This is carried in the existing resolution context so it survives
     /// ordinary ability-chain handoffs without widening every ability literal.
     #[serde(default, skip_serializing_if = "ExileConcealment::is_public")]
@@ -5559,6 +5561,7 @@ impl ResolvedAbility {
             | Effect::ExileFromTopUntil { .. }
             | Effect::RevealUntil { .. }
             | Effect::Discover { .. }
+            | Effect::BidLife { .. }
             | Effect::PhysicalContest { .. }
             | Effect::Heist { .. }
             | Effect::HeistExile
