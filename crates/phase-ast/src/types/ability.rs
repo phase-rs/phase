@@ -44962,7 +44962,7 @@ pub enum AbilityCondition {
     /// CR 608.2b: True when every declared target of the resolving ability is
     /// still legal — the resolution-time legality check ("If both targets are
     /// still legal as this ability resolves", Goblin Welder), stricter than
-    /// the fizzle rule (which counters only when ALL targets are illegal).
+    /// the general rule (which skips resolution when every target is illegal).
     /// Evaluated by reading the carrier's frozen legality stamp
     /// (`illegal_target_slots` + `unjudged_target_slots`), recorded before
     /// any instruction runs — never live state, so an instruction's own

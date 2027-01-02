@@ -7171,8 +7171,8 @@ pub(super) fn reads_cast_time_snapshot(condition: &AbilityCondition) -> bool {
 
 /// CR 608.2b: "both/all targets are still legal", with an optional "as this
 /// ability/spell resolves" tail (Goblin Welder). The strict all-legal gate:
-/// unlike the fizzle rule (which counters only when every target is illegal),
-/// a single illegal target blocks the gated instruction. Evaluated against
+/// one illegal target blocks the gated instruction. The general rule skips
+/// resolution when every target is illegal. Evaluated against
 /// the carrier's frozen legality stamp, never live state. The singular
 /// "target is still legal" is 608.2b-redundant (all == one) and stays
 /// unmodeled — only the plural subject reaches this production.
