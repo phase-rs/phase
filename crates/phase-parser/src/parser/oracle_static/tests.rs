@@ -8,6 +8,7 @@ use super::*;
 use crate::parser::oracle_keyword::{
     classify_cant_be_targeted, is_source_qualified_cant_be_targeted, CantBeTargetedScope,
 };
+use crate::parser::oracle_quantity::{parse_for_each_clause, parse_for_each_clause_expr};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
@@ -7429,6 +7430,84 @@ fn static_this_spell_cost_less_for_each_energy_paid_or_lost_this_turn() {
         def.active_zones,
         crate::types::zones::self_spell_cost_mod_active_zones()
     );
+}
+
+/// SHAPE: a self-spell reduction by `generic` for each spell `scope` cast this turn.
+fn assert_reduced_per_spell_cast_this_turn(line: &str, generic: u32, scope: CountScope) {
+    let def = parse_static_line(line).unwrap_or_else(|| panic!("{line}: unparsed"));
+    let StaticMode::ModifyCost {
+        mode: CostModifyMode::Reduce,
+        amount,
+        spell_filter: None,
+        dynamic_count: Some(count),
+        ..
+    } = &def.mode
+    else {
+        panic!("{line}: got {:?}", def.mode);
+    };
+    assert_eq!(*amount, ManaCost::generic(generic));
+    assert_eq!(
+        *count,
+        QuantityRef::SpellsCast {
+            scope,
+            filter: None,
+            window: TurnWindow::ThisTurn,
+        }
+    );
+    assert_eq!(def.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        def.active_zones,
+        crate::types::zones::self_spell_cost_mod_active_zones()
+    );
+}
+
+/// CR 601.2f + CR 601.2i: Thrasta, Tempest's Roar counts every player's casts,
+/// with nothing taken off for its own cast, which is not recorded yet.
+#[test]
+fn static_this_spell_cost_less_for_each_other_spell_cast_this_turn() {
+    assert_reduced_per_spell_cast_this_turn(
+        "This spell costs {3} less to cast for each other spell cast this turn.",
+        3,
+        CountScope::All,
+    );
+}
+
+/// CR 601.2f + CR 109.5: Delightful Discovery counts only the opponents' casts.
+#[test]
+fn static_this_spell_cost_less_for_each_spell_your_opponents_have_cast_this_turn() {
+    assert_reduced_per_spell_cast_this_turn(
+        "This spell costs {1} less to cast for each spell your opponents have cast this turn.",
+        1,
+        CountScope::Opponents,
+    );
+}
+
+/// CR 601.2i: outside cost modifiers the spell's own cast is already recorded, so
+/// the shared "for each" reader must not adopt the cost-time reading of "other
+/// spell". Reach guard: the expression reader lowers both spellings to Storm
+/// Entity's all-casts-minus-one count.
+#[test]
+fn other_spell_cast_this_turn_is_a_bare_count_only_in_cost_modifiers() {
+    for clause in ["other spell cast this turn", "other spells cast this turn"] {
+        assert_eq!(parse_for_each_clause(clause), None, "{clause}");
+        assert_eq!(
+            parse_for_each_clause_expr(clause),
+            Some(QuantityExpr::ClampMin {
+                inner: Box::new(QuantityExpr::Offset {
+                    inner: Box::new(QuantityExpr::Ref {
+                        qty: QuantityRef::SpellsCast {
+                            scope: CountScope::All,
+                            filter: None,
+                            window: TurnWindow::ThisTurn,
+                        },
+                    }),
+                    offset: -1,
+                }),
+                minimum: 0,
+            }),
+            "{clause}"
+        );
+    }
 }
 
 /// CR 601.2f: a "for each" count the parser cannot read must leave the cost
