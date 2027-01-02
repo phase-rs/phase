@@ -442,11 +442,13 @@ pub fn witness_targeted_cast_offer(
 /// announcement a `CastSpell`, or a face or casting-variant election, starts or
 /// resumes. A `CastSpell` names it; an election names the object of the prompt
 /// it answers and re-enters that object's announcement. A keyword
-/// alternative-cost election (`ChooseAlternativeCast`) is not read: its prompt
-/// opens only when the printed cost passes the Auto payer's preview, and every
-/// keyword but Surge checks its alternative with that preview (each printed
-/// surge cost is within its card's printed cost), so the witness is never
-/// consulted for it.
+/// alternative-cost election (`ChooseAlternativeCast`) is not read. For a cast
+/// at priority its prompt opens only when the printed cost passes the Auto
+/// payer's preview, and every keyword but Surge checks its alternative with that
+/// preview (each printed surge cost is within its card's printed cost), so the
+/// witness is never consulted for it. The prototype choice of a cast made during
+/// a resolution (CR 608.2g) opens without that preview when the effect asks for
+/// the full cost (Chandra, Torch of Defiance); no claim is made about its payment.
 fn announced_spell_id(state: &GameState, action: &GameAction) -> Option<ObjectId> {
     match action {
         GameAction::CastSpell { object_id, .. } => Some(*object_id),
@@ -521,6 +523,7 @@ fn announced_spell_id(state: &GameState, action: &GameAction) -> Option<ObjectId
         | GameAction::ChooseStartingPlayer { .. }
         | GameAction::ChooseDrawStepPlayer { .. }
         | GameAction::ChooseOption { .. }
+        | GameAction::SubmitBid { .. }
         | GameAction::SubmitVoteCandidate { .. }
         | GameAction::SubmitSpellbookDraft { .. }
         | GameAction::SubmitPilePartition { .. }

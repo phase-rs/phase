@@ -3845,6 +3845,18 @@ impl GameObject {
         combine.then_some(bf)
     }
 
+    /// CR 709.4c: whether this object has card type `core`, on either half for
+    /// a split card. Once a half is elected for a cast, only that half is
+    /// evaluated (CR 709.3a). A face-down object keeps its own type line: its
+    /// real face is only stashed in `back_face`.
+    pub(super) fn has_core_type(&self, core: CoreType) -> bool {
+        self.card_types.core_types.contains(&core)
+            || (!self.face_down && !self.cast_face_committed)
+                .then(|| self.split_half_to_combine(self.zone))
+                .flatten()
+                .is_some_and(|half| half.card_types.core_types.contains(&core))
+    }
+
     /// CR 709.3a + CR 709.4b: An elected split half may lose the other
     /// half's mana value and colors as it moves to the stack.
     pub(super) fn cast_changes_own_targeting_characteristics(&self) -> bool {
@@ -4676,6 +4688,23 @@ impl GameObject {
         self.additional_cost_payments = context.additional_cost_payments.clone();
         self.gift_recipient = context.gift_recipient;
         self.cast_cost_paid_object = context.cast_cost_paid_object.clone();
+    }
+
+    /// CR 106.3 + CR 601.2h: the distinct type lines of the sources whose mana was
+    /// spent to cast this spell.
+    pub(crate) fn mana_source_types(&self) -> Vec<CardType> {
+        let mut types: Vec<CardType> = Vec::new();
+        for snapshot in &self.mana_spent_source_snapshots {
+            let source = CardType {
+                supertypes: snapshot.lki.supertypes.clone(),
+                core_types: snapshot.lki.card_types.clone(),
+                subtypes: snapshot.lki.subtypes.clone(),
+            };
+            if !types.contains(&source) {
+                types.push(source);
+            }
+        }
+        types
     }
 
     /// CR 106.3 + CR 601.2h: Capture the public source characteristics needed

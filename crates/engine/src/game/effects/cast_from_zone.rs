@@ -423,7 +423,7 @@ fn compute_hand_pick_eligible(
                     *id,
                     &face_policy,
                 )
-                .count()
+                .printed_face_count()
                     != 0;
             }
             crate::game::filter::matches_target_filter(state, *id, target_filter, &ctx)
@@ -584,6 +584,41 @@ fn is_free_immediate_graveyard_pick(ability: &ResolvedAbility) -> bool {
             &ability.effect,
             Effect::CastFromZone { target, .. } if target.extract_in_zone() == Some(Zone::Graveyard)
         )
+}
+
+/// The zone a resolving spell's "you may cast a spell from ... without paying its
+/// mana cost" picks its card from, when that card is chosen as the spell resolves
+/// (Baral's Expertise, Sorcerous Squall). `None` for a spell that offers a specific
+/// card (Knowledge Exploitation, Memory Plunder's target).
+pub(crate) fn resolution_pick_zone(spell: &ResolvedAbility) -> Option<Zone> {
+    std::iter::successors(Some(spell), |node| node.sub_ability.as_deref()).find_map(|node| {
+        let Effect::CastFromZone { target, .. } = &node.effect else {
+            return None;
+        };
+        let zone = target.extract_in_zone()?;
+        let picks = match zone {
+            Zone::Hand => is_free_immediate_cast(&node.effect),
+            Zone::Graveyard => is_free_immediate_graveyard_pick(node),
+            _ => false,
+        };
+        picks.then_some(zone)
+    })
+}
+
+/// CR 109.5 + CR 608.2d: the cards an open pick offers its controller now. The
+/// stashed instruction is the one [`open_private_zone_cast_selection`] raised the
+/// prompt with.
+pub(crate) fn current_pick_candidates(
+    state: &GameState,
+    stash: &ResolvedAbility,
+    source_zone: Zone,
+) -> Vec<ObjectId> {
+    match &stash.effect {
+        Effect::CastFromZone { target, .. } => {
+            compute_hand_pick_eligible(state, stash, target, source_zone)
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// CR 608.2d: A player can't choose an impossible option. An optional
@@ -1229,10 +1264,21 @@ pub fn resolve(
                 }
             };
             target_ids.retain(|id| {
-                crate::game::casting::resolution_spell_face_admission(state, *id, &face_policy)
-                    .count()
-                    != 0
-                    || land_admission(state, *id, &face_policy)
+                let spell =
+                    crate::game::casting::resolution_spell_face_admission(state, *id, &face_policy);
+                // CR 719.3: a grant for later doesn't offer the prototyped form, so
+                // `LingeringPermission` must not admit a card for that form alone.
+                // `DuringResolution` also grants for later when several cards are
+                // bound (`single_resolution_card`). That grant keeps the mana value
+                // limit, which still refuses a normal form over it.
+                let castable = match driver {
+                    crate::types::ability::CastFromZoneDriver::ResolutionWindow { .. }
+                    | crate::types::ability::CastFromZoneDriver::DuringResolution => spell.count(),
+                    crate::types::ability::CastFromZoneDriver::LingeringPermission { .. } => {
+                        spell.printed_face_count()
+                    }
+                };
+                castable != 0 || land_admission(state, *id, &face_policy)
             });
         }
     }
@@ -2622,7 +2668,13 @@ fn freeze_resolution_controller_ref(
     ability: &ResolvedAbility,
     controller: crate::types::ability::ControllerRef,
 ) -> crate::types::ability::ControllerRef {
-    if matches!(controller, crate::types::ability::ControllerRef::Opponent) {
+    // CR 109.5: "you" and "an opponent" are read from the controller the policy is
+    // stored with. A resolving spell's controller can change while its offer is open
+    // (the player who took control of it leaves), and "your hand" is then theirs.
+    if matches!(
+        controller,
+        crate::types::ability::ControllerRef::You | crate::types::ability::ControllerRef::Opponent
+    ) {
         return controller;
     }
     crate::game::filter::controller_ref_player(

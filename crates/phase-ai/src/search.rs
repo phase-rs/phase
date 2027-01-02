@@ -16,15 +16,15 @@ use engine::ai_support::{
 };
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, CoinFlipResult, Effect, ResolvedAbility, TargetFilter,
-    TargetRef,
+    AbilityCost, AbilityDefinition, CoinFlipResult, Effect, ObjectSelectionCardinality,
+    ResolvedAbility, TargetFilter, TargetRef,
 };
 use engine::types::actions::{AlternativeCastDecision, GameAction, MulliganChoice};
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{
     CastOfferKind, CompanionDeclaration, CostResume, DistributionScope, DistributionUnit,
     GameState, ManaChoice, ManaChoiceContext, ManaChoicePrompt, MulliganDecisionPhase,
-    PendingMulliganAction, ReplacementChoiceKind, StackEntryKind, WaitingFor,
+    PendingMulliganAction, ReplacementChoiceKind, RevealChoicePurpose, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId, ObjectIdentityBinding, ObjectIncarnationRef};
 use engine::types::mana::{ManaCost, ManaType};
@@ -562,6 +562,20 @@ fn choose_action_with_session_inner(
                 .or_else(|| fallback_with_deadline(state, config, contract, root_scoring.shared()))
                 .and_then(bind_specialist),
         );
+    }
+
+    if matches!(state.waiting_for, WaitingFor::AuctionBid { .. }) {
+        // The engine offers a raise only when winning beats what declining leaves the AI with,
+        // and its other candidate is to bid zero or decline.
+        let bid = contract
+            .candidates
+            .iter()
+            .filter_map(|candidate| match candidate.action {
+                GameAction::SubmitBid { amount } => Some(amount),
+                _ => None,
+            })
+            .max();
+        return direct(bid.map(|amount| GameAction::SubmitBid { amount }));
     }
 
     // Gated on the variant so the hot `Priority` path never materializes the
@@ -2892,6 +2906,9 @@ fn fallback_with_deadline(
         // `validate_bottom_selection` rejection of an empty pick.
         WaitingFor::OpeningHandBottomCards { .. } => issued_selection(contract),
 
+        WaitingFor::AuctionBid { high, .. } => gate(Some(GameAction::SubmitBid {
+            amount: high.is_none().then_some(0),
+        })),
         // Named choice: prefer an engine-legal ChooseOption. CardName prompts
         // intentionally keep `options` empty and synthesize candidates from
         // `all_card_names` (#6248); reading `options.first()` softlocks after
@@ -6361,9 +6378,18 @@ pub(crate) fn deterministic_choice_with_deadline(
     // domain is discarded by the final contract gate. The largest issued
     // selection wins (a post-reveal pick over declining; every card for a
     // CR 107.1c "any number" reveal such as Metalworker, whose mana scales with
-    // the cards revealed), then the highest-value cards. Stable sorting keeps
-    // the enumerator's `cmp_stable` order on ties.
-    if matches!(state.waiting_for, WaitingFor::RevealChoice { .. }) {
+    // the cards revealed), then the highest-value cards. The exception is a hand
+    // owner made to reveal a set number of their own cards (Blackmail): an
+    // opponent takes one of those, so the lowest-value cards are shown. Stable
+    // sorting keeps the enumerator's `cmp_stable` order on ties.
+    if let WaitingFor::RevealChoice {
+        cardinality,
+        purpose,
+        ..
+    } = &state.waiting_for
+    {
+        let shows_worst_cards = *purpose == RevealChoicePurpose::SelectCardsToReveal
+            && matches!(cardinality, ObjectSelectionCardinality::Exactly { .. });
         let mut scored: Vec<_> = issued_selections(actions)
             .map(|selection| {
                 let value = selection
@@ -6375,9 +6401,14 @@ pub(crate) fn deterministic_choice_with_deadline(
             .collect();
         scored.sort_by(|(left_cards, left_value), (right_cards, right_value)| {
             right_cards.len().cmp(&left_cards.len()).then_with(|| {
-                right_value
+                let highest_first = right_value
                     .partial_cmp(left_value)
-                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .unwrap_or(std::cmp::Ordering::Equal);
+                if shows_worst_cards {
+                    highest_first.reverse()
+                } else {
+                    highest_first
+                }
             })
         });
         if let Some((chosen, _)) = scored.first() {
@@ -8568,6 +8599,68 @@ mod tests {
         );
         assert!(state.stack.is_empty());
         assert!(state.objects[&metalworker].tapped, "the {{T}} cost is paid");
+    }
+
+    /// CR 701.20a: Mire's Toll ("Target player reveals a number of cards from their
+    /// hand equal to the number of Swamps you control. You choose one of them.")
+    /// takes one of the cards the AI shows, so it shows its two worst.
+    #[test]
+    fn ai_shows_its_worst_cards_when_an_opponent_will_take_one() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mires_toll = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Mire's Toll",
+                false,
+                "Target player reveals a number of cards from their hand equal to the number of Swamps you control. You choose one of them. That player discards that card.",
+            )
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        for _ in 0..2 {
+            scenario.add_basic_land(P0, ManaColor::Black);
+        }
+        let [_, raiders, _, bears] = [
+            ("Craw Wurm", 6, 4),
+            ("Mons's Goblin Raiders", 1, 1),
+            ("Hill Giant", 3, 3),
+            ("Grizzly Bears", 2, 2),
+        ]
+        .map(|(name, power, toughness)| {
+            scenario
+                .add_creature_to_hand(P1, name, power, toughness)
+                .id()
+        });
+        let mut runner = scenario.build();
+        runner.cast(mires_toll).target_player(P1).resolve();
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::RevealChoice {
+                    player: P1,
+                    cardinality: ObjectSelectionCardinality::Exactly { count: 2 },
+                    ..
+                }
+            ),
+            "premise: P1 picks two cards to reveal, got {:?}",
+            runner.state().waiting_for
+        );
+
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        let action = choose_action(
+            runner.state(),
+            P1,
+            &config,
+            &mut SmallRng::seed_from_u64(701),
+        )
+        .expect("the AI must answer the reveal prompt");
+        let GameAction::SelectCards { cards } = &action else {
+            panic!("expected a SelectCards answer, got {action:?}");
+        };
+        let mut chosen = cards.clone();
+        chosen.sort();
+        assert_eq!(chosen, [raiders, bears]);
+        runner.act(action).expect("the AI's answer is accepted");
     }
 
     /// CR 508.1j: the rollout driver (`deterministic_choice`) and the deadlock-safe
@@ -18436,6 +18529,193 @@ mod tests {
         }
     }
 
+    #[test]
+    fn auction_bid_policy_jumps_once_per_seat_with_stable_valuations() {
+        let mut scenario = GameScenario::new_n_player(4, 4131);
+        scenario.at_phase(Phase::PreCombatMain);
+        for (id, life, cards) in [
+            (P0, 3, 5),
+            (P1, 4, 5),
+            (PlayerId(2), 20, 3),
+            (PlayerId(3), 20, 4),
+        ] {
+            scenario
+                .with_life(id, life)
+                .with_library_top(id, &["Forest"; 5][..cards]);
+        }
+        let spell = scenario.add_spell_to_hand_from_oracle(
+            P0, "Pain's Reward", false,
+            "Each player may bid life. You start the bidding with a bid of any number. In turn order, each player may top the high bid. The bidding ends if the high bid stands. The high bidder loses life equal to the high bid and draws four cards.",
+        ).id();
+        let mut runner = scenario.build();
+        runner.cast(spell).commit();
+        runner.resolve_top();
+        let config = create_config(AiDifficulty::Hard, Platform::Native);
+        let mut rng = SmallRng::seed_from_u64(4131);
+        for (player, amount) in [
+            (P0, Some(2)),
+            (P1, Some(3)),
+            (PlayerId(2), None),
+            (PlayerId(3), Some(8)),
+            (P0, None),
+            (P1, None),
+            (PlayerId(2), None),
+        ] {
+            let action =
+                choose_action(runner.state(), player, &config, &mut rng).expect("bid or decline");
+            assert_eq!(action, GameAction::SubmitBid { amount });
+            runner.act(action).unwrap();
+        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(runner.life(PlayerId(3)), 12);
+        assert_eq!(runner.state().players[3].hand.len(), 4);
+    }
+
+    /// Mages' Contest counters the spell only if the contest's controller wins, and
+    /// never a spell that can't be countered (CR 101.2). A standing bid that kills its
+    /// bidder (CR 704.5a) is better than either.
+    #[test]
+    fn contest_bid_policy_pays_only_to_change_the_result() {
+        #[derive(Clone, Copy, Debug)]
+        enum Decision {
+            Defend,
+            DefendUncounterable,
+            DefendFromLethalBid,
+            DefendStolenSpell,
+            AnswerDefense,
+            InheritContestOnOwnSpell,
+        }
+        const P2: PlayerId = PlayerId(2);
+        for (decision, expected) in [
+            (Decision::Defend, Some(4)),
+            (Decision::DefendUncounterable, None),
+            (Decision::DefendFromLethalBid, None),
+            (Decision::DefendStolenSpell, Some(4)),
+            (Decision::AnswerDefense, Some(4)),
+            (Decision::InheritContestOnOwnSpell, None),
+        ] {
+            let mut scenario = GameScenario::new_n_player(3, 4131);
+            scenario.at_phase(Phase::PreCombatMain);
+            for seat in [P0, P1, P2] {
+                scenario.with_library_top(seat, &["Forest"; 5]);
+            }
+            if matches!(decision, Decision::DefendFromLethalBid) {
+                scenario.with_life(P1, 1);
+            }
+            let spell = match decision {
+                Decision::DefendUncounterable => scenario.add_creature_to_hand_from_oracle(
+                    P0,
+                    "Carnage Tyrant",
+                    7,
+                    6,
+                    "This spell can't be countered.\nTrample, hexproof",
+                ),
+                _ => scenario.add_spell_to_hand_from_oracle(
+                    P0,
+                    "Revitalize",
+                    true,
+                    "You gain 3 life.\nDraw a card.",
+                ),
+            }
+            .id();
+            let caster = match decision {
+                Decision::InheritContestOnOwnSpell => P0,
+                _ => P1,
+            };
+            let contest = scenario
+                .add_spell_to_hand_from_oracle(
+                    caster,
+                    "Mages' Contest",
+                    true,
+                    "You and target spell's controller bid life. You start the bidding with a bid of 1. In turn order, each player may top the high bid. The bidding ends if the high bid stands. The high bidder loses life equal to the high bid. If you win the bidding, counter that spell.",
+                )
+                .id();
+            let commandeer = scenario
+                .add_spell_to_hand_from_oracle(
+                    P2,
+                    "Commandeer",
+                    true,
+                    "You may exile two blue cards from your hand rather than pay this spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. (If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your control.)",
+                )
+                .id();
+            let mut runner = scenario.build();
+            let priority = |runner: &mut GameRunner, seat: PlayerId| {
+                while runner.state().waiting_for != (WaitingFor::Priority { player: seat }) {
+                    runner.act(GameAction::PassPriority).unwrap();
+                }
+            };
+            runner.cast(spell).commit();
+            // The bid is worth twice the spell's mana value, known once it is on the stack.
+            runner.state_mut().objects[&spell].mana_cost = match decision {
+                Decision::DefendUncounterable => ManaCost::generic(6),
+                _ => ManaCost::generic(2),
+            };
+            priority(&mut runner, caster);
+            runner.cast(contest).target_object(spell).commit();
+            let ai = match decision {
+                Decision::AnswerDefense => P1,
+                Decision::DefendStolenSpell => P2,
+                Decision::Defend
+                | Decision::DefendUncounterable
+                | Decision::DefendFromLethalBid
+                | Decision::InheritContestOnOwnSpell => P0,
+            };
+            let stolen = match decision {
+                Decision::DefendStolenSpell => Some(spell),
+                Decision::InheritContestOnOwnSpell => Some(contest),
+                _ => None,
+            };
+            if let Some(stolen) = stolen {
+                priority(&mut runner, P2);
+                runner.cast(commandeer).target_object(stolen).commit();
+                runner.resolve_top();
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: false })
+                    .unwrap();
+            }
+            runner.resolve_top();
+            match decision {
+                Decision::AnswerDefense => {
+                    let raise = GameAction::SubmitBid { amount: Some(2) };
+                    runner.act(raise).unwrap();
+                }
+                Decision::InheritContestOnOwnSpell => {
+                    runner.act(GameAction::Concede { player_id: P2 }).unwrap();
+                }
+                Decision::Defend
+                | Decision::DefendUncounterable
+                | Decision::DefendFromLethalBid
+                | Decision::DefendStolenSpell => {}
+            }
+            let config = create_config(AiDifficulty::Hard, Platform::Native);
+            let mut rng = SmallRng::seed_from_u64(4131);
+            let action = choose_action(runner.state(), ai, &config, &mut rng).expect("an answer");
+            assert_eq!(
+                action,
+                GameAction::SubmitBid { amount: expected },
+                "{decision:?}"
+            );
+            runner.act(action).unwrap();
+            assert_eq!(
+                runner.state().players[usize::from(P1.0)].is_eliminated,
+                matches!(decision, Decision::DefendFromLethalBid),
+                "{decision:?}"
+            );
+            if expected.is_none() {
+                assert_eq!(runner.life(ai), 20, "{decision:?}");
+                // The bid that kills P1 still wins it the contest.
+                let zone = match decision {
+                    Decision::DefendFromLethalBid => Zone::Graveyard,
+                    _ => Zone::Stack,
+                };
+                assert_eq!(runner.state().objects[&spell].zone, zone, "{decision:?}");
+            }
+        }
+    }
+
     // --- ControllerLabels (Battlebond friend-or-foe) AI heuristic ---
 
     /// Build a 2-player `VoteChoice` representing one step of a
@@ -24373,6 +24653,7 @@ mod tests {
             optional: false,
             decline_runs_continuation: false,
             cardinality: engine::types::ability::ObjectSelectionCardinality::SINGLE,
+            purpose: engine::types::game_state::RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,
         });
         push("SearchChoice", &|state| WaitingFor::SearchChoice {
