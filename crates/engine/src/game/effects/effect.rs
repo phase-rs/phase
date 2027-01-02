@@ -1891,7 +1891,9 @@ pub(crate) fn snapshot_transient_modifications(
     modifications
         .iter()
         .flat_map(|modification| latch_referent_color_protection(state, ability, modification))
-        .flat_map(|modification| latch_protection_from_opponents(state, ability, modification))
+        .flat_map(|modification| {
+            latch_protection_from_opponents(state, ability.controller, modification)
+        })
         .map(|modification| match &modification {
             ContinuousModification::AddDynamicPower { value }
                 if !quantity_expr_uses_recipient(value) =>
@@ -2173,9 +2175,9 @@ pub(crate) fn snapshot_transient_modifications(
 /// gains control of that permanent later in the turn, it still has protection from your opponents,
 /// including its new controller" (ruling, 2019-08-23). Every other modification passes through
 /// unchanged.
-fn latch_protection_from_opponents(
+pub(crate) fn latch_protection_from_opponents(
     state: &GameState,
-    ability: &ResolvedAbility,
+    controller: PlayerId,
     modification: ContinuousModification,
 ) -> Vec<ContinuousModification> {
     use crate::types::ability::ControllerRef;
@@ -2189,7 +2191,7 @@ fn latch_protection_from_opponents(
     ) {
         return vec![modification];
     }
-    crate::game::players::opponents(state, ability.controller)
+    crate::game::players::opponents(state, controller)
         .into_iter()
         .map(|id| ContinuousModification::AddKeyword {
             keyword: Keyword::Protection(ProtectionTarget::FromPlayer(

@@ -30,6 +30,7 @@ use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::keywords::{object_has_effective_keyword_kind, source_matches_protection_target};
 use engine::game::lethal_damage::is_lethal_damage;
 use engine::game::players;
+use engine::game::stack::stack_object_controller;
 use engine::game::static_abilities::prohibition_scope_matches_player_anchored;
 use engine::game::targeting::find_legal_targets;
 use engine::types::ability::TargetRef;
@@ -267,7 +268,7 @@ fn cost_sacrifices_land(cost: Option<&AbilityCost>) -> bool {
 fn any_stack_has_untargeted_mass_threat(state: &GameState, ai_player: PlayerId) -> bool {
     use engine::types::zones::Zone;
     state.stack.iter().any(|entry| {
-        if entry.controller == ai_player {
+        if stack_object_controller(state, entry) == ai_player {
             return false;
         }
         let Some(ability) = entry.ability() else {
@@ -289,7 +290,7 @@ fn any_stack_has_untargeted_mass_threat(state: &GameState, ai_player: PlayerId) 
 fn any_stack_targets_ai_or_ai_permanent(state: &GameState, ai_player: PlayerId) -> bool {
     use engine::types::ability::TargetRef;
     state.stack.iter().any(|entry| {
-        if entry.controller == ai_player {
+        if stack_object_controller(state, entry) == ai_player {
             return false;
         }
         let Some(ability) = entry.ability() else {
@@ -458,7 +459,7 @@ fn any_stack_harmful_answerable_by_grants(
         return false;
     }
     state.stack.iter().any(|entry| {
-        if entry.controller == ai_player {
+        if stack_object_controller(state, entry) == ai_player {
             return false;
         }
         // Only a harmful node is answered (`harmful_effect_answerable_by_grants`),
@@ -523,7 +524,7 @@ fn harmful_effect_answerable_by_grants(
         return false;
     }
     let source = state.objects.get(&entry.source_id);
-    let threat_controller = entry.controller;
+    let threat_controller = stack_object_controller(state, entry);
     grants
         .iter()
         .filter(|grant| {
@@ -859,8 +860,9 @@ fn stack_payoff_for_opportunity(
     let state = stack.state();
     let mut ambiguous = false;
     for entry in &state.stack {
+        let entry_controller = stack_object_controller(state, entry);
         // The AI's own sweeper destroys its creatures too, and a shield saves them.
-        if entry.controller == ai_player && opportunity.grant != DefensiveGrant::Regeneration {
+        if entry_controller == ai_player && opportunity.grant != DefensiveGrant::Regeneration {
             continue;
         }
         let Some(root) = entry.ability() else {
@@ -882,7 +884,7 @@ fn stack_payoff_for_opportunity(
                             state,
                             *recipient_id,
                             &opportunity.grant,
-                            Some(entry.controller),
+                            Some(entry_controller),
                         )
                     {
                         continue;
@@ -894,7 +896,7 @@ fn stack_payoff_for_opportunity(
                         *recipient_id,
                         source,
                         &declared_targets,
-                        entry.controller,
+                        entry_controller,
                     ) {
                         Some(true) => return Some(true),
                         Some(false) => {}
@@ -907,14 +909,14 @@ fn stack_payoff_for_opportunity(
                     relax_unchosen_number(&mut filter);
                     let ctx = FilterContext::from_source_with_controller(
                         entry.source_id,
-                        entry.controller,
+                        entry_controller,
                     );
                     for recipient_id in &opportunity.recipients {
                         if grant_already_effective(
                             state,
                             *recipient_id,
                             &opportunity.grant,
-                            Some(entry.controller),
+                            Some(entry_controller),
                         ) || !matches_target_filter(state, *recipient_id, &filter, &ctx)
                         {
                             continue;

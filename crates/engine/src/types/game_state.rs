@@ -23816,6 +23816,136 @@ pub fn normalize_parked_pay_amount_max(state: &mut GameState) -> Result<(), Stri
     Ok(())
 }
 
+const TEAMMATE_AS_OPPONENT_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_TEAMMATE_AS_OPPONENT: This saved team game was made by an earlier version of the game that counted a teammate as an opponent, and it was saved while that decided who may act. Load a save from before that spell or ability resolved or start a new game.";
+
+/// CR 109.5 + CR 102.3: whether the save holds a lasting restriction on "your opponents" that is
+/// not bound to players, or a pending Shaman's Trance ("other players"), which earlier versions
+/// wrote as the same scope. The current writer binds the first when it is created, and no printed
+/// card stops only opponents from playing cards from a zone. Journal records are past events, and
+/// a card's own text is read again from the card database.
+fn holds_unbound_opponent_restriction(value: &serde_json::Value, installed: bool) -> bool {
+    let type_of = |value: Option<&serde_json::Value>| {
+        value
+            .and_then(|value| value.get("type"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    match value {
+        serde_json::Value::Object(object) => {
+            let unbound = type_of(Some(value)).as_deref() == Some("ProhibitActivity")
+                && type_of(object.get("affected_players")).as_deref()
+                    == Some("OpponentsOfSourceController")
+                && (installed
+                    || type_of(object.get("activity")).as_deref() == Some("ProhibitPlayFromZone"));
+            unbound
+                || object.iter().any(|(key, child)| {
+                    !matches!(key.as_str(), "resolved_rules_journal" | "objects")
+                        && holds_unbound_opponent_restriction(child, key == "restrictions")
+                })
+        }
+        serde_json::Value::Array(values) => values
+            .iter()
+            .any(|value| holds_unbound_opponent_restriction(value, installed)),
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => false,
+    }
+}
+
+/// CR 702.16i + CR 109.5: earlier versions stored "protection from each of your opponents"
+/// (Figure of Fable) as a grant that follows the permanent's controller. Binds each to the
+/// opponents of the player whose ability granted it, as it is bound when it is created.
+fn bind_restored_protection_from_opponents(state: &mut GameState) {
+    let bound: Vec<_> = state
+        .transient_continuous_effects
+        .iter()
+        .map(|effect| {
+            effect
+                .modifications
+                .iter()
+                .flat_map(|modification| {
+                    crate::game::effects::effect::latch_protection_from_opponents(
+                        state,
+                        effect.controller,
+                        modification.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for (effect, modifications) in state.transient_continuous_effects.iter_mut().zip(bound) {
+        if effect.modifications != modifications {
+            effect.modifications = modifications;
+            state.layers_dirty.mark_full();
+        }
+    }
+    if let Some(checkpoint) = state
+        .payment_transaction
+        .as_deref_mut()
+        .and_then(|transaction| transaction.recovered.as_deref_mut())
+    {
+        bind_restored_protection_from_opponents(&mut checkpoint.state);
+    }
+}
+
+/// CR 102.3 + CR 608.2d: earlier versions offered a teammate where a spell or ability asks for an
+/// opponent. A prompt that lists the opponents to choose from keeps the legal ones. One that is
+/// already asking every opponent in turn can't be continued if a teammate is among them.
+fn restrict_restored_opponent_prompt(state: &mut GameState) -> Result<(), String> {
+    let mut prompt = state.waiting_for.clone();
+    if let WaitingFor::ClashChooseOpponent {
+        player, candidates, ..
+    }
+    | WaitingFor::SeparatePilesChooseOpponent {
+        player, candidates, ..
+    } = &mut prompt
+    {
+        candidates.retain(|&seat| crate::game::players::is_opponent(state, *player, seat));
+        if candidates.is_empty() {
+            return Err(TEAMMATE_AS_OPPONENT_RESTORE_ERROR.to_string());
+        }
+        return state.set_decoded_journaled_prompt(prompt);
+    }
+    // Make an Example: "Each opponent separates the creatures they control into two piles." An
+    // open vote ("each opponent chooses") from those versions is refused by
+    // `reject_legacy_open_vote`.
+    let WaitingFor::SeparatePilesPartition {
+        player,
+        remaining_subjects,
+        ..
+    } = &prompt
+    else {
+        return Ok(());
+    };
+    let asks_teammate = state
+        .resolving_stack_entry
+        .as_ref()
+        .and_then(StackEntry::ability)
+        .filter(|ability| partitions_each_opponent(ability))
+        .is_some_and(|ability| {
+            std::iter::once(*player)
+                .chain(remaining_subjects.iter().map(|(seat, _)| *seat))
+                .any(|seat| !crate::game::players::is_opponent(state, ability.controller, seat))
+        });
+    if asks_teammate {
+        return Err(TEAMMATE_AS_OPPONENT_RESTORE_ERROR.to_string());
+    }
+    Ok(())
+}
+
+fn partitions_each_opponent(ability: &ResolvedAbility) -> bool {
+    matches!(
+        ability.effect,
+        Effect::SeparateIntoPiles {
+            partition_subject: super::ability::VoterScope::EachOpponent,
+            ..
+        }
+    ) || ability
+        .child_links()
+        .any(|(_, child)| partitions_each_opponent(child))
+}
+
 /// CR 608.2c + CR 616.1: Checks that serialized instruction-result owners
 /// still name live resolving roots across replacement choices.
 /// A parked batch is necessarily unsettled; its completion is published only
@@ -46867,6 +46997,7 @@ impl GameStateDecode {
                 !combat.contains_key("required_attacker_incarnations_this_combat")
             });
         let attack_cost_unanswered = attack_cost_lacks_requirement_answer(&value);
+        let opponent_restriction_unbound = holds_unbound_opponent_restriction(&value, false);
         let attack_map_present = value
             .get("combat")
             .is_none_or(|combat| combat.is_null() || combat.get("attacked_permanents").is_some());
@@ -46904,6 +47035,13 @@ impl GameStateDecode {
         normalize_damage_delivery_owners(&mut state)?;
         validate_or_recover_legacy_damage_each_player_source(&mut state)?;
         normalize_parked_pay_amount_max(&mut state)?;
+        if state.format_config.team_based {
+            if opponent_restriction_unbound {
+                return Err(TEAMMATE_AS_OPPONENT_RESTORE_ERROR.to_string());
+            }
+            restrict_restored_opponent_prompt(&mut state)?;
+        }
+        bind_restored_protection_from_opponents(&mut state);
         normalize_restored_loop_shortcut_offer(&mut state);
         // The PERSISTED half of the projection gate; `decode` below carries the other.
         // See the pairing comment there for why one site is not enough.

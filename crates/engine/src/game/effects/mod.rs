@@ -25935,11 +25935,19 @@ pub(crate) fn opponent_may_selection_pool(
 /// The only per-seat feasibility judgment, asked when a seat is offered
 /// (through `next_offerable_seat`) and again when it accepts. `ability` is the
 /// unbound offer; the seat is bound on a clone.
+///
+/// CR 102.3: "any opponent may" is also closed to a teammate here, because a saved
+/// queue of seats can come from a version that offered them one.
 pub(crate) fn offered_seat_cannot_accept(
     state: &GameState,
     ability: &ResolvedAbility,
     seat: PlayerId,
 ) -> bool {
+    if ability.optional_for == Some(OpponentMayScope::AnyOpponent)
+        && !crate::game::players::is_opponent(state, ability.controller, seat)
+    {
+        return true;
+    }
     let mut bound = ability.clone();
     bind_accepting_seat(&mut bound, seat);
     change_zone::exact_scoped_graveyard_exile_is_infeasible(state, &bound) == Some(true)

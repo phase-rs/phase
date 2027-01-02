@@ -11,21 +11,24 @@ use engine::game::object_reads::Reader;
 use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
-use engine::types::ability::{ChosenAttribute, TargetRef};
+use engine::types::ability::{ChosenAttribute, ContinuousModification, ControllerRef, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, GameState, PersistedGameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::{Keyword, ProtectionTarget};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+use serde_json::{json, Map, Value};
 
 const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
 
+const AETHERSNATCH: &str = "Gain control of target spell. You may choose new targets for it. (If that spell becomes a permanent, it enters under your control.)";
 const BEAST_WITHIN: &str =
     "Destroy target permanent. Its controller creates a 3/3 green Beast creature token.";
 const CLIFFSIDE_RESCUER: &str = "Vigilance\n{T}, Sacrifice this creature: Target permanent you control gains protection from each of your opponents until end of turn. (It can't be blocked, targeted, dealt damage, enchanted, or equipped by anything controlled by those players.)";
@@ -110,13 +113,10 @@ fn silence_stops_only_the_other_team() {
 
     runner.cast(silence).resolve();
 
-    let marked: Vec<PlayerId> = derive_views(runner.state(), None)
-        .player_status
-        .into_iter()
-        .filter(|row| row.kind == PlayerConditionKind::CantCastSpells)
-        .map(|row| row.player)
-        .collect();
-    assert_eq!((castable(&runner), marked), ([true, false], vec![P2, P3]));
+    assert_eq!(
+        (castable(&runner), players_who_cant_cast(&runner)),
+        ([true, false], vec![P2, P3])
+    );
 }
 
 #[test]
@@ -646,4 +646,437 @@ fn cliffside_rescuers_protection_outlasts_a_change_of_control() {
         .resolve();
     assert_eq!(runner.state().objects[&forest].controller, P2);
     assert_eq!(may_target(&runner), [true, true, false, false]);
+}
+
+/// Passes priority until the top of the stack has resolved. Keeps the targets of a spell taken with
+/// Aethersnatch.
+fn resolve_top_through_priority(runner: &mut GameRunner) {
+    let before = runner.state().stack.len();
+    while runner.state().stack.len() == before
+        || matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { .. }
+        )
+    {
+        let action = match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: false }
+            }
+            ref other => panic!("unexpected prompt {other:?}"),
+        };
+        runner.act(action).expect("the stack resolves");
+    }
+}
+
+/// Passes priority until `player` has it.
+fn pass_priority_to(runner: &mut GameRunner, player: PlayerId) {
+    while !matches!(runner.state().waiting_for, WaitingFor::Priority { player: holder } if holder == player)
+    {
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+}
+
+fn players_who_cant_cast(runner: &GameRunner) -> Vec<PlayerId> {
+    derive_views(runner.state(), None)
+        .player_status
+        .into_iter()
+        .filter(|row| row.kind == PlayerConditionKind::CantCastSpells)
+        .map(|row| row.player)
+        .collect()
+}
+
+/// Whether the player with priority is offered `spell` as a legal action.
+fn is_offered(runner: &GameRunner, spell: ObjectId) -> bool {
+    ai_support::legal_actions(runner.state()).iter().any(
+        |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == spell),
+    )
+}
+
+/// CR 109.5 + CR 611.2a: P2 takes P0's Silence, so "your opponents" are P0 and P1, for the rest of
+/// the turn, although the card is in P0's graveyard by then.
+#[test]
+fn a_taken_silence_stops_its_owners_team() {
+    let mut scenario = two_headed_giant();
+    let silence = instant(
+        &mut scenario,
+        P0,
+        "Silence",
+        "Your opponents can't cast spells this turn.",
+    );
+    let snatch = instant(&mut scenario, P2, "Aethersnatch", AETHERSNATCH);
+    let players = [P0, P1, P2, P3];
+    let opts = players.map(|player| instant(&mut scenario, player, "Opt", OPT));
+    for player in players {
+        scenario.with_library_top(player, &["Forest"; 5]);
+    }
+    let mut runner = scenario.build();
+
+    runner.cast(silence).commit();
+    pass_priority_to(&mut runner, P2);
+    runner.cast(snatch).target_object(silence).commit();
+    resolve_top_through_priority(&mut runner);
+    assert_eq!(runner.state().objects[&silence].controller, P2);
+    resolve_top_through_priority(&mut runner);
+    assert_eq!(runner.state().objects[&silence].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&silence].controller, P0);
+
+    let offered = |runner: &mut GameRunner| {
+        [0, 1, 2, 3].map(|seat| {
+            pass_priority_to(runner, players[seat]);
+            is_offered(runner, opts[seat])
+        })
+    };
+    assert_eq!(offered(&mut runner), [false, false, true, true]);
+    assert_eq!(players_who_cant_cast(&runner), vec![P0, P1]);
+
+    runner.advance_to_phase(Phase::End);
+    assert_eq!(offered(&mut runner), [false, false, true, true]);
+    assert_eq!(players_who_cant_cast(&runner), vec![P0, P1]);
+
+    runner.advance_to_phase(Phase::Upkeep);
+    let castable =
+        [0, 1, 2, 3].map(|seat| can_cast_object_now(runner.state(), players[seat], opts[seat]));
+    assert_eq!(castable, [true; 4]);
+    assert_eq!(players_who_cant_cast(&runner), vec![]);
+}
+
+fn saved(state: &GameState) -> Value {
+    serde_json::to_value(PersistedGameState::capture(state.clone())).expect("the game is saved")
+}
+
+fn restored(saved: Value) -> Result<GameRunner, String> {
+    serde_json::from_value::<PersistedGameState>(saved)
+        .map_err(|error| error.to_string())?
+        .into_game_state()
+        .map(GameRunner::from_state)
+        .map_err(|error| error.to_string())
+}
+
+/// Applies `edit` to every JSON object in `value`.
+fn edit_objects(value: &mut Value, edit: &mut impl FnMut(&mut Map<String, Value>)) {
+    match value {
+        Value::Object(object) => {
+            edit(object);
+            object
+                .values_mut()
+                .for_each(|child| edit_objects(child, edit));
+        }
+        Value::Array(values) => values
+            .iter_mut()
+            .for_each(|child| edit_objects(child, edit)),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+    }
+}
+
+fn assert_refused(saved: Value) {
+    let Err(error) = restored(saved) else {
+        panic!("the saved game must be refused");
+    };
+    assert!(
+        error.contains("RESTORE_INCOMPATIBLE_TEAMMATE_AS_OPPONENT"),
+        "{error}"
+    );
+}
+
+/// CR 702.16i + CR 608.2h: v0.153.0 saved the Avatar's protection as one grant that follows
+/// whoever controls the Figure. Restored, it still is from P0's opponents after a Donate.
+#[test]
+fn a_restored_figure_of_fable_keeps_its_protection_after_donate() {
+    const FIGURE_OF_FABLE: &str = "{G/W}: This creature becomes a Kithkin Scout with base power and toughness 2/3.\n{1}{G/W}{G/W}: If this creature is a Scout, it becomes a Kithkin Soldier with base power and toughness 4/5.\n{3}{G/W}{G/W}{G/W}: If this creature is a Soldier, it becomes a Kithkin Avatar with base power and toughness 7/8 and protection from each of your opponents.";
+    let mut scenario = two_headed_giant();
+    mana(&mut scenario, P0, ManaType::Green, 12);
+    let figure = scenario
+        .add_creature_from_oracle(P0, "Figure of Fable", 1, 1, FIGURE_OF_FABLE)
+        .with_subtypes(vec!["Kithkin"])
+        .id();
+    // Murder always has another legal target.
+    let _bears = [(); 2].map(|()| scenario.add_vanilla(P1, 2, 2));
+    let donate = scenario
+        .add_spell_to_hand_from_oracle(P0, "Donate", false, DONATE)
+        .id();
+    let players = [P0, P1, P2, P3];
+    let murders = players.map(|player| instant(&mut scenario, player, "Murder", MURDER));
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = ["Kithkin", "Scout", "Soldier", "Avatar"]
+        .map(String::from)
+        .into();
+    for index in 0..3 {
+        runner.activate(figure, index).resolve();
+    }
+
+    let mut old = runner.state().clone();
+    let protection = |modification: &ContinuousModification| {
+        matches!(
+            modification,
+            ContinuousModification::AddKeyword {
+                keyword: Keyword::Protection(ProtectionTarget::FromPlayer(_)),
+            }
+        )
+    };
+    let mut rewritten = 0;
+    for effect in old.transient_continuous_effects.iter_mut() {
+        if effect.modifications.iter().any(protection) {
+            effect
+                .modifications
+                .retain(|modification| !protection(modification));
+            effect
+                .modifications
+                .push(ContinuousModification::AddKeyword {
+                    keyword: Keyword::Protection(ProtectionTarget::FromPlayer(
+                        ControllerRef::Opponent,
+                    )),
+                });
+            rewritten += 1;
+        }
+    }
+    assert_eq!(rewritten, 1);
+    evaluate_layers(&mut old);
+    let mut runner = restored(saved(&old)).expect("the game loads");
+
+    let may_target = |runner: &GameRunner| {
+        [0, 1, 2, 3].map(|seat| {
+            let mut state = runner.state().clone();
+            state.priority_player = players[seat];
+            state.waiting_for = WaitingFor::Priority {
+                player: players[seat],
+            };
+            let card_id = state.objects[&murders[seat]].card_id;
+            let mut branch = GameRunner::from_state(state);
+            branch
+                .act(GameAction::CastSpell {
+                    object_id: murders[seat],
+                    card_id,
+                    targets: Vec::new(),
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .expect("Murder has other legal targets");
+            let WaitingFor::TargetSelection { selection, .. } = &branch.state().waiting_for else {
+                panic!("expected Murder's target choice");
+            };
+            selection
+                .current_legal_targets
+                .contains(&TargetRef::Object(figure))
+        })
+    };
+    assert_eq!(may_target(&runner), [true, true, false, false]);
+
+    runner
+        .cast(donate)
+        .target_player(P2)
+        .target_object(figure)
+        .resolve();
+    let donated = &runner.state().objects[&figure];
+    assert_eq!(donated.controller, P2);
+    assert_eq!(
+        (
+            donated.power(Reader::Outside),
+            donated.toughness(Reader::Outside)
+        ),
+        (Some(7), Some(8))
+    );
+    assert_eq!(donated.card_types.subtypes, ["Kithkin", "Avatar"]);
+    assert_eq!(may_target(&runner), [true, true, false, false]);
+}
+
+/// CR 102.3: v0.153.0 wrote both Silence's "your opponents" and the "other players" of Shaman's
+/// Trance as one scope that is read when a player acts, so a save can't say whom it stops. Between
+/// two players, both words name the same player.
+#[test]
+fn restored_restrictions_on_unnamed_opponents_are_refused_in_a_team_game() {
+    const SHAMANS_TRANCE: &str = "Other players can't play lands or cast spells from their graveyards this turn. You may play lands and cast spells from other players' graveyards this turn as though those cards were in your graveyard.";
+    const SILENCE: &str = "Your opponents can't cast spells this turn.";
+    for (name, oracle, resolved, teams) in [
+        ("Shaman's Trance", SHAMANS_TRANCE, true, true),
+        ("Shaman's Trance", SHAMANS_TRANCE, false, true),
+        ("Silence", SILENCE, true, true),
+        ("Silence", SILENCE, false, true),
+        ("Shaman's Trance", SHAMANS_TRANCE, true, false),
+        ("Shaman's Trance", SHAMANS_TRANCE, false, false),
+        ("Silence", SILENCE, true, false),
+    ] {
+        let mut scenario = if teams {
+            two_headed_giant()
+        } else {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario
+        };
+        let spell = instant(&mut scenario, P0, name, oracle);
+        mana(&mut scenario, P1, ManaType::Blue, 3);
+        let think_twice = scenario
+            .add_spell_to_graveyard(P1, "Think Twice", true)
+            .from_oracle_text_with_keywords(&["Flashback"], "Draw a card.\nFlashback {2}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)")
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(spell).commit();
+        if resolved {
+            resolve_top_through_priority(&mut runner);
+        }
+
+        let mut old = saved(runner.state());
+        edit_objects(&mut old, &mut |object| {
+            if object.get("type") == Some(&json!("ProhibitActivity")) {
+                object.insert(
+                    "affected_players".to_string(),
+                    json!({ "type": "OpponentsOfSourceController" }),
+                );
+            }
+        });
+        // An unresolved Silence names the opponents when it resolves.
+        if teams && (resolved || name == "Shaman's Trance") {
+            assert_refused(old);
+            continue;
+        }
+        let mut runner = restored(old).expect("the game loads");
+        if !resolved {
+            resolve_top_through_priority(&mut runner);
+        }
+        // P1 is P0's teammate in the team game, whom Silence doesn't stop.
+        assert_eq!(
+            can_cast_object_now(runner.state(), P1, think_twice),
+            teams,
+            "{name}, resolved {resolved}"
+        );
+    }
+}
+
+/// CR 102.3 + CR 608.2d: v0.153.0 listed a teammate among the opponents to choose from.
+#[test]
+fn restored_choices_of_an_opponent_leave_out_the_teammate() {
+    let mut scenario = two_headed_giant();
+    for player in [P0, P1, P2, P3] {
+        scenario.with_library_top(player, &["Forest"; 5]);
+    }
+    let target = scenario.add_vanilla(P2, 5, 5);
+    let fact_or_fiction = instant(&mut scenario, P0, "Fact or Fiction", "Reveal the top five cards of your library. An opponent separates those cards into two piles. Put one pile into your hand and the other into your graveyard.");
+    let lash_out = instant(&mut scenario, P0, "Lash Out", "Lash Out deals 3 damage to target creature. Clash with an opponent. If you win, Lash Out deals 3 damage to that creature's controller. (Each clashing player reveals the top card of their library, then puts that card on their choice of the top or bottom. A player wins if their card had a greater mana value.)");
+    let runner = scenario.build();
+    for spell in [fact_or_fiction, lash_out] {
+        let mut runner = GameRunner::from_state(runner.state().clone());
+        let cast = runner.cast(spell);
+        if spell == lash_out {
+            cast.target_object(target).resolve();
+        } else {
+            cast.resolve();
+        }
+        let mut old = saved(runner.state());
+        edit_objects(&mut old, &mut |object| {
+            if object.get("candidates") == Some(&json!([2, 3])) {
+                object.insert("candidates".to_string(), json!([1, 2, 3]));
+            }
+        });
+        assert_eq!(
+            old.pointer("/state/waiting_for/data/candidates")
+                .or_else(|| old.pointer("/waiting_for/data/candidates")),
+            Some(&json!([1, 2, 3]))
+        );
+
+        let mut runner = restored(old).expect("the game loads");
+        let (WaitingFor::SeparatePilesChooseOpponent { candidates, .. }
+        | WaitingFor::ClashChooseOpponent { candidates, .. }) = &runner.state().waiting_for
+        else {
+            panic!("expected the choice of an opponent");
+        };
+        assert_eq!(candidates, &vec![P2, P3]);
+        let choose = |opponent| {
+            if spell == lash_out {
+                GameAction::ChooseClashOpponent { opponent }
+            } else {
+                GameAction::ChoosePileOpponent { opponent }
+            }
+        };
+        assert!(runner.act(choose(P1)).is_err());
+        runner.act(choose(P3)).expect("P3 is an opponent");
+    }
+}
+
+/// CR 102.3: "any opponent may" — v0.153.0 queued a teammate for the offer.
+#[test]
+fn a_restored_desecration_demon_takes_nothing_from_a_teammate() {
+    let mut scenario = two_headed_giant();
+    let demon = scenario
+        .add_creature_from_oracle(P0, "Desecration Demon", 6, 6, "Flying\nAt the beginning of each combat, any opponent may sacrifice a creature of their choice. If a player does, tap this creature and put a +1/+1 counter on it.")
+        .id();
+    let bears = [P1, P2, P3].map(|player| scenario.add_vanilla(player, 2, 2));
+    let mut runner = scenario.build();
+    runner.advance_to_phase(Phase::BeginCombat);
+    runner.advance_until_stack_empty();
+    let old_prompt = |asked: u8, remaining: Value| {
+        let mut old = saved(runner.state());
+        let mut edited = 0;
+        edit_objects(&mut old, &mut |object| {
+            if object.get("type") == Some(&json!("OpponentMayChoice")) {
+                let data = object["data"].as_object_mut().expect("the prompt's fields");
+                assert_eq!(data["player"], json!(2));
+                data.insert("player".to_string(), json!(asked));
+                data.insert("remaining".to_string(), remaining.clone());
+                edited += 1;
+            }
+        });
+        assert!(edited > 0);
+        old
+    };
+
+    // P1 is being asked.
+    let mut runner_at_teammate = restored(old_prompt(1, json!([2, 3]))).expect("the game loads");
+    runner_at_teammate
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("the next player is asked");
+    assert!(matches!(
+        runner_at_teammate.state().waiting_for,
+        WaitingFor::OpponentMayChoice { player: P2, .. }
+    ));
+    assert_eq!(
+        runner_at_teammate.state().objects[&bears[0]].zone,
+        Zone::Battlefield
+    );
+    assert!(!runner_at_teammate.state().objects[&demon].tapped);
+
+    // P1 is still to be asked.
+    let mut runner_before_teammate =
+        restored(old_prompt(2, json!([1, 3]))).expect("the game loads");
+    runner_before_teammate
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("the next player is asked");
+    assert!(matches!(
+        runner_before_teammate.state().waiting_for,
+        WaitingFor::OpponentMayChoice { player: P3, .. }
+    ));
+}
+
+/// CR 102.3: "Each opponent separates ..." — v0.153.0 asked a teammate too. Each player who
+/// answers loses a pile, so a game saved in between is refused.
+#[test]
+fn a_restored_make_an_example_that_asks_a_teammate_is_refused() {
+    let mut scenario = two_headed_giant();
+    for player in [P1, P2, P3] {
+        scenario.add_vanilla(player, 2, 2);
+    }
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Make an Example", false, "Each opponent separates the creatures they control into two piles. For each opponent, you choose one of their piles. Each opponent sacrifices the creatures in their chosen pile. (Piles can be empty.)")
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(spell).resolve();
+    let WaitingFor::SeparatePilesPartition {
+        player: P2,
+        ref remaining_subjects,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!("expected P2's piles");
+    };
+    assert_eq!(remaining_subjects.len(), 1);
+    let fresh = saved(runner.state());
+    restored(fresh.clone()).expect("a game saved now loads");
+
+    let mut old = fresh;
+    edit_objects(&mut old, &mut |object| {
+        if object.get("type") == Some(&json!("SeparatePilesPartition")) {
+            let data = object["data"].as_object_mut().expect("the prompt's fields");
+            let remaining = data["remaining_subjects"].as_array_mut().expect("players");
+            remaining.push(json!([1, []]));
+        }
+    });
+    assert_refused(old);
 }
