@@ -11917,6 +11917,48 @@ mod legacy_pending_cast_timing_restore_tests {
         assert_eq!(pool(restored), pool_after);
     }
 
+    // CR 601.3b + CR 514.3a: a Necromancy saved on the stack with the released stamp for its own
+    // flash option still owes the cleanup sacrifice.
+    #[test]
+    fn saved_flash_spell_on_the_stack_keeps_its_cleanup_sacrifice() {
+        use engine::game::scenario::GameScenario;
+
+        // Verbatim Oracle text.
+        const NECROMANCY: &str = "You may cast this spell as though it had flash. If you cast it any time a sorcery couldn't have been cast, the controller of the permanent it becomes sacrifices it at the beginning of the next cleanup step.\nWhen this enchantment enters, if it's on the battlefield, it becomes an Aura with \"enchant creature put onto the battlefield with Necromancy.\" Put target creature card from a graveyard onto the battlefield under your control and attach this enchantment to it. When this enchantment leaves the battlefield, that creature's controller sacrifices it.";
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::End);
+        scenario.with_library_top(P0, &["A", "B"]);
+        scenario.with_library_top(P1, &["C", "D"]);
+        let necro = scenario
+            .add_enchantment_to_hand_from_oracle(P0, "Necromancy", NECROMANCY)
+            .id();
+        let creature = scenario
+            .add_creature_to_graveyard(P1, "Grizzly Bears", 2, 2)
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(necro).commit();
+        assert_eq!(runner.state().objects[&necro].zone, Zone::Stack);
+
+        let json = serde_json::to_string(runner.state()).expect("the state serializes");
+        assert!(json.contains("\"cast_timing_permission\":[\"AsThoughHadFlash\","));
+        let mut runner = GameRunner::from_state(restore(&json));
+
+        runner.advance_until_stack_empty();
+        assert_eq!(runner.state().objects[&creature].zone, Zone::Battlefield);
+        let turn = runner.state().turn_number;
+        for _ in 0..20 {
+            if runner.state().turn_number != turn {
+                break;
+            }
+            runner.pass_holding_team().expect("pass priority");
+            runner.advance_until_stack_empty();
+        }
+
+        assert_eq!(runner.state().objects[&necro].zone, Zone::Graveyard);
+        assert_eq!(runner.state().objects[&creature].zone, Zone::Graveyard);
+    }
+
     // CR 601.3d: only Timely Ward's own option is open, so that route is recovered.
     #[test]
     fn legacy_pending_cast_recovers_the_spells_own_flash_option() {
@@ -12091,7 +12133,7 @@ mod legacy_pending_cast_timing_restore_tests {
         assert!(matches!(
             finished.objects[&gnarlid].cast_timing_permission,
             Some((
-                engine::types::ability::CastTimingPermission::AsThoughHadFlash,
+                engine::types::ability::CastTimingPermission::GrantedFlash,
                 _
             ))
         ));

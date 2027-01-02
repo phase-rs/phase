@@ -41188,10 +41188,10 @@ fn dance_of_the_dead_etb_lowers_to_reanimator_chain_tapped_4767() {
 /// Verbatim Necromancy Oracle text.
 const NECROMANCY_ORACLE: &str = "You may cast this spell as though it had flash. If you cast it any time a sorcery couldn't have been cast, the controller of the permanent it becomes sacrifices it at the beginning of the next cleanup step.\nWhen this enchantment enters, if it's on the battlefield, it becomes an Aura with \"enchant creature put onto the battlefield with Necromancy.\" Put target creature card from a graveyard onto the battlefield under your control and attach this enchantment to it. When this enchantment leaves the battlefield, that creature's controller sacrifices it.";
 
-/// CR 201.5a: the granted enchant restriction names Necromancy where the masker refuses the
-/// name, so the ETB line lowers to the granter residual rather than the reanimator chain.
+/// CR 201.5a: the granted enchant restriction names Necromancy itself, so the ETB line lowers
+/// to the reanimator chain, granting the Aura subtype and the Enchant restriction.
 #[test]
-fn necromancy_etb_lowers_to_the_granter_residual() {
+fn necromancy_etb_lowers_to_the_reanimator_chain() {
     let parsed = parse_oracle_text(
         NECROMANCY_ORACLE,
         "Necromancy",
@@ -41199,18 +41199,21 @@ fn necromancy_etb_lowers_to_the_granter_residual() {
         &["Enchantment".to_string()],
         &[],
     );
+    let root = parsed
+        .triggers
+        .iter()
+        .filter_map(|t| t.execute.as_deref())
+        .find(|d| matches!(*d.effect, Effect::ChangeZone { .. }))
+        .unwrap_or_else(|| panic!("{parsed:#?}"));
+    let chain = format!("{root:?}");
+    assert!(chain.contains("AddSubtype"), "{chain}");
+    assert!(chain.contains("AddKeyword"), "{chain}");
+    assert!(!chain.contains("Unimplemented"), "{chain}");
     assert!(
-        !parsed.triggers.iter().any(|t| matches!(
-            t.execute.as_deref().map(|d| d.effect.as_ref()),
-            Some(Effect::ChangeZone { .. })
-        )),
-        "{parsed:#?}"
-    );
-    assert!(
-        parsed.abilities.iter().any(|def| matches!(
-            &*def.effect,
-            Effect::Unimplemented { name, .. } if name == "granter_reference_unreached"
-        )),
+        !parsed
+            .abilities
+            .iter()
+            .any(|def| matches!(&*def.effect, Effect::Unimplemented { .. })),
         "{parsed:#?}"
     );
 }

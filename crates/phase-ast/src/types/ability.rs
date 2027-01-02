@@ -21471,14 +21471,17 @@ pub enum CastVariantPaid {
     Mayhem,
 }
 
-/// CR 601.3b + CR 702.8a: A timing permission actually used to cast a spell.
-/// This is separate from `CastVariantPaid`: no alternative cost was paid, but
-/// later abilities may care that normal sorcery timing was bypassed.
+/// A timing permission actually used to cast a spell. The timing and cost
+/// stamps track separate facts about the same cast.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CastTimingPermission {
-    /// The spell was cast using an effect that allowed it to be cast as though
-    /// it had flash.
+    /// CR 601.3b: The spell was cast using its own "you may cast this spell as
+    /// though it had flash" option.
     AsThoughHadFlash,
+    /// The spell was cast at instant speed using flash (CR 702.8a), a timing
+    /// permission from another effect (CR 601.3b), or a timing permission tied
+    /// to an alternative cost (CR 601.3c).
+    GrantedFlash,
     /// CR 702.48a: The spell was cast at instant speed by paying an Offering
     /// additional cost. When this permission is set, the Offering sacrifice is
     /// required (the player used the offering to unlock instant-speed timing).
