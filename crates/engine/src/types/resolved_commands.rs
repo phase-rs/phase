@@ -903,7 +903,7 @@ pub struct CastStamp {
     pub cast_from_zone: Option<Zone>,
     pub cast_controller: Option<PlayerId>,
     pub cost_x_paid: Option<u32>,
-    pub convoked_creatures: Vec<ObjectId>,
+    pub convoked_creatures: Vec<ObjectIncarnationRef>,
     pub kickers_paid: Vec<KickerVariant>,
     pub gift_recipient: Option<PlayerId>,
     pub chosen_modes: Vec<usize>,

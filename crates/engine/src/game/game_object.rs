@@ -1718,12 +1718,12 @@ pub struct GameObject {
     /// ETB triggers such as Squad and Offspring.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub additional_cost_payments: Vec<AdditionalCostInstancePayment>,
-    /// CR 702.51c: Creatures tapped to pay the convoke cost of the spell that
-    /// produced this object. Stored as object ids so future convoke-reference
-    /// classes can inspect identity; `QuantityRef::ConvokedCreatureCount`
-    /// currently resolves the count.
+    /// CR 702.51c + CR 400.7: Creatures tapped to pay the convoke cost of the
+    /// spell that produced this object, each at its incarnation when tapped, so a
+    /// creature that leaves and returns does not match.
+    /// `QuantityRef::ConvokedCreatureCount` resolves the count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub convoked_creatures: Vec<ObjectId>,
+    pub convoked_creatures: Vec<ObjectIncarnationRef>,
     /// CR 700.2a + CR 700.2d: The modal-mode indices chosen for this spell as it
     /// was cast (ascending, with repeats per CR 700.2d), latched from
     /// `SpellContext.chosen_modes` at cast finalize and surviving on the stack

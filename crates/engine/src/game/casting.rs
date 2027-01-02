@@ -32663,10 +32663,10 @@ fn cleanup_unused_convoke_payments(
     if !convoked_sources.is_empty() {
         let spent_convoked_sources = convoked_sources
             .into_iter()
-            .filter(|object_id| {
-                let spent = spent_sources.contains(object_id);
+            .filter(|convoked_ref| {
+                let spent = spent_sources.contains(&convoked_ref.object_id);
                 if !spent {
-                    unused_sources.push(*object_id);
+                    unused_sources.push(convoked_ref.object_id);
                 }
                 spent
             })
@@ -43646,7 +43646,8 @@ pub fn handle_cancel_cast(
         pending.convoked_creatures.clone()
     };
 
-    for &object_id in &convoked_creatures {
+    for convoked_ref in &convoked_creatures {
+        let object_id = convoked_ref.object_id;
         if state.objects.contains_key(&object_id) {
             crate::game::object_state::resolve_and_apply_object_edit(
                 state,

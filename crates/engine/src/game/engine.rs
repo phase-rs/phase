@@ -19251,11 +19251,14 @@ fn dispatch_remaining_action(
                     "No generic mana of this cost is left for a waterbend tap".to_string(),
                 ));
             }
-            let tapped_creature_for_convoke = mode == ConvokeMode::Convoke
+            // CR 702.51c + CR 400.7: the creature that convokes the spell, at its
+            // incarnation as it is tapped.
+            let convoker = (mode == ConvokeMode::Convoke
                 && obj
                     .card_types
                     .core_types
-                    .contains(&crate::types::card_type::CoreType::Creature);
+                    .contains(&crate::types::card_type::CoreType::Creature))
+            .then(|| ObjectIncarnationRef::from_object(obj));
             // CR 702.51a: Validate color match for Convoke.
             let resolved_mana_type = match mode {
                 ConvokeMode::Convoke => {
@@ -19297,11 +19300,11 @@ fn dispatch_remaining_action(
             // by the shared algorithm and never pinned (the frontend filters
             // ConvokePayment units).
             let _ = state.add_mana_to_pool(*player, unit);
-            if tapped_creature_for_convoke {
+            if let Some(convoker) = convoker {
                 let pending = state.pending_cast.as_mut().ok_or_else(|| {
                     EngineError::InvalidAction("No pending cast for convoke".to_string())
                 })?;
-                pending.convoked_creatures.push(object_id);
+                pending.convoked_creatures.push(convoker);
             }
             // Only emit waterbend event for Waterbend mode
             if mode == ConvokeMode::Waterbend {

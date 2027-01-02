@@ -18485,8 +18485,9 @@ mod tests {
             "Convoked Permanent".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&obj_id).unwrap().convoked_creatures =
-            vec![ObjectId(10), ObjectId(11), ObjectId(12)];
+        state.objects.get_mut(&obj_id).unwrap().convoked_creatures = [10, 11, 12]
+            .map(|id| ObjectIncarnationRef::of(ObjectId(id), 0))
+            .to_vec();
 
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::ConvokedCreatureCount,

@@ -12205,7 +12205,7 @@ mod tests {
             // onto the stack object; mirror that establishment here.
             obj.kickers_paid = vec![KickerVariant::First];
             obj.additional_cost_payment_count = 1;
-            obj.convoked_creatures = vec![ObjectId(777)];
+            obj.convoked_creatures = vec![ObjectIncarnationRef::of(ObjectId(777), 3)];
             obj.cast_from_zone = Some(Zone::Graveyard);
             obj.cast_controller = Some(PlayerId(0));
             obj.cast_timing_permission =
@@ -12234,7 +12234,10 @@ mod tests {
              resume path had no restore"
         );
         assert_eq!(obj.additional_cost_payment_count, 1);
-        assert_eq!(obj.convoked_creatures, vec![ObjectId(777)]);
+        assert_eq!(
+            obj.convoked_creatures,
+            vec![ObjectIncarnationRef::of(ObjectId(777), 3)]
+        );
         assert_eq!(obj.cast_from_zone, Some(Zone::Graveyard));
         assert_eq!(obj.cast_controller, Some(PlayerId(0)));
         assert_eq!(

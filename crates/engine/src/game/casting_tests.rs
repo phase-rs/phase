@@ -1,5 +1,6 @@
 use super::super::engine::apply_as_current;
 use super::*;
+use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::restrictions::spell_confined_to_sorcery_timing;
 use crate::game::scenario::{GameScenario, P0, P1};
 use crate::game::scenario_db::GameScenarioDbExt;
@@ -25012,7 +25013,10 @@ fn convoke_payment_records_creatures_that_convoked_spell() {
     ));
 
     let obj = state.objects.get(&obj_id).unwrap();
-    assert_eq!(obj.convoked_creatures, vec![helper]);
+    assert_eq!(
+        obj.convoked_creatures,
+        vec![ObjectIncarnationRef::from_object(&state.objects[&helper])]
+    );
     assert!(!obj.mana_spent_to_cast);
     assert_eq!(obj.mana_spent_to_cast_amount, 0);
     assert_eq!(obj.colors_spent_to_cast.distinct_colors(), 0);
@@ -25274,7 +25278,7 @@ fn successful_cast_after_extra_convoke_tap_removes_unused_marker_and_untaps_crea
     assert!(state.players[0].mana_pool.is_empty());
     assert_eq!(
         state.objects.get(&spell).unwrap().convoked_creatures,
-        vec![helper]
+        vec![ObjectIncarnationRef::from_object(&state.objects[&helper])]
     );
 }
 
@@ -25301,7 +25305,8 @@ fn cancel_cast_uses_stamped_convoked_creatures_when_pending_snapshot_is_empty() 
         "Convoke Spell".to_string(),
         Zone::Hand,
     );
-    state.objects.get_mut(&spell).unwrap().convoked_creatures = vec![helper];
+    let convoker = ObjectIncarnationRef::from_object(&state.objects[&helper]);
+    state.objects.get_mut(&spell).unwrap().convoked_creatures = vec![convoker];
     state.players[0]
         .mana_pool
         .add(ManaUnit::convoke_payment(ManaType::Colorless, helper));
@@ -25572,7 +25577,10 @@ fn convoke_payment_offers_and_accepts_colored_creature_payment() {
     apply_as_current(&mut state, GameAction::PassPriority).unwrap();
 
     let obj = state.objects.get(&spell).unwrap();
-    assert_eq!(obj.convoked_creatures, vec![creature]);
+    assert_eq!(
+        obj.convoked_creatures,
+        vec![ObjectIncarnationRef::from_object(&state.objects[&creature])]
+    );
     assert!(!obj.mana_spent_to_cast);
     assert_eq!(obj.colors_spent_to_cast.distinct_colors(), 0);
 }

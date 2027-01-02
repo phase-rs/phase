@@ -18,6 +18,7 @@ use engine::analysis::resource::{
     ChargeBound, LoopDetectCost, PeriodSignature, PeriodicDelta, ResourceAxis, SignatureScope,
 };
 use engine::game::engine::{apply, shorten_refusal, EngineError, ShortcutEvidence, ShortenRefusal};
+use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::object_reads::Reader;
 use engine::game::perf_counters::{
     take_cost_records, take_cost_snapshot, TakeCostCounters, TakeCostRecord,
@@ -31,7 +32,7 @@ use engine::types::game_state::{
     AutoPassRequest, CastPaymentMode, GameEnd, GameEndCause, GameState, LoopDetectionMode,
     StackEntryKind, WaitingFor, YieldTarget,
 };
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::match_config::{MatchConfig, MatchPhase, MatchType};
 use engine::types::phase::Phase;
@@ -13976,7 +13977,9 @@ fn bought_back_convoked_sprout() -> (GameRunner, ObjectId, Vec<ObjectId>) {
         .commit();
     assert_eq!(
         committed.state().objects[&sprout].convoked_creatures,
-        vec![fodder[0]],
+        vec![ObjectIncarnationRef::from_object(
+            &committed.state().objects[&fodder[0]]
+        )],
         "reach: the spell on the stack names its convoker"
     );
     committed.resolve();

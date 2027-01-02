@@ -1220,7 +1220,7 @@ pub(crate) struct CastLinkSnapshot {
     gift_recipient: Option<PlayerId>,
     additional_cost_payment_count: u32,
     additional_cost_payments: Vec<AdditionalCostInstancePayment>,
-    convoked_creatures: Vec<ObjectId>,
+    convoked_creatures: Vec<ObjectIncarnationRef>,
     // CR 400.7d: the object paid as a cost to cast the spell (e.g. the
     // emerge-sacrificed creature) is part of the cast-link family cleared on
     // entry; snapshot and restore it like the other members.

@@ -31579,7 +31579,7 @@ fn finalize_mana_payment_with_resume(
 fn stamp_convoked_creatures(
     state: &mut GameState,
     object_id: ObjectId,
-    convoked_creatures: &[ObjectId],
+    convoked_creatures: &[ObjectIncarnationRef],
 ) {
     if convoked_creatures.is_empty() {
         return;

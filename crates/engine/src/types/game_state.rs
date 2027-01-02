@@ -13,6 +13,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::database::card_db::CardDbHandle;
+use crate::game::effects::{
+    object_reads_filter_population, resolving_chain_reads_filter_population,
+};
 use crate::game::filter::filter_requires_card;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::parser::oracle::{
@@ -1509,7 +1512,7 @@ pub struct TriggerSourceContext {
     )]
     pub saddled_by: Vec<ObjectIncarnationRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub convoked_creatures: Vec<ObjectId>,
+    pub convoked_creatures: Vec<ObjectIncarnationRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_state: Option<CaseState>,
     /// Class level is a source characteristic used by "becomes level N"
@@ -2250,7 +2253,7 @@ impl<'context, 'state> TriggerSourceRead<'context, 'state> {
         }
     }
 
-    pub fn convoked_creatures(self) -> Vec<ObjectId> {
+    pub fn convoked_creatures(self) -> Vec<ObjectIncarnationRef> {
         match self {
             Self::ExactLive(object) => object.convoked_creatures.clone(),
             Self::Latched(context) => context.convoked_creatures.clone(),
@@ -15820,7 +15823,7 @@ pub struct PendingCast {
     /// object when the cast is finalized so "creatures that convoked it"
     /// quantities can resolve later.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub convoked_creatures: Vec<ObjectId>,
+    pub convoked_creatures: Vec<ObjectIncarnationRef>,
     /// CR 702.66a + CR 601.2h: Graveyard cards selected to pay generic mana.
     /// They stay in the graveyard until the total cost is paid at commit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -23828,6 +23831,14 @@ pub(crate) fn has_return_result_metadata(ability: &ResolvedAbility) -> bool {
             .any(|(_, child)| has_return_result_metadata(child))
 }
 
+/// Whether `filter` names [`super::ability::FilterProp::ConvokedSource`] at any depth, the one
+/// filter that reads which creatures a convoke record names.
+fn names_convoked_source(filter: &super::ability::TargetFilter) -> bool {
+    super::ability::filter_contains_filter_prop(filter, &|prop| {
+        matches!(prop, super::ability::FilterProp::ConvokedSource)
+    })
+}
+
 pub(crate) fn reads_return_result_id(ability: &ResolvedAbility, result_id: ReturnResultId) -> bool {
     ability
         .reads_return_result
@@ -29474,37 +29485,155 @@ impl GameState {
         // Root nodes only: the synthesized definition has no sub or else
         // ability, and a copy of the trigger is its own root carrier.
         let mut found = None;
-        self.for_each_loop_ability_carrier(&mut |source_id, ability| {
+        self.for_each_persisted_ability_carrier(&mut |source_id, ability| {
             if found.is_none() && untagged(ability) {
                 found = Some(source_id);
             }
         });
-        let staged = self
-            .persisted_staged_copy_entries()
-            .filter_map(|entry| entry.ability().map(|ability| (entry.source_id, ability)));
-        let optional = self
-            .resolution_stack
-            .iter()
-            .filter_map(|frame| match frame {
-                ResolutionFrame::OptionalEffect(frame) => {
-                    Some((frame.ability.source_id, &*frame.ability))
-                }
-                _ => None,
-            });
-        let continuations = self
-            .resolution_stack
-            .ability_continuations()
-            .map(|pending| (pending.chain.source_id, &*pending.chain));
-        let found = found.or_else(|| {
-            staged
-                .chain(optional)
-                .chain(continuations)
-                .find(|(_, ability)| untagged(ability))
-                .map(|(source_id, _)| source_id)
-        });
         match found {
             Some(object_id) => {
                 Err(PersistedRestoreError::LegacyModularTriggerNotRestorable { object_id })
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// The root of every ability a restored state can still resolve, with its carrier's
+    /// `source_id`: the carriers of [`Self::for_each_loop_ability_carrier`], then those a
+    /// parked resolution frame holds (staged copies, paused abilities, repeated optional
+    /// payments, coin-flip branches, and choose-one-of continuations).
+    fn for_each_persisted_ability_carrier(&self, f: &mut impl FnMut(ObjectId, &ResolvedAbility)) {
+        self.for_each_loop_ability_carrier(f);
+        for entry in self.persisted_staged_copy_entries() {
+            if let Some(ability) = entry.ability() {
+                f(entry.source_id, ability);
+            }
+        }
+        for ability in self.resolution_stack.paused_abilities() {
+            f(ability.source_id, ability);
+        }
+        for frame in self.resolution_stack.iter() {
+            match frame {
+                ResolutionFrame::RepeatedOptionalPayment(frame) => {
+                    if let Some(pending) = &frame.pending {
+                        f(pending.payment_unit.source_id, &pending.payment_unit);
+                        f(pending.reflexive.source_id, &pending.reflexive);
+                    }
+                }
+                ResolutionFrame::CoinFlip(frame) => {
+                    if let Some(win) = &frame.win_effect {
+                        f(win.source_id, win);
+                    }
+                    if let Some(lose) = &frame.lose_effect {
+                        f(lose.source_id, lose);
+                    }
+                }
+                ResolutionFrame::ChooseOneOf(frame) => {
+                    if let Some(continuation) = &frame.continuation {
+                        f(continuation.source_id, continuation);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// CR 702.51c + CR 400.7: refuse a save whose pending spell or ability must still read
+    /// which creatures convoked it, when an older writer recorded them by object id only
+    /// (see [`PersistedRestoreError::LegacyConvokeRecordNotRestorable`]). Released writers
+    /// kept such a record on many objects nothing will read it from again (a bought-back
+    /// Sprout Swarm, a permanent whose enters trigger is done, this turn's zone-change
+    /// records), and a count of convokers (`QuantityRef::ConvokedCreatureCount`) needs no
+    /// incarnation, so those saves still load.
+    fn refuse_unreadable_convoke_record(&self) -> Result<(), PersistedRestoreError> {
+        let bare = |record: &[ObjectIncarnationRef]| {
+            record
+                .iter()
+                .any(|convoker| convoker.incarnation == super::identifiers::LEGACY_INCARNATION)
+        };
+
+        // A spell on the stack, being cast, or entering: its own abilities will read the record.
+        let on_stack = self
+            .objects
+            .iter()
+            .filter(|(_, object)| object.zone == Zone::Stack && bare(&object.convoked_creatures))
+            .map(|(id, _)| *id);
+        let being_cast = self
+            .in_flight_activation_roots()
+            .filter(|(pending, _)| bare(&pending.convoked_creatures))
+            .map(|(pending, _)| pending.object_id);
+        // Triggered abilities on the stack (not yet resolving) that have bare
+        // convoke records in their latched trigger_source. These are StackEntry
+        // items, not GameObjects in Zone::Stack.
+        let on_stack_triggers = self.stack.iter().filter_map(|entry| {
+            entry.ability().and_then(|ability| {
+                ability
+                    .trigger_source
+                    .as_ref()
+                    .and_then(|source| bare(&source.convoked_creatures).then_some(entry.source_id))
+            })
+        });
+
+        // CR 608.2h + CR 616.1: the innermost counter-additions continuation, if
+        // the resolution stack is paused on one. Its recipients are already
+        // bound from the convoker record, so that one source is no longer a
+        // pending read. Only that source is exempt; any other pending ability
+        // lower on the stack still needs its record, because an unrelated
+        // `CounterAdditions` frame must not launder an unreadable legacy record
+        // past the guard.
+        let frames: Vec<&ResolutionFrame> = self.resolution_stack.iter().collect();
+        let active_owner_source = frames.iter().rev().find_map(|frame| match frame {
+            ResolutionFrame::CounterAdditions(queue) => queue
+                .completion
+                .as_ref()
+                .map(|completion| completion.source_id),
+            _ => None,
+        });
+        let entering = self
+            .resolution_stack
+            .iter()
+            .filter_map(|frame| match frame {
+                ResolutionFrame::SpellResolution(pending) if bare(&pending.convoked_creatures) => {
+                    if Some(pending.object_id) == active_owner_source {
+                        None
+                    } else {
+                        Some(pending.object_id)
+                    }
+                }
+                _ => None,
+            });
+        let mut found = on_stack
+            .chain(being_cast)
+            .chain(on_stack_triggers)
+            .chain(entering)
+            .find(|id| {
+                self.objects.get(id).is_some_and(|object| {
+                    object_reads_filter_population(object, &names_convoked_source)
+                })
+            });
+
+        // An ability already on its way to resolve reads its latched source or the live one.
+        self.for_each_persisted_ability_carrier(&mut |source_id, ability| {
+            let recorded_bare = ability
+                .trigger_source
+                .as_ref()
+                .is_some_and(|source| bare(&source.convoked_creatures))
+                || self
+                    .objects
+                    .get(&source_id)
+                    .is_some_and(|source| bare(&source.convoked_creatures));
+            let is_active = Some(source_id) == active_owner_source;
+            if found.is_none()
+                && recorded_bare
+                && !is_active
+                && resolving_chain_reads_filter_population(ability, &names_convoked_source)
+            {
+                found = Some(source_id);
+            }
+        });
+        match found {
+            Some(object_id) => {
+                Err(PersistedRestoreError::LegacyConvokeRecordNotRestorable { object_id })
             }
             None => Ok(()),
         }
@@ -30317,6 +30446,12 @@ pub enum PersistedRestoreError {
     /// chosen, is refused.
     #[error("RESTORE_INCOMPATIBLE_GIVE_CONTROL_RECIPIENT: This saved game contains a control-changing spell or ability from an earlier version of the game, which did not record the player chosen to gain control. That player can be recovered only when one opponent remains, when its text says \"target opponent\", and when it is not in the middle of resolving or of choosing its targets. It cannot be continued. Load a current save or start a new game.")]
     LegacyGiveControlRecipientNotRestorable,
+    /// CR 702.51c + CR 400.7: a save written before the convoke record kept each
+    /// convoker's incarnation holds a spell or ability that must still find the
+    /// creatures that convoked it (Venerated Loxodon, Everything Comes to Dust). A bare
+    /// id cannot tell a convoker from the new object it became by leaving and returning.
+    #[error("RESTORE_INCOMPATIBLE_CONVOKE_RECORD: This saved game contains a spell or ability, from the object with id {object_id:?}, that affects or checks the creatures that convoked a spell, and it was made by an earlier version of the game that did not record whether those creatures have since left the battlefield and returned. It cannot be continued. Load a save from before the spell was cast or after it finished, or start a new game.")]
+    LegacyConvokeRecordNotRestorable { object_id: ObjectId },
     /// CR 613.11: the old writer did not retain this emblem's relative order.
     #[error("RESTORE_INCOMPATIBLE_HAND_SIZE_ORDER: old save has an emblem {emblem:?} with timestamp 0 and a competing hand-size source; their relative hand-size order cannot be known")]
     AmbiguousLegacyHandSizeOrder { emblem: ObjectId },
@@ -31136,6 +31271,7 @@ impl PersistedGameState {
         // Check pending work before terminal-rest recovery can consume it.
         state.refuse_unresolvable_persisted_stack()?;
         state.refuse_legacy_untagged_modular_trigger()?;
+        state.refuse_unreadable_convoke_record()?;
         state.refuse_unbound_crew_or_saddle_events()?;
         state.restore_or_refuse_legacy_targeting_events()?;
         state.restore_or_refuse_legacy_give_control_recipients()?;
@@ -31164,6 +31300,7 @@ impl PersistedGameState {
                 .restore_or_refuse_legacy_give_control_recipients()?;
             refuse_incomplete_departed_copies(&checkpoint.state)?;
             checkpoint.state.refuse_legacy_untagged_modular_trigger()?;
+            checkpoint.state.refuse_unreadable_convoke_record()?;
             refuse_unbindable_replacement_explore(&checkpoint.state)?;
             checkpoint.state.refuse_unbound_announced_this_ability()?;
             checkpoint.state.refuse_unreadable_granted_ability_donor()?;
@@ -49266,7 +49403,7 @@ pub struct PendingSpellResolution {
     /// detour so ETB triggers/replacements see the same cast history as the
     /// direct resolution path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub convoked_creatures: Vec<ObjectId>,
+    pub convoked_creatures: Vec<ObjectIncarnationRef>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -52082,13 +52219,7 @@ impl GameState {
                 ),
                 relations: EventObjectRelationSnapshot {
                     saddled_sources: object.saddled_by.clone(),
-                    convoked_sources: object
-                        .convoked_creatures
-                        .iter()
-                        .filter_map(|id| {
-                            self.objects.get(id).map(ObjectIncarnationRef::from_object)
-                        })
-                        .collect(),
+                    convoked_sources: object.convoked_creatures.clone(),
                     // Tracked-set membership is currently raw-ID-only. As with
                     // counter history above, fail closed until it carries exact
                     // membership identity.
@@ -58187,8 +58318,8 @@ impl GameState {
         /// Every incarnation pin a `TriggerSourceContext` names: the identity binding,
         /// the LKI snapshot, the attachments and linked-exile snapshots, the trigger
         /// entries' occurrences and layer-6 grant generations, the captured combat
-        /// target, the saddle riders, every mana-spent source snapshot, the cast's paid
-        /// object and the granting object.
+        /// target, the saddle riders, the convokers, every mana-spent source snapshot, the
+        /// cast's paid object and the granting object.
         fn trigger_source_context_incarnations<I, G>(
             context: &mut TriggerSourceContext,
             incarnations: &mut I,
@@ -58214,7 +58345,7 @@ impl GameState {
                 echo_due: _,
                 harnessed: _,
                 saddled_by,
-                convoked_creatures: _,
+                convoked_creatures,
                 case_state: _,
                 class_level: _,
                 trigger_entries,
@@ -58269,6 +58400,12 @@ impl GameState {
             }
             for reference in saddled_by.iter_mut() {
                 incarnations(reference.object_id, &mut reference.incarnation);
+            }
+            for reference in convoked_creatures.iter_mut() {
+                // An older save's bare id names no incarnation and must not be ranked as one.
+                if reference.incarnation != crate::types::identifiers::LEGACY_INCARNATION {
+                    incarnations(reference.object_id, &mut reference.incarnation);
+                }
             }
             for ManaSpentSourceSnapshot { source_id: _, lki } in mana_spent_source_snapshots {
                 lki_incarnations(lki, incarnations);
@@ -78320,6 +78457,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         SaddledBy,
         /// CR 702.171c + CR 400.7: the riders a latched trigger-source context carries.
         TriggerSourceSaddledBy,
+        /// CR 702.51c + CR 400.7: the convokers a latched trigger-source context carries.
+        TriggerSourceConvokers,
         /// CR 400.7 + CR 603.7c + CR 601.2c: a pin a `ResolvedAbility` captured, on one of
         /// the ability carriers `normalize_for_loop` erases source provenance on.
         AbilityPin(AbilityPinSlot, AbilityCarrier),
@@ -78790,11 +78929,15 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 let mount = second_object(&mut state);
                 state.objects.get_mut(&mount).unwrap().saddled_by = vec![reference];
             }
-            CarrierKind::TriggerSourceSaddledBy => {
+            CarrierKind::TriggerSourceSaddledBy | CarrierKind::TriggerSourceConvokers => {
                 let mut context = zone_change_record_naming(&state, x, live)
                     .trigger_source_context
                     .expect("a zone-change snapshot carries the trigger context");
-                context.saddled_by = vec![reference];
+                if matches!(kind, CarrierKind::TriggerSourceConvokers) {
+                    context.convoked_creatures = vec![reference];
+                } else {
+                    context.saddled_by = vec![reference];
+                }
                 push_trigger(
                     &mut state,
                     x,
@@ -79032,6 +79175,19 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             },
             merge: |carrier, live| {
                 carrier_naming(CarrierKind::TriggerSourceSaddledBy, live, carrier)
+            },
+        },
+        CarrierCase {
+            name: "TriggerSourceContext.convoked_creatures",
+            split: |incarnation| {
+                carrier_naming(
+                    CarrierKind::TriggerSourceConvokers,
+                    incarnation,
+                    incarnation,
+                )
+            },
+            merge: |carrier, live| {
+                carrier_naming(CarrierKind::TriggerSourceConvokers, live, carrier)
             },
         },
         // CR 400.7 + CR 603.7c + CR 601.2c: the pins an ability captured, on every ability
@@ -98044,5 +98200,199 @@ mod produced_mana_root_tests {
         .expect("nothing is resumed");
         assert!(waiting.is_none());
         assert!(state.has_produced_mana_root());
+    }
+}
+
+#[cfg(test)]
+mod legacy_convoke_restore_tests {
+    use super::*;
+    use crate::game::game_object::GameObject;
+    use crate::game::triggers::PendingTrigger;
+    use crate::types::ability::{
+        AbilityDefinition, AbilityKind, Effect, FilterProp, QuantityRef, TargetFilter, TypedFilter,
+    };
+    use crate::types::identifiers::LEGACY_INCARNATION;
+
+    fn convoker_reader_def() -> AbilityDefinition {
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Draw {
+                count: QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount {
+                        filter: TargetFilter::Typed(
+                            TypedFilter::creature().properties(vec![FilterProp::ConvokedSource]),
+                        ),
+                    },
+                },
+                target: TargetFilter::Controller,
+            },
+        )
+    }
+
+    fn convoker_reader(source_id: ObjectId) -> ResolvedAbility {
+        let filter = TargetFilter::Typed(
+            TypedFilter::creature().properties(vec![FilterProp::ConvokedSource]),
+        );
+        let count = QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount { filter },
+        };
+        ResolvedAbility::new(
+            Effect::Draw {
+                count,
+                target: TargetFilter::Controller,
+            },
+            Vec::new(),
+            source_id,
+            PlayerId(0),
+        )
+    }
+
+    fn object(id: ObjectId, zone: Zone) -> GameObject {
+        GameObject::new(
+            id,
+            CardId(id.0),
+            PlayerId(0),
+            "Convoke fixture".into(),
+            zone,
+        )
+    }
+
+    fn bare_convoker() -> Vec<ObjectIncarnationRef> {
+        vec![ObjectIncarnationRef::of(ObjectId(71), LEGACY_INCARNATION)]
+    }
+
+    /// CR 702.51c + CR 400.7: persisted convoke carriers that can still read the
+    /// convokers (`GameObject` on the stack, `PendingCast`, `PendingSpellResolution`,
+    /// latched `TriggerSourceContext`) are refused when a pending reader names the
+    /// convokers, while legacy records with no pending reader remain loadable.
+    /// Paused resolution frames (staged copies, repeated optional payments, coin
+    /// flips, choose-one-of) are walked by the same carrier traversal but their
+    /// convoke refusal is not separately discriminated by a test.
+    #[test]
+    fn legacy_convoke_records_are_refused_only_when_a_pending_reader_needs_them() {
+        let source_id = ObjectId(70);
+        let expected_err = Err(PersistedRestoreError::LegacyConvokeRecordNotRestorable {
+            object_id: source_id,
+        });
+
+        // 1. GameObject::convoked_creatures on the stack.
+        let mut pending_spell = object(source_id, Zone::Stack);
+        pending_spell.convoked_creatures = bare_convoker();
+        pending_spell.abilities = Arc::new(vec![convoker_reader_def()]);
+        let mut state = GameState::new_two_player(71);
+        state.objects.insert(source_id, pending_spell);
+        assert_eq!(
+            state.refuse_unreadable_convoke_record(),
+            expected_err,
+            "a pending spell's GameObject record cannot be rebound by bare object id"
+        );
+
+        // 2. PendingCast::convoked_creatures while paying costs (object itself has none).
+        let mut casting_state = GameState::new_two_player(72);
+        let mut in_hand = object(source_id, Zone::Hand);
+        in_hand.abilities = Arc::new(vec![convoker_reader_def()]);
+        casting_state.objects.insert(source_id, in_hand);
+        let mut pending_cast = PendingCast::new(
+            source_id,
+            CardId(source_id.0),
+            convoker_reader(source_id),
+            crate::types::mana::ManaCost::zero(),
+        );
+        pending_cast.convoked_creatures = bare_convoker();
+        casting_state.pending_cast = Some(Box::new(pending_cast));
+        assert_eq!(
+            casting_state.refuse_unreadable_convoke_record(),
+            expected_err,
+            "PendingCast::convoked_creatures with a bare id must be refused"
+        );
+
+        // 3. PendingSpellResolution::convoked_creatures paused mid-entry (object itself has none).
+        let mut entering_state = GameState::new_two_player(73);
+        let mut entering_obj = object(source_id, Zone::Battlefield);
+        entering_obj.abilities = Arc::new(vec![convoker_reader_def()]);
+        entering_state.objects.insert(source_id, entering_obj);
+        entering_state.push_spell_resolution(PendingSpellResolution {
+            object_id: source_id,
+            controller: PlayerId(0),
+            casting_variant: CastingVariant::Normal,
+            cast_from_zone: Some(Zone::Hand),
+            cast_controller: Some(PlayerId(0)),
+            cast_timing_permission: None,
+            spell_targets: Vec::new(),
+            actual_mana_spent: 0,
+            kickers_paid: Vec::new(),
+            additional_cost_payment_count: 0,
+            additional_cost_payments: Vec::new(),
+            convoked_creatures: bare_convoker(),
+        });
+        assert_eq!(
+            entering_state.refuse_unreadable_convoke_record(),
+            expected_err,
+            "PendingSpellResolution::convoked_creatures with a bare id must be refused"
+        );
+
+        // 4. Latched TriggerSourceContext::convoked_creatures after the source moved away
+        //    (so only the latched context holds the bare convoke record).
+        let mut source = object(source_id, Zone::Battlefield);
+        source.convoked_creatures = bare_convoker();
+        let source_context = source
+            .snapshot_for_zone_change(source_id, Some(Zone::Battlefield), Zone::Graveyard)
+            .trigger_source_context
+            .expect("zone-change snapshots carry the source context");
+        let departed_source = object(source_id, Zone::Graveyard);
+        let mut ability = convoker_reader(source_id);
+        ability.trigger_source = Some(source_context.clone());
+        let mut trigger_state = GameState::new_two_player(74);
+        trigger_state
+            .objects
+            .insert(source_id, departed_source.clone());
+        trigger_state.pending_trigger = Some(Box::new(PendingTrigger::ordinary(
+            source_id,
+            PlayerId(0),
+            None,
+            Box::new(ability),
+            0,
+        )));
+        assert_eq!(
+            trigger_state.refuse_unreadable_convoke_record(),
+            expected_err,
+            "a latched TriggerSourceContext alone must trigger refusal"
+        );
+
+        // 5. Paused resolution frame (`RepeatFor`) holding a convoker-reading ability.
+        let mut paused_ability = convoker_reader(source_id);
+        paused_ability.trigger_source = Some(source_context);
+        let mut paused_state = GameState::new_two_player(75);
+        paused_state.objects.insert(source_id, departed_source);
+        paused_state
+            .resolution_stack
+            .push_repeat_for(PendingRepeatIteration {
+                ability: Box::new(paused_ability),
+                tracked_members: Vec::new(),
+                iterated_counter_kinds: Vec::new(),
+                next_iteration: 0,
+                total_iterations: 1,
+                order_fixed: None,
+                staged_copies: None,
+                spell_copy_sources: Vec::new(),
+                spell_copy_base_counts: None,
+                created_tokens: None,
+            });
+        assert_eq!(
+            paused_state.refuse_unreadable_convoke_record(),
+            expected_err,
+            "a paused RepeatFor resolution frame reading a bare convoke record must be refused"
+        );
+
+        // 6. Irrelevant completed battlefield object with no pending reader remains loadable.
+        let mut irrelevant = GameState::new_two_player(76);
+        let mut completed = object(source_id, Zone::Battlefield);
+        completed.convoked_creatures = bare_convoker();
+        irrelevant.objects.insert(source_id, completed);
+        assert_eq!(
+            irrelevant.refuse_unreadable_convoke_record(),
+            Ok(()),
+            "legacy records with no pending reader remain loadable"
+        );
     }
 }

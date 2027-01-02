@@ -10051,7 +10051,7 @@ mod tests {
             // and the `CastLinkSnapshot` captures it.
             obj.kickers_paid = vec![KickerVariant::First];
             obj.additional_cost_payment_count = 1;
-            obj.convoked_creatures = vec![ObjectId(900)];
+            obj.convoked_creatures = vec![ObjectIncarnationRef::of(ObjectId(900), 3)];
             obj.cast_from_zone = Some(Zone::Graveyard);
             obj.cast_controller = Some(PlayerId(0));
             obj.cast_timing_permission =
@@ -10083,7 +10083,10 @@ mod tests {
              migrated Execute arm restores them only via CastLinkSnapshot"
         );
         assert_eq!(obj.additional_cost_payment_count, 1);
-        assert_eq!(obj.convoked_creatures, vec![ObjectId(900)]);
+        assert_eq!(
+            obj.convoked_creatures,
+            vec![ObjectIncarnationRef::of(ObjectId(900), 3)]
+        );
         assert_eq!(obj.cast_from_zone, Some(Zone::Graveyard));
         assert_eq!(obj.cast_controller, Some(PlayerId(0)));
         assert_eq!(

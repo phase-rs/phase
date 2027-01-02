@@ -9182,12 +9182,7 @@ pub(crate) fn matches_target_filter_on_event_snapshot(
         .map(|attachment| attachment.identity.object_id)
         .collect();
     object.saddled_by = snapshot.relations.saddled_sources.clone();
-    object.convoked_creatures = snapshot
-        .relations
-        .convoked_sources
-        .iter()
-        .map(|identity| identity.object_id)
-        .collect();
+    object.convoked_creatures = snapshot.relations.convoked_sources.clone();
 
     filter_inner_for_object(
         state,
@@ -12501,7 +12496,7 @@ pub(crate) struct SourceContext<'a> {
     pub(crate) source_is_aura: bool,
     pub(crate) source_is_equipment: bool,
     pub(crate) saddled_by: Vec<ObjectIncarnationRef>,
-    pub(crate) convoked_creatures: Vec<ObjectId>,
+    pub(crate) convoked_creatures: Vec<ObjectIncarnationRef>,
     pub(crate) chosen_creature_type: Option<String>,
     pub(crate) chosen_attributes: Vec<crate::types::ability::ChosenAttribute>,
     /// CR 107.3a + CR 601.2b: The resolving ability, when one is in scope.
@@ -14024,10 +14019,12 @@ fn matches_filter_prop(
         FilterProp::SaddledSource => source
             .saddled_by
             .contains(&ObjectIncarnationRef::from_object(obj)),
-        // CR 702.51c: a creature tapped to pay the source spell's convoke cost
-        // (recorded in the source's `convoked_creatures`). Source-relative,
-        // mirroring `SaddledSource`.
-        FilterProp::ConvokedSource => source.convoked_creatures.contains(&object_id),
+        // CR 702.51c + CR 400.7: a creature tapped to pay the source spell's
+        // convoke cost (recorded in the source's `convoked_creatures`), and not a
+        // later object with its id. Source-relative, mirroring `SaddledSource`.
+        FilterProp::ConvokedSource => source
+            .convoked_creatures
+            .contains(&ObjectIncarnationRef::from_object(obj)),
         // CR 702.122b + CR 702.122c + CR 400.7: crew-payment relation, answered
         // from the per-turn crew ledger by exact incarnations.
         FilterProp::CrewedThisTurn { relation } => matches_crew_relation(
@@ -16695,6 +16692,20 @@ fn reference_leg_admits(
     }
 }
 
+/// Whether `filter` is "a creature that convoked this spell" with no further
+/// restriction, so the convoke record alone names every object it describes.
+fn is_convoker_reference(filter: &TargetFilter) -> bool {
+    matches!(
+        filter,
+        TargetFilter::Typed(TypedFilter {
+            type_filters,
+            controller: None,
+            properties,
+        }) if matches!(type_filters.as_slice(), [TypeFilter::Creature])
+            && matches!(properties.as_slice(), [FilterProp::ConvokedSource])
+    )
+}
+
 fn object_shares_quality_with_reference_filter(
     state: &GameState,
     obj: &GameObject,
@@ -16789,6 +16800,18 @@ fn object_shares_quality_with_reference_filter(
                 };
                 object_shares_quality_values(obj, quality, &values, &state.all_creature_types)
             });
+    }
+
+    // CR 702.51c + CR 608.2h: a creature that convoked the spell did so even if it
+    // has left since, so each one answers from its recorded incarnation: the live
+    // object, or that incarnation's last known information. The battlefield scan
+    // below would find only the convokers that never left.
+    if is_convoker_reference(reference_filter) {
+        return source.convoked_creatures.iter().any(|convoker| {
+            incarnation_shared_quality_values(state, *convoker, quality).is_some_and(|values| {
+                object_shares_quality_values(obj, quality, &values, &state.all_creature_types)
+            })
+        });
     }
 
     let ctx = FilterContext {

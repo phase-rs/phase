@@ -9,11 +9,12 @@
 //! supply the second {W}, but one white creature plus a white-producing Signet can.
 
 use engine::ai_support::legal_actions;
+use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::game_state::{ConvokeMode, WaitingFor};
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaColor, ManaType};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -131,7 +132,11 @@ fn assert_cast_completed(board: &Board) {
     );
     assert_eq!(
         state.objects[&board.spell].convoked_creatures,
-        board.creatures
+        board
+            .creatures
+            .iter()
+            .map(|id| ObjectIncarnationRef::from_object(&state.objects[id]))
+            .collect::<Vec<_>>()
     );
 }
 

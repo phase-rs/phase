@@ -1,6 +1,7 @@
 use crate::game::object_reads::Reader;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 
 use crate::analysis::repetition_delta::position_eq;
 use crate::game::engine::EngineError;
@@ -27,6 +28,7 @@ use crate::game::conditions::{
     eval_source_is_tapped,
 };
 use crate::game::filter;
+use crate::game::game_object::GameObject;
 use crate::game::scoped_unless_poll::ScopedUnlessOpening;
 use crate::game::speed::has_max_speed;
 use crate::types::ability::{
@@ -52,6 +54,7 @@ use crate::types::ability::{
 };
 #[cfg(test)]
 use crate::types::ability::{AttackSubject, CombatHistoryScope};
+use crate::types::ability_visit::{nodes, DefinitionNode};
 use crate::types::actions::GameAction;
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::{flip_result, ClashResult, GameEvent, ManaTapState, PlayerActionKind};
@@ -13364,23 +13367,6 @@ fn condition_depends_on_zone_change_this_way(condition: &AbilityCondition) -> bo
             .any(condition_depends_on_zone_change_this_way),
         _ => false,
     }
-}
-
-/// CR 608.2c + CR 111.1: Whether a condition reads the resolution-local
-/// `last_created_token_ids` ledger — the "the token created this way" / "it"
-/// anaphor a token-creating instruction publishes when it COMPLETES
-/// (`record_last_created_token`, the tail of the liminal entry finalization).
-///
-/// Structural twin of [`condition_depends_on_zone_change_this_way`]. Its
-/// consumer is the created-referent reader ([`node_reads_created_referent`]):
-/// a chain node gated on "the token created this way" reads the referent the
-/// nearest token-creating instruction publishes, so a player-scope clause must
-/// publish its created-token union before that node runs.
-///
-/// Predicate helper, not rule-implementing code — the CR annotation lives at the
-/// reader's call sites.
-fn condition_depends_on_last_created(condition: &AbilityCondition) -> bool {
-    condition_reads_filter_population(condition, &filter_contains_last_created)
 }
 
 /// Whether any filter or counted population anywhere inside `condition`
@@ -29004,7 +28990,7 @@ fn tail_links_exile(scope: &PendingPlayerScopeTail) -> bool {
 /// its `repeat_until` condition, its target positions when they are chosen
 /// during this resolution (`TargetChoiceTiming::Resolution`), a nested
 /// definition's activation and target-choice positions
-/// ([`definition_activation_reads_created_referent`]), or through a nested
+/// ([`definition_activation_reads_filter_population`]), or through a nested
 /// branch: its `else_ability` chain (CR 608.2c) or a `mode_abilities` chain
 /// (CR 700.2: each mode is an alternative chain; CR 700.2b + CR 603.12 for a
 /// reflexive modal trigger), each walked as its own chain.
@@ -29022,18 +29008,17 @@ fn tail_reads_created_referent(tail: &ResolvedAbility) -> bool {
             node.duration.as_ref(),
             node.unless_pay.as_ref(),
             node.optional_player.as_ref(),
-        ) || node
-            .repeat_until
-            .as_ref()
-            .is_some_and(repeat_continuation_reads_created_referent)
-            || (matches!(node.target_choice_timing, TargetChoiceTiming::Resolution)
-                && target_choice_positions_read_created_referent(
-                    node.multi_target.as_ref(),
-                    &node.target_constraints,
-                    node.target_chooser.as_ref(),
-                    node.announced_x.as_ref(),
-                    node.modal.as_ref(),
-                ))
+        ) || node.repeat_until.as_ref().is_some_and(|continuation| {
+            repeat_continuation_reads_filter_population(continuation, &filter_contains_last_created)
+        }) || (matches!(node.target_choice_timing, TargetChoiceTiming::Resolution)
+            && target_choice_positions_read_filter_population(
+                node.multi_target.as_ref(),
+                &node.target_constraints,
+                node.target_chooser.as_ref(),
+                node.announced_x.as_ref(),
+                node.modal.as_ref(),
+                &filter_contains_last_created,
+            ))
             || node.child_links().any(|(edge, child)| match edge {
                 crate::types::game_state::ChainStep::SubAbility => false,
                 crate::types::game_state::ChainStep::ElseAbility
@@ -29068,11 +29053,9 @@ fn definition_reads_created_referent(definition: &AbilityDefinition) -> bool {
             node.duration.as_ref(),
             node.unless_pay.as_ref(),
             node.optional_player.as_ref(),
-        ) || node
-            .repeat_until
-            .as_ref()
-            .is_some_and(repeat_continuation_reads_created_referent)
-            || definition_activation_reads_created_referent(node)
+        ) || node.repeat_until.as_ref().is_some_and(|continuation| {
+            repeat_continuation_reads_filter_population(continuation, &filter_contains_last_created)
+        }) || definition_activation_reads_filter_population(node, &filter_contains_last_created)
             || node
                 .else_ability
                 .as_deref()
@@ -29094,15 +29077,16 @@ fn definition_reads_created_referent(definition: &AbilityDefinition) -> bool {
 /// CR 608.2c: a "repeat while" continuation's condition is evaluated against
 /// the live ledger before each repetition of this resolution's loop.
 /// Exhaustive, no `_` arm.
-fn repeat_continuation_reads_created_referent(
+fn repeat_continuation_reads_filter_population(
     continuation: &crate::types::ability::RepeatContinuation,
+    leaf: &dyn Fn(&TargetFilter) -> bool,
 ) -> bool {
     use crate::types::ability::RepeatContinuation;
     match continuation {
         RepeatContinuation::WhileCondition {
             condition,
             max_iterations: _,
-        } => condition_depends_on_last_created(condition),
+        } => condition_reads_filter_population(condition, leaf),
         RepeatContinuation::ControllerChoice | RepeatContinuation::UntilStopConditions { .. } => {
             false
         }
@@ -29117,9 +29101,11 @@ fn repeat_continuation_reads_created_referent(
 /// target, target-count, chooser, X and mode positions are chosen when the
 /// definition is later activated (CR 602.2b) or put on the stack (CR 603.3d),
 /// against the live ledger, and are read too
-/// ([`target_choice_positions_read_created_referent`]).
-fn definition_activation_reads_created_referent(definition: &AbilityDefinition) -> bool {
-    let leaf: &dyn Fn(&TargetFilter) -> bool = &filter_contains_last_created;
+/// ([`target_choice_positions_read_filter_population`]).
+fn definition_activation_reads_filter_population(
+    definition: &AbilityDefinition,
+    leaf: &dyn Fn(&TargetFilter) -> bool,
+) -> bool {
     definition
         .cost
         .as_ref()
@@ -29130,12 +29116,13 @@ fn definition_activation_reads_created_referent(definition: &AbilityDefinition) 
                     parsed_condition_reads_filter_population(condition, leaf)
                 })
         })
-        || target_choice_positions_read_created_referent(
+        || target_choice_positions_read_filter_population(
             definition.multi_target.as_ref(),
             &definition.target_constraints,
             definition.target_chooser.as_ref(),
             definition.announced_x.as_ref(),
             definition.modal.as_ref(),
+            leaf,
         )
         || definition
             .activator_filter
@@ -29156,18 +29143,18 @@ fn definition_activation_reads_created_referent(definition: &AbilityDefinition) 
 /// whose targets are chosen during this resolution
 /// (`TargetChoiceTiming::Resolution`). Exhaustive destructures and matches, no
 /// `_` arm.
-fn target_choice_positions_read_created_referent(
+fn target_choice_positions_read_filter_population(
     multi_target: Option<&crate::types::ability::MultiTargetSpec>,
     target_constraints: &[crate::types::game_state::TargetSelectionConstraint],
     target_chooser: Option<&TargetFilter>,
     announced_x: Option<&QuantityExpr>,
     modal: Option<&crate::types::ability::ModalChoice>,
+    leaf: &dyn Fn(&TargetFilter) -> bool,
 ) -> bool {
     use crate::types::ability::{
         ModalChoice, ModalSelectionCondition, ModalSelectionConstraint, MultiTargetSpec,
     };
     use crate::types::game_state::TargetSelectionConstraint;
-    let leaf: &dyn Fn(&TargetFilter) -> bool = &filter_contains_last_created;
     let has_quantity =
         |quantity: &QuantityExpr| quantity_expr_counts_population_matching(quantity, leaf);
     let multi_target_reads = multi_target.is_some_and(|MultiTargetSpec { min, max }| {
@@ -29253,24 +29240,150 @@ fn node_reads_created_referent(
     unless_pay: Option<&crate::types::ability::UnlessPayModifier>,
     optional_player: Option<&TargetFilter>,
 ) -> bool {
-    effect_reads_created_referent(effect)
-        || condition.is_some_and(condition_depends_on_last_created)
-        || repeat_for.is_some_and(|quantity| {
-            quantity_expr_counts_population_matching(quantity, &filter_contains_last_created)
-        })
-        || player_scope.is_some_and(|players| {
-            filter::player_filter_operands_contain(players, &filter_contains_last_created)
-        })
-        || duration.is_some_and(|duration| {
-            duration_reads_filter_population(duration, &filter_contains_last_created)
-        })
+    nested_payload_reads_created_referent(effect)
+        || node_reads_filter_population(
+            effect,
+            condition,
+            repeat_for,
+            player_scope,
+            duration,
+            unless_pay,
+            optional_player,
+            &filter_contains_last_created,
+        )
+}
+
+/// Whether one chain node's own positions read a filter or counted population
+/// satisfying `leaf`. Nested definitions are the caller's walk.
+#[allow(clippy::too_many_arguments)]
+fn node_reads_filter_population(
+    effect: &Effect,
+    condition: Option<&AbilityCondition>,
+    repeat_for: Option<&QuantityExpr>,
+    player_scope: Option<&PlayerFilter>,
+    duration: Option<&Duration>,
+    unless_pay: Option<&crate::types::ability::UnlessPayModifier>,
+    optional_player: Option<&TargetFilter>,
+    leaf: &dyn Fn(&TargetFilter) -> bool,
+) -> bool {
+    effect_reads_filter_population(effect, leaf)
+        || condition.is_some_and(|condition| condition_reads_filter_population(condition, leaf))
+        || repeat_for
+            .is_some_and(|quantity| quantity_expr_counts_population_matching(quantity, leaf))
+        || player_scope.is_some_and(|players| filter::player_filter_operands_contain(players, leaf))
+        || duration.is_some_and(|duration| duration_reads_filter_population(duration, leaf))
         || unless_pay.is_some_and(|unless_pay| {
-            ability_cost_reads_filter_population(&unless_pay.cost, &filter_contains_last_created)
-                || filter::filter_operands_contain(&unless_pay.payer, &filter_contains_last_created)
+            ability_cost_reads_filter_population(&unless_pay.cost, leaf)
+                || filter::filter_operands_contain(&unless_pay.payer, leaf)
         })
-        || optional_player.is_some_and(|player| {
-            filter::filter_operands_contain(player, &filter_contains_last_created)
-        })
+        || optional_player.is_some_and(|player| filter::filter_operands_contain(player, leaf))
+}
+
+/// Whether one definition node, as `ability_visit` surfaces it, reads a
+/// population satisfying `leaf` in its own positions.
+fn definition_node_reads_filter_population(
+    node: DefinitionNode<'_>,
+    leaf: &dyn Fn(&TargetFilter) -> bool,
+) -> ControlFlow<()> {
+    let reads = match node {
+        DefinitionNode::Ability(def) => {
+            node_reads_filter_population(
+                &def.effect,
+                def.condition.as_ref(),
+                def.repeat_for.as_ref(),
+                def.player_scope.as_ref(),
+                def.duration.as_ref(),
+                def.unless_pay.as_ref(),
+                def.optional_player.as_ref(),
+                leaf,
+            ) || def.repeat_until.as_ref().is_some_and(|continuation| {
+                repeat_continuation_reads_filter_population(continuation, leaf)
+            }) || definition_activation_reads_filter_population(def, leaf)
+        }
+        DefinitionNode::Trigger(trigger) => trigger_matchers_read_filter_population(trigger, leaf),
+        DefinitionNode::Static(static_def) => {
+            static_definition_reads_filter_population(static_def, leaf)
+                || static_def.modifications.iter().any(|modification| {
+                    crate::game::quantity::continuous_modification_dynamic_quantity(modification)
+                        .is_some_and(|quantity| {
+                            quantity_expr_counts_population_matching(quantity, leaf)
+                        })
+                })
+        }
+        DefinitionNode::Replacement(replacement) => {
+            replacement_matchers_read_filter_population(replacement, leaf)
+        }
+    };
+    if reads {
+        ControlFlow::Break(())
+    } else {
+        ControlFlow::Continue(())
+    }
+}
+
+/// Whether any ability, trigger, static or replacement `object` carries, at any
+/// depth, reads a filter or counted population satisfying `leaf`.
+pub(crate) fn object_reads_filter_population(
+    object: &GameObject,
+    leaf: &dyn Fn(&TargetFilter) -> bool,
+) -> bool {
+    let mut on = |node: DefinitionNode<'_>| definition_node_reads_filter_population(node, leaf);
+    object
+        .abilities
+        .iter()
+        .any(|def| nodes::visit_ability_def(def, &mut on).is_break())
+        || object
+            .trigger_definitions
+            .iter_all()
+            .any(|entry| nodes::visit_trigger(&entry.definition, &mut on).is_break())
+        || object
+            .static_definitions
+            .iter_all()
+            .any(|def| nodes::visit_static(def, &mut on).is_break())
+        || object
+            .replacement_definitions
+            .iter_all()
+            .any(|def| nodes::visit_replacement(def, &mut on).is_break())
+}
+
+/// [`object_reads_filter_population`] for a resolving chain: each instruction it
+/// still holds and every definition those instructions carry. The ability's
+/// latched source also lists that source's other abilities, which this one does
+/// not resolve.
+pub(crate) fn resolving_chain_reads_filter_population(
+    ability: &ResolvedAbility,
+    leaf: &dyn Fn(&TargetFilter) -> bool,
+) -> bool {
+    let mut on = |node: DefinitionNode<'_>| definition_node_reads_filter_population(node, leaf);
+    node_reads_filter_population(
+        &ability.effect,
+        ability.condition.as_ref(),
+        ability.repeat_for.as_ref(),
+        ability.player_scope.as_ref(),
+        ability.duration.as_ref(),
+        ability.unless_pay.as_ref(),
+        ability.optional_player.as_ref(),
+        leaf,
+    ) || ability
+        .repeat_until
+        .as_ref()
+        .is_some_and(|continuation| repeat_continuation_reads_filter_population(continuation, leaf))
+        || target_choice_positions_read_filter_population(
+            ability.multi_target.as_ref(),
+            &ability.target_constraints,
+            ability.target_chooser.as_ref(),
+            ability.announced_x.as_ref(),
+            ability.modal.as_ref(),
+            leaf,
+        )
+        || nodes::visit_effect(&ability.effect, &mut on).is_break()
+        || ability
+            .mode_abilities
+            .iter()
+            .any(|mode| nodes::visit_ability_def(mode, &mut on).is_break())
+        || ability
+            .child_links()
+            .any(|(_, child)| resolving_chain_reads_filter_population(child, leaf))
 }
 
 /// Whether one effect reads the created referent. Readers are every filter and
@@ -94001,6 +94114,152 @@ mod prompt_transition_applier_tests {
             written(&board(), &T::TopLevelResolutionBegins),
             Ok(Vec::new())
         );
+    }
+}
+
+#[cfg(test)]
+mod filter_population_reader_tests {
+    use super::*;
+    use crate::game::ability_utils::build_resolved_from_def;
+    use crate::game::scenario::{GameScenario, P0};
+    use crate::types::ability::{filter_contains_filter_prop, Comparator, DelayedTriggerCondition};
+    use crate::types::phase::Phase;
+
+    fn convoked(filter: &TargetFilter) -> bool {
+        filter_contains_filter_prop(filter, &|prop| *prop == FilterProp::ConvokedSource)
+    }
+
+    fn convokers() -> TargetFilter {
+        TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::ConvokedSource]))
+    }
+
+    fn count_convokers() -> QuantityExpr {
+        QuantityExpr::Ref {
+            qty: QuantityRef::ObjectCount {
+                filter: convokers(),
+            },
+        }
+    }
+
+    fn draw(count: QuantityExpr) -> AbilityDefinition {
+        AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::Draw {
+                count,
+                target: TargetFilter::Controller,
+            },
+        )
+    }
+
+    fn plain() -> AbilityDefinition {
+        draw(QuantityExpr::Fixed { value: 1 })
+    }
+
+    /// Each position a definition can name the convokers from, read by both the
+    /// definition walk and the resolving-chain walk.
+    #[test]
+    fn both_walks_find_the_reader_in_every_position() {
+        let mut repeated = plain();
+        repeated.repeat_for = Some(count_convokers());
+        let delayed = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::CreateDelayedTrigger {
+                condition: DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+                effect: Box::new(draw(count_convokers())),
+                uses_tracked_set: false,
+            },
+        );
+        let mut modal = plain();
+        modal.mode_abilities = vec![draw(count_convokers())];
+        let readers = [
+            ("effect", draw(count_convokers())),
+            (
+                "condition",
+                plain().condition(AbilityCondition::QuantityCheck {
+                    lhs: count_convokers(),
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: 1 },
+                }),
+            ),
+            ("repeat_for", repeated),
+            ("sub_ability", plain().sub_ability(draw(count_convokers()))),
+            ("delayed trigger", delayed),
+            ("mode", modal),
+        ];
+        let source = ObjectId(1);
+        for (position, def) in readers {
+            let mut on =
+                |node: DefinitionNode<'_>| definition_node_reads_filter_population(node, &convoked);
+            assert!(
+                nodes::visit_ability_def(&def, &mut on).is_break(),
+                "definition: {position}"
+            );
+            let resolved = build_resolved_from_def(&def, source, P0);
+            assert!(
+                resolving_chain_reads_filter_population(&resolved, &convoked),
+                "resolving chain: {position}"
+            );
+        }
+        assert!(!resolving_chain_reads_filter_population(
+            &build_resolved_from_def(&plain(), source, P0),
+            &convoked
+        ));
+    }
+
+    /// CR 702.51c: every printed card that asks which creatures convoked it is a
+    /// reader, and one that only counts them is not.
+    #[test]
+    fn printed_convoke_cards_are_classified_by_whether_they_name_the_convokers() {
+        for (name, names_them, oracle) in [
+            (
+                "Venerated Loxodon",
+                true,
+                "When this creature enters, put a +1/+1 counter on each creature that convoked it.",
+            ),
+            (
+                "Zephyr Singer",
+                true,
+                "When this creature enters, put a flying counter on each creature that convoked it.",
+            ),
+            (
+                "Everything Comes to Dust",
+                true,
+                "Exile all creatures except those that share a creature type with a creature that convoked this spell, all artifacts, and all enchantments.",
+            ),
+            (
+                "Lethal Scheme",
+                true,
+                "Destroy target creature or planeswalker. Each creature that convoked this spell connives.",
+            ),
+            (
+                "Ancient Imperiosaur",
+                false,
+                "This creature enters with two +1/+1 counters on it for each creature that convoked it.",
+            ),
+            (
+                "Knight-Errant of Eos",
+                false,
+                "When this creature enters, look at the top six cards of your library. You may reveal up to two creature cards with mana value X or less from among them, where X is the number of creatures that convoked this creature. Put the revealed cards into your hand, then shuffle.",
+            ),
+        ] {
+            let mut scenario = GameScenario::new();
+            let id = if matches!(name, "Everything Comes to Dust" | "Lethal Scheme") {
+                scenario
+                    .add_spell_to_hand_from_oracle(P0, name, false, oracle)
+                    .id()
+            } else {
+                scenario
+                    .add_creature_to_hand(P0, name, 1, 1)
+                    .from_oracle_text(oracle)
+                    .id()
+            };
+            let runner = scenario.build();
+            assert_eq!(
+                object_reads_filter_population(&runner.state().objects[&id], &convoked),
+                names_them,
+                "{name}"
+            );
+        }
     }
 }
 
