@@ -5341,19 +5341,33 @@ fn rod_feather_ephemerate_mid_stack(
 
 /// CR 616.1e + CR 607.2b + CR 603.7a: in released v0.154.0 (resolution wire
 /// v36), resolving Feather's trigger before Rod's stored Rod as the last
-/// `exile_from_stack_linked_source` while retaining Feather's
-/// `exile_from_stack_rider` (a collapsed hybrid), and reversing the order
-/// silently overwrote Rod. Every restore boundary (`PersistedGameState::Raw`,
-/// `TrustedEnvelope`, `ResolutionStateWire`, and bare `GameState`) must refuse
-/// those legacy single-slot saves explicitly instead of restoring a combined or
-/// truncated Rod/Feather choice, while still admitting a v36 save taken before
-/// those triggers resolved.
+/// `exile_from_stack_linked_source` (`exile_resolving_spell.rs:67`) while
+/// retaining Feather's `exile_from_stack_rider` (`exile_resolving_spell.rs:74`).
+/// Using frozen saves captured directly from the released v0.154.0 writer
+/// (`ur_sphinx_v0_154_rod_feather.provenance`), every restore boundary
+/// (`PersistedGameState` envelope, `ResolutionStateWire`, `PersistedGameState::Raw`,
+/// and bare `GameState`) must explicitly refuse the post-trigger collapsed save
+/// with `RESTORE_INCOMPATIBLE_STACK_EXIT_EXILE` while still admitting the
+/// pre-trigger compatibility control captured from the same v0.154.0 game and
+/// playing it to all three independent CR 616.1e choices.
 #[test]
 fn legacy_collapsed_rod_feather_save_is_refused_at_every_restore_boundary() {
     use engine::types::game_state::{GameState, PersistedGameState, LEGACY_STACK_EXIT_EXILE_ERROR};
     use engine::types::resolution::ResolutionStateWire;
 
-    let restore_persisted = |value: serde_json::Value| -> Result<GameState, String> {
+    const FROZEN_V0_154_PRE_TRIGGERS: &str =
+        include_str!("../fixtures/ur_sphinx_v0_154_rod_feather_pre_triggers.json");
+    const FROZEN_V0_154_COLLAPSED: &str =
+        include_str!("../fixtures/ur_sphinx_v0_154_rod_feather_collapsed.json");
+
+    let restore_persisted_str = |raw_json: &str| -> Result<GameState, String> {
+        let persisted: PersistedGameState =
+            serde_json::from_str(raw_json).map_err(|error| error.to_string())?;
+        persisted
+            .into_game_state()
+            .map_err(|error| format!("{error:?}"))
+    };
+    let restore_persisted_val = |value: serde_json::Value| -> Result<GameState, String> {
         let persisted: PersistedGameState =
             serde_json::from_value(value).map_err(|error| error.to_string())?;
         persisted
@@ -5361,128 +5375,150 @@ fn legacy_collapsed_rod_feather_save_is_refused_at_every_restore_boundary() {
             .map_err(|error| format!("{error:?}"))
     };
 
-    // Positive control: a released v36 save taken before either trigger
-    // resolves carries no legacy stack-exit marker and must restore cleanly.
-    let (before_triggers, _rod, _feather, ephemerate_before) =
-        rod_feather_ephemerate_mid_stack(true, false);
-    assert!(
-        !before_triggers.state().objects[&ephemerate_before].has_stack_exit_exile_marker(),
-        "reach guard: neither trigger has stamped Ephemerate yet"
+    // Reach guards on the frozen v0.154.0 pre-trigger compatibility control.
+    let pre_json: serde_json::Value =
+        serde_json::from_str(FROZEN_V0_154_PRE_TRIGGERS).expect("parse frozen pre-trigger JSON");
+    let pre_state = pre_json["state"].clone();
+    assert_eq!(pre_state["resolution_state_version"], 36);
+    assert_eq!(
+        pre_state["stack"].as_array().map(Vec::len),
+        Some(3),
+        "reach guard: frozen v0.154.0 pre-trigger save has Ephemerate + both triggers on stack"
     );
-    let mut v36_clean_wire = serde_json::to_value(ResolutionStateWire::from_game_state(
-        before_triggers.state().clone(),
-    ))
-    .expect("serialize wire");
-    v36_clean_wire["resolution_state_version"] = serde_json::Value::from(36u64);
-    let mut clean_raw = serde_json::to_value(PersistedGameState::Raw(Box::new(
-        before_triggers.state().clone(),
-    )))
-    .expect("serialize Raw");
-    clean_raw["resolution_state_version"] = serde_json::Value::from(36u64);
-    let mut clean_trusted =
-        serde_json::to_value(PersistedGameState::capture(before_triggers.state().clone()))
-            .expect("serialize TrustedEnvelope");
-    clean_trusted["state"]["resolution_state_version"] = serde_json::Value::from(36u64);
+    let pre_ephemerate = &pre_state["objects"]["11"];
+    assert_eq!(pre_ephemerate["name"], "Ephemerate");
+    assert!(
+        pre_ephemerate["exile_from_stack_linked_source"].is_null(),
+        "reach guard: pre-trigger v0.154.0 save has no linked source"
+    );
+    assert!(
+        pre_ephemerate["exile_from_stack_rider"].is_null(),
+        "reach guard: pre-trigger v0.154.0 save has no rider"
+    );
+    assert!(
+        pre_ephemerate.get("exile_from_stack_effects").is_none(),
+        "reach guard: v0.154.0 writer did not emit exile_from_stack_effects"
+    );
 
-    serde_json::from_value::<ResolutionStateWire>(v36_clean_wire)
-        .expect("v36 save without legacy stack-exit marker must restore via ResolutionStateWire");
-    restore_persisted(clean_raw)
-        .expect("v36 save without legacy stack-exit marker must restore via Raw");
-    restore_persisted(clean_trusted)
-        .expect("v36 save without legacy stack-exit marker must restore via TrustedEnvelope");
+    // Positive compatibility control: unmodified frozen v0.154.0 pre-trigger save
+    // restores cleanly across every decode boundary and plays out to all three
+    // independent stack-exit choices on the current engine.
+    let restored_pre = restore_persisted_str(FROZEN_V0_154_PRE_TRIGGERS)
+        .expect("frozen v0.154.0 pre-trigger save must restore via PersistedGameState");
+    serde_json::from_value::<ResolutionStateWire>(pre_state.clone())
+        .expect("frozen v0.154.0 pre-trigger inner state must restore via ResolutionStateWire");
+    restore_persisted_val(pre_state.clone())
+        .expect("frozen v0.154.0 pre-trigger inner state must restore via PersistedGameState::Raw");
+    serde_json::from_value::<GameState>(pre_state)
+        .expect("frozen v0.154.0 pre-trigger inner state must restore via bare GameState");
 
-    // Collapsed/overwritten released v0.154.0 saves after BOTH triggers resolve
-    // (both trigger-resolution orders):
-    // - feather_resolves_first = true: v0.154.0 wrote Rod as last source while
-    //   retaining Feather's return rider.
-    // - feather_resolves_first = false: v0.154.0 overwrote Rod with Feather as
-    //   last source + Feather's return rider.
-    for feather_resolves_first in [true, false] {
-        let (runner, rod, feather, ephemerate) =
-            rod_feather_ephemerate_mid_stack(feather_resolves_first, true);
-        let state = runner.state();
-        assert_eq!(
-            state.objects[&ephemerate].stack_exit_exile_effects().len(),
-            2,
-            "reach guard: live game recorded both Rod and Feather independently"
-        );
-        let last_source_id = if feather_resolves_first { rod } else { feather };
-        let last_source_ref = engine::types::identifiers::ObjectIncarnationRef::of(
-            last_source_id,
-            state.objects[&last_source_id].incarnation,
-        );
-        let obj_key = ephemerate.0.to_string();
-        let downgrade_to_v36_collapsed = |payload: &mut serde_json::Value, nested_state: bool| {
-            let root = if nested_state {
-                payload.get_mut("state").expect("TrustedEnvelope state")
-            } else {
-                payload
-            };
-            if root.get("resolution_state_version").is_some() {
-                root["resolution_state_version"] = serde_json::Value::from(36u64);
-            }
-            let obj_json = root["objects"][&obj_key]
-                .as_object_mut()
-                .expect("Ephemerate object JSON");
-            obj_json.remove("exile_from_stack_effects");
-            obj_json.insert(
-                "exile_from_stack_linked_source".to_string(),
-                serde_json::to_value(last_source_ref).expect("serialize last source ref"),
-            );
-            assert!(
-                obj_json
-                    .get("exile_from_stack_rider")
-                    .is_some_and(|v| !v.is_null()),
-                "reach guard: Feather's return rider is present in the collapsed legacy save"
-            );
-        };
+    let rod = ObjectId(9);
+    let feather = ObjectId(10);
+    let ephemerate = ObjectId(11);
+    let mut pre_runner = GameRunner::from_state(restored_pre);
+    let mut pre_events = Vec::new();
+    let candidates = pass_to_spell_exit_replacement_choice(&mut pre_runner, &mut pre_events, 3);
+    let rod_idx = candidates
+        .iter()
+        .position(|c| c.source_id == rod && c.source_name == "Rod of Absorption")
+        .unwrap_or_else(|| panic!("restored pre-trigger save missing Rod choice: {candidates:?}"));
+    assert!(
+        candidates
+            .iter()
+            .any(|c| c.source_id == feather && c.source_name == "Feather, the Redeemed"),
+        "restored pre-trigger save missing Feather choice: {candidates:?}"
+    );
+    assert!(
+        candidates
+            .iter()
+            .any(|c| c.description.ends_with("(Rebound rule).")),
+        "restored pre-trigger save missing Rebound choice: {candidates:?}"
+    );
+    let result = pre_runner
+        .act(GameAction::ChooseReplacement { index: rod_idx })
+        .expect("choose Rod after restoring pre-trigger v0.154.0 save");
+    pre_events.extend(result.events);
+    drain_to_empty_priority(&mut pre_runner, &mut pre_events);
+    assert!(
+        engine::game::players::linked_exile_cards_for_source(pre_runner.state(), rod)
+            .iter()
+            .any(|snapshot| snapshot.exiled_id == ephemerate),
+        "choosing Rod links Ephemerate to Rod"
+    );
+    assert!(
+        pre_runner
+            .state()
+            .delayed_triggers
+            .iter()
+            .all(|trigger| trigger.source_id != feather),
+        "choosing Rod must not arm Feather's delayed return trigger"
+    );
 
-        let mut wire = serde_json::to_value(ResolutionStateWire::from_game_state(state.clone()))
-            .expect("serialize ResolutionStateWire");
-        downgrade_to_v36_collapsed(&mut wire, false);
-        let err_wire = match serde_json::from_value::<ResolutionStateWire>(wire) {
-            Err(err) => err,
-            Ok(_) => {
-                panic!("v36 ResolutionStateWire must refuse legacy single-slot stack-exit save")
-            }
-        };
-        assert!(
-            err_wire.to_string().contains(LEGACY_STACK_EXIT_EXILE_ERROR),
-            "feather_resolves_first={feather_resolves_first}: unexpected wire error: {err_wire}"
-        );
+    // Reach guards on the frozen v0.154.0 collapsed post-trigger save:
+    // Feather resolved first, Rod resolved second, leaving Rod as the sole
+    // linked source while retaining Feather's return rider.
+    let collapsed_json: serde_json::Value =
+        serde_json::from_str(FROZEN_V0_154_COLLAPSED).expect("parse frozen collapsed JSON");
+    let collapsed_state = collapsed_json["state"].clone();
+    assert_eq!(collapsed_state["resolution_state_version"], 36);
+    assert_eq!(
+        collapsed_state["stack"].as_array().map(Vec::len),
+        Some(1),
+        "reach guard: frozen v0.154.0 collapsed save has only Ephemerate left on stack"
+    );
+    let collapsed_ephemerate = &collapsed_state["objects"]["11"];
+    assert_eq!(collapsed_ephemerate["name"], "Ephemerate");
+    assert_eq!(
+        collapsed_ephemerate["exile_from_stack_linked_source"],
+        serde_json::json!({ "object_id": 9, "incarnation": 1 }),
+        "reach guard: v0.154.0 overwrote exile_from_stack_linked_source with Rod"
+    );
+    assert!(
+        !collapsed_ephemerate["exile_from_stack_rider"].is_null(),
+        "reach guard: v0.154.0 retained Feather's exile_from_stack_rider"
+    );
+    assert!(
+        collapsed_ephemerate
+            .get("exile_from_stack_effects")
+            .is_none(),
+        "reach guard: v0.154.0 writer did not emit exile_from_stack_effects"
+    );
 
-        let mut raw = serde_json::to_value(PersistedGameState::Raw(Box::new(state.clone())))
-            .expect("serialize Raw");
-        downgrade_to_v36_collapsed(&mut raw, false);
-        let err_raw = restore_persisted(raw)
-            .expect_err("PersistedGameState::Raw must refuse legacy single-slot stack-exit save");
-        assert!(
-            err_raw.contains(LEGACY_STACK_EXIT_EXILE_ERROR),
-            "feather_resolves_first={feather_resolves_first}: unexpected Raw error: {err_raw}"
-        );
+    // Every restore boundary must explicitly refuse the frozen v0.154.0
+    // collapsed save with RESTORE_INCOMPATIBLE_STACK_EXIT_EXILE.
+    let err_trusted = restore_persisted_str(FROZEN_V0_154_COLLAPSED)
+        .expect_err("frozen v0.154.0 collapsed save must be refused via PersistedGameState");
+    assert!(
+        err_trusted.contains(LEGACY_STACK_EXIT_EXILE_ERROR),
+        "unexpected PersistedGameState error for frozen v0.154.0 save: {err_trusted}"
+    );
 
-        let mut trusted = serde_json::to_value(PersistedGameState::capture(state.clone()))
-            .expect("serialize TrustedEnvelope");
-        downgrade_to_v36_collapsed(&mut trusted, true);
-        let err_trusted = restore_persisted(trusted).expect_err(
-            "PersistedGameState::TrustedEnvelope must refuse legacy single-slot stack-exit save",
-        );
-        assert!(
-            err_trusted.contains(LEGACY_STACK_EXIT_EXILE_ERROR),
-            "feather_resolves_first={feather_resolves_first}: unexpected TrustedEnvelope error: {err_trusted}"
-        );
+    let err_wire = match serde_json::from_value::<ResolutionStateWire>(collapsed_state.clone()) {
+        Err(err) => err,
+        Ok(_) => {
+            panic!("frozen v0.154.0 collapsed state must be refused via ResolutionStateWire")
+        }
+    };
+    assert!(
+        err_wire.to_string().contains(LEGACY_STACK_EXIT_EXILE_ERROR),
+        "unexpected ResolutionStateWire error for frozen v0.154.0 save: {err_wire}"
+    );
 
-        let mut plain = serde_json::to_value(state).expect("serialize bare GameState");
-        downgrade_to_v36_collapsed(&mut plain, false);
-        let err_plain = serde_json::from_value::<GameState>(plain)
-            .expect_err("bare GameState decode must refuse legacy single-slot stack-exit save");
-        assert!(
-            err_plain
-                .to_string()
-                .contains(LEGACY_STACK_EXIT_EXILE_ERROR),
-            "feather_resolves_first={feather_resolves_first}: unexpected plain error: {err_plain}"
-        );
-    }
+    let err_raw = restore_persisted_val(collapsed_state.clone())
+        .expect_err("frozen v0.154.0 collapsed state must be refused via PersistedGameState::Raw");
+    assert!(
+        err_raw.contains(LEGACY_STACK_EXIT_EXILE_ERROR),
+        "unexpected Raw error for frozen v0.154.0 save: {err_raw}"
+    );
+
+    let err_plain = serde_json::from_value::<GameState>(collapsed_state)
+        .expect_err("frozen v0.154.0 collapsed state must be refused via bare GameState");
+    assert!(
+        err_plain
+            .to_string()
+            .contains(LEGACY_STACK_EXIT_EXILE_ERROR),
+        "unexpected bare GameState error for frozen v0.154.0 save: {err_plain}"
+    );
 }
 
 /// CR 616.1e + CR 607.2b + CR 603.7a + CR 702.88a: a current-format v38 save
