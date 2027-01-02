@@ -157,7 +157,9 @@ jobs:
         # release.yml's recovery guard is release authorization: it decides
         # whether a workflow_dispatch run may publish the tag it asks for. The
         # tests read the guard's shell out of the committed workflow, so an edit
-        # that weakens it fails here instead of shipping unnoticed.
+        # that weakens it fails here instead of shipping unnoticed. They also
+        # hold phase-server:latest behind the job that publishes its data
+        # manifest, so a release cannot point new containers at a 404 (#13171).
         run: python3 scripts/release_dispatch_guard_tests.py
 
       - name: Preview data wait tests

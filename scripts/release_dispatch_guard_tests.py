@@ -2,9 +2,10 @@
 """Tests for release.yml's publication guards.
 
 The recovery-dispatch guard decides whether a `workflow_dispatch` run may
-publish the tag it asks for, and the asset-name check decides whether what the
-release publishes is what a desktop downloads. Both get discriminating tests
-rather than smoke tests.
+publish the tag it asks for, the asset-name check decides whether what the
+release publishes is what a desktop downloads, and the job graph decides that
+phase-server:latest moves only after the data manifest it boots from is
+published. All get discriminating tests rather than smoke tests.
 
 The dispatch guard's shell is `scripts/require-tag-ref-dispatch.sh` itself --
 the same file the workflow step runs. The asset-name check has no script of its
@@ -152,6 +153,114 @@ class DesktopDownloadNameTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         for missing in (canonical, f"{canonical}.minisig"):
             self.assertIn(f"::error::no release asset is published as {missing}, which", result.stdout)
+
+
+class ServerLatestPromotionTests(unittest.TestCase):
+    """phase-server:latest must not move before its data manifest exists.
+
+    A container started from `:latest` fetches `release-server-vX.Y.Z.json`
+    and its `.minisig` on boot; pushed earlier, it 404s and crash-loops (#13171).
+    These read every job's `needs`, so the order is GitHub's, not file order.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+
+    @staticmethod
+    def _texts(job: dict):
+        """Every step's `run` and `with:` value, with the job's IMAGE_NAME
+        expanded, so a `:latest` push is seen however it is spelled."""
+        image = str(job.get("env", {}).get("IMAGE_NAME", ""))
+        image = image.replace("${{ github.repository_owner }}", "phase-rs")
+        for step in job.get("steps", []):
+            values = [step.get("run", "")] + list((step.get("with") or {}).values())
+            for value in values:
+                text = str(value)
+                for spelling in ("${{ env.IMAGE_NAME }}", "${IMAGE_NAME}", "$IMAGE_NAME"):
+                    text = text.replace(spelling, image)
+                yield text
+
+    def publishes_server_latest(self, job: dict) -> bool:
+        return any("/phase-server:latest" in text for text in self._texts(job))
+
+    def ancestors(self, name: str) -> set[str]:
+        seen: set[str] = set()
+        pending = [name]
+        while pending:
+            needs = self.jobs[pending.pop()].get("needs", [])
+            for parent in [needs] if isinstance(needs, str) else needs:
+                if parent not in seen:
+                    seen.add(parent)
+                    pending.append(parent)
+        return seen
+
+    def manifest_publishers(self) -> list[str]:
+        return [name for name, job in self.jobs.items()
+                if any("phase-rs-data/desktop/" in str(step.get("run", ""))
+                       for step in job.get("steps", []))]
+
+    def latest_publishers(self) -> list[str]:
+        found = [name for name, job in self.jobs.items() if self.publishes_server_latest(job)]
+        self.assertTrue(found, "no job publishes phase-server:latest")
+        return found
+
+    def test_the_data_manifest_is_published_by_exactly_one_job(self) -> None:
+        publishers = self.manifest_publishers()
+        self.assertEqual(len(publishers), 1, publishers)
+        runs = [str(step.get("run", "")) for step in self.jobs[publishers[0]]["steps"]]
+        upload = next(run for run in runs if "phase-rs-data/desktop/" in run)
+        self.assertIn('phase-rs-data/desktop/$MANIFEST.minisig"', upload)
+        self.assertIn('phase-rs-data/desktop/$MANIFEST"', upload)
+
+    def test_server_latest_is_only_published_after_the_data_manifest(self) -> None:
+        [manifest] = self.manifest_publishers()
+        for name in self.latest_publishers():
+            self.assertIn(manifest, self.ancestors(name),
+                          f"{name} publishes phase-server:latest without waiting on {manifest}")
+
+    def test_build_server_image_publishes_only_the_release_tag(self) -> None:
+        texts = list(self._texts(self.jobs["build-server-image"]))
+        self.assertTrue(any("/phase-server:${{ env.RELEASE_TAG }}" in text for text in texts),
+                        "build-server-image no longer pushes the release tag")
+        self.assertFalse(self.publishes_server_latest(self.jobs["build-server-image"]),
+                         "build-server-image pushes :latest before the manifest exists")
+
+    def test_latest_promotion_reuses_the_built_image_and_is_gated(self) -> None:
+        for name in self.latest_publishers():
+            job = self.jobs[name]
+            steps = job.get("steps", [])
+            self.assertFalse(
+                any(str(step.get("uses", "")).startswith("docker/build-push-action@") for step in steps),
+                f"{name} rebuilds the image instead of re-pointing :latest")
+            self.assertTrue(any("imagetools create" in str(step.get("run", "")) for step in steps), name)
+            self.assertEqual(job.get("environment"), "release", name)
+            # Implicit success(): a failed, skipped or cancelled manifest upload
+            # must skip the promotion, leaving :latest on the previous release.
+            self.assertNotRegex(str(job.get("if", "")), r"\b(always|failure|cancelled)\(\)", name)
+
+    def test_latest_promotion_names_the_digest_build_server_image_pushed(self) -> None:
+        # Without this a promotion could re-point :latest at whatever the release
+        # tag resolves to now, or at an empty digest, and every test above pass.
+        build = self.jobs["build-server-image"]
+        for name in self.latest_publishers():
+            job = self.jobs[name]
+            needs = job.get("needs", [])
+            self.assertIn("build-server-image", [needs] if isinstance(needs, str) else needs, name)
+            wired = re.fullmatch(r"\$\{\{ needs\.build-server-image\.outputs\.(\w+) \}\}",
+                                 str(job.get("env", {}).get("IMAGE_DIGEST", "")))
+            self.assertIsNotNone(wired, f"{name} takes IMAGE_DIGEST from no build-server-image output")
+            output = build.get("outputs", {}).get(wired.group(1))
+            self.assertIsNotNone(output, f"build-server-image has no output {wired.group(1)!r}")
+            source = re.fullmatch(r"\$\{\{ steps\.(\w+)\.outputs\.digest \}\}", str(output))
+            self.assertIsNotNone(source, f"build-server-image's {wired.group(1)} is not a step digest")
+            self.assertTrue(
+                any(step.get("id") == source.group(1)
+                    and str(step.get("uses", "")).startswith("docker/build-push-action@")
+                    for step in build["steps"]),
+                f"step {source.group(1)!r} is not build-server-image's build-push step")
+            self.assertTrue(any("@$IMAGE_DIGEST" in str(step.get("run", "")) for step in job["steps"]),
+                            f"{name} never names the image by $IMAGE_DIGEST")
 
 
 if __name__ == "__main__":
