@@ -21,7 +21,10 @@ use engine::types::ability::ChooseFromZoneConstraint;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, GameState, StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, GameState, PersistedGameState, PersistedRestoreFinalization, StackEntryKind,
+    WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -964,5 +967,218 @@ fn eerie_ultimatum_drops_an_aura_whose_only_host_left() {
         }
         assert_eq!(zone_of(&runner, pacifism), Zone::Graveyard);
         assert_complete(runner.state());
+    }
+}
+
+/// The game as its saved file gives it back.
+fn restored(runner: &GameRunner) -> GameRunner {
+    let saved = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+        .expect("the game can be saved");
+    let state = serde_json::from_str::<PersistedGameState>(&saved)
+        .expect("the saved game can be read")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("the saved game is accepted")
+        .finalize_after_rehydration(|_| Ok(()))
+        .expect("the saved game can go on");
+    GameRunner::from_state(state)
+}
+
+/// CR 800.4a + CR 608.2d: P1 took P0's Eerie Ultimatum with Commandeer and picks from their
+/// own graveyard, where P2's Grafdigger's Cage keeps Grizzly Bears out of the pick. Each of
+/// the three leaves at the prompt, in the running game and in a saved one. When P1 does, the
+/// pick isn't made again from the caster's graveyard: a known gap, and nothing else may move.
+#[test]
+fn a_stolen_eerie_ultimatum_goes_on_whoever_leaves() {
+    let mut scenario = three_players();
+    scenario.add_real_card(P2, "Grafdigger's Cage", Zone::Battlefield, fixture());
+    let [forest, bears] = ["Forest", "Grizzly Bears"]
+        .map(|name| scenario.add_real_card(P1, name, Zone::Graveyard, fixture()));
+    let plains = scenario.add_real_card(P0, "Plains", Zone::Graveyard, fixture());
+    let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, fixture());
+    let mana = |colors: &[(ManaType, usize)]| -> Vec<ManaUnit> {
+        colors
+            .iter()
+            .flat_map(|&(color, count)| {
+                vec![ManaUnit::new(color, ObjectId(0), false, vec![]); count]
+            })
+            .collect()
+    };
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            (ManaType::White, 2),
+            (ManaType::Black, 3),
+            (ManaType::Green, 2),
+        ]),
+    );
+    scenario.with_mana_pool(P1, mana(&[(ManaType::Blue, 7)]));
+    let eerie = scenario.add_real_card(P0, "Eerie Ultimatum", Zone::Hand, fixture());
+    let mut runner = scenario.build();
+    runner.cast(eerie).commit();
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.cast(commandeer).target_object(eerie).commit();
+    for _ in 0..12 {
+        let action = match runner.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: false }
+            }
+            _ => break,
+        };
+        runner.act(action).expect("the stack resolves");
+    }
+    let offer = |runner: &GameRunner| match &runner.state().waiting_for {
+        WaitingFor::ChooseFromZoneChoice { player, cards, .. } => Some((*player, id_set(cards))),
+        _ => None,
+    };
+    assert_eq!(zone_of(&runner, commandeer), Zone::Graveyard);
+    assert_eq!(offer(&runner), Some((P1, id_set(&[forest]))));
+
+    for leaver in [P0, P1, P2] {
+        for mut runner in [
+            GameRunner::from_state(runner.state().clone()),
+            restored(&runner),
+        ] {
+            runner
+                .act(GameAction::Concede { player_id: leaver })
+                .expect("concede");
+            let expected = match leaver {
+                P0 => vec![forest],
+                P1 => vec![],
+                _ => vec![forest, bears],
+            };
+            if leaver != P1 {
+                assert_eq!(offer(&runner), Some((P1, id_set(&expected))));
+                pick(&mut runner, &expected);
+            }
+            assert_complete(runner.state());
+            assert!(runner.state().resolution_stack.is_empty());
+            let battlefield: HashSet<ObjectId> = [forest, bears, plains, eerie]
+                .into_iter()
+                .filter(|&id| {
+                    let object = runner.state().objects.get(&id);
+                    object.is_some_and(|object| object.zone == Zone::Battlefield)
+                })
+                .collect();
+            assert_eq!(battlefield, id_set(&expected), "{leaver:?} left");
+            for id in expected {
+                assert_eq!(runner.state().objects[&id].controller, P1);
+            }
+            if leaver != P0 {
+                assert_eq!(zone_of(&runner, plains), Zone::Graveyard);
+                assert_eq!(zone_of(&runner, eerie), Zone::Graveyard);
+            }
+        }
+    }
+}
+
+/// CR 724.4 + CR 724.5: P0 controls P1's turn with Mindslaver. P0 answers P1's Sludge Titan,
+/// so P0 alone gets the source, its text and the legal picks; P1's cards go to P1's hand.
+#[test]
+fn the_player_who_controls_the_turn_gets_the_titans_prompt() {
+    let mut scenario = main_phase();
+    let slaver = scenario.add_real_card(P0, "Mindslaver", Zone::Battlefield, fixture());
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]); 4],
+    );
+    let titan = scenario
+        .add_creature_to_hand_from_oracle(P1, "Sludge Titan", 6, 6, TITAN)
+        .id();
+    let [_drawn, bears, wurm, forest] = ["Opt", "Grizzly Bears", "Craw Wurm", "Forest"]
+        .map(|name| scenario.add_real_card(P1, name, Zone::Library, fixture()));
+    for player in [P0, P1] {
+        for _ in 0..4 {
+            scenario.add_real_card(player, "Opt", Zone::Library, fixture());
+        }
+    }
+    let mut runner = scenario.build();
+    runner
+        .activate(slaver, 0)
+        .target_player(P1)
+        .pay_with(&[slaver])
+        .resolve();
+    for _ in 0..64 {
+        if runner.state().active_player == P1 && runner.state().phase == Phase::PreCombatMain {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert_eq!(runner.state().turn_decision_controller, Some(P0));
+    let card_id = runner.state().objects[&titan].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: titan,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P0 casts P1's Titan");
+    for _ in 0..8 {
+        if at_pick(&runner) {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    let WaitingFor::ChooseFromZoneChoice { player: P1, .. } = runner.state().waiting_for else {
+        panic!("got {}", runner.state().waiting_for.variant_name());
+    };
+
+    let asked = views(&runner, P0);
+    assert_eq!(
+        asked.choice_source.map(|source| source.name),
+        Some("Sludge Titan".to_string())
+    );
+    assert!(asked
+        .choice_source_rules
+        .is_some_and(|rules| rules.contains("mill five cards")));
+    let picks = published_picks(&runner, P0).expect("P0 picks");
+    assert_eq!(picks.len(), 6, "none, three singles and two pairs");
+    assert!(!picks.contains(&id_set(&[bears, wurm])));
+    let other = views(&runner, P1);
+    assert_eq!(
+        (other.choice_source, other.choice_source_rules),
+        (None, None)
+    );
+    assert_eq!(other.legal_description_picks, None);
+
+    assert_refused(&mut runner, &[bears, wurm]);
+    pick(&mut runner, &[wurm, forest]);
+    assert_zones(&runner, &[wurm, forest], Zone::Hand);
+    assert_eq!(
+        runner.state().players[1]
+            .hand
+            .iter()
+            .filter(|id| [wurm, forest].contains(id))
+            .count(),
+        2
+    );
+    assert_eq!(zone_of(&runner, bears), Zone::Graveyard);
+    assert_complete(runner.state());
+}
+
+/// CR 800.4a: Eivor's controller leaves at the prompt with the milled cards, and the others
+/// play on. A Forest in another player's graveyard is not picked up instead.
+#[test]
+fn eivors_controller_may_leave_at_the_prompt() {
+    let mut bystander = None;
+    let e = eivor_connects_in(three_players(), ["Urza's Saga", "Forest"], |scenario| {
+        bystander = Some(scenario.add_real_card(P1, "Forest", Zone::Graveyard, fixture()));
+    });
+    assert_eq!(offered(&e.runner).1, 2);
+    for mut runner in [
+        GameRunner::from_state(e.runner.state().clone()),
+        restored(&e.runner),
+    ] {
+        runner
+            .act(GameAction::Concede { player_id: P0 })
+            .expect("concede");
+        assert_complete(runner.state());
+        assert!(runner.state().resolution_stack.is_empty());
+        assert!(!matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert_eq!(zone_of(&runner, bystander.expect("added")), Zone::Graveyard);
     }
 }
