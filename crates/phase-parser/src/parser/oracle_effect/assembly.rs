@@ -8052,11 +8052,11 @@ mod arena_tests {
             (vec![], None),
         ] {
             let mut builder = ClauseIrBuilder::new("choice flip");
-            for effect in choices {
+            for effect in &choices {
                 emitted_clause(
                     &mut builder,
                     "choice",
-                    effect,
+                    effect.clone(),
                     Some(ClauseBoundary::Sentence),
                 );
             }
@@ -8064,6 +8064,10 @@ mod arena_tests {
             let root = assemble_effect_chain(&chain_ir(builder.finish(), AbilityKind::Spell));
             let nodes: Vec<_> =
                 std::iter::successors(Some(&root), |node| node.sub_ability.as_deref()).collect();
+            assert_eq!(nodes.len(), choices.len() + 1);
+            for (node, effect) in nodes.iter().zip(&choices) {
+                assert_eq!(&*node.effect, effect);
+            }
             let Effect::FlipCoins {
                 flips: CoinFlipRun::Exactly { count, .. },
                 ..
@@ -8083,56 +8087,54 @@ mod arena_tests {
     #[test]
     fn earlier_scoped_or_repeated_number_still_prevents_lone_range_binding() {
         for repeated in [false, true] {
-            let mut builder = ClauseIrBuilder::new("first second flip");
-            builder
-                .clause(
-                    "first",
-                    parsed_clause(number_choice()),
-                    Some(ClauseBoundary::Sentence),
-                    ClauseDisposition::Emit {
-                        followup: None,
-                        intrinsic: None,
-                    },
-                )
-                .player_scope((!repeated).then_some(PlayerFilter::Controller))
-                .repeat_for(
-                    repeated.then(|| RepeatCount::sequential(QuantityExpr::Fixed { value: 2 })),
-                )
-                .push();
-            emitted_clause(
-                &mut builder,
-                "second",
-                number_choice(),
-                Some(ClauseBoundary::Sentence),
-            );
-            emitted_clause(&mut builder, "flip", flip_reader(), None);
-            let root = assemble_effect_chain(&chain_ir(builder.finish(), AbilityKind::Spell));
-            let second = root
-                .sub_ability
-                .as_deref()
-                .expect("second number remains live");
-            let flip = second.sub_ability.as_deref().expect("flip remains live");
-            assert!(matches!(
-                &*root.effect,
-                Effect::Choose {
-                    choice_type: ChoiceType::NumberRange { .. },
-                    ..
+            for second_choice in [false, true] {
+                let mut builder = ClauseIrBuilder::new("first second flip");
+                builder
+                    .clause(
+                        "first",
+                        parsed_clause(number_choice()),
+                        Some(ClauseBoundary::Sentence),
+                        ClauseDisposition::Emit {
+                            followup: None,
+                            intrinsic: None,
+                        },
+                    )
+                    .player_scope((!repeated).then_some(PlayerFilter::Controller))
+                    .repeat_for(
+                        repeated.then(|| RepeatCount::sequential(QuantityExpr::Fixed { value: 2 })),
+                    )
+                    .push();
+                if second_choice {
+                    emitted_clause(
+                        &mut builder,
+                        "second",
+                        number_choice(),
+                        Some(ClauseBoundary::Sentence),
+                    );
                 }
-            ));
-            assert!(matches!(
-                &*second.effect,
-                Effect::Choose {
-                    choice_type: ChoiceType::NumberRange { .. },
-                    ..
+                emitted_clause(&mut builder, "flip", flip_reader(), None);
+                let root = assemble_effect_chain(&chain_ir(builder.finish(), AbilityKind::Spell));
+                let nodes: Vec<_> =
+                    std::iter::successors(Some(&root), |node| node.sub_ability.as_deref())
+                        .collect();
+                assert_eq!(nodes.len(), usize::from(second_choice) + 2);
+                for node in &nodes[..nodes.len() - 1] {
+                    assert_eq!(*node.effect, number_choice());
                 }
-            ));
-            if repeated {
-                assert_eq!(root.repeat_for, Some(QuantityExpr::Fixed { value: 2 }));
-            } else {
-                assert_eq!(root.player_scope, Some(PlayerFilter::Controller));
+                assert_eq!(
+                    root.player_scope,
+                    (!repeated).then_some(PlayerFilter::Controller)
+                );
+                assert_eq!(
+                    root.repeat_for,
+                    repeated.then_some(QuantityExpr::Fixed { value: 2 })
+                );
+                if second_choice {
+                    assert!(nodes[1].player_scope.is_none());
+                    assert!(nodes[1].repeat_for.is_none());
+                }
+                assert_eq!(*nodes.last().unwrap().effect, flip_reader());
             }
-            assert!(second.player_scope.is_none() && second.repeat_for.is_none());
-            assert_eq!(*flip.effect, flip_reader());
         }
     }
 
@@ -8153,7 +8155,7 @@ mod arena_tests {
         assert!(env
             .chosen_number(ChosenNumberUse::LoneAdjacentRange)
             .is_none());
-        env.observe_continuation(&mut defs, WhereXBinding::bare(Some("the highest number")));
+        env.observe_continuation(&mut defs, WhereXBinding::bare(Some("the result")));
         env.arena.assert_mirrors(&defs);
         assert_eq!(env.arena.id_at(0), Some(id));
         assert!(matches!(
@@ -8166,7 +8168,7 @@ mod arena_tests {
         assert_eq!(
             defs[0].repeat_for,
             Some(QuantityExpr::Ref {
-                qty: chosen_ref(AggregateFunction::Max)
+                qty: QuantityRef::EventContextAmount
             })
         );
         assert_eq!(env.number_ranges.len(), 1);
